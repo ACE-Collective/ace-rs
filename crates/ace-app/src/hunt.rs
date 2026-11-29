@@ -232,15 +232,31 @@ pub fn pick(hunts: &[Hunt], name: &str) -> Result<usize, String> {
 pub fn describe(out: &mut String, submission: &Submission, details: bool, events: bool) {
     out.push_str(&format!("{}\n", submission.description));
     if details {
-        for o in &submission.observables {
-            out.push_str(&format!(
-                "\t(*) {} - {}",
-                o.display_type.as_deref().unwrap_or(&o.kind),
-                o.display_value.as_deref().unwrap_or(&o.value)
-            ));
+        // a row's files come after the row's observables, where ace3's root has them
+        let file_line = |out: &mut String, at: usize| {
+            for f in submission.files.iter().filter(|f| f.position == at) {
+                out.push_str(&format!(
+                    "\t(*) {} - {}",
+                    match &f.display_type {
+                        Some(shown) => format!("{shown} (file)"),
+                        None => "file".to_owned(),
+                    },
+                    f.file_name
+                ));
+                if !f.tags.is_empty() {
+                    out.push_str(&format!(" tags [{}]", f.tags.join(",")));
+                }
+                if !f.directives.is_empty() {
+                    out.push_str(&format!(" direc [{}]", f.directives.join(",")));
+                }
+                out.push('\n');
+            }
+        };
+        for (at, o) in submission.observables.iter().enumerate() {
+            file_line(out, at);
+            out.push_str(&format!("\t(*) {} - {}", display_type(o), display_value(o)));
             if let Some(time) = &o.time {
-                // Python's str() of a datetime: its isoformat with a space
-                out.push_str(&format!(" - {}", isoformat(time).replacen('T', " ", 1)));
+                out.push_str(&format!(" - {}", python_str(time)));
             }
             if !o.tags.is_empty() {
                 out.push_str(&format!(" tags [{}]", o.tags.join(",")));
@@ -258,6 +274,7 @@ pub fn describe(out: &mut String, submission: &Submission, details: bool, events
             }
             out.push('\n');
         }
+        file_line(out, submission.observables.len());
         for tag in &submission.tags {
             out.push_str(&format!("\t(+) {tag}\n"));
         }
@@ -271,6 +288,39 @@ pub fn describe(out: &mut String, submission: &Submission, details: bool, events
             out.push_str(&format!("{}\n", pretty(&sorted(event))));
         }
         out.push_str("END EVENTS\n");
+    }
+}
+
+/// ace3's `Observable.display_type`: the mapping's display type, else the type's default one
+/// (`default_display_type` in the observable types), each followed by the type, else the type.
+fn display_type(o: &ace_hunt::query::observable::Observable) -> String {
+    let default = o
+        .kind
+        .parse::<ace_results::ObservableKind>()
+        .ok()
+        .and_then(|kind| kind.default_display_type().map(str::to_owned));
+    match o.display_type.clone().or(default) {
+        Some(shown) => format!("{shown} ({})", o.kind),
+        None => o.kind.clone(),
+    }
+}
+
+/// ace3's `Observable.display_value`: the mapping's display value followed by the value, else the
+/// value.
+fn display_value(o: &ace_hunt::query::observable::Observable) -> String {
+    match &o.display_value {
+        Some(shown) => format!("{shown} ({})", o.value),
+        None => o.value.clone(),
+    }
+}
+
+/// Python's `str()` of an aware datetime: a space between date and time, and microseconds, six
+/// digits, only when there are any.
+pub fn python_str(time: &DateTime<Utc>) -> String {
+    if time.timestamp_subsec_micros() == 0 {
+        time.format("%Y-%m-%d %H:%M:%S+00:00").to_string()
+    } else {
+        time.format("%Y-%m-%d %H:%M:%S%.6f+00:00").to_string()
     }
 }
 
@@ -301,7 +351,7 @@ fn sorted(value: &Json) -> Json {
     }
 }
 
-/// JSON indented by one space, as Python's `json.dumps(indent=True)`.
+/// JSON indented by one space and escaped to ASCII, as Python's `json.dumps(indent=True)`.
 fn pretty(value: &Json) -> String {
     use serde::Serialize as _;
     let mut bytes = Vec::new();
@@ -311,7 +361,66 @@ fn pretty(value: &Json) -> String {
         // a Value has nothing that fails to serialize, so this is a bug's message, not a lost event
         return format!("(the event didn't serialize: {e})");
     }
-    String::from_utf8(bytes).unwrap_or_default()
+    ascii(&String::from_utf8(bytes).unwrap_or_default())
+}
+
+/// JSON text with every character past ASCII written `\uXXXX`, a UTF-16 surrogate pair past the
+/// BMP, as Python's `json.dumps` writes it by default (`ensure_ascii=True`). Outside ASCII is only
+/// ever inside a string, so the text stays the same JSON.
+fn ascii(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
+}
+
+/// Python's `json.dump(value, fp)`: one line, with `, ` and `: ` between items and ASCII only.
+fn python_compact(value: &Json) -> Result<String> {
+    use serde::Serialize as _;
+    struct Python;
+    impl serde_json::ser::Formatter for Python {
+        fn begin_array_value<W: ?Sized + std::io::Write>(
+            &mut self,
+            writer: &mut W,
+            first: bool,
+        ) -> std::io::Result<()> {
+            if first {
+                Ok(())
+            } else {
+                writer.write_all(b", ")
+            }
+        }
+        fn begin_object_key<W: ?Sized + std::io::Write>(
+            &mut self,
+            writer: &mut W,
+            first: bool,
+        ) -> std::io::Result<()> {
+            if first {
+                Ok(())
+            } else {
+                writer.write_all(b", ")
+            }
+        }
+        fn begin_object_value<W: ?Sized + std::io::Write>(
+            &mut self,
+            writer: &mut W,
+        ) -> std::io::Result<()> {
+            writer.write_all(b": ")
+        }
+    }
+    let mut bytes = Vec::new();
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut bytes, Python,
+    ))?;
+    Ok(ascii(&String::from_utf8(bytes)?))
 }
 
 /// ace3's `--json-dir`: each submission's events as `<n>.json`, and a line `<n> = <description>` in
@@ -321,7 +430,9 @@ fn write_json_dir(dir: &Path, submissions: &[Submission]) -> Result<()> {
     let mut manifest = String::new();
     for (i, submission) in submissions.iter().enumerate() {
         let path = dir.join(format!("{i}.json"));
-        let events = serde_json::to_string(&events_of(submission))?;
+        let events = python_compact(&Json::Array(
+            events_of(submission).into_iter().cloned().collect(),
+        ))?;
         std::fs::write(&path, events).with_context(|| format!("{}", path.display()))?;
         manifest.push_str(&format!("{i} = {}\n", submission.description));
     }
@@ -355,15 +466,13 @@ async fn submit(
         id: ace_service::Component::new("hunter")?,
     };
     for submission in submissions {
-        let (core, origin) = crate::hunter::to_core(submission);
         let root = service
             .submit_hunt(
                 &actor,
                 &bucket,
                 &hunt.config.kind,
                 &hunt.config.name,
-                &core,
-                &origin,
+                &crate::hunter::hunt_submission(submission),
             )
             .await
             .with_context(|| format!("submitting {}", submission.description))?;

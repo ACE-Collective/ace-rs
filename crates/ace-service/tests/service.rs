@@ -4501,8 +4501,7 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
                     &hunt_bucket,
                     "splunk",
                     "hunt",
-                    &hunt_submission().submission,
-                    &hunt_submission().origin,
+                    &hunt_submission(),
                 )
                 .await
                 .map(|_| ())
@@ -15041,6 +15040,7 @@ fn hunt_submission() -> HuntSubmission {
         suppression_key: None,
         group_value: None,
         events: 1,
+        files: vec![],
     }
 }
 
@@ -15138,14 +15138,7 @@ async fn submit_hunt_records_its_row(db: &Db) -> String {
     let (bucket, _cache) = bucket(db).await;
     let hit = hunt_submission();
     let root = service
-        .submit_hunt(
-            &hunter(),
-            &bucket,
-            "splunk",
-            "hunt",
-            &hit.submission,
-            &hit.origin,
-        )
+        .submit_hunt(&hunter(), &bucket, "splunk", "hunt", &hit)
         .await
         .expect("submits");
     let row = last_audit(db).await;
@@ -15153,6 +15146,77 @@ async fn submit_hunt_records_its_row(db: &Db) -> String {
     assert_eq!(row.action, "submit_hunt");
     assert_eq!(row.target, ("root".to_owned(), root.to_string()));
     row.action
+}
+
+/// A file mapping's files go with their root, as ace3's `add_file_observable` puts them in its root:
+/// each file in the alert at its name, its `file` observable (by sha256) with the mapping's
+/// directives, tags and display type. A second file at a name the root has keeps the first, and a
+/// name that isn't a path in an alert is left out, the root still made.
+#[tokio::test]
+async fn a_hunt_s_files_go_with_its_root() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let service = service(db);
+    let (bucket, _cache) = bucket(db).await;
+    let file = |name: &str, content: &[u8]| ace_service::HuntFile {
+        name: name.to_owned(),
+        content: content.to_vec(),
+        directives: vec!["extract_iocs".to_owned()],
+        tags: vec!["from_hunt".to_owned()],
+        display_type: Some("Scheduled Task".to_owned()),
+    };
+    let mut hit = hunt_submission();
+    hit.files = vec![
+        file("scheduled_task.xml", b"<Task/>"),
+        file("scheduled_task.xml", b"another"),
+        file("../escape.xml", b"never"),
+    ];
+    let recorded = service
+        .record_hunt_run(
+            &hunter(),
+            &bucket,
+            &hunt_run(HuntState::default(), vec![hit]),
+        )
+        .await
+        .expect("records");
+    let root = recorded.roots[0];
+    let sha = hex::encode(Sha256::digest(b"<Task/>"));
+    let files: Vec<(String, String)> = sqlx::query_as(
+        "SELECT f.path, o.value FROM analysis.files f
+         JOIN analysis.observables o ON o.root_id = f.root_id AND o.id = f.observable_id
+         WHERE f.root_id = $1",
+    )
+    .bind(root)
+    .fetch_all(db.pool())
+    .await
+    .expect("the files");
+    assert_eq!(files, [("scheduled_task.xml".to_owned(), sha.clone())]);
+    let (tags, display_type): (Vec<String>, Option<String>) = sqlx::query_as(
+        "SELECT tags, display_type FROM analysis.observables
+         WHERE root_id = $1 AND type = 'file' AND value = $2",
+    )
+    .bind(root)
+    .bind(&sha)
+    .fetch_one(db.pool())
+    .await
+    .expect("the file's observable");
+    assert_eq!(
+        (tags, display_type.as_deref()),
+        (vec!["from_hunt".to_owned()], Some("Scheduled Task"))
+    );
+    let directives: Vec<(String, String)> = sqlx::query_as(
+        "SELECT d.directive, d.added_by FROM analysis.directive_sources d
+         JOIN analysis.observables o ON o.root_id = d.root_id AND o.id = d.observable_id
+         WHERE d.root_id = $1 AND o.type = 'file'",
+    )
+    .bind(root)
+    .fetch_all(db.pool())
+    .await
+    .expect("the file's directives");
+    assert_eq!(
+        directives,
+        [("extract_iocs".to_owned(), "splunk/hunt".to_owned())]
+    );
 }
 
 /// A hunt run by hand (`ace hunt execute --submit-alerts-local`) makes its root an alert as a
@@ -15172,16 +15236,7 @@ async fn a_hunt_run_by_hand_submits_and_keeps_no_state() {
         .await
         .expect("reads");
     let actor = hunter();
-    let submit = || {
-        service.submit_hunt(
-            &actor,
-            &bucket,
-            "splunk",
-            "hunt",
-            &hit.submission,
-            &hit.origin,
-        )
-    };
+    let submit = || service.submit_hunt(&actor, &bucket, "splunk", "hunt", &hit);
     let first = submit().await.expect("submits");
     // a dedup key keeps nothing out of a hand run, so the same hit submits again
     let second = submit().await.expect("submits again");
@@ -15234,14 +15289,7 @@ async fn a_hunt_run_by_hand_submits_and_keeps_no_state() {
     let roots = root_count(db).await;
     assert!(matches!(
         service
-            .submit_hunt(
-                &other,
-                &bucket,
-                "splunk",
-                "hunt",
-                &hit.submission,
-                &hit.origin
-            )
+            .submit_hunt(&other, &bucket, "splunk", "hunt", &hit)
             .await,
         Err(ServiceError::PermissionDenied { .. })
     ));

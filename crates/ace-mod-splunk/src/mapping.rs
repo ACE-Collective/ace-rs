@@ -67,7 +67,7 @@ pub fn whole_value_patterns(patterns: &[String]) -> Result<Vec<Regex>, String> {
     patterns
         .iter()
         .map(|p| {
-            Regex::new(&format!(r"\A(?:{p})\z"))
+            Regex::new(&format!(r"\A(?:{})\z", ace_pycompat::re::translate(p)))
                 .map_err(|e| format!("ignored value pattern {p:?}: {e}"))
         })
         .collect()

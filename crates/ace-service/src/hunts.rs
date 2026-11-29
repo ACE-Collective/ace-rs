@@ -157,6 +157,70 @@ pub struct HuntSubmission {
     pub group_value: Option<serde_json::Value>,
     /// How many of the search's rows it holds.
     pub events: usize,
+    /// The files its file mappings made, in the order ace3 adds them to its root.
+    pub files: Vec<HuntFile>,
+}
+
+/// A file a hunt's file mapping made of a value (ace3's `add_file_observable`): its name in the alert,
+/// its bytes, and what the mapping puts on its `file` observable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HuntFile {
+    pub name: String,
+    pub content: Vec<u8>,
+    pub directives: Vec<String>,
+    pub tags: Vec<String>,
+    pub display_type: Option<String>,
+}
+
+/// `files` spooled on this node for a root, and each one's `file` observable with what its mapping
+/// puts on it, which the root's origin adds: the core makes a file's observable by its sha256 and
+/// merges the two. A name a root already has a file at keeps its first file, as ace3's root has one
+/// file at a path; one that isn't a path in an alert is left out, and logged.
+async fn spool_hunt_files(
+    bucket: &Bucket,
+    files: &[HuntFile],
+) -> Result<
+    (
+        Vec<ace_core::submit::SubmittedFile>,
+        Vec<ace_results::NewObservable>,
+    ),
+    ServiceError,
+> {
+    let mut spooled = Vec::new();
+    let mut observables = Vec::new();
+    for file in files {
+        let path = match ace_results::AlertPath::new(file.name.clone()) {
+            Ok(path) => path,
+            Err(e) => {
+                tracing::warn!(file = file.name, "a hunt's file is left out: {e}");
+                continue;
+            }
+        };
+        if spooled
+            .iter()
+            .any(|f: &ace_core::submit::SubmittedFile| f.path == path)
+        {
+            continue;
+        }
+        let bytes = bucket
+            .store()
+            .spool_bytes(&file.content)
+            .await
+            .map_err(ace_core::bucket::BucketError::from)?;
+        let mut observable = ace_results::NewObservable::new(
+            ace_results::ObservableKind::File,
+            bytes.sha256.to_hex(),
+        );
+        observable.directives = file.directives.clone();
+        observable.tags = file.tags.clone();
+        observable.display_type = file.display_type.clone();
+        observables.push(observable);
+        spooled.push(ace_core::submit::SubmittedFile {
+            path,
+            spooled: bytes,
+        });
+    }
+    Ok((spooled, observables))
 }
 
 /// A submission a group's suppression dropped: its group alerted at `since`, less than the hunt's
@@ -452,32 +516,34 @@ impl Service {
     }
 
     /// Creates the root of one submission of a hunt run by hand (`ace hunt execute
-    /// --submit-alerts-local`, ace3's), stamped as the hunt `<kind>/<name>` as a scheduled run's
-    /// roots are. A hand run isn't one of the hunt's runs: the hunt's state, its dedup keys and its
-    /// suppression rows are left as they are, as ace3's hand run leaves its persistence. It needs
-    /// `alert:create`.
+    /// --submit-alerts-local`, ace3's), with its files, stamped as the hunt `<kind>/<name>` as a
+    /// scheduled run's roots are. A hand run isn't one of the hunt's runs: the hunt's state, its dedup
+    /// keys and its suppression rows are left as they are, as ace3's hand run leaves its
+    /// persistence, so `hit`'s keys decide nothing. It needs `alert:create`.
     pub async fn submit_hunt(
         &self,
         actor: &Actor,
         bucket: &Bucket,
         kind: &str,
         name: &str,
-        submission: &Submission,
-        origin: &Origin,
+        hit: &HuntSubmission,
     ) -> Result<Uuid, ServiceError> {
         let hunt = format!("{kind}/{name}");
         let hunt = hunt.as_str();
         self.gate
             .write(actor, "submit_hunt", &ALERT_CREATE, &|tx| {
                 Box::pin(async move {
+                    let (files, observables) = spool_hunt_files(bucket, &hit.files).await?;
+                    let mut origin = hit.origin.clone();
+                    origin.observables.extend(observables);
                     let (submitted, change) = crate::submit::submit_in(
                         tx,
                         self,
                         bucket,
                         actor,
-                        submission,
-                        origin,
-                        &[],
+                        &hit.submission,
+                        &origin,
+                        &files,
                         crate::submit::StampedBy::Hunt(hunt),
                     )
                     .await?;
@@ -875,14 +941,19 @@ async fn record_decisions(
                 cause
             }
             None => {
+                // spooled here, in the run's transaction: a retry spools them again, which writes
+                // only this node's cache, and the bucket takes them in the transaction
+                let (files, observables) = spool_hunt_files(bucket, &hit.files).await?;
+                let mut origin = hit.origin.clone();
+                origin.observables.extend(observables);
                 let (submitted, _) = crate::submit::submit_in(
                     tx,
                     service,
                     bucket,
                     actor,
                     &hit.submission,
-                    &hit.origin,
-                    &[],
+                    &origin,
+                    &files,
                     // the hunt as its run's audit row names it
                     crate::submit::StampedBy::Hunt(&format!("{}/{}", run.kind, run.name)),
                 )

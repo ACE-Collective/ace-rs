@@ -115,8 +115,12 @@ impl<'a> Evaluator<'a> {
             "glob" => self
                 .pattern(&fnmatch_translate(&wanted), false)?
                 .is_match(&value),
+            // a Python pattern, read as Python's re reads it
             _ => self
-                .pattern(&py_str(&expr.value), !expr.case_sensitive)?
+                .pattern(
+                    &ace_pycompat::re::translate(&py_str(&expr.value)),
+                    !expr.case_sensitive,
+                )?
                 .is_match(&value),
         })
     }

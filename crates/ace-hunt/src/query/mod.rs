@@ -99,6 +99,17 @@ pub struct Submission {
     pub rows: Vec<usize>,
 }
 
+/// A row's files, after the observables the submission has so far, as ace3 adds them to its root.
+fn add_files(submission: &mut Submission, files: &[FileContent]) {
+    let position = submission.observables.len();
+    submission
+        .files
+        .extend(files.iter().map(|file| FileContent {
+            position,
+            ..file.clone()
+        }));
+}
+
 /// A hunt type's `extract_event_timestamp`.
 pub type EventTimeFn<'a> = dyn Fn(&JsonMap<String, Json>) -> Option<DateTime<Utc>> + 'a;
 
@@ -303,7 +314,7 @@ pub fn process(
                 for observable in &observables {
                     add_observable(&mut submission.observables, observable);
                 }
-                submission.files.extend(extraction.files.iter().cloned());
+                add_files(&mut submission, &extraction.files);
                 events(&mut submission).push(Json::Object(row.json.clone()));
                 submission.rows.push(index);
                 row_submissions[index].push(submissions.len());
@@ -351,7 +362,7 @@ pub fn process(
                             add_observable(&mut submission.observables, observable);
                         }
                     }
-                    submission.files.extend(extraction.files.iter().cloned());
+                    add_files(submission, &extraction.files);
                     events(submission).push(Json::Object(row.json.clone()));
                     submission.rows.push(index);
                     row_submissions[index].push(at);

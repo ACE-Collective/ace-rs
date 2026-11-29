@@ -1248,7 +1248,9 @@ async fn a_hunt_run_by_hand_runs_whatever_its_schedule_says() {
     let first = out.lines().next().expect("a line");
     assert_eq!(first, "CORP\\alice signed in from  10.1.2.3 : vpn");
     assert!(
-        out.contains("\n\t(*) Source IP - 10.1.2.3 - 2026-11-01 11:55:01+00:00 tags [seen:vpn] direc [crawl]\n"),
+        out.contains(
+            "\n\t(*) Source IP (ip) - 10.1.2.3 - 2026-11-01 11:55:01+00:00 tags [seen:vpn] direc [crawl]\n"
+        ),
         "{out}"
     );
     assert!(out.contains("\n\t(+) app:vpn\n"), "{out}");
@@ -1265,6 +1267,29 @@ async fn a_hunt_run_by_hand_runs_whatever_its_schedule_says() {
         "{out}"
     );
     assert!(out.ends_with("}\nEND EVENTS\n"), "{out}");
+
+    // a file a mapping made prints where ace3's root has it: after the observables before it
+    let mut with_file = by_hand.processed.submissions[0].clone();
+    let after = with_file.observables.len();
+    with_file.files.push(ace_hunt::query::extract::FileContent {
+        file_name: "task.xml".to_owned(),
+        content: b"<Task/>".to_vec(),
+        directives: vec!["extract_iocs".to_owned()],
+        tags: Vec::new(),
+        volatile: false,
+        display_type: None,
+        position: after,
+    });
+    let mut out = String::new();
+    crate::hunt::describe(&mut out, &with_file, true, false);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines[after + 1],
+        "\t(*) file - task.xml direc [extract_iocs]",
+        "{out}"
+    );
+    assert!(lines[after].starts_with("\t(*) signature_id - "), "{out}");
+    assert_eq!(files_of(&with_file)[0].name, "task.xml");
 }
 
 /// A hand run's window: its time range up to now, or the times given, each defaulting to the hunt's

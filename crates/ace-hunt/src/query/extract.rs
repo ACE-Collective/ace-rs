@@ -150,7 +150,7 @@ pub fn is_blank(value: &Json) -> bool {
 pub fn whole_value_patterns(patterns: &[String]) -> Vec<Regex> {
     patterns
         .iter()
-        .filter_map(|p| Regex::new(&format!(r"\A(?:{p})\z")).ok())
+        .filter_map(|p| Regex::new(&format!(r"\A(?:{})\z", ace_pycompat::re::translate(p))).ok())
         .collect()
 }
 
@@ -170,6 +170,10 @@ pub struct FileContent {
     pub tags: Vec<String>,
     pub volatile: bool,
     pub display_type: Option<String>,
+    /// How many of its submission's observables come before it, as ace3's root adds a row's files
+    /// after the row's observables; 0 until it's in a submission.
+    #[serde(skip)]
+    pub position: usize,
 }
 
 /// What the mappings took from a row.
@@ -329,6 +333,7 @@ impl Extractor<'_> {
                         tags: self.each(&mapping.tags, row),
                         volatile: mapping.volatile,
                         display_type: mapping.display_type.clone(),
+                        position: 0,
                     });
                 }
                 continue;
@@ -456,6 +461,19 @@ mod tests {
         assert_eq!(lookup(row, Some("dot"), "a..b"), None);
         assert_eq!(lookup(row, Some("key"), "x.y"), Some(json!("flat")));
         assert_eq!(lookup(row, None, "a.b"), None);
+    }
+
+    /// `ignored_values` are Python patterns, matched whole as `re.fullmatch`: a brace Python reads as
+    /// a literal, as in the signatures' `{PII Removed}`, matches its own text, where Rust's regex
+    /// alone refuses the pattern and the value would be kept.
+    #[test]
+    fn ignored_values_read_as_python_s_re() {
+        let patterns = whole_value_patterns(&["".to_owned(), "{PII Removed}".to_owned()]);
+        assert_eq!(patterns.len(), 2, "both compile");
+        let ignored = |v: &str| patterns.iter().any(|p| p.is_match(v));
+        assert!(ignored("{PII Removed}"));
+        assert!(ignored(""));
+        assert!(!ignored("laptop-01"));
     }
 
     #[test]

@@ -67,10 +67,12 @@
 //! type's hunts; it builds no search for the type and resolves none of that search's secrets. The
 //! type's hunts still validate through `ace serve`'s `hunt` router.
 //!
+//! A file mapping's files go with their submission's root (`files_of`, `ace_service::HuntFile`): the
+//! service spools each one and adds its `file` observable with the mapping's directives, tags and
+//! display type, as ace3's `add_file_observable`.
+//!
 //! What waits: a type the binary lacks, such as `rapid7`, has no hunts loaded, whatever `rule_dirs`
-//! names, and the hunter warns of each such type when it starts (`unknown_types`); a file mapping's
-//! files (three of the signatures' Splunk hunts have one), which are logged and dropped until the
-//! hunter spools files for submission.
+//! names, and the hunter warns of each such type when it starts (`unknown_types`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -1061,12 +1063,6 @@ pub fn to_core(submission: &query::Submission) -> (Submission, Origin) {
         }
         observables.push(new);
     }
-    if !submission.files.is_empty() {
-        tracing::warn!(
-            files = submission.files.len(),
-            "a hunt's file mappings made files, which the hunter doesn't submit yet"
-        );
-    }
     let core = Submission {
         description: submission.description.clone(),
         analysis_mode: Some(submission.analysis_mode.clone()),
@@ -1105,6 +1101,39 @@ pub fn to_core(submission: &query::Submission) -> (Submission, Origin) {
     (core, origin)
 }
 
+/// A hunt's submission as the service takes it: the core's submission and origin (`to_core`), its
+/// files, its dedup key and the key its group's alert time is kept under.
+pub fn hunt_submission(s: &query::Submission) -> ace_service::HuntSubmission {
+    let (submission, origin) = to_core(s);
+    ace_service::HuntSubmission {
+        submission,
+        origin,
+        dedup_key: s.key.clone(),
+        suppression_key: s
+            .suppression_key
+            .clone()
+            .or_else(|| s.group_value.as_ref().map(query::group_key)),
+        group_value: s.group_value.clone(),
+        events: s.rows.len(),
+        files: files_of(s),
+    }
+}
+
+/// The files a submission's file mappings made, as the service submits them with its root.
+pub fn files_of(submission: &query::Submission) -> Vec<ace_service::HuntFile> {
+    submission
+        .files
+        .iter()
+        .map(|f| ace_service::HuntFile {
+            name: f.file_name.clone(),
+            content: f.content.clone(),
+            directives: f.directives.clone(),
+            tags: f.tags.clone(),
+            display_type: f.display_type.clone(),
+        })
+        .collect()
+}
+
 /// A tick that ran, as the service records it: its submissions with their dedup and suppression keys,
 /// and a row's worth for each submission a group's suppression dropped (PLAN.md 6.5).
 pub fn run_of(
@@ -1119,20 +1148,7 @@ pub fn run_of(
         .processed
         .submissions
         .iter()
-        .map(|s| {
-            let (submission, origin) = to_core(s);
-            ace_service::HuntSubmission {
-                submission,
-                origin,
-                dedup_key: s.key.clone(),
-                suppression_key: s
-                    .suppression_key
-                    .clone()
-                    .or_else(|| s.group_value.as_ref().map(query::group_key)),
-                group_value: s.group_value.clone(),
-                events: s.rows.len(),
-            }
-        })
+        .map(hunt_submission)
         .collect();
     let suppressed = tick
         .processed
@@ -1144,7 +1160,6 @@ pub fn run_of(
                 return None;
             };
             tracing::info!(hunt = %config.name, key, %until, "suppressed a group's alert");
-            let (submission, origin) = to_core(s);
             Some(ace_service::GroupSuppressed {
                 key: key.clone(),
                 group_value: s.group_value.clone(),
@@ -1154,12 +1169,8 @@ pub fn run_of(
                 since,
                 until,
                 hit: ace_service::HuntSubmission {
-                    submission,
-                    origin,
-                    dedup_key: s.key.clone(),
                     suppression_key: Some(key.clone()),
-                    group_value: s.group_value.clone(),
-                    events: s.rows.len(),
+                    ..hunt_submission(s)
                 },
             })
         })

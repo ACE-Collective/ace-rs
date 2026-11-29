@@ -76,3 +76,68 @@ fn a_name_picks_one_hunt_or_none() {
     );
     assert_eq!(pick(&hunts, "dns"), Err("unknown hunt dns".to_owned()));
 }
+
+/// Times print as Python's `str()` of an aware datetime does: microseconds, six digits, only when
+/// there are any.
+#[test]
+fn times_print_as_python_s_str() {
+    assert_eq!(
+        python_str(&utc("2026-11-29T10:42:43.442Z")),
+        "2026-11-29 10:42:43.442000+00:00"
+    );
+    assert_eq!(
+        python_str(&utc("2026-11-29T10:42:43Z")),
+        "2026-11-29 10:42:43+00:00"
+    );
+}
+
+/// An observable's line names its display type and value as ace3's `Observable.display_type` and
+/// `display_value` do: each followed by the type or the value it shows, the type's default display
+/// type when the mapping sets none, and the bare type or value when there's neither.
+#[test]
+fn observables_print_as_ace3_s_display_type_and_value() {
+    let observable = |kind: &str, value: &str| {
+        ace_hunt::query::observable::Observable::create(kind, value, false).expect("an observable")
+    };
+    let mut ip = observable("ip", "10.1.2.3");
+    ip.display_type = Some("Source IP".to_owned());
+    assert_eq!(display_type(&ip), "Source IP (ip)");
+    assert_eq!(display_value(&ip), "10.1.2.3");
+    let mut signature = observable("signature_id", "00000000-0000-0000-0000-00000000d001");
+    signature.display_value = Some("a hunt".to_owned());
+    assert_eq!(display_type(&signature), "signature_id");
+    assert_eq!(
+        display_value(&signature),
+        "a hunt (00000000-0000-0000-0000-00000000d001)"
+    );
+    let with_default = ace_results::ObservableKind::all()
+        .iter()
+        .copied()
+        .find(|k| k.default_display_type().is_some())
+        .expect("a type with a default display type");
+    let o = observable(with_default.as_str(), "x");
+    assert_eq!(
+        display_type(&o),
+        format!(
+            "{} ({})",
+            with_default.default_display_type().expect("set"),
+            with_default.as_str()
+        )
+    );
+}
+
+/// Events print as Python's `json.dumps` writes them: past ASCII escaped (`ensure_ascii`), a
+/// character past the BMP as a surrogate pair, with `indent=True` for `--events` and `, ` and `: `
+/// for `--json-dir`'s files.
+#[test]
+fn events_print_as_python_s_json_dumps() {
+    let event = serde_json::json!({"b": "IT工单 → 😀", "a": [1, 2.5, null]});
+    assert_eq!(
+        pretty(&sorted(&event)),
+        "{\n \"a\": [\n  1,\n  2.5,\n  null\n ],\n \"b\": \"IT\\u5de5\\u5355 \\u2192 \\ud83d\\ude00\"\n}"
+    );
+    assert_eq!(
+        python_compact(&sorted(&event)).expect("serializes"),
+        "{\"a\": [1, 2.5, null], \"b\": \"IT\\u5de5\\u5355 \\u2192 \\ud83d\\ude00\"}"
+    );
+}

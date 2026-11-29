@@ -282,7 +282,7 @@ pub use filters::events::{
 pub use filters::{FilterEntry, FilterScreen, FilterValue};
 pub use gate::Holder;
 pub use hunts::{
-    DEDUP_KEY_LIFETIME, GroupSuppressed, HuntRow, HuntRun, HuntState, HuntSubmission,
+    DEDUP_KEY_LIFETIME, GroupSuppressed, HuntFile, HuntRow, HuntRun, HuntState, HuntSubmission,
     HuntValidation, LoadedHuntRow, MAX_SUPPRESSIONS_PAGE, RunRecorded, SUPPRESSION_RETENTION,
     Suppression, SuppressionPage, SuppressionReason,
 };

@@ -19,6 +19,7 @@
 //! - [`idna`] is the idna package's `encode` and `decode` (IDNA 2008).
 //! - [`validators`] is `url`, `email` and `domain`.
 //! - [`tld`] is `get_tld`, with the list the package bundles.
+//! - [`re`] is `re`'s pattern syntax where Rust's `regex` reads it differently.
 //!
 //! Where Python raises, a function returns a [`PyErr`] naming the exception's class, so a caller can
 //! catch what Python's caller catches and let the rest propagate.
@@ -45,6 +46,7 @@ pub mod ipaddress;
 pub mod json;
 pub mod parse;
 pub mod pystr;
+pub mod re;
 pub mod repr;
 pub mod tld;
 pub mod unicodedata;

@@ -13,6 +13,8 @@ autotests = false
 # The clicker module's config file, read as PyYAML's safe_load reads it, and its Splunk web links
 # (`clicker`, PLAN.md 7.4).
 ace-hunt = { path = "../ace-hunt" }
+# Python's re syntax for a mapping's ignored_values
+ace-pycompat = { path = "../ace-pycompat" }
 ace-results = { path = "../ace-results" }
 ace-sdk = { path = "../ace-sdk" }
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }

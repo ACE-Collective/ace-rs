@@ -676,6 +676,7 @@ name = "ace-mod-splunk"
 version = "0.1.0"
 dependencies = [
  "ace-hunt",
+ "ace-pycompat",
  "ace-results",
  "ace-sdk",
  "ace-testkit",
