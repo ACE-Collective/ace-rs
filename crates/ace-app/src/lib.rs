@@ -52,7 +52,7 @@ mod cli;
 pub mod collector;
 mod compare;
 pub mod export;
-mod hunt;
+pub mod hunt;
 pub mod hunter;
 pub mod nrd;
 mod pools;

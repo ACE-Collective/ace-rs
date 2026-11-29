@@ -20,6 +20,9 @@
 //! where ace3 starts a full coverage hunt at the end it stored. ace3's `--submit-alerts HOST` and
 //! `--query-result-file` aren't here yet; its `hunt verify`, `hunt list` and `hunt list-types` are
 //! `ace signatures check` and the `hunt` router's list.
+//!
+//! A site's tests replay its recorded runs through [`describe`] and compare the text with ace3's
+//! output, which has the same form.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
