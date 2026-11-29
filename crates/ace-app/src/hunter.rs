@@ -1279,17 +1279,32 @@ pub(crate) fn prepare(app: &App) -> Result<(HunterConfig, ace_sdk::Overlay, Hunt
         &overlay,
         &ace_pool::secrets::process_env,
     );
-    let mut command_types = app.command_types_for(&overlay, &secrets);
-    app.build_hunt_scripts(&mut command_types, &net::net()?, &config.scripts)
-        .map_err(anyhow::Error::msg)?;
-    // a script's `files:` are read from the signatures checkout, as ace3 stages them from its hunt
-    // repositories
-    command_types
-        .scripts_mut()
-        .set_roots(vec![config.signatures.clone()]);
-    let hunter =
-        Hunter::for_app(config.clone(), &secrets, app, &overlay)?.with_command_types(command_types);
+    let hunter = Hunter::prepared(config.clone(), &secrets, app, &overlay)?;
     Ok((config, overlay, hunter))
+}
+
+impl Hunter {
+    /// The hunter `ace hunter` and `ace hunt execute` run, from `config`, `overlay` and the
+    /// `secrets` they hold: `app`'s hunt types' searches and query sources ([`Hunter::for_app`]),
+    /// its correlation command types on the overlay's connections, and its hunt scripts over the
+    /// hunter's network with the configuration's `scripts` settings, staging their `files:` from the
+    /// signatures checkout. A site's tests build their hunter with it too.
+    pub fn prepared(
+        config: HunterConfig,
+        secrets: &Secrets,
+        app: &App,
+        overlay: &ace_sdk::Overlay,
+    ) -> Result<Hunter> {
+        let mut command_types = app.command_types_for(overlay, secrets);
+        app.build_hunt_scripts(&mut command_types, &net::net()?, &config.scripts)
+            .map_err(anyhow::Error::msg)?;
+        // a script's `files:` are read from the signatures checkout, as ace3 stages them from its
+        // hunt repositories
+        command_types
+            .scripts_mut()
+            .set_roots(vec![config.signatures.clone()]);
+        Ok(Hunter::for_app(config, secrets, app, overlay)?.with_command_types(command_types))
+    }
 }
 
 async fn hunt(app: &App) -> Result<ExitCode> {
