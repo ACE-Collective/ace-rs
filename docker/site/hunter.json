@@ -1,0 +1,5 @@
+{
+  "signatures": "/signatures",
+  "rule_dirs": {"splunk": ["hunts/splunk"]},
+  "instance_type": "DEV"
+}

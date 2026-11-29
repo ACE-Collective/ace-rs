@@ -43,6 +43,23 @@ The site's config is a small YAML overlay, [docker/site/overlay.yaml](docker/sit
 Set `ACE_RS_SITE` to use another directory. Set `ACE_RS_SIGNATURES` to a signatures checkout to
 build YARA rulesets from it.
 
+### Running a hunt by hand
+
+`ace hunt execute TYPE:NAME` runs one hunt of the signatures checkout once, as ace3's does, with
+the hunter's configuration and credentials. It runs whether the hunt is enabled or scheduled for
+this instance or not, prints what it would submit, and writes nothing of the hunt's state. Run it
+in the `hunter` service, which the stack doesn't start:
+
+```bash
+ACE_RS_SIGNATURES=../signatures docker compose run --rm hunter \
+  ace hunt execute splunk:my_hunt -s 11/01/2026:00:00:00 -e 11/01/2026:06:00:00 -d
+```
+
+`-v` prints the events behind each submission, `--json-dir DIR` saves them, and
+`--submit-alerts-local` makes each submission an alert on this stack. The hunter's configuration
+is [docker/site/hunter.json](docker/site/hunter.json) unless `ACE_RS_HUNTER_CONFIG` names another
+file. `docker compose --profile hunter up -d hunter` runs the hunts on their schedules.
+
 ### Running beside ace3
 
 ace-rs's stack can run on the same machine as ace3's:

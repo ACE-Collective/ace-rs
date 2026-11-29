@@ -316,6 +316,49 @@ pub struct Hunter {
     secrets: Vec<String>,
 }
 
+/// What a run that got past its checks runs with.
+#[derive(Clone, Copy)]
+struct Run<'a> {
+    hunt: &'a Hunt,
+    kind: &'a dyn HuntType,
+    search: &'a dyn HuntSearch,
+    state: &'a State,
+    signature_version: &'a str,
+    now: DateTime<Utc>,
+    /// A hand run, which ignores suppression (ace3's `manual_hunt`).
+    manual: bool,
+}
+
+/// The window a hand run searches: from `start`, else the hunt's time range before `now`, to `end`,
+/// else `now`; not moved by the hunt's `offset`, as ace3's hand run isn't.
+pub fn manual_window(
+    config: &ace_hunt::HuntConfig,
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<Window, String> {
+    let range = || {
+        schedule::time_range(config)
+            .ok_or_else(|| format!("hunt {} has no time range", config.name))
+    };
+    let start = match start {
+        Some(start) => start,
+        None => now - range()?,
+    };
+    let end = end.unwrap_or(now);
+    if start >= end {
+        return Err(format!(
+            "the window's start ({start}) isn't before its end ({end})"
+        ));
+    }
+    Ok(Window {
+        target_start: start,
+        target_end: end,
+        start,
+        end,
+    })
+}
+
 /// What one tick did with one hunt.
 #[derive(Debug)]
 pub struct Tick {
@@ -649,6 +692,86 @@ impl Hunter {
             Ok(window) => window,
             Err(e) => return self.failed(tick, config, None, e, now),
         };
+        let run = Run {
+            hunt,
+            kind,
+            search,
+            state,
+            signature_version,
+            now,
+            manual: false,
+        };
+        self.search_and_process(tick, &run, window, stop).await
+    }
+
+    /// Runs `hunt` once by hand, as ace3's `ace hunt execute` does (`manual_hunt`): whether it's
+    /// enabled, its instance types, its frequency and its suppression decide nothing, and it searches
+    /// [`manual_window`] (ace3's `--start-time` and `--end-time`, each defaulting to the hunt's own). The run starts from no state, so a full coverage hunt searches its time
+    /// range too, where ace3 starts from the end it stored; the state the tick ends with is the
+    /// caller's to drop, since a hand run isn't one of the hunt's runs.
+    pub async fn execute(
+        &self,
+        hunt: &Hunt,
+        start: Option<DateTime<Utc>>,
+        end: Option<DateTime<Utc>>,
+        signature_version: &str,
+        now: DateTime<Utc>,
+        stop: &CancellationToken,
+    ) -> Tick {
+        let config = &hunt.config;
+        let state = State::default();
+        let tick = Tick {
+            skipped: None,
+            window: None,
+            search: None,
+            processed: Processed::default(),
+            error: None,
+            state: state.clone(),
+        };
+        let (kind, search) = match self.runner_of(&config.kind) {
+            Ok(runner) => runner,
+            Err(why) => {
+                return Tick {
+                    skipped: Some(why),
+                    ..tick
+                };
+            }
+        };
+        let window = match manual_window(config, start, end, now) {
+            Ok(window) => window,
+            Err(e) => return self.failed(tick, config, None, e, now),
+        };
+        let run = Run {
+            hunt,
+            kind,
+            search,
+            state: &state,
+            signature_version,
+            now,
+            manual: true,
+        };
+        self.search_and_process(tick, &run, window, stop).await
+    }
+
+    /// Searches `window` with the hunt's search, correlates the rows when the hunt says to, and
+    /// turns them into submissions: what a scheduled tick and a hand run both do once they run.
+    async fn search_and_process(
+        &self,
+        mut tick: Tick,
+        run: &Run<'_>,
+        window: Window,
+        stop: &CancellationToken,
+    ) -> Tick {
+        let Run {
+            hunt,
+            kind,
+            search,
+            state,
+            signature_version,
+            now,
+            manual,
+        } = *run;
+        let config = &hunt.config;
         tick.window = Some(window);
         let query_timeout = config
             .query_timeout
@@ -703,7 +826,7 @@ impl Hunter {
             event_time: &event_time,
             valid_type: &valid_type,
             state,
-            manual: false,
+            manual,
             correlated: correlated.as_ref(),
         };
         match query::process(config, &rows, &ctx) {
@@ -1079,7 +1202,7 @@ fn from_service(state: ace_service::HuntState) -> State {
 }
 
 /// The commit the signatures checkout is at, ace3's `signature_version`, or `unknown`.
-fn signature_version(checkout: &Path) -> String {
+pub(crate) fn signature_version(checkout: &Path) -> String {
     let git = checkout.join(".git");
     let head = std::fs::read_to_string(git.join("HEAD")).unwrap_or_default();
     let head = head.trim();
@@ -1118,9 +1241,10 @@ pub fn unknown_types<'c>(app: &App, config: &'c HunterConfig) -> Vec<&'c str> {
         .collect()
 }
 
-async fn hunt(app: &App) -> Result<ExitCode> {
-    use ace_core::db::{Db, DbConfig};
-
+/// The hunter's configuration (`ACE_RS_HUNTER`), the overlay, and the hunter built from them with
+/// the secrets of the connections it takes and no others: what `ace hunter` and `ace hunt execute`
+/// both start from.
+pub(crate) fn prepare(app: &App) -> Result<(HunterConfig, ace_sdk::Overlay, Hunter)> {
     let path =
         std::env::var_os("ACE_RS_HUNTER").context("ACE_RS_HUNTER names no hunter configuration")?;
     let text = std::fs::read_to_string(&path)
@@ -1152,9 +1276,16 @@ async fn hunt(app: &App) -> Result<ExitCode> {
     command_types
         .scripts_mut()
         .set_roots(vec![config.signatures.clone()]);
-    let hunter = Arc::new(
-        Hunter::for_app(config.clone(), &secrets, app, &overlay)?.with_command_types(command_types),
-    );
+    let hunter =
+        Hunter::for_app(config.clone(), &secrets, app, &overlay)?.with_command_types(command_types);
+    Ok((config, overlay, hunter))
+}
+
+async fn hunt(app: &App) -> Result<ExitCode> {
+    use ace_core::db::{Db, DbConfig};
+
+    let (config, overlay, hunter) = prepare(app)?;
+    let hunter = Arc::new(hunter);
 
     let db = Db::connect(&DbConfig::from_env("ace-hunter")?)
         .await

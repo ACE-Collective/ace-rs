@@ -38,6 +38,9 @@ enum Command {
     /// Run the hunts in the signatures checkout on their schedules and submit what they find
     /// (`ACE_RS_HUNTER` names its configuration).
     Hunter,
+    /// Hunts run by hand, with the hunter's configuration (`ACE_RS_HUNTER`) and credentials.
+    #[command(subcommand)]
+    Hunt(crate::hunt::HuntCommand),
     /// Run the collector NAME, which the binary has, until a stop: it reads its source and submits
     /// what it finds, each item once (the overlay's `collectors.NAME`).
     Collect {
@@ -85,8 +88,10 @@ enum Command {
 /// `alert-automation` (`list` and `report`), ace3's. ace-rs's
 /// `svs yara` is ace3's (`validate`, `layout`, `prune`), as are `svs catalog` (`refresh`, `status`) and `svs coverage` (`refresh`, `status`, `snapshot`), and `svs
 /// attack extract` is ace3's `bin/update-attack-catalog`; each is refused like the rest. ace-rs's `signatures check` is new; ace3's `signatures` lists what a node loads (`list`, `locations`) and
-/// builds the Suricata lookup (`build-db`). ace3's other commands (`alert`, `cache`, `cas`,
-/// `company`, `config`, `correlate`, `crash`, `cron`, `encryption`, `event`, `gui`, `hunt`,
+/// builds the Suricata lookup (`build-db`). ace-rs's `hunt execute` is ace3's, refused too; ace3's
+/// other `hunt` subcommands (`verify`, `list`, `list-types`) aren't here. ace3's other commands
+/// (`alert`, `cache`, `cas`, `company`, `config`, `correlate`, `crash`, `cron`, `encryption`,
+/// `event`, `gui`,
 /// `integration`, `js-deobfuscator`, `modules`, `node`, `nrd`, `observables`, `partitions`, `perm`,
 /// `persistence`, `phishkit`, `remediation`, `search`, `service`, `storage`, `submit`, `test`
 /// and `yara-qa`), and those `signatures` subcommands, wait for the steps that bring what they act
@@ -132,6 +137,11 @@ fn refusal(command: &Command) -> (&'static str, &'static str) {
         Command::Serve => ("serve", "it's the service itself, not a command"),
         Command::ServeAi => ("serve-ai", "it's a service of its own, not a command"),
         Command::Hunter => ("hunter", "it's a service of its own, not a command"),
+        Command::Hunt(_) => (
+            "hunt",
+            "it reads a signatures checkout on the node and holds the hunter's credentials, and a \
+             GUI command can open none and holds none",
+        ),
         Command::Collect { .. } => (
             "collect",
             "a collector is a service of its own, not a command",
@@ -184,6 +194,7 @@ pub fn main(app: &App) -> ExitCode {
         Command::Serve => crate::serve::run(app, &mut telemetry),
         Command::ServeAi => crate::serve_ai::run(app, &mut telemetry),
         Command::Hunter => crate::hunter::run(app, &mut telemetry),
+        Command::Hunt(command) => crate::hunt::run(app, command),
         Command::Collect { name } => crate::collector::run(app, &name, &mut telemetry),
         Command::Export { name, once, force } => {
             crate::export::run(app, &name, once, force, &mut telemetry)
@@ -364,6 +375,8 @@ mod tests {
         for line in [
             "serve",
             "serve-ai",
+            "hunter",
+            "hunt execute splunk:my_hunt -s 11/01/2026:00:00:00",
             "collect example",
             "schema export /tmp/x",
             "yara scan --rules /x f",

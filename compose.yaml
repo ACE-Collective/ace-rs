@@ -343,6 +343,49 @@ services:
       start_period: 30s
       retries: 5
 
+  # The hunter (PLAN.md 6.4): the core's image as `ace hunter`, which runs the signatures' hunts on
+  # their schedules, behind the hunter profile, so the stack runs none unless asked
+  # (`docker compose --profile hunter up -d hunter`). Its configuration is ACE_RS_HUNTER_CONFIG on the
+  # host, docker/site/hunter.json by default: the rule directories under ACE_RS_SIGNATURES, mounted
+  # read-only at /signatures, and the instance type DEV, which no hunt the signatures ship names, so
+  # the default runs none of them on their schedules. It holds the credentials of the data sources
+  # the overlay's hunt types and query sources bind, which `ace serve` doesn't.
+  #
+  # A hunt runs by hand in it, as ace3's dev stack runs `ace hunt execute`, whatever its schedule,
+  # enabled and instance types say, and writes nothing of the hunt's state:
+  #   docker compose run --rm hunter ace hunt execute splunk:NAME [-s 11/01/2026:00:00:00] [-d] [-v]
+  # `--submit-alerts-local` makes its submissions alerts on this stack.
+  hunter:
+    image: ace-rs-ace:latest
+    command: ["ace", "hunter"]
+    profiles: [hunter]
+    depends_on:
+      ace:
+        condition: service_healthy
+    environment:
+      ACE_RS_DATABASE_URL: postgres://${ACE_RS_POSTGRES_USER:-ace_rs}:${ACE_RS_POSTGRES_PASSWORD:-ace-rs-dev-password}@postgres:5432/${ACE_RS_POSTGRES_DB:-ace_rs}
+      ACE_RS_BUCKET_ENDPOINT: http://bucket:8333
+      ACE_RS_BUCKET_NAME: ${ACE_RS_BUCKET_NAME:-ace-rs}
+      ACE_RS_BUCKET_REGION: ${ACE_RS_BUCKET_REGION:-us-east-1}
+      ACE_RS_BUCKET_ACCESS_KEY: ${ACE_RS_BUCKET_ACCESS_KEY:-ace-rs-dev}
+      ACE_RS_BUCKET_SECRET_KEY: ${ACE_RS_BUCKET_SECRET_KEY:-ace-rs-dev-secret}
+      ACE_RS_OVERLAY: /etc/ace-rs/overlay.yaml
+      ACE_RS_HUNTER: /etc/ace-rs-hunter/hunter.json
+      # a Splunk instance's password or token, when the overlay's secrets: names this variable for it,
+      # as the lookups service has it; unset, it is empty here and counts as not held
+      ACE_RS_SPLUNK_PASSWORD: ${ACE_RS_SPLUNK_PASSWORD:-}
+      ACE_RS_LOG: ${ACE_RS_LOG:-info}
+      NO_PROXY: localhost,127.0.0.1,postgres,bucket,collector
+      no_proxy: localhost,127.0.0.1,postgres,bucket,collector
+    volumes:
+      - ${ACE_RS_SITE:-./docker/site}:/etc/ace-rs:ro
+      - ${ACE_RS_HUNTER_CONFIG:-./docker/site/hunter.json}:/etc/ace-rs-hunter/hunter.json:ro
+      # read-only: the hunts, and the git HEAD each submission's signature version is read from
+      - ${ACE_RS_SIGNATURES:-./docker/site}:/signatures:ro
+    mem_limit: ${ACE_RS_HUNTER_MEM_LIMIT:-512m}
+    restart: unless-stopped
+    stop_grace_period: 40s
+
   # The parser pool: the email, YARA and other file modules, one contained process per task, as
   # the ace-rs-task user. It leases nothing until the core's first YARA ruleset has loaded.
   parsers:

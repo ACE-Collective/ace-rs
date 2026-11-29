@@ -1127,3 +1127,192 @@ async fn ace_serve_validates_with_splunk_sources_and_no_secrets() {
     let defaults = validation_sources(&App::new(), &splunk_overlay("https://127.0.0.1:1"));
     assert_eq!(defaults.names(), ["splunk"]);
 }
+
+/// The job forms a replay was sent, which hold the search and its window.
+fn job_forms(replay: &HttpReplay) -> Vec<String> {
+    replay
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "POST" && r.url.ends_with("/jobs/"))
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect()
+}
+
+/// `ace hunt execute` (ace3's, `manual_hunt`): a hand run runs a hunt its schedule wouldn't, a
+/// disabled one on a hunter of another instance type, through the same search: without times it
+/// searches what a first scheduled run searches, with the same job form, and makes the same
+/// submissions; with times it searches them. The run starts from no state and its state is the
+/// caller's to drop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hunt_run_by_hand_runs_whatever_its_schedule_says() {
+    let reference: Json = serde_json::from_str(
+        &std::fs::read_to_string(tools().join("reference/query.json"))
+            .expect("make-query-hunts' output"),
+    )
+    .expect("JSON");
+    let instance_type = reference["instance_type"]
+        .as_str()
+        .expect("an instance type");
+    let recorded = &reference["cases"]["plain.yaml"][0];
+    let now = DateTime::parse_from_rfc3339(recorded["now"].as_str().expect("a time"))
+        .expect("a time")
+        .with_timezone(&Utc);
+    let work = tempfile::tempdir().expect("a directory");
+    let hunts = copy_hunts(work.path());
+    let dir = work.path().join("http/plain");
+    recording(
+        &dir,
+        recorded["exchanges"].as_array().expect("its exchanges"),
+    );
+    let mut hunt = ace_hunt::load_hunt(
+        &hunts.join("plain.yaml"),
+        &ace_hunt::types::Splunk::default(),
+        &LoadOptions::default(),
+    )
+    .expect("loads");
+    let stop = CancellationToken::new();
+    let hunter_at = |replay: &HttpReplay, instance_type: &str| {
+        Hunter::new(
+            config(&hunts, instance_type),
+            &secrets(),
+            &splunk_overlay(&replay.local_url("https://127.0.0.1:8089")),
+        )
+        .expect("a hunter")
+        .with_home(work.path().to_owned())
+    };
+
+    let replay = HttpReplay::start(&dir, &[]).await.expect("the replay");
+    let scheduled = hunter_at(&replay, instance_type)
+        .tick(&hunt, &State::default(), "unknown", now, &stop)
+        .await;
+    assert_eq!(
+        (scheduled.skipped.as_deref(), scheduled.error.as_deref()),
+        (None, None)
+    );
+    let scheduled_forms = job_forms(&replay);
+    assert_eq!(scheduled_forms.len(), 1);
+
+    hunt.config.enabled = false;
+    let replay = HttpReplay::start(&dir, &[]).await.expect("the replay");
+    let hunter = hunter_at(&replay, "production");
+    let skipped = hunter
+        .tick(&hunt, &State::default(), "unknown", now, &stop)
+        .await;
+    assert_eq!(skipped.skipped.as_deref(), Some("disabled"));
+    let by_hand = hunter
+        .execute(&hunt, None, None, "unknown", now, &stop)
+        .await;
+    assert_eq!(
+        (by_hand.skipped.as_deref(), by_hand.error.as_deref()),
+        (None, None)
+    );
+    assert_eq!(by_hand.window, scheduled.window);
+    assert_eq!(job_forms(&replay), scheduled_forms);
+    assert!(replay.unmatched().is_empty(), "{:?}", replay.unmatched());
+    let submissions = |tick: &Tick| -> Vec<Json> {
+        tick.processed
+            .submissions
+            .iter()
+            .map(ace_rs_submission)
+            .collect()
+    };
+    assert_eq!(by_hand.processed.submissions.len(), 2);
+    assert_eq!(submissions(&by_hand), submissions(&scheduled));
+
+    // given times, it searches them
+    let (start, end) = (
+        now - chrono::TimeDelta::hours(3),
+        now - chrono::TimeDelta::hours(2),
+    );
+    let replay = HttpReplay::start(&dir, &[]).await.expect("the replay");
+    let given = hunter_at(&replay, "production")
+        .execute(&hunt, Some(start), Some(end), "unknown", now, &stop)
+        .await;
+    assert_eq!(given.error, None);
+    assert_eq!(
+        given.window,
+        Some(Window {
+            target_start: start,
+            target_end: end,
+            start,
+            end,
+        })
+    );
+    let forms = job_forms(&replay);
+    assert_eq!(forms.len(), 1);
+    assert_ne!(forms, scheduled_forms, "the window is in the job's form");
+
+    // ace3's output of the first, with its details and events
+    let mut out = String::new();
+    crate::hunt::describe(&mut out, &by_hand.processed.submissions[0], true, true);
+    let first = out.lines().next().expect("a line");
+    assert_eq!(first, "CORP\\alice signed in from  10.1.2.3 : vpn");
+    assert!(
+        out.contains("\n\t(*) Source IP - 10.1.2.3 - 2026-11-01 11:55:01+00:00 tags [seen:vpn] direc [crawl]\n"),
+        "{out}"
+    );
+    assert!(out.contains("\n\t(+) app:vpn\n"), "{out}");
+    assert!(
+        out.contains(
+            "\n\t🔗 pivot (https://splunk.example.com/search?q=CORP\\alice)[CORP\\alice in splunk]\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "BEGIN EVENTS\n{\n \"_time\": \"2026-11-01T11:55:01.000+00:00\",\n \"app\": \"vpn\",\n"
+        ),
+        "{out}"
+    );
+    assert!(out.ends_with("}\nEND EVENTS\n"), "{out}");
+}
+
+/// A hand run's window: its time range up to now, or the times given, each defaulting to the hunt's
+/// own, and never moved by its `offset`, which moves a scheduled run's. A window that ends before it
+/// starts fails the run.
+#[test]
+fn a_hand_run_s_window_isn_t_offset() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("hunt.yaml");
+    std::fs::write(
+        &path,
+        "rule:\n  uuid: 00000000-0000-0000-0000-00000000c003\n  name: n\n  type: splunk\n  \
+         enabled: true\n  description: d\n  alert_type: a\n  frequency: '00:05:00'\n  \
+         time_range: '00:10:00'\n  offset: '00:05:00'\n  full_coverage: false\n  \
+         use_index_time: true\n  query: index=main\n",
+    )
+    .expect("writes");
+    let hunt = ace_hunt::load_hunt(
+        &path,
+        &ace_hunt::types::Splunk::default(),
+        &LoadOptions::default(),
+    )
+    .expect("loads");
+    let config = &hunt.config;
+    let now = DateTime::parse_from_rfc3339("2026-11-01T12:00:00Z")
+        .expect("a time")
+        .with_timezone(&Utc);
+    let minutes = chrono::TimeDelta::minutes;
+    let scheduled = schedule::window(config, &State::default(), now).expect("a window");
+    assert_eq!(
+        (scheduled.start, scheduled.end),
+        (now - minutes(15), now - minutes(5))
+    );
+    let by_hand = manual_window(config, None, None, now).expect("a window");
+    assert_eq!(
+        by_hand,
+        Window {
+            target_start: now - minutes(10),
+            target_end: now,
+            start: now - minutes(10),
+            end: now,
+        }
+    );
+    let from = manual_window(config, Some(now - minutes(60)), None, now).expect("a window");
+    assert_eq!((from.start, from.end), (now - minutes(60), now));
+    let to = manual_window(config, None, Some(now - minutes(2)), now).expect("a window");
+    assert_eq!((to.start, to.end), (now - minutes(10), now - minutes(2)));
+    let backwards = manual_window(config, None, Some(now - minutes(30)), now)
+        .expect_err("it ends before it starts");
+    assert!(backwards.contains("isn't before its end"), "{backwards}");
+}

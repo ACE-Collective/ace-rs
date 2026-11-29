@@ -5,7 +5,9 @@
 //! reads a hunt's state with [`Service::hunt_state`] before a run, and records the run with
 //! [`Service::record_hunt_run`]: the run's roots and the hunt's new state in one transaction, which
 //! fails with nothing written when the state moved since the run read it. So a run that dies before
-//! its commit leaves its window to the next run, and one that commits isn't run again.
+//! its commit leaves its window to the next run, and one that commits isn't run again. A hunt run by
+//! hand (`ace hunt execute`) submits each root with [`Service::submit_hunt`], which leaves the hunt's
+//! state alone.
 //!
 //! **Suppression records** (PLAN.md 6.5, ace3 #840). ace3 drops a hit two ways, and says so only in
 //! a log line. A grouped hunt with a `suppression` drops a group that alerted less than `suppression`
@@ -444,6 +446,42 @@ impl Service {
                             duplicates: counts.duplicates,
                         })?;
                     Ok(Audited::changed(recorded, change))
+                })
+            })
+            .await
+    }
+
+    /// Creates the root of one submission of a hunt run by hand (`ace hunt execute
+    /// --submit-alerts-local`, ace3's), stamped as the hunt `<kind>/<name>` as a scheduled run's
+    /// roots are. A hand run isn't one of the hunt's runs: the hunt's state, its dedup keys and its
+    /// suppression rows are left as they are, as ace3's hand run leaves its persistence. It needs
+    /// `alert:create`.
+    pub async fn submit_hunt(
+        &self,
+        actor: &Actor,
+        bucket: &Bucket,
+        kind: &str,
+        name: &str,
+        submission: &Submission,
+        origin: &Origin,
+    ) -> Result<Uuid, ServiceError> {
+        let hunt = format!("{kind}/{name}");
+        let hunt = hunt.as_str();
+        self.gate
+            .write(actor, "submit_hunt", &ALERT_CREATE, &|tx| {
+                Box::pin(async move {
+                    let (submitted, change) = crate::submit::submit_in(
+                        tx,
+                        self,
+                        bucket,
+                        actor,
+                        submission,
+                        origin,
+                        &[],
+                        crate::submit::StampedBy::Hunt(hunt),
+                    )
+                    .await?;
+                    Ok(Audited::changed(submitted.uuid, change))
                 })
             })
             .await

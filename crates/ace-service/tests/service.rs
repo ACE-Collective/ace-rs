@@ -1635,6 +1635,7 @@ async fn every_write_function_has_an_audit_test_in_turn() {
         set_detection_expiration_records_its_row(db).await,
         sync_hunts_records_its_row(db).await,
         record_hunt_run_records_its_row(db).await,
+        submit_hunt_records_its_row(db).await,
         validate_hunt_records_its_row(db).await,
         queue_remediations_records_its_row(db).await,
         cancel_remediation_records_its_row(db).await,
@@ -4487,6 +4488,21 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
                     &hunter(),
                     &hunt_bucket,
                     &hunt_run(HuntState::default(), vec![]),
+                )
+                .await
+                .map(|_| ())
+                .expect_err("refused"),
+        ),
+        (
+            "submit_hunt",
+            service
+                .submit_hunt(
+                    &hunter(),
+                    &hunt_bucket,
+                    "splunk",
+                    "hunt",
+                    &hunt_submission().submission,
+                    &hunt_submission().origin,
                 )
                 .await
                 .map(|_| ())
@@ -15115,6 +15131,121 @@ async fn record_hunt_run_records_its_row(db: &Db) -> String {
         }
     );
     row.action
+}
+
+async fn submit_hunt_records_its_row(db: &Db) -> String {
+    let service = service(db);
+    let (bucket, _cache) = bucket(db).await;
+    let hit = hunt_submission();
+    let root = service
+        .submit_hunt(
+            &hunter(),
+            &bucket,
+            "splunk",
+            "hunt",
+            &hit.submission,
+            &hit.origin,
+        )
+        .await
+        .expect("submits");
+    let row = last_audit(db).await;
+    assert_eq!(row.actor, hunter_json());
+    assert_eq!(row.action, "submit_hunt");
+    assert_eq!(row.target, ("root".to_owned(), root.to_string()));
+    row.action
+}
+
+/// A hunt run by hand (`ace hunt execute --submit-alerts-local`) makes its root an alert as a
+/// scheduled run's is, its directives stamped as the hunt's, and leaves the hunt's state, its dedup
+/// keys and its suppression rows as they were, as ace3's hand run leaves its persistence. Only an
+/// actor with `alert:create` submits one.
+#[tokio::test]
+async fn a_hunt_run_by_hand_submits_and_keeps_no_state() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let service = service(db);
+    let (bucket, _cache) = bucket(db).await;
+    let mut hit = hunt_submission();
+    hit.origin.observables[0].directives = vec!["sandbox".to_owned()];
+    let before = service
+        .hunt_state(&hunter(), "splunk", "hunt")
+        .await
+        .expect("reads");
+    let actor = hunter();
+    let submit = || {
+        service.submit_hunt(
+            &actor,
+            &bucket,
+            "splunk",
+            "hunt",
+            &hit.submission,
+            &hit.origin,
+        )
+    };
+    let first = submit().await.expect("submits");
+    // a dedup key keeps nothing out of a hand run, so the same hit submits again
+    let second = submit().await.expect("submits again");
+    assert_ne!(first, second);
+    let (alerted, origin): (Option<chrono::DateTime<chrono::Utc>>, Option<Value>) =
+        sqlx::query_as("SELECT alerted_at, origin FROM analysis.roots WHERE id = $1")
+            .bind(first)
+            .fetch_one(db.pool())
+            .await
+            .expect("the root");
+    assert!(alerted.is_some(), "the hunt's detection makes it an alert");
+    assert_eq!(
+        origin,
+        Some(json!({"alert_type": "hunter - splunk", "queue": "default"}))
+    );
+    let stamped: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT directive, source, added_by FROM analysis.directive_sources WHERE root_id = $1",
+    )
+    .bind(first)
+    .fetch_all(db.pool())
+    .await
+    .expect("the directives' sources");
+    assert_eq!(
+        stamped,
+        [(
+            "sandbox".to_owned(),
+            "hunt".to_owned(),
+            "splunk/hunt".to_owned()
+        )]
+    );
+    assert_eq!(
+        service
+            .hunt_state(&hunter(), "splunk", "hunt")
+            .await
+            .expect("reads"),
+        before
+    );
+    let kept: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM hunts.state), (SELECT count(*) FROM hunts.dedup_keys),
+                (SELECT count(*) FROM hunts.suppressions), (SELECT count(*) FROM hunts.alert_keys)",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("counts");
+    assert_eq!(kept, (0, 0, 0, 0));
+
+    let other = Actor::Internal {
+        id: Component::new("not-the-hunter").expect("valid"),
+    };
+    let roots = root_count(db).await;
+    assert!(matches!(
+        service
+            .submit_hunt(
+                &other,
+                &bucket,
+                "splunk",
+                "hunt",
+                &hit.submission,
+                &hit.origin
+            )
+            .await,
+        Err(ServiceError::PermissionDenied { .. })
+    ));
+    assert_eq!(root_count(db).await, roots);
 }
 
 /// A run's roots and its state commit together, and a run that read a state another run has since
