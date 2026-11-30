@@ -61,25 +61,43 @@ fn set_end(pattern: &str, open: usize) -> Option<usize> {
     p.get(j..)?.iter().position(|&b| b == b']').map(|at| j + at)
 }
 
-/// Whether `c` is in a set's text, as `set` reads it: `!` first negates it, `a-z` is a range (a
-/// reversed one has no members), and every other character is itself.
+/// Whether `c` is in a set's text, as `set` reads it: `!` first negates it, `a-z` is a range, and
+/// every other character is itself. A reversed range has no members, and Python deletes it from the
+/// text before it looks for the `!`, so a `!` that only reversed ranges come before negates the set.
 fn set_matches(stuff: &str, c: char) -> bool {
-    let (negated, body) = match stuff.strip_prefix('!') {
+    let (mut negated, body) = match stuff.strip_prefix('!') {
         Some(body) => (true, body),
         None => (false, stuff),
     };
     let mut rest = body.chars();
     let mut member = false;
+    // nothing kept yet, so a `!` would be first; and whether a reversed range was deleted before it
+    let (mut at_start, mut deleted) = (!negated, false);
     while let Some(lo) = rest.next() {
         let mut ahead = rest.clone();
-        if ahead.next() == Some('-')
-            && let Some(hi) = ahead.next()
-        {
-            member |= (lo..=hi).contains(&c);
+        let hi = match ahead.next() {
+            Some('-') => ahead.next(),
+            _ => None,
+        };
+        if hi.is_some() {
             rest = ahead;
-        } else {
-            member |= lo == c;
         }
+        let bang_first = at_start && deleted && lo == '!';
+        match hi {
+            Some(hi) if lo > hi => {
+                deleted |= at_start;
+                continue;
+            }
+            // `[z-a!-x]` reads as `[^-x]`: the `-` after the `!` is itself
+            Some(hi) if bang_first => {
+                negated = true;
+                member |= c == '-' || c == hi;
+            }
+            Some(hi) => member |= (lo..=hi).contains(&c),
+            None if bang_first => negated = true,
+            None => member |= lo == c,
+        }
+        at_start = false;
     }
     member != negated
 }
@@ -131,21 +149,18 @@ pub fn translate(pattern: &str) -> String {
     out
 }
 
-/// A `[...]` set's text as a Rust class: `!` first negates it, `a-z` is a range (a reversed one
-/// matches nothing, as Python drops it), and every other character is itself.
+/// A `[...]` set's text as a Rust class, read as Python's `translate` reads it: `!` first negates
+/// it, `a-z` is a range, and every other character is itself. Python splits the text into chunks at
+/// the hyphens that make ranges and deletes each reversed range, then looks for the `!`, so a `!`
+/// the deletions leave first negates the set.
 fn set(stuff: &[char]) -> String {
-    if stuff.is_empty() {
+    let chunks = chunks(stuff);
+    match chunks.as_slice() {
         // an empty set never matches
-        return "[^\\s\\S]".to_owned();
+        [only] if only.is_empty() => return "[^\\s\\S]".to_owned(),
+        [only] if only == &['!'] => return ".".to_owned(),
+        _ => {}
     }
-    if stuff == ['!'] {
-        return ".".to_owned();
-    }
-    let (negated, body) = if stuff[0] == '!' {
-        (true, &stuff[1..])
-    } else {
-        (false, stuff)
-    };
     let escape = |c: char| -> String {
         if c.is_alphanumeric() {
             c.to_string()
@@ -153,28 +168,64 @@ fn set(stuff: &[char]) -> String {
             format!("\\x{{{:x}}}", c as u32)
         }
     };
+    let negated = chunks[0].first() == Some(&'!');
     let mut class = String::new();
-    let mut k = 0;
-    while k < body.len() {
-        if k + 2 < body.len() && body[k + 1] == '-' {
-            let (lo, hi) = (body[k], body[k + 2]);
-            if lo <= hi {
-                class.push_str(&format!("{}-{}", escape(lo), escape(hi)));
-            }
-            k += 3;
+    for (n, chunk) in chunks.iter().enumerate() {
+        let chunk = if n == 0 && negated {
+            &chunk[1..]
         } else {
-            class.push_str(&escape(body[k]));
-            k += 1;
+            chunk
+        };
+        if n > 0 {
+            // Python's `[^-x]`: a hyphen straight after the negation is itself
+            if n == 1 && negated && chunks[0].len() == 1 {
+                class.push_str(&escape('-'));
+            } else {
+                class.push('-');
+            }
+        }
+        for &c in chunk {
+            class.push_str(&escape(c));
         }
     }
-    if class.is_empty() {
-        return if negated {
-            ".".to_owned()
-        } else {
-            "[^\\s\\S]".to_owned()
-        };
-    }
     format!("[{}{class}]", if negated { "^" } else { "" })
+}
+
+/// Python's chunks of a set's text: the text between the hyphens that make ranges, with each
+/// reversed range deleted. Every character in a chunk is itself; between two chunks is a range
+/// from the last character of one to the first of the next.
+fn chunks(stuff: &[char]) -> Vec<Vec<char>> {
+    if !stuff.contains(&'-') {
+        return vec![stuff.to_vec()];
+    }
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    // a hyphen first, or straight after a negating `!`, is itself
+    let mut k = if stuff[0] == '!' { 2 } else { 1 };
+    while let Some(at) = stuff
+        .get(k..)
+        .and_then(|s| s.iter().position(|&c| c == '-'))
+    {
+        let hyphen = k + at;
+        chunks.push(stuff[start..hyphen].to_vec());
+        start = hyphen + 1;
+        // the range's high end, and the character after it, start no range
+        k = hyphen + 3;
+    }
+    match chunks.last_mut() {
+        // a hyphen last is itself
+        Some(last) if start == stuff.len() => last.push('-'),
+        _ => chunks.push(stuff[start..].to_vec()),
+    }
+    for k in (1..chunks.len()).rev() {
+        if chunks[k - 1].last() > chunks[k].first() {
+            let next = chunks.remove(k);
+            let prev = &mut chunks[k - 1];
+            prev.pop();
+            prev.extend_from_slice(&next[1..]);
+        }
+    }
+    chunks
 }
 
 #[cfg(test)]
@@ -217,6 +268,47 @@ mod tests {
         assert!(fnmatch("\\", "[\\]") && fnmatch("\\", "\\"));
         // `?` and a set take one character, not one byte
         assert!(fnmatch("é", "?") && fnmatch("é", "[à-ê]") && !fnmatch("é", "[!é]"));
+    }
+
+    #[test]
+    fn a_bang_left_first_by_a_reversed_range_negates_the_set() {
+        // Python deletes a reversed range from the set's text, then reads a `!` left first as the
+        // negation, so `[z-a!y]` is `[^y]`. Each row is what Python 3.14's `fnmatchcase` says.
+        let cases = [
+            ("[z-a!y]", "y", false),
+            ("[z-a!y]", "!", true),
+            ("[z-a!y]", "b", true),
+            ("[[-!!]", "!", true),
+            ("[[-!!]", "b", true),
+            // the `!` was a range's low end, so the `-` after it is a member
+            ("[z-a!-x]", "-", false),
+            ("[z-a!-x]", "x", false),
+            ("[z-a!-x]", "!", true),
+            ("[z-a!-x]", "b", true),
+            // two reversed ranges in a row leave the `!` first
+            ("[z-ay-b!]", "!", true),
+            ("[z-ay-b!]", "b", true),
+            // a reversed range that takes the `!` with it leaves nothing to match
+            ("[z-a!- ]", "!", false),
+            ("[z-a!- ]", "b", false),
+            // a set negated already reads a later `!` as a member
+            ("[!z-a!y]", "!", false),
+            ("[!z-a!y]", "y", false),
+            ("[!z-a!y]", "b", true),
+        ];
+        for (pattern, name, want) in cases {
+            assert_eq!(
+                fnmatch(name, pattern),
+                want,
+                "fnmatch({name:?}, {pattern:?})"
+            );
+            let re = Regex::new(&translate(pattern)).expect(pattern);
+            assert_eq!(
+                re.is_match(name),
+                want,
+                "translate({pattern:?}) on {name:?}"
+            );
+        }
     }
 
     #[test]
