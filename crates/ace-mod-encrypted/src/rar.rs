@@ -117,15 +117,16 @@ pub enum Hash {
 /// password; an error for one rar2john gives no hash for, as ace3 words it.
 pub fn hash(path: &Path) -> Option<Result<Hash, String>> {
     let archive = unrar::Archive::new(path).open_for_listing().ok()?;
-    if archive.has_encrypted_headers() {
-        return Some(Ok(Hash::Headers));
-    }
-    let rar5 = is_rar5(path);
+    let headers = archive.has_encrypted_headers();
     let mut first_encrypted = None;
-    let mut needs_password = false;
+    let mut needs_password = headers;
     let mut cursor = archive;
     let mut index = 0;
+    // an archive whose headers are encrypted lists nothing without the password
     loop {
+        if headers {
+            break;
+        }
         let Ok(Some(header)) = cursor.read_header() else {
             break;
         };
@@ -145,6 +146,29 @@ pub fn hash(path: &Path) -> Option<Result<Hash, String>> {
     if !needs_password {
         return None;
     }
+    // the first 8 bytes decide the format but after an `MZ`, where rar2john searches the whole
+    // file; a RAR4 whose files rar2john picks from (`rar4_best`) is read whole too
+    let mut head = Vec::with_capacity(RAR5_SIGNATURE.len());
+    if let Err(e) = std::fs::File::open(path)
+        .and_then(|f| f.take(RAR5_SIGNATURE.len() as u64).read_to_end(&mut head))
+    {
+        return Some(Err(format!("rar2john failed: {e}")));
+    }
+    let whole = if head.starts_with(b"MZ") || (head.starts_with(RAR4_SIGNATURE) && !headers) {
+        match std::fs::read(path) {
+            Ok(data) => Some(data),
+            Err(e) => return Some(Err(format!("rar2john failed: {e}"))),
+        }
+    } else {
+        None
+    };
+    let rar5 = match rar2john_format(whole.as_deref().unwrap_or(&head)) {
+        Ok(rar5) => rar5,
+        Err(why) => return Some(Err(format!("rar2john failed: {why}"))),
+    };
+    if headers {
+        return Some(Ok(Hash::Headers));
+    }
     let no_hash = || "rar2john failed: no encrypted file it hashes".to_owned();
     if rar5 {
         // rar2john hashes the first encrypted file's check value and stops
@@ -154,7 +178,7 @@ pub fn hash(path: &Path) -> Option<Result<Hash, String>> {
                 .ok_or_else(no_hash),
         );
     }
-    let best = std::fs::read(path).ok().and_then(|data| rar4_best(&data));
+    let best = whole.as_deref().and_then(rar4_best);
     Some(match best {
         None => Err(no_hash()),
         // the line holds the file's packed data in hex
@@ -243,13 +267,49 @@ pub(crate) fn rar4_best(data: &[u8]) -> Option<Rar4File> {
     best
 }
 
-/// RAR5's signature, at the start or after a self-extractor in the first megabyte, where libunrar
-/// looks for one.
-fn is_rar5(path: &Path) -> bool {
-    let mut head = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(1 << 20).read_to_end(&mut head))
-        .is_ok_and(|_| head.windows(8).any(|w| w == b"Rar!\x1a\x07\x01\x00"))
+/// RAR4's signature, as rar2john and rarfile look for it.
+const RAR4_SIGNATURE: &[u8] = b"Rar!\x1a\x07\x00";
+
+/// RAR5's signature, as rar2john and rarfile look for it.
+const RAR5_SIGNATURE: &[u8] = b"Rar!\x1a\x07\x01\x00";
+
+/// Whether rar2john reads the file as RAR5 (true) or RAR4 (false), or why it reads neither, by its
+/// own search (`process_file` and `process_file5` in `src/rar2john.c` of openwall/john's
+/// bleeding-jumbo, which ace3's Dockerfile clones with no branch into `john-1.9.0-jumbo-1`; the
+/// image's checkout is at `ea6b98c0`, and the 1.9.0-Jumbo-1 tag's `process_file5` has neither the
+/// `Not a RAR file` nor the `RE~^` check). `data` is the whole file where it starts `MZ`, and at
+/// least its first 8 bytes otherwise. The search differs from rarfile's and libunrar's: it looks
+/// past the start only after an `MZ`, and then through the whole file, for RAR4's signature first
+/// and RAR5's only where there is none. A file that starts with anything else, such as an image
+/// with a RAR appended, which rarfile opens, is "Not a RAR file" to rar2john, and ace3 gives it
+/// that error.
+fn rar2john_format(data: &[u8]) -> Result<bool, &'static str> {
+    const RAR4: &[u8] = RAR4_SIGNATURE;
+    const RAR5: &[u8] = RAR5_SIGNATURE;
+    const NOT_A_RAR: &str = "not a RAR file";
+    let found = |from: usize, magic: &[u8]| {
+        data.get(from..)
+            .is_some_and(|rest| memchr::memmem::find(rest, magic).is_some())
+    };
+    // rar2john reads the first 7 bytes, then searches the rest
+    if data.len() < RAR4.len() {
+        return Err(NOT_A_RAR);
+    }
+    if data.starts_with(b"RE~^") {
+        return Err("a RAR older than 1.50");
+    }
+    if data.starts_with(RAR4) {
+        return Ok(false);
+    }
+    let sfx = data.starts_with(b"MZ");
+    if sfx && found(RAR4.len(), RAR4) {
+        return Ok(false);
+    }
+    // process_file5 reads the first 8 bytes, then searches the rest after an `MZ`
+    if data.len() >= RAR5.len() && (data.starts_with(RAR5) || (sfx && found(RAR5.len(), RAR5))) {
+        return Ok(true);
+    }
+    Err(NOT_A_RAR)
 }
 
 /// Whether John would take this candidate.
@@ -533,8 +593,8 @@ mod tests {
             let path = dir.path().join(name);
             assert!(libunrar_opens(&path), "{name}");
         }
-        // ace3's analysis of each: an encrypted RAR rarfile opens (is_rar5 reads the first MiB)
-        for name in ["sfx.exe", "image.jpg"] {
+        // ace3 hashes a self-extractor's archive; the image is `an_image_with_a_rar_appended_...`
+        for name in ["sfx.exe", "big_sfx.exe"] {
             assert!(
                 matches!(hash(&dir.path().join(name)), Some(Ok(_))),
                 "{name}"
@@ -616,8 +676,11 @@ mod tests {
         std::fs::write(&path, &data).unwrap();
         assert!(libunrar_opens(&path));
         assert!(!has_rar_signature(&data));
-        // without the declaration, `analyze` would give it a result ace3 doesn't
-        assert!(hash(&path).is_some());
+        // without the declaration, `analyze` would give it a result ace3 doesn't: rar2john's
+        assert_eq!(
+            hash(&path),
+            Some(Err("rar2john failed: a RAR older than 1.50".to_owned()))
+        );
     }
 
     /// With the type step's answer the core queues the module only on a file with the signature;
@@ -659,6 +722,84 @@ mod tests {
                 "{name}: {untyped_run:?}"
             );
         }
+    }
+
+    /// rar2john finds a self-extractor's archive anywhere after its `MZ` stub, and ace3's rarfile
+    /// opens it within the window: a RAR5 after a stub of 1.5 MiB is hashed as RAR5 and cracks.
+    #[test]
+    fn a_rar5_after_a_long_self_extractor_stub_is_hashed_as_rar5() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sfx.exe");
+        let rar5 = std::fs::read(fixture("rar5.rar")).unwrap();
+        std::fs::write(&path, after(b"MZ\x90\x00\x03\x00", 0, 3 << 19, &rar5)).unwrap();
+        let hash = hash(&path).expect("a RAR").expect("a hash");
+        assert_eq!(
+            hash,
+            Hash::File {
+                index: 0,
+                rar5: true
+            }
+        );
+        let later = Instant::now() + Duration::from_secs(60);
+        let found = crack(&path, &hash, &["Rar5Pass".to_owned()], later);
+        assert_eq!(found.as_deref(), Some("Rar5Pass"));
+    }
+
+    /// rarfile opens an encrypted RAR appended to an image, but rar2john looks past the start only
+    /// after an `MZ`, so ace3 gives it `rar2john failed: ! <path>: Not a RAR file` and tries no
+    /// password; here too, in ace-rs's words.
+    #[test]
+    fn an_image_with_a_rar_appended_is_not_a_rar_to_rar2john() {
+        let dir = tempfile::tempdir().unwrap();
+        let jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00";
+        for name in ["rar4.rar", "rar5.rar", "rar5_headers.rar"] {
+            let path = dir.path().join(format!("{name}.jpg"));
+            let rar = std::fs::read(fixture(name)).unwrap();
+            std::fs::write(&path, after(jpeg, b' ', 40_000, &rar)).unwrap();
+            assert!(libunrar_opens(&path), "{name}");
+            assert_eq!(
+                hash(&path),
+                Some(Err("rar2john failed: not a RAR file".to_owned())),
+                "{name}"
+            );
+        }
+    }
+
+    /// rar2john finds a RAR4 after a self-extractor's `MZ` stub, and picks its file by its rule.
+    #[test]
+    fn a_rar4_self_extractor_is_hashed_as_rar4() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sfx.exe");
+        let rar4 = std::fs::read(fixture("rar4.rar")).unwrap();
+        std::fs::write(&path, after(b"MZ\x90\x00\x03\x00", 0, 300_000, &rar4)).unwrap();
+        let hash = hash(&path).expect("a RAR").expect("a hash");
+        assert_eq!(
+            hash,
+            Hash::File {
+                index: 1,
+                rar5: false
+            }
+        );
+        let later = Instant::now() + Duration::from_secs(60);
+        let found = crack(&path, &hash, &["Rar4Pass".to_owned()], later);
+        assert_eq!(found.as_deref(), Some("Rar4Pass"));
+    }
+
+    /// After an `MZ`, rar2john looks for RAR4's signature first, through the whole file, and for
+    /// RAR5's only where there is none: ace3's rar2john took this file as RAR4 and failed on the
+    /// header after the signature.
+    #[test]
+    fn after_an_mz_rar2john_looks_for_rar4_first() {
+        let rar5 = std::fs::read(fixture("rar5.rar")).unwrap();
+        let mut stub = b"MZ\x90\x00\x03\x00".to_vec();
+        stub.resize(1000, 0);
+        stub.extend(RAR4_SIGNATURE);
+        let data = after(&stub, 0, 2000, &rar5);
+        assert_eq!(rar2john_format(&data), Ok(false));
+        assert_eq!(
+            rar2john_format(&after(b"MZ\x90\x00\x03\x00", 0, 2000, &rar5)),
+            Ok(true)
+        );
     }
 
     #[test]
