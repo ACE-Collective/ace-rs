@@ -387,6 +387,7 @@ dependencies = [
  "cbc",
  "cipher",
  "md-5",
+ "memchr",
  "rc4",
  "schemars 1.2.3",
  "serde",
