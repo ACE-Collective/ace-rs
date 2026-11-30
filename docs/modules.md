@@ -39,7 +39,7 @@ PLAN.md decisions 23 and 25. A module that declares what it takes (`Module::take
 | `extracted_rtf_analyzer` | `rtfole` added it; file_type has a result |
 | `file_hash_analyzer` | not empty; file_type has a result; no `ignore_pattern` matches the path on ace3's node, and no `ignore_mime_type` file_type's mime type |
 | `har_extraction` | not empty; the type has ace3's HAR header (`^\s*\{\s*"log"\s*:` in the first 4096 bytes) |
-| `hidden_mime` | not empty; no `original_email` and not named `email.rfc822`; file_type doesn't call it `message/rfc822` or an email; the type isn't a packet capture; `RE_BOUNDARY` matches within the first 2 MiB + 64 bytes (the type test `has_mime_boundary`, PLAN.md decision 75) |
+| `hidden_mime` | not empty; no `original_email` and not named `email.rfc822`; file_type doesn't call it `message/rfc822` or an email; the type isn't a packet capture; `RE_BOUNDARY` matches the file, when it is no larger than 2 MiB + 64 bytes, or the file is larger (the type test `has_mime_boundary`, PLAN.md decisions 75 and 76) |
 | `html_js_extraction` | not empty; named as HTML or MHTML (lowered), or else not tagged `type=script.javascript` and file_type's mime type is an HTML one |
 | `java_class_decompiler` | not empty; the type is a Java class file (`CAFEBABE` at the start) |
 | `javascript_deobfuscation` | tagged `type=script.javascript` or named `.js` (whether file_type gave the tag reads the bytes, and stays) |
@@ -1624,7 +1624,7 @@ In the config's order. ace-rs is the crate a ported module is in.
 ### hidden_mime
 
 - **Section**: `analysis_module_hidden_mime`, class `HiddenMIMEAnalyzer` in `saq/modules/file_analysis/mime.py`, enabled by default.
-- **ace-rs**: ported in `ace-mod-office`. It parses with `ace-mod-oletools`' port of Python's feed parser, raising `RecursionError` past 970 nested multiparts, as ace3 does since `5ca91195` (971 before it). It writes at most 499 files. Its packet capture test is its declaration, from the file's type (*What a module takes*). So is its search for a boundary's header, to a bound: the type test `has_mime_boundary` searches the first 2 MiB + 64 bytes, so the module is queued only on a file with a header there, and declines a larger file whose first header lies past them, where ace3 searches all of it (PLAN.md decision 75). `analyze` still searches the whole file.
+- **ace-rs**: ported in `ace-mod-office`. It parses with `ace-mod-oletools`' port of Python's feed parser, raising `RecursionError` past 970 nested multiparts, as ace3 does since `5ca91195` (971 before it). It writes at most 499 files. Its packet capture test is its declaration, from the file's type (*What a module takes*). So is its search for a boundary's header, within a bound: the type test `has_mime_boundary` searches a file of up to 2 MiB + 64 bytes and takes any larger one unread, so the module is queued only on a file with a header or one past the bound, where `analyze` searches the whole file as ace3 does, and declines nothing ace3 would analyze (PLAN.md decisions 75 and 76).
 - **Pool**: parser. MIME parsing of an attacker's file.
 - **Step**: done.
 - **Does**: Searches a non-email, non-pcap file for a 'content-type: ... boundary=' header and parses the MIME body from there with the stdlib email parser, writing each decoded part.

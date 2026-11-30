@@ -10,18 +10,17 @@
 //! The parser is `ace-mod-oletools`' port of Python's feed parser, with the stock header pattern,
 //! raising `RecursionError` where ace3's does.
 //!
-//! Which files it takes is a type test, `has_mime_boundary`, `RE_BOUNDARY`'s search of the first
-//! `TypeTest::BOUND` bytes, which the type step makes on every file, so the core queues the module
-//! only on a file with a boundary's header there (or one it couldn't type, which `analyze` searches
-//! as before). No mime type or description could stand in: the header is found in octet-stream
-//! `.doc` files, PDFs, and text and HTML files. The search stays in `analyze`, which reads the
-//! whole file, as ace3 does.
+//! Which files it takes is a type test, `has_mime_boundary`, which the type step makes on every
+//! file: `RE_BOUNDARY`'s search of a file no larger than `TypeTest::BOUND`, and true, unread, on
+//! any larger one (PLAN.md decision 76), so the core queues the module only on a file with a
+//! boundary's header or one past the bound (or one it couldn't type), and the module's own search
+//! decides. No mime type or description could stand in: the header is found in octet-stream `.doc`
+//! files, PDFs, and text and HTML files. The search stays in `analyze`, which reads the whole file,
+//! as ace3 does.
 //!
 //! Where ace-rs departs: ace3's root takes at most 500 files, the file itself one of them, so this
 //! writes at most 499. ace3 names each part by its path on its node,
-//! `<root>/files/<file>.mime/extracted-<n>`; this names it by its path in the alert. A file whose
-//! first header lies past the bound is declined, where ace3 searches the whole file (PLAN.md
-//! decision 75, `tests/differences.md`).
+//! `<root>/files/<file>.mime/extracted-<n>`; this names it by its path in the alert.
 
 use ace_mod_oletools::pyemail::{self, Setup};
 use ace_results::types::file_type::FileTypeAnalysis;
@@ -51,11 +50,12 @@ const ROOT_DEPTH: usize = 23;
 
 pub struct HiddenMimeAnalyzer;
 
-/// Whether `RE_BOUNDARY` matches within the first `TypeTest::BOUND` bytes: false only where
-/// `mime_bytes` finds no header there, so on a file no longer than the bound, only where the module
-/// declines.
+/// Whether the module may find a boundary's header: false only for a file no larger than
+/// `TypeTest::BOUND` that `RE_BOUNDARY` doesn't match, where `mime_bytes` finds none and the module
+/// declines. A larger file is true unread, since its header may lie past the bound, where ace3's
+/// search of the whole file reaches (PLAN.md decision 76).
 pub fn has_mime_boundary(data: &[u8]) -> bool {
-    RE_BOUNDARY.is_match(TypeTest::bounded(data))
+    data.len() > TypeTest::BOUND || RE_BOUNDARY.is_match(data)
 }
 
 /// `has_mime_boundary` as a type test, for `hidden_mime`.
@@ -150,7 +150,7 @@ impl Module for HiddenMimeAnalyzer {
                     .negated(),
                 "a packet capture",
             )
-            // `RE_BOUNDARY`'s search, to the type test's bound (PLAN.md decision 75)
+            // `RE_BOUNDARY`'s search of a file within the type test's bound (PLAN.md decision 76)
             .and(
                 Condition::type_fact(TypeFact::test(&HAS_MIME_BOUNDARY)),
                 "no MIME boundary header",
@@ -319,8 +319,7 @@ mod tests {
     }
 
     /// The issue's point: where the test is false, `analyze` finds no boundary and declines. Over
-    /// every file of the sample set and the fixtures, none longer than the bound, where the test
-    /// searches what `analyze` does.
+    /// every file of the sample set and the fixtures, none longer than the bound.
     #[test]
     fn the_module_declines_where_the_test_is_false() {
         let files = ace_testkit::sample_and_fixture_files();
@@ -337,17 +336,20 @@ mod tests {
         assert!(declined > 400, "{declined} files without a boundary");
     }
 
-    /// The test searches the first `TypeTest::BOUND` bytes: a header whose value's first byte is the
-    /// last byte of the bound holds, and one a byte later doesn't, though `analyze`, which searches
-    /// the whole file, would take it (`tests/differences.md`).
+    /// The test searches a file of up to `TypeTest::BOUND` bytes and takes every larger one, so a
+    /// header past the bound, which `analyze`'s search of the whole file finds, as ace3's does, is
+    /// never declined.
     #[test]
-    fn the_test_stops_at_the_bound() {
+    fn the_test_takes_every_file_past_the_bound() {
         let header = b"Content-Type: multipart/mixed; boundary=b";
         let inside = ending_at(TypeTest::BOUND, header);
         assert!(has_mime_boundary(&inside));
+        assert!(!has_mime_boundary(&vec![0; TypeTest::BOUND]));
+        // one byte more is past the bound: taken unread, and the module finds the header
         let past = ending_at(TypeTest::BOUND + 1, header);
-        assert!(!has_mime_boundary(&past));
+        assert!(has_mime_boundary(&past));
         assert!(mime_bytes(&past).is_some());
+        assert!(has_mime_boundary(&vec![0; TypeTest::BOUND + 1]));
         // the header holds wherever it starts, as `RE_BOUNDARY`'s search does
         assert!(has_mime_boundary(
             b"x\x00\xffCONTENT-TYPE\n :\tboundary \n=\"b\""
@@ -367,7 +369,13 @@ mod tests {
         let untyped = ace_testkit::Harness::<HiddenMimeAnalyzer>::new().unwrap();
         let hidden =
             b"junk\nContent-Type: multipart/mixed; boundary=\"b\"\n\n--b\n\nhidden\n--b--\n";
+        // its header starts past the bound, where ace3's search of the whole file finds it
+        let late = ending_at(TypeTest::BOUND + hidden.len() + 100, hidden);
         for harness in [&typed, &untyped] {
+            let run = harness
+                .run_parser(harness.file_bytes("late.txt", &late, &[]).unwrap())
+                .unwrap();
+            assert!(matches!(run, Outcome::Done(_)), "{run:?}");
             for name in [
                 "ace-rs/office/hidden_mime.bin",
                 "ace3/pdf/718148a5712c1fec7b50acc89eee2aa0",
@@ -405,16 +413,17 @@ mod tests {
         }
     }
 
-    /// The timing PLAN.md decision 75 records, which only a release build measures fairly:
+    /// The timing PLAN.md decisions 75 and 76 record, which only a release build measures fairly:
     /// `docker compose exec -T dev cargo test --release --locked -p ace-mod-office --lib
     /// hidden_mime::tests::time_the_type_test -- --ignored --nocapture`.
     #[test]
     #[ignore = "a measurement, run by hand"]
     fn time_the_type_test() {
+        // a larger file is taken unread, so the most the test searches is a file of the bound
         ace_testkit::time_type_test(
             &HAS_MIME_BOUNDARY,
             ace_mod_files::file_type::type_of,
-            8 << 20,
+            TypeTest::BOUND,
         );
     }
 
