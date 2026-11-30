@@ -131,6 +131,7 @@ impl<C: Category> Module for PcapCategoryAnalyzer<C> {
     };
     type Output = C::Output;
     type Settings = PcapSettings;
+    const TYPE_TESTS: &'static [&'static ace_sdk::takes::TypeTest] = crate::CAPTURE_TESTS;
 
     fn init(_: &PcapSettings) -> Result<Self, ModuleError> {
         Ok(PcapCategoryAnalyzer(PhantomData))

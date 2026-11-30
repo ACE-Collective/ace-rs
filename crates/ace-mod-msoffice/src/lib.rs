@@ -442,7 +442,11 @@ mod tests {
     }
 
     /// The type step's OLE fact, which is all the declaration reads.
-    fn typed(_: &str, local: &Path) -> Option<ace_results::types::file_type::TypeFacts> {
+    fn typed(
+        _: &str,
+        local: &Path,
+        _: &[&ace_sdk::takes::TypeTest],
+    ) -> Option<ace_results::types::file_type::TypeFacts> {
         let data = std::fs::read(local).ok()?;
         Some(ace_results::types::file_type::TypeFacts {
             is_ole_file: ace_mod_oletools::ole::has_magic(&data),

@@ -40,7 +40,7 @@ use ace_results::{
     AnalysisType, Detection, NewObservable, ObservableKind, RelationshipKind, ResultEnvelope,
 };
 use ace_sdk::observable_rules::names_a_host;
-use ace_sdk::takes::{Case, Condition, Takes, Text, TypeFact};
+use ace_sdk::takes::{Case, Condition, Takes, Text, TypeFact, TypeTest};
 use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, TaskContext};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -257,6 +257,7 @@ impl Module for XmlBinaryAnalyzer {
     const INPUTS: &'static [ObservableKind] = &[ObservableKind::File];
     type Output = XmlBinaryDataAnalysis;
     type Settings = ();
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&ace_mod_files::checks::HAS_XML_MARKER];
 
     fn init(_: &()) -> Result<Self, ModuleError> {
         Ok(XmlBinaryAnalyzer)
@@ -265,7 +266,7 @@ impl Module for XmlBinaryAnalyzer {
     fn takes(_: &()) -> Takes {
         // `<?xml` in the first KiB, which the type step tests (PLAN.md decision 25)
         Takes::everything().and(
-            Condition::type_fact(TypeFact::HasXmlMarker),
+            Condition::type_fact(TypeFact::test(&ace_mod_files::checks::HAS_XML_MARKER)),
             "not an XML document",
         )
     }
@@ -370,6 +371,7 @@ impl Module for XmlPlainTextAnalyzer {
     const READS_RELATED_TAGS: bool = true;
     type Output = XmlPlainTextAnalysis;
     type Settings = XmlPlainTextSettings;
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&ace_mod_files::checks::HAS_XML_MARKER];
 
     fn init(_: &XmlPlainTextSettings) -> Result<Self, ModuleError> {
         Ok(XmlPlainTextAnalyzer)
@@ -383,7 +385,7 @@ impl Module for XmlPlainTextAnalyzer {
             )
             .and(Condition::at_most(settings.maximum_size), "too large")
             .and(
-                Condition::type_fact(TypeFact::HasXmlMarker),
+                Condition::type_fact(TypeFact::test(&ace_mod_files::checks::HAS_XML_MARKER)),
                 "not an XML document",
             )
             .and(

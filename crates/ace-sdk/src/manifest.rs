@@ -143,6 +143,8 @@ pub struct Manifest {
     pub tools: &'static [&'static str],
     /// The scanners the module sends its observable through (`Module::SCANNERS`).
     pub scanners: &'static [&'static str],
+    /// The tests of a file's first bytes its declaration reads (`Module::TYPE_TESTS`).
+    pub type_tests: &'static [&'static crate::takes::TypeTest],
     /// The module's opt-in to the analysis cache (`Module::CACHE`).
     pub cache: Option<crate::cache::Cache>,
     settings_schema: fn() -> Schema,
@@ -244,6 +246,7 @@ impl Manifest {
             stores_results: M::STORES_RESULTS,
             tools: M::TOOLS,
             scanners: M::SCANNERS,
+            type_tests: M::TYPE_TESTS,
             cache: M::CACHE,
             settings_schema: settings_schema::<M::Settings>,
             check_settings: check_settings::<M::Settings>,
@@ -265,7 +268,8 @@ impl Manifest {
     /// what its lease carries: a rule on a dependency's result needs the dependency in
     /// `DEPENDS_ON`, and a lookup's rules can read a file's path but not its size, mime type or
     /// `yara_meta`, which only a parser's lease carries with the bytes, and a lookup's that reads its
-    /// input file (`Module::READS_INPUT_FILE`, PLAN.md decision 45). Otherwise the pool would decline on a fact
+    /// input file (`Module::READS_INPUT_FILE`, PLAN.md decision 45), and a rule on a type test needs
+    /// the test in `TYPE_TESTS`. Otherwise the pool would decline on a fact
     /// its task lacks where the core took it. Which modules added the observable, whether it came
     /// with the submission and the root's mode come in the lease's gate for the declaration alone
     /// (`wire::Gate`), whatever the module's `analyze` reads.
@@ -279,6 +283,15 @@ impl Manifest {
             .find(|m| !self.depends_on.contains(&m.as_str()))
         {
             return refuse(format!("{module}'s result, which isn't in DEPENDS_ON"));
+        }
+        if let Some(test) = reads
+            .type_tests
+            .iter()
+            .find(|name| !self.type_tests.iter().any(|t| t.name == name.as_str()))
+        {
+            return refuse(format!(
+                "the type test {test}, which isn't in TYPE_TESTS, so the type step doesn't make it"
+            ));
         }
         if reads.file_record && self.kind == ModuleKind::Lookup && !self.reads_input_file {
             return refuse(
@@ -376,6 +389,7 @@ impl Manifest {
             "writes": self.writes.iter().map(|w| w.name).collect::<Vec<_>>(),
             "tools": self.tools,
             "scanners": self.scanners,
+            "type_tests": self.type_tests.iter().map(|t| t.name).collect::<Vec<_>>(),
             "required_directives": self.required_directives,
             "required_directives_by_kind": self
                 .required_directives_by_kind
@@ -1015,6 +1029,56 @@ mod tests {
             .expect("its lease carries the record");
         let reads = takes.reads();
         assert!(reads.file_record && reads.file_type);
+    }
+
+    static IS_TEXT: crate::takes::TypeTest = crate::takes::TypeTest {
+        name: "is_text",
+        test: |data| data.is_ascii(),
+    };
+
+    /// A parser that declares on the type test `is_text`, listing it in `TYPE_TESTS` or not.
+    struct OnTest<const LISTS: bool>;
+
+    impl<const LISTS: bool> Module for OnTest<LISTS> {
+        const NAME: &'static str = "on_test";
+        const INPUTS: &'static [ObservableKind] = &[ObservableKind::File];
+        const TYPE_TESTS: &'static [&'static crate::takes::TypeTest] =
+            if LISTS { &[&IS_TEXT] } else { &[] };
+        type Output = crate::example::LineStats;
+        type Settings = DeclaringSettings;
+        fn init(_: &DeclaringSettings) -> Result<Self, crate::ModuleError> {
+            Ok(OnTest)
+        }
+        fn takes(_: &DeclaringSettings) -> Takes {
+            Takes::everything().and(
+                crate::takes::Condition::type_fact(crate::takes::TypeFact::test(&IS_TEXT)),
+                "not text",
+            )
+        }
+    }
+
+    impl<const LISTS: bool> crate::Parser for OnTest<LISTS> {
+        fn analyze(
+            &self,
+            _: &crate::TaskContext<DeclaringSettings>,
+        ) -> Result<crate::Outcome<crate::example::LineStats>, crate::ModuleError> {
+            Ok(crate::Outcome::Skipped(String::new()))
+        }
+    }
+
+    /// The type step makes only the tests the binary's modules list, so a declaration on a test its
+    /// module doesn't list would read a test no type holds.
+    #[test]
+    fn a_declaration_reads_only_the_type_tests_its_module_lists() {
+        let refused = Manifest::parser::<OnTest<false>>().declaration(None);
+        assert!(
+            matches!(&refused, Err(DeclarationError::Unread("on_test", why)) if why.contains("is_text")),
+            "{refused:?}"
+        );
+        let listed = Manifest::parser::<OnTest<true>>();
+        let takes = listed.declaration(None).expect("listed");
+        assert_eq!(takes.reads().type_tests, ["is_text"]);
+        assert_eq!(listed.describe()["type_tests"], json!(["is_text"]));
     }
 
     /// A cacheable lookup that depends on a module whose result only its declaration reads, and

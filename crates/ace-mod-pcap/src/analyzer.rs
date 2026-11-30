@@ -91,6 +91,7 @@ impl Module for PcapAnalyzer {
     };
     type Output = PcapAnalysis;
     type Settings = ();
+    const TYPE_TESTS: &'static [&'static ace_sdk::takes::TypeTest] = crate::CAPTURE_TESTS;
 
     fn init(_: &()) -> Result<Self, ModuleError> {
         Ok(PcapAnalyzer)

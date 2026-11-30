@@ -99,7 +99,7 @@ fn the_type_steps_description_finds_what_libmagic_finds() {
     let mut found = 0;
     for (path, class) in cases {
         let name = path.file_name().and_then(|n| n.to_str()).expect("a name");
-        let facts = ace_mod_files::file_type::type_of(name, path)
+        let facts = ace_mod_files::file_type::type_of(name, path, &[])
             .unwrap_or_else(|| panic!("{}: the type step typed nothing", path.display()));
         let description = facts.description.to_lowercase();
         assert!(

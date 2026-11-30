@@ -72,25 +72,25 @@
 //! (`ace_mod_files::checks`, libmagic's description), and a check that is that function on the
 //! same bytes, or that function and the file's name as ace3's `is_pdf_file` and
 //! `is_office_document` are, is `Condition::Type`. Besides file_type's own checks the type holds the
-//! first-byte tests of modules that declare on them: `IsPcapFile` (ace3's `is_pcap_file`),
-//! `HasOnenoteHeader` (the bytes' half of `is_onenote_file`, whose `.one` half is
-//! `Condition::Name`), `IsJavaClassFile`, `HasXmlMarker` (`<?xml` in the first KiB),
-//! `IsEpsFile`, `IsEncodedScript` (`#@~^`), `HasHarHeader`, `IsImage` (Pillow's `Image.open`, the ocr
-//! and qrcode modules' test) and `IsKeylogFile` (ace3's `is_keylog_file`, tls_keylog's test of the
-//! first 4096 bytes). Each is the module's own test, not
-//! libmagic's answer, whose rules differ at the edges (a byte-order mark before `<?xml`, pcapng's
-//! byte order). A module whose test of the first bytes is none of these adds one: a field of
-//! `TypeFacts`, its column in `store.file_types` with a migration, the test in
-//! `ace_mod_files::checks` called by the type step, and a `TypeFact`; the type step then makes it on
-//! every file it types, so it must be cheap. One that needs a parse of its own (a format's structure)
-//! stays in `analyze`. A file's role, what the module that wrote it made it, is `Condition::Role`.
+//! first-byte tests of modules that declare on them, each a `TypeTest`: a name and the function of
+//! the bytes, defined by the crate that owns the test, as `ace_mod_files::checks` defines ace3's
+//! `is_pcap_file`, `is_keylog_file` and the rest. Each is the module's own test, not libmagic's
+//! answer, whose rules differ at the edges (a byte-order mark before `<?xml`, pcapng's byte order).
+//! A module that reads one lists it in `Module::TYPE_TESTS` and declares on it with
+//! `TypeFact::test`; a module whose test of the first bytes none of them states defines one the same
+//! way, in its own crate or a site's. The type step then makes every test a binary's modules list on
+//! every file it types (`install_type_tests`), so it must be cheap, and a type kept from before a
+//! test was added is typed again where the core next needs it (`ace_core::type_step::kept`), with no
+//! migration. One that needs a parse of its own (a format's structure) stays in `analyze`. A file's role, what the module that wrote it made it, is `Condition::Role`.
 //! Part of a check can move when the part declines on its own, as the email module's "file_type
 //! calls it an email or it has `original_email`", or `binary_file_analyzer`'s RTF fact, `\rt` or
 //! `{\rt`, for its `{\rt`. The core types a file only where something reads its type, so a
 //! declaration that reads it (`Reads::file_type`) is what makes a file be typed in a mode without
 //! file_type. A rule that reads a dependency's result needs the dependency in `DEPENDS_ON`; a
 //! lookup's rules can read a file's path but not its size, type, role or `yara_meta`, which only a
-//! parser's lease carries, and a lookup's that reads its input file (`Module::READS_INPUT_FILE`). A pool refuses to start with a declaration that breaks these, and
+//! parser's lease carries, and a lookup's that reads its input file (`Module::READS_INPUT_FILE`); a
+//! rule on a type test needs the test in `TYPE_TESTS`. A pool refuses to start with a declaration
+//! that breaks these, and
 //! `ace_app::App::modules_with_unusable_declarations` lists them for a binary's test.
 //!
 //! ```text
@@ -334,35 +334,20 @@ pub enum TypeFact {
     /// What ace3's file_type tags `script.javascript`: the mime type or the name says JavaScript and
     /// node parses it with a keyword in it.
     IsJavascript,
-    /// ace3's `is_pcap_file`: a pcap magic number, or a pcapng section header with its byte-order
-    /// magic (`checks::is_pcap_file`).
-    IsPcapFile,
-    /// OneNote's header GUID in the first 16 bytes, the bytes' part of ace3's `is_onenote_file`
-    /// (`checks::has_onenote_header`); its other part, a `.one` name, is `Condition::Name`.
-    HasOnenoteHeader,
-    /// `CAFEBABE` at the start, ace3's `is_java_class_file` (`checks::is_java_class_file`).
-    IsJavaClassFile,
-    /// `<?xml` in the first 1024 bytes (`checks::has_xml_marker`).
-    HasXmlMarker,
-    /// The EPS binary header or `%!PS-Adobe-` at the start, ace3's `_is_eps`
-    /// (`checks::is_eps_file`).
-    IsEpsFile,
-    /// `#@~^` at the start (`checks::is_encoded_script`).
-    IsEncodedScript,
-    /// ace3's `is_har_header` on the first 4096 bytes (`checks::has_har_header`).
-    HasHarHeader,
-    /// Pillow would open it, by its first 1024 bytes: the test ace3's ocr and qrcode modules make
-    /// before anything else (`ace_mod_files::pillow`).
-    IsImage,
-    /// ace3's `is_keylog_file` on the first 4096 bytes: ASCII, and the first lines, comments and
-    /// blank lines aside, are TLS key log lines (`checks::is_keylog_file`).
-    IsKeylogFile,
+    /// A module's first-byte test, by its name (`TypeTest`, `TypeFact::test`): unknown where the
+    /// type lacks it.
+    Test(String),
 }
 
 impl TypeFact {
-    /// Its value for a file at `path` with these facts.
-    pub fn of(&self, facts: &TypeFacts, path: &str) -> bool {
-        match self {
+    /// The fact that `test` held on the file's first bytes.
+    pub fn test(test: &TypeTest) -> TypeFact {
+        TypeFact::Test(test.name.to_owned())
+    }
+
+    /// Its value for a file at `path` with these facts, None for a test they lack.
+    pub fn of(&self, facts: &TypeFacts, path: &str) -> Option<bool> {
+        Some(match self {
             TypeFact::Description(text) => text.matches(&facts.description),
             TypeFact::IsOleFile => facts.is_ole_file,
             TypeFact::IsRtfFile => facts.is_rtf_file,
@@ -376,17 +361,69 @@ impl TypeFact {
             TypeFact::IsEmailFile => facts.is_email_file,
             TypeFact::IsOfficeDocument => facts.is_office_document(path),
             TypeFact::IsJavascript => facts.is_javascript(path),
-            TypeFact::IsPcapFile => facts.is_pcap_file,
-            TypeFact::HasOnenoteHeader => facts.has_onenote_header,
-            TypeFact::IsJavaClassFile => facts.is_java_class_file,
-            TypeFact::HasXmlMarker => facts.has_xml_marker,
-            TypeFact::IsEpsFile => facts.is_eps_file,
-            TypeFact::IsEncodedScript => facts.is_encoded_script,
-            TypeFact::HasHarHeader => facts.has_har_header,
-            TypeFact::IsImage => facts.is_image,
-            TypeFact::IsKeylogFile => facts.is_keylog_file,
+            TypeFact::Test(name) => return facts.tests.get(name).copied(),
+        })
+    }
+}
+
+/// A module's test of a file's first bytes, which the type step makes on every file it types and
+/// keeps among its type (`TypeFacts::tests`), so the module's declaration can read it
+/// (`TypeFact::test`) and the core queues no task the test would decline. The crate that owns the
+/// test defines it as a `static`, and each module that reads it lists it in `Module::TYPE_TESTS`.
+/// `test` gets the whole file and reads only the part its module read, and must be cheap: it runs
+/// on every file typed.
+pub struct TypeTest {
+    /// Its name in the type, which no other test of a binary shares.
+    pub name: &'static str,
+    pub test: fn(&[u8]) -> bool,
+}
+
+impl fmt::Debug for TypeTest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypeTest")
+            .field("name", &self.name)
+            .finish()
+    }
+}
+
+/// The type tests of every module a binary links (`Module::TYPE_TESTS`), which its type step makes.
+static TYPE_TESTS: std::sync::OnceLock<Vec<&'static TypeTest>> = std::sync::OnceLock::new();
+
+/// Two different type tests with one name, which a binary can't hold: the type keeps one answer
+/// for each name.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("two type tests are named {0}")]
+pub struct TypeTestClash(pub &'static str);
+
+/// The type tests `tests` names, each once, in name order; an error for two different tests (two
+/// statics) with one name.
+pub fn type_tests_of(
+    tests: impl IntoIterator<Item = &'static TypeTest>,
+) -> Result<Vec<&'static TypeTest>, TypeTestClash> {
+    let mut by_name: BTreeMap<&'static str, &'static TypeTest> = BTreeMap::new();
+    for test in tests {
+        match by_name.insert(test.name, test) {
+            Some(other) if !std::ptr::eq(other, test) => return Err(TypeTestClash(test.name)),
+            _ => {}
         }
     }
+    Ok(by_name.into_values().collect())
+}
+
+/// Makes `tests` this process's type tests, which `installed_type_tests` returns; a binary does
+/// this once, from its modules' lists, before it types a file. A second call keeps the first's.
+pub fn install_type_tests(
+    tests: impl IntoIterator<Item = &'static TypeTest>,
+) -> Result<(), TypeTestClash> {
+    let tests = type_tests_of(tests)?;
+    // a second install, as a test that starts two binaries' worth in one process, keeps the first
+    let _kept = TYPE_TESTS.get_or_init(|| tests);
+    Ok(())
+}
+
+/// This process's type tests (`install_type_tests`); none before a binary installs them.
+pub fn installed_type_tests() -> &'static [&'static TypeTest] {
+    TYPE_TESTS.get().map_or(&[], Vec::as_slice)
 }
 
 /// What a field of a dependency's result must be.
@@ -500,6 +537,8 @@ pub struct Reads {
     /// A file's type (`Condition::Type`, `Condition::Mime`): the core types a file only where
     /// something reads its type (`ace_core::type_step`).
     pub file_type: bool,
+    /// The type tests it reads (`TypeFact::Test`), by name.
+    pub type_tests: Vec<String>,
     /// The modules whose results it reads.
     pub results: Vec<String>,
     /// How the files it names came into the root (`Condition::HashesOnlyFilesFrom`), which only
@@ -544,6 +583,8 @@ impl Takes {
         }
         reads.results.sort();
         reads.results.dedup();
+        reads.type_tests.sort();
+        reads.type_tests.dedup();
         reads
     }
 
@@ -665,7 +706,7 @@ impl Condition {
                 (!unknown).then_some(false)
             }
             Condition::Not(inner) => inner.value(facts).map(|v| !v),
-            Condition::Mime(text) => type_value(facts, |t, _| text.matches(&t.mime)),
+            Condition::Mime(text) => type_value(facts, |t, _| Some(text.matches(&t.mime))),
             Condition::Type(fact) => type_value(facts, |t, path| fact.of(t, path)),
             Condition::HashesOnlyFilesFrom { module, except } => {
                 let files: Vec<&str> = facts
@@ -762,6 +803,9 @@ impl Condition {
             Condition::Mime(_) | Condition::Type(_) => {
                 reads.file_record = true;
                 reads.file_type = true;
+                if let Condition::Type(TypeFact::Test(name)) = self {
+                    reads.type_tests.push(name.clone());
+                }
             }
             Condition::Role(_) | Condition::YaraMeta { .. } | Condition::Size { .. } => {
                 reads.file_record = true;
@@ -845,10 +889,10 @@ impl fmt::Display for Takes {
 }
 
 /// A condition on a file's type: false for an observable that isn't a file, unknown for a file
-/// whose type is.
-fn type_value(facts: &Facts<'_>, of: impl Fn(&TypeFacts, &str) -> bool) -> Option<bool> {
+/// whose type is, or whose type lacks the test it reads.
+fn type_value(facts: &Facts<'_>, of: impl Fn(&TypeFacts, &str) -> Option<bool>) -> Option<bool> {
     match facts.file {
-        Some(file) => file.facts.map(|t| of(t, file.path)),
+        Some(file) => file.facts.and_then(|t| of(t, file.path)),
         None => Some(false),
     }
 }
@@ -872,6 +916,31 @@ pub fn splitext(name: &str) -> (&str, &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    static STARTS_WITH_X: TypeTest = TypeTest {
+        name: "starts_with_x",
+        test: |data| data.starts_with(b"x"),
+    };
+    static ALSO_X: TypeTest = TypeTest {
+        name: "starts_with_x",
+        test: |data| data.first() == Some(&b'x'),
+    };
+    static ENDS_WITH_X: TypeTest = TypeTest {
+        name: "ends_with_x",
+        test: |data| data.ends_with(b"x"),
+    };
+
+    #[test]
+    fn a_binary_s_type_tests_are_one_per_name() {
+        let tests =
+            type_tests_of([&STARTS_WITH_X, &ENDS_WITH_X, &STARTS_WITH_X]).expect("one each");
+        let names: Vec<&str> = tests.iter().map(|t| t.name).collect();
+        assert_eq!(names, ["ends_with_x", "starts_with_x"]);
+        assert_eq!(
+            type_tests_of([&STARTS_WITH_X, &ALSO_X]).unwrap_err(),
+            TypeTestClash("starts_with_x")
+        );
+    }
 
     fn file_facts<'a>(
         path: &'a str,
@@ -1058,6 +1127,22 @@ mod tests {
         };
         assert!(!is_pdf.holds(&parsed));
         assert!(Condition::type_fact(TypeFact::HasPdfMarker).holds(&parsed));
+        // a type test is unknown where the type lacks it, and read where it has it
+        let x = Condition::type_fact(TypeFact::test(&STARTS_WITH_X));
+        assert_eq!(x.value(&parsed), None);
+        assert!(x.holds(&parsed) && x.clone().negated().holds(&parsed));
+        let mut tested = pdf.clone();
+        tested.tests.insert(STARTS_WITH_X.name.to_owned(), false);
+        let tested_file = FileFacts {
+            facts: Some(&tested),
+            ..parsed.file.expect("a file")
+        };
+        let tested_facts = Facts {
+            file: Some(tested_file),
+            ..parsed
+        };
+        assert_eq!(x.value(&tested_facts), Some(false));
+        assert!(x.clone().negated().holds(&tested_facts));
         // a type condition on something that isn't a file is false, as other file conditions are
         let fqdn = Facts {
             kind: ObservableKind::Fqdn,
@@ -1391,6 +1476,10 @@ mod tests {
                     Condition::result_true("file_type", "is_x509"),
                 ]),
                 "x",
+            )
+            .and(
+                Condition::type_fact(TypeFact::test(&STARTS_WITH_X)).negated(),
+                "an x",
             );
         assert_eq!(
             takes.reads(),
@@ -1399,8 +1488,9 @@ mod tests {
                 directive_sources: false,
                 at_root: false,
                 mode: true,
-                file_record: false,
-                file_type: false,
+                file_record: true,
+                file_type: true,
+                type_tests: vec!["starts_with_x".to_owned()],
                 results: vec!["file_type".to_owned()],
                 file_origins: false,
             }

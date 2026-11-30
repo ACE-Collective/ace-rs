@@ -1034,13 +1034,19 @@ impl App {
 
     /// Each module whose declaration of what it takes, on its default settings, names a fact its
     /// lease wouldn't carry (`Manifest::declaration`), with why. A pool refuses such a module when
-    /// it starts; a binary's own test keeps this empty.
+    /// it starts; a binary's own test keeps this empty. Two different type tests with one name are
+    /// listed too, which the binary refuses to start with.
     pub fn modules_with_unusable_declarations(&self) -> Vec<String> {
-        self.registry()
+        let mut unusable: Vec<String> = self
+            .registry()
             .manifests()
             .iter()
             .filter_map(|m| m.declaration(None).err().map(|e| e.to_string()))
-            .collect()
+            .collect();
+        if let Err(clash) = ace_sdk::takes::type_tests_of(self.type_tests()) {
+            unusable.push(clash.to_string());
+        }
+        unusable
     }
 
     /// Each module that opts into the analysis cache (`Module::CACHE`) whose task reads what its key
@@ -1150,7 +1156,22 @@ impl App {
         ace_results::install_roles(&self.file_roles).map_err(|e| {
             eprintln!("the binary's file roles: {e}");
             ExitCode::from(2)
+        })?;
+        // every module's, as the type step makes them for modules in other pools too
+        ace_sdk::takes::install_type_tests(self.type_tests()).map_err(|e| {
+            eprintln!("the binary's type tests: {e}");
+            ExitCode::from(2)
         })
+    }
+
+    /// The type tests every module of every pool lists (`Module::TYPE_TESTS`), which the binary
+    /// installs for its type step.
+    pub fn type_tests(&self) -> Vec<&'static ace_sdk::takes::TypeTest> {
+        self.registry()
+            .manifests()
+            .iter()
+            .flat_map(|m| m.type_tests.iter().copied())
+            .collect()
     }
 
     /// Every parser pool's tools.
@@ -1776,6 +1797,51 @@ mod tests {
             std::collections::BTreeMap::from([("nope".to_owned(), serde_json::json!({}))]);
         let mut types = ace_hunt::correlate::command::CommandTypes::new();
         assert!(app.build_hunt_scripts(&mut types, &net, &unknown).is_err());
+    }
+
+    static STARTS_WITH_X: ace_sdk::takes::TypeTest = ace_sdk::takes::TypeTest {
+        name: "test_starts_with_x",
+        test: |data| data.starts_with(b"x"),
+    };
+
+    /// A lookup in a pool of its own that reads its input file and lists a type test, which the
+    /// type step, in a parser pool, must make for it.
+    struct ListsATest;
+
+    impl ace_sdk::Module for ListsATest {
+        const NAME: &'static str = "test_lists_a_test";
+        const INPUTS: &'static [ace_results::ObservableKind] = &[ace_results::ObservableKind::File];
+        const READS_INPUT_FILE: bool = true;
+        const TYPE_TESTS: &'static [&'static ace_sdk::takes::TypeTest] = &[&STARTS_WITH_X];
+        type Output = ace_sdk::example::LineStats;
+        type Settings = ();
+        fn init(_: &()) -> Result<Self, ace_sdk::ModuleError> {
+            Ok(ListsATest)
+        }
+    }
+
+    impl ace_sdk::Lookup for ListsATest {
+        const TCP_PORTS: &'static [u16] = &[];
+        async fn analyze(
+            &self,
+            _: &ace_sdk::TaskContext<()>,
+        ) -> Result<ace_sdk::Outcome<ace_sdk::example::LineStats>, ace_sdk::ModuleError> {
+            Ok(ace_sdk::Outcome::Skipped(String::new()))
+        }
+    }
+
+    /// PLAN.md decision 25: a binary installs, as it starts, the type tests of every module of every
+    /// pool, which its type step makes. The install is the process's, so this test makes it itself
+    /// (nextest gives each test a process).
+    #[test]
+    fn a_binary_installs_every_pool_s_type_tests() {
+        let app = base().add_to_lookup_pool("lookups", |pool| pool.module::<ListsATest>());
+        assert!(app.install_types().is_ok());
+        let installed: Vec<&str> = ace_sdk::takes::installed_type_tests()
+            .iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(installed, ["test_starts_with_x"]);
     }
 
     fn base() -> App {

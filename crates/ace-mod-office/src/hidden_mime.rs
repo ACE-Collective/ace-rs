@@ -18,7 +18,7 @@ use ace_mod_oletools::pyemail::{self, Setup};
 use ace_results::types::file_type::FileTypeAnalysis;
 use ace_results::types::office::HiddenMimeAnalysis;
 use ace_results::{AnalysisType, ObservableKind, ResultEnvelope};
-use ace_sdk::takes::{Condition, Takes, Text, TypeFact};
+use ace_sdk::takes::{Condition, Takes, Text, TypeFact, TypeTest};
 use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, TaskContext};
 use regex::bytes::Regex;
 use std::sync::LazyLock;
@@ -94,6 +94,7 @@ impl Module for HiddenMimeAnalyzer {
     const DEPENDS_ON: &'static [&'static str] = &[FileTypeAnalysis::MODULE];
     type Output = HiddenMimeAnalysis;
     type Settings = ();
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&ace_mod_files::checks::IS_PCAP_FILE];
 
     fn init(_: &()) -> Result<Self, ModuleError> {
         Ok(HiddenMimeAnalyzer)
@@ -122,7 +123,8 @@ impl Module for HiddenMimeAnalyzer {
             )
             // ace3's `is_pcap_file`, from the file's type (PLAN.md decision 25)
             .and(
-                Condition::type_fact(TypeFact::IsPcapFile).negated(),
+                Condition::type_fact(TypeFact::test(&ace_mod_files::checks::IS_PCAP_FILE))
+                    .negated(),
                 "a packet capture",
             )
     }

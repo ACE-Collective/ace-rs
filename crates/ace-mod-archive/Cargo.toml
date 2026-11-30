@@ -10,6 +10,8 @@ publish.workspace = true
 autotests = false
 
 [dependencies]
+# the type test its declaration reads (ace_mod_files::checks), and the type step for its tests
+ace-mod-files = { path = "../ace-mod-files" }
 ace-results = { path = "../ace-results" }
 ace-sdk = { path = "../ace-sdk" }
 # Microsoft cabinets, which ace3 opens with 7z: stored, MSZIP and LZX folders, in one thread.
@@ -28,8 +30,6 @@ unrar = "0.5.8"
 zip = { version = "9.2.2", default-features = false, features = ["aes-crypto", "bzip2", "deflate-flate2", "deflate64", "lzma", "ppmd", "xz"] }
 
 [dev-dependencies]
-# the type step's answer for a harness's files (PLAN.md decision 25)
-ace-mod-files = { path = "../ace-mod-files" }
 ace-testkit = { path = "../ace-testkit" }
 serde_json = "1.0.154"
 

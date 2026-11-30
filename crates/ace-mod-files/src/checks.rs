@@ -5,6 +5,7 @@
 //! gives the same answer.
 
 use ace_mod_oletools::pyzip::ZipFile;
+use ace_sdk::takes::TypeTest;
 
 pub use ace_results::types::file_type::{KNOWN_OFFICE_EXTENSIONS, is_office_ext};
 
@@ -294,6 +295,47 @@ pub fn is_email_file(data: &[u8]) -> bool {
 fn is_py_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c | 0x1c..=0x1f)
 }
+
+/// `is_pcap_file` as a type test, for the pcap modules and those that leave captures to them.
+pub static IS_PCAP_FILE: TypeTest = TypeTest {
+    name: "is_pcap_file",
+    test: is_pcap_file,
+};
+/// `has_onenote_header` as a type test, for the OneNote module.
+pub static HAS_ONENOTE_HEADER: TypeTest = TypeTest {
+    name: "has_onenote_header",
+    test: has_onenote_header,
+};
+/// `is_java_class_file` as a type test, for the Java class module.
+pub static IS_JAVA_CLASS_FILE: TypeTest = TypeTest {
+    name: "is_java_class_file",
+    test: is_java_class_file,
+};
+/// `has_xml_marker` as a type test, for ace3's two XML modules.
+pub static HAS_XML_MARKER: TypeTest = TypeTest {
+    name: "has_xml_marker",
+    test: has_xml_marker,
+};
+/// `is_eps_file` as a type test, for `binary_file_analyzer`.
+pub static IS_EPS_FILE: TypeTest = TypeTest {
+    name: "is_eps_file",
+    test: is_eps_file,
+};
+/// `is_encoded_script` as a type test, for `microsoft_script_encoding_analysis`.
+pub static IS_ENCODED_SCRIPT: TypeTest = TypeTest {
+    name: "is_encoded_script",
+    test: is_encoded_script,
+};
+/// `has_har_header` as a type test, for `har_extraction`.
+pub static HAS_HAR_HEADER: TypeTest = TypeTest {
+    name: "has_har_header",
+    test: has_har_header,
+};
+/// `is_keylog_file` as a type test, for `tls_keylog`.
+pub static IS_KEYLOG_FILE: TypeTest = TypeTest {
+    name: "is_keylog_file",
+    test: is_keylog_file,
+};
 
 #[cfg(test)]
 mod tests {

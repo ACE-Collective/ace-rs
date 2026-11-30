@@ -23,7 +23,7 @@ PLAN.md decisions 23 and 25. A module that declares what it takes (`Module::take
 | Module | Rules, in order |
 |---|---|
 | `active_mime`, `dhash`, `html_data_url_extraction` | not an empty file |
-| `qrcode` | not an empty file, and an image Pillow opens (`is_image`, migration 0073) or a PDF (`is_pdf_file`), as ace3's 2026-06-25 consult gate |
+| `qrcode` | not an empty file, and an image Pillow opens (the type test `is_image`) or a PDF (`is_pdf_file`), as ace3's 2026-06-25 consult gate |
 | `archive` | the path doesn't contain `email.rfc822`; the type isn't a packet capture (ace3's `is_pcap_file`); the type's mime type, lowered, doesn't start with an `excluded_mime_types` entry, lowered; the type isn't an OLE file |
 | `binary_file_analyzer` | not empty; the type is an RTF file, or EPS (`C5D0D3C6` or `%!PS-Adobe-` at the start) with `.doc` in the path (the module keeps its stricter `{\rt`, which the type's RTF fact, `\rt` or `{\rt`, contains) |
 | `de4dot`, `ilspy` | the type is a PE file whose description, lowered, has `.net assembly` |
@@ -55,7 +55,7 @@ PLAN.md decisions 23 and 25. A module that declares what it takes (`Module::take
 | `phishkit_analyzer` | a file has `render` or `type=email.attachment`, the root is in correlation mode, the file isn't empty, and its extension, lowered, or its type's mime type (file_type's) is one the settings render (a URL's checks stay) |
 | `rtfole` | not an empty file; the type is an RTF file |
 | `site_tagger` | the observable's type is one the settings' rows are for |
-| `tls_keylog` | at most `max_keylog_size` (10 MiB); the type is a TLS key log: ace3's `is_keylog_file`, the first 4096 bytes ASCII and their first lines, up to five, key log lines (`is_keylog_file`, migration 0095) |
+| `tls_keylog` | at most `max_keylog_size` (10 MiB); the type is a TLS key log: ace3's `is_keylog_file`, the first 4096 bytes ASCII and their first lines, up to five, key log lines (the type test `is_keylog_file`) |
 | `upx` | the type is a PE file |
 | `vbscript_analyzer` | not empty; the path ends in `.vbs`, ASCII letters in either case |
 | `x509_analyzer` | file_type has a result that calls it a certificate |

@@ -20,9 +20,10 @@
 //! for the path and then ends the step in the core, without a pool (`Api::leased`). And the row must
 //! answer what that path asks (`answers`): the JavaScript check, the one fact that isn't the bytes'
 //! alone, is made only where the mime type or the name says JavaScript, so a row kept from another
-//! name may lack it, and then the step runs and adds it. A failed step keeps no row, so the next
-//! root types the bytes again. A row from before migration 0070 lacks seven facts, one from before
-//! 0073 its `is_image` and one from before 0095 its `is_keylog_file`, and is no type.
+//! name may lack it, and then the step runs and adds it. The row must also hold every type test the
+//! catalog's modules read (`ace_sdk::takes::TypeTest`, `Catalog::type_tests`): one kept before a
+//! module added a test lacks it, so the step runs and makes it, and a row from before migration 0096
+//! lacks them all. A failed step keeps no row, so the next root types the bytes again.
 //!
 //! **Its end.** The step's output is the file's `TypeFacts`, kept once per sha256 in
 //! `store.file_types` (`store_facts`), not a result in the tree. However the step ends, with facts,
@@ -46,6 +47,7 @@ use ace_results::types::file_type::{FileTypeAnalysis, TypeFacts, asks_about_java
 use ace_results::{ObservableAdditions, YaraMeta};
 use serde_json::Value;
 use sqlx::PgExecutor;
+use sqlx::types::Json;
 use uuid::Uuid;
 
 use crate::db::{DbError, Tx};
@@ -53,11 +55,10 @@ use crate::tree::{self, ObservableId};
 
 pub use crate::queue::TYPE_STEP;
 
-/// A row of `store.file_types` as `TypeFacts`; `$flag` reads each of the seven columns migration
-/// 0070 added, 0073's `is_image` and 0095's `is_keylog_file`, which a row typed before them has
-/// NULL.
+/// A row of `store.file_types` as `TypeFacts`. A row typed before migration 0096 has no `tests`,
+/// which lacks every test.
 macro_rules! facts_from_row {
-    ($row:expr, $flag:expr) => {
+    ($row:expr) => {
         TypeFacts {
             description: $row.description,
             mime: $row.mime,
@@ -70,15 +71,7 @@ macro_rules! facts_from_row {
             is_x509: $row.is_x509,
             is_lnk_file: $row.is_lnk_file,
             is_email_file: $row.is_email_file,
-            is_pcap_file: $flag($row.is_pcap_file),
-            has_onenote_header: $flag($row.has_onenote_header),
-            is_java_class_file: $flag($row.is_java_class_file),
-            has_xml_marker: $flag($row.has_xml_marker),
-            is_eps_file: $flag($row.is_eps_file),
-            is_encoded_script: $flag($row.is_encoded_script),
-            has_har_header: $flag($row.has_har_header),
-            is_image: $flag($row.is_image),
-            is_keylog_file: $flag($row.is_keylog_file),
+            tests: $row.tests.map(|tests| tests.0).unwrap_or_default(),
             javascript: $row.javascript,
         }
     };
@@ -90,24 +83,15 @@ pub async fn store_facts(tx: &mut Tx<'_>, sha256: &str, facts: &TypeFacts) -> Re
     sqlx::query!(
         "INSERT INTO store.file_types AS t
              (sha256, description, mime, is_ole_file, is_rtf_file, has_pdf_marker, is_pe_file,
-              is_zip_file, is_jar_file, is_x509, is_lnk_file, is_email_file, is_pcap_file,
-              has_onenote_header, is_java_class_file, has_xml_marker, is_eps_file,
-              is_encoded_script, has_har_header, is_image, is_keylog_file, javascript)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                 $19, $20, $21, $22)
+              is_zip_file, is_jar_file, is_x509, is_lnk_file, is_email_file, tests, javascript)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          ON CONFLICT (sha256) DO UPDATE SET
              description = EXCLUDED.description, mime = EXCLUDED.mime,
              is_ole_file = EXCLUDED.is_ole_file, is_rtf_file = EXCLUDED.is_rtf_file,
              has_pdf_marker = EXCLUDED.has_pdf_marker, is_pe_file = EXCLUDED.is_pe_file,
              is_zip_file = EXCLUDED.is_zip_file, is_jar_file = EXCLUDED.is_jar_file,
              is_x509 = EXCLUDED.is_x509, is_lnk_file = EXCLUDED.is_lnk_file,
-             is_email_file = EXCLUDED.is_email_file, is_pcap_file = EXCLUDED.is_pcap_file,
-             has_onenote_header = EXCLUDED.has_onenote_header,
-             is_java_class_file = EXCLUDED.is_java_class_file,
-             has_xml_marker = EXCLUDED.has_xml_marker, is_eps_file = EXCLUDED.is_eps_file,
-             is_encoded_script = EXCLUDED.is_encoded_script,
-             has_har_header = EXCLUDED.has_har_header, is_image = EXCLUDED.is_image,
-             is_keylog_file = EXCLUDED.is_keylog_file,
+             is_email_file = EXCLUDED.is_email_file, tests = EXCLUDED.tests,
              javascript = COALESCE(EXCLUDED.javascript, t.javascript),
              typed_at = now()",
         sha256,
@@ -122,15 +106,7 @@ pub async fn store_facts(tx: &mut Tx<'_>, sha256: &str, facts: &TypeFacts) -> Re
         facts.is_x509,
         facts.is_lnk_file,
         facts.is_email_file,
-        facts.is_pcap_file,
-        facts.has_onenote_header,
-        facts.is_java_class_file,
-        facts.has_xml_marker,
-        facts.is_eps_file,
-        facts.is_encoded_script,
-        facts.has_har_header,
-        facts.is_image,
-        facts.is_keylog_file,
+        Json(&facts.tests) as _,
         facts.javascript,
     )
     .execute(tx.conn())
@@ -138,9 +114,9 @@ pub async fn store_facts(tx: &mut Tx<'_>, sha256: &str, facts: &TypeFacts) -> Re
     Ok(())
 }
 
-/// The facts kept for each of these sha256s that has them. A row the type step wrote before
-/// migration 0070 lacks seven of them, one from before 0073 `is_image` and one from before 0095
-/// `is_keylog_file`, and is left out: its file's type is unknown until it is typed again.
+/// The facts kept for each of these sha256s that has them. A type test a row lacks, because no
+/// module that typed it read the test, is unknown to a declaration that reads it
+/// (`ace_sdk::takes::TypeFact::Test`).
 pub async fn facts_of<'e>(
     executor: impl PgExecutor<'e>,
     sha256s: &[String],
@@ -148,31 +124,16 @@ pub async fn facts_of<'e>(
     let rows = sqlx::query!(
         r#"SELECT sha256, description, mime, is_ole_file, is_rtf_file, has_pdf_marker, is_pe_file,
                   is_zip_file, is_jar_file, is_x509, is_lnk_file, is_email_file,
-                  is_pcap_file AS "is_pcap_file!", has_onenote_header AS "has_onenote_header!",
-                  is_java_class_file AS "is_java_class_file!",
-                  has_xml_marker AS "has_xml_marker!", is_eps_file AS "is_eps_file!",
-                  is_encoded_script AS "is_encoded_script!",
-                  has_har_header AS "has_har_header!", is_image AS "is_image!",
-                  is_keylog_file AS "is_keylog_file!", javascript
+                  tests AS "tests: Json<BTreeMap<String, bool>>", javascript
            FROM store.file_types
-           WHERE sha256 = ANY($1)
-             AND is_pcap_file IS NOT NULL AND has_onenote_header IS NOT NULL
-             AND is_java_class_file IS NOT NULL AND has_xml_marker IS NOT NULL
-             AND is_eps_file IS NOT NULL AND is_encoded_script IS NOT NULL
-             AND has_har_header IS NOT NULL AND is_image IS NOT NULL
-             AND is_keylog_file IS NOT NULL"#,
+           WHERE sha256 = ANY($1)"#,
         sha256s,
     )
     .fetch_all(executor)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|row| {
-            (
-                row.sha256.clone(),
-                facts_from_row!(row, std::convert::identity),
-            )
-        })
+        .map(|row| (row.sha256.clone(), facts_from_row!(row)))
         .collect())
 }
 
@@ -186,46 +147,39 @@ pub async fn facts_for<'e>(
         .remove(sha256))
 }
 
-/// Whether the facts kept for a file answer everything its analysis path asks of them, so the
-/// file needs no type step of its own (PLAN.md decision 25). Every fact is the bytes' alone but
-/// the JavaScript check, which the type step makes only where the mime type or the name it typed
-/// the file under says JavaScript, as ace3 gates node: kept from a name that didn't, it is
-/// unknown, and a path that does needs the step.
-pub fn answers(facts: &TypeFacts, path: &str) -> bool {
-    facts.javascript.is_some() || !asks_about_javascript(path, &facts.mime)
+/// Whether the facts kept for a file answer everything its analysis path asks of them and hold
+/// every one of `tests` (the catalog's, `Catalog::type_tests`), so the file needs no type step of
+/// its own (PLAN.md decision 25). A type kept before a module listed a test, or before migration
+/// 0096, lacks it, and the step then runs and makes it. Every fact is the bytes' alone but the
+/// JavaScript check, which the type step makes only where the mime type or the name it typed the
+/// file under says JavaScript, as ace3 gates node: kept from a name that didn't, it is unknown, and
+/// a path that does needs the step.
+pub fn answers(facts: &TypeFacts, path: &str, tests: &[String]) -> bool {
+    tests.iter().all(|test| facts.tests.contains_key(test))
+        && (facts.javascript.is_some() || !asks_about_javascript(path, &facts.mime))
 }
 
 /// The files of `root` among `observables` whose type needs no step of their own: the path each is
 /// analyzed under is settled (`tree::choose_analysis_file`), and the type kept for its bytes, from
-/// whichever root typed them, answers what that path asks (`answers`). One indexed lookup of
-/// `store.file_types` by sha256; the core reads no bytes.
+/// whichever root typed them, answers what that path asks and holds every one of `tests`
+/// (`answers`). One indexed lookup of `store.file_types` by sha256; the core reads no bytes.
 pub async fn kept<'e>(
     executor: impl PgExecutor<'e>,
     root: Uuid,
     observables: &[ObservableId],
+    tests: &[String],
 ) -> Result<BTreeMap<ObservableId, Typed>, DbError> {
     let ids: Vec<i64> = observables.iter().map(|id| id.0).collect();
     let rows = sqlx::query!(
         r#"SELECT DISTINCT ON (o.id) o.id AS "id: ObservableId", f.path,
                   t.description, t.mime, t.is_ole_file, t.is_rtf_file, t.has_pdf_marker,
                   t.is_pe_file, t.is_zip_file, t.is_jar_file, t.is_x509, t.is_lnk_file,
-                  t.is_email_file, t.is_pcap_file AS "is_pcap_file!",
-                  t.has_onenote_header AS "has_onenote_header!",
-                  t.is_java_class_file AS "is_java_class_file!",
-                  t.has_xml_marker AS "has_xml_marker!", t.is_eps_file AS "is_eps_file!",
-                  t.is_encoded_script AS "is_encoded_script!",
-                  t.has_har_header AS "has_har_header!", t.is_image AS "is_image!",
-                  t.is_keylog_file AS "is_keylog_file!", t.javascript
+                  t.is_email_file, t.tests AS "tests: Json<BTreeMap<String, bool>>", t.javascript
            FROM analysis.observables o
            JOIN analysis.files f
                 ON f.root_id = o.root_id AND f.observable_id = o.id AND f.analyzed
            JOIN store.file_types t ON t.sha256 = o.value
            WHERE o.root_id = $1 AND o.id = ANY($2) AND o.type = 'file'
-             AND t.is_pcap_file IS NOT NULL AND t.has_onenote_header IS NOT NULL
-             AND t.is_java_class_file IS NOT NULL AND t.has_xml_marker IS NOT NULL
-             AND t.is_eps_file IS NOT NULL AND t.is_encoded_script IS NOT NULL
-             AND t.has_har_header IS NOT NULL AND t.is_image IS NOT NULL
-             AND t.is_keylog_file IS NOT NULL
            ORDER BY o.id, f.path COLLATE "C""#,
         root,
         &ids,
@@ -237,11 +191,11 @@ pub async fn kept<'e>(
         .map(|row| {
             let typed = Typed {
                 path: row.path.clone(),
-                facts: facts_from_row!(row, std::convert::identity),
+                facts: facts_from_row!(row),
             };
             (row.id, typed)
         })
-        .filter(|(_, typed)| answers(&typed.facts, &typed.path))
+        .filter(|(_, typed)| answers(&typed.facts, &typed.path, tests))
         .collect())
 }
 
@@ -277,9 +231,8 @@ pub async fn results_of<'e>(
         r#"SELECT o.id AS "id: ObservableId", f.path AS "path!",
                   t.description, t.mime, t.is_ole_file, t.is_rtf_file, t.has_pdf_marker,
                   t.is_pe_file, t.is_zip_file, t.is_jar_file, t.is_x509, t.is_lnk_file,
-                  t.is_email_file, t.is_pcap_file, t.has_onenote_header, t.is_java_class_file,
-                  t.has_xml_marker, t.is_eps_file, t.is_encoded_script, t.has_har_header,
-                  t.is_image, t.is_keylog_file, t.javascript
+                  t.is_email_file, t.tests AS "tests: Json<BTreeMap<String, bool>>",
+                  t.javascript
            FROM analysis.observables o
            JOIN store.file_types t ON t.sha256 = o.value
            JOIN LATERAL (
@@ -301,8 +254,7 @@ pub async fn results_of<'e>(
                 row.id,
                 Typed {
                     path: row.path.clone(),
-                    // ace3's result reads none of the flags migrations 0070, 0073 and 0095 added
-                    facts: facts_from_row!(row, |flag: Option<bool>| flag.unwrap_or(false)),
+                    facts: facts_from_row!(row),
                 },
             )
         })

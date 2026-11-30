@@ -6892,12 +6892,20 @@ async fn a_request_that_outlasts_its_leases_answers_only_with_tasks_it_holds() {
     assert_eq!(owned, 3);
 }
 
-/// `file_type`'s stand-in: the core ends it itself where the bytes have a kept type.
-struct TypeStep;
+/// `file_type`'s stand-in: the core ends it itself where the bytes have a kept type. With `TESTS`
+/// it lists a type test, which a kept type must then hold to serve.
+struct TypeStep<const TESTS: bool>;
 
-impl ace_sdk::Module for TypeStep {
+static STARTS_WITH_X: ace_sdk::takes::TypeTest = ace_sdk::takes::TypeTest {
+    name: "test_starts_with_x",
+    test: |data| data.starts_with(b"x"),
+};
+
+impl<const TESTS: bool> ace_sdk::Module for TypeStep<TESTS> {
     const NAME: &'static str = "file_type";
     const INPUTS: &'static [ace_results::ObservableKind] = &[ace_results::ObservableKind::File];
+    const TYPE_TESTS: &'static [&'static ace_sdk::takes::TypeTest] =
+        if TESTS { &[&STARTS_WITH_X] } else { &[] };
     type Output = ace_results::types::file_type::TypeFacts;
     type Settings = ();
     fn init(_: &()) -> Result<Self, ace_sdk::ModuleError> {
@@ -6905,7 +6913,7 @@ impl ace_sdk::Module for TypeStep {
     }
 }
 
-impl ace_sdk::Parser for TypeStep {
+impl<const TESTS: bool> ace_sdk::Parser for TypeStep<TESTS> {
     fn analyze(
         &self,
         _: &ace_sdk::TaskContext<()>,
@@ -6922,7 +6930,7 @@ impl ace_sdk::Parser for TypeStep {
 #[tokio::test]
 async fn a_type_step_on_bytes_typed_meanwhile_ends_in_the_core() {
     let core = Core::start(
-        vec![ace_sdk::Manifest::parser::<TypeStep>()],
+        vec![ace_sdk::Manifest::parser::<TypeStep<false>>()],
         &["file_type"],
         Duration::from_secs(30),
     )
@@ -6962,6 +6970,54 @@ async fn a_type_step_on_bytes_typed_meanwhile_ends_in_the_core() {
     let (root, _) = common::root_with_bytes(&core, "analysis", b"some text", "b.js").await;
     let task = lease_one(&client, "file_type").await;
     assert_eq!(task.root, root);
+}
+
+/// PLAN.md decision 25: a kept type that lacks a type test the catalog's modules list, typed before
+/// migration 0096 or before a module added the test, doesn't end the step in the core: the pool
+/// runs it, and its type then holds the test. One that holds the test does end it there.
+#[tokio::test]
+async fn a_type_step_on_a_kept_type_lacking_a_test_goes_to_the_pool() {
+    let core = Core::start(
+        vec![ace_sdk::Manifest::parser::<TypeStep<true>>()],
+        &["file_type"],
+        Duration::from_secs(30),
+    )
+    .await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let keep = |sha256: String, tests: &[(&str, bool)]| {
+        let facts = ace_results::types::file_type::TypeFacts {
+            description: "ASCII text, with no line terminators".to_owned(),
+            mime: "text/plain".to_owned(),
+            tests: tests.iter().map(|(n, v)| ((*n).to_owned(), *v)).collect(),
+            ..Default::default()
+        };
+        let db = core.test_db.db().clone();
+        async move {
+            let mut tx = db.begin().await.expect("begins");
+            ace_core::type_step::store_facts(&mut tx, &sha256, &facts)
+                .await
+                .expect("keeps");
+            tx.commit().await.expect("commits");
+        }
+    };
+
+    let (root, sha256) = common::root_with_bytes(&core, "analysis", b"some text", "a.txt").await;
+    keep(sha256.to_hex(), &[]).await;
+    let task = lease_one(&client, "file_type").await;
+    assert_eq!(
+        task.root, root,
+        "the pool runs the step that makes the test"
+    );
+
+    let (root, sha256) = common::root_with_bytes(&core, "analysis", b"more text", "b.txt").await;
+    keep(sha256.to_hex(), &[(STARTS_WITH_X.name, false)]).await;
+    let leased = client
+        .lease(&["file_type".to_owned()], Duration::ZERO)
+        .await
+        .expect("leases");
+    assert!(leased.is_none(), "{leased:?}");
+    assert_eq!(common::task_of(&core, root, "file_type").await.0, "done");
 }
 
 /// Lookups that read the root's event time and where their observable came from, and one whose

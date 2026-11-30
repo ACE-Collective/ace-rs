@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT sha256, description, mime, is_ole_file, is_rtf_file, has_pdf_marker, is_pe_file,\n                  is_zip_file, is_jar_file, is_x509, is_lnk_file, is_email_file,\n                  is_pcap_file AS \"is_pcap_file!\", has_onenote_header AS \"has_onenote_header!\",\n                  is_java_class_file AS \"is_java_class_file!\",\n                  has_xml_marker AS \"has_xml_marker!\", is_eps_file AS \"is_eps_file!\",\n                  is_encoded_script AS \"is_encoded_script!\",\n                  has_har_header AS \"has_har_header!\", is_image AS \"is_image!\",\n                  is_keylog_file AS \"is_keylog_file!\", javascript\n           FROM store.file_types\n           WHERE sha256 = ANY($1)\n             AND is_pcap_file IS NOT NULL AND has_onenote_header IS NOT NULL\n             AND is_java_class_file IS NOT NULL AND has_xml_marker IS NOT NULL\n             AND is_eps_file IS NOT NULL AND is_encoded_script IS NOT NULL\n             AND has_har_header IS NOT NULL AND is_image IS NOT NULL\n             AND is_keylog_file IS NOT NULL",
+  "query": "SELECT sha256, description, mime, is_ole_file, is_rtf_file, has_pdf_marker, is_pe_file,\n                  is_zip_file, is_jar_file, is_x509, is_lnk_file, is_email_file,\n                  tests AS \"tests: Json<BTreeMap<String, bool>>\", javascript\n           FROM store.file_types\n           WHERE sha256 = ANY($1)",
   "describe": {
     "columns": [
       {
@@ -137,105 +137,17 @@
       },
       {
         "ordinal": 12,
-        "name": "is_pcap_file!",
-        "type_info": "Bool",
+        "name": "tests: Json<BTreeMap<String, bool>>",
+        "type_info": "Jsonb",
         "origin": {
           "Table": {
             "table": "store.file_types",
-            "name": "is_pcap_file"
+            "name": "tests"
           }
         }
       },
       {
         "ordinal": 13,
-        "name": "has_onenote_header!",
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "store.file_types",
-            "name": "has_onenote_header"
-          }
-        }
-      },
-      {
-        "ordinal": 14,
-        "name": "is_java_class_file!",
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "store.file_types",
-            "name": "is_java_class_file"
-          }
-        }
-      },
-      {
-        "ordinal": 15,
-        "name": "has_xml_marker!",
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "store.file_types",
-            "name": "has_xml_marker"
-          }
-        }
-      },
-      {
-        "ordinal": 16,
-        "name": "is_eps_file!",
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "store.file_types",
-            "name": "is_eps_file"
-          }
-        }
-      },
-      {
-        "ordinal": 17,
-        "name": "is_encoded_script!",
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "store.file_types",
-            "name": "is_encoded_script"
-          }
-        }
-      },
-      {
-        "ordinal": 18,
-        "name": "has_har_header!",
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "store.file_types",
-            "name": "has_har_header"
-          }
-        }
-      },
-      {
-        "ordinal": 19,
-        "name": "is_image!",
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "store.file_types",
-            "name": "is_image"
-          }
-        }
-      },
-      {
-        "ordinal": 20,
-        "name": "is_keylog_file!",
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "store.file_types",
-            "name": "is_keylog_file"
-          }
-        }
-      },
-      {
-        "ordinal": 21,
         "name": "javascript",
         "type_info": "Bool",
         "origin": {
@@ -265,16 +177,8 @@
       false,
       false,
       true,
-      true,
-      true,
-      true,
-      true,
-      true,
-      true,
-      true,
-      true,
       true
     ]
   },
-  "hash": "5b02d51d580d6948a6b66bb732134869be9e4a10dc1d5ad74d0eef02c94b9b69"
+  "hash": "892b566e15066f6c24aa8b42db6ce5c02dfe5f6f9255cc7874d581cb86de7919"
 }

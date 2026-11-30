@@ -1125,12 +1125,13 @@ impl Api {
                 }
             };
             // a type step whose bytes were typed before, under a path whose questions the kept
-            // type answers, ends here, with no pool (PLAN.md decision 25)
+            // type answers, with every test the catalog's modules read, ends here, with no pool
+            // (PLAN.md decision 25)
+            let catalog = self.inner.orchestrator.catalog();
             if task.module == crate::type_step::TYPE_STEP
-                && file
-                    .facts
-                    .as_ref()
-                    .is_some_and(|facts| crate::type_step::answers(facts, file.path.as_str()))
+                && file.facts.as_ref().is_some_and(|facts| {
+                    crate::type_step::answers(facts, file.path.as_str(), catalog.type_tests())
+                })
             {
                 self.end_kept_type(worker, &task).await?;
                 return Ok(None);

@@ -26,7 +26,7 @@ use ace_results::{
     AnalysisType, NewFile, NewObservable, ObservableKind, ObservableRef, Relationship,
     RelationshipKind, ResultEnvelope,
 };
-use ace_sdk::takes::{Condition, Takes, TypeFact};
+use ace_sdk::takes::{Condition, Takes, TypeFact, TypeTest};
 use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, TaskContext};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -87,6 +87,7 @@ impl Module for HarExtractor {
     const INPUTS: &'static [ObservableKind] = &[ObservableKind::File];
     type Output = HarAnalysis;
     type Settings = HarSettings;
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&ace_mod_files::checks::HAS_HAR_HEADER];
 
     fn init(_: &HarSettings) -> Result<Self, ModuleError> {
         Ok(HarExtractor)
@@ -98,7 +99,7 @@ impl Module for HarExtractor {
             // `is_har_header` on the first 4096 bytes, which the type step tests (PLAN.md
             // decision 25)
             .and(
-                Condition::type_fact(TypeFact::HasHarHeader),
+                Condition::type_fact(TypeFact::test(&ace_mod_files::checks::HAS_HAR_HEADER)),
                 "not an HTTP archive",
             )
     }

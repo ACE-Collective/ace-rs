@@ -5,7 +5,9 @@
 //!
 //! It finds libmagic's description and mime type of the file, as `file -b -L` and
 //! `file -b --mime-type -L` print them, the checks of `is_file_type.py` that read only the
-//! bytes, and the first-byte tests of the modules that declare on them (`checks`). ace3's result, its tags and its `yara_meta` types are built from those facts and the
+//! bytes, and the first-byte tests of the modules that declare on them, every one the binary's
+//! modules list (`ace_sdk::takes::TypeTest`). ace3's result, its tags and its `yara_meta` types are
+//! built from those facts and the
 //! file's path (`FileTypeAnalysis::from_facts`, `TypeFacts::view`), since two of its checks read
 //! the name too.
 //!
@@ -23,6 +25,7 @@ use std::time::Duration;
 
 use ace_results::types::file_type::{FileTypeAnalysis, TypeFacts, asks_about_javascript};
 use ace_results::{AnalysisType, ObservableKind, ResultEnvelope, YaraMeta};
+use ace_sdk::takes::TypeTest;
 use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, Resources, TaskContext};
 
 use crate::checks;
@@ -63,10 +66,16 @@ impl Module for FileType {
     }
 }
 
-/// What the bytes are, given libmagic's answers. `path` is the name the file is typed under,
-/// which decides only whether the JavaScript check runs, as ace3 gates node on the name or the
-/// mime type; the facts don't depend on it otherwise.
-pub fn facts_of(path: &str, data: &[u8], description: String, mime: String) -> TypeFacts {
+/// What the bytes are, given libmagic's answers, with each of `tests` made on them. `path` is the
+/// name the file is typed under, which decides only whether the JavaScript check runs, as ace3
+/// gates node on the name or the mime type; the facts don't depend on it otherwise.
+pub fn facts_of(
+    path: &str,
+    data: &[u8],
+    description: String,
+    mime: String,
+    tests: &[&TypeTest],
+) -> TypeFacts {
     let (is_zip_file, is_jar_file) = match checks::zip_names(data) {
         Some(names) => {
             let zip = !names.is_empty();
@@ -88,15 +97,10 @@ pub fn facts_of(path: &str, data: &[u8], description: String, mime: String) -> T
         is_x509: crate::x509::is_x509(data),
         is_lnk_file: checks::is_lnk_file(data),
         is_email_file: checks::is_email_file(data) || mime == "message/rfc822",
-        is_pcap_file: checks::is_pcap_file(data),
-        has_onenote_header: checks::has_onenote_header(data),
-        is_java_class_file: checks::is_java_class_file(data),
-        has_xml_marker: checks::has_xml_marker(data),
-        is_eps_file: checks::is_eps_file(data),
-        is_encoded_script: checks::is_encoded_script(data),
-        has_har_header: checks::has_har_header(data),
-        is_image: crate::pillow::identify(&data[..data.len().min(1024)]).is_some(),
-        is_keylog_file: checks::is_keylog_file(data),
+        tests: tests
+            .iter()
+            .map(|t| (t.name.to_owned(), (t.test)(data)))
+            .collect(),
         javascript,
         description,
         mime,
@@ -121,10 +125,15 @@ pub fn as_ace3(facts: &TypeFacts, path: &str) -> ResultEnvelope<FileTypeAnalysis
     result
 }
 
-/// The type step's answer for the file at `local`, typed under `alert_path`, outside containment:
-/// for a test harness (`ace_testkit::Harness::with_typer`), which has no core to run the step. None
-/// when libmagic's database or the file doesn't read.
-pub fn type_of(alert_path: &str, local: &std::path::Path) -> Option<TypeFacts> {
+/// The type step's answer for the file at `local`, typed under `alert_path`, with `tests` made on
+/// it, outside containment: for a test harness (`ace_testkit::Harness::with_typer`), which has no
+/// core to run the step and passes the tests its module lists. None when libmagic's database or the
+/// file doesn't read.
+pub fn type_of(
+    alert_path: &str,
+    local: &std::path::Path,
+    tests: &[&TypeTest],
+) -> Option<TypeFacts> {
     let database = Database::open(Path::new(libmagic::DATABASE)).ok()?;
     let describe = |answer| {
         Magic::load(&database, answer)
@@ -133,7 +142,7 @@ pub fn type_of(alert_path: &str, local: &std::path::Path) -> Option<TypeFacts> {
     };
     let (description, mime) = (describe(Answer::Description)?, describe(Answer::MimeType)?);
     let data = fs::read(local).ok()?;
-    Some(facts_of(alert_path, &data, description, mime))
+    Some(facts_of(alert_path, &data, description, mime, tests))
 }
 
 impl Parser for FileType {
@@ -151,11 +160,45 @@ impl Parser for FileType {
         let mime = describe(Answer::MimeType)?;
         ctx.check_cancelled()?;
         let data = fs::read(&file.local_path)?;
-        let facts = facts_of(file.path.as_str(), &data, description, mime);
+        // the tests of every module the binary links, which may run in other pools
+        let tests = ace_sdk::takes::installed_type_tests();
+        let facts = facts_of(file.path.as_str(), &data, description, mime, tests);
         // the summary of ace3's result, for the task's log; the core keeps only the facts
         let summary = FileTypeAnalysis::from_facts(&facts, file.path.as_str()).summary();
         Ok(Outcome::Done(
             ResultEnvelope::new(facts).with_summary(summary),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The step makes the type tests the binary installed, every module's, and keeps each answer by
+    /// its name. The install is the process's, so this test makes it itself (nextest gives each
+    /// test a process; in one process, the first install is kept).
+    #[test]
+    fn the_step_makes_the_installed_type_tests() {
+        ace_sdk::takes::install_type_tests([&checks::IS_PCAP_FILE, &crate::pillow::IS_IMAGE])
+            .expect("installs");
+        let harness = ace_testkit::Harness::<FileType>::new().expect("harness");
+        let pcap = ace_testkit::samples_dir().join("ace3/pcap/network.pcap");
+        let keys = ace_testkit::samples_dir().join("ace3/pcap/sslkeylog.txt");
+        for (path, name, is_pcap) in [(pcap, "network.pcap", true), (keys, "keys.txt", false)] {
+            let observable = harness.file(name, &path, &[]).expect("a file");
+            let Outcome::Done(facts) = harness.run_parser(observable).expect("runs") else {
+                panic!("{name}: the type step found nothing");
+            };
+            assert_eq!(
+                facts.details.tests,
+                [
+                    ("is_image".to_owned(), false),
+                    ("is_pcap_file".to_owned(), is_pcap)
+                ]
+                .into(),
+                "{name}"
+            );
+        }
     }
 }

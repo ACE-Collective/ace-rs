@@ -20,7 +20,7 @@ use std::fs;
 use ace_results::FileRole;
 use ace_results::types::scripts::MicrosoftScriptEncodingAnalysis;
 use ace_results::{AnalysisType, ObservableKind, ResultEnvelope};
-use ace_sdk::takes::{Condition, Takes, TypeFact};
+use ace_sdk::takes::{Condition, Takes, TypeFact, TypeTest};
 use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, Resources, TaskContext};
 
 use crate::{DIRECTIVE_SANDBOX, ends_with_lower, name_fits, name_too_long, source};
@@ -180,6 +180,7 @@ impl Module for MicrosoftScriptEncodingAnalyzer {
     const RESOURCES: Resources = crate::RESOURCES;
     type Output = MicrosoftScriptEncodingAnalysis;
     type Settings = ();
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&ace_mod_files::checks::IS_ENCODED_SCRIPT];
 
     fn init(_: &()) -> Result<Self, ModuleError> {
         Ok(MicrosoftScriptEncodingAnalyzer)
@@ -190,7 +191,7 @@ impl Module for MicrosoftScriptEncodingAnalyzer {
             .and(Condition::not_empty(), "an empty file")
             // `#@~^` at the start, which the type step tests (PLAN.md decision 25)
             .and(
-                Condition::type_fact(TypeFact::IsEncodedScript),
+                Condition::type_fact(TypeFact::test(&ace_mod_files::checks::IS_ENCODED_SCRIPT)),
                 "not an encoded script",
             )
     }

@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# the type test its declaration reads (ace_mod_files::checks), and the type step for its tests
+ace-mod-files = { path = "../ace-mod-files" }
 ace-lxml = { path = "../ace-lxml" }
 ace-mod-oletools = { path = "../ace-mod-oletools" }
 ace-pycompat = { path = "../ace-pycompat" }
@@ -23,8 +25,6 @@ sha2 = "0.11.1"
 tracing = "0.1.44"
 
 [dev-dependencies]
-# the type step, so the declarations on a file's type are checked as the pool checks them
-ace-mod-files = { path = "../ace-mod-files" }
 ace-testkit = { path = "../ace-testkit" }
 
 [lints]

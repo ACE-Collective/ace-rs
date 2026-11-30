@@ -200,6 +200,10 @@ pub trait Module: Sized + Send + Sync + 'static {
     /// their specs (`crate::scanners::ScannerSpec`), with `Delay::with_scan`. Only a parser may
     /// declare one: the scanner's output is hostile, and its next run reads it.
     const SCANNERS: &'static [&'static str] = &[];
+    /// The tests of a file's first bytes its declaration reads (`crate::takes::TypeTest`,
+    /// `TypeFact::test`), which the type step then makes on every file it types. A declaration that
+    /// reads a test not listed here can't be used (`Manifest::declaration`).
+    const TYPE_TESTS: &'static [&'static crate::takes::TypeTest] = &[];
     /// False for a module whose tasks end with writes and never a result, as ace3's email logger,
     /// which creates no analysis. Its type needs no view.
     const STORES_RESULTS: bool = true;

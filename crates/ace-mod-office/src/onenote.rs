@@ -17,7 +17,7 @@
 use ace_results::FileRole;
 use ace_results::types::office::OneNoteFileAnalysis;
 use ace_results::{AnalysisType, ObservableKind, ResultEnvelope};
-use ace_sdk::takes::{Case, Condition, Takes, Text, TypeFact};
+use ace_sdk::takes::{Case, Condition, Takes, Text, TypeFact, TypeTest};
 use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, TaskContext};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -107,6 +107,7 @@ impl Module for OneNoteAnalyzer {
     const INPUTS: &'static [ObservableKind] = &[ObservableKind::File];
     type Output = OneNoteFileAnalysis;
     type Settings = OneNoteSettings;
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&ace_mod_files::checks::HAS_ONENOTE_HEADER];
 
     fn init(_: &OneNoteSettings) -> Result<Self, ModuleError> {
         Ok(OneNoteAnalyzer)
@@ -120,7 +121,9 @@ impl Module for OneNoteAnalyzer {
             .and(
                 Condition::Any(vec![
                     Condition::Name(Text::ends_with(".one", Case::Lower)),
-                    Condition::type_fact(TypeFact::HasOnenoteHeader),
+                    Condition::type_fact(TypeFact::test(
+                        &ace_mod_files::checks::HAS_ONENOTE_HEADER,
+                    )),
                 ]),
                 "not a OneNote file",
             )

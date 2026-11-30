@@ -61,7 +61,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use ace_sdk::takes::{Condition, Takes, TypeFact};
+use ace_sdk::takes::{Condition, Takes, TypeFact, TypeTest};
 
 pub use analyzer::PcapAnalyzer;
 pub use category::{PcapDns, PcapFiles, PcapHttp, PcapTls};
@@ -108,13 +108,16 @@ pub const PCAPNG_BYTE_ORDER_MAGICS: [&[u8; 4]; 2] = [b"\x4d\x3c\x2b\x1a", b"\x1a
 /// What every module here declares first (PLAN.md decision 25): ace3's `is_pcap_file`, the file
 /// starts with a pcap or pcapng magic number, whatever its name, which the type step tests
 /// (`ace_mod_files::checks::is_pcap_file`). ace3 also asks that the path is a file, which a leased
-/// file always is.
+/// file always is. Each such module lists `CAPTURE_TESTS` as its `TYPE_TESTS`.
 pub fn takes_a_capture() -> Takes {
     Takes::everything().and(
-        Condition::type_fact(TypeFact::IsPcapFile),
+        Condition::type_fact(TypeFact::test(&ace_mod_files::checks::IS_PCAP_FILE)),
         "not a pcap or pcapng file",
     )
 }
+
+/// The type test `takes_a_capture` reads.
+pub const CAPTURE_TESTS: &[&TypeTest] = &[&ace_mod_files::checks::IS_PCAP_FILE];
 
 /// `saq.util.strings.format_item_list_for_summary`.
 pub fn item_list(items: &[String], max_items: usize) -> String {

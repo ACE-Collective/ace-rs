@@ -30,7 +30,7 @@ use ace_results::{
     Detection, NewFile, ObservableKind, ObservableRef, Relationship, RelationshipKind,
     ResultEnvelope,
 };
-use ace_sdk::takes::{Case, Condition, Match, Takes, Text, TypeFact};
+use ace_sdk::takes::{Case, Condition, Match, Takes, Text, TypeFact, TypeTest};
 use ace_sdk::{InputFile, Manifest, Module, ModuleError, Outcome, Parser, TaskContext};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -84,6 +84,7 @@ impl Module for ArchiveAnalyzer {
     const TOOLS: &'static [&'static str] = &["unace"];
     type Output = ArchiveAnalysis;
     type Settings = ArchiveSettings;
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&ace_mod_files::checks::IS_PCAP_FILE];
 
     fn init(_: &ArchiveSettings) -> Result<Self, ModuleError> {
         Ok(ArchiveAnalyzer)
@@ -98,7 +99,8 @@ impl Module for ArchiveAnalyzer {
             )
             // a capture is never an archive: the pcap modules dissect it (ace3's `is_pcap_file`)
             .and(
-                Condition::type_fact(TypeFact::IsPcapFile).negated(),
+                Condition::type_fact(TypeFact::test(&ace_mod_files::checks::IS_PCAP_FILE))
+                    .negated(),
                 "a packet capture",
             );
         // the mime types it leaves alone and OLE documents, which ace3 leaves to the Office

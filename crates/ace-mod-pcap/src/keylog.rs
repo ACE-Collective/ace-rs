@@ -14,7 +14,7 @@ use ace_mod_files::checks::{self, KEYLOG_SNIFF_BYTES, keylog_line};
 use ace_pycompat::pystr;
 use ace_results::types::pcap::{Counts, TlsKeylogAnalysis};
 use ace_results::{ObservableKind, ResultEnvelope};
-use ace_sdk::takes::{Condition, Takes, TypeFact};
+use ace_sdk::takes::{Condition, Takes, TypeFact, TypeTest};
 use ace_sdk::{Module, ModuleError, Outcome, Parser, Resources, TaskContext};
 
 use crate::config::MAX_KEYLOG_SIZE;
@@ -243,6 +243,7 @@ impl Module for TlsKeylogAnalyzer {
     };
     type Output = TlsKeylogAnalysis;
     type Settings = ();
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&ace_mod_files::checks::IS_KEYLOG_FILE];
 
     fn init(_: &()) -> Result<Self, ModuleError> {
         Ok(TlsKeylogAnalyzer)
@@ -255,7 +256,7 @@ impl Module for TlsKeylogAnalyzer {
         Takes::everything()
             .and(Condition::at_most(MAX_KEYLOG_SIZE), "not a TLS key log")
             .and(
-                Condition::type_fact(TypeFact::IsKeylogFile),
+                Condition::type_fact(TypeFact::test(&ace_mod_files::checks::IS_KEYLOG_FILE)),
                 "not a TLS key log",
             )
     }
@@ -337,8 +338,14 @@ mod tests {
         ];
         for (name, bytes) in &cases {
             let path = file(dir.path(), name, bytes);
-            let facts = ace_mod_files::file_type::type_of(name, &path).expect("typed");
-            assert_eq!(facts.is_keylog_file, is_keylog_file(&path), "{name}");
+            let facts =
+                ace_mod_files::file_type::type_of(name, &path, TlsKeylogAnalyzer::TYPE_TESTS)
+                    .expect("typed");
+            assert_eq!(
+                facts.tests["is_keylog_file"],
+                is_keylog_file(&path),
+                "{name}"
+            );
         }
         let path = file(
             dir.path(),
@@ -347,9 +354,13 @@ mod tests {
         );
         assert!(is_keylog_file(&path));
         assert!(
-            ace_mod_files::file_type::type_of("sslkeylog.txt", &path)
-                .expect("typed")
-                .is_keylog_file
+            ace_mod_files::file_type::type_of(
+                "sslkeylog.txt",
+                &path,
+                TlsKeylogAnalyzer::TYPE_TESTS
+            )
+            .expect("typed")
+            .tests["is_keylog_file"]
         );
     }
 

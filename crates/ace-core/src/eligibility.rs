@@ -36,6 +36,8 @@ use ace_sdk::{Component, Manifest};
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     components: BTreeMap<String, Component>,
+    /// The names of the type tests its modules read (`type_tests`), found once.
+    type_tests: Vec<String>,
 }
 
 impl Catalog {
@@ -46,8 +48,16 @@ impl Catalog {
 
     /// The components a site overlay made (`Overlay::components`).
     pub fn of(components: impl IntoIterator<Item = Component>) -> Catalog {
+        let components: BTreeMap<String, Component> =
+            components.into_iter().map(|c| (c.key.clone(), c)).collect();
+        let type_tests: BTreeSet<&str> = components
+            .values()
+            .flat_map(|c| c.manifest.type_tests.iter().map(|t| t.name))
+            .collect();
+        let type_tests = type_tests.into_iter().map(str::to_owned).collect();
         Catalog {
-            components: components.into_iter().map(|c| (c.key.clone(), c)).collect(),
+            components,
+            type_tests,
         }
     }
 
@@ -66,6 +76,12 @@ impl Catalog {
 
     pub fn keys(&self) -> BTreeSet<&str> {
         self.components.keys().map(String::as_str).collect()
+    }
+
+    /// The names of the type tests the catalog's modules read (`Module::TYPE_TESTS`), each once: what
+    /// a kept type must hold to serve a file with no step of its own (`crate::type_step::kept`).
+    pub fn type_tests(&self) -> &[String] {
+        &self.type_tests
     }
 
     /// The analyst-edited lists the catalog's modules read (PLAN.md 5.14), by name. Two modules

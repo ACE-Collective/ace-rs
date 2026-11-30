@@ -323,7 +323,7 @@ fn a_typed_file_reads_none_of_libmagics_database() {
         .len();
     let dir = tempfile::tempdir().expect("a temp dir");
     let (outcome, read) = ace_testkit::bytes_read_by(|| {
-        let harness = harness(&dir).with_typer(|_, _| {
+        let harness = harness(&dir).with_typer(|_, _, _| {
             Some(ace_results::types::file_type::TypeFacts {
                 mime: "application/octet-stream".to_owned(),
                 ..Default::default()

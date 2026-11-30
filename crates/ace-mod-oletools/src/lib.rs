@@ -601,7 +601,11 @@ mod tests {
 
     /// The facts of the type step the declarations here read, from the bytes as its checks read
     /// them; libmagic's answers aren't here, so the mime type is a neutral one.
-    fn typed(_: &str, local: &std::path::Path) -> Option<ace_results::types::file_type::TypeFacts> {
+    fn typed(
+        _: &str,
+        local: &std::path::Path,
+        _: &[&ace_sdk::takes::TypeTest],
+    ) -> Option<ace_results::types::file_type::TypeFacts> {
         let data = std::fs::read(local).ok()?;
         Some(ace_results::types::file_type::TypeFacts {
             mime: "application/octet-stream".to_owned(),

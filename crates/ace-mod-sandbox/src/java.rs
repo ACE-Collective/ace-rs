@@ -13,7 +13,7 @@ use ace_pycompat::pystr::{lstrip, splitlines_keepends, strip};
 use ace_results::FileRole;
 use ace_results::types::executables::JavaClassDecompilerAnalysis;
 use ace_results::{ObservableKind, ResultEnvelope};
-use ace_sdk::takes::{Condition, Takes, TypeFact};
+use ace_sdk::takes::{Condition, Takes, TypeFact, TypeTest};
 use ace_sdk::tools::ToolRun;
 use ace_sdk::{Module, ModuleError, Outcome, Parser, Resources, TaskContext};
 use schemars::JsonSchema;
@@ -52,6 +52,7 @@ impl Module for JavaClassDecompiler {
     };
     type Output = JavaClassDecompilerAnalysis;
     type Settings = JavaClassDecompilerSettings;
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&ace_mod_files::checks::IS_JAVA_CLASS_FILE];
 
     fn init(_: &JavaClassDecompilerSettings) -> Result<Self, ModuleError> {
         Ok(JavaClassDecompiler)
@@ -62,7 +63,7 @@ impl Module for JavaClassDecompiler {
             .and(Condition::not_empty(), "an empty file")
             // `is_java_class_file`, which the type step tests (PLAN.md decision 25)
             .and(
-                Condition::type_fact(TypeFact::IsJavaClassFile),
+                Condition::type_fact(TypeFact::test(&ace_mod_files::checks::IS_JAVA_CLASS_FILE)),
                 "not a Java class file",
             )
     }

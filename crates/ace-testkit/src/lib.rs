@@ -120,10 +120,15 @@ pub struct Harness<M: Module> {
 }
 
 /// What finds a file's type for a harness, as the core's type step would before the module's task
-/// (PLAN.md decision 25): given the file's alert path and its bytes on disk, its `TypeFacts`, or
-/// None for a file whose type is unknown. `ace_mod_files::file_type::type_of` is the type step's
-/// own; the harness can't depend on it, so a test that needs it passes it.
-pub type Typer = fn(&str, &Path) -> Option<ace_results::types::file_type::TypeFacts>;
+/// (PLAN.md decision 25): given the file's alert path, its bytes on disk and the type tests to make
+/// (the module's `TYPE_TESTS`), its `TypeFacts`, or None for a file whose type is unknown.
+/// `ace_mod_files::file_type::type_of` is the type step's own; the harness can't depend on it, so a
+/// test that needs it passes it.
+pub type Typer = fn(
+    &str,
+    &Path,
+    &[&ace_sdk::takes::TypeTest],
+) -> Option<ace_results::types::file_type::TypeFacts>;
 
 impl<M: Module> Harness<M> {
     /// A harness with the module's default settings.
@@ -375,7 +380,9 @@ impl<M: Module> Harness<M> {
             .map(|tag| tag.parse::<YaraMeta>())
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| HarnessError::Fixture(e.to_string()))?;
-        let facts = self.typer.and_then(|typer| typer(alert_path, local));
+        let facts = self
+            .typer
+            .and_then(|typer| typer(alert_path, local, M::TYPE_TESTS));
         let file = InputFile {
             path: AlertPath::new(alert_path).map_err(|e| HarnessError::Fixture(e.to_string()))?,
             sha256: sha256_of(&bytes),

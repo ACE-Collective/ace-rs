@@ -25,7 +25,7 @@ use ace_results::FileRole;
 use ace_results::types::sandbox::QrCodeAnalysis;
 use ace_results::{ObservableKind, Relationship, RelationshipKind, ResultEnvelope};
 use ace_sdk::cache::{Cache, CachePaths};
-use ace_sdk::takes::{Condition, Takes, TypeFact};
+use ace_sdk::takes::{Condition, Takes, TypeFact, TypeTest};
 use ace_sdk::tools::{ToolOutput, ToolRun};
 use ace_sdk::{List, ListSpec, Module, ModuleError, Outcome, Parser, Resources, TaskContext};
 use opencv::core::{Mat, Vector};
@@ -107,6 +107,7 @@ impl Module for QrCodeAnalyzer {
     });
     type Output = QrCodeAnalysis;
     type Settings = QrCodeSettings;
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&ace_mod_files::pillow::IS_IMAGE];
 
     /// OpenCV runs on this thread alone, as ace3's script has it (`cv2.setNumThreads(1)`), set
     /// before the task process contains itself.
@@ -123,7 +124,7 @@ impl Module for QrCodeAnalyzer {
             .and(Condition::not_empty(), "an empty file")
             .and(
                 Condition::Any(vec![
-                    Condition::type_fact(TypeFact::IsImage),
+                    Condition::type_fact(TypeFact::test(&ace_mod_files::pillow::IS_IMAGE)),
                     Condition::type_fact(TypeFact::IsPdfFile),
                 ]),
                 "not an image or a PDF",

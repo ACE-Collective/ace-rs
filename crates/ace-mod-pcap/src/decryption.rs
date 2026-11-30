@@ -46,6 +46,7 @@ impl Module for PcapTlsDecryptor {
     };
     type Output = PcapTlsDecryptionAnalysis;
     type Settings = PcapSettings;
+    const TYPE_TESTS: &'static [&'static ace_sdk::takes::TypeTest] = crate::CAPTURE_TESTS;
 
     fn init(_: &PcapSettings) -> Result<Self, ModuleError> {
         Ok(PcapTlsDecryptor)

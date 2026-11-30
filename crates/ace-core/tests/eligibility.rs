@@ -3457,10 +3457,16 @@ async fn the_audit_queues_every_task_and_reports_a_declined_one_that_stored_a_re
 mod typed {
     use ace_results::ObservableKind;
     use ace_results::types::file_type::TypeFacts;
-    use ace_sdk::takes::{Case, Condition, Takes, Text, TypeFact};
+    use ace_sdk::takes::{Case, Condition, Takes, Text, TypeFact, TypeTest};
     use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, TaskContext};
 
     use crate::common::stubs::StubOutput;
+
+    /// A type test the PDF reader lists, so a kept type must hold it to serve a file.
+    pub static STARTS_WITH_X: TypeTest = TypeTest {
+        name: "test_starts_with_x",
+        test: |data| data.starts_with(b"x"),
+    };
 
     pub struct TypeStep;
 
@@ -3509,7 +3515,9 @@ mod typed {
     reader!(
         Pdfs,
         "test_wants_pdf",
-        {},
+        {
+            const TYPE_TESTS: &'static [&'static TypeTest] = &[&STARTS_WITH_X];
+        },
         Takes::everything().and(Condition::type_fact(TypeFact::IsPdfFile), "not a PDF")
     );
     reader!(
@@ -3530,6 +3538,20 @@ mod typed {
         },
         Takes::everything().and(Condition::result_true("file_type", "is_pdf_file"), "no PDF")
     );
+
+    reader!(
+        Xs,
+        "test_wants_x",
+        {
+            const TYPE_TESTS: &'static [&'static TypeTest] = &[&STARTS_WITH_X];
+        },
+        Takes::everything().and(Condition::type_fact(TypeFact::test(&STARTS_WITH_X)), "no x")
+    );
+
+    /// The type step and a module that declares on its type test.
+    pub fn declaring_on_a_test() -> Vec<Manifest> {
+        vec![Manifest::parser::<TypeStep>(), Manifest::parser::<Xs>()]
+    }
 
     pub fn manifests() -> Vec<Manifest> {
         vec![
@@ -3574,14 +3596,20 @@ fn pdf_facts() -> ace_results::types::file_type::TypeFacts {
     }
 }
 
-/// Keeps `facts` for `sha256`, as a type step in another root would have.
+/// Keeps `facts` for `sha256`, as a type step in another root would have: with the catalog's type
+/// test made, where `facts` doesn't say.
 async fn keep_type(
     test_db: &TestDb,
     sha256: &str,
     facts: &ace_results::types::file_type::TypeFacts,
 ) {
+    let mut facts = facts.clone();
+    facts
+        .tests
+        .entry(typed::STARTS_WITH_X.name.to_owned())
+        .or_insert(false);
     let mut tx = test_db.db().begin().await.expect("begins");
-    ace_core::type_step::store_facts(&mut tx, sha256, facts)
+    ace_core::type_step::store_facts(&mut tx, sha256, &facts)
         .await
         .expect("keeps the facts");
     tx.commit().await.expect("commits");
@@ -3906,6 +3934,7 @@ async fn a_kept_type_serves_a_javascript_name_only_once_it_has_the_javascript_ch
     let mut facts = ace_results::types::file_type::TypeFacts {
         description: "ASCII text".to_owned(),
         mime: "text/plain".to_owned(),
+        tests: [(typed::STARTS_WITH_X.name.to_owned(), false)].into(),
         javascript: None,
         ..Default::default()
     };
@@ -3972,8 +4001,8 @@ async fn a_failed_type_step_keeps_nothing_and_the_next_root_types_the_bytes_agai
 /// PLAN.md decisions 15 and 25: the kept type is read under the path the file will be analyzed
 /// under, which is settled only once nothing nearer the root could still add a path. While a task
 /// nearer the root is pending the file gets a type step, whose lease waits for the path as any
-/// file's first task does; and a type kept before migration 0070, without the newer facts, is no
-/// type at all.
+/// file's first task does; and a type kept without a type test the catalog's modules read doesn't
+/// serve.
 #[tokio::test]
 async fn a_kept_type_waits_for_the_file_s_path_to_be_settled() {
     let test_db = TestDb::new().await;
@@ -4010,17 +4039,18 @@ async fn a_kept_type_waits_for_the_file_s_path_to_be_settled() {
     .expect("reads");
     assert_eq!(on_file, ["file_type"]);
 
-    // a row from before migration 0070, or from before 0095, is no type
-    for (sha256, column, clear) in [
+    // a row from before migration 0096, with no tests, or one kept before a module listed the
+    // catalog's test, doesn't serve: the file is typed again, which makes the test
+    for (sha256, case, clear) in [
         (
             "a3",
-            "has_har_header",
-            "UPDATE store.file_types SET has_har_header = NULL WHERE sha256 = $1",
+            "no tests",
+            "UPDATE store.file_types SET tests = NULL WHERE sha256 = $1",
         ),
         (
             "a4",
-            "is_keylog_file",
-            "UPDATE store.file_types SET is_keylog_file = NULL WHERE sha256 = $1",
+            "without the catalog's test",
+            "UPDATE store.file_types SET tests = tests - 'test_starts_with_x' WHERE sha256 = $1",
         ),
     ] {
         let sha256 = sha256.repeat(32);
@@ -4030,19 +4060,59 @@ async fn a_kept_type_waits_for_the_file_s_path_to_be_settled() {
             .execute(db.pool())
             .await
             .expect("updates");
-        assert!(
-            ace_core::type_step::facts_for(db.pool(), &sha256)
-                .await
-                .expect("reads")
-                .is_none(),
-            "{column}"
-        );
+        // the rest of the type is still read, with the test unknown
+        let kept = ace_core::type_step::facts_for(db.pool(), &sha256)
+            .await
+            .expect("reads")
+            .expect("kept");
+        assert_eq!(kept.mime, "application/pdf", "{case}");
+        assert!(kept.tests.is_empty(), "{case}");
         let (root, _) = typed_root(&test_db, &orchestrator, "typed", &sha256, "doc.pdf").await;
-        assert_eq!(
-            modules(&tasks_of(db, root).await),
-            ["file_type"],
-            "{column}"
-        );
+        assert_eq!(modules(&tasks_of(db, root).await), ["file_type"], "{case}");
+    }
+    // a test the row holds beyond the catalog's, from a module since removed, doesn't matter
+    let sha256 = "a5".repeat(32);
+    let mut more = pdf_facts();
+    more.tests.insert("test_gone".to_owned(), true);
+    keep_type(&test_db, &sha256, &more).await;
+    let (root, _) = typed_root(&test_db, &orchestrator, "typed", &sha256, "doc.pdf").await;
+    assert!(
+        !modules(&tasks_of(db, root).await).contains(&"file_type"),
+        "a kept type with more tests serves"
+    );
+}
+
+/// PLAN.md decision 25: a type test's answer is kept with the type and read back by its name, and a
+/// declaration on it decides by that answer: the module is queued where the test held and not
+/// where it didn't. A kept type lacking it isn't read as either, and the file is typed again.
+#[tokio::test]
+async fn a_kept_type_test_s_answer_decides_a_declaration_on_it() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let mode = AnalysisMode {
+        name: "typed".to_owned(),
+        module_groups: Vec::new(),
+        enabled_modules: vec!["file_type".to_owned(), "test_wants_x".to_owned()],
+        disabled_modules: Vec::new(),
+    };
+    let orchestrator = Orchestrator::new(
+        Catalog::new(typed::declaring_on_a_test()),
+        Modes::ace3().with_mode(mode),
+    );
+    for (sha256, held, queued) in [("b1", true, vec!["test_wants_x"]), ("b2", false, vec![])] {
+        let sha256 = sha256.repeat(32);
+        let facts = ace_results::types::file_type::TypeFacts {
+            tests: [(typed::STARTS_WITH_X.name.to_owned(), held)].into(),
+            ..pdf_facts()
+        };
+        keep_type(&test_db, &sha256, &facts).await;
+        let kept = ace_core::type_step::facts_for(db.pool(), &sha256)
+            .await
+            .expect("reads")
+            .expect("kept");
+        assert_eq!(kept.tests, facts.tests, "read back as kept");
+        let (root, _) = typed_root(&test_db, &orchestrator, "typed", &sha256, "a.bin").await;
+        assert_eq!(modules(&tasks_of(db, root).await), queued, "held: {held}");
     }
 }
 

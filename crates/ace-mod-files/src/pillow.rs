@@ -6,8 +6,18 @@
 //! Pillow opens lazily, so a file whose header it takes is an image even when its pixels don't
 //! decode.
 //!
-//! The type step records it as a file's `is_image`, on its first 1024 bytes, as the modules read it
-//! (`ace_mod_sandbox::image::is_image`), so their declarations take only images (PLAN.md decision 25).
+//! The type step makes it on a file's first 1024 bytes, as the modules read it
+//! (`ace_mod_sandbox::image::is_image`), as the type test `IS_IMAGE`, so their declarations take only
+//! images (PLAN.md decision 25).
+
+use ace_sdk::takes::TypeTest;
+
+/// Pillow would open the file, by its first 1024 bytes, as a type test: what ace3's ocr and qrcode
+/// modules ask before they read anything.
+pub static IS_IMAGE: TypeTest = TypeTest {
+    name: "is_image",
+    test: |data| identify(&data[..data.len().min(1024)]).is_some(),
+};
 
 fn i16le(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])

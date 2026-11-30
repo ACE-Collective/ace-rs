@@ -561,7 +561,7 @@ impl Orchestrator {
             .map(|o| o.id)
             .collect();
         let kept = if type_step.is_some() && !untyped.is_empty() {
-            type_step::kept(tx.conn(), root, &untyped).await?
+            type_step::kept(tx.conn(), root, &untyped, catalog.type_tests()).await?
         } else {
             BTreeMap::new()
         };
@@ -1239,6 +1239,7 @@ impl Orchestrator {
             Scope::All => None,
             Scope::Observables(ids) => Some(ids.iter().map(|id| id.0).collect()),
         };
+        let catalog = self.catalog();
         let unsettled = sqlx::query!(
             r#"SELECT o.id AS "id: ObservableId", o.depth
                FROM analysis.observables o
@@ -1251,16 +1252,16 @@ impl Orchestrator {
                                  WHERE f.root_id = o.root_id AND f.observable_id = o.id
                                    AND f.analyzed)
                  AND EXISTS (SELECT FROM store.file_types k
-                             WHERE k.sha256 = o.value AND k.is_keylog_file IS NOT NULL)
+                             WHERE k.sha256 = o.value AND COALESCE(k.tests, '{}') ?& $4)
                ORDER BY o.id"#,
             root,
             only.as_deref(),
             TYPE_STEP,
+            catalog.type_tests(),
         )
         .fetch_all(tx.conn())
         .await?;
         if !unsettled.is_empty() {
-            let catalog = self.catalog();
             let last: Vec<String> = catalog
                 .iter()
                 .filter(|c| c.manifest.runs_last)
@@ -1351,7 +1352,8 @@ impl Orchestrator {
             shown.push(row.id);
         }
         if !stepless.is_empty() {
-            for (id, typed) in type_step::kept(tx.conn(), root, &stepless).await? {
+            let tests = catalog.type_tests();
+            for (id, typed) in type_step::kept(tx.conn(), root, &stepless, tests).await? {
                 type_step::show(tx, root, id, &typed.path, &typed.facts).await?;
                 shown.push(id);
             }

@@ -181,6 +181,26 @@ mod tests {
         );
     }
 
+    /// The binary's type step makes every first-byte test its modules declare on (PLAN.md decision
+    /// 25): each module's tests are among the binary's, which it installs when it starts.
+    #[test]
+    fn the_binary_s_type_tests_are_its_modules_tests() {
+        let names: Vec<&str> = super::app().type_tests().iter().map(|t| t.name).collect();
+        for name in [
+            "is_pcap_file",
+            "has_onenote_header",
+            "is_java_class_file",
+            "has_xml_marker",
+            "is_eps_file",
+            "is_encoded_script",
+            "has_har_header",
+            "is_image",
+            "is_keylog_file",
+        ] {
+            assert!(names.contains(&name), "{name} in {names:?}");
+        }
+    }
+
     /// Every open-source module that opts into the analysis cache reads only what its key holds, and
     /// its pool can read the version of every tool it keys on (PLAN.md decision 26). The modules that
     /// opt in are ace3's at `fe6da632`.

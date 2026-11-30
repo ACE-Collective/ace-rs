@@ -10,7 +10,7 @@ use std::io::Read;
 
 use ace_results::types::binary::BinaryFileAnalysis;
 use ace_results::{AnalysisType, ObservableKind, ResultEnvelope};
-use ace_sdk::takes::{Condition, Takes, Text, TypeFact};
+use ace_sdk::takes::{Condition, Takes, Text, TypeFact, TypeTest};
 use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, TaskContext};
 
 /// The module's manifest.
@@ -25,6 +25,7 @@ impl Module for BinaryFileAnalyzer {
     const INPUTS: &'static [ObservableKind] = &[ObservableKind::File];
     type Output = BinaryFileAnalysis;
     type Settings = ();
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&crate::checks::IS_EPS_FILE];
 
     fn init(_: &()) -> Result<Self, ModuleError> {
         Ok(BinaryFileAnalyzer)
@@ -41,7 +42,7 @@ impl Module for BinaryFileAnalyzer {
                 Condition::Any(vec![
                     Condition::type_fact(TypeFact::IsRtfFile),
                     Condition::All(vec![
-                        Condition::type_fact(TypeFact::IsEpsFile),
+                        Condition::type_fact(TypeFact::test(&crate::checks::IS_EPS_FILE)),
                         Condition::Path(Text::contains(".doc")),
                     ]),
                 ]),
