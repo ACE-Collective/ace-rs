@@ -444,6 +444,9 @@ pub(crate) struct FileTypeBody {
     has_har_header: bool,
     /// Pillow would open it as an image, by its first kilobyte.
     is_image: bool,
+    /// ace3's `is_keylog_file`: the first 4096 bytes are ASCII and their first lines are TLS key
+    /// log lines.
+    is_keylog_file: bool,
     /// Whether it parses as JavaScript with a keyword in it; null when the type step didn't check,
     /// which it does only where the mime type or the name says JavaScript.
     javascript: Option<bool>,
@@ -471,6 +474,7 @@ impl From<ace_results::types::file_type::TypeFacts> for FileTypeBody {
             is_encoded_script: facts.is_encoded_script,
             has_har_header: facts.has_har_header,
             is_image: facts.is_image,
+            is_keylog_file: facts.is_keylog_file,
             javascript: facts.javascript,
         }
     }

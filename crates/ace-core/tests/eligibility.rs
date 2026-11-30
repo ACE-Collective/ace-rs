@@ -4010,22 +4010,40 @@ async fn a_kept_type_waits_for_the_file_s_path_to_be_settled() {
     .expect("reads");
     assert_eq!(on_file, ["file_type"]);
 
-    // a row from before migration 0070 is no type
-    let sha256 = "a3".repeat(32);
-    keep_type(&test_db, &sha256, &pdf_facts()).await;
-    sqlx::query("UPDATE store.file_types SET has_har_header = NULL WHERE sha256 = $1")
-        .bind(&sha256)
-        .execute(db.pool())
-        .await
-        .expect("updates");
-    assert!(
-        ace_core::type_step::facts_for(db.pool(), &sha256)
+    // a row from before migration 0070, or from before 0095, is no type
+    for (sha256, column, clear) in [
+        (
+            "a3",
+            "has_har_header",
+            "UPDATE store.file_types SET has_har_header = NULL WHERE sha256 = $1",
+        ),
+        (
+            "a4",
+            "is_keylog_file",
+            "UPDATE store.file_types SET is_keylog_file = NULL WHERE sha256 = $1",
+        ),
+    ] {
+        let sha256 = sha256.repeat(32);
+        keep_type(&test_db, &sha256, &pdf_facts()).await;
+        sqlx::query(clear)
+            .bind(&sha256)
+            .execute(db.pool())
             .await
-            .expect("reads")
-            .is_none()
-    );
-    let (root, _) = typed_root(&test_db, &orchestrator, "typed", &sha256, "doc.pdf").await;
-    assert_eq!(modules(&tasks_of(db, root).await), ["file_type"]);
+            .expect("updates");
+        assert!(
+            ace_core::type_step::facts_for(db.pool(), &sha256)
+                .await
+                .expect("reads")
+                .is_none(),
+            "{column}"
+        );
+        let (root, _) = typed_root(&test_db, &orchestrator, "typed", &sha256, "doc.pdf").await;
+        assert_eq!(
+            modules(&tasks_of(db, root).await),
+            ["file_type"],
+            "{column}"
+        );
+    }
 }
 
 /// Modules whose results the analysis cache keeps (PLAN.md decision 26): a lookup on an fqdn, and a

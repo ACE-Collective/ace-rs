@@ -1251,7 +1251,7 @@ impl Orchestrator {
                                  WHERE f.root_id = o.root_id AND f.observable_id = o.id
                                    AND f.analyzed)
                  AND EXISTS (SELECT FROM store.file_types k
-                             WHERE k.sha256 = o.value AND k.is_image IS NOT NULL)
+                             WHERE k.sha256 = o.value AND k.is_keylog_file IS NOT NULL)
                ORDER BY o.id"#,
             root,
             only.as_deref(),

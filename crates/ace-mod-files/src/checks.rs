@@ -118,6 +118,79 @@ pub fn has_har_header(data: &[u8]) -> bool {
     RE_HAR_HEADER.is_match(&data[..data.len().min(HAR_HEADER_PEEK_BYTES)])
 }
 
+/// The NSS key log format's labels (ace3's pcap.py).
+pub const KEYLOG_LABELS: [&str; 9] = [
+    "CLIENT_RANDOM",
+    "CLIENT_EARLY_TRAFFIC_SECRET",
+    "CLIENT_HANDSHAKE_TRAFFIC_SECRET",
+    "SERVER_HANDSHAKE_TRAFFIC_SECRET",
+    "CLIENT_TRAFFIC_SECRET_0",
+    "SERVER_TRAFFIC_SECRET_0",
+    "EARLY_EXPORTER_SECRET",
+    "EXPORTER_SECRET",
+    "RSA",
+];
+/// How much of a file ace3's `is_keylog_file` reads (`KEYLOG_SNIFF_BYTES`).
+pub const KEYLOG_SNIFF_BYTES: usize = 4096;
+const KEYLOG_SNIFF_LINES: usize = 5;
+
+/// `RE_KEYLOG_LINE`: a label, then two runs of hex digits, each after one space.
+static KEYLOG_LINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(&format!(
+        "^({}) ([0-9a-fA-F]+) ([0-9a-fA-F]+)$",
+        KEYLOG_LABELS.join("|")
+    ))
+    .expect("the pattern compiles")
+});
+
+/// Whether `line` starts with a label and a space, as every line `KEYLOG_LINE` matches does.
+fn starts_with_a_label(line: &str) -> bool {
+    KEYLOG_LABELS.iter().any(|label| {
+        line.strip_prefix(label)
+            .is_some_and(|rest| rest.starts_with(' '))
+    })
+}
+
+/// `RE_KEYLOG_LINE.match(line)`: the label and the two hex runs. The type step makes this test on
+/// every file, so a line that can't match doesn't compile the pattern.
+pub fn keylog_line(line: &str) -> Option<regex::Captures<'_>> {
+    if !starts_with_a_label(line) {
+        return None;
+    }
+    KEYLOG_LINE.captures(line)
+}
+
+/// ace3's `is_keylog_file` on `fp.read(KEYLOG_SNIFF_BYTES)`: the first 4096 bytes are ASCII, and
+/// their first lines, comments and blank lines aside, up to five, are all key log lines, and there
+/// is one. Nothing past those bytes is read, so a key log with other bytes later is still one,
+/// where libmagic, which reads the whole buffer, may call it `data`.
+pub fn is_keylog_file(data: &[u8]) -> bool {
+    let head = &data[..data.len().min(KEYLOG_SNIFF_BYTES)];
+    let Ok(text) = ace_pycompat::pystr::decode_ascii(head) else {
+        return false;
+    };
+    let mut lines = ace_pycompat::pystr::splitlines(text);
+    // the last line of a full read may be cut in the middle
+    if head.len() == KEYLOG_SNIFF_BYTES && !lines.is_empty() {
+        lines.pop();
+    }
+    let mut checked = 0;
+    for line in lines {
+        let line = ace_pycompat::pystr::strip(line);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if keylog_line(line).is_none() {
+            return false;
+        }
+        checked += 1;
+        if checked >= KEYLOG_SNIFF_LINES {
+            break;
+        }
+    }
+    checked > 0
+}
+
 /// The names `zipfile.ZipFile` lists, when it opens the file.
 pub fn zip_names(data: &[u8]) -> Option<Vec<String>> {
     let zip = ZipFile::new(data).ok()?;
@@ -302,5 +375,84 @@ mod tests {
         let mut far = vec![b' '; 4090];
         far.extend(b"{\"log\":");
         assert!(!has_har_header(&far));
+    }
+
+    #[test]
+    fn a_key_log_is_known_by_its_first_lines() {
+        let line = format!("CLIENT_RANDOM {} {}", "ab".repeat(32), "cd".repeat(48));
+        assert!(is_keylog_file(format!("# c\n\n{line}\n").as_bytes()));
+        assert!(!is_keylog_file(b"# only a comment\n"));
+        assert!(!is_keylog_file(b""));
+        assert!(!is_keylog_file(format!("{line}\nnot one\n").as_bytes()));
+        // five lines decide; a bad sixth isn't read
+        let five = format!("{line}\n").repeat(5) + "not one\n";
+        assert!(is_keylog_file(five.as_bytes()));
+        assert!(!is_keylog_file("\u{e9}".as_bytes()));
+        // a full sniff drops its last line, which may be cut
+        let full = format!("{line}\n").repeat(40);
+        assert!(is_keylog_file(&full.as_bytes()[..5000]));
+        // and reads nothing past its 4096 bytes, as ace3's fp.read(4096): libmagic, which reads
+        // the whole file, isn't a safe stand-in for this
+        let mut late = full.as_bytes()[..KEYLOG_SNIFF_BYTES].to_vec();
+        late.extend(b"\xff\x00 not ASCII and not a key log line\n");
+        assert!(is_keylog_file(&late));
+        late[KEYLOG_SNIFF_BYTES - 1] = 0xff;
+        assert!(!is_keylog_file(&late));
+    }
+
+    #[test]
+    fn the_key_log_pattern_matches_only_lines_that_start_with_a_label_and_a_space() {
+        let mut state = 0u64;
+        // splitmix64
+        let mut next = move || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let mut pick = |choices: &[&'static str]| choices[(next() % choices.len() as u64) as usize];
+        // a key log line's parts, each usually what the pattern wants and sometimes not
+        let mut lines: Vec<String> = (0..50_000)
+            .map(|_| {
+                let label = pick(&KEYLOG_LABELS);
+                let mut line = String::new();
+                for part in [
+                    pick(&["", "", "", "", " ", "#", "x"]),
+                    pick(&[label, label, label, "CLIENT_", "rsa", "RSA_", "SECRET_0"]),
+                    pick(&[" ", " ", " ", "", "  ", "\t"]),
+                    pick(&["ab01", "F", "0", "", "g", "\u{e9}", "ab 01"]),
+                    pick(&[" ", " ", " ", "", "  ", "\t"]),
+                    pick(&["cd", "F", "0", "", "g", "0\n", "cd ef"]),
+                    pick(&["", "", "", "", " ", "\n", "_"]),
+                ] {
+                    line.push_str(part);
+                }
+                line
+            })
+            .collect();
+        lines.extend(KEYLOG_LABELS.map(|label| format!("{label} ab01 CD")));
+        let mut matched = 0;
+        for line in &lines {
+            let found = KEYLOG_LINE.is_match(line);
+            matched += usize::from(found);
+            if !starts_with_a_label(line) {
+                assert!(!found, "{line:?}");
+            }
+            assert_eq!(
+                keylog_line(line).map(|m| (m[1].to_owned(), m[2].to_owned())),
+                KEYLOG_LINE
+                    .captures(line)
+                    .map(|m| (m[1].to_owned(), m[2].to_owned())),
+                "{line:?}"
+            );
+        }
+        // the lines reach both sides of the check
+        assert!(matched > 100, "{matched}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| starts_with_a_label(l) && !KEYLOG_LINE.is_match(l))
+        );
     }
 }

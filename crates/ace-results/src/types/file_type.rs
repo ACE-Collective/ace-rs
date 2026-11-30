@@ -101,6 +101,10 @@ pub struct TypeFacts {
     /// Pillow would open the file (`Image.open`), by its first 1024 bytes: the test ace3's ocr and
     /// qrcode modules make before they read anything (`ace_mod_files::pillow`).
     pub is_image: bool,
+    /// ace3's `is_keylog_file` on the first 4096 bytes: ASCII, and up to five lines, comments and
+    /// blank lines aside, that are all TLS key log lines, the test ace3's tls_keylog module makes
+    /// (`ace_mod_files::checks::is_keylog_file`).
+    pub is_keylog_file: bool,
     /// Whether node would parse the bytes as JavaScript and a line has a JavaScript keyword: the
     /// part of ace3's `is_javascript_file` that reads the bytes. The type step checks it only when
     /// the mime type or the name it typed the file under says JavaScript, as ace3 gates node; None

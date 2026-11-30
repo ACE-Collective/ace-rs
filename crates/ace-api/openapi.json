@@ -24704,7 +24704,8 @@
           "is_eps_file",
           "is_encoded_script",
           "has_har_header",
-          "is_image"
+          "is_image",
+          "is_keylog_file"
         ],
         "properties": {
           "description": {
@@ -24748,6 +24749,10 @@
           "is_java_class_file": {
             "type": "boolean",
             "description": "`CAFEBABE` at the start: a Java class file."
+          },
+          "is_keylog_file": {
+            "type": "boolean",
+            "description": "ace3's `is_keylog_file`: the first 4096 bytes are ASCII and their first lines are TLS key\nlog lines."
           },
           "is_lnk_file": {
             "type": "boolean"

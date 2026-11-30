@@ -8,62 +8,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::LazyLock;
 use std::time::Duration;
 
+use ace_mod_files::checks::{self, KEYLOG_SNIFF_BYTES, keylog_line};
 use ace_pycompat::pystr;
 use ace_results::types::pcap::{Counts, TlsKeylogAnalysis};
 use ace_results::{ObservableKind, ResultEnvelope};
+use ace_sdk::takes::{Condition, Takes, TypeFact};
 use ace_sdk::{Module, ModuleError, Outcome, Parser, Resources, TaskContext};
-use regex::Regex;
 
 use crate::config::MAX_KEYLOG_SIZE;
 use crate::{PCAPNG_BYTE_ORDER_MAGICS, PCAPNG_SECTION_HEADER, format_counts};
 
 /// The tag a key log gets.
 pub const TAG_TLS_KEYLOG: &str = "tls_keylog";
-
-/// The NSS key log format's labels.
-const KEYLOG_LABELS: [&str; 9] = [
-    "CLIENT_RANDOM",
-    "CLIENT_EARLY_TRAFFIC_SECRET",
-    "CLIENT_HANDSHAKE_TRAFFIC_SECRET",
-    "SERVER_HANDSHAKE_TRAFFIC_SECRET",
-    "CLIENT_TRAFFIC_SECRET_0",
-    "SERVER_TRAFFIC_SECRET_0",
-    "EARLY_EXPORTER_SECRET",
-    "EXPORTER_SECRET",
-    "RSA",
-];
-const KEYLOG_SNIFF_BYTES: usize = 4096;
-const KEYLOG_SNIFF_LINES: usize = 5;
-
-/// `RE_KEYLOG_LINE`: a label, then two runs of hex digits, each after one space.
-static KEYLOG_LINE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        "^({}) ([0-9a-fA-F]+) ([0-9a-fA-F]+)$",
-        KEYLOG_LABELS.join("|")
-    ))
-    .expect("the pattern compiles")
-});
-
-/// Whether `line` starts with a label and a space, as every line `KEYLOG_LINE` matches does.
-fn starts_with_a_label(line: &str) -> bool {
-    KEYLOG_LABELS.iter().any(|label| {
-        line.strip_prefix(label)
-            .is_some_and(|rest| rest.starts_with(' '))
-    })
-}
-
-/// `KEYLOG_LINE`'s captures of `line`. Compiling the pattern takes most of a task's time on a text
-/// file that isn't a key log, and each task is a process of its own, so a line that can't match
-/// doesn't compile it.
-fn keylog_line(line: &str) -> Option<regex::Captures<'_>> {
-    if !starts_with_a_label(line) {
-        return None;
-    }
-    KEYLOG_LINE.captures(line)
-}
 
 /// What a key log holds: its labels' counts, the sessions it keys by client random, and its key
 /// log lines, stripped.
@@ -74,8 +32,9 @@ pub struct KeylogContents {
     pub lines: Vec<String>,
 }
 
-/// `is_keylog_file`: the first lines of the file, comments and blank lines aside, up to five, are
-/// all key log lines, and there is one.
+/// ace3's `is_keylog_file(path)`: its test (`checks::is_keylog_file`) on the file's first 4096
+/// bytes, for pcap_tls_decryption's sniff of the alert's files and for tls_keylog on a file with no
+/// type; on a typed file tls_keylog's declaration reads the type step's answer.
 pub fn is_keylog_file(path: &Path) -> bool {
     let mut head = Vec::new();
     let Ok(file) = File::open(path) else {
@@ -89,29 +48,7 @@ pub fn is_keylog_file(path: &Path) -> bool {
     {
         return false;
     }
-    let Ok(text) = pystr::decode_ascii(&head) else {
-        return false;
-    };
-    let mut lines = pystr::splitlines(text);
-    // the last line of a full read may be cut in the middle
-    if head.len() == KEYLOG_SNIFF_BYTES && !lines.is_empty() {
-        lines.pop();
-    }
-    let mut checked = 0;
-    for line in lines {
-        let line = pystr::strip(line);
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if keylog_line(line).is_none() {
-            return false;
-        }
-        checked += 1;
-        if checked >= KEYLOG_SNIFF_LINES {
-            break;
-        }
-    }
-    checked > 0
+    checks::is_keylog_file(&head)
 }
 
 /// `parse_keylog_lines`: every key log line. Anything else is dropped, so what reaches tshark is
@@ -310,16 +247,29 @@ impl Module for TlsKeylogAnalyzer {
     fn init(_: &()) -> Result<Self, ModuleError> {
         Ok(TlsKeylogAnalyzer)
     }
+
+    /// ace3's checks, in its order: at most `max_keylog_size`, and `is_keylog_file`, which the type
+    /// step tests on the first 4096 bytes (PLAN.md decision 25). ace3 also asks that the path is a
+    /// file, which a leased file always is.
+    fn takes(_: &()) -> Takes {
+        Takes::everything()
+            .and(Condition::at_most(MAX_KEYLOG_SIZE), "not a TLS key log")
+            .and(
+                Condition::type_fact(TypeFact::IsKeylogFile),
+                "not a TLS key log",
+            )
+    }
 }
 
 impl Parser for TlsKeylogAnalyzer {
     fn analyze(&self, ctx: &TaskContext<()>) -> Result<Outcome<TlsKeylogAnalysis>, ModuleError> {
         let file = ctx.input_file()?;
-        let path = &file.local_path;
-        if !path.is_file() || file.size > MAX_KEYLOG_SIZE || !is_keylog_file(path) {
+        // the declaration has decided already for a typed file; one whose type step failed has no
+        // type, its condition holds, and this sniff decides, as ace3's does
+        if !is_keylog_file(&file.local_path) {
             return Ok(Outcome::Skipped("not a TLS key log".to_owned()));
         }
-        let contents = read_keylog(path)?;
+        let contents = read_keylog(&file.local_path)?;
         let mut result = ResultEnvelope::new(TlsKeylogAnalysis {
             label_counts: contents.label_counts,
             client_randoms: contents.client_randoms.len() as u64,
@@ -365,36 +315,96 @@ mod tests {
         path
     }
 
+    /// What the core decides for tls_keylog from the type step's fact must be what ace3's
+    /// `is_keylog_file(path)` says of the same file: a file the fact calls no key log is one ace3
+    /// would have skipped.
     #[test]
-    fn a_key_log_is_known_by_its_first_lines() {
+    fn the_type_step_s_fact_is_the_sniff_of_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let line = format!("CLIENT_RANDOM {} {}", "ab".repeat(32), "cd".repeat(48));
-        assert!(is_keylog_file(&file(
+        let full = format!("{line}\n").repeat(100);
+        let mut late = full.as_bytes()[..KEYLOG_SNIFF_BYTES].to_vec();
+        late.extend(b"\xff\x00 past the sniff\n");
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("key.log", format!("# keys\n{line}\n").into_bytes()),
+            ("full.log", full.clone().into_bytes()),
+            ("late.log", late),
+            ("comment.txt", b"# only a comment\n".to_vec()),
+            ("text.txt", b"hello\n".to_vec()),
+            ("empty", Vec::new()),
+            ("mixed.log", format!("{line}\nnot one\n").into_bytes()),
+            ("latin1.log", format!("{line}\n\u{e9}\n").into_bytes()),
+        ];
+        for (name, bytes) in &cases {
+            let path = file(dir.path(), name, bytes);
+            let facts = ace_mod_files::file_type::type_of(name, &path).expect("typed");
+            assert_eq!(facts.is_keylog_file, is_keylog_file(&path), "{name}");
+        }
+        let path = file(
             dir.path(),
-            "a",
-            format!("# c\n\n{line}\n").as_bytes()
-        )));
-        assert!(!is_keylog_file(&file(
-            dir.path(),
-            "b",
-            b"# only a comment\n"
-        )));
-        assert!(!is_keylog_file(&file(
-            dir.path(),
-            "c",
-            format!("{line}\nnot one\n").as_bytes()
-        )));
-        // five lines decide; a bad sixth isn't read
-        let five = format!("{line}\n").repeat(5) + "not one\n";
-        assert!(is_keylog_file(&file(dir.path(), "d", five.as_bytes())));
-        assert!(!is_keylog_file(&file(dir.path(), "e", "\u{e9}".as_bytes())));
-        // a full sniff drops its last line, which may be cut
-        let full = format!("{line}\n").repeat(40);
-        assert!(is_keylog_file(&file(
-            dir.path(),
-            "f",
-            &full.as_bytes()[..5000]
-        )));
+            "real",
+            &std::fs::read(ace_testkit::samples_dir().join("ace3/pcap/sslkeylog.txt")).unwrap(),
+        );
+        assert!(is_keylog_file(&path));
+        assert!(
+            ace_mod_files::file_type::type_of("sslkeylog.txt", &path)
+                .expect("typed")
+                .is_keylog_file
+        );
+    }
+
+    #[test]
+    fn only_a_key_log_within_the_size_limit_is_taken() {
+        let harness = ace_testkit::Harness::<TlsKeylogAnalyzer>::new()
+            .unwrap()
+            .with_typer(ace_mod_files::file_type::type_of);
+        let line = format!("CLIENT_RANDOM {} {}\n", "ab".repeat(32), "cd".repeat(48));
+        // a key log with other bytes past its first 4 KiB, which libmagic types as data
+        let mut late = line.repeat(100).into_bytes();
+        late.extend(b"\xff\x00\x01");
+        let run = |name: &str, bytes: &[u8]| {
+            harness
+                .run_parser(harness.file_bytes(name, bytes, &[]).unwrap())
+                .unwrap()
+        };
+        match run("late.log", &late) {
+            Outcome::Done(result) => assert_eq!(result.details.client_randoms, 1),
+            other => panic!("{other:?}"),
+        }
+        let too_big = line.repeat(MAX_KEYLOG_SIZE as usize / line.len() + 1);
+        for (name, bytes) in [
+            ("text.txt", b"hello\n".as_slice()),
+            ("empty", b"".as_slice()),
+            ("big.log", too_big.as_bytes()),
+        ] {
+            assert!(
+                matches!(run(name, bytes), Outcome::Skipped(ref why) if why == "not a TLS key log"),
+                "{name}"
+            );
+        }
+    }
+
+    /// A file whose type step failed has no type, and a condition on it holds (`Condition::value`),
+    /// so the module's own sniff decides, as ace3's does.
+    #[test]
+    fn a_file_with_no_type_is_sniffed_by_the_module() {
+        let harness = ace_testkit::Harness::<TlsKeylogAnalyzer>::new().unwrap();
+        let run = |name: &str, bytes: &[u8]| {
+            harness
+                .run_parser(harness.file_bytes(name, bytes, &[]).unwrap())
+                .unwrap()
+        };
+        let line = format!("CLIENT_RANDOM {} {}\n", "ab".repeat(32), "cd".repeat(48));
+        assert!(matches!(run("key.log", line.as_bytes()), Outcome::Done(_)));
+        for (name, bytes) in [
+            ("text.txt", b"hello\n".as_slice()),
+            ("binary", b"MZ\x90\x00\x03\x00\xff\xfe".as_slice()),
+        ] {
+            assert!(
+                matches!(run(name, bytes), Outcome::Skipped(ref why) if why == "not a TLS key log"),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -439,62 +449,6 @@ mod tests {
             read_embedded_secrets(&samples.join("network.pcap"), MAX_KEYLOG_SIZE, || false)
                 .unwrap()
                 .is_none()
-        );
-    }
-
-    #[test]
-    fn the_pattern_matches_only_lines_that_start_with_a_label_and_a_space() {
-        let mut state = 0u64;
-        // splitmix64
-        let mut next = move || {
-            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            z ^ (z >> 31)
-        };
-        let mut pick = |choices: &[&'static str]| choices[(next() % choices.len() as u64) as usize];
-        // a key log line's parts, each usually what the pattern wants and sometimes not
-        let mut lines: Vec<String> = (0..50_000)
-            .map(|_| {
-                let label = pick(&KEYLOG_LABELS);
-                let mut line = String::new();
-                for part in [
-                    pick(&["", "", "", "", " ", "#", "x"]),
-                    pick(&[label, label, label, "CLIENT_", "rsa", "RSA_", "SECRET_0"]),
-                    pick(&[" ", " ", " ", "", "  ", "\t"]),
-                    pick(&["ab01", "F", "0", "", "g", "\u{e9}", "ab 01"]),
-                    pick(&[" ", " ", " ", "", "  ", "\t"]),
-                    pick(&["cd", "F", "0", "", "g", "0\n", "cd ef"]),
-                    pick(&["", "", "", "", " ", "\n", "_"]),
-                ] {
-                    line.push_str(part);
-                }
-                line
-            })
-            .collect();
-        lines.extend(KEYLOG_LABELS.map(|label| format!("{label} ab01 CD")));
-        let mut matched = 0;
-        for line in &lines {
-            let found = KEYLOG_LINE.is_match(line);
-            matched += usize::from(found);
-            if !starts_with_a_label(line) {
-                assert!(!found, "{line:?}");
-            }
-            assert_eq!(
-                keylog_line(line).map(|m| (m[1].to_owned(), m[2].to_owned())),
-                KEYLOG_LINE
-                    .captures(line)
-                    .map(|m| (m[1].to_owned(), m[2].to_owned())),
-                "{line:?}"
-            );
-        }
-        // the lines reach both sides of the check
-        assert!(matched > 100, "{matched}");
-        assert!(
-            lines
-                .iter()
-                .any(|l| starts_with_a_label(l) && !KEYLOG_LINE.is_match(l))
         );
     }
 }

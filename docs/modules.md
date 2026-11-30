@@ -55,6 +55,7 @@ PLAN.md decisions 23 and 25. A module that declares what it takes (`Module::take
 | `phishkit_analyzer` | a file has `render` or `type=email.attachment`, the root is in correlation mode, the file isn't empty, and its extension, lowered, or its type's mime type (file_type's) is one the settings render (a URL's checks stay) |
 | `rtfole` | not an empty file; the type is an RTF file |
 | `site_tagger` | the observable's type is one the settings' rows are for |
+| `tls_keylog` | at most `max_keylog_size` (10 MiB); the type is a TLS key log: ace3's `is_keylog_file`, the first 4096 bytes ASCII and their first lines, up to five, key log lines (`is_keylog_file`, migration 0095) |
 | `upx` | the type is a PE file |
 | `vbscript_analyzer` | not empty; the path ends in `.vbs`, ASCII letters in either case |
 | `x509_analyzer` | file_type has a result that calls it a certificate |
@@ -573,7 +574,7 @@ In the config's order. ace-rs is the crate a ported module is in.
 ### tls_keylog
 
 - **Section**: `analysis_module_tls_keylog`, class `TlsKeylogAnalyzer` in `saq/modules/file_analysis/pcap.py`, enabled by default.
-- **ace-rs**: ported in `ace-mod-pcap`. Its `keylog` module: the sniff, the labels and the tag. ace3's late application, a tshark run on a capture whose decryption finished before the key log arrived, is left out: in ace3 an analyst adding a key log to an analyzed alert causes it, and ace-rs has no way to add a file to one; its decryption runs once everything else in the alert has, this module among them, and finds every key log. A module that runs last adding a key log is the one case left, which no ported module does with a key log. `applied_to` and `skipped` stay empty. Its 4 dumps match.
+- **ace-rs**: ported in `ace-mod-pcap`. Its `keylog` module: the labels and the tag. The sniff, `is_keylog_file`, is a fact the type step makes (`ace_mod_files::checks::is_keylog_file`), so the module is queued only on key logs (*What a module takes*); it sniffs again only a file the type step couldn't type. ace3's late application, a tshark run on a capture whose decryption finished before the key log arrived, is left out: in ace3 an analyst adding a key log to an analyzed alert causes it, and ace-rs has no way to add a file to one; its decryption runs once everything else in the alert has, this module among them, and finds every key log. A module that runs last adding a key log is the one case left, which no ported module does with a key log. `applied_to` and `skipped` stay empty. Its 4 dumps match.
 - **Pool**: parser. It runs no program in ace-rs (above).
 - **Step**: done.
 - **Does**: Recognizes a file as a TLS key log (NSS SSLKEYLOGFILE lines) by content, records label counts and session count, tags it, and when the key log arrives after a pcap's TLS decryption already completed, decrypts that pcap again with it via sandboxed tshark.

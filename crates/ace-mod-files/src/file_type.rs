@@ -96,6 +96,7 @@ pub fn facts_of(path: &str, data: &[u8], description: String, mime: String) -> T
         is_encoded_script: checks::is_encoded_script(data),
         has_har_header: checks::has_har_header(data),
         is_image: crate::pillow::identify(&data[..data.len().min(1024)]).is_some(),
+        is_keylog_file: checks::is_keylog_file(data),
         javascript,
         description,
         mime,
