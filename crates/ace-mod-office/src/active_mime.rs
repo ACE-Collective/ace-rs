@@ -6,6 +6,10 @@
 //! typed `document.activemime`. A header that runs past the file's end, a tail type field that isn't
 //! four bytes, or a stream zlib refuses leaves no result, as ace3 logs it and creates none.
 //!
+//! The header test is a type test, `has_active_mime_header`, which the type step makes on every
+//! file, so the core queues the module only on a file that starts `ActiveMime` (or one it couldn't
+//! type, which `analyze` tests again).
+//!
 //! Where ace-rs departs: ace3 inflates into memory with no limit, so a bomb grows until Python raises
 //! `MemoryError` and the module fails. Here the payload stops at 256 MiB, as `olevba`'s ActiveMime
 //! does (`ace-mod-oletools`), and a larger one leaves no result. ace3 names the payload by its path
@@ -15,7 +19,7 @@ use ace_mod_oletools::pyzip::zlib_decompress;
 use ace_results::FileRole;
 use ace_results::types::office::ActiveMimeAnalysis;
 use ace_results::{AnalysisType, ObservableKind, ResultEnvelope};
-use ace_sdk::takes::{Condition, Takes};
+use ace_sdk::takes::{Condition, Takes, TypeFact, TypeTest};
 use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, TaskContext};
 
 use crate::extracted_from;
@@ -37,9 +41,20 @@ pub enum Malformed {
     Payload(String),
 }
 
+/// ace3's test of a file's first 12 bytes: they start `ActiveMime`.
+pub fn has_active_mime_header(data: &[u8]) -> bool {
+    data[..data.len().min(12)].starts_with(b"ActiveMime")
+}
+
+/// `has_active_mime_header` as a type test, for `active_mime`.
+pub static HAS_ACTIVE_MIME_HEADER: TypeTest = TypeTest {
+    name: "has_active_mime_header",
+    test: has_active_mime_header,
+};
+
 /// `parse_active_mime`: the payload, `None` for a file that doesn't start `ActiveMime`.
 pub fn parse_active_mime(rawdoc: &[u8]) -> Option<Result<Vec<u8>, Malformed>> {
-    if !rawdoc[..rawdoc.len().min(12)].starts_with(b"ActiveMime") {
+    if !has_active_mime_header(rawdoc) {
         return None;
     }
     Some(parse(rawdoc))
@@ -105,13 +120,19 @@ impl Module for ActiveMimeAnalyzer {
     const INPUTS: &'static [ObservableKind] = &[ObservableKind::File];
     type Output = ActiveMimeAnalysis;
     type Settings = ();
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&HAS_ACTIVE_MIME_HEADER];
 
     fn init(_: &()) -> Result<Self, ModuleError> {
         Ok(ActiveMimeAnalyzer)
     }
 
     fn takes(_: &()) -> Takes {
-        Takes::everything().and(Condition::not_empty(), "an empty file")
+        Takes::everything()
+            .and(Condition::not_empty(), "an empty file")
+            .and(
+                Condition::type_fact(TypeFact::test(&HAS_ACTIVE_MIME_HEADER)),
+                "no ActiveMime header",
+            )
     }
 }
 
@@ -175,6 +196,57 @@ mod tests {
         assert_eq!(parse_active_mime(&trailing), Some(Ok(b"payload".to_vec())));
         assert_eq!(parse_active_mime(b"activemime"), None);
         assert_eq!(parse_active_mime(b"xActiveMime"), None);
+    }
+
+    #[test]
+    fn the_header_test_reads_the_first_twelve_bytes() {
+        assert!(has_active_mime_header(b"ActiveMime"));
+        assert!(has_active_mime_header(&activemime(b"p", 4, None)));
+        assert!(!has_active_mime_header(b"ActiveMim"));
+        assert!(!has_active_mime_header(b"activemime\0\0"));
+        assert!(!has_active_mime_header(b"\0ActiveMime"));
+        assert!(!has_active_mime_header(b""));
+    }
+
+    /// With the type step's answer the core queues the module only on a file that starts
+    /// `ActiveMime`; a file with no type, after a failed type step, gets the module's own test.
+    #[test]
+    fn only_an_active_mime_file_is_taken() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/ace3/dumps/fixtures/office/activemime/ole.mso");
+        let doc = std::fs::read(fixture).unwrap();
+        let typed = ace_testkit::Harness::<ActiveMimeAnalyzer>::new()
+            .unwrap()
+            .with_typer(ace_mod_files::file_type::type_of);
+        let untyped = ace_testkit::Harness::<ActiveMimeAnalyzer>::new().unwrap();
+        for harness in [&typed, &untyped] {
+            let run = |name: &str, bytes: &[u8]| {
+                harness
+                    .run_parser(harness.file_bytes(name, bytes, &[]).unwrap())
+                    .unwrap()
+            };
+            assert!(matches!(run("ole.mso", &doc), Outcome::Done(_)));
+        }
+        for (name, bytes) in [
+            ("text.txt", b"hello\n".as_slice()),
+            ("binary", b"MZ\x90\x00\x03\x00\xff\xfe".as_slice()),
+            ("late", b"\0ActiveMime\0\0\x01\xf0".as_slice()),
+        ] {
+            let typed_run = typed
+                .run_parser(typed.file_bytes(name, bytes, &[]).unwrap())
+                .unwrap();
+            assert!(
+                matches!(typed_run, Outcome::Skipped(ref why) if why == "no ActiveMime header"),
+                "{name}: {typed_run:?}"
+            );
+            let untyped_run = untyped
+                .run_parser(untyped.file_bytes(name, bytes, &[]).unwrap())
+                .unwrap();
+            assert!(
+                matches!(untyped_run, Outcome::Skipped(ref why) if why == "not an ActiveMime file"),
+                "{name}: {untyped_run:?}"
+            );
+        }
     }
 
     #[test]

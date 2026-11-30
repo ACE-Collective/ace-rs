@@ -22,7 +22,8 @@ PLAN.md decisions 23 and 25. A module that declares what it takes (`Module::take
 
 | Module | Rules, in order |
 |---|---|
-| `active_mime`, `dhash`, `html_data_url_extraction` | not an empty file |
+| `active_mime` | not an empty file; the type starts `ActiveMime` in its first 12 bytes (the type test `has_active_mime_header`) |
+| `dhash`, `html_data_url_extraction` | not an empty file |
 | `qrcode` | not an empty file, and an image Pillow opens (the type test `is_image`) or a PDF (`is_pdf_file`), as ace3's 2026-06-25 consult gate |
 | `archive` | the path doesn't contain `email.rfc822`; the type isn't a packet capture (ace3's `is_pcap_file`); the type's mime type, lowered, doesn't start with an `excluded_mime_types` entry, lowered; the type isn't an OLE file |
 | `binary_file_analyzer` | not empty; the type is an RTF file, or EPS (`C5D0D3C6` or `%!PS-Adobe-` at the start) with `.doc` in the path (the module keeps its stricter `{\rt`, which the type's RTF fact, `\rt` or `{\rt`, contains) |
@@ -1642,7 +1643,7 @@ In the config's order. ace-rs is the crate a ported module is in.
 ### active_mime
 
 - **Section**: `analysis_module_active_mime`, class `ActiveMimeAnalyzer` in `saq/modules/file_analysis/mime.py`, enabled by default.
-- **ace-rs**: ported in `ace-mod-office`. It inflates with `ace-mod-oletools`' port of `zlib.decompress`, up to 256 MiB, past which ace3 would run out of memory; past that there is no result.
+- **ace-rs**: ported in `ace-mod-office`. It inflates with `ace-mod-oletools`' port of `zlib.decompress`, up to 256 MiB, past which ace3 would run out of memory; past that there is no result. Its header test is a type test, `has_active_mime_header`, so the module is queued only on ActiveMime files (*What a module takes*); it tests again only a file the type step couldn't type.
 - **Pool**: parser. A header walk and zlib.
 - **Step**: done.
 - **Does**: For a file starting 'ActiveMime', walks its header fields and zlib-decompresses the payload into a .activemime file.
