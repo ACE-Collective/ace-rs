@@ -2,72 +2,31 @@
 //! module, because the SDK runs each module call inside a span that holds all three.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ace_results::{AlertPath, ObservableKind};
 use ace_sdk::example::{LineCounter, LineCounterSettings, Resolver, ResolverSettings};
 use ace_sdk::{
     InputFile, LocalFileStore, Observable, Secret, Secrets, TaskContext, run_lookup, run_parser,
 };
-use tracing_subscriber::fmt::MakeWriter;
+use ace_testkit::LogCapture;
 use uuid::Uuid;
 
-/// Collects formatted log output.
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Captured {
-    fn lines(&self) -> Vec<String> {
-        let bytes = self.0.lock().expect("not poisoned").clone();
-        String::from_utf8(bytes)
-            .expect("logs are UTF-8")
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    }
-}
-
-impl Write for Captured {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("not poisoned").extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for Captured {
-    type Writer = Captured;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-fn subscriber(captured: &Captured) -> impl tracing::Subscriber + Send + Sync {
-    tracing_subscriber::fmt()
-        .with_writer(captured.clone())
-        .with_ansi(false)
-        .finish()
-}
-
 /// The one captured line that holds `message`.
-fn line_with(captured: &Captured, message: &str) -> String {
-    let lines = captured.lines();
+fn line_with(captured: &LogCapture, message: &str) -> String {
+    let text = captured.text();
+    let lines: Vec<&str> = text.lines().collect();
     for line in &lines {
         println!("{line}");
     }
-    let matching: Vec<&String> = lines.iter().filter(|l| l.contains(message)).collect();
+    let matching: Vec<&&str> = lines.iter().filter(|l| l.contains(message)).collect();
     assert_eq!(
         matching.len(),
         1,
         "expected one {message:?} line in {lines:?}"
     );
-    matching[0].clone()
+    (*matching[0]).to_owned()
 }
 
 #[test]
@@ -97,10 +56,8 @@ fn a_parser_log_line_carries_root_observable_and_module() {
         LocalFileStore::new(dir.path().join("store")).expect("store"),
     ));
 
-    let captured = Captured::default();
-    tracing::subscriber::with_default(subscriber(&captured), || {
-        run_parser(&LineCounter, &ctx).expect("the parser runs");
-    });
+    let captured = LogCapture::this_thread();
+    run_parser(&LineCounter, &ctx).expect("the parser runs");
 
     let line = line_with(&captured, "counted lines");
     assert!(line.contains(&format!("root={root}")), "{line}");
@@ -125,8 +82,7 @@ async fn a_lookup_log_line_carries_root_observable_and_module() {
     )
     .with_secrets(&Secrets::new().with("resolver_token", Secret::new("t")));
 
-    let captured = Captured::default();
-    let _default = tracing::subscriber::set_default(subscriber(&captured));
+    let captured = LogCapture::this_thread();
     run_lookup(&Resolver, &ctx).await.expect("the lookup runs");
 
     let line = line_with(&captured, "resolved");

@@ -55,7 +55,6 @@
 //! has ended, and each refusal changing nothing. The command's own run is ace-pool's `hung_tasks` test.
 
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -1206,42 +1205,14 @@ async fn the_theme_menu_sets_the_user_s_theme() {
     assert!(page.contains(r#"data-theme="system""#));
 }
 
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("a lock").extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl tracing_subscriber::fmt::MakeWriter<'_> for Captured {
-    type Writer = Captured;
-
-    fn make_writer(&self) -> Captured {
-        self.clone()
-    }
-}
-
 /// 5.4's `no_credential_reaches_the_log`, through the routes: everything at TRACE, sqlx's statements and
 /// axum's included, while logins fail and succeed, a session is used, a key is made on the preferences
 /// page, an administrator makes and resets a password and makes a key, and a logout ends it, with no
-/// password, no session secret and no key's secret in it. The subscriber is global for the reason 5.4's test gives, so
-/// this binary has no other test that sets one.
+/// password, no session secret and no key's secret in it. The capture hears every thread, so it also hears
+/// whichever other tests are running.
 #[tokio::test]
 async fn no_credential_reaches_the_log_through_the_routes() {
-    let captured = Captured::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_ansi(false)
-        .with_writer(captured.clone())
-        .finish();
-    tracing::subscriber::set_global_default(subscriber).expect("the only global subscriber here");
+    let captured = ace_testkit::LogCapture::all_threads();
 
     let stack = stack().await;
     let alice = user(&stack, "alice").await;
@@ -1377,7 +1348,7 @@ async fn no_credential_reaches_the_log_through_the_routes() {
         .await
         .expect("answered");
 
-    let log = String::from_utf8(captured.0.lock().expect("a lock").clone()).expect("text");
+    let log = captured.text();
     // It really was listening.
     for heard in [
         "a GUI login failed",

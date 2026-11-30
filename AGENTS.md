@@ -120,6 +120,11 @@ docker compose exec -T -e CI=true dev cargo nextest run --locked -p ace-core --t
   doctests and `make coverage` run a program's tests as threads of one process. A test that needs
   process-wide state (a tracing subscriber, installed observable types) sets it up itself, or it
   passes only when another test happened to run first.
+- **What was logged.** A test that checks a log line's text captures it with
+  `ace_testkit::capture_logs` or `LogCapture`, not a fmt subscriber of its own: one set per test can
+  miss a line when tests share a process (`crates/ace-testkit/src/logs.rs` says why). A capture
+  follows a thread and keeps text; a test that checks a record's fields, or waits for a spawned
+  task's line, keeps a subscriber of its own and says why.
 - **The database.** `ace_core::testing::TestDb` (the `testing` feature) gives each test a database
   copied from a template migrated once, so tests share no rows. A query of a catalog view
   (`pg_stat_activity`, `pg_locks`) filters on `current_database()` to see only its own test.

@@ -341,7 +341,6 @@ impl StderrLines {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
-    use tracing::Level;
     use tracing_subscriber::layer::SubscriberExt;
 
     #[derive(Clone, Default)]
@@ -361,19 +360,6 @@ mod tests {
         fn text(&self) -> String {
             String::from_utf8(self.0.lock().expect("the buffer").clone()).expect("UTF-8")
         }
-    }
-
-    /// What `f` logs through the pool's text format, at every level.
-    fn logged(f: impl FnOnce()) -> String {
-        let buffer = Buffer::default();
-        let writer = buffer.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_max_level(Level::TRACE)
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::with_default(subscriber, f);
-        buffer.text()
     }
 
     #[derive(Debug, thiserror::Error)]
@@ -448,7 +434,7 @@ mod tests {
     /// id, the event's target and its fields as JSON, and its message as the message.
     #[test]
     fn the_supervisor_logs_a_task_s_event_at_its_level_with_its_fields() {
-        let log = logged(|| {
+        let ((), log) = ace_testkit::capture_logs(|| {
             let mut lines = StderrLines::new(41);
             lines.push(&line_of(&warning()));
             assert_eq!(lines.finish(), "", "an event isn't kept for the reason");
@@ -470,7 +456,7 @@ mod tests {
                 level: level.to_owned(),
                 ..warning()
             };
-            let log = logged(|| assert_eq!(relay(7, &event), Ok(())));
+            let ((), log) = ace_testkit::capture_logs(|| assert_eq!(relay(7, &event), Ok(())));
             assert!(log.contains(level), "{level}: {log}");
         }
     }
@@ -487,7 +473,7 @@ mod tests {
         stderr.extend_from_slice(b"{\"not\":\"a log event\"}\n");
         stderr.extend_from_slice(b"setup failed: the output directory");
         let mut tail = String::new();
-        let log = logged(|| {
+        let ((), log) = ace_testkit::capture_logs(|| {
             let mut lines = StderrLines::new(41);
             // in pieces, as a pipe hands them over
             for piece in stderr.chunks(7) {
@@ -527,7 +513,7 @@ mod tests {
     #[test]
     fn what_a_task_process_writes_is_bounded() {
         let mut tail = String::new();
-        let log = logged(|| {
+        let ((), log) = ace_testkit::capture_logs(|| {
             let mut lines = StderrLines::new(41);
             let long = vec![b'x'; MAX_LINE * 3];
             lines.push(&long);

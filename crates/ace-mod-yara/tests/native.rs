@@ -6,7 +6,6 @@
 //! metadata.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use ace_mod_yara::{YaraScanner, native_copy_name, prepare_ruleset};
 use ace_sdk::generation::{self, Generation, GenerationInfo};
@@ -159,35 +158,12 @@ fn publish(signatures: &Path, rulesets: &Path, key: &str) -> Generation {
     .expect("published")
 }
 
-/// Collects what tracing writes while the module loads.
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Logs {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("lock").extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// The module loaded from the pool's ruleset directory, with what it logged as it loaded.
 fn harness(rulesets: &Path) -> (Harness<YaraScanner>, String) {
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_max_level(tracing::Level::DEBUG)
-        .with_ansi(false)
-        .finish();
-    let harness = tracing::subscriber::with_default(subscriber, || {
+    let (harness, logs) = ace_testkit::capture_logs(|| {
         Harness::<YaraScanner>::with_settings(json!({ "rulesets": rulesets }))
-    })
-    .expect("the module loads");
-    let logs = String::from_utf8(logs.0.lock().expect("lock").clone()).expect("text");
-    (harness, logs)
+    });
+    (harness.expect("the module loads"), logs)
 }
 
 /// What the module made of each payload and each tracked sample.

@@ -2,9 +2,10 @@
 
 use crate::common;
 
+use ace_testkit::capture_logs;
 use ace_yara::filter::{DirectiveKind, Target};
 use ace_yara::{FileOutcome, LoadOptions, load_dir};
-use common::{capture_logs, fixture};
+use common::fixture;
 
 #[test]
 fn a_lookaround_in_a_re_item_leaves_its_file_out_with_an_error_naming_the_pattern() {

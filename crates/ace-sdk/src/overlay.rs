@@ -2062,7 +2062,6 @@ fn with_connections(
 mod tests {
     use super::*;
     use crate::example::{LineCounter, Resolver};
-    use std::sync::{Arc, Mutex};
 
     const LINE_COUNTER: Manifest = Manifest::parser::<LineCounter>();
     const RESOLVER: Manifest = Manifest::lookup::<Resolver>();
@@ -2412,35 +2411,14 @@ mod tests {
         assert_eq!(components[1].settings, None);
     }
 
-    /// Collects what tracing writes, for the warning tests.
-    #[derive(Clone, Default)]
-    struct Logs(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Logs {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("lock").extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[test]
     fn a_removed_module_logs_a_warning_and_the_rest_loads() {
-        let logs = Logs::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
-        let loaded = tracing::subscriber::with_default(subscriber, || {
+        let (loaded, logs) = ace_testkit::capture_logs(|| {
             components(
                 "modules:\n  pdf_parser_v1: {settings: {anything: 1}}\n  example_line_counter: {settings: {max_bytes: 5}}\n",
             )
-        })
-        .expect("startup continues");
-        let logs = String::from_utf8(logs.0.lock().expect("lock").clone()).expect("text");
+        });
+        let loaded = loaded.expect("startup continues");
         println!("{logs}");
         assert_eq!(keys(&loaded), ["example_line_counter", "example_resolver"]);
         assert!(logs.contains("WARN"), "{logs}");

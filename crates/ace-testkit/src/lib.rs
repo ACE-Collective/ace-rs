@@ -14,6 +14,7 @@
 pub mod dns;
 pub mod ldap;
 pub mod library_diff;
+mod logs;
 pub mod reads;
 pub mod reference;
 pub mod replay;
@@ -44,6 +45,7 @@ use uuid::Uuid;
 
 #[doc(hidden)]
 pub use insta as __insta;
+pub use logs::{LogCapture, capture_logs};
 
 /// The root uuid every harness task runs under.
 /// The details of a `file_type` result with this description and mime type and every check

@@ -30,8 +30,8 @@ yara-x-parser = "=1.22.1"
 rules-profiling = ["yara-x/rules-profiling"]
 
 [dev-dependencies]
+ace-testkit = { path = "../ace-testkit" }
 tempfile = "3.27.0"
-tracing-subscriber = { version = "0.3.23", features = ["fmt"] }
 
 [lints]
 workspace = true

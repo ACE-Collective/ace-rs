@@ -45,6 +45,8 @@ uuid = { version = "1.29.0", features = ["serde", "v4"] }
 ace-core = { path = "../ace-core", features = ["testing"] }
 ace-sdk = { path = "../ace-sdk" }
 ace-store = { path = "../ace-store" }
+# Its log captures, as ace3's tests use caplog.
+ace-testkit = { path = "../ace-testkit" }
 regex = "1.13.1"
 schemars = "1.2.3"
 tempfile = "3.27.0"

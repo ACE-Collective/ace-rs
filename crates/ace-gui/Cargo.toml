@@ -48,6 +48,8 @@ ace-core = { path = "../ace-core", features = ["testing"] }
 ace-store = { path = "../ace-store" }
 # A module declaring the observable_detection list, for the Observables page's tests.
 ace-sdk = { path = "../ace-sdk" }
+# The log capture of the test that no credential reaches the log.
+ace-testkit = { path = "../ace-testkit" }
 # Bytes in a hostile result, written as ace-results writes them.
 base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
@@ -55,7 +57,6 @@ uuid = "1.29.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "multipart"] }
 sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio"] }
 tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread"] }
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 
 [lints]
 workspace = true

@@ -21,23 +21,6 @@ use tokio_util::sync::CancellationToken;
 
 use common::{Core, TOKEN, root_with_tasks, task_of, wait_until_idle};
 
-/// Collects what tracing writes.
-#[derive(Clone, Default)]
-pub(crate) struct Logs(pub(crate) Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Logs {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// What starting a pool did: its modules, the variables it asked for, and its startup log.
 struct Started {
     modules: Modules,
@@ -53,21 +36,13 @@ fn start(
     overlay: &Overlay,
     env: &BTreeMap<&str, &str>,
 ) -> Started {
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
     let asked = Mutex::new(Vec::new());
     let lookup = |name: &str| {
         asked.lock().expect("lock").push(name.to_owned());
         env.get(name).map(|v| (*v).to_owned())
     };
-    let modules =
-        tracing::subscriber::with_default(subscriber, || registry.start(pool, overlay, &lookup))
-            .expect("the pool starts");
-    let log = String::from_utf8(logs.0.lock().expect("lock").clone()).expect("text");
+    let (modules, log) = ace_testkit::capture_logs(|| registry.start(pool, overlay, &lookup));
+    let modules = modules.expect("the pool starts");
     println!("{pool}:\n{log}");
     Started {
         modules,

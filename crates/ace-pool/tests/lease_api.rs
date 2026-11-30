@@ -567,14 +567,8 @@ async fn run_cost(core: &Core, root: uuid::Uuid, module: &str) -> (Option<f64>, 
 /// task and the number.
 #[tokio::test]
 async fn an_ends_run_cost_is_kept_and_one_that_cant_be_a_time_is_dropped() {
-    let logs = crate::secrets::Logs::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
     // the core serves on this test's one thread, so its log is caught here too
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logs = ace_testkit::LogCapture::this_thread();
     let core = reads_core(snort_rules()).await;
     let client =
         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
@@ -611,8 +605,8 @@ async fn an_ends_run_cost_is_kept_and_one_that_cant_be_a_time_is_dropped() {
             kept,
             "{analyze:?} {cpu:?}"
         );
-        let log = std::mem::take(&mut *logs.0.lock().expect("the log"));
-        let log = String::from_utf8(log).expect("text");
+        let log = logs.text();
+        logs.clear();
         for (field, sent, kept) in [
             ("analyze_seconds", analyze, kept.0),
             ("cpu_seconds", cpu, kept.1),

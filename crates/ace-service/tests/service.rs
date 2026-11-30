@@ -48,7 +48,6 @@
 //! share, under `alert:read`, with a site's ranking of the types.
 
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -78,6 +77,7 @@ use ace_service::{
     Username, with_source_ip,
 };
 use ace_store::{BucketConfig, NodeCache, Store};
+use ace_testkit::LogCapture;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -6698,28 +6698,6 @@ async fn a_request_authenticates_by_its_key_or_its_same_origin_session() {
     }
 }
 
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("a lock").extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl tracing_subscriber::fmt::MakeWriter<'_> for Captured {
-    type Writer = Captured;
-
-    fn make_writer(&self) -> Captured {
-        self.clone()
-    }
-}
-
 /// One record a subscriber saw, with its fields: ace3's `LogRecord`, for the SVS logging contract's
 /// tests (PLAN.md 7.10 batch 9).
 #[derive(Debug, Clone)]
@@ -6820,10 +6798,8 @@ fn record_capture() -> (Records, tracing::subscriber::DefaultGuard) {
 }
 
 /// Everything at TRACE, including sqlx's statements, through every path a credential takes, with no
-/// credential in it. The subscriber is global, because with a thread's own subscriber another test's
-/// thread can reach a log line first and leave it switched off for good: `tracing` asks only the thread
-/// that got there when one subscriber exists. So it also hears whichever other tests are running, which
-/// use the same password.
+/// credential in it. The capture hears every thread, so it also hears whichever other tests are
+/// running, which use the same password.
 #[tokio::test]
 async fn no_credential_reaches_the_log() {
     let test_db = TestDb::new().await;
@@ -6831,13 +6807,7 @@ async fn no_credential_reaches_the_log() {
     let service = service(db);
     let boss = admin(db).await;
 
-    let captured = Captured::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_ansi(false)
-        .with_writer(captured.clone())
-        .finish();
-    tracing::subscriber::set_global_default(subscriber).expect("the only global subscriber here");
+    let captured = ace_testkit::LogCapture::all_threads();
 
     let alice = new_user(&service, &boss, "alice").await;
     let in_the_wrong_box = "my-password-in-the-username-box";
@@ -6910,7 +6880,7 @@ async fn no_credential_reaches_the_log() {
             .await
     ));
 
-    let log = String::from_utf8(captured.0.lock().expect("a lock").clone()).expect("text");
+    let log = captured.text();
 
     // It really was listening.
     assert!(log.contains("a login failed"), "{log}");
@@ -20689,28 +20659,13 @@ fn hold_of(capture: i64) -> (String, String) {
     (hold.kind, hold.id)
 }
 
-/// A subscriber of this thread's own that keeps what's logged, as ace3's `caplog`.
-fn log_capture() -> (Captured, tracing::subscriber::DefaultGuard) {
-    let captured = Captured::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .with_ansi(false)
-        .with_writer(captured.clone())
-        .finish();
-    (captured, tracing::subscriber::set_default(subscriber))
-}
-
 /// ace3's `_extras`: the ERROR lines that hold `message`.
-fn errors_with(captured: &Captured, message: &str) -> Vec<String> {
-    let text = String::from_utf8_lossy(&captured.0.lock().expect("a lock")).into_owned();
+fn errors_with(captured: &LogCapture, message: &str) -> Vec<String> {
+    let text = captured.text();
     text.lines()
         .filter(|line| line.contains(" ERROR ") && line.contains(message))
         .map(str::to_owned)
         .collect()
-}
-
-fn clear(captured: &Captured) {
-    captured.0.lock().expect("a lock").clear();
 }
 
 /// A bucket whose store can't be reached: a backend that's down.
@@ -20980,7 +20935,7 @@ async fn capture_stores_the_file_and_the_record() {
     let db = test_db.db();
     let (bucket, _cache) = bucket(db).await;
     let (root, observable, sha256) = captured_file(db, &bucket).await;
-    let (captured, _logs) = log_capture();
+    let captured = LogCapture::this_thread();
 
     let result = capture_one(
         db,
@@ -21105,7 +21060,7 @@ async fn a_missing_file_is_recorded_and_reported_once() {
     let sha256 = sha256_hex(format!("never kept {}", Uuid::new_v4()).as_bytes());
     let (root, observable) = alert_with_file(db, &sha256).await;
     let candidate = svs_candidate(&sha256, "mail/a.txt", true, SVS_COMMIT);
-    let (captured, _logs) = log_capture();
+    let captured = LogCapture::this_thread();
 
     let result = capture_one(db, &bucket, root, Some(observable), candidate.clone()).await;
 
@@ -21124,7 +21079,7 @@ async fn a_missing_file_is_recorded_and_reported_once() {
     assert!(line.contains("missing_reason=\"file\""), "{line}");
 
     // the next pass tries again, and doesn't report it again
-    clear(&captured);
+    captured.clear();
     let again = capture_one(db, &bucket, root, Some(observable), candidate).await;
     assert_eq!(again.status, CaptureStatus::Missing);
     assert_eq!(
@@ -21155,7 +21110,7 @@ async fn a_file_that_no_longer_has_its_sha256_is_missing_and_reported_once() {
     let (root, observable, sha256) = captured_file(db, &bucket).await;
     rewrite_root_copy(&bucket, &sha256).await;
     let candidate = svs_candidate(&sha256, "mail/a.txt", true, SVS_COMMIT);
-    let (captured, _logs) = log_capture();
+    let captured = LogCapture::this_thread();
 
     let result = capture_one(db, &bucket, root, Some(observable), candidate.clone()).await;
 
@@ -21175,7 +21130,7 @@ async fn a_file_that_no_longer_has_its_sha256_is_missing_and_reported_once() {
         .expect("reported once");
     assert!(line.contains("missing_reason=\"file\""), "{line}");
 
-    clear(&captured);
+    captured.clear();
     assert_eq!(
         capture_one(db, &bucket, root, Some(observable), candidate)
             .await
@@ -21221,7 +21176,7 @@ async fn a_capture_without_its_record_keeps_the_file() {
     let db = test_db.db();
     let (bucket, _cache) = bucket(db).await;
     let (root, observable, sha256) = captured_file(db, &bucket).await;
-    let (captured, _logs) = log_capture();
+    let captured = LogCapture::this_thread();
 
     let result = capture_one(
         db,
@@ -21271,7 +21226,7 @@ async fn a_storage_failure_releases_the_holds_and_is_retried() {
     let (broken, _broken_cache) = broken_bucket(db).await;
     let (root, observable, sha256) = captured_file(db, &bucket).await;
     let candidate = svs_candidate(&sha256, "mail/a.txt", true, SVS_COMMIT);
-    let (captured, _logs) = log_capture();
+    let captured = LogCapture::this_thread();
 
     let prepared =
         svs_samples::prepare(db, &bucket, root, Some(observable), vec![candidate.clone()])
@@ -21311,7 +21266,7 @@ async fn an_unknown_signature_version_is_reported() {
     let (bucket, _cache) = bucket(db).await;
     let (root, observable, sha256) = captured_file(db, &bucket).await;
     let candidate = svs_candidate(&sha256, "mail/a.txt", true, "unknown");
-    let (captured, _logs) = log_capture();
+    let captured = LogCapture::this_thread();
 
     capture_one(db, &bucket, root, Some(observable), candidate.clone()).await;
 
@@ -21323,7 +21278,7 @@ async fn an_unknown_signature_version_is_reported() {
     assert!(line.contains(&format!("rule_uuid={RULE_UUID}")), "{line}");
 
     // reported when it's stored, not on every pass
-    clear(&captured);
+    captured.clear();
     capture_one(db, &bucket, root, Some(observable), candidate).await;
     assert_eq!(
         errors_with(&captured, "unknown signature version"),
@@ -25998,13 +25953,7 @@ mod routing_tests {
     async fn routing_the_decision_is_logged() {
         let test_db = TestDb::new().await;
         let db = test_db.db();
-        let captured = Captured::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::INFO)
-            .with_ansi(false)
-            .with_writer(captured.clone())
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let captured = LogCapture::this_thread();
         let routers = routers(vec![("logged", 100, fixed("logged_queue", ALERTED))]);
         let alert = alert_with(DEFAULT_QUEUE, &[]);
         let mut tx = db.begin().await.expect("begins");
@@ -26012,7 +25961,7 @@ mod routing_tests {
             .decide(&alert, Stage::Alerted, &mut tx)
             .await
             .expect("decides");
-        let log = String::from_utf8(captured.0.lock().expect("a lock").clone()).expect("UTF-8");
+        let log = captured.text();
         let line = log
             .lines()
             .find(|line| line.contains("alert router decided a queue"))
@@ -44183,9 +44132,8 @@ mod svs_attribution_tests {
                 .await
         }
 
-        fn warnings(log: &Captured, root: Uuid) -> Vec<String> {
-            String::from_utf8(log.0.lock().expect("a lock").clone())
-                .expect("UTF-8")
+        fn warnings(log: &LogCapture, root: Uuid) -> Vec<String> {
+            log.text()
                 .lines()
                 .filter(|line| {
                     line.contains("without the event's own time")
@@ -44195,11 +44143,8 @@ mod svs_attribution_tests {
                 .collect()
         }
 
-        fn logged(log: &Captured, text: &str) -> bool {
-            String::from_utf8(log.0.lock().expect("a lock").clone())
-                .expect("UTF-8")
-                .lines()
-                .any(|line| line.contains(text))
+        fn logged(log: &LogCapture, text: &str) -> bool {
+            log.text().lines().any(|line| line.contains(text))
         }
 
         //
@@ -44212,7 +44157,7 @@ mod svs_attribution_tests {
             let db = test_db.db();
             let a = ax(db).await;
             let run = a.f.started_run("win10-01", now() - minutes(1)).await;
-            let (log, _guard) = log_capture();
+            let log = LogCapture::this_thread();
             let source = async |root: Uuid| -> Vec<Option<String>> {
                 sqlx::query_scalar(
                     "SELECT event_time_source FROM svs.attributions WHERE root_id = $1",
@@ -44287,7 +44232,7 @@ mod svs_attribution_tests {
             let db = test_db.db();
             let a = ax(db).await;
             a.f.host("win10-02", None, &[]).await;
-            let (log, _guard) = log_capture();
+            let log = LogCapture::this_thread();
 
             // test_a_hunt_inside_a_maintenance_window_is_warned_about
             let window = a.f.window("win10-01", now() - minutes(10)).await;
@@ -44419,7 +44364,7 @@ mod svs_attribution_tests {
             let test_db = TestDb::new().await;
             let db = test_db.db();
             let a = ax(db).await;
-            let (log, _guard) = log_capture();
+            let log = LogCapture::this_thread();
             let root = staged_root(db, "win10-01", Some(command_line(MARKER))).await;
             let outcome = pass(db, &a.service, root).await.expect("routed");
             assert_eq!(outcome.decision, None);
@@ -44502,7 +44447,7 @@ mod svs_attribution_tests {
                     .expect("takes it"),
                 None
             );
-            let (log, _guard) = log_capture();
+            let log = LogCapture::this_thread();
             observable(db, root, "hostname", "win10-01").await;
             observable(db, root, "user", &format!("decoded {}", run.marker)).await;
             let outcome = pass(db, &a.service, root).await.expect("routed");

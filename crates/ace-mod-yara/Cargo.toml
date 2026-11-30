@@ -27,7 +27,6 @@ yara-x = { version = "1.22.1", features = ["native-code-serialization"] }
 [dev-dependencies]
 ace-testkit = { path = "../ace-testkit" }
 tempfile = "3.27.0"
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 
 [lints]
 workspace = true

@@ -242,7 +242,8 @@ async fn a_switch_during_a_stream_of_scans_drops_none() {
 }
 
 /// A log writer that sends each write as a line of text, so a test waits for a line rather than for
-/// time to pass.
+/// time to pass. `ace_testkit::LogCapture` can't wait for a line, and a capture follows a thread,
+/// not a spawned task, so the test that waits for a spawned watcher's line keeps this.
 #[derive(Clone)]
 struct Lines(tokio::sync::mpsc::UnboundedSender<String>);
 
@@ -355,13 +356,6 @@ async fn a_look_builds_a_missing_native_copy_of_the_current_ruleset() {
     assert!(copy.is_file(), "built again: {}", copy.display());
 
     // a copy that doesn't build is a warning, and the ruleset is still current
-    use tracing::instrument::WithSubscriber;
-    let (sent, mut lines) = tokio::sync::mpsc::unbounded_channel();
-    let writer = Lines(sent);
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
     let client = LeaseClient::new(&core.url, common::TOKEN, "ruleset-prepare").unwrap();
     let failing = RulesetWatcher::new(
         client,
@@ -371,16 +365,15 @@ async fn a_look_builds_a_missing_native_copy_of_the_current_ruleset() {
     .prepare(std::sync::Arc::new(
         |_: &ace_sdk::generation::Generation| Err("no space left".to_owned()),
     ));
-    let still = async move { failing.refresh().await }
-        .with_subscriber(subscriber)
-        .await
-        .unwrap();
+    // the test's own future, polled on this thread, so a capture of this thread hears it
+    let logs = ace_testkit::LogCapture::this_thread();
+    let still = failing.refresh().await.unwrap();
     assert_eq!(still, Some(current.clone()));
-    // a guard against a hang, not a bound on how fast it logs
-    let line = tokio::time::timeout(Duration::from_secs(60), lines.recv())
-        .await
-        .expect("a line within the guard")
-        .expect("a line");
+    let text = logs.text();
+    let line = text
+        .lines()
+        .find(|line| line.contains("no space left"))
+        .unwrap_or_else(|| panic!("a line about the copy in {text}"));
     assert!(line.contains("WARN"), "{line}");
     assert!(line.contains("no space left"), "{line}");
     assert!(line.contains(&current.info.key), "{line}");

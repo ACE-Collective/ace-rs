@@ -4,8 +4,9 @@ use crate::common;
 
 use std::collections::BTreeSet;
 
+use ace_testkit::capture_logs;
 use ace_yara::{FileOutcome, LoadError, LoadOptions, load_dir};
-use common::{capture_logs, fixture};
+use common::fixture;
 
 fn names<'a>(iter: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     let mut names: Vec<_> = iter.collect();

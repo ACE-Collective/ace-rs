@@ -48,10 +48,11 @@ uuid = { version = "1.29.0", features = ["serde", "v4"] }
 [dev-dependencies]
 # The integration tests use the example modules.
 ace-sdk = { path = ".", features = ["example-modules"] }
+# Its log captures; ace-testkit's own ace-sdk is another copy, which the captures don't touch.
+ace-testkit = { path = "../ace-testkit" }
 rcgen = "0.14.10"
 tokio ={ version = "1.54.1", features = ["io-util", "net"] }
 tokio-rustls = "0.26.6"
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 
 [lints]
 workspace = true

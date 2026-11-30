@@ -540,16 +540,10 @@ mod runner {
         let dirs = Dirs::new();
         let mut exec = test_task(&dirs, &["hold", "512"]);
         exec.memory_bytes = 256 * 1024 * 1024;
-        let logs = crate::secrets::Logs::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
         let started = Instant::now();
-        let ran = {
-            let _logging = tracing::subscriber::set_default(subscriber);
-            run(&exec, LONG, None).await
+        let (ran, logs) = {
+            let logs = ace_testkit::LogCapture::this_thread();
+            (run(&exec, LONG, None).await, logs.text())
         };
         assert_eq!(ran.status, ToolStatus::Stopped(ToolStop::Memory));
         // killed at a poll, not at its timeout or when it would have ended
@@ -560,7 +554,6 @@ mod runner {
         );
         let used = ran.memory_used.expect("the memory it used");
         assert!(used > 256 * 1024 * 1024, "{used}");
-        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
         assert!(logs.contains("WARN"), "{logs}");
         assert!(
             logs.contains(&format!(

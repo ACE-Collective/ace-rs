@@ -593,26 +593,8 @@ mod tests {
 
     #[test]
     fn rules_that_dont_load_are_compiled_from_the_source_and_logged() {
-        #[derive(Clone, Default)]
-        struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Logs {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().expect("lock").extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let logs = Logs::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
-        let rules = tracing::subscriber::with_default(subscriber, || load(b"not rules"))
-            .expect("compiled instead");
-        let logs = String::from_utf8(logs.0.lock().expect("lock").clone()).expect("text");
+        let (rules, logs) = ace_testkit::capture_logs(|| load(b"not rules"));
+        let rules = rules.expect("compiled instead");
         assert!(logs.contains("INFO"), "{logs}");
         assert!(logs.contains("compiling them"), "{logs}");
         let compiled = compile_source().expect("compiles");

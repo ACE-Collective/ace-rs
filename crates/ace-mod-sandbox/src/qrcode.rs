@@ -528,30 +528,6 @@ mod tests {
         }
     }
 
-    /// What `f` logs, as the fmt subscriber writes it.
-    fn logged<T>(f: impl FnOnce() -> T) -> (T, String) {
-        #[derive(Clone, Default)]
-        struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Logs {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().expect("lock").extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let logs = Logs::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
-        let value = tracing::subscriber::with_default(subscriber, f);
-        let text = String::from_utf8(logs.0.lock().expect("lock").clone()).expect("text");
-        (value, text)
-    }
-
     fn pdfinfo(status: ace_sdk::tools::ToolStatus, stdout: &str) -> ToolOutput {
         ToolOutput {
             status,
@@ -570,7 +546,7 @@ mod tests {
             ToolStatus::Exited(0),
             "Title: x\nPages: 1\nCreator: y\nPages: 5\n",
         );
-        let (count, logs) = logged(|| pdfinfo_page_count(&output, "a.pdf"));
+        let (count, logs) = ace_testkit::capture_logs(|| pdfinfo_page_count(&output, "a.pdf"));
         assert_eq!(count, Some(5));
         assert_eq!(logs, "");
     }
@@ -602,7 +578,8 @@ mod tests {
             ),
         ];
         for (status, stdout, warning) in cases {
-            let (count, logs) = logged(|| pdfinfo_page_count(&pdfinfo(status, stdout), "a.pdf"));
+            let (count, logs) =
+                ace_testkit::capture_logs(|| pdfinfo_page_count(&pdfinfo(status, stdout), "a.pdf"));
             assert_eq!(count, None, "{status:?} {stdout:?}");
             match warning {
                 Some(warning) => {

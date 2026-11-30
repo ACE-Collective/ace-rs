@@ -622,7 +622,6 @@ mod tests {
     use super::*;
     use ace_results::ObservableKind;
     use ace_sdk::wire::TaskObservable;
-    use std::sync::Mutex;
 
     fn task() -> LeasedTask {
         LeasedTask {
@@ -660,30 +659,6 @@ mod tests {
         }
     }
 
-    /// What `f` logs, as text.
-    fn logged(f: impl FnOnce()) -> String {
-        #[derive(Clone, Default)]
-        struct Buffer(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for Buffer {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().expect("the buffer").extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let buffer = Buffer::default();
-        let writer = buffer.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::with_default(subscriber, f);
-        let bytes = buffer.0.lock().expect("the buffer").clone();
-        String::from_utf8(bytes).expect("UTF-8")
-    }
-
     /// PLAN.md 3.6: a task's CPU is its process's and its tools', and when either couldn't be read
     /// the end goes without it, null rather than a number that leaves part out, and the log says
     /// which task and why.
@@ -691,7 +666,7 @@ mod tests {
     fn a_tasks_cpu_is_its_processs_and_its_tools_or_none_logged_when_one_isnt_read() {
         let task = task();
         let mut cpu = None;
-        let quiet = logged(|| {
+        let ((), quiet) = ace_testkit::capture_logs(|| {
             cpu = task_cpu(
                 &task,
                 Ok(Duration::from_millis(1500)),
@@ -702,7 +677,8 @@ mod tests {
         assert!(quiet.is_empty(), "{quiet}");
 
         let process = std::io::Error::from_raw_os_error(libc::ECHILD);
-        let log = logged(|| cpu = task_cpu(&task, Err(process), Ok(Duration::ZERO)));
+        let ((), log) =
+            ace_testkit::capture_logs(|| cpu = task_cpu(&task, Err(process), Ok(Duration::ZERO)));
         assert_eq!(cpu, None);
         for wanted in [
             "WARN",
@@ -715,7 +691,7 @@ mod tests {
             assert!(log.contains(wanted), "{wanted} in {log}");
         }
 
-        let log = logged(|| {
+        let ((), log) = ace_testkit::capture_logs(|| {
             cpu = task_cpu(
                 &task,
                 Ok(Duration::from_secs(1)),
@@ -733,12 +709,14 @@ mod tests {
         let task = task();
         let wall = Duration::from_secs(2);
         let mut kept = None;
-        let quiet = logged(|| kept = analyze_within(&task, Some(1.5), wall));
+        let ((), quiet) =
+            ace_testkit::capture_logs(|| kept = analyze_within(&task, Some(1.5), wall));
         assert_eq!(kept, Some(1.5));
         assert!(quiet.is_empty(), "{quiet}");
         assert_eq!(analyze_within(&task, None, wall), None);
         for sent in [2.5, f64::MAX, f64::NAN, -1.0] {
-            let log = logged(|| kept = analyze_within(&task, Some(sent), wall));
+            let ((), log) =
+                ace_testkit::capture_logs(|| kept = analyze_within(&task, Some(sent), wall));
             assert_eq!(kept, None, "{sent}");
             for wanted in [
                 "WARN",
