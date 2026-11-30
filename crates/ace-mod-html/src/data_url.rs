@@ -5,6 +5,15 @@
 //! (`bin` when it gives none), `extracted_from` the file, kept from this module and OCR, and tagged
 //! `type=document.html.embedded`. `n` counts the URLs that decoded.
 //!
+//! Which files it takes is a type test, `data_url_possible`, which the type step makes on every
+//! file, so the core queues the module only where a data URL may be found: a file whose first
+//! `TypeTest::BOUND` bytes match `RE_HTML_EMBED`, or a larger one, which the test doesn't search
+//! (or one it couldn't type, which `analyze` searches as before). No mime type or description could
+//! stand in, since ace3 searches a file of any type. `max_bytes` (100 MiB by default, as ace3's)
+//! can't be part of a fact, and a test true on every file past the bound holds whatever it is set
+//! to, so the module declines nothing ace3 would analyze (PLAN.md decision 76). The search and the
+//! decode stay in `analyze`.
+//!
 //! Where ace-rs departs: ace3's root takes at most 500 files, which ace-rs's core doesn't, so this
 //! writes at most 500 and stops there, as ace3 would when nothing else in the root had any.
 
@@ -15,7 +24,7 @@ use ace_results::types::html::HtmlDataUrlAnalysis;
 use ace_results::{
     AnalysisType, ObservableKind, ObservableRef, Relationship, RelationshipKind, ResultEnvelope,
 };
-use ace_sdk::takes::{Condition, Takes};
+use ace_sdk::takes::{Condition, Takes, TypeFact, TypeTest};
 use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, TaskContext};
 use regex::bytes::Regex;
 use schemars::JsonSchema;
@@ -38,6 +47,22 @@ fn may_hold_a_data_url(data: &[u8]) -> bool {
     memchr::memmem::find(data, b"data:").is_some()
 }
 
+/// Whether the module may find a data URL in the file, whatever its `max_bytes`: false only for a
+/// file no larger than `TypeTest::BOUND` that `RE_HTML_EMBED` doesn't match. A larger file is true
+/// unread, since its data URL may lie past the bound, where ace3's search, to `max_bytes`, reaches.
+pub fn data_url_possible(data: &[u8]) -> bool {
+    if data.len() > TypeTest::BOUND {
+        return true;
+    }
+    may_hold_a_data_url(data) && RE_HTML_EMBED.is_match(data)
+}
+
+/// `data_url_possible` as a type test, for `html_data_url_extraction`.
+pub static DATA_URL_POSSIBLE: TypeTest = TypeTest {
+    name: "data_url_possible",
+    test: data_url_possible,
+};
+
 /// Why a file with no data URL that decodes is skipped.
 const NONE_DECODED: &str = "no data URL decoded";
 
@@ -48,7 +73,9 @@ const OCR: &str = "ocr";
 #[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct DataUrlSettings {
-    /// How much of the file is read, in bytes.
+    /// How much of the file is read, in bytes. The type test that decides which files the module
+    /// gets (`data_url_possible`) doesn't read it: it searches a file of up to 2 MiB + 64 bytes
+    /// whole and takes every larger one, so any value is honoured.
     pub max_bytes: u64,
 }
 
@@ -67,13 +94,20 @@ impl Module for HtmlDataUrlAnalyzer {
     const INPUTS: &'static [ObservableKind] = &[ObservableKind::File];
     type Output = HtmlDataUrlAnalysis;
     type Settings = DataUrlSettings;
+    const TYPE_TESTS: &'static [&'static TypeTest] = &[&DATA_URL_POSSIBLE];
 
     fn init(_: &DataUrlSettings) -> Result<Self, ModuleError> {
         Ok(HtmlDataUrlAnalyzer)
     }
 
     fn takes(_: &DataUrlSettings) -> Takes {
-        Takes::everything().and(Condition::not_empty(), "an empty file")
+        Takes::everything()
+            .and(Condition::not_empty(), "an empty file")
+            // `RE_HTML_EMBED`'s search, to the type test's bound (PLAN.md decision 76)
+            .and(
+                Condition::type_fact(TypeFact::test(&DATA_URL_POSSIBLE)),
+                "no data URL",
+            )
     }
 }
 
@@ -211,6 +245,191 @@ mod tests {
                 input
             })
             .collect()
+    }
+
+    fn sha256(data: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// `tail` ending at byte `end` of the file, after spaces.
+    fn ending_at(end: usize, tail: &[u8]) -> Vec<u8> {
+        let mut data = vec![b' '; end - tail.len()];
+        data.extend(tail);
+        data
+    }
+
+    const DATA_URL: &[u8] = b"<img src=\"data:image/png;base64,aGk=\">";
+
+    /// The files the email module writes from `email`: its parts, its headers and the combined file.
+    fn email_outputs(email: &[u8]) -> Vec<Vec<u8>> {
+        let harness = ace_testkit::Harness::<ace_mod_email::EmailAnalyzer>::new()
+            .unwrap()
+            .dependency_result(
+                "file_type",
+                ace_testkit::file_type_details("RFC 822 mail, ASCII text", "message/rfc822"),
+            );
+        let observable = harness.file_bytes("email.rfc822", email, &[]).unwrap();
+        match harness.run_parser(observable).unwrap() {
+            Outcome::Done(result) => result
+                .files
+                .iter()
+                .map(|file| harness.read_output(file).unwrap())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// True on every file ace3's trees give an html_data_url_extraction result, found by its
+    /// sha256 among the sample set's files and the files the email module writes from its emails:
+    /// an HTML page, an email's HTML body, and the combined file the email module wrote.
+    #[test]
+    fn the_test_holds_on_every_file_with_a_result() {
+        let trees = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/ace3/trees/reference");
+        let mut wanted = std::collections::BTreeMap::new();
+        for tree in ace_testkit::files_under(&trees)
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        {
+            let tree_json: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap();
+            let Some(observables) = tree_json["observables"].as_object() else {
+                continue;
+            };
+            for (key, observable) in observables {
+                if !observable["results"]["html_data_url_extraction"]["details"].is_null() {
+                    let sha = key.strip_prefix("file:").expect("a file").to_owned();
+                    wanted.insert(sha, tree.strip_prefix(&trees).unwrap().to_owned());
+                }
+            }
+        }
+        assert!(wanted.len() >= 3, "{wanted:?}");
+        let mut found = std::collections::BTreeSet::new();
+        for path in ace_testkit::sample_and_fixture_files() {
+            let data = std::fs::read(&path).unwrap();
+            let mut candidates = vec![data.clone()];
+            let name = path.to_string_lossy();
+            if name.ends_with(".rfc822") || name.ends_with(".eml") {
+                candidates.extend(email_outputs(&data));
+            }
+            for bytes in candidates {
+                let sha = sha256(&bytes);
+                if wanted.contains_key(&sha) {
+                    assert!(data_url_possible(&bytes), "{} ({sha})", path.display());
+                    found.insert(sha);
+                }
+            }
+        }
+        for (sha, tree) in &wanted {
+            // a local tree's sample is git-ignored, and another clone may lack it
+            if !found.contains(sha) && tree.starts_with("local") {
+                eprintln!(
+                    "skipped {sha} of {}: its local sample is missing",
+                    tree.display()
+                );
+                continue;
+            }
+            assert!(found.contains(sha), "{sha} of {} not found", tree.display());
+        }
+    }
+
+    /// The issue's point: where the test is false, `RE_HTML_EMBED` finds nothing in the first
+    /// `max_bytes` (ace3's default, 100 MiB), so `analyze` declines. Over every file of the sample
+    /// set and the fixtures.
+    #[test]
+    fn the_module_declines_where_the_test_is_false() {
+        let files = ace_testkit::sample_and_fixture_files();
+        assert!(files.len() > 500, "{} files", files.len());
+        let max_bytes = usize::try_from(DataUrlSettings::default().max_bytes).unwrap();
+        let mut declined = 0;
+        for path in &files {
+            let data = std::fs::read(path).unwrap();
+            if !data_url_possible(&data) {
+                declined += 1;
+                let read = &data[..data.len().min(max_bytes)];
+                assert!(!RE_HTML_EMBED.is_match(read), "{}", path.display());
+            }
+        }
+        assert!(declined > 400, "{declined} files without a data URL");
+    }
+
+    /// The test searches a file of up to `TypeTest::BOUND` bytes and takes every larger one, so a
+    /// data URL past the bound, which ace3's search to `max_bytes` reaches, is never declined.
+    #[test]
+    fn the_test_takes_every_file_past_the_bound() {
+        assert!(data_url_possible(&ending_at(TypeTest::BOUND, DATA_URL)));
+        assert!(!data_url_possible(&vec![b' '; TypeTest::BOUND]));
+        // one byte more is past the bound: taken unread
+        assert!(data_url_possible(&vec![b' '; TypeTest::BOUND + 1]));
+        let late = ending_at(TypeTest::BOUND + 100, DATA_URL);
+        assert!(data_url_possible(&late));
+        assert!(RE_HTML_EMBED.is_match(&late));
+        assert!(!data_url_possible(b"data: {\"type\": \"text/plain\"};"));
+        assert!(!data_url_possible(b""));
+    }
+
+    /// With the type step's answer the core queues the module only where the test holds; a file
+    /// with no type, after a failed type step, gets `analyze`'s own search.
+    #[test]
+    fn only_a_file_where_a_data_url_is_possible_is_taken() {
+        let typed = ace_testkit::Harness::<HtmlDataUrlAnalyzer>::new()
+            .unwrap()
+            .with_typer(ace_mod_files::file_type::type_of);
+        let untyped = ace_testkit::Harness::<HtmlDataUrlAnalyzer>::new().unwrap();
+        let late = ending_at(TypeTest::BOUND + 100, DATA_URL);
+        for harness in [&typed, &untyped] {
+            let run = harness
+                .run_parser(harness.sample("ace-rs/web/data_urls.html").unwrap())
+                .unwrap();
+            assert!(matches!(run, Outcome::Done(_)), "{run:?}");
+            for (name, bytes) in [("page.html", DATA_URL), ("late.html", late.as_slice())] {
+                let run = harness
+                    .run_parser(harness.file_bytes(name, bytes, &[]).unwrap())
+                    .unwrap();
+                assert!(matches!(run, Outcome::Done(_)), "{name}: {run:?}");
+            }
+        }
+        for (name, bytes) in [
+            ("text.txt", b"hello\n".as_slice()),
+            ("binary", b"MZ\x90\x00\x03\x00\xff\xfe".as_slice()),
+            (
+                "fields.js",
+                b"x = {data: {\"type\": \"text/plain\"}};".as_slice(),
+            ),
+        ] {
+            let typed_run = typed
+                .run_parser(typed.file_bytes(name, bytes, &[]).unwrap())
+                .unwrap();
+            assert!(
+                matches!(typed_run, Outcome::Skipped(ref why) if why == "no data URL"),
+                "{name}: {typed_run:?}"
+            );
+            let untyped_run = untyped
+                .run_parser(untyped.file_bytes(name, bytes, &[]).unwrap())
+                .unwrap();
+            assert!(
+                matches!(untyped_run, Outcome::Skipped(ref why) if why == NONE_DECODED),
+                "{name}: {untyped_run:?}"
+            );
+        }
+    }
+
+    /// The timing PLAN.md decision 76 records, which only a release build measures fairly:
+    /// `docker compose exec -T dev cargo test --release --locked -p ace-mod-html --lib
+    /// data_url::tests::time_the_type_test -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, run by hand"]
+    fn time_the_type_test() {
+        // a larger file is taken unread, so the most the test searches is a file of the bound
+        ace_testkit::time_type_test(
+            &DATA_URL_POSSIBLE,
+            ace_mod_files::file_type::type_of,
+            TypeTest::BOUND,
+        );
     }
 
     #[test]

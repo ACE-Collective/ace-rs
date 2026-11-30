@@ -23,7 +23,8 @@ PLAN.md decisions 23 and 25. A module that declares what it takes (`Module::take
 | Module | Rules, in order |
 |---|---|
 | `active_mime` | not an empty file; the type starts `ActiveMime` in its first 12 bytes (the type test `has_active_mime_header`) |
-| `dhash`, `html_data_url_extraction` | not an empty file |
+| `dhash` | not an empty file |
+| `html_data_url_extraction` | not an empty file; `RE_HTML_EMBED` matches the file, when it is no larger than 2 MiB + 64 bytes, or the file is larger (the type test `data_url_possible`, PLAN.md decision 76) |
 | `qrcode` | not an empty file, and an image Pillow opens (the type test `is_image`) or a PDF (`is_pdf_file`), as ace3's 2026-06-25 consult gate |
 | `rar_encryption_analyzer` | `Rar!\x1a\x07` within the first 2 MiB + 64 bytes, where ace3's rarfile looks for a RAR4 or RAR5 archive (the type test `has_rar_signature`, PLAN.md decision 74) |
 | `archive` | the path doesn't contain `email.rfc822`; the type isn't a packet capture (ace3's `is_pcap_file`); the type's mime type, lowered, doesn't start with an `excluded_mime_types` entry, lowered; the type isn't an OLE file |
@@ -406,7 +407,7 @@ In the config's order. ace-rs is the crate a ported module is in.
 ### html_data_url_extraction
 
 - **Section**: `analysis_module_html_data_url_extraction`, class `HTMLDataURLAnalyzer` in `saq/modules/file_analysis/html.py`, enabled by default.
-- **ace-rs**: ported in `ace-mod-html`. ace3's `etc/mime.types` (public domain) is `mime_types.tsv`. It writes at most 500 files and stops there, as ace3's root takes at most 500 file observables (`maximum_observable_count`), which ace-rs's core doesn't have (`docs/measurements/html.md`).
+- **ace-rs**: ported in `ace-mod-html`. ace3's `etc/mime.types` (public domain) is `mime_types.tsv`. It writes at most 500 files and stops there, as ace3's root takes at most 500 file observables (`maximum_observable_count`), which ace-rs's core doesn't have (`docs/measurements/html.md`). Its search for a data URL is a type test, `data_url_possible`, so the module is queued only on a file no larger than 2 MiB + 64 bytes that `RE_HTML_EMBED` matches, or on any larger file, which it reads up to `max_bytes` as before, so no value of `max_bytes` declines a file ace3 would analyze (*What a module takes*, PLAN.md decision 76).
 - **Pool**: parser. Regex and base64 over an attacker's file.
 - **Step**: done.
 - **Does**: Scans any non-empty file (no file-type gate) with a regex for base64 data: URLs (data:<mime>;base64,...), decodes each and adds it as a file observable.

@@ -25,6 +25,8 @@ sha2 = "0.11.1"
 tracing = "0.1.44"
 
 [dev-dependencies]
+# the files an email's analysis writes, which html_data_url_extraction's tests type
+ace-mod-email = { path = "../ace-mod-email" }
 ace-testkit = { path = "../ace-testkit" }
 
 [lints]

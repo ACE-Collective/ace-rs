@@ -411,7 +411,11 @@ mod tests {
     #[test]
     #[ignore = "a measurement, run by hand"]
     fn time_the_type_test() {
-        ace_testkit::time_type_test(&HAS_MIME_BOUNDARY, ace_mod_files::file_type::type_of);
+        ace_testkit::time_type_test(
+            &HAS_MIME_BOUNDARY,
+            ace_mod_files::file_type::type_of,
+            8 << 20,
+        );
     }
 
     #[test]

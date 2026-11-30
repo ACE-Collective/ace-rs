@@ -373,9 +373,11 @@ impl TypeFact {
 /// `test` gets the whole file and reads only the part its module read, and must be cheap: it runs
 /// on every file typed.
 ///
-/// A module whose own check searches the whole file has a test that searches at most the first
-/// `TypeTest::BOUND` bytes (`TypeTest::bounded`), and lists in its crate's `tests/differences.md`
-/// what it declines past them that ace3 would analyze (PLAN.md decision 75).
+/// A module whose own check searches the whole file has a test that reads at most
+/// `TypeTest::BOUND` bytes: it searches a file no larger than that whole and is true, unread, on
+/// any larger one, so it declines nothing the module would take (PLAN.md decisions 75 and 76). A
+/// module whose own check stops at the bound, as rarfile's search does for `has_rar_signature`,
+/// searches the first `BOUND` bytes of any file (`TypeTest::bounded`).
 pub struct TypeTest {
     /// Its name in the type, which no other test of a binary shares.
     pub name: &'static str,
@@ -384,7 +386,7 @@ pub struct TypeTest {
 
 impl TypeTest {
     /// The most of a file a type test reads: 2 MiB + 64 bytes, how far ace3's rarfile searches for a
-    /// RAR archive, which `has_rar_signature` must reach (PLAN.md decisions 74 and 75).
+    /// RAR archive, which `has_rar_signature` must reach (PLAN.md decisions 74 to 76).
     pub const BOUND: usize = 64 + (2 << 20);
 
     /// The part of `data` a type test may search: its first `BOUND` bytes.

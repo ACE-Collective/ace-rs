@@ -588,7 +588,11 @@ mod tests {
     #[test]
     #[ignore = "a measurement, run by hand"]
     fn time_the_type_test() {
-        ace_testkit::time_type_test(&HAS_RAR_SIGNATURE, ace_mod_files::file_type::type_of);
+        ace_testkit::time_type_test(
+            &HAS_RAR_SIGNATURE,
+            ace_mod_files::file_type::type_of,
+            8 << 20,
+        );
     }
 
     /// libunrar opens a RAR 1.4 archive, which starts `RE~^`; rarfile doesn't, so ace3 never

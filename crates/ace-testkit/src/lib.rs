@@ -711,13 +711,18 @@ pub fn samples_dir() -> PathBuf {
 }
 
 /// Times `test` and the type step with and without it, printing each input's median and range over
-/// 21 runs to stderr: the measurement PLAN.md decisions 74 and 75 record, which a module's ignored
-/// test runs in a release build (`cargo test --release ... -- --ignored --nocapture`). Each input
-/// is 8 MiB, of which a bounded test reads the first `TypeTest::BOUND` bytes: zeros, xorshift bytes,
-/// repeated HTML text, repeated `Content-Type: text/html` lines, and one `content-type:` line of
-/// 8 MiB. `typer` is the type step (`ace_mod_files::file_type::type_of`), timed on the same bytes
-/// written to a file, which includes reading it.
-pub fn time_type_test(test: &'static ace_sdk::takes::TypeTest, typer: Typer) {
+/// 21 runs to stderr: the measurement PLAN.md decisions 74 to 76 record, which a module's ignored
+/// test runs in a release build (`cargo test --release ... -- --ignored --nocapture`). Each input is
+/// `len` bytes: 8 MiB for decisions 74 and 75, of which a bounded test reads the first
+/// `TypeTest::BOUND`, and `TypeTest::BOUND` itself for a test that takes a larger file unread, as
+/// decision 76's does. The inputs, in order: zeros, xorshift bytes, repeated HTML text, repeated
+/// `Content-Type: text/html` lines, one `content-type:` line, and repeated `data:` fields that
+/// aren't data URLs, the last added with decision 76. Each input's first call is timed on its own,
+/// before the 21: it holds any one-time setup the test does on the first input that reaches it,
+/// such as compiling a regex, which a type step pays once, in its task's own process. `typer` is
+/// the type step (`ace_mod_files::file_type::type_of`), timed on the same bytes written to a file,
+/// which includes reading it.
+pub fn time_type_test(test: &'static ace_sdk::takes::TypeTest, typer: Typer, len: usize) {
     fn time(name: &str, f: impl Fn() -> bool) {
         let mut runs: Vec<u128> = (0..21)
             .map(|_| {
@@ -735,7 +740,6 @@ pub fn time_type_test(test: &'static ace_sdk::takes::TypeTest, typer: Typer) {
     fn repeated(line: &[u8], len: usize) -> Vec<u8> {
         line.iter().copied().cycle().take(len).collect()
     }
-    let len = 8 << 20;
     let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
     let random = (0..len)
         .map(|_| {
@@ -747,7 +751,7 @@ pub fn time_type_test(test: &'static ace_sdk::takes::TypeTest, typer: Typer) {
         .collect();
     let mut long_line = b"content-type:".to_vec();
     long_line.resize(len, b'a');
-    let inputs: [(&str, Vec<u8>); 5] = [
+    let inputs: [(&str, Vec<u8>); 6] = [
         ("zeros", vec![0; len]),
         ("random", random),
         (
@@ -762,10 +766,20 @@ pub fn time_type_test(test: &'static ace_sdk::takes::TypeTest, typer: Typer) {
             repeated(b"Content-Type: text/html; charset=\"utf-8\"\r\n", len),
         ),
         ("long_line", long_line),
+        (
+            "fields",
+            repeated(b"data: {\"type\": \"text/plain\"}; size: 12,\n", len),
+        ),
     ];
     let dir = tempfile::tempdir().expect("a temporary directory");
     for (name, data) in &inputs {
-        eprintln!("{}: {name} {}", test.name, (test.test)(data));
+        let start = std::time::Instant::now();
+        let held = (test.test)(data);
+        eprintln!(
+            "{}: {name} {held}, first call {} us",
+            test.name,
+            start.elapsed().as_micros()
+        );
         time(&format!("{} on {name}", test.name), || {
             (test.test)(std::hint::black_box(data))
         });
