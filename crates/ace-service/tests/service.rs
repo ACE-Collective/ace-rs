@@ -1418,6 +1418,27 @@ fn a_pattern_matches_as_ace3_s_fnmatch_does() {
     }
 }
 
+/// Python deletes a set's reversed ranges before it reads a leading `!`, so a `!` with only reversed
+/// ranges before it negates the set. ace-service's own matcher read that `!` as a member, so `[z-a!y]`
+/// granted `y` alone, where ace3 grants all but `y`. Each answer is Python 3.14.9's `fnmatchcase`, run
+/// in ace3's dev container.
+#[test]
+fn a_bang_after_a_reversed_range_negates_the_set_as_in_ace3() {
+    #[rustfmt::skip]
+    let table = [
+        ("[z-a!y]", "y", false), ("[z-a!y]", "x", true), ("[[-!!]", "a", true),
+        ("[z-a!-x]", "-", false), ("[z-a!-x]", "x", false), ("[z-a!-x]", "y", true),
+        ("[z-a!-x]", "b", true),
+    ];
+    for (stored, value, expected) in table {
+        assert_eq!(
+            pattern(stored, "*").matches(&name(value, "x")),
+            expected,
+            "{stored} against {value}"
+        );
+    }
+}
+
 // PLAN.md 5.3: the audit record.
 
 #[derive(Debug, PartialEq)]

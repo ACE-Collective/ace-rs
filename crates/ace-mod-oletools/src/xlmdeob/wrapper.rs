@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
+use ace_pycompat::fnmatch::fnmatch;
 use indexmap::IndexMap;
 use regex::Regex;
 
@@ -111,58 +112,6 @@ fn has(element: &Element, name: &str) -> bool {
 
 fn cdata(element: &Element) -> String {
     element.text.clone().unwrap_or_default()
-}
-
-/// `fnmatch.fnmatch(name, pattern)`.
-fn fnmatch(name: &str, pattern: &str) -> bool {
-    if !pattern.contains(['*', '?', '[']) {
-        return name == pattern;
-    }
-    let chars: Vec<char> = pattern.chars().collect();
-    let mut out = String::from("(?s)^(?:");
-    let mut at = 0;
-    while at < chars.len() {
-        let c = chars[at];
-        at += 1;
-        match c {
-            '*' => out.push_str(".*"),
-            '?' => out.push('.'),
-            '[' => {
-                let mut j = at;
-                if chars.get(j) == Some(&'!') {
-                    j += 1;
-                }
-                if chars.get(j) == Some(&']') {
-                    j += 1;
-                }
-                while j < chars.len() && chars[j] != ']' {
-                    j += 1;
-                }
-                if j >= chars.len() {
-                    out.push_str("\\[");
-                } else {
-                    let mut set: String = chars[at..j].iter().collect();
-                    at = j + 1;
-                    let negate = set.starts_with('!');
-                    if negate {
-                        set.remove(0);
-                    }
-                    let inner = set
-                        .replace('\\', "\\\\")
-                        .replace('[', "\\[")
-                        .replace(']', "\\]");
-                    if negate {
-                        out.push_str(&format!("[^{inner}]"));
-                    } else {
-                        out.push_str(&format!("[{inner}]"));
-                    }
-                }
-            }
-            other => out.push_str(&regex::escape(&other.to_string())),
-        }
-    }
-    out.push_str(")$");
-    Regex::new(&out).is_ok_and(|regex| regex.is_match(name))
 }
 
 /// The `decode('utf_8')` of a part.
@@ -1471,4 +1420,61 @@ fn load_xlsb_cells(xlsb: &XlsbBook, name: Option<&str>, sheet: &SheetRef, out: &
 /// A deadline a wrapper polls. Timers aren't available in a task, so this is a clock read.
 pub fn expired_at(deadline: Option<Instant>) -> Rc<dyn Fn() -> bool> {
     Rc::new(move || deadline.is_some_and(|at| Instant::now() >= at))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pyzip::STORED;
+    use crate::pyzip::tests::{build, member};
+
+    fn xlsm(names: &[&str]) -> Xlsm {
+        let members: Vec<_> = names
+            .iter()
+            .map(|name| member(name.as_bytes(), STORED, name.as_bytes(), name.as_bytes()))
+            .collect();
+        Xlsm::new(build(&members), Rc::new(|| false)).expect("a zip of plain members")
+    }
+
+    /// Each row is what XLMMacroDeobfuscator 0.2.7's `get_files([filter])` returned for the same zip,
+    /// run on Python 3.14.9 in ace3's dev container, which matches with `fnmatch.fnmatch`. The first
+    /// rows matched the same way before the wrapper called `ace_pycompat::fnmatch`. The last three
+    /// didn't: its regex read `[^a]` as a negated set, and refused a reversed range, so `[z-ay]` and
+    /// `[z-a!y]` matched nothing.
+    #[test]
+    fn get_files_matches_as_xlmmacrodeobfuscator_does() {
+        let book = xlsm(&[
+            "xl/sheet1.xml",
+            "xl/worksheets/sheet2.xml",
+            "xl/[x].xml",
+            "xl/x.xml",
+            "^x",
+            "bx",
+            "y",
+            "x",
+            "xl\\back.xml",
+        ]);
+        #[rustfmt::skip]
+        let table: [(&str, &[&str]); 8] = [
+            ("xl/sheet?.xml", &["xl/sheet1.xml"]),
+            ("xl/*.xml", &["xl/sheet1.xml", "xl/worksheets/sheet2.xml", "xl/[x].xml", "xl/x.xml"]),
+            // the name itself, and the set
+            ("xl/[x].xml", &["xl/[x].xml", "xl/x.xml"]),
+            // Excel's backslashes, tried when nothing matched
+            ("xl/back.xml", &["xl/back.xml"]),
+            ("XL/x.xml", &[]),
+            ("[^a]x", &["^x"]),
+            ("[z-ay]", &["y"]),
+            ("[z-a!y]", &["x"]),
+        ];
+        for (filter, expected) in table {
+            let found: Vec<String> = book
+                .get_files(filter)
+                .unwrap_or_else(|_| panic!("{filter} reads"))
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            assert_eq!(found, expected, "{filter}");
+        }
+    }
 }

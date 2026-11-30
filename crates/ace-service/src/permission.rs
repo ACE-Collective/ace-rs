@@ -18,6 +18,8 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use ace_pycompat::fnmatch::fnmatch;
+
 /// ace3's columns are `String(512)`.
 const MAX_PART: usize = 512;
 
@@ -120,9 +122,9 @@ impl PermissionPattern {
         &self.minor
     }
 
+    /// ace3's `fnmatchcase` on each part. Both are lowercase already, as ace3 lowercases them first.
     pub fn matches(&self, name: &PermissionName) -> bool {
-        fnmatch(self.major.as_bytes(), name.major.as_bytes())
-            && fnmatch(self.minor.as_bytes(), name.minor.as_bytes())
+        fnmatch(&name.major, &self.major) && fnmatch(&name.minor, &self.minor)
     }
 }
 
@@ -130,81 +132,6 @@ impl fmt::Display for PermissionPattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.major, self.minor)
     }
-}
-
-/// Python's `fnmatchcase`, which ace3 matches with. Parts are ASCII, so bytes will do. It agreed with
-/// Python on 199,998 of 200,000 random patterns. Those two hit a Python quirk: a reversed range whose
-/// removal leaves `!` first, as in `[[-!!]`, turns the class into a negated one there.
-fn fnmatch(pattern: &[u8], value: &[u8]) -> bool {
-    let (mut p, mut v) = (0, 0);
-    // where to resume after the last `*`: the pattern after it, and how much it has taken
-    let mut star = None;
-    while v < value.len() {
-        let next = match pattern.get(p) {
-            Some(b'*') => {
-                p += 1;
-                star = Some((p, v));
-                continue;
-            }
-            Some(b'?') => Some(p + 1),
-            Some(b'[') => match class_end(pattern, p) {
-                Some(end) => class_matches(&pattern[p + 1..end], value[v]).then_some(end + 1),
-                // an unclosed `[` is a literal one
-                None => (value[v] == b'[').then_some(p + 1),
-            },
-            Some(&literal) => (literal == value[v]).then_some(p + 1),
-            None => None,
-        };
-        match (next, star) {
-            (Some(next), _) => {
-                p = next;
-                v += 1;
-            }
-            (None, Some((after, taken))) => {
-                p = after;
-                v = taken + 1;
-                star = Some((after, v));
-            }
-            (None, None) => return false,
-        }
-    }
-    pattern[p..].iter().all(|&byte| byte == b'*')
-}
-
-/// The index of the `]` that closes the class opening at `open`. A `]` straight after the opening
-/// is a member.
-fn class_end(pattern: &[u8], open: usize) -> Option<usize> {
-    let mut first = open + 1;
-    if pattern.get(first) == Some(&b'!') {
-        first += 1;
-    }
-    if pattern.get(first) == Some(&b']') {
-        first += 1;
-    }
-    let tail = pattern.get(first..)?;
-    tail.iter()
-        .position(|&byte| byte == b']')
-        .map(|at| first + at)
-}
-
-fn class_matches(class: &[u8], byte: u8) -> bool {
-    let (negated, members) = match class.split_first() {
-        Some((b'!', members)) => (true, members),
-        _ => (false, class),
-    };
-    let mut found = false;
-    let mut i = 0;
-    while i < members.len() {
-        if members.get(i + 1) == Some(&b'-') && i + 2 < members.len() {
-            // a reversed range is empty
-            found |= (members[i]..=members[i + 2]).contains(&byte);
-            i += 3;
-        } else {
-            found |= members[i] == byte;
-            i += 1;
-        }
-    }
-    found != negated
 }
 
 /// What a row does when its pattern matches. A deny wins over any allow, whichever row it's on.

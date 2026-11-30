@@ -31,7 +31,7 @@ const FLAG_PATCH: u16 = 1 << 5;
 const FLAG_STRONG: u16 = 1 << 6;
 const FLAG_UTF8: u16 = 1 << 11;
 
-const STORED: u16 = 0;
+pub(crate) const STORED: u16 = 0;
 const DEFLATED: u16 = 8;
 const BZIP2: u16 = 12;
 const LZMA: u16 = 14;
@@ -1962,7 +1962,7 @@ pub fn zlib_decompress(data: &[u8], whole: bool, limit: usize) -> PyResult<Vec<u
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const HELLO_DEFLATE: &[u8] = b"\xcb\x48\xcd\xc9\xc9\x07\x00";
@@ -1971,7 +1971,7 @@ mod tests {
     const HELLO_BZIP2: &[u8] = b"BZh91AY&SY\x191e=\x00\x00\x00\x81\x00\x02D\xa0\x00!\x9ah3M\x073\
         \x8b\xb9\"\x9c(H\x0c\x98\xb2\x9e\x80";
 
-    struct Member<'a> {
+    pub(crate) struct Member<'a> {
         name: &'a [u8],
         method: u16,
         flags: u16,
@@ -1980,7 +1980,12 @@ mod tests {
         size: u32,
     }
 
-    fn member<'a>(name: &'a [u8], method: u16, comp: &'a [u8], data: &[u8]) -> Member<'a> {
+    pub(crate) fn member<'a>(
+        name: &'a [u8],
+        method: u16,
+        comp: &'a [u8],
+        data: &[u8],
+    ) -> Member<'a> {
         Member {
             name,
             method,
@@ -1991,7 +1996,7 @@ mod tests {
         }
     }
 
-    fn build(members: &[Member<'_>]) -> Vec<u8> {
+    pub(crate) fn build(members: &[Member<'_>]) -> Vec<u8> {
         let mut body = Vec::new();
         let mut directory = Vec::new();
         for member in members {
