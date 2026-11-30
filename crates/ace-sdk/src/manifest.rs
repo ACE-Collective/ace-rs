@@ -143,7 +143,7 @@ pub struct Manifest {
     pub tools: &'static [&'static str],
     /// The scanners the module sends its observable through (`Module::SCANNERS`).
     pub scanners: &'static [&'static str],
-    /// The tests of a file's first bytes its declaration reads (`Module::TYPE_TESTS`).
+    /// The tests of a file's bytes its declaration reads (`Module::TYPE_TESTS`).
     pub type_tests: &'static [&'static crate::takes::TypeTest],
     /// The module's opt-in to the analysis cache (`Module::CACHE`).
     pub cache: Option<crate::cache::Cache>,

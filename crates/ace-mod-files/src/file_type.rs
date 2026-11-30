@@ -5,7 +5,7 @@
 //!
 //! It finds libmagic's description and mime type of the file, as `file -b -L` and
 //! `file -b --mime-type -L` print them, the checks of `is_file_type.py` that read only the
-//! bytes, and the first-byte tests of the modules that declare on them, every one the binary's
+//! bytes, and the tests of a file's bytes of the modules that declare on them, every one the binary's
 //! modules list (`ace_sdk::takes::TypeTest`). ace3's result, its tags and its `yara_meta` types are
 //! built from those facts and the
 //! file's path (`FileTypeAnalysis::from_facts`, `TypeFacts::view`), since two of its checks read

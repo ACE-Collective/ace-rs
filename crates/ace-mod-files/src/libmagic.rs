@@ -64,17 +64,6 @@ impl<'d> Magic<'d> {
 mod tests {
     use super::*;
 
-    fn files_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(dir).expect("the directory reads") {
-            let path = entry.expect("an entry").path();
-            if path.is_dir() {
-                files_under(&path, out);
-            } else {
-                out.push(path);
-            }
-        }
-    }
-
     /// Cookies over the one mapping answer as cookies over their own copies did, both answers, on
     /// every committed sample and fixture.
     #[test]
@@ -86,7 +75,9 @@ mod tests {
             "samples/ace-rs",
             "tools/ace3/dumps/fixtures",
         ] {
-            files_under(&root.join(dir), &mut files);
+            let dir = root.join(dir);
+            assert!(dir.exists(), "{}", dir.display());
+            files.extend(ace_testkit::files_under(&dir));
         }
         assert!(files.len() > 800, "only {} files", files.len());
         let copy: Box<[u8]> = std::fs::read(DATABASE).expect("the database reads").into();

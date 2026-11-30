@@ -17,8 +17,8 @@
 //!
 //! Which files it takes is a type test, `has_rar_signature`, which the type step makes on every
 //! file, so the core queues the module only on a file with `Rar!\x1a\x07` in its first
-//! `RAR_SIGNATURE_WINDOW` bytes (or one it couldn't type, which `analyze` opens with libunrar as
-//! before). Neither the mime type nor the description could stand in: a self-extractor, or a JPEG
+//! `TypeTest::BOUND` bytes, the window (or one it couldn't type, which `analyze` opens with libunrar
+//! as before). Neither the mime type nor the description could stand in: a self-extractor, or a JPEG
 //! with a RAR appended, is typed as the stub, and both rarfile and libunrar look past the start.
 //! The window covers both searches, so the test is false only where ace3's rarfile finds no
 //! archive:
@@ -57,17 +57,14 @@ pub const MANIFEST: Manifest = Manifest::parser::<RarEncryptionAnalyzer>();
 
 const DISPLAY_NAME: &str = "Rar Encryption Analysis";
 
-/// How much of a file `has_rar_signature` searches: rarfile's 64 bytes and `SFX_MAX_SIZE` (2 MiB),
-/// which reach past libunrar's `MAXSFXSIZE` (the module's docs).
-const RAR_SIGNATURE_WINDOW: usize = 64 + (2 << 20);
-
 /// The six bytes RAR4's and RAR5's signatures start with.
 const RAR_SIGNATURE: &[u8] = b"Rar!\x1a\x07";
 
-/// Whether `Rar!\x1a\x07` lies whole within the first `RAR_SIGNATURE_WINDOW` bytes: false only
-/// where neither rarfile, ace3's gate, nor libunrar finds a RAR4 or RAR5 archive.
+/// Whether `Rar!\x1a\x07` lies whole within the first `TypeTest::BOUND` bytes, rarfile's 64 bytes
+/// and `SFX_MAX_SIZE` (2 MiB), which reach past libunrar's `MAXSFXSIZE` (the module's docs): false
+/// only where neither rarfile, ace3's gate, nor libunrar finds a RAR4 or RAR5 archive.
 pub fn has_rar_signature(data: &[u8]) -> bool {
-    memchr::memmem::find(&data[..data.len().min(RAR_SIGNATURE_WINDOW)], RAR_SIGNATURE).is_some()
+    memchr::memmem::find(TypeTest::bounded(data), RAR_SIGNATURE).is_some()
 }
 
 /// `has_rar_signature` as a type test, for `rar_encryption_analyzer`.
@@ -558,30 +555,12 @@ mod tests {
     /// the window, which rarfile and libunrar don't search.
     #[test]
     fn libunrar_finds_no_archive_where_the_test_is_false() {
-        fn walk(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, files);
-                } else {
-                    files.push(path);
-                }
-            }
-        }
-        let mut files = Vec::new();
-        walk(&ace_testkit::samples_dir(), &mut files);
-        walk(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures"),
-            &mut files,
-        );
+        let mut files = ace_testkit::sample_and_fixture_files();
         assert!(files.len() > 500, "{} files", files.len());
         let dir = tempfile::tempdir().unwrap();
         let rar5 = std::fs::read(fixture("rar5.rar")).unwrap();
         let rar4 = std::fs::read(fixture("rar4.rar")).unwrap();
-        let w = RAR_SIGNATURE_WINDOW;
+        let w = TypeTest::BOUND;
         for (name, bytes) in [
             ("late5.exe", after(b"MZ", 0, w - 5, &rar5)),
             ("late4.exe", after(b"MZ", 0, w - 5, &rar4)),
@@ -601,6 +580,15 @@ mod tests {
             }
         }
         assert!(declined > 500, "{declined} files without the signature");
+    }
+
+    /// The timing PLAN.md decision 74 records, which only a release build measures fairly:
+    /// `docker compose exec -T dev cargo test --release --locked -p ace-mod-encrypted --lib
+    /// rar::tests::time_the_type_test -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, run by hand"]
+    fn time_the_type_test() {
+        ace_testkit::time_type_test(&HAS_RAR_SIGNATURE, ace_mod_files::file_type::type_of);
     }
 
     /// libunrar opens a RAR 1.4 archive, which starts `RE~^`; rarfile doesn't, so ace3 never

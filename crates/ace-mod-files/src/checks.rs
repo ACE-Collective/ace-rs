@@ -1,5 +1,5 @@
 //! The checks of ace3's `saq/modules/file_analysis/is_file_type.py` that `file_type` runs, on the
-//! file's alert path and bytes, and the first-byte tests of the modules that decide by them, which
+//! file's alert path and bytes, and the tests of a file's bytes of the modules that decide by them, which
 //! the type step makes for them so they declare on the answers (PLAN.md decision 25). ace3 runs
 //! them on the file's path on its node, which ends with the alert path, so a check on the name
 //! gives the same answer.

@@ -181,8 +181,8 @@ mod tests {
         );
     }
 
-    /// The binary's type step makes every first-byte test its modules declare on (PLAN.md decision
-    /// 25): each module's tests are among the binary's, which it installs when it starts.
+    /// The binary's type step makes every test of a file's bytes its modules declare on (PLAN.md
+    /// decision 25): each module's tests are among the binary's, which it installs when it starts.
     #[test]
     fn the_binary_s_type_tests_are_its_modules_tests() {
         let names: Vec<&str> = super::app().type_tests().iter().map(|t| t.name).collect();

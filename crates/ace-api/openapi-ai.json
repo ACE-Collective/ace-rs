@@ -1800,7 +1800,7 @@
           },
           "tests": {
             "type": "object",
-            "description": "The modules' tests of the first bytes, by name, each true where it held: ace3's\n`is_pcap_file`, `is_keylog_file` and the like. It holds the tests the modules of the binary\nthat typed the file read.",
+            "description": "The modules' tests of the file's bytes, by name, each true where it held: ace3's\n`is_pcap_file`, `is_keylog_file` and the like. It holds the tests the modules of the binary\nthat typed the file read.",
             "additionalProperties": {
               "type": "boolean"
             },

@@ -710,6 +710,108 @@ pub fn samples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples")
 }
 
+/// Times `test` and the type step with and without it, printing each input's median and range over
+/// 21 runs to stderr: the measurement PLAN.md decisions 74 and 75 record, which a module's ignored
+/// test runs in a release build (`cargo test --release ... -- --ignored --nocapture`). Each input
+/// is 8 MiB, of which a bounded test reads the first `TypeTest::BOUND` bytes: zeros, xorshift bytes,
+/// repeated HTML text, repeated `Content-Type: text/html` lines, and one `content-type:` line of
+/// 8 MiB. `typer` is the type step (`ace_mod_files::file_type::type_of`), timed on the same bytes
+/// written to a file, which includes reading it.
+pub fn time_type_test(test: &'static ace_sdk::takes::TypeTest, typer: Typer) {
+    fn time(name: &str, f: impl Fn() -> bool) {
+        let mut runs: Vec<u128> = (0..21)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                std::hint::black_box(f());
+                start.elapsed().as_micros()
+            })
+            .collect();
+        runs.sort_unstable();
+        eprintln!(
+            "{name}: median {} us, {} to {} us",
+            runs[10], runs[0], runs[20]
+        );
+    }
+    fn repeated(line: &[u8], len: usize) -> Vec<u8> {
+        line.iter().copied().cycle().take(len).collect()
+    }
+    let len = 8 << 20;
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let random = (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()[0]
+        })
+        .collect();
+    let mut long_line = b"content-type:".to_vec();
+    long_line.resize(len, b'a');
+    let inputs: [(&str, Vec<u8>); 5] = [
+        ("zeros", vec![0; len]),
+        ("random", random),
+        (
+            "text",
+            repeated(
+                b"<p class=\"body\">The quick brown fox jumps over the lazy dog.</p>\n",
+                len,
+            ),
+        ),
+        (
+            "headers",
+            repeated(b"Content-Type: text/html; charset=\"utf-8\"\r\n", len),
+        ),
+        ("long_line", long_line),
+    ];
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    for (name, data) in &inputs {
+        eprintln!("{}: {name} {}", test.name, (test.test)(data));
+        time(&format!("{} on {name}", test.name), || {
+            (test.test)(std::hint::black_box(data))
+        });
+        let path = dir.path().join(name);
+        std::fs::write(&path, data).expect("the input writes");
+        time(&format!("type step on {name}, without it"), || {
+            typer(name, &path, &[]).is_some()
+        });
+        time(&format!("type step on {name}, with it"), || {
+            typer(name, &path, &[test]).is_some()
+        });
+    }
+}
+
+/// Every file under `dir`, at any depth; none when `dir` isn't there, as `samples/local/` in a clone
+/// that hasn't gathered it.
+pub fn files_under(dir: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, files);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(dir, &mut files);
+    files
+}
+
+/// Every file of the sample set, `samples/` with its git-ignored `local/` where this clone has it,
+/// and of the reference dumps' fixtures (`tools/ace3/dumps/fixtures`): what a test that a type test
+/// is a superset of its module's own check walks.
+pub fn sample_and_fixture_files() -> Vec<PathBuf> {
+    let mut files = files_under(&samples_dir());
+    files.extend(files_under(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures"),
+    ));
+    files
+}
+
 #[derive(serde::Deserialize)]
 struct SampleManifest {
     samples: Vec<SampleEntry>,

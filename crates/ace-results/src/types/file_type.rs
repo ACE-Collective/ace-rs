@@ -2,8 +2,8 @@
 //!
 //! `TypeFacts` is what the type step, `ace-mod-files`' `file_type`, finds in a file's bytes:
 //! libmagic's description and mime type, the checks of ace3's `is_file_type.py` that read only the
-//! bytes, and the first-byte tests of the modules that read the type to decide whether to act (a
-//! packet capture, OneNote's header, `<?xml`, a TLS key log), each by the name of the test the
+//! bytes, and the tests of a file's bytes of the modules that read the type to decide whether to act
+//! (a packet capture, OneNote's header, `<?xml`, a TLS key log, a MIME boundary's header), each by the name of the test the
 //! module declares (`ace_sdk::takes::TypeTest`). The core keeps them once per sha256
 //! (`store.file_types`); they are not a result in the tree.
 //!
@@ -84,7 +84,7 @@ pub struct TypeFacts {
     /// The file's first lines are ASCII headers with From, Subject and Message-ID, or the mime type
     /// is `message/rfc822`.
     pub is_email_file: bool,
-    /// The first-byte tests of the modules that declare on them (`ace_sdk::takes::TypeTest`),
+    /// The tests of a file's bytes of the modules that declare on them (`ace_sdk::takes::TypeTest`),
     /// by name: whether each held. A test is in it only where the binary that typed the bytes had a
     /// module declaring it, so a declaration on one it lacks reads it as unknown.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

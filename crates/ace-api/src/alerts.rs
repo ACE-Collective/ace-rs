@@ -427,7 +427,7 @@ pub(crate) struct FileTypeBody {
     is_x509: bool,
     is_lnk_file: bool,
     is_email_file: bool,
-    /// The modules' tests of the first bytes, by name, each true where it held: ace3's
+    /// The modules' tests of the file's bytes, by name, each true where it held: ace3's
     /// `is_pcap_file`, `is_keylog_file` and the like. It holds the tests the modules of the binary
     /// that typed the file read.
     tests: std::collections::BTreeMap<String, bool>,

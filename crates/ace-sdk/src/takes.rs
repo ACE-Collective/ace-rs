@@ -72,16 +72,16 @@
 //! (`ace_mod_files::checks`, libmagic's description), and a check that is that function on the
 //! same bytes, or that function and the file's name as ace3's `is_pdf_file` and
 //! `is_office_document` are, is `Condition::Type`. Besides file_type's own checks the type holds the
-//! first-byte tests of modules that declare on them, each a `TypeTest`: a name and the function of
+//! tests of a file's bytes of modules that declare on them, each a `TypeTest`: a name and the function of
 //! the bytes, defined by the crate that owns the test, as `ace_mod_files::checks` defines ace3's
 //! `is_pcap_file`, `is_keylog_file` and the rest. Each is the module's own test, not libmagic's
 //! answer, whose rules differ at the edges (a byte-order mark before `<?xml`, pcapng's byte order).
 //! A module that reads one lists it in `Module::TYPE_TESTS` and declares on it with
-//! `TypeFact::test`; a module whose test of the first bytes none of them states defines one the same
+//! `TypeFact::test`; a module whose test of a file's bytes none of them states defines one the same
 //! way, in its own crate or a site's. The type step then makes every test a binary's modules list on
-//! every file it types (`install_type_tests`), so it must be cheap, and a type kept from before a
-//! test was added is typed again where the core next needs it (`ace_core::type_step::kept`), with no
-//! migration. One that needs a parse of its own (a format's structure) stays in `analyze`. A file's role, what the module that wrote it made it, is `Condition::Role`.
+//! every file it types (`install_type_tests`), so it must be cheap, and one that searches the whole
+//! file stops at `TypeTest::BOUND`. A type kept from before a test was added is typed again where
+//! the core next needs it (`ace_core::type_step::kept`), with no migration. One that needs a parse of its own (a format's structure) stays in `analyze`. A file's role, what the module that wrote it made it, is `Condition::Role`.
 //! Part of a check can move when the part declines on its own, as the email module's "file_type
 //! calls it an email or it has `original_email`", or `binary_file_analyzer`'s RTF fact, `\rt` or
 //! `{\rt`, for its `{\rt`. The core types a file only where something reads its type, so a
@@ -334,13 +334,13 @@ pub enum TypeFact {
     /// What ace3's file_type tags `script.javascript`: the mime type or the name says JavaScript and
     /// node parses it with a keyword in it.
     IsJavascript,
-    /// A module's first-byte test, by its name (`TypeTest`, `TypeFact::test`): unknown where the
+    /// A module's test of the bytes, by its name (`TypeTest`, `TypeFact::test`): unknown where the
     /// type lacks it.
     Test(String),
 }
 
 impl TypeFact {
-    /// The fact that `test` held on the file's first bytes.
+    /// The fact that `test` held on the file's bytes.
     pub fn test(test: &TypeTest) -> TypeFact {
         TypeFact::Test(test.name.to_owned())
     }
@@ -366,16 +366,31 @@ impl TypeFact {
     }
 }
 
-/// A module's test of a file's first bytes, which the type step makes on every file it types and
+/// A module's test of a file's bytes, which the type step makes on every file it types and
 /// keeps among its type (`TypeFacts::tests`), so the module's declaration can read it
 /// (`TypeFact::test`) and the core queues no task the test would decline. The crate that owns the
 /// test defines it as a `static`, and each module that reads it lists it in `Module::TYPE_TESTS`.
 /// `test` gets the whole file and reads only the part its module read, and must be cheap: it runs
 /// on every file typed.
+///
+/// A module whose own check searches the whole file has a test that searches at most the first
+/// `TypeTest::BOUND` bytes (`TypeTest::bounded`), and lists in its crate's `tests/differences.md`
+/// what it declines past them that ace3 would analyze (PLAN.md decision 75).
 pub struct TypeTest {
     /// Its name in the type, which no other test of a binary shares.
     pub name: &'static str,
     pub test: fn(&[u8]) -> bool,
+}
+
+impl TypeTest {
+    /// The most of a file a type test reads: 2 MiB + 64 bytes, how far ace3's rarfile searches for a
+    /// RAR archive, which `has_rar_signature` must reach (PLAN.md decisions 74 and 75).
+    pub const BOUND: usize = 64 + (2 << 20);
+
+    /// The part of `data` a type test may search: its first `BOUND` bytes.
+    pub fn bounded(data: &[u8]) -> &[u8] {
+        &data[..data.len().min(Self::BOUND)]
+    }
 }
 
 impl fmt::Debug for TypeTest {

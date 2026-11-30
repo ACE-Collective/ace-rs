@@ -10,9 +10,18 @@
 //! The parser is `ace-mod-oletools`' port of Python's feed parser, with the stock header pattern,
 //! raising `RecursionError` where ace3's does.
 //!
-//! Where ace-rs departs: ace3's root takes at most 500 files, the file itself one of them, so this writes at most 499. ace3 names
-//! each part by its path on its node, `<root>/files/<file>.mime/extracted-<n>`; this names it by its
-//! path in the alert.
+//! Which files it takes is a type test, `has_mime_boundary`, `RE_BOUNDARY`'s search of the first
+//! `TypeTest::BOUND` bytes, which the type step makes on every file, so the core queues the module
+//! only on a file with a boundary's header there (or one it couldn't type, which `analyze` searches
+//! as before). No mime type or description could stand in: the header is found in octet-stream
+//! `.doc` files, PDFs, and text and HTML files. The search stays in `analyze`, which reads the
+//! whole file, as ace3 does.
+//!
+//! Where ace-rs departs: ace3's root takes at most 500 files, the file itself one of them, so this
+//! writes at most 499. ace3 names each part by its path on its node,
+//! `<root>/files/<file>.mime/extracted-<n>`; this names it by its path in the alert. A file whose
+//! first header lies past the bound is declined, where ace3 searches the whole file (PLAN.md
+//! decision 75, `tests/differences.md`).
 
 use ace_mod_oletools::pyemail::{self, Setup};
 use ace_results::types::file_type::FileTypeAnalysis;
@@ -41,6 +50,19 @@ static RE_BOUNDARY: LazyLock<Regex> = LazyLock::new(|| {
 const ROOT_DEPTH: usize = 23;
 
 pub struct HiddenMimeAnalyzer;
+
+/// Whether `RE_BOUNDARY` matches within the first `TypeTest::BOUND` bytes: false only where
+/// `mime_bytes` finds no header there, so on a file no longer than the bound, only where the module
+/// declines.
+pub fn has_mime_boundary(data: &[u8]) -> bool {
+    RE_BOUNDARY.is_match(TypeTest::bounded(data))
+}
+
+/// `has_mime_boundary` as a type test, for `hidden_mime`.
+pub static HAS_MIME_BOUNDARY: TypeTest = TypeTest {
+    name: "has_mime_boundary",
+    test: has_mime_boundary,
+};
 
 /// What `parse_mime` hands the parser: from the boundary's header to the end marker, or to the
 /// end of the file. `None` when there is no such header.
@@ -94,7 +116,8 @@ impl Module for HiddenMimeAnalyzer {
     const DEPENDS_ON: &'static [&'static str] = &[FileTypeAnalysis::MODULE];
     type Output = HiddenMimeAnalysis;
     type Settings = ();
-    const TYPE_TESTS: &'static [&'static TypeTest] = &[&ace_mod_files::checks::IS_PCAP_FILE];
+    const TYPE_TESTS: &'static [&'static TypeTest] =
+        &[&ace_mod_files::checks::IS_PCAP_FILE, &HAS_MIME_BOUNDARY];
 
     fn init(_: &()) -> Result<Self, ModuleError> {
         Ok(HiddenMimeAnalyzer)
@@ -126,6 +149,11 @@ impl Module for HiddenMimeAnalyzer {
                 Condition::type_fact(TypeFact::test(&ace_mod_files::checks::IS_PCAP_FILE))
                     .negated(),
                 "a packet capture",
+            )
+            // `RE_BOUNDARY`'s search, to the type test's bound (PLAN.md decision 75)
+            .and(
+                Condition::type_fact(TypeFact::test(&HAS_MIME_BOUNDARY)),
+                "no MIME boundary header",
             )
     }
 }
@@ -208,6 +236,182 @@ mod tests {
             out.push_str(&format!("--b{i}--\n"));
         }
         out.into_bytes()
+    }
+
+    fn repo() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    fn sha256(data: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// `header` ending at byte `end` of the file, after zeros.
+    fn ending_at(end: usize, header: &[u8]) -> Vec<u8> {
+        let mut data = vec![0; end - header.len()];
+        data.extend(header);
+        data
+    }
+
+    /// True on every file ace3's trees give a hidden_mime result: an `application/octet-stream`
+    /// `.doc`, a PDF, `text/plain` and `text/html` files and two emails' parts among them, found by
+    /// their sha256 among the sample set's files and the parts of its emails.
+    #[test]
+    fn the_test_holds_on_every_file_with_a_result() {
+        let trees = repo().join("tools/ace3/trees/reference");
+        let mut wanted = std::collections::BTreeMap::new();
+        for tree in ace_testkit::files_under(&trees)
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        {
+            let tree_json: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap();
+            let Some(observables) = tree_json["observables"].as_object() else {
+                continue;
+            };
+            for (key, observable) in observables {
+                if !observable["results"]["hidden_mime"]["details"].is_null() {
+                    let sha = key.strip_prefix("file:").expect("a file").to_owned();
+                    wanted.insert(sha, tree.strip_prefix(&trees).unwrap().to_owned());
+                }
+            }
+        }
+        assert!(wanted.len() >= 9, "{wanted:?}");
+        let mut found = std::collections::BTreeSet::new();
+        for path in ace_testkit::sample_and_fixture_files() {
+            let data = std::fs::read(&path).unwrap();
+            let mut candidates = vec![data.clone()];
+            let name = path.to_string_lossy();
+            if name.ends_with(".rfc822") || name.ends_with(".eml") {
+                let walked = pyemail::walk_payloads(
+                    &data,
+                    Setup {
+                        strict_headers: true,
+                        root_depth: ROOT_DEPTH,
+                    },
+                )
+                .unwrap();
+                candidates.extend(walked.into_iter().filter_map(|part| part.payload));
+            }
+            for bytes in candidates {
+                let sha = sha256(&bytes);
+                if wanted.contains_key(&sha) {
+                    assert!(has_mime_boundary(&bytes), "{} ({sha})", path.display());
+                    found.insert(sha);
+                }
+            }
+        }
+        for (sha, tree) in &wanted {
+            // a local tree's sample is git-ignored, and another clone may lack it
+            if !found.contains(sha) && tree.starts_with("local") {
+                eprintln!(
+                    "skipped {sha} of {}: its local sample is missing",
+                    tree.display()
+                );
+                continue;
+            }
+            assert!(found.contains(sha), "{sha} of {} not found", tree.display());
+        }
+    }
+
+    /// The issue's point: where the test is false, `analyze` finds no boundary and declines. Over
+    /// every file of the sample set and the fixtures, none longer than the bound, where the test
+    /// searches what `analyze` does.
+    #[test]
+    fn the_module_declines_where_the_test_is_false() {
+        let files = ace_testkit::sample_and_fixture_files();
+        assert!(files.len() > 500, "{} files", files.len());
+        let mut declined = 0;
+        for path in &files {
+            let data = std::fs::read(path).unwrap();
+            assert!(data.len() <= TypeTest::BOUND, "{}", path.display());
+            if !has_mime_boundary(&data) {
+                declined += 1;
+                assert!(parts(&data).is_none(), "{}", path.display());
+            }
+        }
+        assert!(declined > 400, "{declined} files without a boundary");
+    }
+
+    /// The test searches the first `TypeTest::BOUND` bytes: a header whose value's first byte is the
+    /// last byte of the bound holds, and one a byte later doesn't, though `analyze`, which searches
+    /// the whole file, would take it (`tests/differences.md`).
+    #[test]
+    fn the_test_stops_at_the_bound() {
+        let header = b"Content-Type: multipart/mixed; boundary=b";
+        let inside = ending_at(TypeTest::BOUND, header);
+        assert!(has_mime_boundary(&inside));
+        let past = ending_at(TypeTest::BOUND + 1, header);
+        assert!(!has_mime_boundary(&past));
+        assert!(mime_bytes(&past).is_some());
+        // the header holds wherever it starts, as `RE_BOUNDARY`'s search does
+        assert!(has_mime_boundary(
+            b"x\x00\xffCONTENT-TYPE\n :\tboundary \n=\"b\""
+        ));
+        assert!(!has_mime_boundary(b"content-type: a\nboundary=x"));
+        assert!(!has_mime_boundary(b"content-type: a; boundary= "));
+        assert!(!has_mime_boundary(b""));
+    }
+
+    /// With the type step's answer the core queues the module only on a file with a boundary's
+    /// header; a file with no type, after a failed type step, gets `analyze`'s own search.
+    #[test]
+    fn only_a_file_with_a_boundary_header_is_taken() {
+        let typed = ace_testkit::Harness::<HiddenMimeAnalyzer>::new()
+            .unwrap()
+            .with_typer(ace_mod_files::file_type::type_of);
+        let untyped = ace_testkit::Harness::<HiddenMimeAnalyzer>::new().unwrap();
+        let hidden =
+            b"junk\nContent-Type: multipart/mixed; boundary=\"b\"\n\n--b\n\nhidden\n--b--\n";
+        for harness in [&typed, &untyped] {
+            for name in [
+                "ace-rs/office/hidden_mime.bin",
+                "ace3/pdf/718148a5712c1fec7b50acc89eee2aa0",
+            ] {
+                let run = harness.run_parser(harness.sample(name).unwrap()).unwrap();
+                assert!(matches!(run, Outcome::Done(_)), "{name}: {run:?}");
+            }
+            let run = harness
+                .run_parser(harness.file_bytes("hidden.txt", hidden, &[]).unwrap())
+                .unwrap();
+            assert!(matches!(run, Outcome::Done(_)), "{run:?}");
+        }
+        for (name, bytes) in [
+            ("text.txt", b"hello\n".as_slice()),
+            ("binary", b"MZ\x90\x00\x03\x00\xff\xfe".as_slice()),
+            (
+                "type.txt",
+                b"Content-Type: text/plain\n\nno boundary\n".as_slice(),
+            ),
+        ] {
+            let typed_run = typed
+                .run_parser(typed.file_bytes(name, bytes, &[]).unwrap())
+                .unwrap();
+            assert!(
+                matches!(typed_run, Outcome::Skipped(ref why) if why == "no MIME boundary header"),
+                "{name}: {typed_run:?}"
+            );
+            let untyped_run = untyped
+                .run_parser(untyped.file_bytes(name, bytes, &[]).unwrap())
+                .unwrap();
+            assert!(
+                matches!(untyped_run, Outcome::Skipped(ref why) if why == "no MIME boundary"),
+                "{name}: {untyped_run:?}"
+            );
+        }
+    }
+
+    /// The timing PLAN.md decision 75 records, which only a release build measures fairly:
+    /// `docker compose exec -T dev cargo test --release --locked -p ace-mod-office --lib
+    /// hidden_mime::tests::time_the_type_test -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, run by hand"]
+    fn time_the_type_test() {
+        ace_testkit::time_type_test(&HAS_MIME_BOUNDARY, ace_mod_files::file_type::type_of);
     }
 
     #[test]
