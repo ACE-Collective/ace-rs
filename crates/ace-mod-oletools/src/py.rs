@@ -35,6 +35,16 @@ impl PyErr {
         )
     }
 
+    /// Python's `str(e) or type(e).__name__`: the exception's text, or its class's name when it has
+    /// none, as an `AssertionError` raised by a bare `assert` hasn't.
+    pub fn str_or_name(&self) -> &str {
+        if self.message.is_empty() {
+            &self.kind
+        } else {
+            &self.message
+        }
+    }
+
     pub fn is_value_error(&self) -> bool {
         matches!(
             self.kind.as_str(),

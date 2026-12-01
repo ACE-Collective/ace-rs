@@ -26,7 +26,7 @@ pub mod zip;
 
 use std::time::{Duration, Instant};
 
-use ace_mod_msoffice::WordlistLimits;
+use ace_mod_msoffice::{PyErr, WordlistLimits};
 use ace_results::Detection;
 use ace_sdk::{CarryingEmail, ModuleError, TaskContext};
 use schemars::JsonSchema;
@@ -120,7 +120,7 @@ pub(crate) enum Carried {
     /// The text of its body parts, and the candidates in it in ace3's order.
     Body { text: String, words: Vec<String> },
     /// html2text raised on an HTML part.
-    Raised(String),
+    Raised(PyErr),
 }
 
 /// The carrying email's body parts and the candidates in them. Call it once the email isn't
@@ -133,7 +133,18 @@ pub(crate) fn carried<S: Wordlist>(ctx: &TaskContext<S>) -> Result<Carried, Modu
             match ace_mod_msoffice::words_from_parts(parts, ctx.settings().limits())? {
                 Ok(Some((text, words))) => Carried::Body { text, words },
                 Ok(None) => Carried::NoBody,
-                Err(error) => Carried::Raised(error.message),
+                Err(error) => {
+                    // ace3's `except Exception` logs it; an AssertionError has no text, so the
+                    // kind is a field of its own
+                    tracing::warn!(
+                        path = ctx.input_file()?.path.as_str(),
+                        error_kind = error.kind.as_str(),
+                        error_message = error.message.as_str(),
+                        "building the wordlist raised: {}",
+                        error.str_or_name()
+                    );
+                    Carried::Raised(error)
+                }
             }
         }
     })
@@ -215,7 +226,7 @@ pub(crate) fn summarize(
 pub(crate) mod testing {
     use std::time::{Duration, Instant};
 
-    use ace_sdk::{CarryingEmail, EmailBodyPart, Parser};
+    use ace_sdk::Parser;
     use ace_testkit::Harness;
 
     /// Candidates from string literals.
@@ -231,16 +242,37 @@ pub(crate) mod testing {
     /// A harness whose file came in an email with `body` as its one text part. The directory holds
     /// the part, and goes when it drops.
     pub(crate) fn emailed<M: Parser>(body: &str) -> (Harness<M>, tempfile::TempDir) {
+        emailed_parts(&[(body.as_bytes(), false)])
+    }
+
+    /// A harness whose file came in an email with these body parts, each its text and whether it
+    /// is HTML.
+    pub(crate) fn emailed_parts<M: Parser>(
+        parts: &[(&[u8], bool)],
+    ) -> (Harness<M>, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("a directory");
-        let path = dir.path().join("email_body.0");
-        std::fs::write(&path, body).expect("written");
         let harness = Harness::<M>::new()
             .expect("a harness")
-            .carrying_email(CarryingEmail::Parts(vec![EmailBodyPart {
-                path,
-                html: false,
-            }]));
+            .carrying_email(ace_mod_msoffice::testing::email_with(dir.path(), parts));
         (harness, dir)
+    }
+
+    /// Checks that `logs` has one WARN that the wordlist raised on the file at `path`, naming an
+    /// `AssertionError`, which has no text, by its kind.
+    pub(crate) fn assert_wordlist_assertion_logged(logs: &str, path: &str) {
+        let records: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("building the wordlist raised"))
+            .collect();
+        assert_eq!(records.len(), 1, "{logs}");
+        assert!(records[0].contains(" WARN "), "{logs}");
+        for field in [
+            &format!("path=\"{path}\""),
+            "error_kind=\"AssertionError\"",
+            "error_message=\"\"",
+        ] {
+            assert!(records[0].contains(field), "no {field} in {}", records[0]);
+        }
     }
 
     /// The lines of `logs` that say the candidates stopped at the deadline.

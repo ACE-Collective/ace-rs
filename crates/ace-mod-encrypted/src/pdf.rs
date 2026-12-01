@@ -13,7 +13,7 @@
 use std::ffi::CString;
 use std::time::{Duration, Instant};
 
-use ace_mod_pdf::qpdf::{Document, Locked};
+use ace_mod_pdf::qpdf::{Document, Locked, Raised};
 use ace_results::FileRole;
 use ace_results::types::encrypted::PdfEncryptionAnalysis;
 use ace_results::{AnalysisType, NewFile, ObservableKind, ResultEnvelope};
@@ -249,20 +249,20 @@ fn summary(details: &PdfEncryptionAnalysis, error: Option<&str>) -> String {
 }
 
 impl PdfEncryptionAnalyzer {
-    /// The decrypted copy, or the message of the exception ace3 would raise.
+    /// The decrypted copy, or the exception ace3 would raise, its kind and its message.
     fn decrypt(
         ctx: &TaskContext<PdfSettings>,
         password: &str,
-    ) -> Result<Result<NewFile, String>, ModuleError> {
+    ) -> Result<Result<NewFile, Raised>, ModuleError> {
         let file = ctx.input_file()?;
         let Ok(password) = CString::new(password) else {
-            return Ok(Err("embedded null byte".to_owned()));
+            return Ok(Err(Raised::new("ValueError", "embedded null byte")));
         };
         let copy = match Document::open_with_password(&file.local_path, &password)
             .and_then(|document| document.save_as_pikepdf_saves())
         {
             Ok(copy) => copy,
-            Err(raised) => return Ok(Err(raised.message)),
+            Err(raised) => return Ok(Err(raised)),
         };
         // create_output_file: the file's name, at the top of the alert
         let mut record = ctx.write_file(
@@ -297,9 +297,10 @@ impl Parser for PdfEncryptionAnalyzer {
         match carried(ctx)? {
             Carried::Absent => {}
             Carried::NoBody => details.email = true,
-            Carried::Raised(message) => {
-                // pdf.py's except Exception: the error, and the engine logs the exception
-                failure = Some(format!("decryption failed: {message}"));
+            Carried::Raised(raised) => {
+                // pdf.py's except Exception: the error, `{e}`, and the engine logs the exception,
+                // as `carried` does
+                failure = Some(format!("decryption failed: {}", raised.message));
             }
             Carried::Body { text, words } => {
                 details.email = true;
@@ -318,8 +319,17 @@ impl Parser for PdfEncryptionAnalyzer {
                             if let Some(password) = &details.password {
                                 match Self::decrypt(ctx, password)? {
                                     Ok(record) => files.push(record),
-                                    Err(message) => {
-                                        failure = Some(format!("decryption failed: {message}"));
+                                    Err(raised) => {
+                                        // pdf.py's except Exception, which the engine logs
+                                        tracing::warn!(
+                                            path = file.path.as_str(),
+                                            error_kind = raised.kind.as_str(),
+                                            error_message = raised.message.as_str(),
+                                            "decryption raised: {}",
+                                            raised.message
+                                        );
+                                        failure =
+                                            Some(format!("decryption failed: {}", raised.message));
                                     }
                                 }
                             }
@@ -415,5 +425,68 @@ mod tests {
                 "tried=0",
             ],
         );
+    }
+
+    /// html2text raises an AssertionError, which has no text, on `<ol start>`: the record names its
+    /// kind, and the result keeps ace3's words.
+    #[test]
+    fn a_wordlist_that_raises_an_assertion_logs_its_kind() {
+        let (harness, _dir) = crate::testing::emailed_parts::<PdfEncryptionAnalyzer>(&[
+            (b"plain", false),
+            (b"<ol start>", true),
+        ]);
+        let file = harness
+            .file("invoice.pdf", fixture("rc4_40.pdf"), &[])
+            .expect("a file");
+        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(file));
+        let Outcome::Done(result) = outcome.expect("runs") else {
+            panic!("not done");
+        };
+        assert_eq!(result.error.as_deref(), Some("decryption failed: "));
+        crate::testing::assert_wordlist_assertion_logged(&logs, "invoice.pdf");
+    }
+
+    /// A password John takes on a PDF libqpdf then can't write: rc4_40.pdf with its trailer's
+    /// `/Root` naming an object it hasn't. The password is kept, the error is ace3's, and a WARN
+    /// says why with the exception's kind.
+    #[test]
+    fn a_password_that_matches_on_a_pdf_that_wont_decrypt_logs_why() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let mut data = std::fs::read(fixture("rc4_40.pdf")).expect("the fixture");
+        let root = b"/Root 1 0 R";
+        let at = data
+            .windows(root.len())
+            .position(|w| w == root)
+            .expect("the trailer's /Root");
+        data[at + 6] = b'9';
+        let path = dir.path().join("broken_root.pdf");
+        std::fs::write(&path, &data).expect("written");
+        let (harness, _body) = crate::testing::emailed::<PdfEncryptionAnalyzer>("Rc4Forty\n");
+        let file = harness.file("invoice.pdf", &path, &[]).expect("a file");
+        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(file));
+        let Outcome::Done(result) = outcome.expect("runs") else {
+            panic!("not done");
+        };
+        assert_eq!(result.details.password.as_deref(), Some("Rc4Forty"));
+        assert!(result.files.is_empty());
+        let error = result.error.expect("an error");
+        assert!(
+            error.starts_with("decryption failed: ")
+                && error.ends_with("unable to find /Root dictionary"),
+            "{error}"
+        );
+        let records: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("decryption raised"))
+            .collect();
+        assert_eq!(records.len(), 1, "{logs}");
+        assert!(records[0].contains(" WARN "), "{logs}");
+        for field in [
+            "path=\"invoice.pdf\"",
+            "error_kind=\"PdfError\"",
+            "unable to find /Root dictionary\"",
+        ] {
+            assert!(records[0].contains(field), "no {field} in {}", records[0]);
+        }
     }
 }

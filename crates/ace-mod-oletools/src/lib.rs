@@ -334,14 +334,7 @@ impl Parser for Olevba {
                 // encrypted zip, and that's a failure only when the file's name says it is one.
                 // What it found before it failed is kept. `str(e) or type(e).__name__`
                 if is_office_extension(path) || error.kind != "FileOpenError" {
-                    failure = Some(format!(
-                        "olevba failed: {}",
-                        if error.message.is_empty() {
-                            &error.kind
-                        } else {
-                            &error.message
-                        }
-                    ));
+                    failure = Some(format!("olevba failed: {}", error.str_or_name()));
                 }
                 if is_office_extension(path) {
                     tags_and_directive = Some("olevba_failed");

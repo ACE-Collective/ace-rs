@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# `testing`: what this crate's tests and ace-mod-encrypted's share.
+testing = []
+
 [[bin]]
 name = "msoffcrypto"
 path = "src/bin/msoffcrypto.rs"

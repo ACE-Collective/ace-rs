@@ -15,7 +15,10 @@
 
 pub mod html2text;
 pub mod htmlparser;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub use ace_mod_oletools::msoffcrypto::{method, office};
+pub use ace_mod_oletools::py::PyErr;
 
 use std::collections::HashSet;
 use std::fs;
@@ -199,7 +202,7 @@ pub type BodyWords = (String, Vec<String>);
 pub fn words_from_parts(
     parts: &[EmailBodyPart],
     limits: WordlistLimits,
-) -> Result<Result<Option<BodyWords>, ace_mod_oletools::py::PyErr>, std::io::Error> {
+) -> Result<Result<Option<BodyWords>, PyErr>, std::io::Error> {
     let mut texts: Vec<String> = Vec::new();
     for part in parts {
         let mut content = read_text(&fs::read(&part.path)?);
@@ -277,11 +280,12 @@ impl Cracked {
     }
 }
 
-/// The password that opens the file, if one does. One that breaks the reading of the file stops it,
-/// as John refusing the hash would, and reads as no candidate matching, as it does in ace3; `stop`
-/// stops it at the deadline.
+/// The password that opens the file at `path`, if one does. One that breaks the reading of the file
+/// stops it, as John refusing the hash would, and reads as no candidate matching, as it does in
+/// ace3; `stop` stops it at the deadline.
 pub fn crack<'a>(
     office: &mut OfficeFile,
+    path: &str,
     passwords: impl Iterator<Item = &'a str>,
     stop: Stop,
 ) -> Cracked {
@@ -293,7 +297,13 @@ pub fn crack<'a>(
                 return Cracked::DeadlineReached { hashes: 1, tried };
             }
             Err(error) => {
-                tracing::info!("msoffcrypto's reading stopped: {}", error.message);
+                tracing::info!(
+                    path,
+                    error_kind = error.kind.as_str(),
+                    error_message = error.message.as_str(),
+                    "msoffcrypto's reading stopped: {}",
+                    error.str_or_name()
+                );
                 return Cracked::Exhausted;
             }
         }
@@ -337,11 +347,8 @@ fn summarize(details: &MsofficeEncryptionAnalysis, error: Option<&str>) -> Strin
 
 /// What ace3's `except Exception` records of an encrypted document whose cracking or decryption
 /// raised (since its `41d44392`): `decryption failed: {str(e) or type(e).__name__}`.
-fn decryption_failed(kind: &str, message: &str) -> String {
-    format!(
-        "decryption failed: {}",
-        if message.is_empty() { kind } else { message }
-    )
+fn decryption_failed(error: &PyErr) -> String {
+    format!("decryption failed: {}", error.str_or_name())
 }
 
 impl MsofficeEncryption {
@@ -382,8 +389,14 @@ impl MsofficeEncryption {
                         }
                     }
                     Err(error) => {
-                        tracing::warn!("reading the email's body raised: {}", error.message);
-                        *failure = Some(decryption_failed(&error.kind, &error.message));
+                        tracing::warn!(
+                            path = file.path.as_str(),
+                            error_kind = error.kind.as_str(),
+                            error_message = error.message.as_str(),
+                            "reading the email's body raised: {}",
+                            error.str_or_name()
+                        );
+                        *failure = Some(decryption_failed(&error));
                         return Ok(None);
                     }
                 }
@@ -392,6 +405,7 @@ impl MsofficeEncryption {
         details.word_list.extend(words.iter().cloned());
         details.password = crack(
             office,
+            file.path.as_str(),
             DEFAULT_PASSWORDS
                 .iter()
                 .copied()
@@ -408,8 +422,14 @@ impl MsofficeEncryption {
             Ok(plain) => plain,
             Err(error) => {
                 // a file that broke the port, or one too large for it. It keeps its password
-                tracing::warn!("decryption raised {}: {}", error.kind, error.message);
-                *failure = Some(decryption_failed(&error.kind, &error.message));
+                tracing::warn!(
+                    path = file.path.as_str(),
+                    error_kind = error.kind.as_str(),
+                    error_message = error.message.as_str(),
+                    "decryption raised: {}",
+                    error.str_or_name()
+                );
+                *failure = Some(decryption_failed(&error));
                 return Ok(None);
             }
         };
@@ -477,11 +497,12 @@ impl Parser for MsofficeEncryption {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use ace_testkit::Harness;
 
     use super::*;
+    use crate::testing::email_with;
 
     const NO_EMAIL: &str = "ace-rs/office/encrypted_no_email.docx";
 
@@ -526,21 +547,6 @@ mod tests {
             harness.run_parser(encrypted).expect("runs"),
             Outcome::Skipped(why) if why == "not an OLE file"
         ));
-    }
-
-    /// An email with these body parts, each its bytes and whether it is HTML.
-    fn email_with(dir: &Path, parts: &[(&[u8], bool)]) -> CarryingEmail {
-        CarryingEmail::Parts(
-            parts
-                .iter()
-                .enumerate()
-                .map(|(index, (text, html))| {
-                    let path: PathBuf = dir.join(format!("email_body.{index}"));
-                    fs::write(&path, text).expect("written");
-                    EmailBodyPart { path, html: *html }
-                })
-                .collect(),
-        )
     }
 
     /// An email with one plain text part.
@@ -658,6 +664,78 @@ mod tests {
         assert!(result.details.word_list.is_empty());
     }
 
+    /// msoffcrypto's AssertionError has no text, so the record of a reading that stopped names the
+    /// exception's kind in a field of its own, and its text in another. The PowerPoint's
+    /// CryptSession10Container is given another record type, which msoffcrypto asserts on when it
+    /// loads a key, after it has said the file is encrypted.
+    #[test]
+    fn a_reading_stopped_by_an_assertion_logs_its_kind() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let mut data =
+            fs::read(ace_testkit::samples_dir().join("ace-rs/office/encrypted_cryptoapi.ppt"))
+                .expect("a sample");
+        // the record's header: version 0xF, instance 0, type 0x2F14
+        let header = [0x0f, 0x00, 0x14, 0x2f];
+        let at = data
+            .windows(header.len())
+            .position(|w| w == header)
+            .expect("the CryptSession10Container");
+        data[at + 2] = 0x15;
+        let path = dir.path().join("bad_session.ppt");
+        fs::write(&path, &data).expect("written");
+        let harness = harness();
+        let input = harness
+            .file("bad_session.ppt", &path, &[])
+            .expect("an input");
+        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(input));
+        let result = done(outcome.expect("runs"));
+        assert_eq!(result.details.password, None);
+        let records: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("msoffcrypto's reading stopped"))
+            .collect();
+        assert_eq!(records.len(), 1, "{logs}");
+        assert!(records[0].contains(" INFO "), "{logs}");
+        for field in [
+            "path=\"bad_session.ppt\"",
+            "error_kind=\"AssertionError\"",
+            "error_message=\"\"",
+        ] {
+            assert!(records[0].contains(field), "no {field} in {}", records[0]);
+        }
+    }
+
+    /// html2text's AssertionError on `<ol start>` has no text: the record names its kind, and the
+    /// result says decryption failed with it, as ace3's `str(e) or type(e).__name__` does.
+    #[test]
+    fn a_body_that_raises_an_assertion_logs_its_kind() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let harness = harness().carrying_email(email_with(
+            dir.path(),
+            &[(b"plain text", false), (b"<ol start>", true)],
+        ));
+        let input = harness.sample(NO_EMAIL).expect("a sample");
+        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(input));
+        let result = done(outcome.expect("runs"));
+        assert_eq!(
+            result.error.as_deref(),
+            Some("decryption failed: AssertionError")
+        );
+        let records: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("reading the email's body raised"))
+            .collect();
+        assert_eq!(records.len(), 1, "{logs}");
+        assert!(records[0].contains(" WARN "), "{logs}");
+        for field in [
+            "path=\"encrypted_no_email.docx\"",
+            "error_kind=\"AssertionError\"",
+            "error_message=\"\"",
+        ] {
+            assert!(records[0].contains(field), "no {field} in {}", records[0]);
+        }
+    }
+
     #[test]
     fn a_default_password_needs_no_email() {
         let result = done(run(harness(), "ace-rs/office/encrypted_velvet.docx"));
@@ -733,7 +811,8 @@ mod tests {
         let input = harness
             .sample("ace-rs/office/encrypted_not_zip.docx")
             .expect("a sample");
-        let result = done(harness.run_parser(input).expect("runs"));
+        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(input));
+        let result = done(outcome.expect("runs"));
         assert_eq!(result.details.password.as_deref(), Some("Secr3tPw"));
         assert!(result.files.is_empty());
         // msoffcrypto's exception, which ace3 records since its 41d44392
@@ -741,6 +820,20 @@ mod tests {
             result.error.as_deref(),
             Some("decryption failed: The file could not be decrypted with this password")
         );
+        let records: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("decryption raised"))
+            .collect();
+        assert_eq!(records.len(), 1, "{logs}");
+        assert!(records[0].contains(" WARN "), "{logs}");
+        for field in [
+            // the sample's path in its alert, samples/manifest.json's
+            "path=\"encrypted_not_zip.docx\"",
+            "error_kind=\"InvalidKeyError\"",
+            "error_message=\"The file could not be decrypted with this password\"",
+        ] {
+            assert!(records[0].contains(field), "no {field} in {}", records[0]);
+        }
     }
 
     #[test]

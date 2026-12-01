@@ -334,11 +334,13 @@ impl Parser for ZipEncryptionAnalyzer {
         match carried(ctx)? {
             Carried::Absent => {}
             Carried::NoBody => details.email = true,
-            Carried::Raised(message) => {
-                tracing::warn!("building the wordlist raised: {message}");
+            Carried::Raised(raised) => {
                 // zip.py's except Exception around the wordlist (its 41d44392), before it assigns
-                // anything the wordlist gave
-                let error = format!("unable to build the password wordlist: {message}");
+                // anything the wordlist gave: `str(e) or type(e).__name__`
+                let error = format!(
+                    "unable to build the password wordlist: {}",
+                    raised.str_or_name()
+                );
                 return done(details, Vec::new(), Some(error));
             }
             Carried::Body { text, words } => {
@@ -564,5 +566,32 @@ mod tests {
         assert_eq!(result.details.word_list.len(), 15);
         assert!(!logs.contains(" WARN "), "{logs}");
         assert!(crate::testing::deadline_records(&logs).is_empty(), "{logs}");
+    }
+
+    /// html2text raises an AssertionError, which has no text, on `<ol start>`: the record names its
+    /// kind, and the result has ace3's words.
+    #[test]
+    fn a_wordlist_that_raises_an_assertion_logs_its_kind() {
+        let (harness, _dir) = crate::testing::emailed_parts::<ZipEncryptionAnalyzer>(&[
+            (b"plain", false),
+            (b"<ol start>", true),
+        ]);
+        let file = harness
+            .file(
+                "invoice.zip",
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../tools/ace3/dumps/fixtures/encrypted/zip/zipcrypto.zip"),
+                &[],
+            )
+            .expect("a file");
+        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(file));
+        let Outcome::Done(result) = outcome.expect("runs") else {
+            panic!("not done");
+        };
+        assert_eq!(
+            result.error.as_deref(),
+            Some("unable to build the password wordlist: AssertionError")
+        );
+        crate::testing::assert_wordlist_assertion_logged(&logs, "invoice.zip");
     }
 }
