@@ -695,16 +695,43 @@ async fn a_cancelled_root_and_a_root_whose_task_failed_each_emit_their_event() {
     assert_module_events_add_up(db, failed, 1, &events[0], &modules).await;
 }
 
+/// Moves the task's claim `seconds` earlier in its row, as if its run had gone on that long: a run's
+/// time is then known without sleeping through it.
+async fn claimed_earlier(db: &ace_core::db::Db, task: queue::TaskId, seconds: f64) {
+    let moved = sqlx::query(
+        "UPDATE queue.tasks SET claimed_at = claimed_at - make_interval(secs => $2) WHERE id = $1",
+    )
+    .bind(task.0)
+    .bind(seconds)
+    .execute(db.pool())
+    .await
+    .expect("moves the claim")
+    .rows_affected();
+    assert_eq!(moved, 1);
+}
+
 /// A task's run time (`ace_core::metrics`, migration 0068): a run is from the claim that takes the
 /// task's lease to the start of the transaction that ends it or delays it. A delayed task's runs in a
 /// pass add up, without the wait between them; a claim the core holds, one released at shutdown and
 /// one whose lease the reaper took back add nothing; a task queued again for a later pass starts over
 /// there. The root's event is emitted before its module events, which follow in the module's order.
+///
+/// Nothing is slept through: each claim is moved earlier in its row (`claimed_earlier`), by a whole
+/// number of seconds far longer than the test takes, and the pass's start with it. A stored run time
+/// is then at least what its claims were moved by, and more by no more than the real time measured
+/// around its claims and ends here, give or take `CLOCKS`. A wait or a claim given back that counted
+/// would add hundreds of seconds.
 #[tokio::test]
 async fn a_tasks_run_time_is_from_each_claim_to_its_end_in_the_pass() {
+    // the database's clock and this process's are different clocks, and the database's can be set
+    // while the test runs; far less than the shortest moved claim, so a bug can't hide in it
+    const CLOCKS: f64 = 1.0;
+    // the pass began this long ago, longer than all the moved claims together
+    const PASS_OPEN: f64 = 3600.0;
     emitted::capture();
     let test_db = TestDb::new().await;
     let db = test_db.db();
+    let started = std::time::Instant::now();
     let (root, ids) = root_with(db, "analysis", &[(ObservableKind::Fqdn, "example.com")]).await;
     queue_all(
         &test_db,
@@ -713,52 +740,78 @@ async fn a_tasks_run_time_is_from_each_claim_to_its_end_in_the_pass() {
         &["delayed", "held", "released", "reaped"],
     )
     .await;
+    sqlx::query(
+        "UPDATE analysis.roots SET pass_started_at = pass_started_at - make_interval(secs => $2)
+         WHERE id = $1",
+    )
+    .bind(root)
+    .bind(PASS_OPEN)
+    .execute(db.pool())
+    .await
+    .expect("moves the pass's start");
     let lease = Duration::from_secs(60);
     let claim = |worker: &Worker| {
         let worker = worker.clone();
         async move { worker.claim().await.expect("claims").expect("a task") }
     };
-    let started = std::time::Instant::now();
+    // the real time of each run that counts, from before its claim to after its end
+    let mut real = std::collections::BTreeMap::<&str, f64>::new();
 
-    // two runs of 150 ms and 100 ms, with a wait of 300 ms between them
+    // two runs of 150 s and 100 s, with a wait of 300 s between them
     let delayed = worker(&test_db, "delayed", &["delayed"], lease).await;
+    let run = std::time::Instant::now();
     let task = claim(&delayed).await;
     let delayed_task = task.id;
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    claimed_earlier(db, task.id, 150.0).await;
     delayed
-        .delay(task.id, Duration::from_millis(300), &json!({"step": 1}))
+        .delay(task.id, Duration::ZERO, &json!({"step": 1}))
         .await
         .expect("delays");
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    let first_run = run.elapsed().as_secs_f64();
+    // the wait: the first run's claim, which the second claim replaces, goes further back
+    claimed_earlier(db, task.id, 300.0).await;
+    let run = std::time::Instant::now();
     let task = claim(&delayed).await;
     assert_eq!(task.id, delayed_task);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    claimed_earlier(db, task.id, 100.0).await;
     delayed.complete(task.id).await.expect("completes");
+    real.insert("delayed", first_run + run.elapsed().as_secs_f64());
 
-    // held by the core for 300 ms, then a run of 50 ms
+    // held by the core for 300 s, then a run of 50 s
     let held = worker(&test_db, "held", &["held"], lease).await;
     let task = claim(&held).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    claimed_earlier(db, task.id, 300.0).await;
     held.hold(task.id, Duration::ZERO, None)
         .await
         .expect("holds");
+    let run = std::time::Instant::now();
     let task = claim(&held).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    claimed_earlier(db, task.id, 50.0).await;
     held.complete(task.id).await.expect("completes");
+    real.insert("held", run.elapsed().as_secs_f64());
 
-    // released after 300 ms, as at a shutdown, then a run of 50 ms
+    // released after 300 s, as at a shutdown, then a run of 50 s
     let released = worker(&test_db, "released", &["released"], lease).await;
     let task = claim(&released).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    claimed_earlier(db, task.id, 300.0).await;
     released.release(task.id).await.expect("releases");
+    let run = std::time::Instant::now();
     let task = claim(&released).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    claimed_earlier(db, task.id, 50.0).await;
     released.complete(task.id).await.expect("completes");
+    real.insert("released", run.elapsed().as_secs_f64());
 
-    // a lease of 200 ms that runs out and is reaped after a second, then a run of 50 ms
-    let lost = worker(&test_db, "lost", &["reaped"], Duration::from_millis(200)).await;
-    claim(&lost).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // a claim of 300 s whose lease ran out and is reaped, then a run of 50 s
+    let lost = worker(&test_db, "lost", &["reaped"], lease).await;
+    let task = claim(&lost).await;
+    claimed_earlier(db, task.id, 300.0).await;
+    sqlx::query(
+        "UPDATE queue.tasks SET lease_expires_at = now() - make_interval(secs => 1) WHERE id = $1",
+    )
+    .bind(task.id.0)
+    .execute(db.pool())
+    .await
+    .expect("runs the lease out");
     assert_eq!(
         reap_expired_leases(db, None)
             .await
@@ -768,10 +821,12 @@ async fn a_tasks_run_time_is_from_each_claim_to_its_end_in_the_pass() {
         1
     );
     let reaped = worker(&test_db, "reaped", &["reaped"], lease).await;
+    let run = std::time::Instant::now();
     let task = claim(&reaped).await;
     assert_eq!(task.attempts, 2, "the reaped claim was an attempt");
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    claimed_earlier(db, task.id, 50.0).await;
     reaped.complete(task.id).await.expect("completes");
+    real.insert("reaped", run.elapsed().as_secs_f64());
     let wall = started.elapsed().as_secs_f64();
 
     let events = emitted::all_of(root);
@@ -804,25 +859,31 @@ async fn a_tasks_run_time_is_from_each_claim_to_its_end_in_the_pass() {
             event["exec_count"].as_i64().expect("a count"),
         )
     };
-    let (delayed_seconds, delayed_runs) = seconds("delayed");
-    assert_eq!(delayed_runs, 2, "a delayed task's runs add up");
-    assert!(
-        (0.25..0.25 + 0.3).contains(&delayed_seconds),
-        "its two runs, without the wait between them: {delayed_seconds}"
-    );
-    for module in ["held", "released", "reaped"] {
+    // each module's runs that count, what their claims were moved by, and how many
+    for (module, moved, count) in [
+        ("delayed", 150.0 + 100.0, 2),
+        ("held", 50.0, 1),
+        ("released", 50.0, 1),
+        ("reaped", 50.0, 1),
+    ] {
         let (seconds, runs) = seconds(module);
-        assert_eq!(runs, 1, "{module}: the claim given back isn't a run");
+        let real = real[module];
+        assert_eq!(
+            runs, count,
+            "{module}: a delayed task's runs add up, a claim given back isn't a run"
+        );
         assert!(
-            (0.05..0.3).contains(&seconds),
-            "{module}: only the run that ended: {seconds}"
+            seconds >= moved - CLOCKS && seconds <= moved + real + CLOCKS,
+            "{module}: its runs from claim to end, {moved} s and {real} s of real time, \
+             without a wait or a claim given back: {seconds}"
         );
     }
-    let total = events[0]["total_analysis_time_seconds"]
-        .as_f64()
-        .expect("a number");
+    // the total is checked against the modules' runs by assert_module_events_add_up
     let open = events[0]["pass_open_seconds"].as_f64().expect("a number");
-    assert!(total < open && open < wall + 1.0, "{total} {open} {wall}");
+    assert!(
+        open >= PASS_OPEN - CLOCKS && open <= PASS_OPEN + wall + CLOCKS,
+        "{open} {wall}"
+    );
 
     // a second pass: the delayed task is queued again, and its run time there is its new run's alone
     let mut tx = db.begin().await.expect("begins");
@@ -844,13 +905,13 @@ async fn a_tasks_run_time_is_from_each_claim_to_its_end_in_the_pass() {
         .collect();
     assert_eq!(modules.len(), 1, "{modules:?}");
     assert_eq!(modules[0]["exec_count"], 1, "the runs start over");
-    // its run alone takes no longer than its claim and its end did here; with the first pass's runs
-    // (0.25 s or more) it would be longer, unless that claim and end themselves took as long
+    // its run alone took no longer than its claim and its end did here; with the first pass's runs
+    // it would be 250 s longer
     assert!(
         modules[0]["analysis_time_seconds"]
             .as_f64()
             .expect("a number")
-            <= second_run,
+            <= second_run + CLOCKS,
         "{modules:?} in {second_run} s"
     );
     assert_module_events_add_up(db, root, 2, &events[1], &modules).await;
