@@ -24,7 +24,7 @@ impl Stop {
     pub fn check(&self) -> PyResult<()> {
         match self.0 {
             Some(at) if Instant::now() >= at => {
-                Err(PyErr::new(OUT_OF_TIME, "ran out of time for passwords"))
+                Err(PyErr::builtin(OUT_OF_TIME, "ran out of time for passwords"))
             }
             _ => Ok(()),
         }
@@ -75,7 +75,7 @@ fn iterated<D: Digest>(password: &[u8], salt: &[u8], spins: i128, stop: Stop) ->
             stop.check()?;
         }
         let Ok(i) = u32::try_from(i) else {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "error",
                 "'I' format requires 0 <= number <= 4294967295",
             ));
@@ -148,7 +148,7 @@ impl AgileInfo {
         let mut out = Vec::new();
         for (i, segment) in package[8..].chunks(SEGMENT).enumerate() {
             let i = u32::try_from(i).map_err(|_| {
-                PyErr::new("error", "'I' format requires 0 <= number <= 4294967295")
+                PyErr::builtin("error", "'I' format requires 0 <= number <= 4294967295")
             })?;
             let digest = hash.of(&[&self.key_data_salt, &i.to_le_bytes()]);
             let mut plain = aes_cbc_decrypt(key, &digest[..16], segment)?;
@@ -342,7 +342,7 @@ fn ror8(n: u32, rotations: u32) -> u8 {
 }
 
 fn index_error() -> PyErr {
-    PyErr::new("IndexError", "list index out of range")
+    PyErr::builtin("IndexError", "list index out of range")
 }
 
 /// `create_xor_key_method1`.
@@ -371,7 +371,7 @@ fn xor_array(password: &str) -> PyResult<[u8; 16]> {
     let chars: Vec<u32> = password.chars().map(u32::from).collect();
     let key = xor_key(&chars)?;
     let (high, low) = ((key & 0xFF00) >> 8, key & 0xFF);
-    let assign_error = || PyErr::new("IndexError", "list assignment index out of range");
+    let assign_error = || PyErr::builtin("IndexError", "list assignment index out of range");
     let mut array = [0u8; 16];
     let mut index = chars.len();
     if index % 2 == 1 {
@@ -441,7 +441,7 @@ pub fn xor_decrypt(password: &str, data: &[u8], plain: &[Plain]) -> PyResult<Vec
                 } % 16;
                 for _ in 0..count {
                     let Some(&byte) = data.get(read) else {
-                        return Err(PyErr::new("IndexError", "index out of range"));
+                        return Err(PyErr::builtin("IndexError", "index out of range"));
                     };
                     read += 1;
                     out.push(ror8(u32::from(byte ^ array[at_array]), 5));

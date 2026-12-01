@@ -11,7 +11,7 @@ const BUF_SIZE: usize = 1024;
 const MAX_STORAGE: usize = 256 * 1024 * 1024;
 
 fn unexpected(stream: &str, field: &str, found: &str, expected: &str) -> PyErr {
-    PyErr::new(
+    PyErr::builtin(
         "PptUnexpectedData",
         format!(
             "In stream \"{stream}\" for field \"{field}\" found value \"{found}\" but expected {expected}!"

@@ -92,7 +92,7 @@ pub fn walk_payloads(data: &[u8], setup: Setup) -> PyResult<Vec<WalkedPart>> {
 }
 
 fn recursion_error() -> PyErr {
-    PyErr::new("RecursionError", "maximum recursion depth exceeded")
+    PyErr::builtin("RecursionError", "maximum recursion depth exceeded")
 }
 
 /// Python frames under the root `_parsegen`, with open_mht's own frame about 6 deep:
@@ -501,7 +501,7 @@ impl Parser<'_> {
             }
             match memchr(b':', text) {
                 None => {
-                    return Err(PyErr::new(
+                    return Err(PyErr::builtin(
                         "AssertionError",
                         "_parse_headers fed line with no : and no leading WS",
                     ));
@@ -625,7 +625,7 @@ impl Parser<'_> {
                 }
                 None => {
                     if !state.capturing {
-                        return Err(PyErr::new("AssertionError", ""));
+                        return Err(PyErr::builtin("AssertionError", ""));
                     }
                     state.preamble.append(line);
                 }
@@ -836,7 +836,7 @@ fn decode_params(params: Vec<(String, String)>) -> PyResult<Vec<(String, Param)>
         let number = match digits {
             None => None,
             Some(digits) if digits.len() > 4300 => {
-                return Err(PyErr::new(
+                return Err(PyErr::builtin(
                     "ValueError",
                     format!(
                         "Exceeds the limit (4300 digits) for integer string conversion: value has \
@@ -1353,7 +1353,7 @@ fn find_codec(name: &str) -> Option<Codec> {
 
 fn decode_codec(name: &str, raw: &[u8]) -> PyResult<Option<Vec<u32>>> {
     if name.contains('\0') {
-        return Err(PyErr::new("ValueError", "embedded null character"));
+        return Err(PyErr::builtin("ValueError", "embedded null character"));
     }
     // str(b'', ...) doesn't look the codec up
     if raw.is_empty() {
@@ -1379,13 +1379,13 @@ fn decode_codec(name: &str, raw: &[u8]) -> PyResult<Option<Vec<u32>>> {
         Codec::RawUnicodeEscape => decode_raw_unicode_escape(raw),
         Codec::UnicodeEscape => ace_pycompat::escape::decode_unicode_escape(raw),
         Codec::Idna => {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "UnicodeError",
                 "Unsupported error handling: replace",
             ));
         }
         Codec::Punycode => decode_punycode(raw)?,
-        Codec::Undefined => return Err(PyErr::new("UnicodeError", "undefined encoding")),
+        Codec::Undefined => return Err(PyErr::builtin("UnicodeError", "undefined encoding")),
         Codec::Page(page) => to_chars(&Decoder::for_codepage(page).decode(raw)),
         Codec::Single(high) => {
             let table: Vec<char> = high.chars().collect();
@@ -2257,7 +2257,7 @@ mod tests {
             data.push(b'x');
             data
         };
-        let assertion = PyErr::new(
+        let assertion = PyErr::builtin(
             "AssertionError",
             "_parse_headers fed line with no : and no leading WS",
         );

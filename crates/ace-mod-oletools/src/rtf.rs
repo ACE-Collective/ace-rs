@@ -71,7 +71,7 @@ impl ClassName {
     fn lower(&self) -> PyResult<Vec<u8>> {
         match self {
             ClassName::Bytes(bytes) => Ok(bytes.to_ascii_lowercase()),
-            ClassName::EmptyStr => Err(PyErr::new(
+            ClassName::EmptyStr => Err(PyErr::builtin(
                 "TypeError",
                 "startswith first arg must be str or a tuple of str, not bytes",
             )),
@@ -233,7 +233,7 @@ impl<'a> Parser<'a> {
                 .position(|byte| matches!(byte, b'{' | b'}' | b'\\'))
                 .map_or(size, |found| self.index + found);
             if text_end == self.index {
-                return Err(PyErr::new(
+                return Err(PyErr::builtin(
                     "RuntimeError",
                     format!(
                         "Should not have reached this point - index={:X}h",
@@ -280,7 +280,7 @@ impl<'a> Parser<'a> {
         let length = parameter.unwrap_or(0).max(0);
         match self.data.get(self.index) {
             None => {
-                return Err(PyErr::new(
+                return Err(PyErr::builtin(
                     "TypeError",
                     "ord() expected a character, but string of length 0 found",
                 ));
@@ -767,7 +767,7 @@ fn run(
         let file_name = path.rsplit('/').next().unwrap_or_default().to_owned();
         // what open(fname, 'wb') raises on a name too long for a filesystem
         if file_name.len() > 255 {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "OSError",
                 format!("[Errno 36] File name too long: {}", repr_str(&path)),
             ));

@@ -323,7 +323,7 @@ impl Parser for PdfEncryptionAnalyzer {
                                         // pdf.py's except Exception, which the engine logs
                                         tracing::warn!(
                                             path = file.path.as_str(),
-                                            error_kind = raised.kind.as_str(),
+                                            error_kind = raised.kind,
                                             error_message = raised.message.as_str(),
                                             "decryption raised: {}",
                                             raised.message

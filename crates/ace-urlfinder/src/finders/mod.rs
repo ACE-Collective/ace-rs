@@ -152,18 +152,15 @@ pub fn xml(blob: &[u8]) -> PyResult<BTreeSet<String>> {
     through_text(possible.iter().map(String::as_str))
 }
 
-/// An exception from the ElementTree port, as this crate's.
-fn oletools_error(e: ace_mod_oletools::py::PyErr) -> PyErr {
-    let kind = match e.kind.as_str() {
-        "MemoryError" => "MemoryError",
-        "OverflowError" => "OverflowError",
-        "RecursionError" => "RecursionError",
-        "ValueError" => "ValueError",
-        "UnicodeDecodeError" => "UnicodeDecodeError",
-        "LookupError" => "LookupError",
+/// An exception from the ElementTree port, narrowed to the classes urlfinderlib's
+/// `{"error": {"type": ...}}` names: those six keep their class, and any other is `Exception`.
+fn oletools_error(e: PyErr) -> PyErr {
+    let kind = match e.kind {
+        kind @ ("MemoryError" | "OverflowError" | "RecursionError" | "ValueError"
+        | "UnicodeDecodeError" | "LookupError") => kind,
         _ => "Exception",
     };
-    PyErr::builtin(kind, e.message.clone())
+    PyErr::builtin(kind, e.message)
 }
 
 /// `IcalUrlFinder`.

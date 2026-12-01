@@ -138,7 +138,7 @@ pub(crate) fn carried<S: Wordlist>(ctx: &TaskContext<S>) -> Result<Carried, Modu
                     // kind is a field of its own
                     tracing::warn!(
                         path = ctx.input_file()?.path.as_str(),
-                        error_kind = error.kind.as_str(),
+                        error_kind = error.kind,
                         error_message = error.message.as_str(),
                         "building the wordlist raised: {}",
                         error.str_or_name()

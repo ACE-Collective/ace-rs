@@ -128,7 +128,10 @@ impl fmt::Debug for Element {
 /// `xml.etree.ElementTree.fromstring(data)`.
 pub fn fromstring(data: &[u8]) -> PyResult<Element> {
     if data.len() > i32::MAX as usize {
-        return Err(PyErr::new("OverflowError", "size does not fit in an int"));
+        return Err(PyErr::builtin(
+            "OverflowError",
+            "size does not fit in an int",
+        ));
     }
     Parser::new(data).parse()
 }
@@ -137,7 +140,10 @@ pub fn fromstring(data: &[u8]) -> PyResult<Element> {
 /// it's UTF-8, so the document's own declared encoding is ignored.
 pub fn fromstring_str(text: &str) -> PyResult<Element> {
     if text.len() > i32::MAX as usize {
-        return Err(PyErr::new("OverflowError", "size does not fit in an int"));
+        return Err(PyErr::builtin(
+            "OverflowError",
+            "size does not fit in an int",
+        ));
     }
     let mut parser = Parser::new(text.as_bytes());
     parser.str_input = true;
@@ -149,7 +155,10 @@ pub fn fromstring_str(text: &str) -> PyResult<Element> {
 /// pyexpat is given a str, and an entity declaration refused.
 pub fn sax_parse(text: &str) -> PyResult<Element> {
     if text.len() > i32::MAX as usize {
-        return Err(PyErr::new("OverflowError", "size does not fit in an int"));
+        return Err(PyErr::builtin(
+            "OverflowError",
+            "size does not fit in an int",
+        ));
     }
     let mut parser = Parser::new(text.as_bytes());
     parser.sax = true;
@@ -3281,7 +3290,7 @@ static CODEC_MAPS: [&str; 12] = [
 
 /// `PyUnknownEncodingHandler`: `PyUnicode_Decode` of all 256 bytes with 'replace', then the map.
 fn unknown_encoding_map(name: &str) -> Result<[i32; 256], PyErr> {
-    let unknown = || PyErr::new("LookupError", format!("unknown encoding: {name}"));
+    let unknown = || PyErr::builtin("LookupError", format!("unknown encoding: {name}"));
     // encodings.normalize_encoding of the lower-cased name, whose characters are ASCII here
     let mut norm = String::with_capacity(name.len());
     let mut punct = false;
@@ -3314,21 +3323,21 @@ fn unknown_encoding_map(name: &str) -> Result<[i32; 256], PyErr> {
         .ok_or_else(unknown)?;
     let mut map = [-1i32; 256];
     match what.as_bytes().first() {
-        Some(b'V') => Err(PyErr::new(
+        Some(b'V') => Err(PyErr::builtin(
             "ValueError",
             "multi-byte encodings are not supported",
         )),
-        Some(b'T') => Err(PyErr::new(
+        Some(b'T') => Err(PyErr::builtin(
             "LookupError",
             format!(
                 "'{name}' is not a text encoding; use codecs.decode() to handle arbitrary codecs"
             ),
         )),
-        Some(b'I') => Err(PyErr::new(
+        Some(b'I') => Err(PyErr::builtin(
             "UnicodeError",
             "Unsupported error handling: replace",
         )),
-        Some(b'U') => Err(PyErr::new("UnicodeError", "undefined encoding")),
+        Some(b'U') => Err(PyErr::builtin("UnicodeError", "undefined encoding")),
         Some(b'Z') => {
             // hz: ASCII except for its escape character
             for (i, slot) in map.iter_mut().enumerate().take(128) {
@@ -3577,7 +3586,7 @@ fn truncated_key_error(key: &[u8], at: usize) -> PyErr {
             at + left - 1
         )
     };
-    PyErr::new("UnicodeDecodeError", message)
+    PyErr::builtin("UnicodeDecodeError", message)
 }
 
 struct Parser<'a> {
@@ -3721,12 +3730,12 @@ impl<'a> Parser<'a> {
         self.enc
             .update_position(self.data, 0, self.event_ptr, &mut line, &mut column);
         if self.sax {
-            return PyErr::new(
+            return PyErr::builtin(
                 "SAXParseException",
                 format!("<unknown>:{}:{column}: {message}", line + 1),
             );
         }
-        PyErr::new(
+        PyErr::builtin(
             "ParseError",
             format!("{message}: line {}, column {column}", line + 1),
         )
@@ -3938,7 +3947,7 @@ impl<'a> Parser<'a> {
                 }
                 Role::GeneralEntityName | Role::ParamEntityName if self.sax => {
                     let name = text_of(self.stored(&enc, d, s, next));
-                    return Err(Stop::Py(PyErr::new(
+                    return Err(Stop::Py(PyErr::builtin(
                         "EntitiesForbidden",
                         format!("EntitiesForbidden(name='{name}', system_id=None, public_id=None)"),
                     )));
@@ -5119,7 +5128,7 @@ mod tests {
 
     fn error(data: &[u8]) -> (String, String) {
         let error = fromstring(data).unwrap_err();
-        (error.kind, error.message)
+        (error.kind.to_owned(), error.message)
     }
 
     #[test]

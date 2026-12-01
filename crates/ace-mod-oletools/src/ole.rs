@@ -32,7 +32,7 @@ const RECURSION_LIMIT: usize = 1000;
 const LOADING_FRAMES: usize = 6;
 
 fn fatal(message: &str) -> PyErr {
-    PyErr::new("OleFileError", message)
+    PyErr::builtin("OleFileError", message)
 }
 
 /// `olefile.isOleFile` of a file-like object: only the magic.
@@ -102,7 +102,7 @@ fn clsid_text(raw: &[u8]) -> String {
 
 fn sect2array(data: &[u8]) -> PyResult<Vec<u32>> {
     if !data.len().is_multiple_of(4) {
-        return Err(PyErr::new(
+        return Err(PyErr::builtin(
             "ValueError",
             "bytes length not a multiple of item size",
         ));
@@ -170,7 +170,7 @@ impl OleFile {
     /// the stack, which decides where a crafted directory hits RecursionError.
     pub fn open(data: Arc<Vec<u8>>, depth: usize) -> PyResult<OleFile> {
         if data.len() < 512 || !has_magic(&data) {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "NotOleFileError",
                 "not an OLE2 structured storage file",
             ));
@@ -206,7 +206,7 @@ impl OleFile {
     /// exist or holds a NUL, and both raise.
     pub fn open_bytes(data: Arc<Vec<u8>>, depth: usize) -> PyResult<OleFile> {
         if data.len() < MINIMAL_OLEFILE_SIZE {
-            return Err(PyErr::new("FileNotFoundError", "not a file"));
+            return Err(PyErr::builtin("FileNotFoundError", "not a file"));
         }
         OleFile::open(data, depth)
     }
@@ -254,11 +254,11 @@ impl OleFile {
             }
             let per_sector = (self.sector_size / 4) as i128 - 1;
             if per_sector == 0 {
-                return Err(PyErr::new("ZeroDivisionError", "division by zero"));
+                return Err(PyErr::builtin("ZeroDivisionError", "division by zero"));
             }
             let nb_difat = (i128::from(num_fat) - 109 + per_sector - 1).div_euclid(per_sector);
             if i128::from(num_difat) != nb_difat {
-                return Err(PyErr::new("OSError", "incorrect DIFAT"));
+                return Err(PyErr::builtin("OSError", "incorrect DIFAT"));
             }
             let mut isect = first_difat;
             for _ in 0..nb_difat {
@@ -271,10 +271,10 @@ impl OleFile {
                 self.loadfat_sect(&difat[..split.min(difat.len())], nb_sect)?;
                 isect = *difat
                     .get(split)
-                    .ok_or_else(|| PyErr::new("IndexError", "array index out of range"))?;
+                    .ok_or_else(|| PyErr::builtin("IndexError", "array index out of range"))?;
             }
             if isect != ENDOFCHAIN && isect != FREESECT {
-                return Err(PyErr::new("OSError", "incorrect end of DIFAT"));
+                return Err(PyErr::builtin("OSError", "incorrect end of DIFAT"));
             }
         }
         if self.fat.len() as u128 > nb_sect {
@@ -444,7 +444,7 @@ impl OleFile {
                 .find(|&&kid| self.entry(kid).lower == lower);
             match kid {
                 Some(&kid) => node = kid,
-                None => return Err(PyErr::new("OSError", "file not found")),
+                None => return Err(PyErr::builtin("OSError", "file not found")),
             }
         }
         Ok(node)
@@ -484,7 +484,7 @@ impl OleFile {
         let sid = self.find_parts(path)?;
         let entry = self.entry(sid);
         if entry.entry_type != STGTY_STREAM {
-            return Err(PyErr::new("OSError", "this file is not a stream"));
+            return Err(PyErr::builtin("OSError", "this file is not a stream"));
         }
         let (start, size) = (entry.start, entry.size);
         self.open_chain(start, size)
@@ -538,7 +538,7 @@ impl OleFile {
             }
             next = *table
                 .get(next as usize)
-                .ok_or_else(|| PyErr::new("IndexError", "array index out of range"))?;
+                .ok_or_else(|| PyErr::builtin("IndexError", "array index out of range"))?;
         }
         Ok(chain)
     }
@@ -566,7 +566,7 @@ impl OleFile {
     ) -> PyResult<()> {
         if size == 0 {
             // `build_sect_chain` leaves it None
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "TypeError",
                 "object of type 'NoneType' has no len()",
             ));
@@ -589,20 +589,20 @@ impl OleFile {
         let mini = self.mini_sector_size;
         let block = self.sector_size / mini;
         if block == 0 && !chain.is_empty() {
-            return Err(PyErr::new("ZeroDivisionError", "division by zero"));
+            return Err(PyErr::builtin("ZeroDivisionError", "division by zero"));
         }
         for (index, &sect) in chain.iter().enumerate() {
             let base = u128::from(sect) / block;
             let offset = u128::from(sect) % block;
             let Some(root_chain) = &root_chain else {
-                return Err(PyErr::new(
+                return Err(PyErr::builtin(
                     "TypeError",
                     "'NoneType' object is not subscriptable",
                 ));
             };
             let holder = *root_chain
                 .get(base as usize)
-                .ok_or_else(|| PyErr::new("IndexError", "list index out of range"))?;
+                .ok_or_else(|| PyErr::builtin("IndexError", "list index out of range"))?;
             let at = (u128::from(holder) + 1) * self.sector_size + offset * mini;
             let from = (index as u128 * mini).min(data.len() as u128) as usize;
             let piece = if index + 1 < chain.len() {
@@ -612,7 +612,10 @@ impl OleFile {
                 &data[from..]
             };
             if piece.len() as u128 > mini {
-                return Err(PyErr::new("ValueError", "Data is larger than sector size"));
+                return Err(PyErr::builtin(
+                    "ValueError",
+                    "Data is larger than sector size",
+                ));
             }
             Self::write_sector(out, at, mini, piece)?;
         }
@@ -625,11 +628,11 @@ impl OleFile {
         let sid = self.find(path)?;
         let entry = self.entry(sid);
         if entry.entry_type != STGTY_STREAM {
-            return Err(PyErr::new("OSError", "this is not a stream"));
+            return Err(PyErr::builtin("OSError", "this is not a stream"));
         }
         let (start, size) = (entry.start, entry.size);
         if size != data.len() as u64 {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "ValueError",
                 "write_stream: data must be the same size as the existing stream",
             ));
@@ -650,11 +653,11 @@ impl OleFile {
                 &data[from..to],
             )?;
             sect = *self.fat.get(sect as usize).ok_or_else(|| {
-                PyErr::new("OSError", "incorrect OLE FAT, sector index out of range")
+                PyErr::builtin("OSError", "incorrect OLE FAT, sector index out of range")
             })?;
         }
         if sect != ENDOFCHAIN {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "OSError",
                 "incorrect last sector index in OLE stream",
             ));
@@ -696,5 +699,5 @@ impl OleFile {
 }
 
 fn recursion_error() -> PyErr {
-    PyErr::new("RecursionError", "maximum recursion depth exceeded")
+    PyErr::builtin("RecursionError", "maximum recursion depth exceeded")
 }

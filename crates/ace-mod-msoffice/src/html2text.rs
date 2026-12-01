@@ -537,7 +537,7 @@ impl Html2Text {
             } else {
                 if let Some(title) = self.abbr_title.take() {
                     let Some(data) = self.abbr_data.clone() else {
-                        return Err(PyErr::new("AssertionError", ""));
+                        return Err(PyErr::builtin("AssertionError", ""));
                     };
                     // a dict: a name defined again keeps its place
                     match self.abbr_list.iter_mut().find(|(name, _)| *name == data) {
@@ -622,7 +622,7 @@ impl Html2Text {
             }
             if start {
                 let num = match get_attr(attrs, "start") {
-                    Some(None) => return Err(PyErr::new("AssertionError", "")),
+                    Some(None) => return Err(PyErr::builtin("AssertionError", "")),
                     Some(Some(text)) => parse_start(text).map_or(0, |n| n.saturating_sub(1)),
                     None => 0,
                 };
@@ -755,7 +755,7 @@ impl Html2Text {
     /// `charref(name)`.
     fn charref(name: &str) -> Result<String, PyErr> {
         let invalid = |base: u32, digits: &str| {
-            PyErr::new(
+            PyErr::builtin(
                 "ValueError",
                 format!(
                     "invalid literal for int() with base {base}: {}",
@@ -782,7 +782,7 @@ impl Html2Text {
                     return Err(invalid(10, name));
                 }
                 if name.len() > 4300 {
-                    return Err(PyErr::new(
+                    return Err(PyErr::builtin(
                         "ValueError",
                         format!(
                             "Exceeds the limit (4300 digits) for integer string conversion: value \

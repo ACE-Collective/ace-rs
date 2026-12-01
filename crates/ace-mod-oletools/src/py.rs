@@ -2,71 +2,16 @@
 //! they differ from Rust's, and `repr`. The libraries' behaviour on hostile files depends on these,
 //! and 4.8 compares exception types and messages.
 
-use std::fmt;
-
-/// A Python exception, as `tools/library-diff/adapters/side.py`'s `error_data` reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PyErr {
-    pub kind: String,
-    pub message: String,
-}
-
-impl PyErr {
-    pub fn new(kind: &str, message: impl Into<String>) -> PyErr {
-        PyErr {
-            kind: kind.to_owned(),
-            message: message.into(),
-        }
-    }
-
-    /// `except IOError`: OSError and what derives from it, which in the ported code is olefile's
-    /// two errors, FileOpenError's neighbours aside, and the zipfile module's LargeZipFile doesn't.
-    pub fn is_os_error(&self) -> bool {
-        matches!(
-            self.kind.as_str(),
-            "OSError"
-                | "OleFileError"
-                | "NotOleFileError"
-                | "FileNotFoundError"
-                | "IsADirectoryError"
-                | "PermissionError"
-                | "BlockingIOError"
-                | "TimeoutError"
-        )
-    }
-
-    /// Python's `str(e) or type(e).__name__`: the exception's text, or its class's name when it has
-    /// none, as an `AssertionError` raised by a bare `assert` hasn't.
-    pub fn str_or_name(&self) -> &str {
-        if self.message.is_empty() {
-            &self.kind
-        } else {
-            &self.message
-        }
-    }
-
-    pub fn is_value_error(&self) -> bool {
-        matches!(
-            self.kind.as_str(),
-            "ValueError" | "UnicodeDecodeError" | "UnicodeError" | "UnicodeEncodeError" | "Error"
-        )
-    }
-}
-
-impl fmt::Display for PyErr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.kind, self.message)
-    }
-}
-
-impl std::error::Error for PyErr {}
+/// A Python exception. oletools' classes are made with `PyErr::builtin`, so their text names the class
+/// without a module.
+pub use ace_pycompat::PyErr;
 
 pub type PyResult<T> = Result<T, PyErr>;
 
 /// `MemoryError`, which is what a port's limit raises where Python would run out of memory. Python
 /// catches it like any `Exception`, so a limit goes down the same paths a real failure would.
 pub fn memory_error() -> PyErr {
-    PyErr::new("MemoryError", "")
+    PyErr::builtin("MemoryError", "")
 }
 
 /// What `str.isspace` says, and so what `\s`, `str.split()` and `str.strip()` use.
@@ -250,7 +195,7 @@ pub fn decode_utf16le(bytes: &[u8]) -> String {
 
 /// `struct.error` from a short read.
 pub fn unpack_requires(size: usize) -> PyErr {
-    PyErr::new("error", format!("unpack requires a buffer of {size} bytes"))
+    PyErr::builtin("error", format!("unpack requires a buffer of {size} bytes"))
 }
 
 /// `struct.unpack` over `stream.read(n)`.

@@ -39,18 +39,23 @@ impl Out {
 pub type OutRef = Rc<RefCell<Out>>;
 
 pub fn from_py(error: PyErr) -> Raised {
-    // only its message is printed, and nothing in the interpreter asks a reader's error for its kind
-    Raised::Exception {
-        kind: "Exception",
-        message: error.message,
-    }
+    reader_error(error.message)
 }
 
 fn from_xl(kind: String, message: String) -> Raised {
     if kind == "PassTimeout" {
         return Raised::Timeout;
     }
-    from_py(PyErr { kind, message })
+    reader_error(message)
+}
+
+/// A reader's error as the interpreter raises it: only its message is printed, and nothing in the
+/// interpreter asks a reader's error for its kind.
+fn reader_error(message: String) -> Raised {
+    Raised::Exception {
+        kind: "Exception",
+        message,
+    }
 }
 
 /// `get_cell_info`'s answer: data, not_exist, not_implemented.
@@ -992,7 +997,7 @@ impl ace_xlsb::Package for XlsbZip {
 }
 
 fn to_xlsb(error: PyErr) -> ace_xlsb::XlError {
-    ace_xlsb::XlError::new(&error.kind, error.message)
+    ace_xlsb::XlError::new(error.kind, error.message)
 }
 
 /// `ExcelWrapper`, with what each format does lazily done lazily, so that what raises raises when Python's does.

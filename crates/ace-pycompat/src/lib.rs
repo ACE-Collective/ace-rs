@@ -113,6 +113,31 @@ impl PyErr {
         }
     }
 
+    /// `except IOError`, by the class's name: OSError and what derives from it, which in oletools'
+    /// ported code is olefile's two errors, FileOpenError's neighbours aside, and the zipfile
+    /// module's LargeZipFile doesn't.
+    pub fn is_os_error(&self) -> bool {
+        matches!(
+            self.kind,
+            "OSError"
+                | "OleFileError"
+                | "NotOleFileError"
+                | "FileNotFoundError"
+                | "IsADirectoryError"
+                | "PermissionError"
+                | "BlockingIOError"
+                | "TimeoutError"
+        )
+    }
+
+    /// `except ValueError`, by the class's name, as oletools' ported code asks it.
+    pub fn is_value_error(&self) -> bool {
+        matches!(
+            self.kind,
+            "ValueError" | "UnicodeDecodeError" | "UnicodeError" | "UnicodeEncodeError" | "Error"
+        )
+    }
+
     /// `f"{type(e).__name__}: {e}"`: what ace3's engine marks an analysis with when its module
     /// raised after creating it (`AnalysisExecutor._record_module_exception`). ace3 goes on with
     /// ` (crash_id <id>)`, its crash report's id, which is a fact about the run.
@@ -186,5 +211,18 @@ mod tests {
         assert!(e.is_instance("builtins", "ValueError"));
         assert_eq!(e.to_string(), "binascii.Error: Incorrect padding");
         assert!(!PyErr::new("_csv", "Error", "x").is_instance("builtins", "ValueError"));
+    }
+
+    #[test]
+    fn an_exception_without_text_displays_as_its_class() {
+        assert_eq!(
+            PyErr::builtin("AssertionError", "").to_string(),
+            "AssertionError"
+        );
+        assert_eq!(PyErr::builtin("MemoryError", "").to_string(), "MemoryError");
+        assert_eq!(
+            PyErr::builtin("BadZipFile", "x").to_string(),
+            "BadZipFile: x"
+        );
     }
 }

@@ -299,7 +299,7 @@ pub fn crack<'a>(
             Err(error) => {
                 tracing::info!(
                     path,
-                    error_kind = error.kind.as_str(),
+                    error_kind = error.kind,
                     error_message = error.message.as_str(),
                     "msoffcrypto's reading stopped: {}",
                     error.str_or_name()
@@ -391,7 +391,7 @@ impl MsofficeEncryption {
                     Err(error) => {
                         tracing::warn!(
                             path = file.path.as_str(),
-                            error_kind = error.kind.as_str(),
+                            error_kind = error.kind,
                             error_message = error.message.as_str(),
                             "reading the email's body raised: {}",
                             error.str_or_name()
@@ -424,7 +424,7 @@ impl MsofficeEncryption {
                 // a file that broke the port, or one too large for it. It keeps its password
                 tracing::warn!(
                     path = file.path.as_str(),
-                    error_kind = error.kind.as_str(),
+                    error_kind = error.kind,
                     error_message = error.message.as_str(),
                     "decryption raised: {}",
                     error.str_or_name()

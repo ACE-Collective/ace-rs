@@ -73,7 +73,7 @@ pub fn guess(data: &Arc<Vec<u8>>, depth: usize) -> PyResult<FileType> {
 
 fn is_runtime_error(error: &PyErr) -> bool {
     matches!(
-        error.kind.as_str(),
+        error.kind,
         "RuntimeError" | "NotImplementedError" | "RecursionError"
     )
 }
@@ -121,7 +121,7 @@ fn guess_zip(zip: &ZipFile<'_>) -> PyResult<FileType> {
     let mut by_part: Vec<(String, String)> = Vec::new();
     for element in types.iter_tag(&format!("{NS_CONTENT_TYPES}Override")) {
         let Some(part) = element.get("PartName") else {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "AttributeError",
                 "'NoneType' object has no attribute 'lstrip'",
             ));

@@ -12,10 +12,10 @@ pub const MAX_DECOMPRESSED: usize = 256 * 1024 * 1024;
 /// MS-OVBA 2.4.1, as olevba does it: Python's negative indexes and its errors included.
 pub fn decompress_stream(compressed: &[u8]) -> PyResult<Vec<u8>> {
     let Some(&signature) = compressed.first() else {
-        return Err(PyErr::new("IndexError", "bytearray index out of range"));
+        return Err(PyErr::builtin("IndexError", "bytearray index out of range"));
     };
     if signature != 1 {
-        return Err(PyErr::new(
+        return Err(PyErr::builtin(
             "ValueError",
             format!("invalid signature byte {signature:02X}"),
         ));
@@ -27,14 +27,14 @@ pub fn decompress_stream(compressed: &[u8]) -> PyResult<Vec<u8>> {
         let header = u16_at(compressed, chunk_start)?;
         let chunk_size = usize::from(header & 0x0FFF) + 3;
         if (header >> 12) & 0x07 != 0b011 {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "ValueError",
                 "Invalid CompressedChunkSignature in VBA compressed stream",
             ));
         }
         let compressed_flag = (header >> 15) & 1 == 1;
         if !compressed_flag && chunk_size != 4098 {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "ValueError",
                 format!("CompressedChunkSize={chunk_size} != 4098 but CompressedChunkFlag == 0"),
             ));
@@ -65,7 +65,7 @@ pub fn decompress_stream(compressed: &[u8]) -> PyResult<Vec<u8>> {
                         let length_mask = 0xFFFFusize >> bit_count;
                         let length = (token & length_mask) + 3;
                         if bit_count > 16 {
-                            return Err(PyErr::new("ValueError", "negative shift count"));
+                            return Err(PyErr::builtin("ValueError", "negative shift count"));
                         }
                         let offset = ((token & !length_mask) >> (16 - bit_count)) + 1;
                         let source = out.len() as i64 - offset as i64;
@@ -73,7 +73,7 @@ pub fn decompress_stream(compressed: &[u8]) -> PyResult<Vec<u8>> {
                             let len = out.len() as i64;
                             let at = if index < 0 { index + len } else { index };
                             if at < 0 || at >= len {
-                                return Err(PyErr::new(
+                                return Err(PyErr::builtin(
                                     "IndexError",
                                     "bytearray index out of range",
                                 ));
@@ -105,7 +105,7 @@ fn u16_at(data: &[u8], at: usize) -> PyResult<u16> {
 /// `copytoken_help`'s bit count, through the same floating point.
 fn copy_token_bits(difference: usize) -> PyResult<u32> {
     if difference == 0 {
-        return Err(PyErr::new("ValueError", "expected a positive input"));
+        return Err(PyErr::builtin("ValueError", "expected a positive input"));
     }
     let bits = ((difference as f64).ln() / 2f64.ln()).ceil() as u32;
     Ok(bits.max(4))
@@ -255,7 +255,7 @@ fn parse_project_information(stream: &mut Reader<'_>, dir_path: &str) -> PyResul
             }
             // UnexpectedDataError
             _ => {
-                return Err(PyErr::new(
+                return Err(PyErr::builtin(
                     "UnexpectedDataError",
                     format!(
                         "Unexpected value in {dir_path} for variable reference type: expected (000F,0016,0033,002F,000D,000E) but found {check:04X}!"
@@ -385,7 +385,7 @@ fn parse_module(
     let Some(code_data) = code_data else {
         // the log message joins all four names, and raises on one that's None
         if names.iter().any(|name| name.is_none()) {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "TypeError",
                 "can only concatenate str (not \"NoneType\") to str",
             ));

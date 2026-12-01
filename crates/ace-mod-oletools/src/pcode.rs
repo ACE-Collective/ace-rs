@@ -664,7 +664,7 @@ fn unpack_from<const N: usize>(buffer: &[u8], offset: i64) -> PyResult<[u8; N]> 
     let size = N as i64;
     let len = buffer.len() as i64;
     if len - offset < size {
-        return Err(PyErr::new(
+        return Err(PyErr::builtin(
             "error",
             format!(
                 "unpack_from requires a buffer of at least {} bytes for unpacking {size} bytes at offset \
@@ -738,7 +738,7 @@ fn byte_at(buffer: &[u8], index: i64) -> PyResult<i64> {
         .ok()
         .and_then(|at| buffer.get(at))
         .map(|&byte| i64::from(byte))
-        .ok_or_else(|| PyErr::new("IndexError", "index out of range"))
+        .ok_or_else(|| PyErr::builtin("IndexError", "index out of range"))
 }
 
 /// `buffer[start:stop]`, for a start and stop that aren't negative.
@@ -1658,7 +1658,7 @@ impl PCodeDumper {
 }
 
 fn list_index_error() -> PyErr {
-    PyErr::new("IndexError", "list index out of range")
+    PyErr::builtin("IndexError", "list index out of range")
 }
 
 // The expected text in these tests is what pcodedmp 1.2.6 printed on Python 3.14.

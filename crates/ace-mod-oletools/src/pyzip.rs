@@ -41,7 +41,7 @@ const MAX_N: usize = (1 << 31) - 1;
 const MIN_READ_SIZE: usize = 4096;
 
 fn bad_zip(message: impl Into<String>) -> PyErr {
-    PyErr::new("BadZipFile", message)
+    PyErr::builtin("BadZipFile", message)
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> u16 {
@@ -69,13 +69,13 @@ fn slice_at(data: &[u8], at: i128, size: usize) -> &[u8] {
 /// What `BytesIO.seek(pos)` raises.
 fn check_seek(at: i128) -> PyResult<()> {
     if at > i128::from(i64::MAX) || at < i128::from(i64::MIN) {
-        return Err(PyErr::new(
+        return Err(PyErr::builtin(
             "OverflowError",
             "Python int too large to convert to C ssize_t",
         ));
     }
     if at < 0 {
-        return Err(PyErr::new(
+        return Err(PyErr::builtin(
             "ValueError",
             format!("negative seek value {at}"),
         ));
@@ -111,7 +111,7 @@ fn decode_utf8(bytes: &[u8]) -> PyResult<String> {
                     end - 1
                 )
             };
-            Err(PyErr::new("UnicodeDecodeError", message))
+            Err(PyErr::builtin("UnicodeDecodeError", message))
         }
     }
 }
@@ -149,7 +149,7 @@ fn end_record64(data: &[u8], offset: i128, mut record: EndRecord) -> PyResult<En
     }
     let locator = slice_at(data, offset, SIZE_LOCATOR64);
     if locator.len() != SIZE_LOCATOR64 {
-        return Err(PyErr::new("OSError", "Unknown I/O error"));
+        return Err(PyErr::builtin("OSError", "Unknown I/O error"));
     }
     if &locator[0..4] != STRING_LOCATOR64 {
         return Ok(record);
@@ -169,13 +169,13 @@ fn end_record64(data: &[u8], offset: i128, mut record: EndRecord) -> PyResult<En
     let mut extra = offset - relative;
     let mut end64 = slice_at(data, relative, SIZE_END64);
     if end64.len() != SIZE_END64 {
-        return Err(PyErr::new("OSError", "Unknown I/O error"));
+        return Err(PyErr::builtin("OSError", "Unknown I/O error"));
     }
     if &end64[0..4] != STRING_END64 && relative != offset {
         extra = 0;
         end64 = slice_at(data, offset, SIZE_END64);
         if end64.len() != SIZE_END64 {
-            return Err(PyErr::new("OSError", "Unknown I/O error"));
+            return Err(PyErr::builtin("OSError", "Unknown I/O error"));
         }
     }
     if &end64[0..4] != STRING_END64 {
@@ -391,7 +391,7 @@ impl ZipFile<'_> {
             let extract_version = central[6];
             if extract_version > MAX_EXTRACT_VERSION {
                 let version = f64::from(extract_version) / 10.0;
-                return Err(PyErr::new(
+                return Err(PyErr::builtin(
                     "NotImplementedError",
                     format!("zip file version {version:.1}"),
                 ));
@@ -456,7 +456,7 @@ impl ZipFile<'_> {
         let info = self
             .filelist
             .get(index)
-            .ok_or_else(|| PyErr::new("IndexError", "list index out of range"))?;
+            .ok_or_else(|| PyErr::builtin("IndexError", "list index out of range"))?;
         self.open(info)?.read(limit)
     }
 
@@ -465,7 +465,7 @@ impl ZipFile<'_> {
         let Some(&index) = self.name_to_info.get(name) else {
             let message = format!("There is no item named {} in the archive", repr_str(name));
             // str(KeyError) is the repr of its argument
-            return Err(PyErr::new("KeyError", repr_str(&message)));
+            return Err(PyErr::builtin("KeyError", repr_str(&message)));
         };
         self.open(&self.filelist[index])?.read(limit)
     }
@@ -490,13 +490,13 @@ impl ZipFile<'_> {
         at += name.len() as i128;
         at += i128::from(u16_at(header, 28));
         if info.flag_bits & FLAG_PATCH != 0 {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "NotImplementedError",
                 "compressed patched data (flag bit 5)",
             ));
         }
         if info.flag_bits & FLAG_STRONG != 0 {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "NotImplementedError",
                 "strong encryption (flag bit 6)",
             ));
@@ -518,7 +518,7 @@ impl ZipFile<'_> {
             )));
         }
         if info.flag_bits & FLAG_ENCRYPTED != 0 {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "RuntimeError",
                 format!(
                     "File {} is encrypted, password required for extraction",
@@ -533,13 +533,13 @@ impl ZipFile<'_> {
             LZMA => Decompressor::Lzma(None),
             // Python has compression.zstd, this has no decoder for it
             ZSTANDARD => {
-                return Err(PyErr::new(
+                return Err(PyErr::builtin(
                     "NotImplementedError",
                     "compression type 93 (zstd)",
                 ));
             }
             _ => {
-                return Err(PyErr::new(
+                return Err(PyErr::builtin(
                     "NotImplementedError",
                     "That compression method is not supported",
                 ));
@@ -664,7 +664,7 @@ impl MemberReader<'_> {
         self.position += got;
         self.compress_left -= got as i128;
         if got == 0 {
-            return Err(PyErr::new("EOFError", ""));
+            return Err(PyErr::builtin("EOFError", ""));
         }
         Ok(got)
     }
@@ -719,7 +719,7 @@ impl MemberReader<'_> {
         let status = inflate.run(input, &mut self.input_at, limit, sink);
         match status {
             Inflated::Error(message) => {
-                return Err(PyErr::new(
+                return Err(PyErr::builtin(
                     "error",
                     format!("Error -3 while decompressing data: {message}"),
                 ));
@@ -835,16 +835,16 @@ fn bz2_decompress(
         let status =
             bz.decompress(&input[used..], &mut chunk[..size])
                 .map_err(|error| match error {
-                    bzip2::Error::Sequence => PyErr::new(
+                    bzip2::Error::Sequence => PyErr::builtin(
                         "ValueError",
                         "Invalid sequence of commands sent to libbzip2",
                     ),
-                    bzip2::Error::Param => PyErr::new(
+                    bzip2::Error::Param => PyErr::builtin(
                         "ValueError",
                         "Internal error - invalid parameters passed to libbzip2",
                     ),
                     bzip2::Error::Data | bzip2::Error::DataMagic => {
-                        PyErr::new("OSError", "Invalid data stream")
+                        PyErr::builtin("OSError", "Invalid data stream")
                     }
                 })?;
         let in_step = (bz.total_in() - in_before) as usize;
@@ -1546,7 +1546,7 @@ struct LzmaDecoder {
 }
 
 fn lzma_error(message: &str) -> PyErr {
-    PyErr::new("LZMAError", message)
+    PyErr::builtin("LZMAError", message)
 }
 
 impl LzmaDecoder {
@@ -1886,14 +1886,14 @@ impl LzmaDecoder {
 /// a truncated stream gave. A zlib error is Python's kind and message, as `read_member` reports them.
 pub fn zlib_decompress(data: &[u8], whole: bool, limit: usize) -> PyResult<Vec<u8>> {
     let zlib_error = |message: &str| {
-        PyErr::new(
+        PyErr::builtin(
             "error",
             format!("Error -3 while decompressing data: {message}"),
         )
     };
     let truncated = || {
         if whole {
-            Err(PyErr::new(
+            Err(PyErr::builtin(
                 "error",
                 "Error -5 while decompressing data: incomplete or truncated stream",
             ))
@@ -1916,9 +1916,9 @@ pub fn zlib_decompress(data: &[u8], whole: bool, limit: usize) -> PyResult<Vec<u
     }
     if flags & 0x20 != 0 {
         return Err(if whole {
-            PyErr::new("error", "Error 2 while decompressing data: need dictionary")
+            PyErr::builtin("error", "Error 2 while decompressing data: need dictionary")
         } else {
-            PyErr::new("error", "Error 2 while decompressing data")
+            PyErr::builtin("error", "Error 2 while decompressing data")
         });
     }
     let mut inflate = Inflate::new();
@@ -2037,7 +2037,7 @@ pub(crate) mod tests {
 
     fn error<T: std::fmt::Debug>(result: PyResult<T>) -> (String, String) {
         let error = result.expect_err("an exception");
-        (error.kind, error.message)
+        (error.kind.to_owned(), error.message)
     }
 
     fn expected(kind: &str, message: &str) -> (String, String) {

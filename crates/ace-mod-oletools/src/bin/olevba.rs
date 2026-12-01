@@ -34,7 +34,7 @@ fn run(path: &str, data: Vec<u8>) -> Value {
             let macros = parser.extract_all_macros()?.to_vec();
             for item in macros {
                 let Some(code) = &item.code else {
-                    return Err(PyErr::new(
+                    return Err(PyErr::builtin(
                         "AttributeError",
                         "'NoneType' object has no attribute 'splitlines'",
                     ));

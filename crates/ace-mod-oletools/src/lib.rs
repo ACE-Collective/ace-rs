@@ -231,7 +231,7 @@ fn olevba_scan(
     for item in macros {
         let Some(code) = &item.code else {
             // filter_vba(None)
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "AttributeError",
                 "'NoneType' object has no attribute 'splitlines'",
             )

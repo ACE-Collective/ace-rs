@@ -15,23 +15,23 @@ const PASSWORD_NS: &str = "http://schemas.microsoft.com/office/2006/keyEncryptor
 const NOT_DECRYPTED: &str = "The file could not be decrypted with this password";
 
 fn file_format(message: &str) -> PyErr {
-    PyErr::new("FileFormatError", message)
+    PyErr::builtin("FileFormatError", message)
 }
 
 fn decryption(message: &str) -> PyErr {
-    PyErr::new("DecryptionError", message)
+    PyErr::builtin("DecryptionError", message)
 }
 
 fn invalid_key(message: &str) -> PyErr {
-    PyErr::new("InvalidKeyError", message)
+    PyErr::builtin("InvalidKeyError", message)
 }
 
 fn assertion() -> PyErr {
-    PyErr::new("AssertionError", "")
+    PyErr::builtin("AssertionError", "")
 }
 
 fn no_type(class: &str) -> PyErr {
-    PyErr::new(
+    PyErr::builtin(
         "AttributeError",
         format!("'{class}' object has no attribute 'type'"),
     )
@@ -77,7 +77,7 @@ impl Key {
 /// raises. The name isn't used.
 fn check_csp_name(blob: &[u8]) -> PyResult<()> {
     let decode_error = |at: usize, why: &str| {
-        PyErr::new(
+        PyErr::builtin(
             "UnicodeDecodeError",
             format!(
                 "'utf-16-le' codec can't decode bytes in position {at}-{}: {why}",
@@ -88,7 +88,7 @@ fn check_csp_name(blob: &[u8]) -> PyResult<()> {
     let mut at = 0;
     while at < blob.len() {
         if at + 1 == blob.len() {
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "UnicodeDecodeError",
                 format!(
                     "'utf-16-le' codec can't decode byte 0x{:02x} in position {at}: truncated data",
@@ -211,7 +211,7 @@ fn cryptoapi_version(major: u16, minor: u16) -> bool {
 /// `base64.b64decode(text)`: anything outside the alphabet is skipped, and padding ends it.
 fn b64decode(text: &str) -> PyResult<Vec<u8>> {
     if !text.is_ascii() {
-        return Err(PyErr::new(
+        return Err(PyErr::builtin(
             "ValueError",
             "string argument should contain only ASCII characters",
         ));
@@ -260,21 +260,21 @@ fn b64decode(text: &str) -> PyResult<Vec<u8>> {
     }
     match quad {
         0 => Ok(out),
-        1 => Err(PyErr::new(
+        1 => Err(PyErr::builtin(
             "Error",
             format!(
                 "Invalid base64-encoded string: number of data characters ({data_chars}) cannot be \
                  1 more than a multiple of 4"
             ),
         )),
-        _ => Err(PyErr::new("Error", "Incorrect padding")),
+        _ => Err(PyErr::builtin("Error", "Incorrect padding")),
     }
 }
 
 /// `int(text)`: ASCII digits only, which is all a real file has, saturating far past any spin count.
 fn py_int(text: &str) -> PyResult<i128> {
     let invalid = || {
-        PyErr::new(
+        PyErr::builtin(
             "ValueError",
             format!(
                 "invalid literal for int() with base 10: {}",
@@ -309,7 +309,7 @@ fn py_int(text: &str) -> PyResult<i128> {
         return Err(invalid());
     }
     if count > 4300 {
-        return Err(PyErr::new(
+        return Err(PyErr::builtin(
             "ValueError",
             format!(
                 "Exceeds the limit (4300 digits) for integer string conversion: value has {count} \
@@ -324,7 +324,7 @@ fn minidom_first(elements: Vec<&pyxml::Element>) -> PyResult<&pyxml::Element> {
     elements
         .first()
         .copied()
-        .ok_or_else(|| PyErr::new("IndexError", "list index out of range"))
+        .ok_or_else(|| PyErr::builtin("IndexError", "list index out of range"))
 }
 
 /// `xml.getElementsByTagName(name)` of a plain name: minidom compares the qualified name, so a prefix
@@ -352,7 +352,7 @@ fn parse_agile(xml: &[u8]) -> PyResult<AgileInfo> {
     // minidom raises what `ElementTree.fromstring` does, from the same expat
     let root = pyxml::fromstring(xml).map_err(|error| {
         if error.kind == "ParseError" {
-            PyErr::new("ExpatError", error.message)
+            PyErr::builtin("ExpatError", error.message)
         } else {
             error
         }
@@ -465,7 +465,7 @@ struct Fib {
 }
 
 fn unpack_from_short(size: usize, actual: usize) -> PyErr {
-    PyErr::new(
+    PyErr::builtin(
         "error",
         format!(
             "unpack_from requires a buffer of at least {size} bytes for unpacking {size} bytes at \
@@ -761,10 +761,10 @@ fn ppt_key(current_user: &[u8], document: &[u8], password: &str) -> PyResult<Key
     let user = parse_current_user(current_user)?;
     let edit = parse_user_edit(document, user.offset_to_current_edit)?;
     let Some(reference) = edit.encrypt_session else {
-        return Err(PyErr::new("KeyError", "None"));
+        return Err(PyErr::builtin("KeyError", "None"));
     };
     let Some(&(_, offset)) = directory.iter().find(|(id, _)| *id == u64::from(reference)) else {
-        return Err(PyErr::new("KeyError", reference.to_string()));
+        return Err(PyErr::builtin("KeyError", reference.to_string()));
     };
     let mut reader = Reader::new(document);
     reader.at = offset as usize;
@@ -805,7 +805,7 @@ fn ppt_decrypt(current_user: &[u8], document: &[u8], key: &Key) -> PyResult<(Vec
     let (entries, header) = parse_persist_directory(document, edit.offset_persist_directory)?;
     let first = entries
         .first()
-        .ok_or_else(|| PyErr::new("IndexError", "list index out of range"))?;
+        .ok_or_else(|| PyErr::builtin("IndexError", "list index out of range"))?;
     let mut packed = header;
     let word = (first.id & 0xF_FFFF) | ((first.count.wrapping_sub(1) & 0xFFF) << 20);
     packed.extend_from_slice(&word.to_le_bytes());
@@ -834,7 +834,7 @@ fn ppt_decrypt(current_user: &[u8], document: &[u8], key: &Key) -> PyResult<(Vec
             continue;
         }
         let Some(&(_, next)) = directory.get(i + 1) else {
-            return Err(PyErr::new("IndexError", "list index out of range"));
+            return Err(PyErr::builtin("IndexError", "list index out of range"));
         };
         let record_length = i64::from(next) - i64::from(offset) - 8;
         let total = 8 + record_length;
@@ -845,8 +845,9 @@ fn ppt_decrypt(current_user: &[u8], document: &[u8], key: &Key) -> PyResult<(Vec
         };
         let key_size_i = i64::from(*key_size);
         let block_size = key_size_i * (total.div_euclid(key_size_i) + 1);
-        let block = u32::try_from(id)
-            .map_err(|_| PyErr::new("error", "'I' format requires 0 <= number <= 4294967295"))?;
+        let block = u32::try_from(id).map_err(|_| {
+            PyErr::builtin("error", "'I' format requires 0 <= number <= 4294967295")
+        })?;
         let plain =
             method::cryptoapi_decrypt(password, salt, *key_size, encrypted, block_size, block)?;
         splice(&mut decrypted, offset as usize, &plain);
@@ -1074,7 +1075,7 @@ impl OfficeFile {
                 stop.check()?;
                 let mut reader = biff_past_bof(workbook)?;
                 let Some(size) = biff_file_pass(&mut reader)? else {
-                    return Err(PyErr::new("ParseError", "Record not found"));
+                    return Err(PyErr::builtin("ParseError", "Record not found"));
                 };
                 let kind = reader.u16()?;
                 // `read(size - 2)`, and a negative size takes the rest
@@ -1138,7 +1139,7 @@ impl OfficeFile {
                 let package = ole.read_stream("EncryptedPackage")?;
                 let Some(Loaded::Secret(secret)) = &self.loaded else {
                     // `load_key` wasn't called or failed, and the library then has None for a key
-                    return Err(PyErr::new(
+                    return Err(PyErr::builtin(
                         "TypeError",
                         "a bytes-like object is required, not 'NoneType'",
                     ));

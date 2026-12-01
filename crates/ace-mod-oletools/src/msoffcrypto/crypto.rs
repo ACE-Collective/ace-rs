@@ -15,7 +15,7 @@ use crate::py::{PyErr, PyResult};
 const BLOCK: usize = 16;
 
 fn value_error(message: impl Into<String>) -> PyErr {
-    PyErr::new("ValueError", message)
+    PyErr::builtin("ValueError", message)
 }
 
 /// `algorithms.AES(key)`.
@@ -28,7 +28,7 @@ fn check_aes_key(key: &[u8]) -> PyResult<()> {
 
 /// 512 bits is AES-XTS's, which `algorithms.AES` takes and `Cipher` then refuses for these modes.
 fn unsupported(mode: &str, key: &[u8]) -> PyErr {
-    PyErr::new(
+    PyErr::builtin(
         "UnsupportedAlgorithm",
         format!(
             "cipher AES in {mode} mode is not supported by this backend (Your version of OpenSSL \

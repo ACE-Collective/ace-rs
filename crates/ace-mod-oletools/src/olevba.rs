@@ -53,12 +53,12 @@ fn name_text(name: Option<&TextOrBytes>) -> String {
 }
 
 fn file_open_error(message: &str) -> PyErr {
-    PyErr::new("FileOpenError", format!("Failed to open file {message}"))
+    PyErr::builtin("FileOpenError", format!("Failed to open file {message}"))
 }
 
 /// `MsoExtractionError`'s constructor calls itself, so raising one is a RecursionError.
 fn mso_error() -> PyErr {
-    PyErr::new("RecursionError", "maximum recursion depth exceeded")
+    PyErr::builtin("RecursionError", "maximum recursion depth exceeded")
 }
 
 #[derive(Debug)]
@@ -162,7 +162,7 @@ impl VbaParser {
     fn open_ppt(&mut self) -> PyResult<()> {
         let Some(mut ole) = self.ole_file.take() else {
             // PptParser(None) makes an empty OleFileIO, whose listdir reads its absent root
-            return Err(PyErr::new(
+            return Err(PyErr::builtin(
                 "AttributeError",
                 "'NoneType' object has no attribute 'name'",
             ));
@@ -211,7 +211,7 @@ impl VbaParser {
             Err(error)
                 if error.is_os_error()
                     || matches!(
-                        error.kind.as_str(),
+                        error.kind,
                         "RuntimeError"
                             | "NotImplementedError"
                             | "RecursionError"
@@ -827,7 +827,7 @@ fn printable_runs(data: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// What `detect_vba_stomping` pulls from the p-code, with the exceptions its parsing can raise.
 fn pcode_keywords(output: &str) -> PyResult<Vec<String>> {
     let mut keywords = Vec::new();
-    let index_error = || PyErr::new("IndexError", "list index out of range");
+    let index_error = || PyErr::builtin("IndexError", "list index out of range");
     for line in splitlines(output) {
         if !line.starts_with('\t') {
             continue;
@@ -853,7 +853,7 @@ fn pcode_keywords(output: &str) -> PyResult<Vec<String>> {
             let mut literal = (*parts.get(1).ok_or_else(index_error)?).to_owned();
             if literal.chars().count() >= 2 {
                 if !(literal.starts_with('"') && literal.ends_with('"')) {
-                    return Err(PyErr::new("AssertionError", ""));
+                    return Err(PyErr::builtin("AssertionError", ""));
                 }
                 let inner = &literal[1..literal.len() - 1];
                 literal = format!("\"{}\"", inner.replace('"', "\"\""));
@@ -878,7 +878,7 @@ fn mso_file_extract(data: &[u8]) -> PyResult<Vec<u8>> {
         }
     }
     // a str pattern on bytes, in olevba's search for other zlib blocks
-    Err(PyErr::new(
+    Err(PyErr::builtin(
         "TypeError",
         "cannot use a string pattern on a bytes-like object",
     ))
@@ -887,13 +887,13 @@ fn mso_file_extract(data: &[u8]) -> PyResult<Vec<u8>> {
 /// `binascii.a2b_base64` of an element's text, not strict. Its errors are all logged the same way.
 fn a2b_base64(input: Option<&str>) -> PyResult<Vec<u8>> {
     let Some(input) = input else {
-        return Err(PyErr::new(
+        return Err(PyErr::builtin(
             "TypeError",
             "a bytes-like object is required, not 'NoneType'",
         ));
     };
     if !input.is_ascii() {
-        return Err(PyErr::new(
+        return Err(PyErr::builtin(
             "ValueError",
             "string argument should contain only ASCII characters",
         ));
@@ -942,7 +942,7 @@ fn a2b_base64(input: Option<&str>) -> PyResult<Vec<u8>> {
         }
     }
     if quad != 0 {
-        return Err(PyErr::new("Error", "Incorrect padding"));
+        return Err(PyErr::builtin("Error", "Incorrect padding"));
     }
     Ok(out)
 }
