@@ -3541,14 +3541,30 @@ async fn a_scan_runs_between_a_tasks_two_runs() {
 
     let scanner =
         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "scanner").expect("a client");
+    let asked = std::time::Instant::now();
     let scan = scanner
         .lease_scan(Duration::from_secs(5))
         .await
         .expect("leases")
         .expect("a scan");
+    let leasing = asked.elapsed().as_secs_f64();
     assert_eq!(scan.scanner, "js-deobfuscator");
     assert_eq!(scan.timeout_seconds, 30);
-    assert!(scan.deadline_seconds > 29.0 && scan.deadline_seconds <= 30.0);
+    // the deadline is the lease's time plus the timeout, in the row; what the scanner is told is
+    // what's left of it, less no more than the lease's own call took, give or take a second for
+    // the database's clock and this process's
+    let (deadline, started): (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as("SELECT deadline_at, started_at FROM queue.scans WHERE id = $1")
+            .bind(scan.id)
+            .fetch_one(core.test_db.db().pool())
+            .await
+            .expect("the scan's row");
+    assert_eq!(deadline - started, chrono::TimeDelta::seconds(30));
+    assert!(
+        scan.deadline_seconds <= 30.0 && scan.deadline_seconds >= 30.0 - leasing - 1.0,
+        "{} s left, after a lease of {leasing} s",
+        scan.deadline_seconds
+    );
     // the module asked for no proxy (PLAN.md decision 64)
     assert!(!scan.proxy);
     let [input] = &scan.inputs[..] else {

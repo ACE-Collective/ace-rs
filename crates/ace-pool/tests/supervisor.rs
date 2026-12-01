@@ -1158,13 +1158,16 @@ async fn stuck_task_process(pool: &PoolProcess) -> TaskProcess {
     process
 }
 
-/// A cancelled root's running task process is killed within one renewal of the lease, which is
-/// how a cancel reaches a supervisor, plus this margin for a loaded machine. The module can't
-/// stop itself: it never returns and nothing in its process can see the cancel.
+/// A cancelled root's running task process is killed once a renewal of the lease, which is how a
+/// cancel reaches a supervisor, brings the cancel. The module can't stop itself: it never returns
+/// and nothing in its process can see the cancel. The only other end it has is its CPU-time limit,
+/// which a spinning process reaches no sooner than that many seconds of wall time, so the kill must
+/// come within half of it; a loaded machine stretches a renewal by far less.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_root_kills_its_running_task_process_and_the_task_ends_cancelled() {
     const RENEWAL: Duration = Duration::from_secs(1);
-    const MARGIN: Duration = Duration::from_secs(5);
+    let within =
+        Duration::from_secs(<testing::Stuck as ace_sdk::Module>::RESOURCES.cpu_seconds) / 2;
     let core = Core::start(
         testing::test_manifests(),
         &["test_stuck"],
@@ -1185,7 +1188,7 @@ async fn cancelling_a_root_kills_its_running_task_process_and_the_task_ends_canc
 
     while process.exists() {
         assert!(
-            committed.elapsed() < RENEWAL + MARGIN,
+            committed.elapsed() < within,
             "{process:?} is still there after {:?}",
             committed.elapsed()
         );
@@ -1390,7 +1393,9 @@ async fn extracted_urls(core: &Core, root: uuid::Uuid) -> Vec<String> {
 
 /// url_extraction in a contained task: libxml2 on an HTML page, and the chat log of PLAN.md 7.5's
 /// Done check, whose URLs are those ace3 finds when its cap is raised (the reference dump
-/// `url_extraction/chat_log.txt.uncapped`), well inside the module's 15-second deadline.
+/// `url_extraction/chat_log.txt.uncapped`), inside the module's 15-second deadline: past it, the
+/// task would end failed, not done. How long it takes is `measure_url_extraction`'s to say
+/// (`docs/measurements/url-extraction.md`), not this test's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn url_extraction_runs_contained() {
     let core = Core::start(
@@ -1413,7 +1418,6 @@ async fn url_extraction_runs_contained() {
         let (state, error, seconds) = last_task_state(&core, root, "url_extraction").await;
         assert_eq!(state, "done", "{name}: {error:?}");
         assert_eq!(extracted_urls(&core, root).await.len(), urls, "{name}");
-        assert!(seconds < 15.0, "{name} took {seconds:.1} s");
         println!("{name}: {seconds:.2} s");
     }
     assert!(pool.running());

@@ -1581,13 +1581,14 @@ async fn a_hung_task_times_out_without_holding_up_the_others() {
     let started = tokio::time::Instant::now();
     let running = tokio::spawn(fixture.scheduler(tasks, "test/1").run(stop.clone()));
     let quick = ended_runs(db, "quick", 1).await;
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "the quick task waited for the hung one"
-    );
     assert_eq!(quick[0].outcome.as_deref(), Some("succeeded"));
     let hung = ended_runs(db, "hangs", 1).await;
     assert!(started.elapsed() >= Duration::from_secs(2));
+    // by the runs' own times, which don't depend on how loaded the machine is
+    assert!(
+        quick[0].ended_at < hung[0].ended_at,
+        "the quick task waited for the hung one: {quick:?} {hung:?}"
+    );
     assert_eq!(hung[0].outcome.as_deref(), Some("timed_out"));
     assert_eq!(
         hung[0].error.as_deref(),

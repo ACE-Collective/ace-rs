@@ -53825,26 +53825,30 @@ mod observable_pattern_tests {
             .await
             .expect("locks");
         let started = Instant::now();
+        // the lock is held until the test lets go, so without the lookup's own timeout this would
+        // wait forever; a hang guard, far past that timeout's second
         let why = refused(
-            listing(
-                &service,
-                &actor,
-                vec![patterned(false, &[("fqdn", "*.evil.com")])],
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                listing(
+                    &service,
+                    &actor,
+                    vec![patterned(false, &[("fqdn", "*.evil.com")])],
+                ),
             )
-            .await,
+            .await
+            .expect("the lookup gives up"),
         );
         let waited = started.elapsed();
         assert_eq!(
             why,
             "observable pattern fqdn:*.evil.com took too long to look up; make its text longer or pick a type"
         );
-        assert!(
-            waited >= Duration::from_millis(900) && waited < Duration::from_secs(5),
-            "{waited:?}"
-        );
+        // it waited out its timeout before giving up
+        assert!(waited >= Duration::from_millis(900), "{waited:?}");
         holder.rollback().await.expect("lets go");
-        // remembered, so it is refused again without waiting
-        let started = Instant::now();
+        // remembered: the table is free now, so the lookup would answer at once if it ran, and a
+        // refusal can only be the remembered one
         assert_eq!(
             refused(
                 listing(
@@ -53856,7 +53860,6 @@ mod observable_pattern_tests {
             ),
             why
         );
-        assert!(started.elapsed() < Duration::from_millis(900));
         // another pattern isn't, nor the same in another process
         assert_eq!(
             listing(
@@ -54420,12 +54423,16 @@ mod work_tests {
             (0, 0, 0),
             "no tasks, no work"
         );
+        let written = Instant::now();
         let queued = task(db, root, observable, "file_type", "queued", 600).await;
         let running = task(db, root, observable, "rdap_analyzer", "running", 30).await;
         let delayed = task(db, root, observable, "splunk_api", "delayed", 120).await;
         task(db, root, observable, "crasher", "failed", 5).await;
         task(db, root, observable, "done_module", "done", 5).await;
         let work = service.alert_work(&actor, root).await.expect("reads");
+        // from before the rows were written to after they were read: the most the database's clock
+        // can have moved on between the two, plus a second for its clock and this process's
+        let real = written.elapsed().as_secs_f64() + 1.0;
         assert_eq!(
             (work.queued, work.delayed, work.running, work.failed),
             (1, 1, 1, 1)
@@ -54443,14 +54450,20 @@ mod work_tests {
                 lease_owner: owner.map(str::to_owned),
                 attempts: 1,
             };
-        // the times are the database's, read a moment after the rows were written: a slow test adds a
-        // few seconds to each time in a state and takes them from a delayed task's wait
+        // the times are the database's, read a moment after the rows were written: the time between
+        // adds to each time in a state and comes off a delayed task's wait, by no more than `real`
         let mut tasks = work.tasks.clone();
         for (task, ago) in tasks.iter_mut().zip([30, 600, 120]) {
-            assert!((ago..ago + 5).contains(&task.for_seconds), "{task:?}");
+            assert!(
+                task.for_seconds >= ago && task.for_seconds as f64 <= ago as f64 + real,
+                "{task:?}, {real} s"
+            );
             task.for_seconds = ago;
             if let Some(runs_in) = task.runs_in_seconds {
-                assert!((85..=90).contains(&runs_in), "{task:?}");
+                assert!(
+                    runs_in <= 90 && runs_in as f64 >= 90.0 - real,
+                    "{task:?}, {real} s"
+                );
                 task.runs_in_seconds = Some(90);
             }
         }
@@ -54481,6 +54494,7 @@ mod work_tests {
         let service = service(db);
         let actor = admin(db).await;
         // the second pass, begun 40 s ago, after the first ended 100 s after the submission
+        let written = Instant::now();
         sqlx::query(
             "UPDATE analysis.roots SET created_at = now() - interval '600 seconds', pass = 2,
                  completed_pass = 1, pass_started_at = now() - interval '40 seconds'
@@ -54521,8 +54535,14 @@ mod work_tests {
             .expect("times it");
         }
         let work = service.alert_work(&actor, root).await.expect("reads");
+        // the pass has gone on for its 40 s and the time since it was written, which `real` bounds
+        // with a second for the database's clock and this process's
+        let real = written.elapsed().as_secs_f64() + 1.0;
         let running = work.running_for_seconds.expect("running");
-        assert!((40..45).contains(&running), "{running}");
+        assert!(
+            running >= 40 && running as f64 <= 40.0 + real,
+            "{running}, {real} s"
+        );
         assert_eq!(work.last_pass_seconds, None, "the pass hasn't ended");
         assert_eq!(work.first_pass_seconds, Some(100));
         assert_eq!(

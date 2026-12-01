@@ -6,6 +6,7 @@ use crate::common;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ace_core::eligibility::Catalog;
@@ -30,6 +31,14 @@ const POLL: Duration = Duration::from_millis(250);
 /// A parser that runs until cancelled, checking its token every `POLL`, as blocking code does.
 struct Poller;
 
+/// Set by the test once the worker's cancel watch has fired the task's token, the point the cancel
+/// reached the worker.
+static CANCEL_REACHED_THE_WORKER: AtomicBool = AtomicBool::new(false);
+
+/// How many of `Poller`'s checks passed after the cancel had reached the worker: each one is a poll
+/// more before the module stops, whatever a poll's sleep takes.
+static CHECKS_PAST_THE_CANCEL: AtomicUsize = AtomicUsize::new(0);
+
 impl Module for Poller {
     const NAME: &'static str = "test_poller";
     const INPUTS: &'static [ObservableKind] = ObservableKind::BUILTIN;
@@ -44,7 +53,12 @@ impl Module for Poller {
 impl Parser for Poller {
     fn analyze(&self, ctx: &TaskContext<()>) -> Result<Outcome<StubOutput>, ModuleError> {
         loop {
+            // read before the check, so a cancel that arrives between the two counts nothing
+            let reached = CANCEL_REACHED_THE_WORKER.load(Ordering::SeqCst);
             ctx.check_cancelled()?;
+            if reached {
+                CHECKS_PAST_THE_CANCEL.fetch_add(1, Ordering::SeqCst);
+            }
             std::thread::sleep(POLL);
         }
     }
@@ -86,13 +100,8 @@ async fn a_running_module_sees_the_cancel_within_one_poll_interval() {
     tx.commit().await.expect("commits");
 
     // a long lease, so a renewal (every 10 seconds) can't be what delivers the cancel
-    let worker = worker(
-        &test_db,
-        "parsers",
-        &[Poller::NAME],
-        Duration::from_secs(30),
-    )
-    .await;
+    let lease = Duration::from_secs(30);
+    let worker = worker(&test_db, "parsers", &[Poller::NAME], lease).await;
     let watch = CancelWatch::start(worker.db()).await.expect("watches");
     let task = worker.claim().await.expect("claims").expect("a task");
     let keeper = worker.keep_lease(task.id);
@@ -110,6 +119,7 @@ async fn a_running_module_sees_the_cancel_within_one_poll_interval() {
     let token = keeper.token().clone();
     let fired = tokio::spawn(async move {
         token.cancelled().await;
+        CANCEL_REACHED_THE_WORKER.store(true, Ordering::SeqCst);
         Instant::now()
     });
     tokio::time::sleep(POLL * 3).await;
@@ -130,12 +140,12 @@ async fn a_running_module_sees_the_cancel_within_one_poll_interval() {
         matches!(outcome, Err(ModuleError::Cancelled)),
         "{outcome:?}"
     );
-    assert!(to_token < Duration::from_millis(100), "{to_token:?}");
-    // a poll is a sleep, which can overrun: it took 250.67 ms for a POLL of 250 ms
-    assert!(
-        to_module <= POLL + to_token + Duration::from_millis(50),
-        "{to_module:?}"
-    );
+    // the notification, not a renewal: the first renewal comes a third of the lease after the
+    // claim, so this bound is half that, however slow the machine
+    assert!(to_token < lease / 3 / 2, "{to_token:?}");
+    // the module stopped at its first check after the cancel reached the worker, so within one poll
+    // of it; how long a poll's sleep takes on a loaded machine doesn't matter
+    assert_eq!(CHECKS_PAST_THE_CANCEL.load(Ordering::SeqCst), 0);
 
     worker.cancelled(task.id).await.expect("ends the task");
     assert_eq!(
@@ -159,9 +169,19 @@ async fn without_the_notification_the_next_renewal_delivers_the_cancel() {
         .expect("queues")
         .expect("new");
     tx.commit().await.expect("commits");
-    let lease = Duration::from_millis(900);
+    // renewals come every third of the lease, every 2 seconds here
+    let lease = Duration::from_secs(6);
+    let renewal = lease / 3;
     let worker = worker(&test_db, "lookups", &[Hung::NAME], lease).await;
     let task = worker.claim().await.expect("claims").expect("a task");
+    // cancelled before the keeper starts, so its first renewal is the first that can see the cancel,
+    // however long the cancel takes to commit
+    let mut tx = db.begin().await.expect("begins");
+    let cancelled = queue::cancel_root(&mut tx, root).await.expect("cancels");
+    tx.commit().await.expect("commits");
+    assert_eq!(cancelled.signalled, [task.id]);
+
+    let kept = Instant::now();
     let keeper = worker.keep_lease(task.id);
     let ctx = TaskContext::new::<Hung>(
         root,
@@ -173,23 +193,22 @@ async fn without_the_notification_the_next_renewal_delivers_the_cancel() {
         let outcome = run_lookup(&Hung, &ctx).await;
         (outcome, Instant::now())
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    let mut tx = db.begin().await.expect("begins");
-    queue::cancel_root(&mut tx, root).await.expect("cancels");
-    tx.commit().await.expect("commits");
-    let committed = Instant::now();
-    let (outcome, seen) = running.await.expect("the lookup returns");
-    let waited = seen.saturating_duration_since(committed);
-    println!("the lookup stopped {waited:?} after the commit");
+    // the lookup waits 600 seconds unless the cancel reaches it; a hang guard
+    let (outcome, seen) = tokio::time::timeout(Duration::from_secs(60), running)
+        .await
+        .expect("the lookup returns within a minute")
+        .expect("the lookup returns");
+    let waited = seen.saturating_duration_since(kept);
+    println!("the lookup stopped {waited:?} after the keeper started");
     assert!(
         matches!(outcome, Err(ModuleError::Cancelled)),
         "{outcome:?}"
     );
-    // renewals come every third of the lease
+    // the first renewal delivered it: not before it was due, and before a second one was; the
+    // renewal's own call has a whole interval to take, however loaded the machine
     assert!(
-        waited <= lease / 3 + Duration::from_millis(150),
-        "{waited:?}"
+        waited >= renewal && waited < renewal * 2,
+        "{waited:?}, renewing every {renewal:?}"
     );
 }
 
