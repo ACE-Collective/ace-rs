@@ -102,8 +102,11 @@ calls, because then the test only proves the fake.
   tracing subscriber, installed observable types) sets it up itself, or it passes only when another
   test ran first.
 - **Time.** No `sleep` to wait for something, and no assertion that something finished within a fixed
-  time except a generous hang guard. Poll the state you need (a count, a row, `pg_stat_activity` for a
-  lock) with a deadline. Under `make coverage` everything runs several times slower.
+  time except a generous hang guard: AGENTS.md (*Testing*, *Time*) says what to assert instead, and
+  `crates/ace-wall-clock`'s doc comment which forms its check reads. ace-rs's `make test` and
+  `make quick` run the check; in a site's workspace only `make quick` does, until its `make check`
+  adds `$(DEV) cargo run --locked --quiet --manifest-path <ace-rs checkout in the dev
+  container>/Cargo.toml -p ace-wall-clock --target-dir target/ace-wall-clock`.
 - **A runtime with one thread.** `#[tokio::test]` defaults to a current-thread runtime, where a blocking
   call stalls every task. A test of concurrency uses `flavor = "multi_thread"`.
 - **Catalog views across tests.** Every test's database is on the same Postgres, so a query of
@@ -127,5 +130,6 @@ python3 .agents/skills/ace-review/scripts/prepare.py --check
 
 It lists the lines the change adds that the review flags (a sleep in a test, a wall-clock assertion,
 an `#[ignore]` with no reason, an undeclared test file, an unbounded wait), each with the fix it
-expects. Fix them or add the comment it asks for, run it again until it prints nothing, then run
-`make test`.
+expects. Fix them or add the comment it asks for, run it again until it prints `nothing found` and
+exits 0, then run `make test`. Exit 2 means the wall-clock check couldn't run (ace-rs's dev container
+down, say), so its leads are missing; it says why.

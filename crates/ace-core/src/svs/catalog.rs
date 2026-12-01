@@ -1400,6 +1400,7 @@ mod tests {
         ];
         let started = std::time::Instant::now();
         let result = parse_atomics(files, &CatalogLimits::default()).expect("parses");
+        // hang guard: the limits keep hostile files cheap; 20 s catches a parse that ignores them
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "took {:?}",

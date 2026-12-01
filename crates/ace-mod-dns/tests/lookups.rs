@@ -48,7 +48,7 @@ async fn a_resolver_that_never_answers_fails_the_task_as_unavailable() {
         matches!(err, HarnessError::Module(ModuleError::Unavailable(_))),
         "{err}"
     );
-    // the lifetime bounds every try
+    // hang guard: the 0.3 s lifetime bounds every try; 3 s is ten times it
     assert!(
         started.elapsed() < Duration::from_secs(3),
         "{:?}",

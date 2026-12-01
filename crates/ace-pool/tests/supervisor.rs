@@ -1285,6 +1285,8 @@ async fn shutdown_kills_a_running_task_process_and_gives_its_lease_back_in_time(
     let stderr = pool.terminate(ace_pool::pool::SHUTDOWN_GRACE + Duration::from_secs(5));
     let took = stopping.elapsed();
     println!("shut down in {took:?}");
+    // hang guard: the stuck process would spin to its 60 s CPU limit; a pool that doesn't stop
+    // it within the 10 s grace fails here
     assert!(took < ace_pool::pool::SHUTDOWN_GRACE, "{took:?}\n{stderr}");
     assert!(!process.exists(), "{process:?} outlived shutdown\n{stderr}");
     assert!(

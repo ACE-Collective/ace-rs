@@ -312,16 +312,23 @@ mod tests {
     #[test]
     fn context_reports_time_left() {
         let (_local, observable) = file_observable(b"x");
-        // the manifest's default timeout is 300 seconds
+        // what's left is the timeout less the time since the context was made, which `made`
+        // measures from before it; the manifest's default timeout is 300 seconds
+        let made = std::time::Instant::now();
         let left = parser_ctx(observable.clone()).1.time_left();
-        assert!(left <= Duration::from_secs(300) && left > Duration::from_secs(295));
+        assert!(left <= Duration::from_secs(300));
+        assert!(left >= Duration::from_secs(300).saturating_sub(made.elapsed()));
+        let made = std::time::Instant::now();
         let left = parser_ctx(observable)
             .1
             .with_timeout(Duration::from_secs(60))
             .time_left();
-        assert!(left <= Duration::from_secs(60) && left > Duration::from_secs(55));
+        assert!(left <= Duration::from_secs(60));
+        assert!(left >= Duration::from_secs(60).saturating_sub(made.elapsed()));
+        let made = std::time::Instant::now();
         let resolver = resolver_ctx(resolver_settings()).time_left();
-        assert!(resolver <= Duration::from_secs(30) && resolver > Duration::from_secs(25));
+        assert!(resolver <= Duration::from_secs(30));
+        assert!(resolver >= Duration::from_secs(30).saturating_sub(made.elapsed()));
     }
 
     fn resolver_settings() -> ResolverSettings {

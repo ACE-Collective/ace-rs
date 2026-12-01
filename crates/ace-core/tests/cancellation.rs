@@ -140,8 +140,8 @@ async fn a_running_module_sees_the_cancel_within_one_poll_interval() {
         matches!(outcome, Err(ModuleError::Cancelled)),
         "{outcome:?}"
     );
-    // the notification, not a renewal: the first renewal comes a third of the lease after the
-    // claim, so this bound is half that, however slow the machine
+    // hang guard: the notification, not a renewal: the first renewal comes a third of the lease
+    // after the claim, so this bound is half that, however slow the machine
     assert!(to_token < lease / 3 / 2, "{to_token:?}");
     // the module stopped at its first check after the cancel reached the worker, so within one poll
     // of it; how long a poll's sleep takes on a loaded machine doesn't matter
@@ -204,8 +204,8 @@ async fn without_the_notification_the_next_renewal_delivers_the_cancel() {
         matches!(outcome, Err(ModuleError::Cancelled)),
         "{outcome:?}"
     );
-    // the first renewal delivered it: not before it was due, and before a second one was; the
-    // renewal's own call has a whole interval to take, however loaded the machine
+    // hang guard: the first renewal delivered it: not before it was due, and before a second one
+    // was; the renewal's own call has a whole interval to take, however loaded the machine
     assert!(
         waited >= renewal && waited < renewal * 2,
         "{waited:?}, renewing every {renewal:?}"

@@ -492,6 +492,7 @@ mod tests {
         else {
             panic!("not analyzed");
         };
+        // hang guard: the pass's timeout is 1 s; 20 s catches a pass that ignores it
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "{:?}",

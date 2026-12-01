@@ -147,6 +147,7 @@ fn a_scan_past_its_timeout_is_a_timeout_error_not_an_empty_match_list() {
         Err(ScanError::Timeout) => {}
         other => panic!("expected a timeout, got {other:?}"),
     }
-    // yara-x checks the timeout about once a second.
+    // hang guard: the timeout is 1 s and yara-x checks it about once a second; 10 s allows a loaded
+    // machine
     assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
 }

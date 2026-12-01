@@ -80,8 +80,9 @@ The checks and tests run in the Compose stack's dev container, with its Postgres
 is no CI for now: run them before a push.
 
 ```bash
-make quick      # make test's checks on the crates a change touches and the tests of their dependents
-make test       # formatting, clippy, the sqlx and layering checks, then every crate's tests
+make quick      # make test's checks on the crates a change touches and the tests of their dependents,
+                # and the wall-clock check on the changed files
+make test       # formatting, clippy, the sqlx, layering and wall-clock checks, then every crate's tests
 make e2e        # the end-to-end test: the sample set through the stack, compared with ace3's trees
 make test-all   # make test, then make e2e: the full run
 make coverage   # every crate's tests with coverage, reported in coverage/html/index.html

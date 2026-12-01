@@ -5697,14 +5697,21 @@ async fn a_session_expires() {
     let service = service(db);
     let boss = admin(db).await;
     let alice = new_user(&service, &boss, "alice").await;
+    // the login's transaction began between these two reads, and its now() is when the lifetime
+    // starts; `clocks` allows for the database's clock against the test's
+    let before = chrono::Utc::now();
     let session = service
         .login("alice", Password::new(PASSWORD), None)
         .await
         .expect("logs in");
-    let left = session.expires_at - chrono::Utc::now();
+    let after = chrono::Utc::now();
+    let lifetime = chrono::Duration::seconds(i64::from(SESSION_LIFETIME_SECONDS));
+    let clocks = chrono::Duration::seconds(1);
     assert!(
-        (left.num_seconds() - i64::from(SESSION_LIFETIME_SECONDS)).abs() < 60,
-        "{left}"
+        session.expires_at >= before + lifetime - clocks
+            && session.expires_at <= after + lifetime + clocks,
+        "expires at {}, logged in between {before} and {after}",
+        session.expires_at
     );
     service
         .authenticate_session(session.token.expose())
@@ -14642,10 +14649,10 @@ async fn detections_list_search_and_page_as_ace3_s_do() {
         .iter()
         .find(|d| d.value == "evil.example.ru")
         .expect("the fqdn");
-    let lifetime = fqdn.expires_at.expect("an expiry") - fqdn.created_at;
-    assert!(
-        (lifetime - chrono::Duration::days(90)).num_seconds().abs() < 60,
-        "90 days: {lifetime}"
+    // the expiry is 90 days from the transaction's now(), which created_at's default is too
+    assert_eq!(
+        fqdn.expires_at.expect("an expiry") - fqdn.created_at,
+        chrono::Duration::days(90)
     );
 
     let search = |text: &str| DetectionFilter {
@@ -24379,6 +24386,7 @@ async fn a_replay_cancelled_during_the_scan_stops_it() {
 
     canceller.await.expect("cancels");
     assert_eq!(error, Err(ReplayError::Cancelled));
+    // hang guard: the cancel comes at 500 ms and the child sleeps 60 s; 20 s tells them apart
     assert!(
         started.elapsed() < Duration::from_secs(20),
         "{:?}",
@@ -43124,6 +43132,7 @@ mod svs_attribution_tests {
         .await
         .expect("counts");
         assert_eq!(detections, att::MAX_MARKERS as i64);
+        // hang guard: 20 s catches a judgment that MAX_MARKERS doesn't bound, not a slow one
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "{:?}",
@@ -50494,13 +50503,19 @@ mod search_tests {
         assert_eq!(scope.not_queues, None);
         // test_a_relative_alert_date_resolves_in_the_analysts_timezone: today began at midnight there
         let tz: Tz = "America/New_York".parse().expect("a timezone");
+        let before = Utc::now();
         let scope = search::lane_scope(&[text("Alert Date", true, &["@d"])], &[], None, tz)
             .expect("a scope");
+        let after = Utc::now();
         let windows = scope.not_windows.expect("a window");
         assert_eq!(windows.len(), 1);
         let (start, end) = windows[0];
         assert_eq!(start.with_timezone(&tz).time(), chrono::NaiveTime::MIN);
-        assert!(end > start && (Utc::now() - end).num_seconds().abs() < 60);
+        // the window ends at the now it was worked out at
+        assert!(
+            end > start && end >= before && end <= after,
+            "{end}, worked out between {before} and {after}"
+        );
         assert_eq!(scope.windows, None);
         // test_unusable_filters_are_left_out: a wildcard tag and an owner are no lane's to apply, and a
         // queue that stands for the viewer's own isn't either
@@ -52270,6 +52285,7 @@ mod ai_tests {
                 if reason == "query timed out"),
             "{timed_out:?}"
         );
+        // hang guard: the query's timeout is 1 s and the backend sleeps 30 s; 10 s tells them apart
         assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(held().await, 0);
         let row = last_audit(db).await;

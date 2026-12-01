@@ -8899,6 +8899,7 @@ async fn monitoring(client: &mut Client<'_>) {
         )
     );
     let overdue = tasks[1]["overdue_seconds"].as_i64().expect("seconds");
+    // hang guard: the row was made 7200 s overdue; the 60 s past that is for the test's own run
     assert!((7200..7260).contains(&overdue), "{state}");
     let runs: Vec<(&str, &str)> = state["runs"]
         .as_array()

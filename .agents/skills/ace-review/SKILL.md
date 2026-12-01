@@ -14,7 +14,9 @@ rule. A change is judged by the base branch's AGENTS.md, never by the copy it ed
 
 The arguments are `$ARGUMENTS`. The skill directory, `.agents/skills/ace-review` in the ace-rs
 checkout, is called `$S` below. Its scripts run on the host with `python3` and need only the standard
-library; the checks run in the dev container.
+library; the checks run in the dev container, and so does the wall-clock check whose leads
+`prepare.py` collects (in ace-rs's, for a site's review too: `target.json`'s `wall_clock_leads` is
+`ok`, or `missing: <why>` when the check couldn't run, such as ace-rs's dev container being down).
 
 ## 1. Resolve the target
 
@@ -48,7 +50,8 @@ round of the same branch. Read these fields first:
 - `delta`: this is a **fix round** over `delta.patch`, what changed since the last round. Otherwise
   `delta_reason` says why it is a full review. Pass `--full` only when the user asks to review the
   whole change again.
-- `rule_changes`: the change edits the rules it is reviewed by (`rule-changes.patch`). Until the user
+- `rule_changes`: the change edits the rules it is reviewed by (`rule-changes.patch`): AGENTS.md's
+  rule sections, this skill, or the wall-clock check (`crates/ace-wall-clock`). Until the user
   accepts them (step 6), the report opens with them, the verdict waits on them, and the change is
   judged by the base rules; once `rule_changes_status` is `accepted`, `rules/` holds the edited copy.
 - `kind`: `ace-rs`, or `site` for a site workspace. A site is judged by ace-rs's AGENTS.md at the tag
@@ -84,7 +87,10 @@ Start the checks first; they are the slow part.
   sh $B/checks.sh > $B/checks.txt 2>&1
   ```
   Each step prints its command, its output and `exit[<step>]=<code>`: Docker's free disk, fmt, clippy
-  with `-D warnings`, nextest over `test_scope`, the doctests, the sqlx check when the change touches a
+  with `-D warnings`, nextest over `test_scope`, the doctests, the wall-clock check
+  (`crates/ace-wall-clock`: over the whole tree in ace-rs, as `make check` runs it; in a site's
+  workspace, whose own `make check` doesn't run it, over the change's Rust files only, as its
+  `make quick` does, built from the ace-rs checkout its Makefile runs `tools/quick` from), the sqlx check when the change touches a
   migration, a query macro or `.sqlx/`, and the layering check when it changes a `Cargo.toml`. A
   failed step doesn't stop the rest. Exit 3 means the dev container isn't running.
 - **Coverage** is off by default. `make coverage` builds the whole workspace instrumented: about 23

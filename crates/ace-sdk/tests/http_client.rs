@@ -151,6 +151,7 @@ async fn every_request_has_a_timeout() {
         .await
         .expect_err("the server never answers");
     println!("{err}");
+    // hang guard: the timeout is 300 ms; 5 s catches a request without one
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(err.kind(), HttpErrorKind::Unavailable);
     // the server was reached and didn't answer: a read timeout, unlike a refused connection

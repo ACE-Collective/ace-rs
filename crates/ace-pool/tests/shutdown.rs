@@ -81,8 +81,11 @@ async fn shut_down_with_a_hung_upstream(blocking: bool) {
         .expect("the pool's task");
     let took = stopping.elapsed();
     println!("blocking: {blocking}, shut down in {took:?}, {stats:?}");
-    // the grace, plus the bounded calls that give leases back
-    assert!(took < grace + Duration::from_secs(2), "{took:?}");
+    let bound = grace + ace_pool::pool::RELEASE_TIMEOUT + Duration::from_secs(2);
+    // hang guard: the grace, then RELEASE_TIMEOUT for the one lease given back, plus 2 s for the
+    // stop's own steps (the join, the abort and the release's request); a lease request in flight
+    // is dropped at the stop
+    assert!(took < bound, "{took:?}, past {bound:?}");
     assert_eq!(stats.released_at_deadline, u64::from(blocking));
 
     let (state, owner, attempts): (String, Option<String>, i32) = sqlx::query_as(

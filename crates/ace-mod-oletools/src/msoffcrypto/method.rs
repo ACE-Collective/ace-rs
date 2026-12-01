@@ -519,7 +519,8 @@ mod tests {
         let stop = Stop(Some(started + std::time::Duration::from_millis(100)));
         let error = info.derive("a password", stop).expect_err("stops");
         assert_eq!(error.kind, OUT_OF_TIME);
-        // an unoptimized build's spins take longer, and a loaded machine stretches it too
+        // hang guard: the stop is 100 ms in; an unoptimized build's spins take longer, and a loaded
+        // machine stretches it too, but not to 5 s
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 }

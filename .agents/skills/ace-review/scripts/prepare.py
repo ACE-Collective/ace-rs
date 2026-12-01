@@ -8,7 +8,8 @@
 
 --check is for the author, before asking for a review: it prints what the mechanical
 checks below find in the lines the change adds, each with the fix it expects, writes
-no bundle, and exits 1 when it finds anything.
+no bundle, and exits 1 when it finds anything, or 2 when the wall-clock check couldn't
+run (it says why), since its leads are then missing.
 
 The repo is ace-rs, or a site's own Cargo workspace that depends on ace-rs's crates by
 git tag. Plain git and the standard library only: this runs on the host with python3,
@@ -25,18 +26,23 @@ has written its summary.json; an unfinished one is redone in place. The bundle g
     files.txt          changed files, one per line, "<status>\t<path relative to repo>"
     log.txt            commit subjects and bodies in the range
     checks.sh          the checks to run, in the repo's dev container: fmt, clippy, the
-                       tests of the packages in scope, the doctests, the sqlx check and the
-                       layering check when the change can affect them, and with --coverage
-                       an instrumented run of the same tests; each step's output and
-                       "exit[<step>]=<code>" go to stdout (run it as sh checks.sh > checks.txt)
+                       tests of the packages in scope, the doctests, the wall-clock check (over
+                       the tree in ace-rs, over the changed Rust files in a site), the sqlx check and the layering check when the change can
+                       affect them, and with --coverage an instrumented run of the same tests;
+                       each step's output and "exit[<step>]=<code>" go to stdout (run it as
+                       sh checks.sh > checks.txt)
     rules/AGENTS.md    ace-rs's AGENTS.md from the base, which the change is judged by (for a
                        site workspace, from the ace-rs tag it pins where this checkout has it;
                        rules/repo-AGENTS.md is then the site's own, from its base)
-    rule-changes.patch what the change does to the AGENTS.md rule sections or to the skill
-                       itself, when it does anything
+    rule-changes.patch what the change does to the AGENTS.md rule sections, to the skill
+                       itself or to the wall-clock check (crates/ace-wall-clock), when it does
+                       anything
     related-docs.txt   lines of the repo's Markdown, at the base, that name a file the change
                        touches, when any do
-    leads.json         added lines that match a mechanical check, functions the change adds
+    leads.json         added lines that match a mechanical check (the wall-clock check's by
+                       running ace-wall-clock in ace-rs's dev container; target.json's
+                       wall_clock_leads is "ok", or "missing: <why>" with its whole stderr in
+                       wall-clock-stderr.txt when it printed any), functions the change adds
                        that repeat another function's body, and doc lines that name a path,
                        item, variable or YAML key the change removes
     previous.json      round 2 on: every finding of earlier rounds and its status, one of
@@ -64,6 +70,9 @@ import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL_DIR = ".agents/skills/ace-review"
+# what the review is judged by besides AGENTS.md: the skill, and the wall-clock check whose hits are
+# its leads and whose rules AGENTS.md's Time states
+RULE_DIRS = (SKILL_DIR + "/", "crates/ace-wall-clock/")
 # the file a repo's rules are in: AGENTS.md, or CLAUDE.md in a repo that has no AGENTS.md. Where
 # both exist CLAUDE.md is the one-line @AGENTS.md import.
 RULES_FILES = ("AGENTS.md", "CLAUDE.md")
@@ -103,7 +112,7 @@ CHECK_FIXES = {
     "error-hides-source": "name the source in the message ({0}, {source}) or use #[error(transparent)], so a log of {e} keeps the chain",
     "dropped-error": "handle or log the error, or say in a comment why dropping it is right",
     "sleep-in-test": "wait for the state the test needs (a row, a count, a log record) with a deadline, not for time to pass",
-    "wall-clock-assert": "assert on the state, not on how long it took; a bound only as a generous hang guard, with a comment saying so",
+    "wall-clock-assert": "assert on the state, not on how long it took, or let the bound allow for the time the test measured (AGENTS.md, Testing, Time); a bound kept as a hang guard, or tied to a mechanism's interval, says why in a // hang guard: <why> comment on it or above it",
     "ignore-without-reason": "give the reason: #[ignore = \"why\"]",
     "undeclared-test-file": "declare it in tests/main.rs (mod <name>;), or it is never built",
     "offset-paging": "page by keyset along an index, with a bounded page size (ace-service's detection_points.rs and page_limit)",
@@ -307,8 +316,30 @@ def dev_exec(repo: str) -> str | None:
     return None
 
 
+def wall_clock_step(repo: str, run: str, packages: dict, rust_files: list[str]) -> str:
+    """The wall-clock check. In ace-rs, over the tree, as make check runs it. In a site's workspace,
+    whose own make check doesn't run it, over the change's Rust files only, as tools/quick runs it
+    there: a hit the change didn't touch isn't the change's. A site builds it from the ace-rs checkout
+    its dev container mounts, found where its Makefile runs ace-rs's tools/quick, into a target
+    directory of its own, as tools/quick does."""
+    if "ace-wall-clock" in packages:
+        return f"step wall-clock {run} cargo run --locked --quiet -p ace-wall-clock"
+    if not rust_files:
+        return "echo '== wall-clock: no Rust file changed'; echo 'exit[wall-clock]=0'"
+    makefile = read_file(os.path.join(repo, "Makefile")) or ""
+    mount = re.search(r"(?m)^\t.*?(/[^\s$()]+)/tools/quick\b", makefile)
+    if not mount:
+        return ("echo \"exit[wall-clock]=2: the Makefile runs no <ace-rs checkout>/tools/quick, so where the "
+                "dev container mounts ace-rs isn't known; run ace-wall-clock over the changed files by hand\"")
+    ace_rs = mount.group(1)
+    files = " ".join(shlex.quote(f) for f in rust_files)
+    return (f"# a site's workspace: the change's Rust files only, as its make quick checks them\n"
+            f"step wall-clock {run} cargo run --locked --quiet --manifest-path {shlex.quote(ace_rs + '/Cargo.toml')} "
+            f"-p ace-wall-clock --target-dir target/ace-wall-clock -- {files}")
+
+
 def checks_script(repo: str, out: str, number: int, exec_prefix: str, scope: dict, packages: dict,
-                  sql: bool, manifests: bool, coverage: bool) -> str:
+                  sql: bool, manifests: bool, coverage: bool, rust_files: list[str]) -> str:
     """The checks, as a POSIX sh script run on the host from anywhere."""
     q = shlex.quote
     args = ["--workspace"] if scope["workspace"] else [a for name in scope["packages"] for a in ("-p", name)]
@@ -329,6 +360,7 @@ def checks_script(repo: str, out: str, number: int, exec_prefix: str, scope: dic
         lines.append(f"step nextest {run} cargo nextest run --locked --no-fail-fast {' '.join(args)}")
         if doc_args:
             lines.append(f"step doctests {run} cargo test --doc --locked {' '.join(doc_args)}")
+    lines.append(wall_clock_step(repo, run, packages, rust_files))
     if sql:
         if os.path.exists(os.path.join(repo, "tools", "sqlx-check")):
             lines.append(f"step sqlx {run} tools/sqlx-check")
@@ -547,7 +579,7 @@ def rule_changes(repo: str, kind: str, merge_base: str, changed_paths: set[str],
                 names.append(f"{name} § {heading.removeprefix('## ')}" if heading else name)
                 patch.extend(unified(name, old, new))
     if kind == "ace-rs":
-        for path in sorted(p for p in changed_paths if p.startswith(SKILL_DIR + "/")):
+        for path in sorted(p for p in changed_paths if p.startswith(RULE_DIRS)):
             names.append(path)
             patch.extend(unified(path, show(repo, merge_base, path), head_text(path)))
     return names, "".join(patch)
@@ -746,7 +778,6 @@ DBG = re.compile(r"(?<![\w:])dbg!\(")
 LOG_ERROR = re.compile(r"\b(?:tracing::)?(?:error|warn)!\(")
 UNCHAINED = re.compile(r"\{(?:e|err|error|source)\}|(?<![?\w])%(?:e|err|error|source)\b")
 SLEEP = re.compile(r"\b(?:tokio::time::sleep|std::thread::sleep|thread::sleep|time::sleep|sleep)\(")
-ELAPSED = re.compile(r"elapsed\(\)[\w().]*\s*<=?(?!<)|(?<!>)>=?\s*[\w.:()]*elapsed\(\)")
 IGNORE = re.compile(r"#\[ignore\]")
 OFFSET_SQL = re.compile(r"\bOFFSET\b|\boffset\s+(?:\$\d+|\d+|\?)")
 DB_CALL = re.compile(r"\.(?:fetch_one|fetch_optional|fetch_all|fetch|execute)\(")
@@ -890,12 +921,9 @@ def scan_rust(path: str, source: str, added: set[int], kind: str) -> list[dict]:
         if IGNORE.search(code):
             lead(index, "ignore-without-reason", "tests")
         if test:
-            # in a loop, a sleep is a poll's interval and a bound on elapsed() is its deadline
-            polling = in_loop(lexed, index)
-            if SLEEP.search(code) and not polling and not commented(lexed, index):
+            # in a loop, a sleep is a poll's interval
+            if SLEEP.search(code) and not in_loop(lexed, index) and not commented(lexed, index):
                 lead(index, "sleep-in-test", "tests")
-            if ELAPSED.search(code) and not polling and "assert" in statement(lexed, index, 3, 0) and not commented(lexed, index):
-                lead(index, "wall-clock-assert", "tests")
         else:
             if WAIT.search(code) and lib and "timeout(" not in statement(lexed, index, 3, 0) \
                     and not commented(lexed, index) and not in_select(lexed, index):
@@ -928,6 +956,62 @@ def scan_rust(path: str, source: str, added: set[int], kind: str) -> list[dict]:
         if open_query >= 0 and QUERY_END.search(code):
             open_query = -1
     return leads
+
+
+def ends(text: str, keep: int = 500) -> str:
+    """The first and last `keep` characters of a text, so a long stderr keeps its first error and its
+    last line."""
+    text = text.strip()
+    return text if len(text) <= 2 * keep else f"{text[:keep]} [...] {text[-keep:]}"
+
+
+def wall_clock_leads(files: list[dict], out: str | None = None) -> tuple[list[dict], str | None]:
+    """The wall-clock check's leads: the assertions that cap an elapsed time or floor a time
+    remaining, in the lines each file's "lines" names. make test runs the same check over the
+    tree (crates/ace-wall-clock). It runs in the dev container of the ace-rs checkout this script
+    is in, with the sources on stdin, so it reads the reviewed tree and a site's files as well as
+    ace-rs's. Returns the leads, and why there are none when the check couldn't run; with a bundle
+    directory `out`, a failed run's whole stderr goes to wall-clock-stderr.txt there."""
+    if not files:
+        return [], None
+    checkout = ace_rs_checkout()
+    prefix = dev_exec(checkout)
+    if not prefix:
+        return [], f"{checkout} has no dev service to run ace-wall-clock in"
+
+    def failed(reason: str, stderr: str) -> tuple[list[dict], str]:
+        if out and stderr.strip():
+            write(out, "wall-clock-stderr.txt", stderr)
+            reason += f" (all of it in {os.path.join(out, 'wall-clock-stderr.txt')})"
+        return [], reason
+
+    try:
+        # `docker compose exec` exits 1 when the service isn't running, which the check's own exit 1 (a
+        # hit) can't be told from, so the container is asked first, as checks.sh does
+        ready = subprocess.run(shlex.split(prefix) + ["true"], cwd=checkout, capture_output=True, text=True,
+                               timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return [], f"ace-rs's dev container couldn't be reached (make up in {checkout}): {error}"
+    if ready.returncode != 0:
+        return failed(f"ace-rs's dev container isn't running (make up in {checkout}): {ends(ready.stderr)}",
+                      ready.stderr)
+    command = shlex.split(prefix) + ["cargo", "run", "--locked", "--quiet", "-p", "ace-wall-clock", "--",
+                                     "--stdin", "--json"]
+    try:
+        # the first run in a container builds the check, which takes about a minute
+        done = subprocess.run(command, cwd=checkout, input=json.dumps({"files": files}), capture_output=True,
+                              text=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return [], f"ace-wall-clock didn't run: {error}"
+    if done.returncode not in (0, 1):
+        return failed(f"ace-wall-clock exited {done.returncode}: {ends(done.stderr)}", done.stderr)
+    try:
+        hits = json.loads(done.stdout)
+    except json.JSONDecodeError as error:
+        return failed(f"ace-wall-clock printed no JSON ({error}): stdout {done.stdout[-200:]!r}, "
+                      f"stderr {ends(done.stderr)!r}", done.stderr)
+    return [{"check": "wall-clock-assert", "dimension": "tests", "file": hit["file"], "line": hit["line"],
+             "text": hit["text"][:200]} for hit in hits], None
 
 
 # --- migrations -----------------------------------------------------------------------
@@ -1244,16 +1328,22 @@ def sqlx_data_lead(repo: str, tree: str, changed: list[tuple[str, str, str]], ad
 
 
 def find_leads(repo: str, tree: str, merge_base: str, base: str | None, changed: list[tuple[str, str, str]], head_text,
-               packages: dict, diff: str, full_added: dict[str, set[int]], scan_added: dict[str, set[int]]) -> list[dict]:
-    """The leads among the lines of scan_added that the change adds, and the doc lines left naming what it removes."""
+               packages: dict, diff: str, full_added: dict[str, set[int]],
+               scan_added: dict[str, set[int]], out: str | None = None) -> tuple[list[dict], str | None]:
+    """The leads among the lines of scan_added that the change adds, and the doc lines left naming what it
+    removes; and why the wall-clock check's are missing, when they are."""
     added = {path: full_added.get(path, set()) & lines for path, lines in scan_added.items()}
     scan_paths = {p for p, lines in added.items() if lines}
     leads = []
+    rust = []
     for status, _, path in changed:
         if status[0] == "D" or path not in scan_paths:
             continue
         if path.endswith(".rs"):
-            leads.extend(scan_rust(path, head_text(path) or "", added[path], file_kind(path, packages, head_text)))
+            kind = file_kind(path, packages, head_text)
+            source = head_text(path) or ""
+            leads.extend(scan_rust(path, source, added[path], kind))
+            rust.append({"path": path, "source": source, "test": kind == "test", "lines": sorted(added[path])})
         elif MIGRATION.search(path):
             leads.extend(scan_migration(path, head_text(path) or "", added[path]))
     scanned = [c for c in changed if c[2] in scan_paths or c[0][0] == "D"]
@@ -1266,16 +1356,22 @@ def find_leads(repo: str, tree: str, merge_base: str, base: str | None, changed:
         docs = [p for p in git(repo, "ls-tree", "-r", "--name-only", tree).splitlines()
                 if p.endswith(".md") and not p.startswith(DOC_SKIP) and not os.path.basename(p).startswith("CHANGELOG")]
         leads.extend(stale_references(refs, docs, head_text, full_added))
-    return leads
+    wall_clock, skipped = wall_clock_leads(rust, out)
+    leads.extend(wall_clock)
+    return leads, skipped
 
 
 def check(repo: str, tree: str, merge_base: str, base: str | None, changed: list[tuple[str, str, str]], diff: str,
           head_text, packages: dict) -> int:
-    """Print what the mechanical checks find in the lines the change adds, each with its fix; 1 if anything."""
+    """Print what the mechanical checks find in the lines the change adds, each with its fix; 1 if
+    anything, 2 if the wall-clock check couldn't run, so a fix loop can't end on a check that never ran."""
     added = added_lines(diff)
-    leads = sorted(find_leads(repo, tree, merge_base, base, changed, head_text, packages, diff, added, added),
-                   key=lambda lead: (lead["file"], lead["line"]))
+    leads, skipped = find_leads(repo, tree, merge_base, base, changed, head_text, packages, diff, added, added)
+    leads.sort(key=lambda lead: (lead["file"], lead["line"]))
     found = [f"{lead['file']}:{lead['line']}  {lead['check']}  {lead['text']}\n    fix: {CHECK_FIXES[lead['check']]}" for lead in leads]
+    if skipped:
+        print("\n".join(found + [f"the wall-clock check didn't run, so its leads are missing: {skipped}"]))
+        return 2
     print("\n".join(found + [f"{len(found)} line(s) to fix or justify" if found else "nothing found"]))
     return 1 if found else 0
 
@@ -1394,8 +1490,9 @@ def main() -> None:
     # a range of commits that aren't checked out can't be tested where they'd run
     testable = include_worktree or head == git(repo, "rev-parse", "HEAD").strip()
     if exec_prefix and testable:
+        rust_files = sorted(p for status, _, p in changed if status[0] != "D" and p.endswith(".rs"))
         write(out, "checks.sh", checks_script(repo, out, number, exec_prefix, scope, packages, touches_sql,
-                                              touches_manifests, args.coverage))
+                                              touches_manifests, args.coverage, rust_files))
 
     rule_names, rule_patch = rule_changes(repo, kind, merge_base, changed_paths, head_text)
     digest = hashlib.sha256(rule_patch.encode()).hexdigest()[:16] if rule_patch else None
@@ -1414,8 +1511,8 @@ def main() -> None:
 
     # in a delta round, only what changed since the last round can produce a new lead
     full_added = added_lines(diff)
-    leads = find_leads(repo, tree, merge_base, base, changed, head_text, packages, diff, full_added,
-                       added_lines(delta_diff) if delta else full_added)
+    leads, wall_clock_skipped = find_leads(repo, tree, merge_base, base, changed, head_text, packages, diff,
+                                           full_added, added_lines(delta_diff) if delta else full_added, out)
     write(out, "leads.json", leads)
 
     target = {
@@ -1446,6 +1543,7 @@ def main() -> None:
         "dev_exec": exec_prefix,
         "coverage": bool(args.coverage and exec_prefix and testable and (scope["packages"] or scope["workspace"])),
         "leads": len(leads),
+        "wall_clock_leads": f"missing: {wall_clock_skipped}" if wall_clock_skipped else "ok",
         "touches_sql": touches_sql,
         "touches_manifests": touches_manifests,
         "touches_migrations": sorted(p for p in changed_paths if MIGRATION.search(p)),

@@ -461,6 +461,7 @@ mod runner {
         let started = Instant::now();
         let ran = run(&test_task(&dirs, &["exec"]), LONG, None).await;
         assert_eq!(ran.status, ToolStatus::Stopped(ToolStop::Program));
+        // hang guard: the exec is killed at once, and LONG is 60 s; 10 s tells them apart
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
@@ -546,7 +547,7 @@ mod runner {
             (run(&exec, LONG, None).await, logs.text())
         };
         assert_eq!(ran.status, ToolStatus::Stopped(ToolStop::Memory));
-        // killed at a poll, not at its timeout or when it would have ended
+        // hang guard: killed at a poll, not at its timeout (LONG, 60 s) or when it would have ended
         assert!(
             started.elapsed() < Duration::from_secs(30),
             "{:?}",
@@ -639,6 +640,7 @@ mod runner {
         let started = Instant::now();
         let ran = run(&test_task(&dirs, &["sleep", "60"]), SECOND, None).await;
         assert_eq!(ran.status, ToolStatus::Stopped(ToolStop::Timeout));
+        // hang guard: the timeout is 1 s and the tool sleeps 60 s; 10 s tells them apart
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "{:?}",

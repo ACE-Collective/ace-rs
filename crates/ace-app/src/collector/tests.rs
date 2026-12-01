@@ -426,6 +426,7 @@ async fn a_stop_ends_the_loop_in_time() {
         });
         let started = Instant::now();
         run_passes(collector.as_ref(), &submitter, &settings, &stop).await;
+        // hang guard: the stop comes after 100 ms; 3 s is thirty times that
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "stopped in {:?}",
@@ -503,6 +504,7 @@ async fn a_submission_is_retried_a_bounded_number_of_times() {
         async { Err(AttemptError::Transient("down".to_owned())) }
     })
     .await;
+    // hang guard: the stop comes after 50 ms, and the wait it cuts short is an hour
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(
         stopped,

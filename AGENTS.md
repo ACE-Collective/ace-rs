@@ -93,8 +93,9 @@ the bucket and the telemetry collector; run a command there with `docker compose
 ## Testing
 
 ```sh
-make quick      # fmt, clippy and doctests of the crates a change touches, nextest of their dependents too
-make test       # fmt, clippy -D warnings, the sqlx check, the layering check, nextest, doctests
+make quick      # fmt, clippy and doctests of the crates a change touches, nextest of their dependents too,
+                # the wall-clock check of the changed files
+make test       # fmt, clippy -D warnings, the sqlx, layering and wall-clock checks, nextest, doctests
 make e2e        # tests/e2e/run: the stack's images, the sample set compared with ace3's trees
 make coverage   # every crate's tests instrumented; the report in coverage/html/index.html
 ```
@@ -145,7 +146,37 @@ docker compose exec -T -e CI=true dev cargo nextest run --locked -p ace-core --t
 - **Time.** A test never asserts that something finished within a fixed time, except as a generous
   guard against a hang. It waits for the state it needs (a count, a row, a lock in
   `pg_stat_activity`) instead. `make coverage` runs the tests several times slower, and a test that
-  assumes speed fails there.
+  assumes speed fails there. A test of how long something took doesn't time it:
+  - It moves the timestamps back in the rows (`claimed_at - make_interval(secs => 150)`) and checks
+    the arithmetic on them exactly, as `crates/ace-core/tests/completion.rs`'s
+    `a_tasks_run_time_is_from_each_claim_to_its_end_in_the_pass` does.
+  - Where it still needs a bound, the bound is the time it moved plus the real time measured around
+    the operation, plus a named allowance for the database's clock and the test's (`CLOCKS` in the
+    same test).
+  - A bound left after that is tied to the mechanism's own interval, not to how fast the machine
+    is: `crates/ace-core/tests/cancellation.rs`'s
+    `without_the_notification_the_next_renewal_delivers_the_cancel` (one renewal, not two) and
+    `crates/ace-pool/tests/hung_tasks.rs`'s
+    `closing_the_session_leaves_a_command_bounded_by_its_deadline` (before the process's own alarm,
+    `ALARM_GRACE` past the deadline). It carries the `hang guard:` comment below, which names that
+    interval.
+  - An assertion that something didn't happen is shown to fail under a mutation that makes it
+    happen, as `CHECKS_PAST_THE_CANCEL` in
+    `a_running_module_sees_the_cancel_within_one_poll_interval` was, with the module's token firing
+    600 ms late (commit 0b0480df).
+
+  The wall-clock check (`crates/ace-wall-clock`), in `make test` and `make quick` (in a site's
+  workspace, `make quick` alone until its own `make check` adds it, as the `tdd` skill says), parses
+  the tests and follows each function's bindings to read their measured times in two kinds. An
+  elapsed time grows while the test runs, so its cap (`<`, `<=`, a range's end) is what a slow
+  machine breaks; a time remaining (`deadline - now()` read after the deadline was set,
+  `time_left()`) shrinks, so its floor (`>`, `>=`, a range's start) is. Its doc comment lists the
+  forms it follows and those it deliberately doesn't. It fails on such a bound unless the bound
+  allows for a time the test measured from a clock, or the assertion has a
+  `// hang guard: <why the bound is generous, or the interval it is tied to>` comment on it or right
+  above it. A poll's deadline passes: an assertion in a poll (a `loop`, a `while` whose condition
+  isn't a `let`, or a `while let` whose body sleeps) whose clock started before the loop and isn't
+  reset in it.
 - **No CI for now.** The GitHub workflows were removed until ace-rs is more stable: `make test` and
   the coexistence check (`bin/check-coexistence`) are the checks, run here before a push. This Mac
   is arm64, so nothing checks an x86-64 build (OpenCV's hardware libraries, say) until CI is back.

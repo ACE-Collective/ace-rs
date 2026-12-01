@@ -1643,6 +1643,8 @@ async fn shutdown_stops_a_running_task_within_its_bound() {
     let stopping = tokio::time::Instant::now();
     stop.cancel();
     running.await.expect("stops");
+    // hang guard: the run never ends by itself, and its timeout is an hour; 3 s catches a stop that
+    // waits for it
     assert!(
         stopping.elapsed() < Duration::from_secs(3),
         "{:?}",
@@ -2607,6 +2609,7 @@ async fn the_monitoring_checks_run_from_the_scheduler() {
         (&json!(2), &json!(0), &json!(0), &json!(0))
     );
     let waited = file_type["oldest_waiting_seconds"].as_i64().unwrap();
+    // hang guard: the task was queued 600 s back; the 60 s past that is for the test's own run
     assert!((600..660).contains(&waited), "{waited}");
     assert_eq!(
         of("yara_scanner_v3_4"),
@@ -2807,6 +2810,7 @@ async fn the_monitoring_checks_run_from_the_scheduler() {
         .expect("its record")
         .2;
     let overdue = behind["overdue_seconds"].as_i64().unwrap();
+    // hang guard: due_at was moved 3 hours back; the 60 s past that is for the test's own run
     assert!((10_800..10_860).contains(&overdue), "{behind}");
 
     // a check writes no audit row (ace_service's monitoring docs say why)

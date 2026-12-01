@@ -180,7 +180,7 @@ pub struct PoolStats {
 /// How long a pool waits at shutdown for its running tasks to stop, by default.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 /// How long one call that gives a lease back at shutdown may take.
-const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
+pub const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runs one leased task to its end, stopping when the token fires.
 pub type Runner = Arc<

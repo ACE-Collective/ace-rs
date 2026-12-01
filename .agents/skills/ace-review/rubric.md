@@ -19,7 +19,8 @@ blocker; a wrong value shown on one GUI page is a fix-first.
   - It hides a failure from operators on a path that matters.
   - It can drop an event that should alert on a path that runs in production: a filter, exclusion or
     suppression that matches too much, or a cached answer read after the data behind it changed.
-  - A check fails: fmt, clippy, a test, a doctest, the sqlx check or the layering check.
+  - A check fails: fmt, clippy, a test, a doctest, the wall-clock check, the sqlx check or the
+    layering check.
   - New behavior has no tests at all.
   - It is a security hole: a missing permission check, injection, unescaped output, a secret in a log,
     a hostile file parsed outside containment, or containment widened.
@@ -67,7 +68,9 @@ consider and noted is a ship: say so.
 
 When the checks weren't run (the range isn't checked out, the dev container was down, no `dev`
 service), the verdict may not be "ship". Say "fix-first: checks not run" unless the change has no code
-(docs only). Likewise, while `rule_changes_status` is `pending` say "fix-first: rule changes need your
+(docs only). The same holds when `target.json`'s `wall_clock_leads` is `missing: <why>` and the change
+adds Rust: the tests reviewer had no wall-clock leads, so say "fix-first: wall-clock leads missing"
+with the why. Likewise, while `rule_changes_status` is `pending` say "fix-first: rule changes need your
 decision", and when it is `rejected` the rule changes are a fix-first finding of their own.
 
 ## Design flaws worked around
@@ -240,7 +243,8 @@ Write no file when there are none.
 - fmt / clippy / doctests: <pass | FAIL: first error | n/a>
 - Tests: <N run, N passed, N failed, N skipped, from nextest's Summary | "not run: <reason>">, over <test_scope: the packages, or the workspace, and its reason>
 - Changed-line coverage: <X% of N added lines; uncovered: file:lines, top few | not measured (no --coverage)>
-- sqlx check: <pass | FAIL | n/a>; layering check: <pass | FAIL | n/a>
+- sqlx check: <pass | FAIL | n/a>; layering check: <pass | FAIL | n/a>; wall-clock check: <pass | FAIL: first hit | n/a>
+- Wall-clock leads: <ok | missing: why, from target.json's wall_clock_leads>
 - Migrations: <n/a | new: <files> | EDITED: <applied migration>>
 - Not exercised by these checks: <test_scope.outside, and what would check each (make images, make e2e, an x86-64 build) | none>
 - Testing in the commit message or PR description: <present | missing>

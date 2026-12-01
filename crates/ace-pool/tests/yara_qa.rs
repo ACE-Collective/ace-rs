@@ -163,6 +163,8 @@ async fn a_qa_match_is_recorded_and_raises_no_alert() {
     .unwrap();
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0].0, "alert_files");
+    // hang guard: the floor allows 0.1 of a day, 2.4 hours, for the test's run since the hold was
+    // written; the 30 days are exact
     assert!((29.9..=30.0).contains(&held[0].1), "{held:?}");
 
     // no alert: no detection, the root's mode unchanged, and its pass completed once

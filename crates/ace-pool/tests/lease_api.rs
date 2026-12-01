@@ -4982,6 +4982,7 @@ async fn the_queue_retries_cancels_expires_and_supersedes_actions() {
         client.end_action(delayed, &wrong).await,
         Err(ace_pool::client::ClientError::Api { status: 400, .. })
     ));
+    let ending = std::time::Instant::now();
     client.end_action(delayed, &end).await.expect("ends");
     assert_eq!(
         action_state(&core, delayed).await,
@@ -4994,7 +4995,12 @@ async fn the_queue_retries_cancels_expires_and_supersedes_actions() {
     .fetch_one(db.pool())
     .await
     .expect("reads");
-    assert!((55.0..=60.0).contains(&wait), "{wait}");
+    // the delay is 60 s from the end, less the time since, which `since` measures from before it
+    let since = ending.elapsed().as_secs_f64();
+    assert!(
+        wait <= 60.0 && wait >= 60.0 - since,
+        "{wait}, {since} s since the end"
+    );
     // a cancel while it waits completes it, and a pool holding it learns at its renewal
     let mut tx = db.begin().await.expect("begins");
     assert!(
@@ -6087,6 +6093,7 @@ async fn a_task_that_runs_last_is_leased_when_the_last_other_task_ends() {
         .expect("joins")
         .expect("leases")
         .expect("the held task");
+    // hang guard: the waiting lease would wait 20 s; 5 s tells a wake on the end from that
     assert!(
         ended.elapsed() < Duration::from_secs(5),
         "leased {:?} after the archive task ended: it sat out its wait",
@@ -6594,6 +6601,7 @@ async fn a_lease_request_is_answered_with_no_more_than_it_asks_for() {
         .await
         .expect("leases");
     assert_eq!(rest.len(), 2);
+    // hang guard: the lease may wait 10 s; 5 s tells an answer at once from that
     assert!(
         asked.elapsed() < Duration::from_secs(5),
         "{:?}",
@@ -6867,6 +6875,8 @@ async fn a_request_that_outlasts_its_leases_answers_only_with_tasks_it_holds() {
     });
     // past the lease: the reaper takes the three back, and then the row is let go
     tokio::time::sleep(lease + Duration::from_millis(500)).await;
+    // the second claims come after the reaper takes the tasks back
+    let reaping = chrono::Utc::now();
     let reaped = ace_core::queue::reap_expired_leases(db, None)
         .await
         .expect("reaps");
@@ -6888,13 +6898,18 @@ async fn a_request_that_outlasts_its_leases_answers_only_with_tasks_it_holds() {
         ],
         "each on the claim made after the reaper took it back"
     );
+    // each lease runs a whole lease from its second claim, which came between the reap and now;
+    // `clocks` allows for the database's clock against the test's
     let now = chrono::Utc::now();
+    let whole = chrono::Duration::from_std(lease).expect("a lease in range");
+    let clocks = chrono::Duration::seconds(1);
     for task in &leased {
-        let left = (task.lease_expires_at - now).to_std().unwrap_or_default();
         assert!(
-            left > lease * 3 / 4,
-            "{}'s lease has {left:?} left",
-            task.observable.value
+            task.lease_expires_at >= reaping + whole - clocks
+                && task.lease_expires_at <= now + whole + clocks,
+            "{}'s lease ends at {}, claimed between {reaping} and {now}",
+            task.observable.value,
+            task.lease_expires_at
         );
     }
     let owned: i64 = sqlx::query_scalar(

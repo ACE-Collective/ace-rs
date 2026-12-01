@@ -3,9 +3,9 @@
 #
 #   make build      compile every crate and its tests in the dev container
 #   make images     build the stack's images (the dev container's, Postgres's and ace-rs's own)
-#   make test       formatting, lints, the sqlx and layering checks, then every crate's tests:
-#                   cargo nextest, which runs tests of different test programs at once, then
-#                   cargo test --doc for the doctests, which nextest doesn't run
+#   make test       formatting, lints, the sqlx, layering and wall-clock checks, then every crate's
+#                   tests: cargo nextest, which runs tests of different test programs at once,
+#                   then cargo test --doc for the doctests, which nextest doesn't run
 #   make quick      make test's checks on the crates a change touches, and the tests of the crates
 #                   that depend on them (tools/quick); make test is still the check before a commit
 #   make test-all   make test, then the end-to-end test (tests/e2e/run), which compares the
@@ -85,6 +85,7 @@ check: target-cap
 	$(DEV) cargo clippy --workspace --all-targets --locked -- -D warnings
 	$(DEV) tools/sqlx-check
 	$(DEV) cargo run --locked --quiet -p ace-layering
+	$(DEV) cargo run --locked --quiet -p ace-wall-clock
 
 test: check
 	$(DEV_CI) cargo nextest run --workspace --locked --no-fail-fast

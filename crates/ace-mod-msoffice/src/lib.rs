@@ -929,7 +929,7 @@ mod tests {
             .expect("an input");
         let started = Instant::now();
         let result = done(harness.run_parser(input).expect("runs"));
-        // a loaded machine stretches this, but nothing near one spin count's minutes
+        // hang guard: a loaded machine stretches this, but nothing near one spin count's minutes
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "{:?}",

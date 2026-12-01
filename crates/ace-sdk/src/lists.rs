@@ -572,6 +572,7 @@ mod tests {
         let value = format!("{}!", "a".repeat(100_000));
         let started = std::time::Instant::now();
         assert_eq!(found(&list, &value), None);
+        // hang guard: a backtracking match of this runs for hours; 1 s is generous for a linear one
         assert!(
             started.elapsed() < std::time::Duration::from_secs(1),
             "{:?}",

@@ -8,7 +8,9 @@ environment), staged or not, untracked files included. The checks:
 - cargo fmt --check and cargo clippy -D warnings on the touched crates of this workspace;
 - cargo nextest on those crates and every crate of this workspace that depends on them;
 - the doctests of the touched crates only, which nextest doesn't run: a doctest compiles on its own,
-  so a dependent's doctests cost the most and break the least.
+  so a dependent's doctests cost the most and break the least;
+- the wall-clock check (crates/ace-wall-clock) on the changed Rust files of this workspace, built
+  from this script's own checkout, so a site's workspace gets ace-rs's.
 
 A change to a file that every build reads (Cargo.toml or Cargo.lock at the root, the toolchain,
 .cargo/, .config/ or .sqlx/) runs the whole workspace's checks instead. A change nothing builds from
@@ -83,6 +85,18 @@ def main(argv):
     def names(ids):
         return sorted(packages[i]["name"] for i in ids)
 
+    # the wall-clock check on this workspace's changed Rust files, or the whole tree when every build
+    # changed: a file nobody touched was checked when it last changed. A site's workspace builds it
+    # from this script's checkout, which may be mounted read-only, into a target directory of its own.
+    checkout = Path(__file__).resolve().parent.parent
+    wall_clock = ["cargo", "run", "--locked", "--quiet", "-p", "ace-wall-clock"]
+    if checkout != root:
+        wall_clock[2:2] = ["--manifest-path", str(checkout / "Cargo.toml"),
+                           "--target-dir", str(root / "target" / "ace-wall-clock")]
+    rust = sorted(str(f.relative_to(root)) for f in files
+                  if f.is_relative_to(root) and f.suffix == ".rs" and f.is_file())
+    lint = [wall_clock] if whole else [[*wall_clock, "--", *rust]] if rust else []
+
     if whole:
         print(f"quick: {', '.join(whole)} changed, which every build reads: checking the whole "
               "workspace", flush=True)
@@ -110,9 +124,11 @@ def main(argv):
         tested = reached & members
         if not tested:
             print("quick: no crate this workspace builds has changed since " + base, flush=True)
-            return 0
-        print(f"quick: changed: {', '.join(names(touched))}", flush=True)
-        print(f"quick: the crates to test ({len(tested)}): {', '.join(names(tested))}", flush=True)
+            if not lint:
+                return 0
+        else:
+            print(f"quick: changed: {', '.join(names(touched))}", flush=True)
+            print(f"quick: the crates to test ({len(tested)}): {', '.join(names(tested))}", flush=True)
 
         def flags(ids):
             return [arg for name in names(ids) for arg in ("-p", name)]
@@ -123,12 +139,14 @@ def main(argv):
                 ["cargo", "fmt", "--check", *flags(own)],
                 ["cargo", "clippy", *flags(own), "--all-targets", *locked, "--", "-D", "warnings"],
             ]
-        commands.append(["cargo", "nextest", "run", *flags(tested), *locked, "--no-fail-fast"])
+        if tested:
+            commands.append(["cargo", "nextest", "run", *flags(tested), *locked, "--no-fail-fast"])
         documented = {i for i in own
                       if any("lib" in t["kind"] for t in packages[i]["targets"])}
         if documented:
             commands.append(["cargo", "test", "--doc", *flags(documented), *locked])
 
+    commands = lint + commands
     status = 0
     for command in commands:
         print("quick: " + " ".join(command), flush=True)

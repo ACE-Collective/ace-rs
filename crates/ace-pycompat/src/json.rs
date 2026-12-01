@@ -982,6 +982,7 @@ mod tests {
         let t = std::time::Instant::now();
         let v = loads(&doc).unwrap();
         assert!(matches!(v, Value::Array(ref a) if a.len() == 14_000));
+        // hang guard: a linear parse of a megabyte takes milliseconds; 2 s catches a quadratic one
         assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
     }
 }

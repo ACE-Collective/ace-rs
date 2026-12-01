@@ -52,6 +52,7 @@ async fn an_infinite_loop_is_killed_at_its_deadline_and_its_row_names_its_inputs
     assert_eq!(inputs, [sha256.to_hex()]);
     // it spun on its input before the deadline, and the kill came at the deadline, not later
     assert!(stderr.contains("test_spin: spinning on"), "{stderr}");
+    // hang guard: the deadline is 2 s; 10 s catches a kill that never came
     assert!(took < Duration::from_secs(10), "{took:?}");
 }
 
@@ -318,7 +319,8 @@ async fn closing_the_session_leaves_a_command_bounded_by_its_deadline() {
     assert_eq!(command_row(&core, id).await.state, "running");
     assert!(alive(pid), "still running just before its deadline");
 
-    // and ends at it, not later
+    // and ends at it, not later: the supervisor's own timer kills it, not the process's alarm, which
+    // is the fallback should the supervisor not, ALARM_GRACE past the deadline
     let ended = wait_for_command(&core, id, Duration::from_secs(10), |row| {
         row.state != "running"
     })
@@ -329,11 +331,18 @@ async fn closing_the_session_leaves_a_command_bounded_by_its_deadline() {
         ended.error.as_deref(),
         Some("killed at its deadline, 4 seconds after it started")
     );
+    assert!(
+        stderr.contains("killed the command at its deadline"),
+        "the supervisor's timer didn't end it: {stderr}"
+    );
     let finished = ended.finished_at.expect("finished");
     let late = finished - deadline;
     println!("the row ended {late} after the deadline");
+    let alarm = chrono::Duration::from_std(ace_pool::commands::ALARM_GRACE).expect("a duration");
+    // hang guard: the alarm would end it ALARM_GRACE (5 s) past the deadline at the earliest; the
+    // supervisor's kill and the end it sends take a fraction of that, however loaded the machine
     assert!(
-        late >= chrono::Duration::zero() && late < chrono::Duration::milliseconds(1500),
+        late >= chrono::Duration::zero() && late < alarm,
         "ended {late} after its deadline"
     );
     assert!(!alive(pid), "the process is gone");

@@ -1097,6 +1097,8 @@ async fn the_pattern_index_migration_waits_five_seconds_for_its_lock() {
         .and_then(|error| error.code())
         .map(|code| code.into_owned());
     assert_eq!(code.as_deref(), Some("55P03"), "{error}");
+    // hang guard: the migration's lock_timeout is 5 s; the other 5 s allow for the statement's
+    // round trip
     assert!(
         waited >= Duration::from_millis(4900) && waited < Duration::from_secs(10),
         "{waited:?}"

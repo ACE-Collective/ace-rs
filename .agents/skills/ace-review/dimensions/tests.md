@@ -10,8 +10,8 @@ Then read these files in `$B`:
 
 | File | Contents |
 |---|---|
-| `checks.txt` | the checks' output: fmt, clippy, nextest over the scope, the doctests, the sqlx and layering checks; each step ends with `exit[<step>]=<code>` |
-| `target.json` | `test_scope`: the packages tested and why, and `outside`, the changed paths no package holds |
+| `checks.txt` | the checks' output: fmt, clippy, nextest over the scope, the doctests, the wall-clock check (over the tree in ace-rs, over the changed Rust files in a site), the sqlx and layering checks; each step ends with `exit[<step>]=<code>` |
+| `target.json` | `test_scope`: the packages tested and why, and `outside`, the changed paths no package holds; `wall_clock_leads`: `ok`, or `missing: <why>` when the wall-clock check couldn't collect its leads |
 | `changed-coverage.json` / `.md` | coverage of the added lines, only when the round ran with `--coverage` |
 | `pr.md`, `log.txt` | the PR description and the commit messages |
 
@@ -52,8 +52,13 @@ in the changed tests or with `git grep` across the crate's tests.
 
 **Flakiness.**
 - A `sleep` used to wait for something (`check: sleep-in-test`), or an assertion that something finished
-  within a fixed time beyond a generous hang guard (`check: wall-clock-assert`). A test waits for the
-  state it needs. `make coverage` runs everything several times slower.
+  within a fixed time beyond a generous hang guard, which says so in a `// hang guard: <why>` comment
+  (`check: wall-clock-assert`, from the wall-clock check, `crates/ace-wall-clock`, which `make test`
+  runs over the whole tree, and `checks.sh` over the tree in ace-rs and over the changed Rust files in
+  a site). When `wall_clock_leads` says `missing`, there are no such
+  leads: read the changed tests' bounds on elapsed times and times remaining yourself, and say in
+  your reply that the leads were missing. A test waits for the state it needs. `make coverage` runs
+  everything several times slower.
 - Process-wide state (a tracing subscriber, installed observable types) a test relies on without
   setting it up: it passes under nextest's process per test and fails under `cargo test` or coverage.
 - A query of `pg_stat_activity` or `pg_locks` that doesn't filter on `current_database()`.
