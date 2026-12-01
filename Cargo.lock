@@ -388,6 +388,7 @@ dependencies = [
  "cipher",
  "md-5",
  "memchr",
+ "pbkdf2",
  "rc4",
  "schemars 1.2.3",
  "serde",

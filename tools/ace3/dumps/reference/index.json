@@ -17816,6 +17816,24 @@
     {
       "ace3_commit": "c55f15a2",
       "analysis": "RarEncryptionAnalysis",
+      "dump": "rar_encryption_analyzer/rar/rar4_two_passwords.rar.right.json",
+      "input": "fixtures/encrypted/rar/rar4_two_passwords.rar attached to an email, body right",
+      "module": "rar_encryption_analyzer",
+      "observables_added": 0,
+      "summary": "Rar Encryption Analysis: unrar exited with status 3: Checksum error in the encrypted file invoice.txt. Corrupt file or wrong password."
+    },
+    {
+      "ace3_commit": "c55f15a2",
+      "analysis": "RarEncryptionAnalysis",
+      "dump": "rar_encryption_analyzer/rar/rar4_two_passwords.rar.second.json",
+      "input": "fixtures/encrypted/rar/rar4_two_passwords.rar attached to an email, body second",
+      "module": "rar_encryption_analyzer",
+      "observables_added": 0,
+      "summary": "Rar Encryption Analysis: unrar exited with status 3: Checksum error in the encrypted file invoice.txt. Corrupt file or wrong password."
+    },
+    {
+      "ace3_commit": "c55f15a2",
+      "analysis": "RarEncryptionAnalysis",
       "dump": "rar_encryption_analyzer/rar/rar5.rar.json",
       "input": "fixtures/encrypted/rar/rar5.rar",
       "module": "rar_encryption_analyzer",
@@ -17884,6 +17902,24 @@
       "module": "rar_encryption_analyzer",
       "observables_added": 2,
       "summary": "Rar Encryption Analysis: password Rar5Sold"
+    },
+    {
+      "ace3_commit": "c55f15a2",
+      "analysis": "RarEncryptionAnalysis",
+      "dump": "rar_encryption_analyzer/rar/rar5_two_passwords.rar.right.json",
+      "input": "fixtures/encrypted/rar/rar5_two_passwords.rar attached to an email, body right",
+      "module": "rar_encryption_analyzer",
+      "observables_added": 0,
+      "summary": "Rar Encryption Analysis: unrar exited with status 11: Incorrect password for invoice.txt"
+    },
+    {
+      "ace3_commit": "c55f15a2",
+      "analysis": "RarEncryptionAnalysis",
+      "dump": "rar_encryption_analyzer/rar/rar5_two_passwords.rar.second.json",
+      "input": "fixtures/encrypted/rar/rar5_two_passwords.rar attached to an email, body second",
+      "module": "rar_encryption_analyzer",
+      "observables_added": 0,
+      "summary": "Rar Encryption Analysis: unrar exited with status 11: Incorrect password for invoice.txt"
     },
     {
       "ace3_commit": "844e3584",

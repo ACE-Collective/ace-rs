@@ -55,13 +55,18 @@ ZIPS = {
     "two_passwords.zip": "7z a -tzip -mem=AES256 -pFirstPw1 ../out/two_passwords.zip invoice.txt"
     " && 7z a -tzip -mem=AES256 -pSecondPw2 ../out/two_passwords.zip readme.txt",
 }
+# name: rar's arguments and members for each run, one after another into the same archive
 RARS = {
-    "rar4.rar": "-ma4 -pRar4Pass",
-    "rar4_headers.rar": "-ma4 -hpRar4Head",
-    "rar4_stored.rar": "-ma4 -m0 -pRar4Stor",
-    "rar5.rar": "-ma5 -pRar5Pass",
-    "rar5_headers.rar": "-ma5 -hpRar5Head",
-    "rar5_solid.rar": "-ma5 -s -pRar5Sold",
+    "rar4.rar": [("-ma4 -pRar4Pass", "invoice.txt docs/notes.txt")],
+    "rar4_headers.rar": [("-ma4 -hpRar4Head", "invoice.txt docs/notes.txt")],
+    "rar4_stored.rar": [("-ma4 -m0 -pRar4Stor", "invoice.txt docs/notes.txt")],
+    "rar5.rar": [("-ma5 -pRar5Pass", "invoice.txt docs/notes.txt")],
+    "rar5_headers.rar": [("-ma5 -hpRar5Head", "invoice.txt docs/notes.txt")],
+    "rar5_solid.rar": [("-ma5 -s -pRar5Sold", "invoice.txt docs/notes.txt")],
+    # two files with their own passwords: rar2john writes a RAR5 line for each, and for a RAR4 one
+    # line, for the file its rule picks
+    "rar5_two_passwords.rar": [("-ma5 -pFirstPw1", "invoice.txt"), ("-ma5 -pSecondPw2", "readme.txt")],
+    "rar4_two_passwords.rar": [("-ma4 -pFirstPw1", "invoice.txt"), ("-ma4 -pSecondPw2", "readme.txt")],
 }
 # name: qpdf's --encrypt arguments. The user and owner passwords differ, so a body with only the owner
 # password shows that John checks the user password alone.
@@ -115,7 +120,8 @@ def make_archives(work):
         f"&& {commands} && {pdfs} && chown -R {os.getuid()}:{os.getgid()} /w/out",
     )
     rar = rar_program(work)
-    rars = " && ".join(f"{rar} a -idq {args} ../out/{name} invoice.txt docs/notes.txt" for name, args in RARS.items())
+    rars = " && ".join(f"{rar} a -idq {args} ../out/{name} {members}"
+                       for name, runs in RARS.items() for args, members in runs)
     docker(
         "-v", f"{work}:/w", "-w", "/w/in", DEBIAN, "sh", "-c",
         f"{rars} && chown -R {os.getuid()}:{os.getgid()} /w/out", platform="linux/amd64",

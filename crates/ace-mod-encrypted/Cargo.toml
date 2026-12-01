@@ -18,6 +18,8 @@ cbc = "0.2.1"
 cipher = "0.5.2"
 md5 = { package = "md-5", version = "0.11.0" }
 memchr = "2.8.3"
+# a RAR5 password's check value, which John computes (rar::rar5_check)
+pbkdf2 = "0.13.0"
 rc4 = "0.2.0"
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }

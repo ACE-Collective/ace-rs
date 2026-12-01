@@ -1136,6 +1136,9 @@ ENCRYPTED_PASSWORDS = {
     "rar/rar5.rar": ["Rar5Pass"],
     "rar/rar5_headers.rar": ["Rar5Head"],
     "rar/rar5_solid.rar": ["Rar5Sold"],
+    # two files with their own passwords: a RAR5 has a line for each, a RAR4 one for readme.txt
+    "rar/rar5_two_passwords.rar": ["FirstPw1", "SecondPw2"],
+    "rar/rar4_two_passwords.rar": ["FirstPw1", "SecondPw2"],
     "pdf/rc4_40.pdf": ["Rc4Forty"],
     "pdf/rc4_128.pdf": ["Rc4User1"],
     "pdf/aes_128.pdf": ["AesUser1"],
@@ -1205,6 +1208,9 @@ def encrypted_runs():
     add("zip/zipcrypto.zip", "long", LONG_BODY)
     add("zip/zipcrypto.zip", "full_early", "Secr3tPw" + FILLER + "\n")
     add("zip/zipcrypto.zip", "full_late", FILLER[:1000] + "Secr3tPw" + FILLER[1000:] + "\n")
+    # only the second file's password: John cracks the RAR5's second line, and the RAR4's one
+    add("rar/rar5_two_passwords.rar", "second", "The password for the attached file is SecondPw2 thanks\n")
+    add("rar/rar4_two_passwords.rar", "second", "The password for the attached file is SecondPw2 thanks\n")
     add("rar/rar4_headers.rar")
     add("pdf/owner_only.pdf")
     # the samples each module takes, alone

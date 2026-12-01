@@ -58,8 +58,9 @@ opt-level = 3
 opt-level = 3
 
 # The encrypted attachment modules try up to 5,000 passwords against a deadline: a zip's AES key is
-# PBKDF2, a RAR's key derivation runs in libunrar's C++, which the cc crate builds at this level,
-# and a PDF's revision 6 hash is ace-mod-encrypted's own loop (docs/measurements/encrypted.md).
+# PBKDF2, and so is a RAR5 file's check value (the pbkdf2 crate); a RAR4's or an encrypted RAR
+# header's key derivation runs in libunrar's C++, which the cc crate builds at this level, and a
+# PDF's revision 6 hash is ace-mod-encrypted's own loop (docs/measurements/encrypted.md).
 [profile.dev.package.pbkdf2]
 opt-level = 3
 [profile.dev.package.hmac]
