@@ -104,9 +104,12 @@ calls, because then the test only proves the fake.
 - **Time.** No `sleep` to wait for something, and no assertion that something finished within a fixed
   time except a generous hang guard: AGENTS.md (*Testing*, *Time*) says what to assert instead, and
   `crates/ace-wall-clock`'s doc comment which forms its check reads. ace-rs's `make test` and
-  `make quick` run the check; in a site's workspace only `make quick` does, until its `make check`
-  adds `$(DEV) cargo run --locked --quiet --manifest-path <ace-rs checkout in the dev
-  container>/Cargo.toml -p ace-wall-clock --target-dir target/ace-wall-clock`.
+  `make quick` run the check. A site's `make check` runs it beside the layering check (PLAN.md 0.4),
+  both built from the ace-rs commit the site pins (`cargo install --locked --git <its ace-rs git URL>
+  --rev <that commit> ace-layering ace-wall-clock`), or from the ace-rs checkout while it builds
+  live, and run from the workspace root (`ace-layering --manifest-path Cargo.toml`, then
+  `ace-wall-clock`), so the checks are those of the tag the site builds against. Its `make quick`
+  builds the wall-clock check from the checkout, which is fine for iterating.
 - **A runtime with one thread.** `#[tokio::test]` defaults to a current-thread runtime, where a blocking
   call stalls every task. A test of concurrency uses `flavor = "multi_thread"`.
 - **Catalog views across tests.** Every test's database is on the same Postgres, so a query of

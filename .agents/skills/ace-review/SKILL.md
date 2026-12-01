@@ -89,8 +89,8 @@ Start the checks first; they are the slow part.
   Each step prints its command, its output and `exit[<step>]=<code>`: Docker's free disk, fmt, clippy
   with `-D warnings`, nextest over `test_scope`, the doctests, the wall-clock check
   (`crates/ace-wall-clock`: over the whole tree in ace-rs, as `make check` runs it; in a site's
-  workspace, whose own `make check` doesn't run it, over the change's Rust files only, as its
-  `make quick` does, built from the ace-rs checkout its Makefile runs `tools/quick` from), the sqlx check when the change touches a
+  workspace over the change's Rust files only, as its `make quick` does, built from the ace-rs
+  checkout its Makefile runs `tools/quick` from), the sqlx check when the change touches a
   migration, a query macro or `.sqlx/`, and the layering check when it changes a `Cargo.toml`. A
   failed step doesn't stop the rest. Exit 3 means the dev container isn't running.
 - **Coverage** is off by default. `make coverage` builds the whole workspace instrumented: about 23

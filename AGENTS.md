@@ -166,13 +166,14 @@ docker compose exec -T -e CI=true dev cargo nextest run --locked -p ace-core --t
     600 ms late (commit 0b0480df).
 
   The wall-clock check (`crates/ace-wall-clock`), in `make test` and `make quick` (in a site's
-  workspace, `make quick` alone until its own `make check` adds it, as the `tdd` skill says), parses
-  the tests and follows each function's bindings to read their measured times in two kinds. An
-  elapsed time grows while the test runs, so its cap (`<`, `<=`, a range's end) is what a slow
-  machine breaks; a time remaining (`deadline - now()` read after the deadline was set,
-  `time_left()`) shrinks, so its floor (`>`, `>=`, a range's start) is. Its doc comment lists the
-  forms it follows and those it deliberately doesn't. It fails on such a bound unless the bound
-  allows for a time the test measured from a clock, or the assertion has a
+  workspace too, its `make check` building it from the ace-rs commit it pins, or from the checkout
+  while it builds live, as the `tdd` skill says), parses the tests and follows each function's
+  bindings to read their measured times in two kinds. An elapsed time grows while the test runs, so
+  its cap (`<`, `<=`, a range's end) is what a slow machine breaks; a time remaining
+  (`deadline - now()` read after the deadline was set, `time_left()`) shrinks, so its floor (`>`,
+  `>=`, a range's start) is. Its doc comment lists the forms it follows and those it deliberately
+  doesn't. It fails on such a bound unless the bound allows for a time the test measured from a
+  clock, or the assertion has a
   `// hang guard: <why the bound is generous, or the interval it is tied to>` comment on it or right
   above it. A poll's deadline passes: an assertion in a poll (a `loop`, a `while` whose condition
   isn't a `let`, or a `while let` whose body sleeps) whose clock started before the loop and isn't

@@ -318,10 +318,10 @@ def dev_exec(repo: str) -> str | None:
 
 def wall_clock_step(repo: str, run: str, packages: dict, rust_files: list[str]) -> str:
     """The wall-clock check. In ace-rs, over the tree, as make check runs it. In a site's workspace,
-    whose own make check doesn't run it, over the change's Rust files only, as tools/quick runs it
-    there: a hit the change didn't touch isn't the change's. A site builds it from the ace-rs checkout
-    its dev container mounts, found where its Makefile runs ace-rs's tools/quick, into a target
-    directory of its own, as tools/quick does."""
+    over the change's Rust files only, as tools/quick runs it there: a hit the change didn't touch
+    isn't the change's. A site builds it from the ace-rs checkout its dev container mounts, found
+    where its Makefile runs ace-rs's tools/quick, into a target directory of its own, as tools/quick
+    does."""
     if "ace-wall-clock" in packages:
         return f"step wall-clock {run} cargo run --locked --quiet -p ace-wall-clock"
     if not rust_files:
