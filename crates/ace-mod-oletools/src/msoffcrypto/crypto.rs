@@ -27,8 +27,9 @@ fn check_aes_key(key: &[u8]) -> PyResult<()> {
 }
 
 /// 512 bits is AES-XTS's, which `algorithms.AES` takes and `Cipher` then refuses for these modes.
-fn unsupported(mode: &str, key: &[u8]) -> PyErr {
-    PyErr::builtin(
+pub(crate) fn unsupported(mode: &str, key: &[u8]) -> PyErr {
+    PyErr::new(
+        "cryptography.exceptions",
         "UnsupportedAlgorithm",
         format!(
             "cipher AES in {mode} mode is not supported by this backend (Your version of OpenSSL \

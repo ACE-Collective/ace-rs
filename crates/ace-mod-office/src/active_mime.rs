@@ -259,9 +259,13 @@ mod tests {
             parse_active_mime(b"ActiveMime"),
             Some(Err(Malformed::Field(12, _)))
         ));
-        assert!(matches!(
+        // zlib's error as a traceback names it
+        assert_eq!(
             parse_active_mime(&activemime(b"p", 4, Some(b"\x78\x9cbad".to_vec()))),
-            Some(Err(Malformed::Payload(_)))
-        ));
+            Some(Err(Malformed::Payload(
+                "zlib.error: Error -5 while decompressing data: incomplete or truncated stream"
+                    .to_owned()
+            )))
+        );
     }
 }

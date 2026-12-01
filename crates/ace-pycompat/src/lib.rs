@@ -113,31 +113,6 @@ impl PyErr {
         }
     }
 
-    /// `except IOError`, by the class's name: OSError and what derives from it, which in oletools'
-    /// ported code is olefile's two errors, FileOpenError's neighbours aside, and the zipfile
-    /// module's LargeZipFile doesn't.
-    pub fn is_os_error(&self) -> bool {
-        matches!(
-            self.kind,
-            "OSError"
-                | "OleFileError"
-                | "NotOleFileError"
-                | "FileNotFoundError"
-                | "IsADirectoryError"
-                | "PermissionError"
-                | "BlockingIOError"
-                | "TimeoutError"
-        )
-    }
-
-    /// `except ValueError`, by the class's name, as oletools' ported code asks it.
-    pub fn is_value_error(&self) -> bool {
-        matches!(
-            self.kind,
-            "ValueError" | "UnicodeDecodeError" | "UnicodeError" | "UnicodeEncodeError" | "Error"
-        )
-    }
-
     /// `f"{type(e).__name__}: {e}"`: what ace3's engine marks an analysis with when its module
     /// raised after creating it (`AnalysisExecutor._record_module_exception`). ace3 goes on with
     /// ` (crash_id <id>)`, its crash report's id, which is a fact about the run.
@@ -167,19 +142,29 @@ impl fmt::Display for PyErr {
 
 impl std::error::Error for PyErr {}
 
-/// The base class of each exception class this crate raises.
+/// The base class of each exception class ace-rs raises: Python's own, and those of the libraries
+/// ace3's modules call (oletools, olefile, msoffcrypto, zipfile and others), each checked against
+/// `type.__mro__` in ace3's image. A class not listed here derives from `Exception`.
 fn parent(module: &str, kind: &str) -> Option<(&'static str, &'static str)> {
     Some(match (module, kind) {
         ("builtins", "BaseException") => return None,
         ("builtins", "Exception") => ("builtins", "BaseException"),
         (
             "builtins",
-            "ValueError" | "ArithmeticError" | "RuntimeError" | "TypeError" | "OSError",
+            "ValueError" | "ArithmeticError" | "RuntimeError" | "TypeError" | "OSError"
+            | "LookupError" | "AttributeError" | "AssertionError" | "EOFError" | "MemoryError"
+            | "SyntaxError",
         ) => ("builtins", "Exception"),
         ("builtins", "UnicodeError") => ("builtins", "ValueError"),
         ("builtins", "UnicodeEncodeError" | "UnicodeDecodeError") => ("builtins", "UnicodeError"),
-        ("builtins", "OverflowError") => ("builtins", "ArithmeticError"),
-        ("builtins", "RecursionError") => ("builtins", "RuntimeError"),
+        ("builtins", "OverflowError" | "ZeroDivisionError") => ("builtins", "ArithmeticError"),
+        ("builtins", "RecursionError" | "NotImplementedError") => ("builtins", "RuntimeError"),
+        ("builtins", "IndexError" | "KeyError") => ("builtins", "LookupError"),
+        (
+            "builtins",
+            "FileNotFoundError" | "IsADirectoryError" | "PermissionError" | "BlockingIOError"
+            | "TimeoutError",
+        ) => ("builtins", "OSError"),
         ("binascii", "Error") => ("builtins", "ValueError"),
         ("_csv", "Error") => ("builtins", "Exception"),
         ("json.decoder", "JSONDecodeError") => ("builtins", "ValueError"),
@@ -189,6 +174,18 @@ fn parent(module: &str, kind: &str) -> Option<(&'static str, &'static str)> {
             ("idna.core", "IDNAError")
         }
         ("tld.exceptions", "TldBadUrl" | "TldDomainNotFound") => ("builtins", "ValueError"),
+        ("olefile.olefile", "OleFileError") => ("builtins", "OSError"),
+        ("olefile.olefile", "NotOleFileError") => ("olefile.olefile", "OleFileError"),
+        ("oletools.olevba", "FileOpenError" | "UnexpectedDataError") => {
+            ("oletools.olevba", "OlevbaBaseException")
+        }
+        ("msoffcrypto.exceptions", "InvalidKeyError") => {
+            ("msoffcrypto.exceptions", "DecryptionError")
+        }
+        ("defusedxml.common", "EntitiesForbidden") => ("defusedxml.common", "DefusedXmlException"),
+        ("defusedxml.common", "DefusedXmlException") => ("builtins", "ValueError"),
+        ("xml.etree.ElementTree", "ParseError") => ("builtins", "SyntaxError"),
+        ("xml.sax._exceptions", "SAXParseException") => ("xml.sax._exceptions", "SAXException"),
         _ => ("builtins", "Exception"),
     })
 }
@@ -221,8 +218,64 @@ mod tests {
         );
         assert_eq!(PyErr::builtin("MemoryError", "").to_string(), "MemoryError");
         assert_eq!(
-            PyErr::builtin("BadZipFile", "x").to_string(),
-            "BadZipFile: x"
+            PyErr::new("zipfile", "BadZipFile", "x").to_string(),
+            "zipfile.BadZipFile: x"
         );
+    }
+
+    /// Python's builtin hierarchy, as `type.__mro__` gives it in ace3's image.
+    #[test]
+    fn the_builtin_hierarchy_is_pythons() {
+        let cases: &[(&str, &[&str])] = &[
+            ("ValueError", &["Exception"]),
+            (
+                "UnicodeDecodeError",
+                &["UnicodeError", "ValueError", "Exception"],
+            ),
+            (
+                "UnicodeEncodeError",
+                &["UnicodeError", "ValueError", "Exception"],
+            ),
+            ("OverflowError", &["ArithmeticError", "Exception"]),
+            ("ZeroDivisionError", &["ArithmeticError", "Exception"]),
+            ("RecursionError", &["RuntimeError", "Exception"]),
+            ("NotImplementedError", &["RuntimeError", "Exception"]),
+            ("IndexError", &["LookupError", "Exception"]),
+            ("KeyError", &["LookupError", "Exception"]),
+            ("FileNotFoundError", &["OSError", "Exception"]),
+            ("IsADirectoryError", &["OSError", "Exception"]),
+            ("PermissionError", &["OSError", "Exception"]),
+            ("BlockingIOError", &["OSError", "Exception"]),
+            ("TimeoutError", &["OSError", "Exception"]),
+            ("TypeError", &["Exception"]),
+            ("AttributeError", &["Exception"]),
+            ("AssertionError", &["Exception"]),
+            ("EOFError", &["Exception"]),
+            ("MemoryError", &["Exception"]),
+            ("SyntaxError", &["Exception"]),
+            ("LookupError", &["Exception"]),
+        ];
+        let all = [
+            "ValueError",
+            "UnicodeError",
+            "ArithmeticError",
+            "RuntimeError",
+            "LookupError",
+            "OSError",
+            "Exception",
+            "BaseException",
+        ];
+        for (kind, ancestors) in cases {
+            let e = PyErr::builtin(kind, "");
+            for class in all {
+                let expected =
+                    class == *kind || class == "BaseException" || ancestors.contains(&class);
+                assert_eq!(
+                    e.is_instance("builtins", class),
+                    expected,
+                    "{kind} under {class}"
+                );
+            }
+        }
     }
 }

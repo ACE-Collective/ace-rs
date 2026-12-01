@@ -38,7 +38,9 @@ fn attempt(data: &Arc<Vec<u8>>, password: &str) -> PyResult<Value> {
     let mut attempt = json!({"password": password, "opens": false});
     match office.load_key(password, Stop::default()) {
         Ok(()) => {}
-        Err(error) if error.kind == "InvalidKeyError" => return Ok(attempt),
+        Err(error) if error.is_instance("msoffcrypto.exceptions", "InvalidKeyError") => {
+            return Ok(attempt);
+        }
         Err(error) => {
             attempt["raised"] = raised(&error);
             return Ok(attempt);
@@ -79,7 +81,7 @@ fn rate(path: &str, count: usize) {
     for index in 0..count {
         let password = format!("no{index}");
         match office.load_key(&password, Stop::default()) {
-            Err(error) if error.kind == "InvalidKeyError" => {}
+            Err(error) if error.is_instance("msoffcrypto.exceptions", "InvalidKeyError") => {}
             other => panic!("{other:?}"),
         }
     }

@@ -7,12 +7,22 @@ use digest::Digest;
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
 
-use crate::py::{PyErr, PyResult};
+use crate::py::{PyErr, PyResult, struct_error};
 
 use super::crypto::{Arc4, Hash, aes_cbc_decrypt, aes_ecb_decrypt, aes_ecb_update, md5, sha1};
 
 /// The kind a [`PyErr`] has when [`Stop`] ended the work, which nothing in msoffcrypto raises.
-pub const OUT_OF_TIME: &str = "OutOfTime";
+const OUT_OF_TIME: &str = "OutOfTime";
+
+/// [`OUT_OF_TIME`]'s module. The stop is ace-rs's own signal, not a Python class, so its module is
+/// none of Python's, and [`is_out_of_time`] matches it by module and name on purpose rather than
+/// through `is_instance`'s hierarchy.
+const ACE_RS: &str = "ace-rs";
+
+/// Whether [`Stop`] ended the work.
+pub fn is_out_of_time(error: &PyErr) -> bool {
+    error.module == ACE_RS && error.kind == OUT_OF_TIME
+}
 
 /// When to give up on a password. A spin count is the file's, up to 2^31-1 and past it, and a task
 /// process is one thread, so key derivation looks at the clock itself every so often. None never
@@ -23,9 +33,11 @@ pub struct Stop(pub Option<Instant>);
 impl Stop {
     pub fn check(&self) -> PyResult<()> {
         match self.0 {
-            Some(at) if Instant::now() >= at => {
-                Err(PyErr::builtin(OUT_OF_TIME, "ran out of time for passwords"))
-            }
+            Some(at) if Instant::now() >= at => Err(PyErr::new(
+                ACE_RS,
+                OUT_OF_TIME,
+                "ran out of time for passwords",
+            )),
             _ => Ok(()),
         }
     }
@@ -75,8 +87,7 @@ fn iterated<D: Digest>(password: &[u8], salt: &[u8], spins: i128, stop: Stop) ->
             stop.check()?;
         }
         let Ok(i) = u32::try_from(i) else {
-            return Err(PyErr::builtin(
-                "error",
+            return Err(struct_error(
                 "'I' format requires 0 <= number <= 4294967295",
             ));
         };
@@ -147,9 +158,8 @@ impl AgileInfo {
         let mut remaining = u64::from_le_bytes(size) as u128;
         let mut out = Vec::new();
         for (i, segment) in package[8..].chunks(SEGMENT).enumerate() {
-            let i = u32::try_from(i).map_err(|_| {
-                PyErr::builtin("error", "'I' format requires 0 <= number <= 4294967295")
-            })?;
+            let i = u32::try_from(i)
+                .map_err(|_| struct_error("'I' format requires 0 <= number <= 4294967295"))?;
             let digest = hash.of(&[&self.key_data_salt, &i.to_le_bytes()]);
             let mut plain = aes_cbc_decrypt(key, &digest[..16], segment)?;
             if remaining < plain.len() as u128 {
@@ -518,7 +528,7 @@ mod tests {
         let started = Instant::now();
         let stop = Stop(Some(started + std::time::Duration::from_millis(100)));
         let error = info.derive("a password", stop).expect_err("stops");
-        assert_eq!(error.kind, OUT_OF_TIME);
+        assert!(is_out_of_time(&error), "{error}");
         // hang guard: the stop is 100 ms in; an unoptimized build's spins take longer, and a loaded
         // machine stretches it too, but not to 5 s
         assert!(started.elapsed() < std::time::Duration::from_secs(5));

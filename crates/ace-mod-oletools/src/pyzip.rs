@@ -40,8 +40,8 @@ const ZSTANDARD: u16 = 93;
 const MAX_N: usize = (1 << 31) - 1;
 const MIN_READ_SIZE: usize = 4096;
 
-fn bad_zip(message: impl Into<String>) -> PyErr {
-    PyErr::builtin("BadZipFile", message)
+pub(crate) fn bad_zip(message: impl Into<String>) -> PyErr {
+    PyErr::new("zipfile", "BadZipFile", message)
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> u16 {
@@ -236,7 +236,12 @@ pub fn check_zipfile(data: &[u8]) -> PyResult<bool> {
     let record = match end_record(data) {
         Ok(Some(record)) => record,
         Ok(None) => return Ok(false),
-        Err(error) if error.kind == "OSError" || error.kind == "BadZipFile" => return Ok(false),
+        Err(error)
+            if error.is_instance("builtins", "OSError")
+                || error.is_instance("zipfile", "BadZipFile") =>
+        {
+            return Ok(false);
+        }
         Err(error) => return Err(error),
     };
     if record.entries_total == 0 && record.size == 0 && record.offset == 0 {
@@ -349,7 +354,7 @@ impl ZipFile<'_> {
         let record = match end_record(data) {
             Ok(Some(record)) => record,
             Ok(None) => return Err(not_zip()),
-            Err(error) if error.kind == "OSError" => return Err(not_zip()),
+            Err(error) if error.is_instance("builtins", "OSError") => return Err(not_zip()),
             Err(error) => return Err(error),
         };
         let size_cd = record.size;
@@ -719,10 +724,9 @@ impl MemberReader<'_> {
         let status = inflate.run(input, &mut self.input_at, limit, sink);
         match status {
             Inflated::Error(message) => {
-                return Err(PyErr::builtin(
-                    "error",
-                    format!("Error -3 while decompressing data: {message}"),
-                ));
+                return Err(zlib_error(format!(
+                    "Error -3 while decompressing data: {message}"
+                )));
             }
             Inflated::End => self.eof = true,
             Inflated::Partial => {
@@ -1545,8 +1549,13 @@ struct LzmaDecoder {
     produced_now: u64,
 }
 
-fn lzma_error(message: &str) -> PyErr {
-    PyErr::builtin("LZMAError", message)
+/// `zlib.error`.
+pub(crate) fn zlib_error(message: impl Into<String>) -> PyErr {
+    PyErr::new("zlib", "error", message)
+}
+
+pub(crate) fn lzma_error(message: &str) -> PyErr {
+    PyErr::new("_lzma", "LZMAError", message)
 }
 
 impl LzmaDecoder {
@@ -1885,16 +1894,11 @@ impl LzmaDecoder {
 /// `zlib.decompress` when `whole`, and otherwise a `decompressobj()` fed everything, which keeps what
 /// a truncated stream gave. A zlib error is Python's kind and message, as `read_member` reports them.
 pub fn zlib_decompress(data: &[u8], whole: bool, limit: usize) -> PyResult<Vec<u8>> {
-    let zlib_error = |message: &str| {
-        PyErr::builtin(
-            "error",
-            format!("Error -3 while decompressing data: {message}"),
-        )
-    };
+    let error_3 =
+        |message: &str| zlib_error(format!("Error -3 while decompressing data: {message}"));
     let truncated = || {
         if whole {
-            Err(PyErr::builtin(
-                "error",
+            Err(zlib_error(
                 "Error -5 while decompressing data: incomplete or truncated stream",
             ))
         } else {
@@ -1906,19 +1910,19 @@ pub fn zlib_decompress(data: &[u8], whole: bool, limit: usize) -> PyResult<Vec<u
     }
     let (cmf, flags) = (data[0], data[1]);
     if (u32::from(cmf) * 256 + u32::from(flags)) % 31 != 0 {
-        return Err(zlib_error("incorrect header check"));
+        return Err(error_3("incorrect header check"));
     }
     if cmf & 0x0F != 8 {
-        return Err(zlib_error("unknown compression method"));
+        return Err(error_3("unknown compression method"));
     }
     if (cmf >> 4) + 8 > 15 {
-        return Err(zlib_error("invalid window size"));
+        return Err(error_3("invalid window size"));
     }
     if flags & 0x20 != 0 {
         return Err(if whole {
-            PyErr::builtin("error", "Error 2 while decompressing data: need dictionary")
+            zlib_error("Error 2 while decompressing data: need dictionary")
         } else {
-            PyErr::builtin("error", "Error 2 while decompressing data")
+            zlib_error("Error 2 while decompressing data")
         });
     }
     let mut inflate = Inflate::new();
@@ -1927,7 +1931,7 @@ pub fn zlib_decompress(data: &[u8], whole: bool, limit: usize) -> PyResult<Vec<u
     loop {
         match inflate.run(data, &mut at, limit as u64 + 1, &mut sink) {
             Inflated::End => break,
-            Inflated::Error(message) => return Err(zlib_error(message)),
+            Inflated::Error(message) => return Err(error_3(message)),
             Inflated::Partial => {
                 if sink.kept.len() > limit {
                     return Err(memory_error());
@@ -1956,7 +1960,7 @@ pub fn zlib_decompress(data: &[u8], whole: bool, limit: usize) -> PyResult<Vec<u
         return if whole { truncated() } else { Ok(out) };
     };
     if u32::from_be_bytes([tail[0], tail[1], tail[2], tail[3]]) != (adler_b << 16) | adler_a {
-        return Err(zlib_error("incorrect data check"));
+        return Err(error_3("incorrect data check"));
     }
     Ok(out)
 }

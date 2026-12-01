@@ -15,7 +15,7 @@ use crate::ftguess::{self, FileType};
 use crate::ole::{self, MAGIC, OleFile, STGTY_STREAM};
 use crate::pcode::PCodeDumper;
 use crate::ppt;
-use crate::py::{PyErr, PyResult, is_space, memory_error, splitlines, strip};
+use crate::py::{PyErr, PyResult, binascii_error, is_space, memory_error, splitlines, strip};
 use crate::pyemail;
 use crate::pyxml;
 use crate::pyzip::{self, ZipFile};
@@ -52,8 +52,12 @@ fn name_text(name: Option<&TextOrBytes>) -> String {
     }
 }
 
-fn file_open_error(message: &str) -> PyErr {
-    PyErr::builtin("FileOpenError", format!("Failed to open file {message}"))
+pub(crate) fn file_open_error(message: &str) -> PyErr {
+    PyErr::new(
+        "oletools.olevba",
+        "FileOpenError",
+        format!("Failed to open file {message}"),
+    )
 }
 
 /// `MsoExtractionError`'s constructor calls itself, so raising one is a RecursionError.
@@ -151,7 +155,9 @@ impl VbaParser {
                 Ok(())
             }
             Err(error)
-                if error.is_os_error() || error.is_value_error() || error.kind == "TypeError" =>
+                if error.is_instance("builtins", "OSError")
+                    || error.is_instance("builtins", "ValueError")
+                    || error.is_instance("builtins", "TypeError") =>
             {
                 Ok(())
             }
@@ -178,7 +184,10 @@ impl VbaParser {
                 self.kind = Some("PPT");
                 Ok(())
             }
-            Err(error) if error.kind == "PptUnexpectedData" || error.is_value_error() => {
+            Err(error)
+                if error.is_instance("oletools.ppt_parser", "PptUnexpectedData")
+                    || error.is_instance("builtins", "ValueError") =>
+            {
                 self.ole_file = Some(ole);
                 Ok(())
             }
@@ -196,7 +205,7 @@ impl VbaParser {
                 self.subfiles.push(subfile);
                 Ok(())
             }
-            Err(error) if error.kind == "FileOpenError" => Ok(()),
+            Err(error) if error.is_instance("oletools.olevba", "FileOpenError") => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -209,15 +218,10 @@ impl VbaParser {
             }
             // except (RuntimeError, BadZipfile, LargeZipFile, IOError)
             Err(error)
-                if error.is_os_error()
-                    || matches!(
-                        error.kind,
-                        "RuntimeError"
-                            | "NotImplementedError"
-                            | "RecursionError"
-                            | "BadZipFile"
-                            | "LargeZipFile"
-                    ) =>
+                if error.is_instance("builtins", "RuntimeError")
+                    || error.is_instance("zipfile", "BadZipFile")
+                    || error.is_instance("zipfile", "LargeZipFile")
+                    || error.is_instance("builtins", "OSError") =>
             {
                 Ok(())
             }
@@ -353,7 +357,9 @@ impl VbaParser {
                 };
                 match self.append_subfile(part.filename, ole_data) {
                     Ok(()) => {}
-                    Err(error) if error.kind == "FileOpenError" => return Err(error),
+                    Err(error) if error.is_instance("oletools.olevba", "FileOpenError") => {
+                        return Err(error);
+                    }
                     Err(_) => return Ok(()),
                 }
             }
@@ -555,7 +561,12 @@ impl VbaParser {
                 Ok(())
             });
             if let Err(error) = extracted {
-                tracing::debug!(%error, "error in _extract_vba");
+                tracing::debug!(
+                    %error,
+                    error_module = error.module,
+                    error_kind = error.kind,
+                    "error in _extract_vba"
+                );
             }
             self.ole_file = Some(ole);
             for module in produced {
@@ -873,7 +884,7 @@ fn mso_file_extract(data: &[u8]) -> PyResult<Vec<u8>> {
     for start in [first, 0x32, 0x22A] {
         match pyzip::zlib_decompress(data.get(start..).unwrap_or_default(), true, MAX_MSO) {
             Ok(out) => return Ok(out),
-            Err(error) if error.kind == "error" => {}
+            Err(error) if error.is_instance("zlib", "error") => {}
             Err(error) => return Err(error),
         }
     }
@@ -885,7 +896,7 @@ fn mso_file_extract(data: &[u8]) -> PyResult<Vec<u8>> {
 }
 
 /// `binascii.a2b_base64` of an element's text, not strict. Its errors are all logged the same way.
-fn a2b_base64(input: Option<&str>) -> PyResult<Vec<u8>> {
+pub(crate) fn a2b_base64(input: Option<&str>) -> PyResult<Vec<u8>> {
     let Some(input) = input else {
         return Err(PyErr::builtin(
             "TypeError",
@@ -942,7 +953,7 @@ fn a2b_base64(input: Option<&str>) -> PyResult<Vec<u8>> {
         }
     }
     if quad != 0 {
-        return Err(PyErr::builtin("Error", "Incorrect padding"));
+        return Err(binascii_error("Incorrect padding"));
     }
     Ok(out)
 }
@@ -951,4 +962,47 @@ fn a2b_base64(input: Option<&str>) -> PyResult<Vec<u8>> {
 pub fn name_or_empty(name: &Option<TextOrBytes>) -> TextOrBytes {
     name.clone()
         .unwrap_or_else(|| TextOrBytes::Bytes(Bytes::new(Vec::new())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VbaParser;
+
+    /// A VBA document whose `dir` stream is cut to one byte: `_extract_vba` raises `struct.error`
+    /// on its first read.
+    fn short_dir_stream() -> Vec<u8> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../samples/ace3/office/receipt_687790.doc"
+        );
+        let mut data = std::fs::read(path).expect("the sample");
+        let name: Vec<u8> = "dir"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .chain([0, 0])
+            .collect();
+        // a directory entry is 128 bytes: the name, its length in bytes at 64, the stream's size at 120
+        let at = (0..data.len() - 128)
+            .step_by(128)
+            .find(|&i| data[i..].starts_with(&name) && data[i + 64] == 8)
+            .expect("the dir stream's entry");
+        data[at + 120..at + 124].copy_from_slice(&1u32.to_le_bytes());
+        data
+    }
+
+    /// olevba's own logger is silent in ace3, so this line is ace-rs's: the exception as a traceback
+    /// names it, and its class's module and name as fields of their own.
+    #[test]
+    fn a_project_that_raises_is_logged_with_its_class() {
+        let (_, logs) = ace_testkit::capture_logs(|| {
+            let mut parser = VbaParser::open("x.doc", short_dir_stream()).expect("opens");
+            parser.extract_all_macros().map(|_| ())
+        });
+        assert!(
+            logs.contains(
+                r#"error in _extract_vba error=struct.error: unpack requires a buffer of 2 bytes error_module="struct" error_kind="error""#
+            ),
+            "{logs}"
+        );
+    }
 }

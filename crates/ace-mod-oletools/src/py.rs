@@ -2,8 +2,9 @@
 //! they differ from Rust's, and `repr`. The libraries' behaviour on hostile files depends on these,
 //! and 4.8 compares exception types and messages.
 
-/// A Python exception. oletools' classes are made with `PyErr::builtin`, so their text names the class
-/// without a module.
+/// A Python exception. A class that isn't a builtin is made with its module, as `type(e).__module__`
+/// gives it (`zipfile.BadZipFile`, `olefile.olefile.OleFileError`), so `is_instance` answers as
+/// Python's `except` does.
 pub use ace_pycompat::PyErr;
 
 pub type PyResult<T> = Result<T, PyErr>;
@@ -193,9 +194,19 @@ pub fn decode_utf16le(bytes: &[u8]) -> String {
     out
 }
 
+/// `struct.error`.
+pub fn struct_error(message: impl Into<String>) -> PyErr {
+    PyErr::new("struct", "error", message)
+}
+
+/// `binascii.Error`, which base64's decoding raises.
+pub fn binascii_error(message: impl Into<String>) -> PyErr {
+    PyErr::new("binascii", "Error", message)
+}
+
 /// `struct.error` from a short read.
 pub fn unpack_requires(size: usize) -> PyErr {
-    PyErr::builtin("error", format!("unpack requires a buffer of {size} bytes"))
+    struct_error(format!("unpack requires a buffer of {size} bytes"))
 }
 
 /// `struct.unpack` over `stream.read(n)`.
@@ -234,6 +245,204 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Class = (&'static str, &'static str);
+
+    /// Every class the ported code raises that isn't a builtin, each with `type.__mro__` as ace3's
+    /// image gives it (`/venv/bin/python`, Python 3.14.9), `object` and `BaseException` left out.
+    /// ace-pycompat's tests check the builtin hierarchy.
+    const CLASSES: &[(&str, &str, &[Class])] = &[
+        ("zipfile", "BadZipFile", &[("builtins", "Exception")]),
+        (
+            "binascii",
+            "Error",
+            &[("builtins", "ValueError"), ("builtins", "Exception")],
+        ),
+        ("zlib", "error", &[("builtins", "Exception")]),
+        ("struct", "error", &[("builtins", "Exception")]),
+        ("_lzma", "LZMAError", &[("builtins", "Exception")]),
+        (
+            "olefile.olefile",
+            "OleFileError",
+            &[("builtins", "OSError"), ("builtins", "Exception")],
+        ),
+        (
+            "olefile.olefile",
+            "NotOleFileError",
+            &[
+                ("olefile.olefile", "OleFileError"),
+                ("builtins", "OSError"),
+                ("builtins", "Exception"),
+            ],
+        ),
+        (
+            "oletools.olevba",
+            "FileOpenError",
+            &[
+                ("oletools.olevba", "OlevbaBaseException"),
+                ("builtins", "Exception"),
+            ],
+        ),
+        (
+            "oletools.olevba",
+            "UnexpectedDataError",
+            &[
+                ("oletools.olevba", "OlevbaBaseException"),
+                ("builtins", "Exception"),
+            ],
+        ),
+        (
+            "oletools.ppt_parser",
+            "PptUnexpectedData",
+            &[("builtins", "Exception")],
+        ),
+        (
+            "msoffcrypto.exceptions",
+            "FileFormatError",
+            &[("builtins", "Exception")],
+        ),
+        (
+            "msoffcrypto.exceptions",
+            "DecryptionError",
+            &[("builtins", "Exception")],
+        ),
+        (
+            "msoffcrypto.exceptions",
+            "InvalidKeyError",
+            &[
+                ("msoffcrypto.exceptions", "DecryptionError"),
+                ("builtins", "Exception"),
+            ],
+        ),
+        (
+            "msoffcrypto.exceptions",
+            "ParseError",
+            &[("builtins", "Exception")],
+        ),
+        (
+            "cryptography.exceptions",
+            "UnsupportedAlgorithm",
+            &[("builtins", "Exception")],
+        ),
+        (
+            "defusedxml.common",
+            "EntitiesForbidden",
+            &[
+                ("defusedxml.common", "DefusedXmlException"),
+                ("builtins", "ValueError"),
+                ("builtins", "Exception"),
+            ],
+        ),
+        (
+            "xml.etree.ElementTree",
+            "ParseError",
+            &[("builtins", "SyntaxError"), ("builtins", "Exception")],
+        ),
+        (
+            "xml.parsers.expat",
+            "ExpatError",
+            &[("builtins", "Exception")],
+        ),
+        (
+            "xml.sax._exceptions",
+            "SAXParseException",
+            &[
+                ("xml.sax._exceptions", "SAXException"),
+                ("builtins", "Exception"),
+            ],
+        ),
+    ];
+
+    #[test]
+    fn each_class_is_an_instance_of_its_parents_and_nothing_else() {
+        let mut every: Vec<Class> = CLASSES.iter().map(|(m, k, _)| (*m, *k)).collect();
+        every.extend(
+            CLASSES
+                .iter()
+                .flat_map(|(_, _, parents)| parents.iter().copied()),
+        );
+        every.push(("builtins", "BaseException"));
+        for (module, kind, parents) in CLASSES {
+            let e = PyErr::new(module, kind, "x");
+            for &(m, k) in &every {
+                let expected = (m, k) == (*module, *kind)
+                    || (m, k) == ("builtins", "BaseException")
+                    || parents.contains(&(m, k));
+                assert_eq!(
+                    e.is_instance(m, k),
+                    expected,
+                    "{module}.{kind} under {m}.{k}"
+                );
+            }
+        }
+    }
+
+    /// Each place that raises one of these classes gives it the module `CLASSES` has for it.
+    #[test]
+    fn each_raise_site_gives_its_class_its_module() {
+        use crate::msoffcrypto::{crypto, office};
+        use crate::{ole, olevba, ppt, pyxml, pyzip, vba};
+        let raised: Vec<(&str, PyErr)> = vec![
+            ("bad_zip", pyzip::bad_zip("x")),
+            ("lzma_error", pyzip::lzma_error("x")),
+            ("zlib_error", pyzip::zlib_error("x")),
+            (
+                "zlib_decompress",
+                pyzip::zlib_decompress(b"\x78\x9cbad", true, 100).expect_err("raises"),
+            ),
+            ("fatal", ole::fatal("x")),
+            (
+                "OleFile::open",
+                ole::OleFile::open(std::sync::Arc::new(vec![0; 8]), 0).expect_err("raises"),
+            ),
+            ("unpack_requires", unpack_requires(2)),
+            ("struct_error", struct_error("x")),
+            ("binascii_error", binascii_error("x")),
+            ("file_open_error", olevba::file_open_error("x")),
+            (
+                "a2b_base64",
+                olevba::a2b_base64(Some("abc")).expect_err("raises"),
+            ),
+            ("unexpected_data", vba::unexpected_data("x".to_owned())),
+            ("ppt::unexpected", ppt::unexpected("s", "f", "v", "w")),
+            ("file_format", office::file_format("x")),
+            ("decryption", office::decryption("x")),
+            ("invalid_key", office::invalid_key("x")),
+            ("parse_error", office::parse_error("x")),
+            ("b64decode", office::b64decode("a").expect_err("raises")),
+            (
+                "parse_agile",
+                office::parse_agile(b"<").expect_err("raises"),
+            ),
+            ("fromstring", pyxml::fromstring(b"<").expect_err("raises")),
+            ("sax_parse", pyxml::sax_parse("<").expect_err("raises")),
+            (
+                "sax_parse with an entity",
+                pyxml::sax_parse(r#"<!DOCTYPE x [<!ENTITY a "b">]><x/>"#).expect_err("raises"),
+            ),
+            ("unsupported", crypto::unsupported("ECB", &[0; 16])),
+        ];
+        for (site, e) in raised {
+            assert!(
+                CLASSES
+                    .iter()
+                    .any(|(m, k, _)| (*m, *k) == (e.module, e.kind)),
+                "{site} raised {}.{}, which isn't a row",
+                e.module,
+                e.kind
+            );
+        }
+    }
+
+    /// defusedxml's EntitiesForbidden is a ValueError in Python, which the old name list for
+    /// `except ValueError` missed. That is harmless: only the SAX parse under the XLM deobfuscator
+    /// raises it, and that path keeps its text and asks nothing of its class, so none of olevba's
+    /// `except ValueError`s sees it.
+    #[test]
+    fn entities_forbidden_is_a_value_error() {
+        let e = PyErr::new("defusedxml.common", "EntitiesForbidden", "x");
+        assert!(e.is_instance("builtins", "ValueError"));
+    }
 
     #[test]
     fn splitlines_is_pythons() {

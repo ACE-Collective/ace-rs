@@ -10,7 +10,7 @@ use std::fmt::Write;
 
 use crate::codepage::Decoder;
 use crate::ole::OleFile;
-use crate::py::{PyErr, PyResult, decode_utf16le, memory_error};
+use crate::py::{PyErr, PyResult, decode_utf16le, memory_error, struct_error};
 use crate::vba::decompress_stream;
 
 /// The most text one dumper holds. Python would go on until memory ran out, which a crafted file
@@ -664,14 +664,11 @@ fn unpack_from<const N: usize>(buffer: &[u8], offset: i64) -> PyResult<[u8; N]> 
     let size = N as i64;
     let len = buffer.len() as i64;
     if len - offset < size {
-        return Err(PyErr::builtin(
-            "error",
-            format!(
-                "unpack_from requires a buffer of at least {} bytes for unpacking {size} bytes at offset \
+        return Err(struct_error(format!(
+            "unpack_from requires a buffer of at least {} bytes for unpacking {size} bytes at offset \
                  {offset} (actual buffer size is {len})",
-                offset + size
-            ),
-        ));
+            offset + size
+        )));
     }
     let mut out = [0; N];
     out.copy_from_slice(&buffer[offset as usize..(offset + size) as usize]);

@@ -55,7 +55,7 @@ pub fn guess(data: &Arc<Vec<u8>>, depth: usize) -> PyResult<FileType> {
     if check_zipfile(data)? {
         match ZipFile::new(data) {
             Ok(zip) => return guess_zip(&zip),
-            Err(error) if error.kind == "BadZipFile" => {}
+            Err(error) if error.is_instance("zipfile", "BadZipFile") => {}
             Err(error) => return Err(error),
         }
     }
@@ -71,13 +71,6 @@ pub fn guess(data: &Arc<Vec<u8>>, depth: usize) -> PyResult<FileType> {
     Ok(file_type(FTYPE_UNKNOWN))
 }
 
-fn is_runtime_error(error: &PyErr) -> bool {
-    matches!(
-        error.kind,
-        "RuntimeError" | "NotImplementedError" | "RecursionError"
-    )
-}
-
 fn guess_zip(zip: &ZipFile<'_>) -> PyResult<FileType> {
     let generic = file_type(FTYPE_GENERIC_ZIP);
     if !zip.contains("_rels/.rels") {
@@ -85,7 +78,7 @@ fn guess_zip(zip: &ZipFile<'_>) -> PyResult<FileType> {
     }
     let rels = match zip.read("_rels/.rels") {
         Ok(rels) => rels,
-        Err(error) if is_runtime_error(&error) => return Ok(generic),
+        Err(error) if error.is_instance("builtins", "RuntimeError") => return Ok(generic),
         Err(error) => return Err(error),
     };
     let rels = pyxml::fromstring(&rels)?;
@@ -106,7 +99,7 @@ fn guess_zip(zip: &ZipFile<'_>) -> PyResult<FileType> {
     };
     let types = match zip.read("[Content_Types].xml") {
         Ok(types) => types,
-        Err(error) if is_runtime_error(&error) => return Ok(generic),
+        Err(error) if error.is_instance("builtins", "RuntimeError") => return Ok(generic),
         Err(error) => return Err(error),
     };
     let types = pyxml::fromstring(&types)?;

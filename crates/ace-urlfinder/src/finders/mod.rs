@@ -119,7 +119,7 @@ pub fn xml(blob: &[u8]) -> PyResult<BTreeSet<String>> {
     let text = py::decode_utf8_ignore(blob);
     let root = match pyxml::fromstring_str(&text) {
         Ok(root) => root,
-        Err(e) if e.kind == "ParseError" => {
+        Err(e) if e.is_instance("xml.etree.ElementTree", "ParseError") => {
             pyxml::fromstring_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?><empty></empty>")
                 .map_err(oletools_error)?
         }
@@ -155,9 +155,12 @@ pub fn xml(blob: &[u8]) -> PyResult<BTreeSet<String>> {
 /// An exception from the ElementTree port, narrowed to the classes urlfinderlib's
 /// `{"error": {"type": ...}}` names: those six keep their class, and any other is `Exception`.
 fn oletools_error(e: PyErr) -> PyErr {
-    let kind = match e.kind {
-        kind @ ("MemoryError" | "OverflowError" | "RecursionError" | "ValueError"
-        | "UnicodeDecodeError" | "LookupError") => kind,
+    let kind = match (e.module, e.kind) {
+        (
+            "builtins",
+            kind @ ("MemoryError" | "OverflowError" | "RecursionError" | "ValueError"
+            | "UnicodeDecodeError" | "LookupError"),
+        ) => kind,
         _ => "Exception",
     };
     PyErr::builtin(kind, e.message)
@@ -181,4 +184,20 @@ pub fn ical(blob: &[u8]) -> PyResult<BTreeSet<String>> {
         }
     }
     urls.distinct_values()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_six_builtin_classes_keep_their_class() {
+        let kept = oletools_error(PyErr::builtin("ValueError", "x"));
+        assert_eq!(kept, PyErr::builtin("ValueError", "x"));
+        let parse = PyErr::new("xml.etree.ElementTree", "ParseError", "x");
+        assert_eq!(oletools_error(parse), PyErr::builtin("Exception", "x"));
+        // a class of another module, named as a builtin is, is another class
+        let other = PyErr::new("defusedxml.common", "ValueError", "x");
+        assert_eq!(oletools_error(other), PyErr::builtin("Exception", "x"));
+    }
 }

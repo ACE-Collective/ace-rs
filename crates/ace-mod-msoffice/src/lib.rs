@@ -37,7 +37,7 @@ use ace_sdk::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::method::{OUT_OF_TIME, Stop};
+use crate::method::{Stop, is_out_of_time};
 use crate::office::OfficeFile;
 
 /// The module's manifest.
@@ -292,8 +292,8 @@ pub fn crack<'a>(
     for (tried, password) in passwords.enumerate() {
         match office.try_password(password, stop) {
             Ok(()) => return Cracked::Matched(password.to_owned()),
-            Err(error) if error.kind == "InvalidKeyError" => {}
-            Err(error) if error.kind == OUT_OF_TIME => {
+            Err(error) if error.is_instance("msoffcrypto.exceptions", "InvalidKeyError") => {}
+            Err(error) if is_out_of_time(&error) => {
                 return Cracked::DeadlineReached { hashes: 1, tried };
             }
             Err(error) => {

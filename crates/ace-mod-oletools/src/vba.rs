@@ -5,6 +5,11 @@ use crate::codepage::Decoder;
 use crate::ole::OleFile;
 use crate::py::{PyErr, PyResult, Reader, decode_utf16le, memory_error, unpack_requires};
 
+/// olevba's `UnexpectedDataError`.
+pub(crate) fn unexpected_data(message: String) -> PyErr {
+    PyErr::new("oletools.olevba", "UnexpectedDataError", message)
+}
+
 /// The most a stream may decompress to. A chunk can reach 65536 bytes, so past Python's own limits a
 /// crafted stream is about 16 times its size, and this is what memory would be.
 pub const MAX_DECOMPRESSED: usize = 256 * 1024 * 1024;
@@ -255,12 +260,9 @@ fn parse_project_information(stream: &mut Reader<'_>, dir_path: &str) -> PyResul
             }
             // UnexpectedDataError
             _ => {
-                return Err(PyErr::builtin(
-                    "UnexpectedDataError",
-                    format!(
-                        "Unexpected value in {dir_path} for variable reference type: expected (000F,0016,0033,002F,000D,000E) but found {check:04X}!"
-                    ),
-                ));
+                return Err(unexpected_data(format!(
+                    "Unexpected value in {dir_path} for variable reference type: expected (000F,0016,0033,002F,000D,000E) but found {check:04X}!"
+                )));
             }
         }
     }
@@ -378,7 +380,7 @@ fn parse_module(
                 code_data = Some(data);
                 break;
             }
-            Err(error) if error.is_os_error() => {}
+            Err(error) if error.is_instance("builtins", "OSError") => {}
             Err(error) => return Err(error),
         }
     }

@@ -693,7 +693,7 @@ fn run(
     // the port's own limit keeps what it found, and raises after saving it. Python's exceptions stop here
     if parsed
         .as_ref()
-        .is_err_and(|error| error.kind != "MemoryError")
+        .is_err_and(|error| !error.is_instance("builtins", "MemoryError"))
     {
         return parsed;
     }

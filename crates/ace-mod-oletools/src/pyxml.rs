@@ -3730,12 +3730,14 @@ impl<'a> Parser<'a> {
         self.enc
             .update_position(self.data, 0, self.event_ptr, &mut line, &mut column);
         if self.sax {
-            return PyErr::builtin(
+            return PyErr::new(
+                "xml.sax._exceptions",
                 "SAXParseException",
                 format!("<unknown>:{}:{column}: {message}", line + 1),
             );
         }
-        PyErr::builtin(
+        PyErr::new(
+            "xml.etree.ElementTree",
             "ParseError",
             format!("{message}: line {}, column {column}", line + 1),
         )
@@ -3947,7 +3949,8 @@ impl<'a> Parser<'a> {
                 }
                 Role::GeneralEntityName | Role::ParamEntityName if self.sax => {
                     let name = text_of(self.stored(&enc, d, s, next));
-                    return Err(Stop::Py(PyErr::builtin(
+                    return Err(Stop::Py(PyErr::new(
+                        "defusedxml.common",
                         "EntitiesForbidden",
                         format!("EntitiesForbidden(name='{name}', system_id=None, public_id=None)"),
                     )));

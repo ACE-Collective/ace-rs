@@ -215,7 +215,7 @@ fn olevba_scan(
     let mut limit = None;
     let results = match parser.analyze_macros() {
         Ok(results) => results,
-        Err(error) if error.kind == "MemoryError" => {
+        Err(error) if error.is_instance("builtins", "MemoryError") => {
             limit = Some(error);
             Vec::new()
         }
@@ -329,11 +329,19 @@ impl Parser for Olevba {
             }
             Err(ScanFailure::Task(error)) => return Err(error),
             Err(ScanFailure::Raised(error)) => {
-                tracing::warn!(%error, %path, "olevba execution error");
+                tracing::warn!(
+                    %error,
+                    error_module = error.module,
+                    error_kind = error.kind,
+                    %path,
+                    "olevba execution error"
+                );
                 // olevba can't open a zip or OLE file that isn't an Office document, such as an
                 // encrypted zip, and that's a failure only when the file's name says it is one.
                 // What it found before it failed is kept. `str(e) or type(e).__name__`
-                if is_office_extension(path) || error.kind != "FileOpenError" {
+                if is_office_extension(path)
+                    || !error.is_instance("oletools.olevba", "FileOpenError")
+                {
                     failure = Some(format!("olevba failed: {}", error.str_or_name()));
                 }
                 if is_office_extension(path) {
@@ -680,6 +688,30 @@ mod tests {
         assert_eq!(result.details.kind, None);
         let zipped = done(olevba("ace3/archive/test.jar", OlevbaSettings::default()));
         assert!(zipped.analyzed.tags.is_empty());
+    }
+
+    /// The warning gives the exception as a traceback names it, with its class's module and name
+    /// as fields of their own; the failure is `str(e)`, as ace3's.
+    #[test]
+    fn an_execution_error_is_logged_with_its_class() {
+        let (outcome, logs) = ace_testkit::capture_logs(|| {
+            olevba("ace-rs/office/garbage.doc", OlevbaSettings::default())
+        });
+        assert!(
+            logs.contains(
+                "olevba execution error error=oletools.olevba.FileOpenError: Failed to open file "
+            ),
+            "{logs}"
+        );
+        assert!(
+            logs.contains(r#"error_module="oletools.olevba" error_kind="FileOpenError""#),
+            "{logs}"
+        );
+        let error = done(outcome).error.expect("a failure");
+        assert!(
+            error.starts_with("olevba failed: Failed to open file "),
+            "{error}"
+        );
     }
 
     #[test]

@@ -5,7 +5,9 @@
 use std::sync::Arc;
 
 use crate::ole::{self, OleFile};
-use crate::py::{PyErr, PyResult, Reader, memory_error, repr_str, unpack_requires};
+use crate::py::{
+    PyErr, PyResult, Reader, binascii_error, memory_error, repr_str, struct_error, unpack_requires,
+};
 use crate::{pyxml, pyzip};
 
 use super::method::{self, AgileInfo, Plain, Stop};
@@ -14,16 +16,20 @@ const CONTENT_TYPES_NS: &str = "http://schemas.openxmlformats.org/package/2006/c
 const PASSWORD_NS: &str = "http://schemas.microsoft.com/office/2006/keyEncryptor/password";
 const NOT_DECRYPTED: &str = "The file could not be decrypted with this password";
 
-fn file_format(message: &str) -> PyErr {
-    PyErr::builtin("FileFormatError", message)
+pub(crate) fn file_format(message: &str) -> PyErr {
+    PyErr::new("msoffcrypto.exceptions", "FileFormatError", message)
 }
 
-fn decryption(message: &str) -> PyErr {
-    PyErr::builtin("DecryptionError", message)
+pub(crate) fn decryption(message: &str) -> PyErr {
+    PyErr::new("msoffcrypto.exceptions", "DecryptionError", message)
 }
 
-fn invalid_key(message: &str) -> PyErr {
-    PyErr::builtin("InvalidKeyError", message)
+pub(crate) fn parse_error(message: &str) -> PyErr {
+    PyErr::new("msoffcrypto.exceptions", "ParseError", message)
+}
+
+pub(crate) fn invalid_key(message: &str) -> PyErr {
+    PyErr::new("msoffcrypto.exceptions", "InvalidKeyError", message)
 }
 
 fn assertion() -> PyErr {
@@ -209,7 +215,7 @@ fn cryptoapi_version(major: u16, minor: u16) -> bool {
 }
 
 /// `base64.b64decode(text)`: anything outside the alphabet is skipped, and padding ends it.
-fn b64decode(text: &str) -> PyResult<Vec<u8>> {
+pub(crate) fn b64decode(text: &str) -> PyResult<Vec<u8>> {
     if !text.is_ascii() {
         return Err(PyErr::builtin(
             "ValueError",
@@ -260,14 +266,11 @@ fn b64decode(text: &str) -> PyResult<Vec<u8>> {
     }
     match quad {
         0 => Ok(out),
-        1 => Err(PyErr::builtin(
-            "Error",
-            format!(
-                "Invalid base64-encoded string: number of data characters ({data_chars}) cannot be \
+        1 => Err(binascii_error(format!(
+            "Invalid base64-encoded string: number of data characters ({data_chars}) cannot be \
                  1 more than a multiple of 4"
-            ),
-        )),
-        _ => Err(PyErr::builtin("Error", "Incorrect padding")),
+        ))),
+        _ => Err(binascii_error("Incorrect padding")),
     }
 }
 
@@ -348,11 +351,11 @@ fn get_attribute<'a>(element: &'a pyxml::Element, name: &str) -> &'a str {
 }
 
 /// `_parseinfo_agile`.
-fn parse_agile(xml: &[u8]) -> PyResult<AgileInfo> {
+pub(crate) fn parse_agile(xml: &[u8]) -> PyResult<AgileInfo> {
     // minidom raises what `ElementTree.fromstring` does, from the same expat
     let root = pyxml::fromstring(xml).map_err(|error| {
-        if error.kind == "ParseError" {
-            PyErr::builtin("ExpatError", error.message)
+        if error.is_instance("xml.etree.ElementTree", "ParseError") {
+            PyErr::new("xml.parsers.expat", "ExpatError", error.message)
         } else {
             error
         }
@@ -465,13 +468,10 @@ struct Fib {
 }
 
 fn unpack_from_short(size: usize, actual: usize) -> PyErr {
-    PyErr::builtin(
-        "error",
-        format!(
-            "unpack_from requires a buffer of at least {size} bytes for unpacking {size} bytes at \
+    struct_error(format!(
+        "unpack_from requires a buffer of at least {size} bytes for unpacking {size} bytes at \
              offset 0 (actual buffer size is {actual})"
-        ),
-    )
+    ))
 }
 
 fn parse_fib(stream: &[u8]) -> PyResult<Fib> {
@@ -845,9 +845,8 @@ fn ppt_decrypt(current_user: &[u8], document: &[u8], key: &Key) -> PyResult<(Vec
         };
         let key_size_i = i64::from(*key_size);
         let block_size = key_size_i * (total.div_euclid(key_size_i) + 1);
-        let block = u32::try_from(id).map_err(|_| {
-            PyErr::builtin("error", "'I' format requires 0 <= number <= 4294967295")
-        })?;
+        let block = u32::try_from(id)
+            .map_err(|_| struct_error("'I' format requires 0 <= number <= 4294967295"))?;
         let plain =
             method::cryptoapi_decrypt(password, salt, *key_size, encrypted, block_size, block)?;
         splice(&mut decrypted, offset as usize, &plain);
@@ -903,7 +902,7 @@ impl OfficeFile {
             let mut ole = OleFile::open(Arc::clone(&data), depth)?;
             if ole.exists("EncryptionInfo") {
                 let stream = ole.read_stream("EncryptionInfo").map_err(|error| {
-                    if error.is_os_error() {
+                    if error.is_instance("builtins", "OSError") {
                         file_format(
                             "Supposed to be an encrypted OOXML file, but no EncryptionInfo stream \
                              found",
@@ -1075,7 +1074,7 @@ impl OfficeFile {
                 stop.check()?;
                 let mut reader = biff_past_bof(workbook)?;
                 let Some(size) = biff_file_pass(&mut reader)? else {
-                    return Err(PyErr::builtin("ParseError", "Record not found"));
+                    return Err(parse_error("Record not found"));
                 };
                 let kind = reader.u16()?;
                 // `read(size - 2)`, and a negative size takes the rest

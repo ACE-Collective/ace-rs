@@ -10,8 +10,9 @@ const BUF_SIZE: usize = 1024;
 /// A VBA storage's largest decompressed size. Python's would be memory.
 const MAX_STORAGE: usize = 256 * 1024 * 1024;
 
-fn unexpected(stream: &str, field: &str, found: &str, expected: &str) -> PyErr {
-    PyErr::builtin(
+pub(crate) fn unexpected(stream: &str, field: &str, found: &str, expected: &str) -> PyErr {
+    PyErr::new(
+        "oletools.ppt_parser",
         "PptUnexpectedData",
         format!(
             "In stream \"{stream}\" for field \"{field}\" found value \"{found}\" but expected {expected}!"

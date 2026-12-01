@@ -31,8 +31,8 @@ const MAX_WRITE_END: u128 = 1 << 40;
 const RECURSION_LIMIT: usize = 1000;
 const LOADING_FRAMES: usize = 6;
 
-fn fatal(message: &str) -> PyErr {
-    PyErr::builtin("OleFileError", message)
+pub(crate) fn fatal(message: &str) -> PyErr {
+    PyErr::new("olefile.olefile", "OleFileError", message)
 }
 
 /// `olefile.isOleFile` of a file-like object: only the magic.
@@ -170,7 +170,8 @@ impl OleFile {
     /// the stack, which decides where a crafted directory hits RecursionError.
     pub fn open(data: Arc<Vec<u8>>, depth: usize) -> PyResult<OleFile> {
         if data.len() < 512 || !has_magic(&data) {
-            return Err(PyErr::builtin(
+            return Err(PyErr::new(
+                "olefile.olefile",
                 "NotOleFileError",
                 "not an OLE2 structured storage file",
             ));
