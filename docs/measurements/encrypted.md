@@ -11,7 +11,7 @@ PLAN.md 7.5 batch 7. `zip_encryption_analyzer`, `rar_encryption_analyzer` and `p
   - RAR4: libunrar's derivation, 2^18 SHA-1 rounds, and the file rar2john picks decrypted, unpacked and its CRC checked; the same 64 MiB limit on rar2john's hash makes a file over about 32 MiB `rar2john did not finish`.
   - RAR5: PBKDF2-HMAC-SHA256, 2^lg2count rounds, which the archive sets: 15 as RAR writes it, and up to 23 here, since rar2john refuses 24. With encrypted headers it is libunrar's. With encrypted files it is the `pbkdf2` crate's, once per salt for every file's check value, as John does (`rar::crack_rar5`); rar gives the files of one run one salt, and an archive crafted with a salt per file costs a derivation per file, like zip AES entries.
   - PDF: MD5 and RC4 for revisions 2 to 4, one SHA-256 for 5, and for 6 the hardened hash, 64 or more rounds of AES and SHA-2 on under 3 KB.
-- **How long in all.** Each module stops trying 10 s before its timeout, leaving that for extracting or decrypting, and its result is then ace3's when John is stopped: no password. zip and PDF have 120 s, RAR 300 s; each has 2,048 MB.
+- **How long in all.** Each module stops trying 10 s before its timeout, leaving that for extracting or decrypting, and its result is then ace3's when John is stopped: no password, with a WARN record that it reached the deadline. zip and PDF have 120 s, RAR 300 s; each has 2,048 MB.
 
 ## Crafted files
 

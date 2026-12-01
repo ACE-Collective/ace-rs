@@ -50,8 +50,8 @@ use ace_sdk::takes::{Condition, Takes, TypeFact, TypeTest};
 use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, Resources, TaskContext};
 
 use crate::{
-    ArchiveSettings, Carried, DIRECTIVE_EXTRACT_URLS, MAX_OUTPUT_BYTES, as_john_shows, carried,
-    cracking_deadline, decrypted_detection, summarize,
+    ArchiveSettings, Carried, Cracked, DIRECTIVE_EXTRACT_URLS, MAX_OUTPUT_BYTES, as_john_shows,
+    carried, cracking_deadline, decrypted_detection, summarize,
 };
 
 /// The module's manifest.
@@ -540,11 +540,12 @@ const RAR5_PLAINTEXT_LENGTH: usize = 32;
 /// of those no longer than `RAR5_PLAINTEXT_LENGTH`.
 /// The answer is the last cracked line's, which ace3 reads from `john --show`. A candidate is
 /// derived once for each salt and iteration count, which rar gives every file of one run.
-fn crack_rar5(lines: &[Rar5Line], candidates: &[String], deadline: Instant) -> Option<String> {
+fn crack_rar5(lines: &[Rar5Line], candidates: &[String], deadline: Instant) -> Cracked {
     let mut cracked: Vec<Option<&String>> = vec![None; lines.len()];
-    for candidate in candidates
+    for (tried, candidate) in candidates
         .iter()
         .filter(|c| c.len() <= RAR5_PLAINTEXT_LENGTH)
+        .enumerate()
     {
         if cracked.iter().all(Option::is_some) {
             break;
@@ -559,7 +560,10 @@ fn crack_rar5(lines: &[Rar5Line], candidates: &[String], deadline: Instant) -> O
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     // an archive crafted with a salt for each of many files costs a derivation each
                     if Instant::now() >= deadline {
-                        return None;
+                        return Cracked::DeadlineReached {
+                            hashes: lines.len(),
+                            tried,
+                        };
                     }
                     *entry.insert(rar5_check(candidate.as_bytes(), &line.salt, line.lg2_count))
                 }
@@ -569,7 +573,10 @@ fn crack_rar5(lines: &[Rar5Line], candidates: &[String], deadline: Instant) -> O
             }
         }
     }
-    cracked.into_iter().rev().flatten().next().cloned()
+    match cracked.into_iter().rev().flatten().next() {
+        Some(password) => Cracked::Matched(password.clone()),
+        None => Cracked::Exhausted,
+    }
 }
 
 /// RAR4's signature, as rar2john and rarfile look for it.
@@ -666,9 +673,9 @@ fn rar4_file_opens(path: &Path, index: usize, password: &str) -> bool {
     }
 }
 
-/// The password ace3 would read from John's answer, or None: the candidates in order, until
+/// The password ace3 would read from John's answer, if any: the candidates in order, until
 /// `deadline`.
-pub fn crack(path: &Path, hash: &Hash, candidates: &[String], deadline: Instant) -> Option<String> {
+pub fn crack(path: &Path, hash: &Hash, candidates: &[String], deadline: Instant) -> Cracked {
     match hash {
         Hash::Rar5(lines) => crack_rar5(lines, candidates, deadline),
         Hash::Headers => first_that_opens(candidates, deadline, |p| headers_open(path, p)),
@@ -678,21 +685,21 @@ pub fn crack(path: &Path, hash: &Hash, candidates: &[String], deadline: Instant)
     }
 }
 
-/// The first candidate libunrar opens with, until `deadline`.
+/// The first candidate libunrar opens with, until `deadline`: one hash, a file or the headers.
 fn first_that_opens(
     candidates: &[String],
     deadline: Instant,
     opens: impl Fn(&str) -> bool,
-) -> Option<String> {
-    for candidate in candidates {
+) -> Cracked {
+    for (tried, candidate) in candidates.iter().enumerate() {
         if Instant::now() >= deadline {
-            return None;
+            return Cracked::DeadlineReached { hashes: 1, tried };
         }
         if opens(candidate) {
-            return Some(candidate.clone());
+            return Cracked::Matched(candidate.clone());
         }
     }
-    None
+    Cracked::Exhausted
 }
 
 /// `unrar x -y -kb`: every file, where unrar writes it, or None when one doesn't extract, for which
@@ -795,7 +802,8 @@ impl Parser for RarEncryptionAnalyzer {
                 details.email = true;
                 details.email_body = Some(text);
                 if !words.is_empty() {
-                    let found = crack(&file.local_path, &hash, &words, cracking_deadline(ctx));
+                    let found = crack(&file.local_path, &hash, &words, cracking_deadline(ctx))
+                        .password(Self::NAME, file.path.as_str(), words.len());
                     details.password = found.map(|p| as_john_shows(&p).to_owned());
                 }
                 details.word_list = words;
@@ -850,11 +858,15 @@ mod tests {
             let later = Instant::now() + Duration::from_secs(60);
             let candidates = ["Wr0ngOne".to_owned(), password.to_owned()];
             assert_eq!(
-                crack(&path, &hash, &candidates, later).as_deref(),
+                crack(&path, &hash, &candidates, later).matched(),
                 Some(password),
                 "{name}"
             );
-            assert_eq!(crack(&path, &hash, &candidates[..1], later), None, "{name}");
+            assert_eq!(
+                crack(&path, &hash, &candidates[..1], later),
+                Cracked::Exhausted,
+                "{name}"
+            );
         }
     }
 
@@ -1082,7 +1094,7 @@ mod tests {
         );
         let later = Instant::now() + Duration::from_secs(60);
         let found = crack(&path, &hash, &["Rar5Pass".to_owned()], later);
-        assert_eq!(found.as_deref(), Some("Rar5Pass"));
+        assert_eq!(found.matched(), Some("Rar5Pass"));
     }
 
     /// rarfile opens an encrypted RAR appended to an image, but rar2john looks past the start only
@@ -1116,7 +1128,7 @@ mod tests {
         assert_eq!(hash, Hash::Rar4 { index: 1 });
         let later = Instant::now() + Duration::from_secs(60);
         let found = crack(&path, &hash, &["Rar4Pass".to_owned()], later);
-        assert_eq!(found.as_deref(), Some("Rar4Pass"));
+        assert_eq!(found.matched(), Some("Rar4Pass"));
     }
 
     /// After an `MZ`, rar2john looks for RAR4's signature first, through the whole file, and for
@@ -1157,7 +1169,7 @@ mod tests {
             (&["Wr0ngOne"], None),
         ] {
             assert_eq!(
-                crack(&path, &hash, &words(candidates), later).as_deref(),
+                crack(&path, &hash, &words(candidates), later).matched(),
                 password,
                 "{candidates:?}"
             );
@@ -1363,16 +1375,16 @@ mod tests {
         assert_ne!(first.salt, second.salt);
         let lines = [first, second];
         assert_eq!(
-            crack_rar5(&lines, &words(&["Rar5Pass", "Rar5Sold"]), later()).as_deref(),
+            crack_rar5(&lines, &words(&["Rar5Pass", "Rar5Sold"]), later()).matched(),
             Some("Rar5Sold")
         );
         assert_eq!(
-            crack_rar5(&lines, &words(&["Rar5Pass"]), later()).as_deref(),
+            crack_rar5(&lines, &words(&["Rar5Pass"]), later()).matched(),
             Some("Rar5Pass")
         );
         // the first candidate is derived on each salt, and cracks the second line
         assert_eq!(
-            crack_rar5(&lines, &words(&["Rar5Sold", "Rar5Pass"]), later()).as_deref(),
+            crack_rar5(&lines, &words(&["Rar5Sold", "Rar5Pass"]), later()).matched(),
             Some("Rar5Sold")
         );
     }
@@ -1389,7 +1401,7 @@ mod tests {
                 check: rar5_check(password.as_bytes(), &salt, 0),
             };
             let found = crack_rar5(&[line], std::slice::from_ref(&password), later());
-            assert_eq!(found.is_some(), cracks, "{}", password.len());
+            assert_eq!(found.matched().is_some(), cracks, "{}", password.len());
         }
     }
 
@@ -1421,7 +1433,7 @@ mod tests {
                 }
             }));
             ours.push(per_candidate(&|| {
-                assert_eq!(crack_rar5(&lines, &candidates, later()), None);
+                assert_eq!(crack_rar5(&lines, &candidates, later()), Cracked::Exhausted);
             }));
         }
         for (name, mut times) in [("libunrar", libunrar), ("crack_rar5", ours)] {
@@ -1436,13 +1448,34 @@ mod tests {
         }
     }
 
+    /// The task's deadline reaches the hashing too, so a RAR5's cracking past it is shown here,
+    /// with a deadline the hashing doesn't share: rar5.rar's two files are two lines.
     #[test]
-    fn no_rar5_candidate_is_tried_past_the_deadline() {
+    fn no_rar5_candidate_is_tried_past_the_deadline_and_that_is_logged() {
         let path = fixture("rar5.rar");
         let hash = hash(&path, later()).expect("a RAR").expect("a hash");
+        let candidates = words(&["Rar5Pass", "Wr0ngOne"]);
+        let cracked = crack(&path, &hash, &candidates, Instant::now());
         assert_eq!(
-            crack(&path, &hash, &words(&["Rar5Pass"]), Instant::now()),
-            None
+            cracked,
+            Cracked::DeadlineReached {
+                hashes: 2,
+                tried: 0
+            }
+        );
+        let (password, logs) = ace_testkit::capture_logs(|| {
+            cracked.password(RarEncryptionAnalyzer::NAME, "invoice.rar", candidates.len())
+        });
+        assert_eq!(password, None);
+        crate::testing::assert_one_deadline_warning(
+            &logs,
+            &[
+                "module=\"rar_encryption_analyzer\"",
+                "path=\"invoice.rar\"",
+                "hashes=2",
+                "candidates=2",
+                "tried=0",
+            ],
         );
     }
 
@@ -1459,7 +1492,7 @@ mod tests {
             (&["FirstPw1"], None),
         ] {
             assert_eq!(
-                crack(&path, &hash, &words(candidates), later).as_deref(),
+                crack(&path, &hash, &words(candidates), later).matched(),
                 password,
                 "{candidates:?}"
             );
@@ -1470,17 +1503,8 @@ mod tests {
     /// it keeps the password, with unrar's failure as the error.
     #[test]
     fn a_rar5_whose_files_have_two_passwords_keeps_the_password_and_adds_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let body = dir.path().join("email_body.0");
-        std::fs::write(&body, "Use SecondPw2 to open it\n").unwrap();
-        let harness = ace_testkit::Harness::<RarEncryptionAnalyzer>::new()
-            .unwrap()
-            .carrying_email(ace_sdk::CarryingEmail::Parts(vec![
-                ace_sdk::EmailBodyPart {
-                    path: body,
-                    html: false,
-                },
-            ]));
+        let (harness, _dir) =
+            crate::testing::emailed::<RarEncryptionAnalyzer>("Use SecondPw2 to open it\n");
         let file = harness
             .file("invoice.rar", fixture("rar5_two_passwords.rar"), &[])
             .unwrap();
@@ -1499,5 +1523,38 @@ mod tests {
     fn a_rar_with_no_password_isnt_one() {
         let path = ace_testkit::samples_dir().join("ace3/archive/test.r07");
         assert_eq!(hash(&path, later()), None);
+    }
+
+    /// At the deadline the result is ace3's when John is stopped, no password and no error, and a
+    /// WARN says why. A RAR4 is one hash, the file rar2john picks.
+    #[test]
+    fn the_deadline_reached_by_a_rar4_is_logged_and_the_result_has_no_password() {
+        let (harness, _dir) = crate::testing::emailed::<RarEncryptionAnalyzer>("Rar4Pass\n");
+        let harness = harness.timeout(Duration::ZERO);
+        let file = harness
+            .file("invoice.rar", fixture("rar4.rar"), &[])
+            .expect("a file");
+        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(file));
+        let Outcome::Done(result) = outcome.expect("runs") else {
+            panic!("not done");
+        };
+        assert_eq!(result.details.password, None);
+        assert_eq!(result.error, None);
+        assert!(result.files.is_empty());
+        assert_eq!(
+            result.summary.as_deref(),
+            Some("Rar Encryption Analysis: password not available")
+        );
+        // the word and its 14 substrings of 4 to 7 characters
+        crate::testing::assert_one_deadline_warning(
+            &logs,
+            &[
+                "module=\"rar_encryption_analyzer\"",
+                "path=\"invoice.rar\"",
+                "hashes=1",
+                "candidates=15",
+                "tried=0",
+            ],
+        );
     }
 }

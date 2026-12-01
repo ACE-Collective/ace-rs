@@ -17,7 +17,8 @@
 //! Bounds: at most `list_limit` candidates (5,000), each costing what the format's key derivation
 //! costs, which the file fixes or caps (`docs/measurements/encrypted.md`). The candidates stop when
 //! what's left of the task is what extracting needs, and the result is ace3's when John is stopped:
-//! no password.
+//! no password. ace3 logs a warning when it stops John, and each module logs one too
+//! (`ace_mod_msoffice::Cracked::password`), so the deadline doesn't read as no candidate matching.
 
 pub mod pdf;
 pub mod rar;
@@ -31,6 +32,7 @@ use ace_sdk::{CarryingEmail, ModuleError, TaskContext};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use ace_mod_msoffice::Cracked;
 pub use pdf::PdfEncryptionAnalyzer;
 pub use rar::RarEncryptionAnalyzer;
 pub use zip::ZipEncryptionAnalyzer;
@@ -180,6 +182,45 @@ pub(crate) fn summarize(
         return format!("{name}: word list could not be created from email");
     }
     format!("{name}: password not available")
+}
+
+/// What the modules' tests share.
+#[cfg(test)]
+pub(crate) mod testing {
+    use ace_sdk::{CarryingEmail, EmailBodyPart, Parser};
+    use ace_testkit::Harness;
+
+    /// A harness whose file came in an email with `body` as its one text part. The directory holds
+    /// the part, and goes when it drops.
+    pub(crate) fn emailed<M: Parser>(body: &str) -> (Harness<M>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("email_body.0");
+        std::fs::write(&path, body).expect("written");
+        let harness = Harness::<M>::new()
+            .expect("a harness")
+            .carrying_email(CarryingEmail::Parts(vec![EmailBodyPart {
+                path,
+                html: false,
+            }]));
+        (harness, dir)
+    }
+
+    /// The lines of `logs` that say the candidates stopped at the deadline.
+    pub(crate) fn deadline_records(logs: &str) -> Vec<&str> {
+        logs.lines()
+            .filter(|line| line.contains("reached the task's deadline"))
+            .collect()
+    }
+
+    /// Checks that `logs` has one record of the deadline reached, a WARN with these fields.
+    pub(crate) fn assert_one_deadline_warning(logs: &str, fields: &[&str]) {
+        let records = deadline_records(logs);
+        assert_eq!(records.len(), 1, "{logs}");
+        assert!(records[0].contains(" WARN "), "{logs}");
+        for field in fields {
+            assert!(records[0].contains(field), "no {field} in {}", records[0]);
+        }
+    }
 }
 
 #[cfg(test)]

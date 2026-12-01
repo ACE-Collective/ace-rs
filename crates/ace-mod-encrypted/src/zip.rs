@@ -29,8 +29,8 @@ use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, Resources, TaskCon
 use zip::extra_fields::ExtraField;
 
 use crate::{
-    ArchiveSettings, Carried, DIRECTIVE_EXTRACT_URLS, MAX_OUTPUT_BYTES, as_john_shows, carried,
-    cracking_deadline, decrypted_detection, summarize,
+    ArchiveSettings, Carried, Cracked, DIRECTIVE_EXTRACT_URLS, MAX_OUTPUT_BYTES, as_john_shows,
+    carried, cracking_deadline, decrypted_detection, summarize,
 };
 
 /// The module's manifest.
@@ -172,45 +172,53 @@ fn checks<R: Read + io::Seek>(
     archive.by_index_decrypt(index, password).is_ok()
 }
 
-/// The password ace3 would read from John's answer, or None: the candidates in order, until
+/// The password ace3 would read from John's answer, if any: the candidates in order, until
 /// `deadline`.
 pub fn crack<R: Read + io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     hashes: &Hashes,
     candidates: &[String],
     deadline: Instant,
-) -> Option<String> {
+) -> Cracked {
     match hashes {
         Hashes::ZipCrypto(entries) => {
-            let (&smallest, others) = entries.split_first()?;
-            for candidate in candidates {
+            let Some((&smallest, others)) = entries.split_first() else {
+                return Cracked::Exhausted;
+            };
+            for (tried, candidate) in candidates.iter().enumerate() {
                 if Instant::now() >= deadline {
-                    return None;
+                    // the entries make one hash
+                    return Cracked::DeadlineReached { hashes: 1, tried };
                 }
                 let password = candidate.as_bytes();
                 if others.iter().all(|&i| checks(archive, i, password))
                     && opens(archive, smallest, password)
                 {
-                    return Some(candidate.clone());
+                    return Cracked::Matched(candidate.clone());
                 }
             }
-            None
+            Cracked::Exhausted
         }
         Hashes::Aes(entries) => {
             // crack_password keeps the last line of John's --show that names the file, which is the
             // last entry John cracked, so the entries are tried from the last: the first that opens
             // gives the answer, and when they share a password one entry's work is all of it
+            let mut tried = 0;
             for &index in entries.iter().rev() {
                 for candidate in candidates {
                     if Instant::now() >= deadline {
-                        return None;
+                        return Cracked::DeadlineReached {
+                            hashes: entries.len(),
+                            tried,
+                        };
                     }
                     if opens(archive, index, candidate.as_bytes()) {
-                        return Some(candidate.clone());
+                        return Cracked::Matched(candidate.clone());
                     }
+                    tried += 1;
                 }
             }
-            None
+            Cracked::Exhausted
         }
     }
 }
@@ -334,7 +342,8 @@ impl Parser for ZipEncryptionAnalyzer {
                 details.email = true;
                 details.email_body = Some(text);
                 if !words.is_empty() {
-                    let found = crack(&mut archive, &hashes, &words, cracking_deadline(ctx));
+                    let found = crack(&mut archive, &hashes, &words, cracking_deadline(ctx))
+                        .password(Self::NAME, file.path.as_str(), words.len());
                     details.password = found.map(|p| as_john_shows(&p).to_owned());
                 }
                 details.word_list = words;
@@ -430,13 +439,13 @@ mod tests {
             let hashes = hashes(&mut archive).expect("hashes");
             let candidates = words(&["wrong", "Wr0ngOne", password, "after"]);
             assert_eq!(
-                crack(&mut archive, &hashes, &candidates, later()).as_deref(),
+                crack(&mut archive, &hashes, &candidates, later()).matched(),
                 Some(password),
                 "{name}"
             );
             assert_eq!(
                 crack(&mut archive, &hashes, &words(&["nope"]), later()),
-                None
+                Cracked::Exhausted
             );
         }
     }
@@ -447,7 +456,7 @@ mod tests {
         let hashes = hashes(&mut archive).expect("hashes");
         let candidates = words(&["SecondPw2", "FirstPw1"]);
         assert_eq!(
-            crack(&mut archive, &hashes, &candidates, later()).as_deref(),
+            crack(&mut archive, &hashes, &candidates, later()).matched(),
             Some("SecondPw2")
         );
     }
@@ -458,7 +467,74 @@ mod tests {
         let hashes = hashes(&mut archive).expect("hashes");
         assert_eq!(
             crack(&mut archive, &hashes, &words(&["Secr3tPw"]), Instant::now()),
-            None
+            Cracked::DeadlineReached {
+                hashes: 1,
+                tried: 0
+            }
         );
+    }
+
+    /// Each AES entry is a hash of its own: aes256.zip's two entries are two.
+    #[test]
+    fn nothing_is_tried_past_the_deadline_on_aes_entries() {
+        let mut archive = fixture("aes256.zip");
+        let hashes = hashes(&mut archive).expect("hashes");
+        assert_eq!(
+            crack(&mut archive, &hashes, &words(&["Aes256Pw"]), Instant::now()),
+            Cracked::DeadlineReached {
+                hashes: 2,
+                tried: 0
+            }
+        );
+    }
+
+    /// At the deadline the result is ace3's when John is stopped, no password and no error, and a
+    /// WARN says why. zipcrypto.zip's two ZipCrypto entries make one hash.
+    #[test]
+    fn the_deadline_reached_is_logged_and_the_result_has_no_password() {
+        let (harness, _dir) = crate::testing::emailed::<ZipEncryptionAnalyzer>("Secr3tPw\n");
+        let harness = harness.timeout(Duration::ZERO);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/ace3/dumps/fixtures/encrypted/zip/zipcrypto.zip");
+        let file = harness.file("invoice.zip", &path, &[]).expect("a file");
+        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(file));
+        let Outcome::Done(result) = outcome.expect("runs") else {
+            panic!("not done");
+        };
+        assert_eq!(result.details.password, None);
+        assert_eq!(result.error, None);
+        assert_eq!(
+            result.summary.as_deref(),
+            Some("Zip Encryption Analysis: password not available")
+        );
+        crate::testing::assert_one_deadline_warning(
+            &logs,
+            &[
+                "module=\"zip_encryption_analyzer\"",
+                "path=\"invoice.zip\"",
+                "hashes=1",
+                // the word and its 14 substrings of 4 to 7 characters
+                "candidates=15",
+                "tried=0",
+            ],
+        );
+    }
+
+    /// Candidates that run out before the deadline are no password, and nothing is logged as a
+    /// warning.
+    #[test]
+    fn a_list_tried_to_its_end_logs_no_warning() {
+        let (harness, _dir) = crate::testing::emailed::<ZipEncryptionAnalyzer>("Wr0ngOne\n");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/ace3/dumps/fixtures/encrypted/zip/zipcrypto.zip");
+        let file = harness.file("invoice.zip", &path, &[]).expect("a file");
+        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(file));
+        let Outcome::Done(result) = outcome.expect("runs") else {
+            panic!("not done");
+        };
+        assert_eq!(result.details.password, None);
+        assert_eq!(result.details.word_list.len(), 15);
+        assert!(!logs.contains(" WARN "), "{logs}");
+        assert!(crate::testing::deadline_records(&logs).is_empty(), "{logs}");
     }
 }

@@ -25,7 +25,9 @@ use md5::{Digest, Md5};
 use rc4::{KeyInit, Rc4};
 use sha2::{Sha256, Sha384, Sha512};
 
-use crate::{Carried, PdfSettings, carried, cracking_deadline, decrypted_detection, summarize};
+use crate::{
+    Carried, Cracked, PdfSettings, carried, cracking_deadline, decrypted_detection, summarize,
+};
 use ace_sdk::takes::{Condition, Takes, TypeFact};
 
 /// The module's manifest.
@@ -228,16 +230,16 @@ pub fn john_user_password(hash: &Hash, password: &[u8]) -> bool {
 }
 
 /// The candidate John would find, in order, until `deadline`.
-pub fn crack(hash: &Hash, candidates: &[String], deadline: Instant) -> Option<String> {
-    for candidate in candidates {
+pub fn crack(hash: &Hash, candidates: &[String], deadline: Instant) -> Cracked {
+    for (tried, candidate) in candidates.iter().enumerate() {
         if Instant::now() >= deadline {
-            return None;
+            return Cracked::DeadlineReached { hashes: 1, tried };
         }
         if john_user_password(hash, candidate.as_bytes()) {
-            return Some(candidate.clone());
+            return Cracked::Matched(candidate.clone());
         }
     }
-    None
+    Cracked::Exhausted
 }
 
 fn summary(details: &PdfEncryptionAnalysis, error: Option<&str>) -> String {
@@ -314,7 +316,8 @@ impl Parser for PdfEncryptionAnalyzer {
                             failure = Some(format!("pdf2john.pl failed: {complaint}\n"));
                         }
                         Ok(hash) => {
-                            details.password = crack(&hash, &words, cracking_deadline(ctx));
+                            details.password = crack(&hash, &words, cracking_deadline(ctx))
+                                .password(Self::NAME, file.path.as_str(), words.len());
                             // none of the candidates was the password: the summary says so,
                             // and since ace3's 1998ca56 it isn't an error
                             if let Some(password) = &details.password {
@@ -383,6 +386,39 @@ mod tests {
             Document::locked(&fixture("owner_only.pdf"))
                 .expect("reads")
                 .is_none()
+        );
+    }
+
+    /// At the deadline the result is ace3's when John is stopped, no password and no error, and a
+    /// WARN says why.
+    #[test]
+    fn the_deadline_reached_is_logged_and_the_result_has_no_password() {
+        let (harness, _dir) = crate::testing::emailed::<PdfEncryptionAnalyzer>("Rc4Forty\n");
+        let harness = harness.timeout(Duration::ZERO);
+        let file = harness
+            .file("invoice.pdf", fixture("rc4_40.pdf"), &[])
+            .expect("a file");
+        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(file));
+        let Outcome::Done(result) = outcome.expect("runs") else {
+            panic!("not done");
+        };
+        assert_eq!(result.details.password, None);
+        assert_eq!(result.error, None);
+        assert!(result.files.is_empty());
+        assert_eq!(
+            result.summary.as_deref(),
+            Some("PDF Encryption Analysis: password not available")
+        );
+        // the word and its 14 substrings of 4 to 7 characters
+        crate::testing::assert_one_deadline_warning(
+            &logs,
+            &[
+                "module=\"pdf_encryption_analyzer\"",
+                "path=\"invoice.pdf\"",
+                "hashes=1",
+                "candidates=15",
+                "tried=0",
+            ],
         );
     }
 }

@@ -232,26 +232,73 @@ pub fn words_from_parts(
     Ok(Ok(Some((body, words))))
 }
 
-/// The password that opens the file, or None when none does. One that breaks the reading of the file
-/// stops it, as John refusing the hash would, and so does `stop`.
+/// Why a module's cracking stopped trying candidates: this module's and `ace-mod-encrypted`'s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cracked {
+    /// This candidate is the password.
+    Matched(String),
+    /// None of the candidates is.
+    Exhausted,
+    /// The deadline came first, after `tried` candidates against `hashes`, the hashes John would
+    /// be given: an Office file's one; a zip's AES entries, or its ZipCrypto entries as one; a
+    /// RAR5's lines; a RAR4's one file or its headers; a PDF's user password. A zip's AES entries
+    /// are cracked one after another, and a candidate counts once for each.
+    DeadlineReached { hashes: usize, tried: usize },
+}
+
+impl Cracked {
+    /// The password matched, if one did.
+    pub fn matched(&self) -> Option<&str> {
+        match self {
+            Cracked::Matched(password) => Some(password),
+            _ => None,
+        }
+    }
+
+    /// The password, if a candidate matched. A deadline reached is no password, as it is in ace3,
+    /// whose `run_sandboxed_tool` stops John with a warning and keeps nothing John found; it is
+    /// logged here so that it doesn't read as no candidate matching.
+    pub fn password(self, module: &str, path: &str, candidates: usize) -> Option<String> {
+        match self {
+            Cracked::Matched(password) => Some(password),
+            Cracked::Exhausted => None,
+            Cracked::DeadlineReached { hashes, tried } => {
+                tracing::warn!(
+                    module,
+                    path,
+                    hashes,
+                    candidates,
+                    tried,
+                    "password cracking reached the task's deadline: no password"
+                );
+                None
+            }
+        }
+    }
+}
+
+/// The password that opens the file, if one does. One that breaks the reading of the file stops it,
+/// as John refusing the hash would, and reads as no candidate matching, as it does in ace3; `stop`
+/// stops it at the deadline.
 pub fn crack<'a>(
     office: &mut OfficeFile,
     passwords: impl Iterator<Item = &'a str>,
     stop: Stop,
-) -> Option<String> {
-    for password in passwords {
+) -> Cracked {
+    for (tried, password) in passwords.enumerate() {
         match office.try_password(password, stop) {
-            Ok(()) => return Some(password.to_owned()),
+            Ok(()) => return Cracked::Matched(password.to_owned()),
             Err(error) if error.kind == "InvalidKeyError" => {}
+            Err(error) if error.kind == OUT_OF_TIME => {
+                return Cracked::DeadlineReached { hashes: 1, tried };
+            }
             Err(error) => {
-                if error.kind != OUT_OF_TIME {
-                    tracing::info!("msoffcrypto's reading stopped: {}", error.message);
-                }
-                return None;
+                tracing::info!("msoffcrypto's reading stopped: {}", error.message);
+                return Cracked::Exhausted;
             }
         }
     }
-    None
+    Cracked::Exhausted
 }
 
 /// The delay of a task whose file may have come in an email that isn't parsed yet, longer each time:
@@ -350,7 +397,8 @@ impl MsofficeEncryption {
                 .copied()
                 .chain(words.iter().map(String::as_str)),
             stop,
-        );
+        )
+        .password(Self::NAME, file.path.as_str(), details.word_list.len());
         // none of the candidates was the password: the summary says so, and since ace3's
         // `1998ca56` it isn't an error
         if details.password.is_none() {
@@ -802,6 +850,48 @@ mod tests {
                 .iter()
                 .any(|word| word == "Secr3tPw")
         );
+    }
+
+    /// At the deadline the result is ace3's when John is stopped, no password and no error, and a
+    /// WARN says why.
+    #[test]
+    fn the_deadline_reached_is_logged_and_the_result_has_no_password() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let harness = harness()
+            .carrying_email(body_file(dir.path(), b"Secr3tPw\n"))
+            .timeout(Duration::ZERO);
+        let input = harness
+            .file(
+                "invoice.docx",
+                ace_testkit::samples_dir().join(NO_EMAIL),
+                &[],
+            )
+            .expect("an input");
+        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(input));
+        let result = done(outcome.expect("runs"));
+        assert_eq!(result.details.password, None);
+        assert_eq!(result.error, None);
+        assert!(result.files.is_empty());
+        assert_eq!(
+            result.summary.as_deref(),
+            Some("MSOffice Encryption Analysis: password not available")
+        );
+        let records: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("reached the task's deadline"))
+            .collect();
+        assert_eq!(records.len(), 1, "{logs}");
+        assert!(records[0].contains(" WARN "), "{logs}");
+        // the two default passwords, then the word and its 14 substrings of 4 to 7 characters
+        for field in [
+            "module=\"msoffice_encryption_analyzer\"",
+            "path=\"invoice.docx\"",
+            "hashes=1",
+            "candidates=17",
+            "tried=0",
+        ] {
+            assert!(records[0].contains(field), "no {field} in {}", records[0]);
+        }
     }
 
     #[test]
