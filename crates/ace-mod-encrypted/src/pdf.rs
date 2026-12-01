@@ -26,7 +26,8 @@ use rc4::{KeyInit, Rc4};
 use sha2::{Sha256, Sha384, Sha512};
 
 use crate::{
-    Carried, Cracked, PdfSettings, carried, cracking_deadline, decrypted_detection, summarize,
+    Carried, Cracked, PdfSettings, carried, cracking_deadline, decrypted_detection,
+    first_that_opens, summarize,
 };
 use ace_sdk::takes::{Condition, Takes, TypeFact};
 
@@ -231,15 +232,9 @@ pub fn john_user_password(hash: &Hash, password: &[u8]) -> bool {
 
 /// The candidate John would find, in order, until `deadline`.
 pub fn crack(hash: &Hash, candidates: &[String], deadline: Instant) -> Cracked {
-    for (tried, candidate) in candidates.iter().enumerate() {
-        if Instant::now() >= deadline {
-            return Cracked::DeadlineReached { hashes: 1, tried };
-        }
-        if john_user_password(hash, candidate.as_bytes()) {
-            return Cracked::Matched(candidate.clone());
-        }
-    }
-    Cracked::Exhausted
+    first_that_opens(candidates, deadline, |candidate| {
+        john_user_password(hash, candidate.as_bytes())
+    })
 }
 
 fn summary(details: &PdfEncryptionAnalysis, error: Option<&str>) -> String {

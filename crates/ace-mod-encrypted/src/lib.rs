@@ -144,6 +144,32 @@ pub(crate) fn cracking_deadline<S>(ctx: &TaskContext<S>) -> Instant {
     Instant::now() + ctx.time_left().saturating_sub(AFTER_CRACKING)
 }
 
+/// The first candidate `opens` takes, in order, until `deadline`: the cracking of one hash.
+pub(crate) fn first_that_opens(
+    candidates: &[String],
+    deadline: Instant,
+    opens: impl FnMut(&str) -> bool,
+) -> Cracked {
+    first_that_opens_until(candidates, || Instant::now() >= deadline, opens)
+}
+
+/// `first_that_opens` with the deadline a question, so a test can say when it comes.
+pub(crate) fn first_that_opens_until(
+    candidates: &[String],
+    mut past_deadline: impl FnMut() -> bool,
+    mut opens: impl FnMut(&str) -> bool,
+) -> Cracked {
+    for (tried, candidate) in candidates.iter().enumerate() {
+        if past_deadline() {
+            return Cracked::DeadlineReached { hashes: 1, tried };
+        }
+        if opens(candidate) {
+            return Cracked::Matched(candidate.clone());
+        }
+    }
+    Cracked::Exhausted
+}
+
 /// What ace3 reads as the password from John's `--show` line for a zip or a RAR, whose fields are
 /// split at `:`: the password up to its first `:`.
 pub(crate) fn as_john_shows(password: &str) -> &str {
@@ -187,8 +213,20 @@ pub(crate) fn summarize(
 /// What the modules' tests share.
 #[cfg(test)]
 pub(crate) mod testing {
+    use std::time::{Duration, Instant};
+
     use ace_sdk::{CarryingEmail, EmailBodyPart, Parser};
     use ace_testkit::Harness;
+
+    /// Candidates from string literals.
+    pub(crate) fn words(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    /// A deadline no test reaches.
+    pub(crate) fn later() -> Instant {
+        Instant::now() + Duration::from_secs(60)
+    }
 
     /// A harness whose file came in an email with `body` as its one text part. The directory holds
     /// the part, and goes when it drops.
@@ -226,6 +264,74 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{later, words};
+
+    /// The candidates are checked in order, and the first that opens is the answer.
+    #[test]
+    fn the_first_candidate_that_opens_is_the_password() {
+        let mut checked = Vec::new();
+        let cracked = first_that_opens(&words(&["one", "two", "three"]), later(), |candidate| {
+            checked.push(candidate.to_owned());
+            candidate == "two"
+        });
+        assert_eq!(cracked, Cracked::Matched("two".to_owned()));
+        assert_eq!(checked, ["one", "two"]);
+    }
+
+    #[test]
+    fn a_list_none_of_opens_is_exhausted() {
+        let mut checked = 0;
+        let cracked = first_that_opens(&words(&["one", "two", "three"]), later(), |_| {
+            checked += 1;
+            false
+        });
+        assert_eq!(cracked, Cracked::Exhausted);
+        assert_eq!(checked, 3);
+    }
+
+    #[test]
+    fn nothing_is_checked_past_the_deadline() {
+        let mut checked = 0;
+        let cracked = first_that_opens(&words(&["one", "two"]), Instant::now(), |_| {
+            checked += 1;
+            true
+        });
+        assert_eq!(
+            cracked,
+            Cracked::DeadlineReached {
+                hashes: 1,
+                tried: 0
+            }
+        );
+        assert_eq!(checked, 0);
+    }
+
+    /// The deadline is looked at before each candidate, and `tried` counts those checked before
+    /// it: here the clock passes the deadline after two looks.
+    #[test]
+    fn a_deadline_between_candidates_counts_those_tried() {
+        let mut looks = 0;
+        let mut checked = Vec::new();
+        let cracked = first_that_opens_until(
+            &words(&["one", "two", "three", "four"]),
+            || {
+                looks += 1;
+                looks > 2
+            },
+            |candidate| {
+                checked.push(candidate.to_owned());
+                false
+            },
+        );
+        assert_eq!(
+            cracked,
+            Cracked::DeadlineReached {
+                hashes: 1,
+                tried: 2
+            }
+        );
+        assert_eq!(checked, ["one", "two"]);
+    }
 
     #[test]
     fn john_shows_a_password_up_to_its_colon() {

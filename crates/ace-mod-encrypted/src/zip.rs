@@ -30,7 +30,7 @@ use zip::extra_fields::ExtraField;
 
 use crate::{
     ArchiveSettings, Carried, Cracked, DIRECTIVE_EXTRACT_URLS, MAX_OUTPUT_BYTES, as_john_shows,
-    carried, cracking_deadline, decrypted_detection, summarize,
+    carried, cracking_deadline, decrypted_detection, first_that_opens_until, summarize,
 };
 
 /// The module's manifest.
@@ -180,24 +180,28 @@ pub fn crack<R: Read + io::Seek>(
     candidates: &[String],
     deadline: Instant,
 ) -> Cracked {
+    crack_until(archive, hashes, candidates, || Instant::now() >= deadline)
+}
+
+/// `crack` with the deadline a question, asked before each candidate on each hash, so a test can
+/// say when it comes.
+fn crack_until<R: Read + io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    hashes: &Hashes,
+    candidates: &[String],
+    mut past_deadline: impl FnMut() -> bool,
+) -> Cracked {
     match hashes {
         Hashes::ZipCrypto(entries) => {
             let Some((&smallest, others)) = entries.split_first() else {
                 return Cracked::Exhausted;
             };
-            for (tried, candidate) in candidates.iter().enumerate() {
-                if Instant::now() >= deadline {
-                    // the entries make one hash
-                    return Cracked::DeadlineReached { hashes: 1, tried };
-                }
+            // the entries make one hash
+            first_that_opens_until(candidates, past_deadline, |candidate| {
                 let password = candidate.as_bytes();
-                if others.iter().all(|&i| checks(archive, i, password))
+                others.iter().all(|&i| checks(archive, i, password))
                     && opens(archive, smallest, password)
-                {
-                    return Cracked::Matched(candidate.clone());
-                }
-            }
-            Cracked::Exhausted
+            })
         }
         Hashes::Aes(entries) => {
             // crack_password keeps the last line of John's --show that names the file, which is the
@@ -205,17 +209,16 @@ pub fn crack<R: Read + io::Seek>(
             // gives the answer, and when they share a password one entry's work is all of it
             let mut tried = 0;
             for &index in entries.iter().rev() {
-                for candidate in candidates {
-                    if Instant::now() >= deadline {
+                let entry = |candidate: &str| opens(archive, index, candidate.as_bytes());
+                match first_that_opens_until(candidates, &mut past_deadline, entry) {
+                    Cracked::Exhausted => tried += candidates.len(),
+                    Cracked::DeadlineReached { tried: this, .. } => {
                         return Cracked::DeadlineReached {
                             hashes: entries.len(),
-                            tried,
+                            tried: tried + this,
                         };
                     }
-                    if opens(archive, index, candidate.as_bytes()) {
-                        return Cracked::Matched(candidate.clone());
-                    }
-                    tried += 1;
+                    matched => return matched,
                 }
             }
             Cracked::Exhausted
@@ -372,6 +375,7 @@ impl Parser for ZipEncryptionAnalyzer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{later, words};
 
     #[test]
     fn only_a_zip_file_is_taken() {
@@ -400,14 +404,6 @@ mod tests {
             .join("../../tools/ace3/dumps/fixtures/encrypted/zip")
             .join(name);
         encrypted_zip(&path).expect("an encrypted zip")
-    }
-
-    fn words(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| (*w).to_owned()).collect()
-    }
-
-    fn later() -> Instant {
-        Instant::now() + Duration::from_secs(60)
     }
 
     #[test]
@@ -470,6 +466,38 @@ mod tests {
             Cracked::DeadlineReached {
                 hashes: 1,
                 tried: 0
+            }
+        );
+    }
+
+    /// The entries are tried from the last: when the list runs out on two_passwords.zip's last
+    /// entry, the one before it is tried, and FirstPw1 opens it.
+    #[test]
+    fn an_aes_list_run_out_on_the_last_entry_goes_on_to_the_one_before() {
+        let mut archive = fixture("two_passwords.zip");
+        let hashes = hashes(&mut archive).expect("hashes");
+        assert_eq!(
+            crack(&mut archive, &hashes, &words(&["FirstPw1"]), later()),
+            Cracked::Matched("FirstPw1".to_owned())
+        );
+    }
+
+    /// `tried` counts a candidate once for each AES entry it was checked on: the clock passes the
+    /// deadline on its fourth look, after both candidates on the last entry and one on the first.
+    #[test]
+    fn the_candidates_tried_on_aes_entries_add_up_to_the_deadline() {
+        let mut archive = fixture("aes256.zip");
+        let hashes = hashes(&mut archive).expect("hashes");
+        let mut looks = 0;
+        let cracked = crack_until(&mut archive, &hashes, &words(&["a", "b"]), || {
+            looks += 1;
+            looks > 3
+        });
+        assert_eq!(
+            cracked,
+            Cracked::DeadlineReached {
+                hashes: 2,
+                tried: 3
             }
         );
     }

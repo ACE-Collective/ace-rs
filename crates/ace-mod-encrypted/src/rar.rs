@@ -51,7 +51,7 @@ use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, Resources, TaskCon
 
 use crate::{
     ArchiveSettings, Carried, Cracked, DIRECTIVE_EXTRACT_URLS, MAX_OUTPUT_BYTES, as_john_shows,
-    carried, cracking_deadline, decrypted_detection, summarize,
+    carried, cracking_deadline, decrypted_detection, first_that_opens, summarize,
 };
 
 /// The module's manifest.
@@ -685,23 +685,6 @@ pub fn crack(path: &Path, hash: &Hash, candidates: &[String], deadline: Instant)
     }
 }
 
-/// The first candidate libunrar opens with, until `deadline`: one hash, a file or the headers.
-fn first_that_opens(
-    candidates: &[String],
-    deadline: Instant,
-    opens: impl Fn(&str) -> bool,
-) -> Cracked {
-    for (tried, candidate) in candidates.iter().enumerate() {
-        if Instant::now() >= deadline {
-            return Cracked::DeadlineReached { hashes: 1, tried };
-        }
-        if opens(candidate) {
-            return Cracked::Matched(candidate.clone());
-        }
-    }
-    Cracked::Exhausted
-}
-
 /// `unrar x -y -kb`: every file, where unrar writes it, or None when one doesn't extract, for which
 /// unrar exits with an error and ace3 adds nothing.
 fn extract_all(
@@ -832,10 +815,7 @@ impl Parser for RarEncryptionAnalyzer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn later() -> Instant {
-        Instant::now() + Duration::from_secs(60)
-    }
+    use crate::testing::{later, words};
 
     fn fixture(name: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -855,7 +835,7 @@ mod tests {
         ] {
             let path = fixture(name);
             let hash = hash(&path, later()).expect("a RAR").expect("a hash");
-            let later = Instant::now() + Duration::from_secs(60);
+            let later = later();
             let candidates = ["Wr0ngOne".to_owned(), password.to_owned()];
             assert_eq!(
                 crack(&path, &hash, &candidates, later).matched(),
@@ -1092,7 +1072,7 @@ mod tests {
             matches!(hash, Hash::Rar5(ref lines) if lines.len() == 2),
             "{hash:?}"
         );
-        let later = Instant::now() + Duration::from_secs(60);
+        let later = later();
         let found = crack(&path, &hash, &["Rar5Pass".to_owned()], later);
         assert_eq!(found.matched(), Some("Rar5Pass"));
     }
@@ -1126,7 +1106,7 @@ mod tests {
         std::fs::write(&path, after(b"MZ\x90\x00\x03\x00", 0, 300_000, &rar4)).unwrap();
         let hash = hash(&path, later()).expect("a RAR").expect("a hash");
         assert_eq!(hash, Hash::Rar4 { index: 1 });
-        let later = Instant::now() + Duration::from_secs(60);
+        let later = later();
         let found = crack(&path, &hash, &["Rar4Pass".to_owned()], later);
         assert_eq!(found.matched(), Some("Rar4Pass"));
     }
@@ -1148,10 +1128,6 @@ mod tests {
         );
     }
 
-    fn words(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| (*w).to_owned()).collect()
-    }
-
     /// rar2john writes a line for each of a RAR5's encrypted files, John cracks each it can, and
     /// crack_password keeps the last line that names the file: the later file's password whenever it
     /// is among the candidates, in whatever order, as ace3's rar2john and John gave on this fixture
@@ -1160,7 +1136,7 @@ mod tests {
     fn of_a_rar5s_files_the_last_cracked_ones_password_is_kept() {
         let path = fixture("rar5_two_passwords.rar");
         let hash = hash(&path, later()).expect("a RAR").expect("a hash");
-        let later = Instant::now() + Duration::from_secs(60);
+        let later = later();
         for (candidates, password) in [
             (&["Wr0ngOne", "SecondPw2"][..], Some("SecondPw2")),
             (&["FirstPw1", "SecondPw2"], Some("SecondPw2")),
@@ -1485,7 +1461,7 @@ mod tests {
     fn of_a_rar4s_files_only_the_one_rar2john_picks_is_cracked() {
         let path = fixture("rar4_two_passwords.rar");
         let hash = hash(&path, later()).expect("a RAR").expect("a hash");
-        let later = Instant::now() + Duration::from_secs(60);
+        let later = later();
         for (candidates, password) in [
             (&["Wr0ngOne", "SecondPw2"][..], Some("SecondPw2")),
             (&["FirstPw1", "SecondPw2"], Some("SecondPw2")),
