@@ -3,12 +3,12 @@
 
 Issue #10, docs/measurements/task-cost.md.
 
-It runs `ace compare --jobs 1` RUNS times over a fixed set of small samples, with the core and the
-pools logging their lease timing events (`ACE_RS_LOG=info,ace_lease=debug`), and keeps for each run
-the report, the logs of the core and the pools since the run started, every task row of the run's
-roots (`queue.tasks`: run_seconds, analyze_seconds, cpu_seconds) and each container's cgroup CPU
-before and after, under target/task-cost/LABEL/run-N. Then it prints, for each class of task, the
-median and range of each stage over the runs.
+It runs `ace compare --jobs 1` (or --jobs J) RUNS times over a fixed set of small samples, with the
+core and the pools logging their lease timing events (`ACE_RS_LOG=info,ace_lease=debug`), and keeps
+for each run the report, the logs of the core and the pools since the run started, every task row of
+the run's roots (`queue.tasks`: run_seconds, analyze_seconds, cpu_seconds) and each container's
+cgroup CPU before and after, under target/task-cost/LABEL/run-N. Then it prints, for each class of
+task, the median and range of each stage over the runs.
 
 The stages beyond the lease's (the claim, its decision, the request's round trip) come from the
 temporary instrumentation in tools/task-cost/instrumentation.patch, which marks each stage on the
@@ -32,9 +32,11 @@ figures and the lease's alone. The patch is for a measurement only: apply it, bu
 
 Before it collects it clears target/task-cost/LABEL, builds the core's and every pool's image
 (scanners too) from target/prebuilt with --build, and recreates the core and the pools with one slot
-each and the log filter it needs, whatever the caller's environment says. It refuses to run when a
-pool container's ACE_RS_CONCURRENCY isn't 1, and stops at a run with a failed or absent sample or a
-task not done.
+each, or with --slots N the parser and sandbox pools with N and the others with the harness's own
+counts (16 lookups, 4 scanners), and the log filter it needs, whatever the caller's environment
+says. It refuses to run when a pool container's ACE_RS_CONCURRENCY isn't what it set, and stops at a
+run with a failed or absent sample or a task not done. --jobs J has `ace compare` run J samples at
+once.
 """
 
 import argparse
@@ -91,13 +93,32 @@ def cpu_usage(run):
     return usage
 
 
+# this harness's slots for the pools --slots leaves alone: compose.yaml's defaults when it was
+# written, set here so a change there doesn't change a collection unseen
+OTHER_SLOTS = {"lookups": 16, "scanners": 4}
+
+
+def slots_of(args):
+    """Each pool's slots for this collection: 1 each, or with --slots N, N for the parser and
+    sandbox pools, as tests/e2e/run's pool_slots() gives them, and OTHER_SLOTS for the others."""
+    if not args.slots:
+        return {service: 1 for service in [*POOLS, "scanners"]}
+    return {"parsers": args.slots, "sandbox": args.slots, **OTHER_SLOTS}
+
+
 def collect(args, out):
     samples = args.sample or SAMPLES
     run = e2e()
     run.ENV[run.PREFIX + "LOG"] = "info,ace_lease=debug"
-    # one slot a pool, whatever the caller's environment says (docs/measurements/module-timings.md)
-    for pool in ["PARSERS", "SANDBOX", "LOOKUPS", "SCANNERS"]:
-        run.ENV[f"{run.PREFIX}{pool}_CONCURRENCY"] = "1"
+    expected = slots_of(args)
+    # the slots asked for, whatever the caller's environment says: one a pool by default
+    # (docs/measurements/module-timings.md); with --slots N, N for the parser and sandbox pools with
+    # tests/e2e/run's memory limit for them, and OTHER_SLOTS for the others
+    for service, slots in expected.items():
+        run.ENV[f"{run.PREFIX}{service.upper()}_CONCURRENCY"] = str(slots)
+    if args.slots:
+        for pool in ["PARSERS", "SANDBOX"]:
+            run.ENV[f"{run.PREFIX}{pool}_MEM_LIMIT"] = f"{args.slots}g"
     if args.build:
         # the images from make prebuilt's binaries, as tests/e2e/run's own build makes them
         run.ENV["ACE_RS_PREBUILT"] = "target/prebuilt"
@@ -106,8 +127,8 @@ def collect(args, out):
     for service in [*POOLS, "scanners"]:
         slots = run.compose("exec", "-T", service, "printenv", "ACE_RS_CONCURRENCY",
                             capture=True).strip()
-        if slots != "1":
-            raise SystemExit(f"task-cost: {service} runs {slots} slots, not 1")
+        if slots != str(expected[service]):
+            raise SystemExit(f"task-cost: {service} runs {slots} slots, not {expected[service]}")
     made = run.compose(
         "exec", "-T", "ace", run.ACE_COMMAND, "user", "create-key", f"task-cost-{int(time.time())}",
         "--grant", "alert:create", capture=True,
@@ -133,7 +154,7 @@ def collect(args, out):
             "-v", f"{run.TREES}:/compare/trees:ro",
             "-v", f"{report}:/compare/report",
             "ace", run.ACE_COMMAND, "compare", "--samples", "/compare/samples",
-            "--trees", "/compare/trees", "--report", "/compare/report", "--jobs", "1",
+            "--trees", "/compare/trees", "--report", "/compare/report", "--jobs", str(args.jobs),
         ]
         for sample in samples:
             command += ["--only", sample]
@@ -471,9 +492,18 @@ def main(argv):
                         help="build the core's and the pools' images from target/prebuilt first")
     parser.add_argument("--sample", action="append", metavar="PATH",
                         help="a sample under samples/, in place of the eight; repeat for more")
+    parser.add_argument("--slots", type=int, metavar="N",
+                        help="N slots for the parser and sandbox pools, 16 lookups and 4 scanners, "
+                             "in place of one slot a pool; checked as one is")
+    parser.add_argument("--jobs", type=int, default=1, metavar="J",
+                        help="samples `ace compare` runs at once (default 1)")
     parser.add_argument("--pools-from", metavar="LABEL",
                         help="each module's pool from LABEL's runs, for runs whose logs don't say")
     args = parser.parse_args(argv)
+    if args.slots is not None and args.slots < 1:
+        parser.error("--slots must be at least 1")
+    if args.jobs < 1:
+        parser.error("--jobs must be at least 1")
     out = ROOT / "target" / "task-cost" / args.label
     if not args.analyze:
         # a label's runs are one collection: none of an earlier one's stays to be analyzed with it

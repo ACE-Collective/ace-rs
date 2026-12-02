@@ -1,0 +1,1088 @@
+diff --git a/crates/ace-pool/src/pool.rs b/crates/ace-pool/src/pool.rs
+index 564a8cd7..6b229df4 100644
+--- a/crates/ace-pool/src/pool.rs
++++ b/crates/ace-pool/src/pool.rs
+@@ -1,7 +1,7 @@
+ //! A pool's definition, and the async pool (PLAN.md 2.16): one process that runs many lookups
+ //! at once, up to its concurrency limit, which replaces ace3's `network-semaphore` service.
+ 
+-use std::collections::BTreeSet;
++use std::collections::BTreeMap;
+ use std::future::Future;
+ use std::path::Path;
+ use std::pin::Pin;
+@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
+ use std::time::Duration;
+ 
+ use ace_sdk::wire::LeasedTask;
+-use tokio::sync::Semaphore;
++use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+ use tokio::task::JoinSet;
+ use tokio_util::sync::CancellationToken;
+ use tracing::Instrument;
+@@ -21,7 +21,7 @@ use crate::containment::SandboxProfile;
+ /// lease request, at debug, with its round trip, the slots it had free and the tasks it got.
+ pub const LEASE_TIMING: &str = "ace_lease";
+ use crate::modules::{Modules, ModulesHandle};
+-use crate::run::run_in_process;
++use crate::run::run_in_process_in;
+ 
+ /// What a pool is: the modules it runs, how many tasks it runs at once and what its processes
+ /// may touch. The secrets it resolves are the ones its modules' manifests declare
+@@ -182,13 +182,70 @@ pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+ /// How long one call that gives a lease back at shutdown may take.
+ pub const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
+ 
+-/// Runs one leased task to its end, stopping when the token fires.
++/// Runs one leased task to its end, stopping when the token fires. It calls `Slot::ending` once
++/// the task has run and only its end is left to send, which gives its slot back to the pool.
+ pub type Runner = Arc<
+-    dyn Fn(LeasedTask, CancellationToken) -> Pin<Box<dyn Future<Output = bool> + Send>>
++    dyn Fn(LeasedTask, CancellationToken, Slot) -> Pin<Box<dyn Future<Output = bool> + Send>>
+         + Send
+         + Sync,
+ >;
+ 
++/// A leased task's place in its pool: one of the pool's slots while it runs, then one of its end
++/// permits while its end is being sent (PLAN.md decision 22, amended on 2026-12-02). A pool has as
++/// many end permits as slots.
++pub struct Slot(Option<Pooled>);
++
++struct Pooled {
++    id: i64,
++    slot: Option<OwnedSemaphorePermit>,
++    end: Option<OwnedSemaphorePermit>,
++    ends: Arc<Semaphore>,
++    held: Arc<Mutex<BTreeMap<i64, Phase>>>,
++}
++
++/// Where a task the lease loop holds a lease for is: running in a slot, or its end being sent.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Phase {
++    Running,
++    Ending,
++}
++
++impl Slot {
++    /// The place of a task run outside a pool's lease loop, such as by `test-pool --once`, which
++    /// holds no slot: `ending` does nothing.
++    pub fn outside_a_pool() -> Slot {
++        Slot(None)
++    }
++
++    /// The task has run, and what is left is to send its end: takes one of the pool's end permits,
++    /// waiting while every one is out, and then gives the slot back, so the pool can start the
++    /// next task while the core handles this one's end. The end permit is held until the `Slot`
++    /// drops, when the runner is done with the end. Calling it again does nothing.
++    ///
++    /// The wait is bounded by the ends in flight: each lands, or is given up, within its own
++    /// bounds (`run::deliver`), and gives its permit back.
++    pub async fn ending(&mut self) {
++        let Some(pooled) = &mut self.0 else {
++            return;
++        };
++        if pooled.slot.is_none() {
++            return;
++        }
++        match pooled.ends.clone().acquire_owned().await {
++            Ok(end) => {
++                pooled.end = Some(end);
++                if let Some(phase) = lock(&pooled.held).get_mut(&pooled.id) {
++                    *phase = Phase::Ending;
++                }
++                pooled.slot = None;
++            }
++            // the lease loop never closes the semaphore; were it closed, the task keeps its slot
++            // and sends its end in it, as before decision 22's amendment
++            Err(e) => tracing::error!(task = pooled.id, "no end permit: {e}"),
++        }
++    }
++}
++
+ /// A pool's lease loop: whenever a slot is free it asks the core for as many tasks as it has free
+ /// slots, in one request, and starts each that comes back at once, until `stop` fires. One request
+ /// is in flight at a time.
+@@ -196,20 +253,32 @@ pub type Runner = Arc<
+ /// A lease is a promise the pool can keep. It takes the free slots before it asks and asks for
+ /// that many, so every task it is given has a slot and starts when the answer arrives: none waits
+ /// here behind a task that is running while another replica could run it, and a slow task delays
+-/// none that came with it, since each runs in its own slot. The pool therefore never holds more
+-/// leases than `concurrency`, running tasks and a request's answer together, which is also the
+-/// most a pool that is killed or frozen takes with it; their leases run out and the core's reaper
+-/// queues them again. Slots it asked for and got no task for are free again for the next request.
+-/// A request asks for the slots that are free when it is sent, so one that waits while running
+-/// tasks finish brings no more than it asked for, and the slots freed meanwhile are asked for by
+-/// the next, one round trip later.
++/// none that came with it, since each runs in its own slot. Slots it asked for and got no task for
++/// are free again for the next request. A request asks for the slots that are free when it is
++/// sent, so one that waits while running tasks finish brings no more than it asked for, and the
++/// slots freed meanwhile are asked for by the next, one round trip later.
++///
++/// A task gives its slot back once it has run, before its end is sent (`Slot::ending`), so the
++/// core's handling of the end isn't slot time. The bound (PLAN.md decision 22, amended on
++/// 2026-12-02): the pool has `concurrency` end permits beside its `concurrency` slots, and a task
++/// takes an end permit before it gives its slot back, waiting in its slot while none is free. A
++/// request asks for `concurrency − running` tasks, `running` being the tasks that hold a slot, and
++/// is sent only when, as it is made, fewer than `concurrency` ends are in flight: while every end
++/// permit is out the pool claims nothing, so a slow core slows its claims. So `running ≤
++/// concurrency` and `ends in flight ≤ concurrency`, and the pool holds at most `2 × concurrency`
++/// leases, which is the most a pool that is killed or frozen takes with it; their leases run out
++/// and the core's reaper queues them again. (An end handed over while a request waits for its
++/// answer can bring the ends to `concurrency` with that request's tasks still to come, so the
++/// `2 × concurrency` is reached.)
+ ///
+ /// At `stop` it leases no more, stops the running tasks, which give their leases back, and waits
+-/// up to `grace` for them (PLAN.md 2.21). A task still running then is abandoned and its lease is
+-/// given back here, each call bounded, so shutdown ends by `grace` plus the release calls,
+-/// whatever an upstream does. A request in flight at `stop` is dropped, and the core gives back
+-/// what it had claimed for it, but for a task whose lease it was deciding just then, which comes
+-/// back when its lease runs out (`ace_core::api`'s `InHand`).
++/// up to `grace` for them and for the ends in flight, which go on being sent (PLAN.md 2.21). A
++/// task still running then, or whose end hasn't landed, is abandoned and its lease is given back
++/// here, each call bounded, so shutdown ends by `grace` plus the release calls, whatever an
++/// upstream or the core does; a task whose end was abandoned runs again. A request in flight at
++/// `stop` is dropped, and the core gives back what it had claimed for it, but for a task whose
++/// lease it was deciding just then, which comes back when its lease runs out (`ace_core::api`'s
++/// `InHand`).
+ pub async fn lease_loop(
+     client: &LeaseClient,
+     concurrency: usize,
+@@ -218,10 +287,13 @@ pub async fn lease_loop(
+     stop: CancellationToken,
+     run: Runner,
+ ) -> PoolStats {
+-    let slots = Arc::new(Semaphore::new(concurrency.max(1)));
++    let concurrency = concurrency.max(1);
++    let slots = Arc::new(Semaphore::new(concurrency));
++    // one end in flight a slot at most (decision 22, amended)
++    let ends = Arc::new(Semaphore::new(concurrency));
+     // fires at shutdown; each running task's token is its child
+     let tasks = CancellationToken::new();
+-    let held: Arc<Mutex<BTreeSet<i64>>> = Arc::default();
++    let held: Arc<Mutex<BTreeMap<i64, Phase>>> = Arc::default();
+     let mut running: JoinSet<bool> = JoinSet::new();
+     let mut stats = PoolStats::default();
+     loop {
+@@ -234,6 +306,24 @@ pub async fn lease_loop(
+                 Err(_) => break,
+             },
+         };
++        // no request while every end permit is out: the wait ends when an end lands or is given
++        // up, each within its own bounds (`run::deliver`)
++        if ends.available_permits() == 0 {
++            tracing::debug!(
++                target: LEASE_TIMING,
++                ends_in_flight = concurrency,
++                "every end permit is out; claiming nothing until an end lands"
++            );
++        }
++        let end_free = tokio::select! {
++            biased;
++            () = stop.cancelled() => break,
++            end = ends.acquire() => match end {
++                Ok(end) => end,
++                Err(_) => break,
++            },
++        };
++        drop(end_free);
+         let mut free = vec![first];
+         while let Ok(slot) = slots.clone().try_acquire_owned() {
+             free.push(slot);
+@@ -250,6 +340,7 @@ pub async fn lease_loop(
+         tracing::debug!(
+             target: LEASE_TIMING,
+             free = free.len(),
++            ends_in_flight = concurrency - ends.available_permits(),
+             tasks = leased.as_ref().map_or(0, Vec::len),
+             round_trip_us = u64::try_from(asked.elapsed().as_micros()).unwrap_or(u64::MAX),
+             "a lease request"
+@@ -270,7 +361,7 @@ pub async fn lease_loop(
+                         }
+                         continue;
+                     };
+-                    lock(&held).insert(id);
++                    lock(&held).insert(id, Phase::Running);
+                     // every span of the task's run in this process is a child of this one
+                     let span = tracing::info_span!(
+                         "pool.task",
+@@ -278,11 +369,17 @@ pub async fn lease_loop(
+                         module = %task.module,
+                         root = %task.root,
+                     );
++                    let slot = Slot(Some(Pooled {
++                        id,
++                        slot: Some(slot),
++                        end: None,
++                        ends: ends.clone(),
++                        held: held.clone(),
++                    }));
+                     let (run, token, held) = (run.clone(), tasks.child_token(), held.clone());
+                     running.spawn(
+                         async move {
+-                            let _slot = slot;
+-                            let ended = run(task, token).await;
++                            let ended = run(task, token, slot).await;
+                             lock(&held).remove(&id);
+                             ended
+                         }
+@@ -310,22 +407,30 @@ pub async fn lease_loop(
+             Ok(Some(finished)) => count(&mut stats, finished),
+             Ok(None) => break,
+             Err(_) => {
++                let ending = lock(&held)
++                    .values()
++                    .filter(|phase| **phase == Phase::Ending)
++                    .count();
+                 tracing::warn!(
+                     tasks = running.len(),
+-                    "tasks still running at the shutdown deadline; abandoning them"
++                    ending,
++                    "tasks still running or still sending their ends at the shutdown deadline; \
++                     abandoning them, and each runs again"
+                 );
+                 running.abort_all();
+                 break;
+             }
+         }
+     }
+-    let abandoned: Vec<i64> = lock(&held).iter().copied().collect();
+-    for id in abandoned {
++    let abandoned: Vec<(i64, Phase)> = lock(&held).iter().map(|(id, p)| (*id, *p)).collect();
++    for (id, phase) in abandoned {
+         stats.released_at_deadline += 1;
++        let ending = phase == Phase::Ending;
++        // an end abandoned mid-request may have landed, and then the release is refused
+         match tokio::time::timeout(RELEASE_TIMEOUT, client.release(id)).await {
+-            Ok(Ok(())) => tracing::info!(task = id, "gave the task back"),
+-            Ok(Err(e)) => tracing::warn!(task = id, "giving the task back failed: {e}"),
+-            Err(_) => tracing::warn!(task = id, "giving the task back timed out"),
++            Ok(Ok(())) => tracing::info!(task = id, ending, "gave the task back"),
++            Ok(Err(e)) => tracing::warn!(task = id, ending, "giving the task back failed: {e}"),
++            Err(_) => tracing::warn!(task = id, ending, "giving the task back timed out"),
+         }
+     }
+     stats
+@@ -380,15 +485,15 @@ impl AsyncPool {
+     /// Leases and runs tasks until `stop` fires, then shuts down as `lease_loop` does.
+     pub async fn run(&self, stop: CancellationToken) -> PoolStats {
+         let (client, modules) = (self.client.clone(), self.modules.clone());
+-        let run: Runner = Arc::new(move |task, shutdown| {
++        let run: Runner = Arc::new(move |task, shutdown, mut slot| {
+             // the modules as they are when the task starts
+             let (client, modules) = (client.clone(), modules.now());
+             Box::pin(async move {
+                 let (id, module) = (task.id, task.module.clone());
+-                match run_in_process(&client, &modules, task, &shutdown).await {
++                match run_in_process_in(&client, &modules, task, &shutdown, &mut slot).await {
+                     Ok(_) => true,
+                     Err(e) => {
+-                        tracing::error!(task = id, %module, "the task's end wasn't sent: {e}");
++                        tracing::error!(task = id, %module, "{}: {e}", crate::run::END_NOT_SENT);
+                         false
+                     }
+                 }
+diff --git a/crates/ace-pool/src/run.rs b/crates/ace-pool/src/run.rs
+index ddc79e0a..418f6c23 100644
+--- a/crates/ace-pool/src/run.rs
++++ b/crates/ace-pool/src/run.rs
+@@ -15,6 +15,7 @@ use tracing::Instrument;
+ 
+ use crate::client::{ClientError, LeaseClient};
+ use crate::modules::{Modules, Run, TimedEnd};
++use crate::pool::Slot;
+ 
+ /// Renews a task's lease every third of its length until dropped. Its token fires when the
+ /// task is cancelled or the lease is lost, so the module stops.
+@@ -261,6 +262,74 @@ pub async fn send_end(
+     }
+ }
+ 
++/// What the pool logs at ERROR when a task's run ends without its end sent: a download that
++/// failed, or an end given up (`deliver`). Nothing is lost: the lease runs out and the core's reaper
++/// queues the task again, as when a pool dies.
++pub const END_NOT_SENT: &str =
++    "the task's end wasn't sent, so its lease runs out and the reaper queues it again";
++
++/// How many times `deliver` sends a task's end before it gives up.
++pub const END_ATTEMPTS: u32 = 5;
++/// How long `deliver` waits after the first failed attempt; each later wait is twice the one
++/// before, so the waits of a given-up end add up to 3 s.
++pub const END_RETRY_WAIT: Duration = Duration::from_millis(200);
++
++/// Whether a failed send of an end may work if tried again: the core or the bucket couldn't be
++/// reached, or answered with a server error. A refusal (a lease lost, a root cancelled, a bad
++/// request) or a local file that can't be read won't.
++fn worth_retrying(error: &ClientError) -> bool {
++    error.is_unavailable()
++        || matches!(
++            error,
++            ClientError::Api { status, .. } | ClientError::Bucket { status, .. } if *status >= 500
++        )
++}
++
++/// `finish`, tried again when it fails in a way that may pass (`worth_retrying`), up to
++/// `END_ATTEMPTS` times with a doubling wait between, each logged at WARN. Bounded: each attempt
++/// by the client's timeouts and the waits by `END_RETRY_WAIT`. The caller keeps the task's lease
++/// renewed meanwhile. The last failure is returned, and the caller logs it at ERROR
++/// (`END_NOT_SENT`): the lease runs out and the reaper queues the task again. A retry the core
++/// answers with a lost lease is taken as landed: the attempt before may have ended the task with
++/// its answer lost on the way, and if it didn't, the reaper queues it again.
++pub async fn deliver(
++    client: &LeaseClient,
++    task: &LeasedTask,
++    outputs: &LocalFileStore,
++    timed: &TimedEnd,
++    shutdown: &CancellationToken,
++) -> Result<(), ClientError> {
++    let mut wait = END_RETRY_WAIT;
++    let mut attempt = 1;
++    loop {
++        match finish(client, task, outputs, timed, shutdown).await {
++            Ok(()) => return Ok(()),
++            Err(ClientError::LeaseLost(_)) if attempt > 1 => {
++                tracing::warn!(
++                    task = task.id,
++                    attempt,
++                    "the lease was gone when the end was sent again: the attempt before may have \
++                     landed, and if not, the reaper queues the task again"
++                );
++                return Ok(());
++            }
++            Err(e) if attempt < END_ATTEMPTS && worth_retrying(&e) => {
++                tracing::warn!(
++                    task = task.id,
++                    attempt,
++                    attempts = END_ATTEMPTS,
++                    retry_in_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
++                    "sending the task's end failed; trying again: {e}"
++                );
++                tokio::time::sleep(wait).await;
++                wait *= 2;
++                attempt += 1;
++            }
++            Err(e) => return Err(e),
++        }
++    }
++}
++
+ /// Ends the task as the module did, or, when the module stopped because the pool is shutting
+ /// down, gives the task back to the queue (PLAN.md 2.21).
+ pub async fn finish(
+@@ -285,6 +354,18 @@ pub async fn run_in_process(
+     modules: &Arc<Modules>,
+     task: LeasedTask,
+     shutdown: &CancellationToken,
++) -> Result<TaskEnd, ClientError> {
++    run_in_process_in(client, modules, task, shutdown, &mut Slot::outside_a_pool()).await
++}
++
++/// `run_in_process` in a pool's `slot`, which it gives back once the module has run, before the
++/// end is sent (`Slot::ending`).
++pub async fn run_in_process_in(
++    client: &LeaseClient,
++    modules: &Arc<Modules>,
++    task: LeasedTask,
++    shutdown: &CancellationToken,
++    slot: &mut Slot,
+ ) -> Result<TaskEnd, ClientError> {
+     let keeper = LeaseKeeper::start(client, &task, shutdown);
+     let dir = TaskDir::new()?;
+@@ -378,9 +459,12 @@ pub async fn run_in_process(
+             error: format!("the module panicked: {}", panic_message(e)),
+         })
+     });
+-    finish(client, &task, &outputs, &timed, shutdown)
++    slot.ending().await;
++    // the keeper renews the lease until the end lands or is given up
++    deliver(client, &task, &outputs, &timed, shutdown)
+         .instrument(tracing::info_span!("send_end"))
+         .await?;
++    drop(keeper);
+     Ok(timed.end)
+ }
+ 
+diff --git a/crates/ace-pool/src/supervisor.rs b/crates/ace-pool/src/supervisor.rs
+index 1f116f6e..bb55211b 100644
+--- a/crates/ace-pool/src/supervisor.rs
++++ b/crates/ace-pool/src/supervisor.rs
+@@ -48,11 +48,11 @@ use crate::client::{ClientError, LeaseClient};
+ use crate::commands::{CommandConfig, run_commands};
+ use crate::containment::SandboxProfile;
+ use crate::modules::{Modules, ModulesHandle, TimedEnd};
+-use crate::pool::{PoolStats, Runner, SHUTDOWN_GRACE, lease_loop};
++use crate::pool::{PoolStats, Runner, SHUTDOWN_GRACE, Slot, lease_loop};
+ use crate::reap::{CpuTally, OwnedChild};
+ use crate::run::{
+-    LeaseKeeper, TaskDir, fetch_email_parts, fetch_input, fetch_scan_output, fetch_tree_files,
+-    finish,
++    LeaseKeeper, TaskDir, deliver, fetch_email_parts, fetch_input, fetch_scan_output,
++    fetch_tree_files,
+ };
+ use crate::task_log::StderrLines;
+ use crate::tools::{ToolDirs, ToolHost, ToolTable};
+@@ -217,15 +217,16 @@ impl Supervisor {
+             self.modules.clone(),
+             self.config.clone(),
+         );
+-        let run: Runner = Arc::new(move |task, shutdown| {
++        let run: Runner = Arc::new(move |task, shutdown, mut slot| {
+             // the modules as they are when the task starts
+             let (client, modules, config) = (client.clone(), modules.now(), config.clone());
+             Box::pin(async move {
+                 let id = task.id;
+-                match run_task_process(&client, &modules, &config, task, &shutdown).await {
++                match run_task_process(&client, &modules, &config, task, &shutdown, &mut slot).await
++                {
+                     Ok(_) => true,
+                     Err(e) => {
+-                        tracing::error!(task = id, "the task's end wasn't sent: {e}");
++                        tracing::error!(task = id, "{}: {e}", crate::run::END_NOT_SENT);
+                         false
+                     }
+                 }
+@@ -244,13 +245,15 @@ impl Supervisor {
+ }
+ 
+ /// Runs one leased task in a task process and sends its end. `shutdown` kills the process, and
+-/// the task then goes back to the queue.
++/// the task then goes back to the queue. The task gives its `slot` back once the process is
++/// reaped, before its end is sent (`Slot::ending`).
+ pub async fn run_task_process(
+     client: &LeaseClient,
+     modules: &Modules,
+     config: &SupervisorConfig,
+     task: LeasedTask,
+     shutdown: &CancellationToken,
++    slot: &mut Slot,
+ ) -> Result<TaskEnd, ClientError> {
+     let Some(parser) = modules.parser(&task.module) else {
+         let end = TaskEnd::Failed {
+@@ -354,8 +357,10 @@ pub async fn run_task_process(
+     };
+     crate::cache::attach(&mut timed.end, &task.module, &config.cache_probes);
+     let outputs = LocalFileStore::new(dir.outputs())?;
+-    // the lease stays kept until the end lands: a result's uploads can outlast it
+-    finish(client, &task, &outputs, &timed, shutdown).await?;
++    // the process is reaped: the slot goes back for the next task while the end is sent
++    slot.ending().await;
++    // the lease stays kept until the end lands or is given up: a result's uploads can outlast it
++    deliver(client, &task, &outputs, &timed, shutdown).await?;
+     drop(keeper);
+     Ok(timed.end)
+ }
+diff --git a/crates/ace-pool/tests/async_pool.rs b/crates/ace-pool/tests/async_pool.rs
+index e554556b..0f98477f 100644
+--- a/crates/ace-pool/tests/async_pool.rs
++++ b/crates/ace-pool/tests/async_pool.rs
+@@ -78,8 +78,9 @@ async fn a_pool_with_a_limit_of_4_never_runs_a_fifth_task() {
+     assert_eq!(stats.tasks, 50);
+     assert_eq!(stats.errors, 0);
+     assert_eq!(MOST_AT_ONCE.load(Ordering::SeqCst), 4);
+-    // it asks for its free slots and no more: it never holds a lease it has no slot for
+-    assert_eq!(most_leased, 4);
++    // it asks for its free slots and no more, and has one end in flight a slot at most (PLAN.md
++    // decision 22, amended): it holds a lease for each running task and each end in flight
++    assert!((4..=8).contains(&most_leased), "{most_leased}");
+     // and takes several tasks a request: its first, with four slots free, brought four
+     assert!(
+         stats.leases <= 47,
+diff --git a/crates/ace-pool/tests/end_in_flight.rs b/crates/ace-pool/tests/end_in_flight.rs
+new file mode 100644
+index 00000000..ebe578d6
+--- /dev/null
++++ b/crates/ace-pool/tests/end_in_flight.rs
+@@ -0,0 +1,582 @@
++//! Issue #23 and PLAN.md decision 22, amended on 2026-12-02: a task gives its slot back once it has
++//! run, and its end is sent while the next task runs. A pool has one end permit a slot, and claims
++//! nothing while every one is out, so it holds at most twice its slots in leases. An end that fails
++//! is sent again, a bounded number of times, and then left to the reaper; renewal keeps its lease
++//! until it lands; shutdown waits for it, up to the grace.
++//!
++//! The pool here talks to a fake lease API, which hands out the tasks a test queues and answers each
++//! end as the test says: at once, after failing, or once something has happened. It records what it
++//! saw in order, so a test reads the pool's leases from the core's side.
++
++use std::collections::{BTreeSet, HashMap, VecDeque};
++use std::sync::{Arc, Mutex};
++use std::time::Duration;
++
++use ace_pool::client::LeaseClient;
++use ace_pool::pool::{AsyncPool, PoolDefinition, PoolStats};
++use ace_pool::run::{END_ATTEMPTS, END_NOT_SENT};
++use ace_pool::testing;
++use ace_results::ObservableKind;
++use ace_sdk::wire::{ApiError, LeaseRequest, LeasedTask, Renewal, TaskObservable};
++use axum::Json;
++use axum::extract::{Path, State};
++use axum::http::StatusCode;
++use axum::response::{IntoResponse, Response};
++use axum::routing::post;
++use serde_json::json;
++use tokio::sync::watch;
++use tokio_util::sync::CancellationToken;
++
++/// How long a test or the fake waits for something that should come in milliseconds.
++const HANG_GUARD: Duration = Duration::from_secs(20);
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Event {
++    Leased(i64),
++    EndArrived(i64),
++    EndAnswered(i64, u16),
++    Renewed(i64),
++    Released(i64),
++}
++
++/// What the fake has seen, in order, and what it has still to hand out.
++#[derive(Default)]
++struct Log {
++    queue: VecDeque<LeasedTask>,
++    events: Vec<Event>,
++    /// Tasks whose held end may now be answered.
++    open: BTreeSet<i64>,
++}
++
++impl Log {
++    fn has(&self, event: Event) -> bool {
++        self.events.contains(&event)
++    }
++
++    fn position(&self, event: Event) -> Option<usize> {
++        self.events.iter().position(|e| *e == event)
++    }
++
++    fn count(&self, event: Event) -> usize {
++        self.events.iter().filter(|e| **e == event).count()
++    }
++
++    /// The leases the pool held after each event: tasks leased, less those whose end was
++    /// accepted or that were given back.
++    fn held_over_time(&self) -> Vec<usize> {
++        let mut held = 0usize;
++        self.events
++            .iter()
++            .map(|event| {
++                match event {
++                    Event::Leased(_) => held += 1,
++                    Event::EndAnswered(_, status) if *status < 300 => held -= 1,
++                    Event::Released(_) => held -= 1,
++                    _ => {}
++                }
++                held
++            })
++            .collect()
++    }
++}
++
++/// How the fake answers a task's end.
++#[derive(Clone)]
++enum EndAnswer {
++    /// 503 for the first n attempts, then accepted.
++    FailFirst(usize),
++    /// Accepted once the log satisfies this, or at the hang guard.
++    HoldUntil(Arc<dyn Fn(&Log) -> bool + Send + Sync>),
++}
++
++struct Fake {
++    log: watch::Sender<Log>,
++    answers: Mutex<HashMap<i64, EndAnswer>>,
++    lease_seconds: f64,
++}
++
++type Shared = Arc<Fake>;
++
++async fn lease(State(fake): State<Shared>, Json(request): Json<LeaseRequest>) -> Response {
++    let wait = Duration::from_secs(request.wait_seconds);
++    let mut log = fake.log.subscribe();
++    // as the core does: wait for a task that is due, up to the request's wait
++    if tokio::time::timeout(wait, log.wait_for(|log| !log.queue.is_empty()))
++        .await
++        .is_err()
++    {
++        return StatusCode::NO_CONTENT.into_response();
++    }
++    let mut leased = Vec::new();
++    fake.log.send_modify(|log| {
++        while leased.len() < request.max.max(1) as usize {
++            let Some(task) = log.queue.pop_front() else {
++                break;
++            };
++            log.events.push(Event::Leased(task.id));
++            leased.push(task);
++        }
++    });
++    if leased.is_empty() {
++        return StatusCode::NO_CONTENT.into_response();
++    }
++    Json(leased).into_response()
++}
++
++async fn task_call(
++    State(fake): State<Shared>,
++    Path((id, action)): Path<(i64, String)>,
++) -> Response {
++    match action.as_str() {
++        "renew" => {
++            fake.log
++                .send_modify(|log| log.events.push(Event::Renewed(id)));
++            Json(Renewal {
++                expires_at: chrono::Utc::now(),
++                cancel_requested: false,
++            })
++            .into_response()
++        }
++        "release" => {
++            fake.log
++                .send_modify(|log| log.events.push(Event::Released(id)));
++            StatusCode::NO_CONTENT.into_response()
++        }
++        "end" => end(&fake, id).await,
++        _ => StatusCode::NOT_FOUND.into_response(),
++    }
++}
++
++async fn end(fake: &Fake, id: i64) -> Response {
++    let mut arrived = 0;
++    fake.log.send_modify(|log| {
++        log.events.push(Event::EndArrived(id));
++        arrived = log.count(Event::EndArrived(id));
++    });
++    let answer = fake.answers.lock().expect("not poisoned").get(&id).cloned();
++    let status = match answer {
++        Some(EndAnswer::FailFirst(n)) if arrived <= n => StatusCode::SERVICE_UNAVAILABLE,
++        Some(EndAnswer::HoldUntil(until)) => {
++            let mut log = fake.log.subscribe();
++            // hang guard: a test whose condition never comes fails on the order it then reads
++            if tokio::time::timeout(HANG_GUARD, log.wait_for(|log| until(log)))
++                .await
++                .is_err()
++            {
++                eprintln!("the fake answered task {id}'s end at the hang guard");
++            }
++            StatusCode::NO_CONTENT
++        }
++        _ => StatusCode::NO_CONTENT,
++    };
++    fake.log
++        .send_modify(|log| log.events.push(Event::EndAnswered(id, status.as_u16())));
++    if status.is_success() {
++        status.into_response()
++    } else {
++        (
++            status,
++            Json(ApiError {
++                error: "the core is restarting".to_owned(),
++                fields: Vec::new(),
++            }),
++        )
++            .into_response()
++    }
++}
++
++/// A fake lease API, serving until the test ends, and its base URL.
++async fn fake_api(lease_seconds: f64) -> (Shared, String) {
++    let fake = Arc::new(Fake {
++        log: watch::Sender::new(Log::default()),
++        answers: Mutex::default(),
++        lease_seconds,
++    });
++    let router = axum::Router::new()
++        .route(ace_sdk::wire::paths::LEASE, post(lease))
++        .route("/api/worker/v1/tasks/{id}/{action}", post(task_call))
++        .with_state(fake.clone());
++    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
++        .await
++        .expect("binds");
++    let url = format!("http://{}", listener.local_addr().expect("an address"));
++    tokio::spawn(async move {
++        if let Err(e) = axum::serve(listener, router).await {
++            eprintln!("the fake lease API stopped: {e}");
++        }
++    });
++    (fake, url)
++}
++
++impl Fake {
++    /// Queues a task of `module` on an fqdn, numbered `id`.
++    fn queue(&self, id: i64, module: &str) {
++        let task = LeasedTask {
++            id,
++            root: uuid::Uuid::from_u128(7),
++            module: module.to_owned(),
++            attempts: 1,
++            lease_expires_at: chrono::Utc::now(),
++            lease_seconds: self.lease_seconds,
++            observable: TaskObservable {
++                kind: ObservableKind::Fqdn,
++                value: format!("task{id}.example.com"),
++                time: None,
++                directives: Vec::new(),
++                file: None,
++                redirection: None,
++                relationships: Vec::new(),
++            },
++            delayed: None,
++            input_hashes: Vec::new(),
++            carrying_email: None,
++            emails_pending: false,
++            yara_rules_below: Vec::new(),
++            lists: Vec::new(),
++            dependency_results: Default::default(),
++            dependency_errors: Default::default(),
++            observables_below: Vec::new(),
++            added_by: Vec::new(),
++            related_tags: Vec::new(),
++            tree: None,
++            scan: None,
++            gate: Default::default(),
++            at_root: false,
++            event_time: None,
++        };
++        self.log.send_modify(|log| log.queue.push_back(task));
++    }
++
++    fn answer(&self, id: i64, answer: EndAnswer) {
++        self.answers
++            .lock()
++            .expect("not poisoned")
++            .insert(id, answer);
++    }
++
++    /// Waits until the log satisfies `until`, failing the test past the hang guard.
++    async fn wait_for(&self, what: &str, until: impl Fn(&Log) -> bool) {
++        let mut log = self.log.subscribe();
++        // hang guard: each condition comes within milliseconds of the pool's run of a 200 ms task
++        let waited = tokio::time::timeout(HANG_GUARD, log.wait_for(|log| until(log))).await;
++        assert!(waited.is_ok(), "{what}: {:?}", self.log.borrow().events);
++    }
++}
++
++/// An upstream that accepts connections and never answers, for `test_hung`, until the test ends.
++async fn hung_upstream() -> String {
++    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
++        .await
++        .expect("binds");
++    let address = listener.local_addr().expect("an address").to_string();
++    tokio::spawn(async move {
++        let mut held = Vec::new();
++        while let Ok((stream, _)) = listener.accept().await {
++            held.push(stream);
++        }
++    });
++    address
++}
++
++/// An async pool of `slots` on the fake at `url`, running `test_counted` (200 ms a task) and
++/// `test_hung` (never ends until it is cancelled).
++async fn pool(url: &str, slots: usize, grace: Duration) -> AsyncPool {
++    let address = hung_upstream().await;
++    let modules = testing::modules(&json!({"test_hung": {"address": address, "blocking": false}}))
++        .expect("the test modules");
++    let definition = PoolDefinition {
++        name: "test".to_owned(),
++        modules: Arc::new(modules).into(),
++        concurrency: slots,
++        sandbox: Default::default(),
++    };
++    AsyncPool::new(
++        LeaseClient::new(url, "token", "pool").expect("a client"),
++        &definition,
++    )
++    .lease_wait(Duration::from_secs(1))
++    .shutdown_grace(grace)
++}
++
++fn start(pool: AsyncPool) -> (CancellationToken, tokio::task::JoinHandle<PoolStats>) {
++    let stop = CancellationToken::new();
++    let running = tokio::spawn({
++        let stop = stop.clone();
++        async move { pool.run(stop).await }
++    });
++    (stop, running)
++}
++
++async fn stop(stop: CancellationToken, running: tokio::task::JoinHandle<PoolStats>) -> PoolStats {
++    stop.cancel();
++    // hang guard: the grace of these pools is at most 2 s, and each release is bounded
++    tokio::time::timeout(HANG_GUARD, running)
++        .await
++        .expect("the pool stops")
++        .expect("the pool's task")
++}
++
++/// A task's slot is the pool's again once the task has run: with one slot running a task that
++/// never ends, the other's next task is leased while the core is still handling the end of the
++/// task before it.
++#[tokio::test]
++async fn a_slot_is_given_back_before_the_core_answers_the_end() {
++    let (fake, url) = fake_api(15.0).await;
++    fake.queue(1, "test_counted");
++    fake.queue(2, "test_hung");
++    fake.queue(3, "test_counted");
++    // task 1's end is answered only once task 3 is leased
++    fake.answer(
++        1,
++        EndAnswer::HoldUntil(Arc::new(|log| log.has(Event::Leased(3)))),
++    );
++    let (stopping, running) = start(pool(&url, 2, Duration::from_secs(2)).await);
++
++    fake.wait_for("task 1's end answered", |log| {
++        log.has(Event::EndAnswered(1, 204))
++    })
++    .await;
++    let log = fake.log.borrow();
++    let leased_3 = log.position(Event::Leased(3));
++    let answered_1 = log.position(Event::EndAnswered(1, 204));
++    assert!(
++        leased_3.is_some() && leased_3 < answered_1,
++        "task 3 leased before task 1's end was answered: {:?}",
++        log.events
++    );
++    drop(log);
++    stop(stopping, running).await;
++}
++
++/// With one slot and its one end permit out, the pool claims nothing until that end lands: it says
++/// so, and the next task is leased only after the core has answered the end.
++#[tokio::test]
++async fn claims_wait_while_every_end_permit_is_out() {
++    let logs = ace_testkit::LogCapture::this_thread();
++    let (fake, url) = fake_api(15.0).await;
++    fake.queue(1, "test_counted");
++    fake.queue(2, "test_counted");
++    fake.answer(
++        1,
++        EndAnswer::HoldUntil(Arc::new(|log| log.open.contains(&1))),
++    );
++    let (stopping, running) = start(pool(&url, 1, Duration::from_secs(2)).await);
++
++    fake.wait_for("task 1's end sent", |log| log.has(Event::EndArrived(1)))
++        .await;
++    // the pool has taken its slot back and waits for an end permit, or (wrongly) leased task 2
++    let started = tokio::time::Instant::now();
++    loop {
++        if logs.text().contains("every end permit is out")
++            || fake.log.borrow().has(Event::Leased(2))
++        {
++            break;
++        }
++        // hang guard: the pool gets to its next lease within milliseconds of the end being sent
++        assert!(
++            started.elapsed() < HANG_GUARD,
++            "the pool never waited: {}",
++            logs.text()
++        );
++        tokio::time::sleep(Duration::from_millis(10)).await;
++    }
++    assert!(
++        !fake.log.borrow().has(Event::Leased(2)),
++        "task 2 leased with every end permit out: {:?}",
++        fake.log.borrow().events
++    );
++
++    fake.log.send_modify(|log| {
++        log.open.insert(1);
++    });
++    fake.wait_for("task 2 leased", |log| log.has(Event::Leased(2)))
++        .await;
++    let log = fake.log.borrow();
++    assert!(
++        log.position(Event::EndAnswered(1, 204)) < log.position(Event::Leased(2)),
++        "{:?}",
++        log.events
++    );
++    drop(log);
++    stop(stopping, running).await;
++}
++
++/// An end the core couldn't take is sent again, after a WARN for each failure, and lands.
++#[tokio::test]
++async fn a_failed_end_is_sent_again_and_lands() {
++    let logs = ace_testkit::LogCapture::this_thread();
++    let (fake, url) = fake_api(15.0).await;
++    fake.queue(1, "test_counted");
++    fake.answer(1, EndAnswer::FailFirst(2));
++    let (stopping, running) = start(pool(&url, 1, Duration::from_secs(2)).await);
++
++    fake.wait_for("task 1's end accepted", |log| {
++        log.has(Event::EndAnswered(1, 204))
++    })
++    .await;
++    let stats = stop(stopping, running).await;
++    let log = fake.log.borrow();
++    assert_eq!(log.count(Event::EndArrived(1)), 3, "{:?}", log.events);
++    assert_eq!(log.count(Event::EndAnswered(1, 503)), 2);
++    assert!(!log.has(Event::Released(1)));
++    assert_eq!((stats.tasks, stats.errors), (1, 0), "{stats:?}");
++    let text = logs.text();
++    let retries: Vec<&str> = text
++        .lines()
++        .filter(|line| line.contains("trying again"))
++        .collect();
++    assert_eq!(retries.len(), 2, "{text}");
++    for line in retries {
++        assert!(line.contains("WARN") && line.contains("task=1"), "{line}");
++        assert!(line.contains("503"), "{line}");
++    }
++    assert!(!text.contains("ERROR"), "{text}");
++}
++
++/// An end that keeps failing is sent `END_ATTEMPTS` times, then given up at ERROR, saying the reaper
++/// will queue the task again; the pool doesn't give the lease back, so it runs out.
++#[tokio::test]
++async fn an_end_that_keeps_failing_is_given_up_and_left_to_the_reaper() {
++    let logs = ace_testkit::LogCapture::this_thread();
++    let (fake, url) = fake_api(15.0).await;
++    fake.queue(1, "test_counted");
++    fake.answer(1, EndAnswer::FailFirst(usize::MAX));
++    let (stopping, running) = start(pool(&url, 1, Duration::from_secs(2)).await);
++
++    let attempts = END_ATTEMPTS as usize;
++    fake.wait_for("every attempt answered", |log| {
++        log.count(Event::EndAnswered(1, 503)) == attempts
++    })
++    .await;
++    // the run ends once the last attempt is given up, and is counted as an error
++    let started = tokio::time::Instant::now();
++    while !logs.text().contains(END_NOT_SENT) {
++        // hang guard: the ERROR follows the last failed answer at once
++        assert!(started.elapsed() < HANG_GUARD, "{}", logs.text());
++        tokio::time::sleep(Duration::from_millis(10)).await;
++    }
++    let stats = stop(stopping, running).await;
++    let log = fake.log.borrow();
++    assert_eq!(
++        log.count(Event::EndArrived(1)),
++        attempts,
++        "{:?}",
++        log.events
++    );
++    assert!(!log.has(Event::Released(1)), "{:?}", log.events);
++    assert_eq!((stats.tasks, stats.errors), (1, 1), "{stats:?}");
++    let text = logs.text();
++    let given_up: Vec<&str> = text
++        .lines()
++        .filter(|line| line.contains(END_NOT_SENT))
++        .collect();
++    assert_eq!(given_up.len(), 1, "{text}");
++    assert!(
++        given_up[0].contains("ERROR") && given_up[0].contains("task=1"),
++        "{text}"
++    );
++    assert_eq!(
++        text.lines().filter(|l| l.contains("trying again")).count(),
++        attempts - 1,
++        "{text}"
++    );
++}
++
++/// The lease of a task whose end is in flight is renewed until the end lands.
++#[tokio::test]
++async fn renewal_keeps_the_lease_of_an_end_in_flight() {
++    // a renewal every 100 ms
++    let (fake, url) = fake_api(0.3).await;
++    fake.queue(1, "test_counted");
++    let renewed_since_sent = |log: &Log| {
++        let sent = log.position(Event::EndArrived(1)).unwrap_or(usize::MAX);
++        log.events
++            .iter()
++            .enumerate()
++            .filter(|(i, e)| *i > sent && **e == Event::Renewed(1))
++            .count()
++    };
++    fake.answer(
++        1,
++        EndAnswer::HoldUntil(Arc::new(move |log| renewed_since_sent(log) >= 3)),
++    );
++    let (stopping, running) = start(pool(&url, 1, Duration::from_secs(2)).await);
++
++    fake.wait_for("task 1's end answered", |log| {
++        log.has(Event::EndAnswered(1, 204))
++    })
++    .await;
++    let log = fake.log.borrow();
++    assert!(renewed_since_sent(&log) >= 3, "{:?}", log.events);
++    drop(log);
++    stop(stopping, running).await;
++}
++
++/// At shutdown the pool waits for an end in flight to land, and gives back no lease for it.
++#[tokio::test]
++async fn shutdown_waits_for_an_end_in_flight() {
++    let (fake, url) = fake_api(15.0).await;
++    fake.queue(1, "test_counted");
++    fake.answer(
++        1,
++        EndAnswer::HoldUntil(Arc::new(|log| log.open.contains(&1))),
++    );
++    let (stopping, running) = start(pool(&url, 2, Duration::from_secs(2)).await);
++    fake.wait_for("task 1's end sent", |log| log.has(Event::EndArrived(1)))
++        .await;
++
++    stopping.cancel();
++    fake.log.send_modify(|log| {
++        log.open.insert(1);
++    });
++    let stats = stop(stopping, running).await;
++    let log = fake.log.borrow();
++    assert!(log.has(Event::EndAnswered(1, 204)), "{:?}", log.events);
++    assert!(!log.has(Event::Released(1)), "{:?}", log.events);
++    assert_eq!(
++        (stats.tasks, stats.errors, stats.released_at_deadline),
++        (1, 0, 0),
++        "{stats:?}"
++    );
++}
++
++/// An end still in flight at the shutdown deadline is abandoned and its lease given back, so the
++/// task runs again.
++#[tokio::test]
++async fn an_end_still_in_flight_at_the_shutdown_deadline_is_given_back() {
++    let (fake, url) = fake_api(15.0).await;
++    fake.queue(1, "test_counted");
++    fake.answer(1, EndAnswer::HoldUntil(Arc::new(|_| false)));
++    let (stopping, running) = start(pool(&url, 2, Duration::from_millis(500)).await);
++    fake.wait_for("task 1's end sent", |log| log.has(Event::EndArrived(1)))
++        .await;
++
++    let stats = stop(stopping, running).await;
++    let log = fake.log.borrow();
++    assert!(log.has(Event::Released(1)), "{:?}", log.events);
++    assert_eq!(stats.released_at_deadline, 1, "{stats:?}");
++}
++
++/// A pool killed with ends in flight holds more leases than it has slots, and never more than twice
++/// as many: with two slots, a task whose end is in flight and two running is three.
++#[tokio::test]
++async fn a_killed_pool_strands_at_most_twice_its_slots() {
++    let (fake, url) = fake_api(15.0).await;
++    fake.queue(1, "test_counted");
++    fake.queue(2, "test_hung");
++    fake.queue(3, "test_hung");
++    fake.queue(4, "test_counted");
++    fake.answer(1, EndAnswer::HoldUntil(Arc::new(|_| false)));
++    let (_stopping, running) = start(pool(&url, 2, Duration::from_secs(2)).await);
++
++    fake.wait_for("task 3 leased", |log| log.has(Event::Leased(3)))
++        .await;
++    // killed: everything the pool was doing stops where it is
++    running.abort();
++    assert!(running.await.is_err_and(|e| e.is_cancelled()));
++    let log = fake.log.borrow();
++    let held = log.held_over_time();
++    let stranded = held.last().copied().unwrap_or(0);
++    assert_eq!(stranded, 3, "{:?}", log.events);
++    assert!(held.iter().all(|&n| n <= 4), "{held:?} {:?}", log.events);
++}
+diff --git a/crates/ace-pool/tests/main.rs b/crates/ace-pool/tests/main.rs
+index cae6d7df..8d83b536 100644
+--- a/crates/ace-pool/tests/main.rs
++++ b/crates/ace-pool/tests/main.rs
+@@ -7,6 +7,7 @@
+ mod async_pool;
+ mod common;
+ mod containment;
++mod end_in_flight;
+ mod hung_tasks;
+ mod lease_api;
+ mod overlay;
