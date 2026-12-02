@@ -50,9 +50,14 @@ samples pg_stat_activity each 5 ms and the locks not granted each 50 ms during e
 event split the end's handling into its `end: ...` lines.
 For #29, after-commit-instrumentation.patch (at 729b394e, on top of instrumentation.patch) stamps
 the scan statements that followed an end's commit, and each acquire's ping, for `end: after: ...` lines.
+For #31, pool-instrumentation.patch (on top of instrumentation.patch) stamps the core's pool at each
+transaction's start and logs it each 5 ms, and --backends samples every client backend, idle ones
+too, each 5 ms. The `ace compare` run is given empty ACE_RS_TASKCOST_POOL_MAX and
+ACE_RS_TASKCOST_TEST_BEFORE_ACQUIRE, so the patch's overrides reach the core's pool alone.
 """
 
 import argparse
+import bisect
 import importlib.machinery
 import importlib.util
 import json
@@ -133,6 +138,21 @@ WHERE NOT l.granted AND a.application_name NOT LIKE 'taskcost%'
 \watch i=0.05
 """
 
+# #31: every client backend, idle ones too, each 5 ms: whose (address, name), its state, wait, how
+# long its statement and transaction have run, and its last statement, to see what holds each of the
+# core's pooled connections. A sample's rows share its statement_timestamp(); the durations are from
+# clock_timestamp()
+BACKENDS = r"""SELECT (extract(epoch FROM statement_timestamp()) * 1e6)::bigint, pid, application_name,
+       coalesce(host(client_addr), ''), (extract(epoch FROM backend_start) * 1e6)::bigint, state,
+       coalesce(wait_event_type, ''), coalesce(wait_event, ''),
+       (extract(epoch FROM clock_timestamp() - query_start) * 1e6)::bigint,
+       coalesce((extract(epoch FROM clock_timestamp() - xact_start) * 1e6)::bigint, -1),
+       (extract(epoch FROM clock_timestamp() - state_change) * 1e6)::bigint,
+       regexp_replace(left(query, 100), '\s+', ' ', 'g')
+FROM pg_stat_activity
+WHERE backend_type = 'client backend' AND application_name NOT LIKE 'taskcost%'
+\watch i=0.005
+"""
 
 def start_sampler(run, name, query, path):
     """A psql in the postgres container that runs `query` until `stop_samplers`."""
@@ -308,10 +328,14 @@ def collect_runs(args, out, run, samples, expected, version, settings):
         if args.locks:
             samplers = [start_sampler(run, "activity", ACTIVITY, report / "activity.tsv"),
                         start_sampler(run, "locks", LOCKS, report / "locks.tsv")]
+        if args.backends:
+            samplers.append(start_sampler(run, "backends", BACKENDS, report / "backends.tsv"))
         before = cpu_usage(run)
         command = [
             "run", "--rm", "--no-deps", "--user", f"{os.getuid()}:{os.getgid()}",
             "-e", "ACE_RS_API_KEY",
+            # #31's overrides are for the core's pool, not `ace compare`'s
+            "-e", "ACE_RS_TASKCOST_POOL_MAX=", "-e", "ACE_RS_TASKCOST_TEST_BEFORE_ACQUIRE=",
             "-v", f"{ROOT / 'samples'}:/compare/samples:ro",
             "-v", f"{run.TREES}:/compare/trees:ro",
             "-v", f"{report}:/compare/report",
@@ -575,7 +599,16 @@ def end_split(end):
     if not end or "marks" not in end:
         return {}
     try:
-        marks = [(n, int(u)) for n, u in (p.split(":") for p in end["marks"].split(",") if ":" in p)]
+        stamped = [(n, int(u)) for n, u in (p.split(":") for p in end["marks"].split(",") if ":" in p)]
+        # #31's `p_*` (pool-instrumentation.patch) and #29's `s_*` hold a count in place of a time;
+        # the first transaction's `p_*` are kept apart and the rest of the split reads times only
+        firsts = {}
+        for n, v in stamped:
+            if n == "acquired":
+                break
+            if n.startswith("p_"):
+                firsts.setdefault(n, v)
+        marks = [(n, u) for n, u in stamped if not n.startswith("p_")]
         entered, left = int(end["entered_at"]), int(end["left_at"])
         names = [n for n, _ in marks]
         out = {}
@@ -584,24 +617,43 @@ def end_split(end):
             out["end: with no transaction"] = (left - entered) / 1e3
             return out
         out["end: before the first transaction"] = (marks[begins[0]][1] - entered) / 1e3
-        # after-commit-instrumentation.patch stamps `pinged` between them, where the pool has pinged
-        # the connection it took
         begun = {i: next((j for j in range(i + 1, len(marks)) if marks[j][0] == "begun"), None)
                  for i in begins}
         out["end: connection taken and BEGIN, every transaction"] = sum(
             marks[begun[i]][1] - marks[i][1] for i in begins if begun[i] is not None) / 1e3
-        pinged = {i: j for i in begins if (j := begun[i]) is not None and marks[j - 1][0] == "pinged"}
+        # #29's and #31's `before_acquire` hook stamps `pinged` once the pool has pinged an idle
+        # connection; #31's patch stamps `acquired` between the pool's acquire and BEGIN
+        within = {i: [j for j in range(i + 1, begun[i]) if marks[j][0] in ("pinged", "acquired")]
+                  for i in begins if begun[i] is not None}
+        pinged = {i: next(j for j in js if marks[j][0] == "pinged")
+                  for i, js in within.items() if any(marks[j][0] == "pinged" for j in js)}
         if pinged:
             out["end: connection taken and pinged, every transaction"] = sum(
-                marks[j - 1][1] - marks[i][1] for i, j in pinged.items()) / 1e3
+                marks[j][1] - marks[i][1] for i, j in pinged.items()) / 1e3
+        acquired = {i: next(j for j in js if marks[j][0] == "acquired")
+                    for i, js in within.items() if any(marks[j][0] == "acquired" for j in js)}
+        if acquired:
+            out["end: waiting for a connection, every transaction"] = sum(
+                marks[j][1] - marks[i][1] for i, j in acquired.items()) / 1e3
             out["end: BEGIN, every transaction"] = sum(
-                marks[j][1] - marks[j - 1][1] for j in pinged.values()) / 1e3
+                marks[begun[i]][1] - marks[j][1] for i, j in acquired.items()) / 1e3
+            if "p_idle" in firsts:
+                out["end: open connections at the first transaction (a count)"] = firsts["p_size"]
+                out["end: idle connections at the first transaction (a count)"] = firsts["p_idle"]
+                out["end: transactions waiting ahead of it (a count)"] = firsts["p_waiting"]
+                if firsts["p_idle"] > 0 and firsts["p_waiting"] == 0 and begins[0] in acquired:
+                    # nothing to wait for: the pool's ping and its hand-over alone
+                    out["end: first connection, one idle and none waiting"] = (
+                        marks[acquired[begins[0]]][1] - marks[begins[0]][1]) / 1e3
+        elif pinged:
+            out["end: BEGIN, every transaction"] = sum(
+                marks[begun[i]][1] - marks[j][1] for i, j in pinged.items()) / 1e3
         lock = next((i for i, (n, _) in enumerate(marks) if n == "lock"), None)
         if lock is not None:
             begin = max(i for i in begins if i < lock)
             locked = next(i for i in range(lock, len(marks)) if marks[i][0] == "locked")
             commit = next(i for i in range(locked, len(marks)) if marks[i][0] == "commit")
-            out["end: in it, before the root's lock"] = (marks[lock][1] - marks[begin + 1][1]) / 1e3
+            out["end: in it, before the root's lock"] = (marks[lock][1] - marks[begun[begin]][1]) / 1e3
             out["end: the root's lock statement"] = (marks[locked][1] - marks[lock][1]) / 1e3
             out["end: under the lock, to COMMIT"] = (marks[commit][1] - marks[locked][1]) / 1e3
             if commit + 1 < len(marks) and marks[commit + 1][0] == "committed":
@@ -628,7 +680,7 @@ def end_split(end):
         out["end: transactions"] = len(begins)
         out["end: lock statements"] = names.count("lock")
         return out
-    except (StopIteration, ValueError):
+    except (StopIteration, ValueError, KeyError):
         return {}
 
 
@@ -715,6 +767,155 @@ def analyze_samples(runs):
               f"{cls[:60]:60} held by: {blocked_by[:120]}")
     core_time(have)
     holders(have)
+
+
+def pool_of(run_dir):
+    """#31: the core's ends with their stamps, and its pool's 5 ms log (pool-instrumentation.patch),
+    from a run's logs. Every end of the core of a task of the run (tasks.tsv) is read, whatever its
+    task's runs: the logs start 5 s before the run and hold the previous run's last ends."""
+    ours = {int(line.split("\t", 1)[0]) for line in (run_dir / "tasks.tsv").read_text().splitlines()
+            if line}
+    ends, pool = [], []
+    for line in (run_dir / "logs.txt").read_text().splitlines():
+        service, _, line = line.partition("\t")
+        if service != "ace":
+            continue
+        if "taskcost end" in line:
+            f = fields_of(line)
+            if "marks" in f and int(f.get("task", -1)) in ours:
+                ends.append(f)
+        elif "taskcost pool " in line or line.rstrip().endswith("taskcost pool"):
+            f = fields_of(line)
+            if "acquiring" in f:
+                pool.append((int(f["at"]), int(f["size"]), int(f["idle"]), int(f["acquiring"])))
+    if ends:
+        # the window: from the first end entered to the last end answered
+        lo = min(int(e["entered_at"]) for e in ends)
+        hi = max(int(e["left_at"]) for e in ends)
+        pool = [p for p in pool if lo <= p[0] <= hi]
+    return ends, sorted(pool)
+
+
+def backend_samples(path):
+    """--backends' rows grouped into its samples. A sample's rows share a `statement_timestamp()`;
+    collections taken before that was its first column stamped each row with `clock_timestamp()`,
+    microseconds apart, so a sample there ends where the stamps jump by more than 1 ms or a backend
+    comes again."""
+    samples, last, pids = [], None, set()
+    for line in path.read_text().splitlines():
+        row = line.split("\t")
+        if len(row) < 12 or not row[0].isdigit():
+            continue
+        ts = int(row[0])
+        if last is None or (ts != last and (ts - last > 1000 or row[1] in pids)):
+            samples.append((ts, []))
+            pids = set()
+        last = ts
+        pids.add(row[1])
+        samples[-1][1].append(row)
+    return samples
+
+
+def backend_state(row):
+    state, wtype, wevent, query = row[5], row[6], row[7], row[11]
+    if state == "idle" and query.startswith("LISTEN"):
+        return "a listener (LISTEN)"
+    if state == "active" and wtype == "Lock":
+        return f"waiting on a lock ({wevent})"
+    if state == "active" and wtype == "Client":
+        return "reading the core's statement (ClientRead)"
+    if state == "active" and wevent == "WalSync":
+        return "flushing WAL"
+    if state == "active":
+        return "executing a statement"
+    if state.startswith("idle in transaction"):
+        return "idle in a transaction"
+    if state == "idle":
+        return "idle outside a transaction"
+    return state
+
+
+def analyze_pool(runs):
+    """#31: the core's wait for a connection and its pool over each run, and with --backends what its
+    connections were doing."""
+    have = []
+    for run_dir in runs:
+        ends, pool = pool_of(run_dir)
+        if any("acquired:" in e["marks"] for e in ends):
+            have.append((run_dir, ends, pool))
+    if not have:
+        return
+    print("\n== the core's pool (#31), every end of the core in a run; ms unless it says")
+    for run_dir, ends, pool in have:
+        info = json.loads((run_dir / "run.json").read_text())
+        splits = [end_split(e) for e in ends]
+        handled = sum(int(e["left_at"]) - int(e["entered_at"]) for e in ends) / 1e6
+        waited = sum(sp.get("end: waiting for a connection, every transaction", 0) for sp in splits) / 1e3
+        locked = sum(sp.get("end: the root's lock statement", 0) for sp in splits) / 1e3
+        firsts = [sp for sp in splits if "end: idle connections at the first transaction (a count)" in sp]
+        none_idle = sum(1 for sp in firsts if sp["end: idle connections at the first transaction (a count)"] == 0)
+        ahead = [sp["end: transactions waiting ahead of it (a count)"] for sp in firsts]
+        quick = [sp["end: first connection, one idle and none waiting"] for sp in splits
+                 if "end: first connection, one idle and none waiting" in sp]
+        begins = [sp["end: BEGIN, every transaction"] / sp["end: transactions"] for sp in splits
+                  if "end: BEGIN, every transaction" in sp and sp.get("end: transactions")]
+        print(f"  {run_dir.name}: {info['seconds']:.1f}s, {len(ends)} ends; the ends' handling "
+              f"{handled:.2f} s; waiting for a connection {waited:.2f} s ({waited / handled:.0%}), "
+              f"{waited * 1e3 / len(ends):.2f} an end; the root's lock statement {locked:.2f} s "
+              f"({locked / handled:.0%})")
+        print(f"    at an end's first transaction: none idle in {none_idle} of {len(firsts)} "
+              f"({none_idle / max(len(firsts), 1):.0%}); transactions waiting ahead, median "
+              f"{statistics.median(ahead) if ahead else 0}, most {max(ahead, default=0)}; "
+              f"connections open: {sorted({sp['end: open connections at the first transaction (a count)'] for sp in firsts})}")
+        print(f"    one idle and none waiting (the ping and the hand-over): median "
+              f"{statistics.median(quick) if quick else float('nan'):.3f} over {len(quick)}; "
+              f"BEGIN median {statistics.median(begins) if begins else float('nan'):.3f}")
+        if pool:
+            sizes = sorted({p[1] for p in pool})
+            print(f"    pool log, {len(pool)} samples from the first end to the last: open {sizes}; "
+                  f"none idle in {sum(1 for p in pool if p[2] == 0) / len(pool):.0%}; a transaction "
+                  f"waiting in {sum(1 for p in pool if p[3] > 0) / len(pool):.0%}, most {max(p[3] for p in pool)}")
+        path = run_dir / "backends.tsv"
+        if not path.exists():
+            continue
+        samples = backend_samples(path)
+        listening = {}
+        for _, rows in samples:
+            for row in rows:
+                if row[2] == "ace" and row[11].startswith("LISTEN"):
+                    listening[row[3]] = listening.get(row[3], 0) + 1
+        if not listening:
+            continue
+        # the core's address is the one whose backends LISTEN; `ace compare`'s carry the same name
+        core = max(listening, key=listening.get)
+        keys = [p[0] for p in pool]
+        lo, hi = (keys[0], keys[-1]) if keys else (0, 0)
+        every, waiting, n_every, n_wait, peak = {}, {}, 0, 0, 0
+        for ts, rows in samples:
+            if not lo <= ts <= hi:
+                continue
+            peak = max(peak, len(rows))
+            counts = {}
+            for row in rows:
+                if row[3] == core and row[2] == "ace":
+                    state = backend_state(row)
+                    counts[state] = counts.get(state, 0) + 1
+            n_every += 1
+            for k, v in counts.items():
+                every[k] = every.get(k, 0) + v
+            # "while one waited": the pool's log line just before the sample or just after it, each
+            # within 5 ms, had a transaction of the core waiting for a connection
+            i = bisect.bisect_left(keys, ts)
+            near = [pool[j] for j in (i - 1, i) if 0 <= j < len(pool) and abs(pool[j][0] - ts) < 5000]
+            if any(p[3] > 0 for p in near):
+                n_wait += 1
+                for k, v in counts.items():
+                    waiting[k] = waiting.get(k, 0) + v
+        print(f"    the core's connections ({core}) in {n_every} --backends samples, their mean count "
+              f"in each state: in every sample; in the {n_wait} while one waited. Peak client "
+              f"backends of every client: {peak}")
+        for k, v in sorted(every.items(), key=lambda kv: -kv[1]):
+            print(f"      {k:46} {v / max(n_every, 1):6.2f}  {waiting.get(k, 0) / max(n_wait, 1):6.2f}")
 
 
 def is_root_lock(query):
@@ -963,6 +1164,7 @@ def analyze(args, out):
                   f"mean {statistics.fmean(values):8.3f}  n {len(values)}")
     analyze_statements([out / name for name, _, _, _ in per_run])
     analyze_samples([out / name for name, _, _, _ in per_run])
+    analyze_pool([out / name for name, _, _, _ in per_run])
     if args.modules:
         print("\n== by module: run_seconds ms median, cpu ms median, tasks over all runs")
         by_module = {}
@@ -998,6 +1200,8 @@ def main(argv):
                         help="load pg_stat_statements and keep each run's statements")
     parser.add_argument("--locks", action="store_true",
                         help="sample pg_stat_activity each 5 ms and the locks not granted each 50 ms")
+    parser.add_argument("--backends", action="store_true",
+                        help="sample every client backend, idle ones too, each 5 ms (#31)")
     parser.add_argument("--pg-set", action="append", metavar="NAME=VALUE",
                         help="ALTER SYSTEM SET this in the stack's Postgres and reload, before the "
                              "runs; reset when the collection ends")
