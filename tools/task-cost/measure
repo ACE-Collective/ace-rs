@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""Breaks a task's slot time into its stages, on a stack `tests/e2e/run --keep` left up (issue #10,
+docs/measurements/task-cost.md).
+
+It runs `ace compare --jobs 1` RUNS times over a fixed set of small samples, with the core and the
+pools logging their lease timing events (`ACE_RS_LOG=info,ace_lease=debug`), and keeps for each run
+the report, the logs of the core and the pools since the run started, every task row of the run's
+roots (`queue.tasks`: run_seconds, analyze_seconds, cpu_seconds) and each container's cgroup CPU
+before and after, under target/task-cost/LABEL/run-N. Then it prints, for each class of task, the
+median and range of each stage over the runs.
+
+The stages beyond the lease's (the claim, its decision, the request's round trip) come from the
+temporary instrumentation in tools/task-cost/instrumentation.patch, which marks each stage on the
+realtime clock, shared by every container of the Docker VM, in the core, the supervisor and the task
+process, and where the lease loop gets the slot back. A stack built without it gives the database's
+figures and the lease's alone. The patch is for a measurement only: apply it, build, take it out.
+
+    docker compose -p ace-rs-e2e -f compose.yaml --profile e2e down -v
+    make prebuilt
+    ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep      a new stack
+    tools/task-cost/measure --label head --runs 3 --build --modules
+
+    git apply tools/task-cost/instrumentation.patch
+    make prebuilt
+    git apply -R tools/task-cost/instrumentation.patch
+    tools/task-cost/measure --label marked --runs 3 --build --modules
+
+    tools/task-cost/measure --label marked --analyze      the kept runs again, without running
+    tools/task-cost/measure --label head --analyze --pools-from marked
+
+Before it collects it clears target/task-cost/LABEL, builds the core's and every pool's image
+(scanners too) from target/prebuilt with --build, and recreates the core and the pools with one slot
+each and the log filter it needs, whatever the caller's environment says. It refuses to run when a
+pool container's ACE_RS_CONCURRENCY isn't 1, and stops at a run with a failed or absent sample or a
+task not done.
+"""
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+
+# Small samples with a mix of tasks: emails, so the lure module runs on their files (it takes only a
+# file with an email's analysis), a PDF, an Office document and an HTML page.
+SAMPLES = [
+    "ace-rs/email/lure_button.email.rfc822",
+    "ace-rs/email/lure_attachment.email.rfc822",
+    "ace3/email/pdf_attachment.email.rfc822",
+    "ace3/email/smtp.email.rfc822",
+    "ace3/email/o365_journaled.email.rfc822",
+    "ace3/pdf/Payment_Advice.pdf",
+    "ace3/office/doc.docx",
+    "ace-rs/html/html2text_markup.html",
+]
+
+SERVICES = ["ace", "postgres", "parsers", "sandbox", "lookups", "bucket"]
+POOLS = ["parsers", "sandbox", "lookups"]
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+RUN_SECONDS = "db: run_seconds (claim to the end's transaction)"
+FIELD = re.compile(r"(\w+)=(\"[^\"]*\"|\S+)")
+
+
+def e2e():
+    path = str(ROOT / "tests" / "e2e" / "run")
+    loader = importlib.machinery.SourceFileLoader("e2e_run", path)
+    spec = importlib.util.spec_from_loader("e2e_run", loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    return module
+
+
+def cpu_usage(run):
+    usage = {}
+    for service in SERVICES:
+        out = run.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/cpu.stat", capture=True)
+        match = re.search(r"usage_usec (\d+)", out)
+        usage[service] = int(match.group(1)) / 1e6 if match else 0.0
+    return usage
+
+
+def collect(args, out):
+    run = e2e()
+    run.ENV[run.PREFIX + "LOG"] = "info,ace_lease=debug"
+    # one slot a pool, whatever the caller's environment says (docs/measurements/module-timings.md)
+    for pool in ["PARSERS", "SANDBOX", "LOOKUPS", "SCANNERS"]:
+        run.ENV[f"{run.PREFIX}{pool}_CONCURRENCY"] = "1"
+    if args.build:
+        # the images from make prebuilt's binaries, as tests/e2e/run's own build makes them
+        run.ENV["ACE_RS_PREBUILT"] = "target/prebuilt"
+        run.compose("build", "ace", *POOLS, "scanners")
+    run.compose("up", "-d", "--wait", "--force-recreate", "ace", *POOLS, "scanners")
+    for service in [*POOLS, "scanners"]:
+        slots = run.compose("exec", "-T", service, "printenv", "ACE_RS_CONCURRENCY",
+                            capture=True).strip()
+        if slots != "1":
+            raise SystemExit(f"task-cost: {service} runs {slots} slots, not 1")
+    made = run.compose(
+        "exec", "-T", "ace", run.ACE_COMMAND, "user", "create-key", f"task-cost-{int(time.time())}",
+        "--grant", "alert:create", capture=True,
+    )
+    run.ENV["ACE_RS_API_KEY"] = next(
+        line.split(": ", 1)[1] for line in made.splitlines()
+        if line.startswith("token (shown once): ")
+    )
+    # one run first that isn't kept: the pools' first tasks read their binaries and libraries from
+    # disk, and the core's first statements plan their queries
+    for number in range(0 if args.warm else 1, args.runs + 1):
+        report = out / f"run-{number}"
+        shutil.rmtree(report, ignore_errors=True)
+        report.mkdir(parents=True)
+        # a few seconds early, so a line logged as the run starts isn't missed; lines of other runs
+        # are dropped later, since only this run's tasks are read
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+        before = cpu_usage(run)
+        command = [
+            "run", "--rm", "--no-deps", "--user", f"{os.getuid()}:{os.getgid()}",
+            "-e", "ACE_RS_API_KEY",
+            "-v", f"{ROOT / 'samples'}:/compare/samples:ro",
+            "-v", f"{run.TREES}:/compare/trees:ro",
+            "-v", f"{report}:/compare/report",
+            "ace", run.ACE_COMMAND, "compare", "--samples", "/compare/samples",
+            "--trees", "/compare/trees", "--report", "/compare/report", "--jobs", "1",
+        ]
+        for sample in SAMPLES:
+            command += ["--only", sample]
+        started = time.time()
+        run.compose(*command, check=False, capture=True)
+        wall = time.time() - started
+        after = cpu_usage(run)
+        # the last lines reach the logs a moment after the run
+        time.sleep(2)
+        logs = []
+        for service in ["ace", *POOLS]:
+            text = subprocess.run(
+                [*run.COMPOSE, "logs", "--no-color", "--no-log-prefix", "--since", since, service],
+                env=run.ENV, cwd=run.COMPOSE_FILE.parent, text=True, capture_output=True,
+                check=False,
+            ).stdout
+            for line in text.splitlines():
+                line = ANSI.sub("", line)
+                if "ace_lease" in line or "taskcost" in line:
+                    logs.append(f"{service}\t{line}")
+        (report / "logs.txt").write_text("\n".join(logs) + "\n")
+        result = json.loads((report / "report.json").read_text())
+        roots = [s["root"] for s in result["samples"] if s.get("root")]
+        ids = ", ".join(f"'{root}'" for root in roots)
+        rows = run.sql(
+            "SELECT id, module, state, runs, run_seconds, coalesce(analyze_seconds, -1), "
+            "coalesce(cpu_seconds, -1), attempts, root_id FROM queue.tasks "
+            f"WHERE root_id IN ({ids}) ORDER BY id"
+        )
+        (report / "tasks.tsv").write_text("\n".join("\t".join(r) for r in rows) + "\n")
+        (report / "run.json").write_text(json.dumps({
+            "wall": wall, "seconds": result.get("seconds"), "samples": len(roots),
+            "failed": len(result.get("failed", [])),
+            "cpu": {s: after[s] - before[s] for s in SERVICES},
+        }, indent=1))
+        print(f"run {number}: {len(roots)} samples, {len(rows)} tasks, "
+              f"{result.get('seconds', wall):.1f}s", flush=True)
+        failed = len(result.get("failed", [])) + len(SAMPLES) - len(roots)
+        stuck = [r for r in rows if r[2] not in ("done", "cancelled")]
+        if failed or stuck:
+            raise SystemExit(f"task-cost: run {number} had {failed} failed or absent samples and "
+                             f"{len(stuck)} tasks not done; its numbers aren't comparable")
+
+
+def fields_of(line):
+    return {name: value.strip('"') for name, value in FIELD.findall(line)}
+
+
+def marks_of(text):
+    out = {}
+    for part in text.split(","):
+        if ":" in part:
+            name, us = part.split(":", 1)
+            out[name] = int(us)
+    return out
+
+
+def load(run_dir):
+    tasks = {}
+    for line in (run_dir / "tasks.tsv").read_text().splitlines():
+        if not line:
+            continue
+        tid, module, state, runs, run_s, analyze_s, cpu_s, attempts, root = line.split("\t")
+        tasks[int(tid)] = {
+            "module": module, "state": state, "runs": int(runs), "run_ms": float(run_s) * 1e3,
+            "db_analyze_ms": float(analyze_s) * 1e3 if float(analyze_s) >= 0 else None,
+            "db_cpu_ms": float(cpu_s) * 1e3 if float(cpu_s) >= 0 else None, "root": root,
+        }
+    claimed, answered, supervisor, process, in_process, ends = {}, {}, {}, {}, {}, {}
+    slots, requests = {}, {}
+    for line in (run_dir / "logs.txt").read_text().splitlines():
+        service, _, line = line.partition("\t")
+        f = fields_of(line)
+        if "a claimed task" in line and service == "ace":
+            # the last claim of a task is the one that ran
+            claimed[int(f["task"])] = f
+        elif "a lease request" in line:
+            if "asked_at" in f:
+                requests.setdefault(service, []).append(int(f["asked_at"]))
+            for tid in f.get("ids", "").split("/"):
+                if tid:
+                    answered[int(tid)] = (service, int(f["answered_at"]), int(f["round_trip_us"]))
+        elif "taskcost supervisor" in line:
+            supervisor[int(f["task"])] = (f, marks_of(f["marks"]))
+        elif "taskcost process" in line:
+            # relayed by the supervisor, which keeps the task process's fields as JSON
+            relayed = json.loads(line.split(" fields=", 1)[1])
+            relayed = {k: str(v) for k, v in relayed.items()}
+            process[int(relayed["task"])] = (relayed, marks_of(relayed["marks"]))
+        elif "taskcost in_process" in line:
+            in_process[int(f["task"])] = (f, marks_of(f["marks"]))
+        elif "taskcost end" in line and service == "ace":
+            ends[int(f["task"])] = f
+        elif "taskcost slot" in line:
+            slots[int(f["task"])] = int(f["released_at"])
+    for asked in requests.values():
+        asked.sort()
+    ends["slots"], ends["requests"] = slots, requests
+    return tasks, claimed, answered, supervisor, process, in_process, ends
+
+
+def after_the_end(s, tid, service, dropped, claim_start, ends):
+    """The stages from the task's directory removed to its slot given back, and the slot's idle time
+    until its pool's next lease request, which follows the task and isn't part of it."""
+    released = ends.get("slots", {}).get(tid)
+    if released is None:
+        return
+    s["pool: slot given back to the lease loop"] = (released - dropped) / 1e3
+    s["total: claim to the slot given back"] = (released - claim_start) / 1e3
+    following = [a for a in ends.get("requests", {}).get(service, []) if a >= released]
+    if following:
+        s["after: slot idle until the pool's next lease request"] = (following[0] - released) / 1e3
+
+
+def stages_of(tid, task, claimed, answered, supervisor, process, in_process, ends):
+    """The stages of one task's run in milliseconds, in order, or None when its marks aren't all
+    there."""
+    c = claimed.get(tid)
+    s = {}
+    s[RUN_SECONDS] = task["run_ms"]
+    if task["db_cpu_ms"] is not None:
+        s["db: cpu_seconds (task process and tools)"] = task["db_cpu_ms"]
+    if task["db_analyze_ms"] is not None:
+        s["db: analyze_seconds"] = task["db_analyze_ms"]
+    if c:
+        s["core: claim statement"] = int(c["claim_us"]) / 1e3
+        s["core: decision (hold, file, runs-last, reads)"] = int(c["total_us"]) / 1e3
+        s["core:   of it, the file's path, record and download URL"] = int(c["file_us"]) / 1e3
+        s["core:   of it, what the task reads (tree, results)"] = int(c["reads_us"]) / 1e3
+        s["core:   of it, runs-last check"] = int(c["last_us"]) / 1e3
+        s["core:   of it, the path hold's decision"] = int(c["path_us"]) / 1e3
+    a = answered.get(tid)
+    if a:
+        s["pool: lease request round trip"] = a[2] / 1e3
+    if not (c and a and "decided_at" in c):
+        return s
+    claim_start = int(c["decided_at"]) - int(c["since_claim_us"])
+    s["core->pool: answer sent and read"] = (a[1] - int(c["decided_at"])) / 1e3
+    end = ends.get(tid)
+    if tid in supervisor and tid in process:
+        sf, sm = supervisor[tid]
+        pf, pm = process[tid]
+        need = ["start", "dir", "input", "open", "email", "tree", "scan", "prepared", "spawn",
+                "spawned", "reaped", "ran", "finish", "ended", "dropped"]
+        pneed = ["main", "app_built", "types_installed", "tp_main", "logging", "read", "parsed",
+                 "secrets", "built", "outputs_tools", "c_threads", "c_rlimits", "c_nnp",
+                 "c_landlock", "c_seccomp", "contained_logged", "ran", "serialized", "written"]
+        if not all(k in sm for k in need) or not all(k in pm for k in pneed):
+            return s
+        steps = [
+            ("pool: task started on the runtime", a[1], sm["start"]),
+            ("pool: lease keeper, task directory", sm["start"], sm["dir"]),
+            ("pool: input fetched from the bucket", sm["dir"], sm["input"]),
+            ("pool: permissions for the task's user", sm["input"], sm["open"]),
+            ("pool: email parts fetched", sm["open"], sm["email"]),
+            ("pool: tree files fetched", sm["email"], sm["tree"]),
+            ("pool: scan output fetched", sm["tree"], sm["scan"]),
+            ("pool: request and profile built", sm["scan"], sm["prepared"]),
+            ("pool: command set up", sm["prepared"], sm["spawn"]),
+            ("process: fork and exec (spawn returns)", sm["spawn"], sm["spawned"]),
+            ("process: loader to main", sm["spawned"], pm["main"]),
+            ("process: the app's pools and registries built", pm["main"], pm["app_built"]),
+            ("process: observable types, roles, type tests installed", pm["app_built"], pm["types_installed"]),
+            ("process: to the task mode", pm["types_installed"], pm["tp_main"]),
+            ("process: logging set up", pm["tp_main"], pm["logging"]),
+            ("process: request read from stdin", pm["logging"], pm["read"]),
+            ("process: request parsed", pm["read"], pm["parsed"]),
+            ("process: secrets", pm["parsed"], pm["secrets"]),
+            ("process: module built (init)", pm["secrets"], pm["built"]),
+            ("process: output store, tool socket", pm["built"], pm["outputs_tools"]),
+            ("process: containment: thread count", pm["outputs_tools"], pm["c_threads"]),
+            ("process: containment: rlimits", pm["c_threads"], pm["c_rlimits"]),
+            ("process: containment: no_new_privs", pm["c_rlimits"], pm["c_nnp"]),
+            ("process: containment: Landlock", pm["c_nnp"], pm["c_landlock"]),
+            ("process: containment: seccomp", pm["c_landlock"], pm["c_seccomp"]),
+            ("process: the contained: line", pm["c_seccomp"], pm["contained_logged"]),
+            ("process: module run (declaration, analyze)", pm["contained_logged"], pm["ran"]),
+            ("process: reply serialized", pm["ran"], pm["serialized"]),
+            ("process: reply written", pm["serialized"], pm["written"]),
+            ("process: exit, to the supervisor's reap", pm["written"], sm["reaped"]),
+            ("pool: pipes drained, end read", sm["reaped"], sm["ran"]),
+            ("pool: cache probes, output store", sm["ran"], sm["finish"]),
+        ]
+        if end:
+            steps += [
+                ("pool->core: end request sent and read", sm["finish"], int(end["entered_at"])),
+                ("core: end handled", int(end["entered_at"]), int(end["left_at"])),
+                ("core->pool: end answered", int(end["left_at"]), sm["ended"]),
+            ]
+        else:
+            steps.append(("pool: uploads and end request", sm["finish"], sm["ended"]))
+        steps.append(("pool: task directory removed", sm["ended"], sm["dropped"]))
+        for name, a0, b0 in steps:
+            s[name] = (b0 - a0) / 1e3
+        s["analyze (as the module timed it)"] = int(pf["analyze_us"]) / 1e3
+        s["process: spawn to reap"] = (sm["reaped"] - sm["spawn"]) / 1e3
+        s["total: claim to the end answered"] = (sm["ended"] - claim_start) / 1e3
+        s["total: claim to the task's directory removed"] = (sm["dropped"] - claim_start) / 1e3
+        after_the_end(s, tid, a[0], sm["dropped"], claim_start, ends)
+        s["bytes: request"] = int(pf["request_bytes"])
+        s["bytes: reply"] = int(pf["reply_bytes"])
+    elif tid in in_process:
+        f, m = in_process[tid]
+        steps = [
+            ("pool: task started on the runtime", a[1], m["start"]),
+            ("pool: lease keeper, task directory", m["start"], m["dir"]),
+            ("pool: input fetched", m["dir"], m["input"]),
+            ("pool: email parts, tree files, scan output", m["input"], m["fetched"]),
+            ("pool: output store, tools", m["fetched"], m["prepared"]),
+            ("pool: module run (declaration, analyze)", m["prepared"], m["ran"]),
+        ]
+        if end:
+            steps += [
+                ("pool->core: end request sent and read", m["ran"], int(end["entered_at"])),
+                ("core: end handled", int(end["entered_at"]), int(end["left_at"])),
+                ("core->pool: end answered", int(end["left_at"]), m["ended"]),
+            ]
+        steps.append(("pool: task directory removed", m["ended"], m["dropped"]))
+        for name, a0, b0 in steps:
+            s[name] = (b0 - a0) / 1e3
+        s["analyze (as the module timed it)"] = int(f["analyze_us"]) / 1e3
+        s["total: claim to the end answered"] = (m["ended"] - claim_start) / 1e3
+        s["total: claim to the task's directory removed"] = (m["dropped"] - claim_start) / 1e3
+        after_the_end(s, tid, a[0], m["dropped"], claim_start, ends)
+    return s
+
+
+def classify(tid, task, answered, supervisor, in_process, pools):
+    pool = answered.get(tid, (pools.get(task["module"], "?"),))[0]
+    if task["module"] == "lure_url_analyzer":
+        return "lure_url_analyzer"
+    if pool == "lookups" or tid in in_process:
+        return "lookups"
+    if pool in ("parsers", "sandbox"):
+        if tid not in supervisor:
+            return pool
+        ended = supervisor[tid][0].get("end", "")
+        kind = "declined" if ended == "skipped" else "with a result" if ended.startswith("done") \
+            else ended or "unknown"
+        return f"{pool}, {kind}"
+    return f"{pool}"
+
+
+def spread(values):
+    if not values:
+        return "-"
+    return f"{statistics.median(values):.3f} ({min(values):.3f} to {max(values):.3f})"
+
+
+def analyze(args, out):
+    runs = sorted(out.glob("run-[1-9]*"), key=lambda p: int(p.name.split("-")[1]))
+    per_run = []  # [{class: {stage: [values]}}]
+    module_pool = {}
+    pools = {}
+    if args.pools_from:
+        pools = json.loads((out.parent / args.pools_from / "pools.json").read_text())
+    for run_dir in runs:
+        tasks, claimed, answered, supervisor, process, in_process, ends = load(run_dir)
+        info = json.loads((run_dir / "run.json").read_text())
+        classes = {}
+        for tid, task in tasks.items():
+            if task["state"] != "done" or task["runs"] != 1:
+                continue
+            if tid in answered:
+                module_pool[task["module"]] = answered[tid][0]
+            cls = classify(tid, task, answered, supervisor, in_process, pools)
+            stages = stages_of(tid, task, claimed, answered, supervisor, process, in_process, ends)
+            bucket = classes.setdefault(cls, {})
+            for name, value in stages.items():
+                bucket.setdefault(name, []).append(value)
+        per_run.append((run_dir.name, info, classes, tasks))
+    if module_pool:
+        (out / "pools.json").write_text(json.dumps(module_pool, indent=1, sort_keys=True))
+    module_pool = {**pools, **module_pool}
+    for name, info, classes, tasks in per_run:
+        counts = ", ".join(f"{c} {len(v.get(RUN_SECONDS, []))}"
+                           for c, v in sorted(classes.items()))
+        left_out = {}
+        for task in tasks.values():
+            if task["state"] != "done" or task["runs"] != 1:
+                key = f"{task['module']} ({task['state']}, {task['runs']} runs)"
+                left_out[key] = left_out.get(key, 0) + 1
+        report = json.loads((out / name / "report.json").read_text())
+        sample_seconds = sum(sample["seconds"] for sample in report["samples"])
+        ran = [t["run_ms"] for t in tasks.values() if t["state"] == "done" and t["runs"] == 1
+               and t["module"] != "core_hooks"]
+        print(f"{name}: {info['samples']} samples, {len(tasks)} tasks, {info['seconds']:.1f}s in "
+              f"`ace compare`, the samples' seconds summed {sample_seconds:.1f}; "
+              f"run_seconds of the counted tasks: median {statistics.median(ran):.3f} ms, "
+              f"sum {sum(ran) / 1e3:.2f} s")
+        print("  CPU s: " + ", ".join(f"{k} {v:.1f}" for k, v in info["cpu"].items()))
+        print(f"  counted: {counts}")
+        print("  left out, with more than one run or not done: "
+              + (", ".join(f"{k} {v}" for k, v in sorted(left_out.items())) or "none"))
+    names = sorted({c for _, _, classes, _ in per_run for c in classes})
+    for cls in names:
+        print(f"\n== {cls}: ms, median of all tasks over the runs; the runs' medians' range; tasks")
+        stages = []
+        for _, _, classes, _ in per_run:
+            for stage in classes.get(cls, {}):
+                if stage not in stages:
+                    stages.append(stage)
+        for stage in stages:
+            values = [v for _, _, classes, _ in per_run for v in classes.get(cls, {}).get(stage, [])]
+            medians = [statistics.median(classes[cls][stage]) for _, _, classes, _ in per_run
+                       if classes.get(cls, {}).get(stage)]
+            if not values:
+                continue
+            print(f"  {stage:58} {statistics.median(values):9.3f}  "
+                  f"[{min(medians):.3f} to {max(medians):.3f}]  "
+                  f"mean {statistics.fmean(values):8.3f}  n {len(values)}")
+    if args.modules:
+        print("\n== by module: run_seconds ms median, cpu ms median, tasks over all runs")
+        by_module = {}
+        for _, _, _, tasks in per_run:
+            for task in tasks.values():
+                if task["state"] == "done" and task["runs"] == 1:
+                    by_module.setdefault(task["module"], []).append(task)
+        for module, rows in sorted(by_module.items(), key=lambda kv: -len(kv[1])):
+            cpus = [r["db_cpu_ms"] for r in rows if r["db_cpu_ms"] is not None]
+            print(f"  {module:44} {module_pool.get(module, '?'):8} "
+                  f"{statistics.median([r['run_ms'] for r in rows]):8.3f} "
+                  f"{statistics.median(cpus) if cpus else float('nan'):8.3f} {len(rows)}")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--label", required=True)
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--analyze", action="store_true", help="only analyze the kept runs")
+    parser.add_argument("--no-warm", dest="warm", action="store_false",
+                        help="skip the unkept run before the kept ones")
+    parser.add_argument("--modules", action="store_true", help="also print each module's medians")
+    parser.add_argument("--build", action="store_true",
+                        help="build the core's and the pools' images from target/prebuilt first")
+    parser.add_argument("--pools-from", metavar="LABEL",
+                        help="each module's pool from LABEL's runs, for runs whose logs don't say")
+    args = parser.parse_args(argv)
+    out = ROOT / "target" / "task-cost" / args.label
+    if not args.analyze:
+        # a label's runs are one collection: none of an earlier one's stays to be analyzed with it
+        shutil.rmtree(out, ignore_errors=True)
+        collect(args, out)
+    analyze(args, out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

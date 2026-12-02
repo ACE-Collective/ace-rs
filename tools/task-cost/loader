@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Times a pool binary's start with PIE and without, in the pool's own image (issue #10,
+docs/measurements/task-cost.md, *The loader, measured alone*).
+
+A parser task's process spends about 2.6 ms between `exec` and `main` in the dynamic loader, most of
+it relocating the position-independent binary. This starts the binary SERIES x RUNS times with an
+argument its task mode refuses, so it ends once `main` has dispatched, and reports the median and
+range of the wall time, and the median of the CPU time and minor page faults of each start, for:
+
+  pie       the image's own binary, as the pool runs it
+  non-pie   the same sources linked as a non-PIE executable (`-C link-arg=-no-pie`), built here in
+            a target directory of its own (removed after) and mounted over the image's
+  true      /bin/true, the floor: what bash's fork and exec and the reap cost alone
+
+each as the image's root and as ace-rs-task, the user a pool runs task processes as. It runs in a
+container from IMAGE with bash's EPOCHREALTIME for the wall time and the shell's own /proc stat for
+its children's CPU time (in clock ticks, so a series' total over RUNS starts) and minor faults. A
+mounted binary is copied into the container's filesystem first, and each binary runs once unmeasured.
+
+    tools/task-cost/loader                       builds the non-PIE binary, then measures
+    tools/task-cost/loader --no-build            measures with the binary built before
+
+What it leaves out, against the in-stack stage "loader to main": the supervisor's fork of a
+multithreaded process (its own stage, "fork and exec"), the task's request, and the other pools
+running beside it. What it adds: bash's fork, which /bin/true measures. #21's acceptance is the
+in-stack stage (`tools/task-cost/measure`), not this.
+
+The build is a heavy one: a release build in a target directory of its own, about 8 GB on Docker's
+disk while it lasts. Never run it alongside another heavy build (AGENTS.md, *Environment*). It
+refuses to start when Docker's disk has less than MIN_FREE_GB free.
+
+Needs docker and python3 on the host, and the dev container up.
+"""
+
+import argparse
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+OUT = ROOT / "target" / "task-cost" / "loader"
+NOPIE = OUT / "ace-parsers-nopie"
+# the build's ~8 GB, with room left for the stack and ace3's databases on the same disk
+MIN_FREE_GB = 20
+
+LOOP = r"""
+set -u
+binary="$1"; runs="$2"
+tick=$(getconf CLK_TCK)
+# a mounted binary is read through the Mac's file sharing, far slower than the image's own layers:
+# run a copy in the container's filesystem, as the image's own binary is
+case "$binary" in /opt/*) cp "$binary" /tmp/ace-parsers; binary=/tmp/ace-parsers ;; esac
+# once, unmeasured, so the binary and its libraries are in the page cache
+"$binary" task --no-such-argument x < /dev/null > /dev/null 2>&1
+read -r -a before < /proc/$$/stat
+for _ in $(seq "$runs"); do
+  start=$EPOCHREALTIME
+  "$binary" task --no-such-argument x < /dev/null > /dev/null 2>&1
+  end=$EPOCHREALTIME
+  echo "wall $(( ${end/./} - ${start/./} ))"
+done
+read -r -a after < /proc/$$/stat
+# fields 11, 16 and 17 of /proc/PID/stat: cminflt, cutime, cstime (index 10, 15, 16 here)
+echo "faults $(( after[10] - before[10] ))"
+echo "cpu_ticks $(( after[15] + after[16] - before[15] - before[16] )) $tick"
+"""
+
+
+def docker_free_gb():
+    """The free space on Docker's VM disk, which the host's df doesn't see."""
+    out = subprocess.run(["docker", "run", "--rm", "alpine:3.24.2", "df", "-Pk", "/"],
+                         capture_output=True, text=True, check=True).stdout
+    return int(out.splitlines()[-1].split()[3]) / 2**20
+
+
+def build():
+    free = docker_free_gb()
+    if free < MIN_FREE_GB:
+        raise SystemExit(
+            f"task-cost loader: Docker's disk has {free:.1f} GB free, under {MIN_FREE_GB} GB; the "
+            "release build takes about 8 GB. Free some space first (AGENTS.md, *Environment*), "
+            "or measure an earlier build with --no-build.")
+    env = ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="
+           "-C link-arg=-fuse-ld=mold -C link-arg=-no-pie")
+    dev = ["docker", "compose", "exec", "-T", "-e", "CARGO_TARGET_DIR=/workspace/target/nopie",
+           "-e", env, "dev"]
+    subprocess.run([*dev, "cargo", "build", "--release", "--locked", "--target",
+                    "aarch64-unknown-linux-gnu", "-p", "ace", "--bin", "ace-parsers"],
+                   cwd=ROOT, check=True)
+    OUT.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["docker", "compose", "cp",
+                    "dev:/workspace/target/nopie/aarch64-unknown-linux-gnu/release/ace-parsers",
+                    str(NOPIE)], cwd=ROOT, check=True)
+    # about 8 GB, needed for nothing else
+    subprocess.run(["docker", "compose", "exec", "-T", "dev", "rm", "-rf", "/workspace/target/nopie"],
+                   cwd=ROOT, check=True)
+
+
+def series(image, user, binary, runs, mount):
+    command = ["docker", "run", "--rm", "-i", "--user", user, "--entrypoint", "bash"]
+    if mount:
+        command += ["-v", f"{NOPIE}:/opt/nopie/ace-parsers:ro"]
+    command += [image, "-s", binary, str(runs)]
+    out = subprocess.run(command, input=LOOP, text=True, capture_output=True, check=True).stdout
+    walls, faults, cpu = [], 0, 0.0
+    for line in out.splitlines():
+        parts = line.split()
+        if parts[0] == "wall":
+            walls.append(int(parts[1]) / 1e3)
+        elif parts[0] == "faults":
+            faults = int(parts[1]) / runs
+        elif parts[0] == "cpu_ticks":
+            cpu = int(parts[1]) / int(parts[2]) * 1e3 / runs
+    return walls, faults, cpu
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--image", default="ace-rs-parsers:latest")
+    parser.add_argument("--runs", type=int, default=300)
+    parser.add_argument("--series", type=int, default=3)
+    parser.add_argument("--no-build", dest="build", action="store_false")
+    args = parser.parse_args(argv)
+    if args.build:
+        build()
+    forms = [("pie", "/usr/local/bin/ace-parsers", False),
+             ("non-pie", "/opt/nopie/ace-parsers", True),
+             ("true", "/bin/true", False)]
+    print(f"{args.image}, {args.series} series of {args.runs} starts; wall ms median (range), "
+          "CPU ms and minor faults a start")
+    for user in ["root", "ace-rs-task"]:
+        for name, binary, mount in forms:
+            for number in range(1, args.series + 1):
+                walls, faults, cpu = series(args.image, user, binary, args.runs, mount)
+                print(f"  {user:12} {name:8} series {number}: wall {statistics.median(walls):.3f} "
+                      f"({min(walls):.3f} to {max(walls):.3f}), CPU {cpu:.3f}, "
+                      f"faults {faults:.0f}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

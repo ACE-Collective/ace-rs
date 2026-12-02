@@ -1,0 +1,462 @@
+diff --git a/crates/ace-app/src/lib.rs b/crates/ace-app/src/lib.rs
+index 9e72bbd6..3c626c2f 100644
+--- a/crates/ace-app/src/lib.rs
++++ b/crates/ace-app/src/lib.rs
+@@ -162,6 +162,7 @@ pub struct LookupPool {
+ 
+ /// A built action handler: a remediator, a remediation probe or a file collector.
+ pub use ace_pool::actions::Handler as ActionHandler;
++pub use ace_pool::taskcost;
+ 
+ /// What a pool gives an action handler's builder: its overlay entry's settings, the secrets its
+ /// spec declares, and the shared connections its entry binds to the spec's slots, each with its own
+@@ -1118,9 +1119,11 @@ impl App {
+     /// Runs the pool named `pool`: its supervisor or lease loop, or, for a parser pool, one task
+     /// process when the first argument is `task`.
+     pub fn pool_main(self, pool: &str) -> ExitCode {
++        ace_pool::taskcost::mark("app_built");
+         if let Err(code) = self.install_types() {
+             return code;
+         }
++        ace_pool::taskcost::mark("types_installed");
+         // a lookup pool contains itself, and a parser pool's task and command processes are
+         // contained: they watch the types file after, or not at all
+         let contained = self.lookup_pools.iter().any(|p| p.name == pool)
+diff --git a/crates/ace-core/src/api.rs b/crates/ace-core/src/api.rs
+index a24517bd..4b6e8101 100644
+--- a/crates/ace-core/src/api.rs
++++ b/crates/ace-core/src/api.rs
+@@ -1058,6 +1058,8 @@ impl Api {
+                 last_us = times.last,
+                 reads_us = times.reads,
+                 total_us = lap(&mut clock),
++                since_claim_us = u64::try_from(since.elapsed().as_micros()).unwrap_or(0),
++                decided_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64),
+                 "a claimed task"
+             );
+             match decided {
+@@ -2526,7 +2528,16 @@ async fn end(
+         Err(e) => return Err(Failure::BadRequest(e.body_text())),
+     };
+     let span = request_span("end", Some(id), &headers);
+-    end_in(api, id, headers, end).instrument(span).await
++    let entered = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
++    let answered = end_in(api, id, headers, end).instrument(span).await;
++    tracing::debug!(
++        target: LEASE_TIMING,
++        task = id,
++        entered_at = entered,
++        left_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64),
++        "taskcost end"
++    );
++    answered
+ }
+ 
+ async fn end_in(
+diff --git a/crates/ace-pool/src/containment.rs b/crates/ace-pool/src/containment.rs
+index f602c1b0..a6048d19 100644
+--- a/crates/ace-pool/src/containment.rs
++++ b/crates/ace-pool/src/containment.rs
+@@ -209,10 +209,15 @@ pub fn contain(profile: &SandboxProfile) -> Result<Contained, ContainmentError>
+     if threads != 1 {
+         return Err(ContainmentError::Threads(threads));
+     }
++    crate::taskcost::mark("c_threads");
+     set_rlimits(profile)?;
++    crate::taskcost::mark("c_rlimits");
+     set_no_new_privs()?;
++    crate::taskcost::mark("c_nnp");
+     let contained = restrict_files_and_ports(profile)?;
++    crate::taskcost::mark("c_landlock");
+     seccomp::install().map_err(ContainmentError::Seccomp)?;
++    crate::taskcost::mark("c_seccomp");
+     Ok(contained)
+ }
+ 
+diff --git a/crates/ace-pool/src/lib.rs b/crates/ace-pool/src/lib.rs
+index 8cab30cc..07043eae 100644
+--- a/crates/ace-pool/src/lib.rs
++++ b/crates/ace-pool/src/lib.rs
+@@ -28,6 +28,7 @@ pub mod secrets;
+ pub mod supervisor;
+ pub mod task_log;
+ pub mod task_process;
++pub mod taskcost;
+ pub mod telemetry;
+ #[cfg(feature = "test-pools")]
+ pub mod testing;
+diff --git a/crates/ace-pool/src/pool.rs b/crates/ace-pool/src/pool.rs
+index 564a8cd7..0966393a 100644
+--- a/crates/ace-pool/src/pool.rs
++++ b/crates/ace-pool/src/pool.rs
+@@ -242,6 +242,7 @@ pub async fn lease_loop(
+             count(&mut stats, finished);
+         }
+         let asked = std::time::Instant::now();
++        let asked_at = crate::taskcost::realtime_us();
+         let leased = tokio::select! {
+             biased;
+             () = stop.cancelled() => break,
+@@ -252,6 +253,9 @@ pub async fn lease_loop(
+             free = free.len(),
+             tasks = leased.as_ref().map_or(0, Vec::len),
+             round_trip_us = u64::try_from(asked.elapsed().as_micros()).unwrap_or(u64::MAX),
++            asked_at,
++            answered_at = crate::taskcost::realtime_us(),
++            ids = %leased.as_ref().map(|l| l.iter().map(|t| t.id.to_string()).collect::<Vec<_>>().join("/")).unwrap_or_default(),
+             "a lease request"
+         );
+         match leased {
+@@ -281,9 +285,15 @@ pub async fn lease_loop(
+                     let (run, token, held) = (run.clone(), tasks.child_token(), held.clone());
+                     running.spawn(
+                         async move {
+-                            let _slot = slot;
+                             let ended = run(task, token).await;
+                             lock(&held).remove(&id);
++                            drop(slot);
++                            tracing::debug!(
++                                target: LEASE_TIMING,
++                                task = id,
++                                released_at = crate::taskcost::realtime_us(),
++                                "taskcost slot"
++                            );
+                             ended
+                         }
+                         .instrument(span),
+diff --git a/crates/ace-pool/src/run.rs b/crates/ace-pool/src/run.rs
+index ddc79e0a..82897173 100644
+--- a/crates/ace-pool/src/run.rs
++++ b/crates/ace-pool/src/run.rs
+@@ -286,8 +286,10 @@ pub async fn run_in_process(
+     task: LeasedTask,
+     shutdown: &CancellationToken,
+ ) -> Result<TaskEnd, ClientError> {
++    let t_start = crate::taskcost::realtime_us();
+     let keeper = LeaseKeeper::start(client, &task, shutdown);
+     let dir = TaskDir::new()?;
++    let t_dir = crate::taskcost::realtime_us();
+     // a lookup gets a file's record and not its bytes, unless it declares it reads them
+     // (`Module::READS_INPUT_FILE`, PLAN.md decision 45), as an upload to a vendor does: only then
+     // does the core send it a download, and its pool reach the bucket (`pool::lookup_sandbox`), as
+@@ -305,9 +307,11 @@ pub async fn run_in_process(
+     }
+     .instrument(tracing::info_span!("fetch_input"))
+     .await?;
++    let t_input = crate::taskcost::realtime_us();
+     let email_parts = fetch_email_parts(client, &task, dir.path()).await?;
+     let tree_files = fetch_tree_files(client, &task, dir.path()).await?;
+     let scan_output = fetch_scan_output(client, &task, dir.path()).await?;
++    let t_fetched = crate::taskcost::realtime_us();
+     let outputs = Arc::new(LocalFileStore::new(dir.outputs())?);
+     // the module's own span (ace_sdk::module::task_span) is a child of this task's
+     let span = tracing::Span::current();
+@@ -325,6 +329,7 @@ pub async fn run_in_process(
+         Some(_) => Some(dir.lookup_dir()?),
+         None => None,
+     };
++    let t_prepared = crate::taskcost::realtime_us();
+     let joined = if modules.parser(&task.module).is_some() {
+         tokio::task::spawn_blocking(move || match owned_modules.parser(&owned_task.module) {
+             Some(parser) => span.in_scope(|| {
+@@ -378,9 +383,34 @@ pub async fn run_in_process(
+             error: format!("the module panicked: {}", panic_message(e)),
+         })
+     });
++    let t_ran = crate::taskcost::realtime_us();
+     finish(client, &task, &outputs, &timed, shutdown)
+         .instrument(tracing::info_span!("send_end"))
+         .await?;
++    let t_ended = crate::taskcost::realtime_us();
++    drop(keeper);
++    drop(dir);
++    let t_dropped = crate::taskcost::realtime_us();
++    let kind = match &timed.end {
++        TaskEnd::Done { .. } => "done",
++        TaskEnd::Skipped { .. } => "skipped",
++        TaskEnd::Delay { .. } => "delay",
++        TaskEnd::Incomplete { .. } => "incomplete",
++        TaskEnd::Failed { .. } => "failed",
++        TaskEnd::Unavailable { .. } => "unavailable",
++        TaskEnd::Cancelled => "cancelled",
++    };
++    tracing::debug!(
++        target: "ace_lease",
++        task = task.id,
++        module = %task.module,
++        end = kind,
++        analyze_us = timed.cost.analyze_seconds.map_or(0, |s| (s * 1e6) as u64),
++        marks = %format!(
++            "start:{t_start},dir:{t_dir},input:{t_input},fetched:{t_fetched},prepared:{t_prepared},ran:{t_ran},ended:{t_ended},dropped:{t_dropped}"
++        ),
++        "taskcost in_process"
++    );
+     Ok(timed.end)
+ }
+ 
+diff --git a/crates/ace-pool/src/supervisor.rs b/crates/ace-pool/src/supervisor.rs
+index 1f116f6e..9b220e6d 100644
+--- a/crates/ace-pool/src/supervisor.rs
++++ b/crates/ace-pool/src/supervisor.rs
+@@ -259,14 +259,21 @@ pub async fn run_task_process(
+         client.end(task.id, &end).await?;
+         return Ok(end);
+     };
++    let t_start = crate::taskcost::realtime_us();
+     let manifest = parser.manifest();
+     let keeper = LeaseKeeper::start(client, &task, shutdown);
+     let dir = TaskDir::new()?;
++    let t_dir = crate::taskcost::realtime_us();
+     let input = fetch_input(client, &task, &dir).await?;
++    let t_input = crate::taskcost::realtime_us();
+     open_to_task_user(&dir, input.as_deref(), config.user)?;
++    let t_open = crate::taskcost::realtime_us();
+     let email_parts = fetch_email_parts(client, &task, dir.path()).await?;
++    let t_email = crate::taskcost::realtime_us();
+     let tree_files = fetch_tree_files(client, &task, dir.path()).await?;
++    let t_tree = crate::taskcost::realtime_us();
+     let scan_output = fetch_scan_output(client, &task, dir.path()).await?;
++    let t_scan = crate::taskcost::realtime_us();
+ 
+     let mut profile = SandboxProfile::for_manifest(&manifest).allow_write(dir.outputs());
+     let tool_dirs = if manifest.tools.is_empty() {
+@@ -329,7 +336,13 @@ pub async fn run_task_process(
+         Some((serving, socket)) => (Some(serving), Some(socket)),
+         None => (None, None),
+     };
++    let t_prepared = crate::taskcost::realtime_us();
+     let ran = run_process(config, &request, keeper.token(), deadline, socket).await;
++    let t_ran = crate::taskcost::realtime_us();
++    let (t_spawn, t_spawned, t_reaped) = match &ran {
++        Ok(f) => (f.t_spawn, f.t_spawned, f.t_reaped),
++        Err(_) => (0, 0, 0),
++    };
+     if let Some(serving) = serving {
+         // the task process is gone, so its socket is closed; a run still going is killed, and
+         // the abort has dropped it once the await returns, so the tally knows it was cut off
+@@ -341,7 +354,7 @@ pub async fn run_task_process(
+         }
+     }
+     let mut timed = match ran {
+-        Ok(Finished { mut end, cpu, wall }) => {
++        Ok(Finished { mut end, cpu, wall, .. }) => {
+             // the tools' runs are over: the task process is gone, and a run still going was
+             // dropped with the serving above, which left the tools' CPU unknown
+             end.cost.cpu_seconds = task_cpu(&task, cpu, tool_cpu.total());
+@@ -354,9 +367,34 @@ pub async fn run_task_process(
+     };
+     crate::cache::attach(&mut timed.end, &task.module, &config.cache_probes);
+     let outputs = LocalFileStore::new(dir.outputs())?;
++    let t_finish = crate::taskcost::realtime_us();
+     // the lease stays kept until the end lands: a result's uploads can outlast it
+     finish(client, &task, &outputs, &timed, shutdown).await?;
++    let t_ended = crate::taskcost::realtime_us();
+     drop(keeper);
++    drop(dir);
++    let t_dropped = crate::taskcost::realtime_us();
++    let kind = match &timed.end {
++        TaskEnd::Done { result, .. } => if result.files.is_empty() && result.stored.is_empty() { "done" } else { "done_files" },
++        TaskEnd::Skipped { .. } => "skipped",
++        TaskEnd::Delay { .. } => "delay",
++        TaskEnd::Incomplete { .. } => "incomplete",
++        TaskEnd::Failed { .. } => "failed",
++        TaskEnd::Unavailable { .. } => "unavailable",
++        TaskEnd::Cancelled => "cancelled",
++    };
++    tracing::debug!(
++        target: "ace_lease",
++        task = task.id,
++        module = %task.module,
++        end = kind,
++        cpu_us = timed.cost.cpu_seconds.map_or(0, |s| (s * 1e6) as u64),
++        analyze_us = timed.cost.analyze_seconds.map_or(0, |s| (s * 1e6) as u64),
++        marks = %format!(
++            "start:{t_start},dir:{t_dir},input:{t_input},open:{t_open},email:{t_email},tree:{t_tree},scan:{t_scan},prepared:{t_prepared},spawn:{t_spawn},spawned:{t_spawned},reaped:{t_reaped},ran:{t_ran},finish:{t_finish},ended:{t_ended},dropped:{t_dropped}"
++        ),
++        "taskcost supervisor"
++    );
+     Ok(timed.end)
+ }
+ 
+@@ -424,6 +462,9 @@ struct Finished {
+     end: TimedEnd,
+     cpu: std::io::Result<Duration>,
+     wall: Duration,
++    t_spawn: u64,
++    t_spawned: u64,
++    t_reaped: u64,
+ }
+ 
+ /// Starts the task process, hands it the request and reads how the task ended. Cancelling
+@@ -460,7 +501,9 @@ async fn run_process(
+         crate::tools::pass_as_tool_fd(&mut command, socket);
+     }
+     let started = std::time::Instant::now();
++    let t_spawn = crate::taskcost::realtime_us();
+     let mut spawned = command.spawn()?;
++    let t_spawned = crate::taskcost::realtime_us();
+     // killed and reaped if this returns early or is dropped, as tokio's kill_on_drop did
+     let mut child = OwnedChild::new(&spawned)?;
+     drop(tools);
+@@ -524,6 +567,7 @@ async fn run_process(
+         }
+     };
+     let wall = started.elapsed();
++    let t_reaped = crate::taskcost::realtime_us();
+     // a task process that died early may never have read its request
+     if let Ok(Ok(Err(e))) = tokio::time::timeout(PIPE_TIMEOUT, writer).await {
+         tracing::debug!("writing the task's request: {e}");
+@@ -552,6 +596,9 @@ async fn run_process(
+         end,
+         cpu: reaped.cpu,
+         wall,
++        t_spawn,
++        t_spawned,
++        t_reaped,
+     })
+ }
+ 
+diff --git a/crates/ace-pool/src/task_process.rs b/crates/ace-pool/src/task_process.rs
+index 5e06c8bf..dea9f2a3 100644
+--- a/crates/ace-pool/src/task_process.rs
++++ b/crates/ace-pool/src/task_process.rs
+@@ -51,15 +51,19 @@ pub type TaskSecrets<'a> = &'a dyn Fn(&Manifest) -> Result<Secrets, String>;
+ /// `registry`'s modules it builds the one the request on stdin names, with the request's
+ /// settings and what `secrets` gives for it.
+ pub fn main(registry: &Registry, secrets: TaskSecrets<'_>) -> ExitCode {
++    crate::taskcost::mark("tp_main");
+     crate::telemetry::init_task_process();
++    crate::taskcost::mark("logging");
+     let mut bytes = Vec::new();
+     if let Err(e) = std::io::stdin().read_to_end(&mut bytes) {
+         return setup_failed(format!("reading the request: {e}"));
+     }
++    crate::taskcost::mark("read");
+     let request: TaskRequest = match serde_json::from_slice(&bytes) {
+         Ok(request) => request,
+         Err(e) => return setup_failed(format!("the request doesn't read: {e}")),
+     };
++    crate::taskcost::mark("parsed");
+     let unknown = || setup_failed(format!("this pool doesn't run {}", request.task.module));
+     let Some(manifest) = registry.manifest(&request.module) else {
+         return unknown();
+@@ -73,10 +77,12 @@ pub fn main(registry: &Registry, secrets: TaskSecrets<'_>) -> ExitCode {
+         Ok(secrets) => secrets,
+         Err(e) => return setup_failed(e),
+     };
++    crate::taskcost::mark("secrets");
+     let modules = match registry.build(std::slice::from_ref(&component), &secrets) {
+         Ok(modules) => modules,
+         Err(e) => return setup_failed(e),
+     };
++    crate::taskcost::mark("built");
+     // a lookup isn't run in a task process
+     let Some(parser) = modules.parser(&request.task.module) else {
+         return unknown();
+@@ -93,10 +99,12 @@ pub fn main(registry: &Registry, secrets: TaskSecrets<'_>) -> ExitCode {
+         },
+         None => None,
+     };
++    crate::taskcost::mark("outputs_tools");
+     match contain(&request.profile) {
+         Ok(contained) => eprintln!("contained: {contained:?}"),
+         Err(e) => return setup_failed(format!("containment: {e}")),
+     }
++    crate::taskcost::mark("contained_logged");
+     let timed = parser.run(Run {
+         task: &request.task,
+         input: request.input.as_deref(),
+@@ -113,15 +121,28 @@ pub fn main(registry: &Registry, secrets: TaskSecrets<'_>) -> ExitCode {
+         // a parser's tools have its scratch directory
+         task_dir: None,
+     });
++    crate::taskcost::mark("ran");
+     let reply = match serde_json::to_vec(&timed) {
+         Ok(reply) => reply,
+         Err(e) => return setup_failed(format!("the reply doesn't serialize: {e}")),
+     };
++    crate::taskcost::mark("serialized");
+     let mut stdout = std::io::stdout().lock();
+     if let Err(e) = stdout.write_all(&reply).and_then(|()| stdout.flush()) {
+         eprintln!("writing the reply: {e}");
+         return exit(EXIT_SETUP);
+     }
++    crate::taskcost::mark("written");
++    tracing::debug!(
++        target: "ace_lease",
++        task = request.task.id,
++        module = %request.task.module,
++        reply_bytes = reply.len(),
++        request_bytes = bytes.len(),
++        analyze_us = timed.cost.analyze_seconds.map_or(0, |s| (s * 1e6) as u64),
++        marks = %crate::taskcost::marks(),
++        "taskcost process"
++    );
+     match timed.end {
+         TaskEnd::Failed { .. } | TaskEnd::Unavailable { .. } => exit(EXIT_MODULE),
+         _ => ExitCode::SUCCESS,
+diff --git a/crates/ace-pool/src/taskcost.rs b/crates/ace-pool/src/taskcost.rs
+new file mode 100644
+index 00000000..9b931ae3
+--- /dev/null
++++ b/crates/ace-pool/src/taskcost.rs
+@@ -0,0 +1,37 @@
++//! TEMPORARY instrumentation for issue #10 (docs/measurements/task-cost.md): marks on the
++//! realtime clock, which a task process, its supervisor and the core share, so the supervisor's stamps and
++//! the task process's can be put on one line. Not for committing.
++
++use std::sync::Mutex;
++
++static MARKS: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
++
++/// Microseconds on the realtime clock, which every container of one kernel shares, so the core's
++/// stamps and the pools' are on one line.
++pub fn realtime_us() -> u64 {
++    std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(0))
++}
++
++/// Records a named mark in this process.
++pub fn mark(name: &'static str) {
++    let now = realtime_us();
++    if let Ok(mut marks) = MARKS.lock() {
++        marks.push((name, now));
++    }
++}
++
++/// This process's marks, `name:us,name:us`, in the order they were made.
++pub fn marks() -> String {
++    MARKS
++        .lock()
++        .map(|marks| {
++            marks
++                .iter()
++                .map(|(name, us)| format!("{name}:{us}"))
++                .collect::<Vec<_>>()
++                .join(",")
++        })
++        .unwrap_or_default()
++}
+diff --git a/crates/ace/src/bin/ace-parsers.rs b/crates/ace/src/bin/ace-parsers.rs
+index 32b91cc4..fa23825d 100644
+--- a/crates/ace/src/bin/ace-parsers.rs
++++ b/crates/ace/src/bin/ace-parsers.rs
+@@ -1,5 +1,6 @@
+ //! The parser pool: the email, archive and YARA modules, one contained task process per task.
+ 
+ fn main() -> std::process::ExitCode {
++    ace_app::taskcost::mark("main");
+     ace::app().pool_main("parsers")
+ }
+diff --git a/crates/ace/src/bin/ace-sandbox.rs b/crates/ace/src/bin/ace-sandbox.rs
+index 84d66e61..a884c60f 100644
+--- a/crates/ace/src/bin/ace-sandbox.rs
++++ b/crates/ace/src/bin/ace-sandbox.rs
+@@ -2,5 +2,6 @@
+ //! task process per task, with each program it asks for run as a contained process of its own.
+ 
+ fn main() -> std::process::ExitCode {
++    ace_app::taskcost::mark("main");
+     ace::app().pool_main("sandbox")
+ }
