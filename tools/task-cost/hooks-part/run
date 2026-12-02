@@ -1,0 +1,51 @@
+#!/bin/sh
+# What a part of a root's tree costs `hooks::slice` against the whole tree's read (`hooks::load`), on a
+# scratch database of the ace-rs stack's Postgres (docs/measurements/task-cost.md, *A part or the whole
+# tree*). Statement times are psql's `\timing`, the parameters bound. Each script runs twice in one
+# session, as a pooled connection is warm, and the second run's times are summed.
+#
+#     tools/task-cost/hooks-part/run setup     the database hooks_part, migrated and populated
+#     tools/task-cost/hooks-part/run 3         three runs: the whole tree, parts by size, a fallback
+#     tools/task-cost/hooks-part/run drop      the database dropped
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/../../.."
+db=hooks_part
+# psql's exit status is docker compose exec's, so a failed statement (ON_ERROR_STOP) or a missing
+# database stops this script under set -e
+psql_in() { docker compose exec -T postgres sh -c "psql -U \"\$POSTGRES_USER\" -d $1 -X -q $2 -f -"; }
+sum() { awk '/^MARK/ {s=0; next} /^Time:/ {s+=$2; n++} END {if (!n) exit 1; printf "%.1f", s}'; }
+twice() { out=$(cat "$here/$1" "$here/$1" | psql_in $db "$2"); }
+case "${1:-}" in
+setup)
+    echo "DROP DATABASE IF EXISTS $db; CREATE DATABASE $db;" | psql_in postgres "-v ON_ERROR_STOP=1"
+    docker compose exec -T dev sh -c \
+        "cargo sqlx migrate run --source crates/ace-core/migrations --database-url \"\${ACE_RS_DATABASE_URL%/*}/$db\""
+    psql_in $db "" < "$here/populate.sql"
+    ;;
+drop)
+    echo "DROP DATABASE IF EXISTS $db;" | psql_in postgres "-v ON_ERROR_STOP=1"
+    ;;
+[0-9]*)
+    for run in $(seq 1 "$1"); do
+        twice load.sql ""
+        echo "run $run load $(echo "$out" | sum)"
+        # the root's observables are 100000 + k; k's subtree is about 19,000 / k of them
+        for k in 2 3 4 5 8 16 32 128 256; do
+            twice part.sql "-v start=$((100000 + k))"
+            echo "run $run part from $k below $(echo "$out" | grep '^below' | head -1 | cut -d' ' -f2)" \
+                "ms $(echo "$out" | sum)"
+        done
+        # a walk from the root's file, over the whole root, stopped one past a fifth of it, as
+        # `hooks::PART_SHARE` stops it, and the same walk unbounded
+        for limit in 3801 ALL; do
+            twice fallback.sql "-v start=100001 -v limit=$limit"
+            echo "run $run fallback limit $limit ms $(echo "$out" | sum)"
+        done
+    done
+    ;;
+*)
+    sed -n '2,9p' "$here/run"
+    exit 2
+    ;;
+esac

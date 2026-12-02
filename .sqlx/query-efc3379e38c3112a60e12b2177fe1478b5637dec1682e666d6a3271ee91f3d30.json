@@ -1,0 +1,165 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.id AS \"id: ObservableId\", o.type AS kind, o.value, o.tags, o.directives,\n                  o.display_type, o.display_value, o.ignored, o.time, o.limit_modules,\n                  o.exclude_modules,\n                  (SELECT r.details FROM analysis.results r\n                   WHERE r.root_id = o.root_id AND r.observable_id = o.id AND r.module = $3) AS modifier,\n                  ARRAY(SELECT t.module FROM (\n                            SELECT t.id, t.module FROM queue.tasks t\n                            WHERE t.root_id = o.root_id AND t.observable_id = o.id\n                              AND t.state = 'done' AND t.module <> $4\n                              AND (SELECT r.id FROM analysis.results r\n                                   WHERE r.root_id = t.root_id AND r.observable_id = t.observable_id\n                                     AND r.module = t.module) IS NULL\n                            OFFSET 0) t\n                        ORDER BY t.id) AS \"no_analysis!\"\n           FROM analysis.observables o WHERE o.root_id = $1 AND o.id = ANY($2) ORDER BY o.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: ObservableId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "type"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "tags",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "tags"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "directives",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "directives"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "display_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "display_type"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "display_value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "display_value"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "ignored",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "ignored"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "time"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "limit_modules",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "limit_modules"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "exclude_modules",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "exclude_modules"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "modifier",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "no_analysis!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8Array",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "efc3379e38c3112a60e12b2177fe1478b5637dec1682e666d6a3271ee91f3d30"
+}

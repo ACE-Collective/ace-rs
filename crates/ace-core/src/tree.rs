@@ -155,6 +155,49 @@ pub struct Upserted {
     pub inserted: bool,
 }
 
+/// The observables and results a transaction inserted into a root's tree, which `count` adds to the
+/// root's `observables_added` and `results_added` (migration 0097) in one update. Whatever inserts
+/// into `analysis.observables` or `analysis.results` counts here, and counts before the observable
+/// modifier's `pre` rules read the counts in the same transaction (`hooks::slice`): a count below the
+/// rows would let them read a part of a root past the caps the whole tree is read to.
+#[derive(Debug, Default)]
+pub struct Added {
+    observables: i64,
+    results: i64,
+}
+
+impl Added {
+    /// Counts an upserted observable when it was inserted.
+    pub fn observable(&mut self, upserted: Upserted) -> Upserted {
+        self.observables += i64::from(upserted.inserted);
+        upserted
+    }
+
+    /// Counts a result when it was inserted, not when it replaced one.
+    pub fn result(&mut self, inserted: bool) {
+        self.results += i64::from(inserted);
+    }
+
+    /// Adds what was counted to the root's counts, in one update. A root whose counts are unknown
+    /// keeps them unknown.
+    pub async fn count(self, tx: &mut Tx<'_>, root: Uuid) -> Result<(), DbError> {
+        if self.observables == 0 && self.results == 0 {
+            return Ok(());
+        }
+        sqlx::query!(
+            "UPDATE analysis.roots
+             SET observables_added = observables_added + $2, results_added = results_added + $3
+             WHERE id = $1",
+            root,
+            self.observables,
+            self.results,
+        )
+        .execute(tx.conn())
+        .await?;
+        Ok(())
+    }
+}
+
 /// An observable as stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observable {
@@ -221,7 +264,8 @@ pub async fn upsert_observable(
 }
 
 /// `upsert_observable` for an observable at `depth`, one more than the observable whose result
-/// added it, or 0 for one a submission or an analyst added. Of two depths the least is kept.
+/// added it, or 0 for one a submission or an analyst added. Of two depths the least is kept. The
+/// caller counts an insert in its transaction's `Added`.
 pub async fn upsert_observable_at(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -337,7 +381,8 @@ pub async fn observables<'e>(
         .collect()
 }
 
-/// Stores a module's result for an observable, under its analysis type's name and version.
+/// Stores a module's result for an observable, under its analysis type's name and version. The
+/// caller counts it in its transaction's `Added`.
 pub async fn insert_result(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -385,7 +430,8 @@ pub async fn insert_result_from(
 
 /// `insert_result_from`, or, for a module whose earlier task on the observable ended incomplete
 /// (PLAN.md decision 34), the same result row with what this run made in place of what the last
-/// one did. True when it replaced one. ace3 runs the module again on the same analysis, whose
+/// one did. True when it replaced one; the caller counts a result it didn't replace in its
+/// transaction's `Added`. ace3 runs the module again on the same analysis, whose
 /// details it writes again; what it added to the tree before stays there.
 pub async fn store_result(
     tx: &mut Tx<'_>,

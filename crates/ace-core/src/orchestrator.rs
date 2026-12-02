@@ -1651,6 +1651,8 @@ impl Orchestrator {
         // a rerun of an incomplete task replaces its result, and keeps what it added once each
         let (result_id, replaced) =
             tree::store_result(tx, root, analyzed, module, result, cached_at).await?;
+        let mut added = tree::Added::default();
+        added.result(!replaced);
         tree::add_to_observable(tx, root, analyzed, &landable(&result.analyzed, &unlandable))
             .await?;
         // the directives it adds are the module's (PLAN.md decision 44), a kept result's too
@@ -1670,8 +1672,8 @@ impl Orchestrator {
             .map(|d| (analyzed, d))
             .collect();
         for observable in &result.observables {
-            let id = tree::upsert_observable_at(tx, root, observable, depth)
-                .await?
+            let id = added
+                .observable(tree::upsert_observable_at(tx, root, observable, depth).await?)
                 .id;
             tree::record_directive_sources(tx, root, id, &observable.directives, from).await?;
             if !replaced || !tree::has_addition(tx, result_id, id, None).await? {
@@ -1688,8 +1690,8 @@ impl Orchestrator {
             observable.limit_modules = file.limit_modules.clone();
             observable.relationships = file.relationships.clone();
             observable.redirection = file.redirection.clone();
-            let id = tree::upsert_observable_at(tx, root, &observable, depth)
-                .await?
+            let id = added
+                .observable(tree::upsert_observable_at(tx, root, &observable, depth).await?)
                 .id;
             tree::record_directive_sources(tx, root, id, &observable.directives, from).await?;
             let yara_meta: Vec<String> = file
@@ -1766,6 +1768,8 @@ impl Orchestrator {
         if let Some(changes) = &result.root {
             tree::change_root(tx, root, changes).await?;
         }
+        // once for the whole result, and before the pre rules read the counts
+        added.count(tx, root).await?;
         // the observable modifier's pre rules, before anything is queued for what the result touched
         let mut pre = hooks::Effects::default();
         if !locked.cancelled {

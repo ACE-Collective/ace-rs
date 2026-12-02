@@ -21,12 +21,15 @@ pub async fn root_with(
     let root = NewRoot::new(mode);
     tree::create_root(&mut tx, &root).await.expect("creates");
     let mut ids = Vec::new();
+    // counted as a submission counts them
+    let mut added = tree::Added::default();
     for (kind, value) in observables {
         let upserted = upsert_observable(&mut tx, root.id, &NewObservable::new(*kind, *value))
             .await
             .expect("adds");
-        ids.push(upserted.id);
+        ids.push(added.observable(upserted).id);
     }
+    added.count(&mut tx, root.id).await.expect("counts");
     tx.commit().await.expect("commits");
     (root.id, ids)
 }

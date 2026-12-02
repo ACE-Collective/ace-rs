@@ -226,8 +226,34 @@ pub async fn results_of<'e>(
     root: Uuid,
     observables: Option<&[ObservableId]>,
 ) -> Result<BTreeMap<ObservableId, Typed>, DbError> {
-    let only: Option<Vec<i64>> = observables.map(|ids| ids.iter().map(|id| id.0).collect());
-    let rows = sqlx::query!(
+    let typed = |id, path: String, facts| (id, Typed { path, facts });
+    // two statements, so a plan for some observables reads only theirs, by id, where one statement
+    // for either could be planned once for the whole root
+    let Some(observables) = observables else {
+        return Ok(sqlx::query!(
+            r#"SELECT o.id AS "id: ObservableId", f.path AS "path!",
+                      t.description, t.mime, t.is_ole_file, t.is_rtf_file, t.has_pdf_marker,
+                      t.is_pe_file, t.is_zip_file, t.is_jar_file, t.is_x509, t.is_lnk_file,
+                      t.is_email_file, t.tests AS "tests: Json<BTreeMap<String, bool>>",
+                      t.javascript
+               FROM analysis.observables o
+               JOIN store.file_types t ON t.sha256 = o.value
+               JOIN LATERAL (
+                   SELECT path FROM analysis.files
+                   WHERE root_id = o.root_id AND observable_id = o.id
+                   ORDER BY analyzed DESC, depth, path COLLATE "C" LIMIT 1
+               ) f ON true
+               WHERE o.root_id = $1 AND o.type = 'file' AND o.type_result"#,
+            root,
+        )
+        .fetch_all(executor)
+        .await?
+        .into_iter()
+        .map(|row| typed(row.id, row.path.clone(), facts_from_row!(row)))
+        .collect());
+    };
+    let only: Vec<i64> = observables.iter().map(|id| id.0).collect();
+    Ok(sqlx::query!(
         r#"SELECT o.id AS "id: ObservableId", f.path AS "path!",
                   t.description, t.mime, t.is_ole_file, t.is_rtf_file, t.has_pdf_marker,
                   t.is_pe_file, t.is_zip_file, t.is_jar_file, t.is_x509, t.is_lnk_file,
@@ -240,25 +266,15 @@ pub async fn results_of<'e>(
                WHERE root_id = o.root_id AND observable_id = o.id
                ORDER BY analyzed DESC, depth, path COLLATE "C" LIMIT 1
            ) f ON true
-           WHERE o.root_id = $1 AND o.type = 'file' AND o.type_result
-             AND ($2::bigint[] IS NULL OR o.id = ANY($2))"#,
+           WHERE o.root_id = $1 AND o.id = ANY($2) AND o.type = 'file' AND o.type_result"#,
         root,
-        only.as_deref(),
+        &only,
     )
     .fetch_all(executor)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            (
-                row.id,
-                Typed {
-                    path: row.path.clone(),
-                    facts: facts_from_row!(row),
-                },
-            )
-        })
-        .collect())
+    .await?
+    .into_iter()
+    .map(|row| typed(row.id, row.path.clone(), facts_from_row!(row)))
+    .collect())
 }
 
 /// Gives a file what ace3's file_type gave it, the tags and `yara_meta` types built from its facts

@@ -281,6 +281,7 @@ pub async fn create(
             );
         },
     );
+    let mut added = tree::Added::default();
     for observable in &submission.observables {
         let Some(value) = rewrites.kept(observable.kind, &observable.value) else {
             continue;
@@ -290,7 +291,9 @@ pub async fn create(
         new.tags = observable.tags.clone();
         new.directives = observable.directives.clone();
         new.exclude_modules = observable.exclude_modules.clone();
-        let id = tree::upsert_observable(tx, root.id, &new).await?.id;
+        let id = added
+            .observable(tree::upsert_observable(tx, root.id, &new).await?)
+            .id;
         tree::record_directive_sources(tx, root.id, id, &new.directives, from).await?;
     }
     for observable in &origin.observables {
@@ -299,7 +302,9 @@ pub async fn create(
             continue;
         }
         let observable = &observable;
-        let id = tree::upsert_observable(tx, root.id, observable).await?.id;
+        let id = added
+            .observable(tree::upsert_observable(tx, root.id, observable).await?)
+            .id;
         tree::record_directive_sources(tx, root.id, id, &observable.directives, from).await?;
         for detection in &observable.detections {
             tree::add_detection(tx, root.id, id, None, detection).await?;
@@ -310,7 +315,9 @@ pub async fn create(
             .put_in(tx, ALERT_FILES, &file.spooled, Some(&hold))
             .await?;
         let new = NewObservable::new(ObservableKind::File, file.spooled.sha256.to_hex());
-        let id = tree::upsert_observable(tx, root.id, &new).await?.id;
+        let id = added
+            .observable(tree::upsert_observable(tx, root.id, &new).await?)
+            .id;
         let yara_meta: Vec<String> = submission
             .file_yara_meta
             .get(file.path.as_str())
@@ -320,5 +327,7 @@ pub async fn create(
             .collect();
         tree::add_file(tx, root.id, id, file.path.as_str(), &yara_meta).await?;
     }
+    // before the start's pre rules read the counts
+    added.count(tx, root.id).await?;
     Ok(orchestrator.start(tx, root.id).await?)
 }

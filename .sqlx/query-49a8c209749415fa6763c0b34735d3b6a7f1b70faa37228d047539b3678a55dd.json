@@ -1,0 +1,73 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT origin ->> 'alert_type' AS alert_type, origin ->> 'queue' AS queue,\n                  CASE WHEN jsonb_typeof(origin -> 'tags') = 'array'\n                       THEN ARRAY(SELECT jsonb_array_elements_text(origin -> 'tags')) END AS tags,\n                  tags AS core_tags, observables_added, results_added\n           FROM analysis.roots WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "alert_type",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "queue",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "tags",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "core_tags",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "tags"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "observables_added",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "observables_added"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "results_added",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "results_added"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "49a8c209749415fa6763c0b34735d3b6a7f1b70faa37228d047539b3678a55dd"
+}

@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE up (id) AS (\n               SELECT unnest($2::bigint[])\n               UNION\n               SELECT above.observable_id FROM up, LATERAL (\n                   SELECT (SELECT r.observable_id FROM analysis.results r WHERE r.id = a.result_id)\n                          AS observable_id\n                   FROM analysis.result_additions a\n                   WHERE a.root_id = $1 AND a.observable_id = up.id AND NOT a.ignored OFFSET 0) above),\n           read (id) AS (SELECT id FROM up UNION SELECT unnest($3::bigint[]))\n           SELECT added.id AS \"id!\", added.result_id AS \"result_id!\",\n                  added.observable_id AS \"observable_id!\",\n                  added.result_observable AS \"result_observable!\"\n           FROM read, LATERAL (\n               SELECT a.id, a.result_id, a.observable_id,\n                      (SELECT r.observable_id FROM analysis.results r WHERE r.id = a.result_id)\n                      AS result_observable\n               FROM analysis.result_additions a\n               WHERE a.root_id = $1 AND a.observable_id = read.id AND NOT a.ignored OFFSET 0) added\n           ORDER BY added.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.result_additions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "result_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.result_additions",
+            "name": "result_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "observable_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.result_additions",
+            "name": "observable_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "result_observable!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8Array",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "26d24e7df7b82c752c35178818bd6d7bf80beb6441ea60ab2732545aba03090a"
+}

@@ -278,6 +278,110 @@ It also times the image's own binary and `/bin/true`. Each variant's binary was 
 
 **What these numbers include.** The instrumented build, which the baseline shows adds 0.15 to 0.2 ms of process CPU in every variant alike. One slot a pool. A site's dev stack was in a restart loop on the same VM, as for the baseline. Only arm64 was measured: x86-64's loader and relocation count differ.
 
+## A narrower load for `hooks::pre` (#22)
+
+At a landing, the observable modifier's `pre` rules read the root's whole tree (`hooks::load`) at HEAD. With #22 they read the part of the tree they can reach from what the landing touched (`hooks::slice`). That part is the touched observables, and around each one what the tree conditions of the rules that can match it read, scope by scope. The rules evaluate the part as they would the whole tree. Where the part can't answer, the whole tree is read, as before: when a rule reaches a `global` condition or the evaluation spends its budget (the part's evaluation is thrown away and made again), when the root may be past the 20,000-row caps, for a root made before migration 0097, whose counts are unknown, and when the part would hold more than a fifth of the root (*A part or the whole tree*, below). Each fallback is logged at DEBUG with a `reason` field. `crates/ace-core/src/hooks.rs`'s module docs say how it works. The test `eligibility::sliced::a_landings_pre_rules_read_the_same_rows_however_large_the_root` counts the rows a landing's `pre` rules read, from `pg_stat_xact_user_tables`. At HEAD the count was 12 rows on a small root and 5,012 on the same root with 1,000 more observables, results, additions and tasks elsewhere. With #22 the two counts are within 10 rows of each other.
+
+The root's counts (`analysis.roots.observables_added` and `results_added`) are kept by the writers: a landing, a submission and the hooks add up what they inserted and update the root's row once a transaction (`tree::Added`). An earlier version counted with a trigger per inserted row, which made a landing that adds many observables quadratic: each update of the root's row walked the versions the transaction's earlier updates left. On the stack's Postgres, 16,000 inserts in one transaction took 4.8 to 6.4 s with the trigger against 0.57 to 0.82 s without it.
+
+**What counting costs.** Measured on 2026-12-02 in the dev stack's Postgres 18, on a scratch database migrated to 0097: one transaction inserts n rows into `analysis.observables`, one statement each in a `DO` loop, then runs the one update of the root's counts a writer makes, and rolls back. Three runs of each, while the e2e test's stack ran beside it:
+
+| n | the inserts, ms (three runs) | the counts' update, ms |
+|---|---|---|
+| 2,000 | 65.5, 71.7, 68.8 | 0.53, 0.55, 0.42 |
+| 8,000 | 255.8, 280.4, 262.8 | 0.43, 0.47, 0.42 |
+| 16,000 | 1,122.1, 663.9, 746.0 | 0.49, 0.43, 1.36 |
+
+The update costs about half a millisecond whatever the number of rows. `eligibility::sliced::a_landing_counts_what_it_adds_in_one_update` checks that a landing updates the root's row as many times when it adds 200 observables as when it adds one.
+
+**A part or the whole tree.** A part reads its observables by id, so a part that reaches most of a large root costs more than reading the root whole. Measured on 2026-12-02 on a scratch database of the dev stack's Postgres 18, with the scripts in `tools/task-cost/hooks-part/`: a root of 19,000 observables in a binary tree, each with one result and three done tasks, two of them with no result, so within both of the 20,000 caps `slice` reads a part to, among 37 roots of 11,111 observables (`populate.sql`). Each script runs twice in one `psql` session, as a pooled connection is warm, and the second run's statement times are summed (`\timing`). The timed statements are the ones the code runs, with their parameters bound (`\bind`), so the arrays are parameters, not text in the statement. `load.sql` is `load`'s head and six statements. `part.sql` is what `slice` reads for a `descendants` condition from one observable: the head, the touched observable with its files, the walk down, the results and additions of what it reached, those observables with their files, and their file_type results. The ids one statement passes the next are read again by an untimed query.
+
+```sh
+tools/task-cost/hooks-part/run setup     # the database hooks_part, migrated and populated
+tools/task-cost/hooks-part/run 3         # three runs
+tools/task-cost/hooks-part/run drop
+```
+
+Three runs, median and range in ms:
+
+| What was read | Observables in the part | ms |
+|---|---|---|
+| `load`, the whole root | 19,000 | 37.2 (36.9 to 37.5) |
+| a part | 10,808 | 90.3 (88.1 to 95.6) |
+| a part | 8,191 | 68.5 (68.4 to 75.0) |
+| a part | 6,712 | 63.6 (60.9 to 65.1) |
+| a part | 4,095 | 38.2 (35.5 to 45.7) |
+| a part | 2,047 | 21.1 (20.2 to 24.1) |
+| a part | 1,023 | 11.2 (11.1 to 11.3) |
+| a part | 255 | 4.4 (4.0 to 4.4) |
+| a part | 127 | 3.1 (2.9 to 3.4) |
+
+A part costs about 8 µs an observable plus about 2 ms, and the whole root about 2 µs an observable, so they cost the same at about 4,300 observables, between a fifth and a quarter of this root. Two earlier sets of three runs the same day, on a root of two results an observable (past the results cap, so `slice` would have refused it) and with the arrays as text in the statements, put it at about 3,600 and 4,400. `hooks::PART_SHARE` is 5: a part of more than a fifth of the root's counted observables is read whole instead, checked on what the landing touched, after the walk down and before the observables around are read. A part of up to `hooks::PART_ALWAYS` (100) observables is read as a part on any root; on a root too small for the share to choose it that costs about 3 ms at most, and keeps the tests' small roots on the part. `eligibility::sliced::a_part_holding_most_of_the_root_is_read_as_the_whole_tree` tests both bounds. The numbers are for this tree's shape: a root with more results or tasks per observable makes both reads dearer, and its break-even may move.
+
+**A part given up.** When the walk down reaches past the share, `slice` gives the part up and `load` reads the whole tree, under the root's lock. The walk is bounded: it stops one row past the share (`LIMIT` on the recursive query, which Postgres stops early), so it can't walk the whole root first. `fallback.sql` times what `slice` reads before it gives up, from the root's file, whose walk reaches all 19,000 observables, in the same three runs:
+
+| The walk down from the root's file | ms before `load` | with `load` |
+|---|---|---|
+| stopped at 3,801 rows, as `slice` stops it | 5.2 (5.1 to 5.3) | about 42.4 |
+| unbounded, as before the bound | 30.6 (30.4 to 34.9) | about 67.8 |
+
+So a part given up costs about 1.14 times `load` where it cost about 1.8 times. "With `load`" adds the medians; the two were not run together.
+
+**The end handled, in milliseconds.** Measured on 2026-12-02 on the machine and setup of the baseline. ace-rs was at `53ed10df` with #22 uncommitted, and `instrumentation.patch` was applied for every build. All three sets ran on one stack made fresh for them, in this order, each with its warm-up and three kept runs: HEAD (A), #22 (B), then HEAD again (A again), to show drift. The median is over all the class's tasks, followed by the range of the three runs' medians:
+
+| Class (tasks over three runs) | A. HEAD | B. #22 | A again |
+|---|---|---|---|
+| Lookup (1,809) | 4.88 (4.78 to 5.06) | 4.26 (4.13 to 4.38) | 5.74 (5.64 to 5.83) |
+| Parser, with a result (483) | 7.03 (6.72 to 7.42) | 6.26 (6.09 to 6.42) | 7.42 (7.33 to 7.43) |
+| `lure_url_analyzer` (15) | 8.36 (8.25 to 8.69) | 6.31 (5.83 to 7.02) | 8.45 (8.19 to 9.77) |
+| Parser, declined (690) | 1.76 (1.63 to 2.01) | 1.74 (1.63 to 1.84) | 2.02 (1.99 to 2.28) |
+| Sandbox, with a result (54) | 8.35 (8.20 to 8.89) | 9.11 (7.86 to 9.41) | 10.08 (9.47 to 11.47) |
+| Sandbox, declined (87) | 3.66 (3.23 to 4.10) | 2.52 (1.70 to 2.69) | 2.63 (1.55 to 4.30) |
+| Lookup, from the claim to the slot given back | 6.94 (6.74 to 7.36) | 6.34 (6.14 to 6.40) | 7.97 (7.95 to 8.00) |
+| Parser with a result, from the claim to the slot given back | 14.36 (13.36 to 14.88) | 13.36 (13.11 to 13.89) | 15.20 (14.89 to 15.41) |
+| `ace compare`'s seconds, each run | 29.6, 30.4, 28.1 | 28.6, 27.8, 27.8 | 27.6, 28.9, 28.3 |
+
+For the parser and lookup tasks that land a result, `lure_url_analyzer`'s included, the end handled falls by 0.6 to 2.1 ms. Both of HEAD's ranges lie above #22's for each of them. The declined tasks and the sandbox's tasks show no change beyond the spread between the sets. Every kept run had 1,136 tasks.
+
+**On a larger root.** `ace-rs/pcap/many_hosts.pcap` is the sample with the most observables: 376 in ace3's tree, against about 60 for each of the eight samples. It makes 1,739 tasks a run. The harness takes it with `--sample`, new for this:
+
+```sh
+tools/task-cost/measure --label v22b-change-big --runs 3 --build --sample ace-rs/pcap/many_hosts.pcap
+```
+
+| Class (tasks over three runs) | A. HEAD | B. #22 | A again |
+|---|---|---|---|
+| Lookup (3,189) | 14.04 (13.25 to 15.14) | 4.93 (4.81 to 5.15) | 8.98 (8.09 to 9.26) |
+| Parser, with a result (792) | 58.99 (58.28 to 59.11) | 7.12 (6.92 to 7.64) | 12.02 (9.87 to 12.84) |
+| Parser, declined (774) | 39.21 (38.28 to 39.29) | 2.10 (1.81 to 2.44) | 4.90 (3.23 to 5.49) |
+| Sandbox, declined (150) | 4.93 (4.34 to 5.39) | 3.61 (3.20 to 4.35) | 8.43 (6.54 to 9.90) |
+| Sandbox, with a result (6) | 101.26 (100.61 to 114.93) | 116.23 (116.12 to 127.92) | 116.68 (115.27 to 129.10) |
+| Lookup, from the claim to the slot given back | 15.99 (15.08 to 17.30) | 6.84 (6.67 to 7.02) | 10.82 (10.06 to 11.09) |
+| `ace compare`'s seconds, each run | 50.4, 53.9, 53.9 | 11.4, 11.1, 11.6 | 15.1, 16.2, 16.1 |
+
+On this root the end handled falls in every class but the sandbox's six tasks with a result: against HEAD's second set, to 55% of it for a lookup, 59% for a parser task with a result and 43% for a declined one. That includes the declined tasks, whose ends don't run the `pre` rules. Their end takes the root's lock. With #22 a sibling's landing holds that lock for less time, so less of a declined end is spent waiting for it. That explanation is inferred: the stamps can't tell a wait for the lock from work done under it. HEAD's two sets on this root differ from each other, by 1.6 to 8 times in the lookup and parser classes. The first ran on a stack made minutes before, and the guess is that its tables' statistics were not yet gathered, so `load`'s plans were worse; that wasn't checked. The previous measurement of #22, with the trigger, saw the same order between its two HEAD sets on another fresh stack. Both are above #22's in every class above but the six sandbox tasks.
+
+**What Postgres spent on it.** `pg_stat_statements` was read on the same stack, after each build's stage runs, for #22's earlier build, which counted with a trigger: one run of `tools/lease/measure --statements --jobs 1 --runs 1`, over the eight samples (`--only` each) and over `many_hosts.pcap`. It was not read again for this build, whose `hooks::slice` reads each observable's files in a statement of their own and whose writers update the counts once a landing. Calls, the mean and total ms, and the rows returned:
+
+| Statement | Eight samples, HEAD | Eight, #22 | `many_hosts.pcap`, HEAD | `many_hosts.pcap`, #22 |
+|---|---|---|---|---|
+| `hooks::load`'s tasks with no result | 794, 0.060, 48, 17,993 | not run | 1,174, 0.630, 740, 382,093 | not run |
+| `hooks::load`'s results | 794, 0.109, 87, 51,471 | not run | 1,174, 0.197, 231, 688,696 | not run |
+| `hooks::load`'s observables | 794, 0.027, 22, 20,368 | not run | 1,174, 0.181, 213, 340,699 | not run |
+| `hooks::load`'s additions | 794, 0.016, 12, 23,822 | not run | 1,174, 0.085, 100, 412,076 | not run |
+| `hooks::load`'s files | 794, 0.014, 11, 5,781 | not run | 1,174, 0.036, 42, 56,624 | not run |
+| the root's head (with #22, and its counts) | 794, 0.009, 7, 794 | 781, 0.010, 7, 781 | 1,174, 0.009, 10, 1,174 | not among the 60 listed |
+| `hooks::slice`'s touched observables, with their paths, matches and tasks with no result | | 781, 0.054, 42, 1,091 | | 1,172, 0.052, 61, 1,694 |
+| `type_step::results_of`, `hooks::load`'s and other callers' | 1,789, 0.035, 63, 5,224 | 987, 0.014, 14, 458 | 2,600, 0.135, 350, 57,186 | 1,425, 0.012, 17, 511 |
+| the root's lock at a landing | 830, 8.49, 7,043 | 830, 7.66, 6,357 | 1,223, 18.19, 22,251 | 1,223, 11.24, 13,741 |
+| the root's lock at an end | 1,334, 2.82, 3,765 | 1,331, 2.54, 3,378 | 1,795, 4.68, 8,399 | 1,795, 2.87, 5,142 |
+
+The hooks' own statements went from 187 to 49 ms of Postgres time over the eight samples' run, and from about 1,340 ms to about 70 ms over the larger root's. The rows they returned went from about 120,000 to about 1,900, and from 1.9 million to about 2,900, the head's rows included. `hooks::load`'s statements are not among the 60 listed for #22's runs, so if any landing read the whole tree, those loads cost less than the 60th statement. The two locks' waits fell too. The statement statistics ran with each pool's own number of slots, because `tools/lease/measure` doesn't set one slot. So the lock waits include contention between slots, which the stage tables, at one slot, don't.
+
+**The e2e comparison.** `make e2e PREBUILT=1 ARGS="--only compare"` on this build of #22 compared all 474 samples with none failed and every difference explained: 8,298 differences, 0 unexplained. On #22's earlier build it was 8,289 and on HEAD's instrumented build 8,294. Those two reports differed in 22 samples, each an explained row about a file's `redirection` or a file's md5 and sha256 observables, going both ways. No hook writes redirections or hashes, so they are taken to be variation between runs. No difference between those reports touched an `observable_modifier` result, tag or directive. This build's report was not diffed against HEAD's.
+
+**What these numbers include.** The instrumented build. One slot a pool for the stage tables, and the pools' own slots for the statements. The stack's database held each set's roots on top of the last. "A again" needed migration 0097 undone by hand on the stack's database (its two columns dropped and its row in `_sqlx_migrations` deleted), since HEAD's core refuses a migration it doesn't know. Not measured in the stack: a site's `pre` rules with tree conditions. The e2e overlay's two `pre` rules have none, so these runs exercised only the part that holds what a landing touched. The walks up and down are timed only on the scratch database above. The scaling test covers how many rows they read, and `eligibility::sliced::over_a_part_the_pre_rules_do_what_they_did_over_the_whole_tree` covers what they match.
+
 ## Ranked, and what could be cut
 
 The ranking is by the mean share of a declined parser task's 11.11 ms, the most common task that runs a process. Containment itself is 0.10 ms and stays.
@@ -304,7 +408,7 @@ The ranking is by the mean share of a declined parser task's 11.11 ms, the most 
 - *Free the slot once the process is reaped, and send the end in the background* (#23). This takes the end's two hops and its handling out of the slot: 3.04 ms for a declined parser task, 9.08 for a parser task with a result and 5.89 for a lookup (means; medians 2.20, 7.53 and 5.46). It saves no CPU. The lease keeper has to keep renewing until the end lands, and an end that fails to send must still be retried or logged at ERROR.
   - It changes a pool's promise. DESIGN.md (line 73) says "a pool never asks for a task it can't start at once", and PLAN.md decision 22 and `lease.md` (*What a killed or frozen pool costs*) bound a killed pool's stranded leases at its slot count. #23 amends decision 22 and that section of `lease.md` with the owner's bound: one end in flight per slot; a pool claims no more tasks while every slot has an end in flight, and claims again when one lands; so a killed pool strands at most twice its slots, a running task and an unanswered end for each.
   - To verify: "from the claim to the slot given back" falls by the end's stages, "the slot idle until the next lease request" stays near zero, and the e2e test still kills the pool and has every root complete.
-- *Load only what the `pre` rules need, not the whole tree, at each landing* (#22, in `hooks::pre` and `hooks::load`). This saves about 1 ms of Postgres time a landing on these small roots, and more on large ones up to the 20,000-row caps, since the load grows with the root. It also shortens the time the root's lock is held, which the other ends wait on. The risk is that a `pre` rule reading something outside what's loaded stops matching. So the narrower load would have to be derived from the rules, as `details_of` already does for results. To verify, on a before-and-after `pg_stat_statements` pair #22 records on one stack (the table above is from one run on an earlier build): the `hooks::load` statements leave the top rows, "core: the end handled" falls for tasks with a result, and the e2e comparison has the same report.
+- *Load only what the `pre` rules need, not the whole tree, at each landing* (#22, in `hooks::pre` and `hooks::load`). This saves about 1 ms of Postgres time a landing on these small roots, and more on large ones up to the 20,000-row caps, since the load grows with the root. It also shortens the time the root's lock is held, which the other ends wait on. The risk is that a `pre` rule reading something outside what's loaded stops matching. So the narrower load would have to be derived from the rules, as `details_of` already does for results. To verify, on a before-and-after `pg_stat_statements` pair #22 records on one stack (the table above is from one run on an earlier build): the `hooks::load` statements leave the top rows, "core: the end handled" falls for tasks with a result, and the e2e comparison has the same report. Measured in *A narrower load for `hooks::pre` (#22)*: the end handled fell by 0.6 to 2.1 ms for tasks with a result on these samples, and to 55 to 59% of HEAD's second set on a root of 376 observables.
 - *Why a skipped end takes 1 to 3 ms* was not split further. `worker.complete` takes the root's lock, and the completion check and the run-last wake follow. In the first collection, the skipped ends of `yara_scanner_v3_4` and `site_tagger` took 3.0 and 2.9 ms at the median, and `nrd_analyzer`'s took 1.0 ms. The difference is likely the wait for the root's lock while a sibling lands, and it wasn't confirmed.
 
 **3. The claim and the lease's decision (2.30 ms, 21%).**

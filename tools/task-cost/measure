@@ -28,6 +28,7 @@ figures and the lease's alone. The patch is for a measurement only: apply it, bu
 
     tools/task-cost/measure --label marked --analyze      the kept runs again, without running
     tools/task-cost/measure --label head --analyze --pools-from marked
+    tools/task-cost/measure --label big --sample ace-rs/pcap/many_hosts.pcap      another sample
 
 Before it collects it clears target/task-cost/LABEL, builds the core's and every pool's image
 (scanners too) from target/prebuilt with --build, and recreates the core and the pools with one slot
@@ -91,6 +92,7 @@ def cpu_usage(run):
 
 
 def collect(args, out):
+    samples = args.sample or SAMPLES
     run = e2e()
     run.ENV[run.PREFIX + "LOG"] = "info,ace_lease=debug"
     # one slot a pool, whatever the caller's environment says (docs/measurements/module-timings.md)
@@ -133,7 +135,7 @@ def collect(args, out):
             "ace", run.ACE_COMMAND, "compare", "--samples", "/compare/samples",
             "--trees", "/compare/trees", "--report", "/compare/report", "--jobs", "1",
         ]
-        for sample in SAMPLES:
+        for sample in samples:
             command += ["--only", sample]
         started = time.time()
         run.compose(*command, check=False, capture=True)
@@ -169,7 +171,7 @@ def collect(args, out):
         }, indent=1))
         print(f"run {number}: {len(roots)} samples, {len(rows)} tasks, "
               f"{result.get('seconds', wall):.1f}s", flush=True)
-        failed = len(result.get("failed", [])) + len(SAMPLES) - len(roots)
+        failed = len(result.get("failed", [])) + len(samples) - len(roots)
         stuck = [r for r in rows if r[2] not in ("done", "cancelled")]
         if failed or stuck:
             raise SystemExit(f"task-cost: run {number} had {failed} failed or absent samples and "
@@ -467,6 +469,8 @@ def main(argv):
     parser.add_argument("--modules", action="store_true", help="also print each module's medians")
     parser.add_argument("--build", action="store_true",
                         help="build the core's and the pools' images from target/prebuilt first")
+    parser.add_argument("--sample", action="append", metavar="PATH",
+                        help="a sample under samples/, in place of the eight; repeat for more")
     parser.add_argument("--pools-from", metavar="LABEL",
                         help="each module's pool from LABEL's runs, for runs whose logs don't say")
     args = parser.parse_args(argv)

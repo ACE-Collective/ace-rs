@@ -631,3 +631,63 @@ async fn a_submitted_value_its_type_refuses_is_left_out() {
         "ipv4 parses the value as given, which a space fails"
     );
 }
+
+/// A submission counts what it inserted into the root's `observables_added` (migration 0097): its
+/// observables, an observable submitted twice once, the origin's observables, one of them also
+/// submitted, and its file, before its start's pre rules read the count.
+#[tokio::test]
+async fn a_submission_counts_the_observables_it_adds() {
+    let stack = stack().await;
+    let submission: Submission = serde_json::from_value(json!({
+        "description": "counted",
+        "observables": [
+            {"type": "fqdn", "value": "a.example.com"},
+            {"type": "fqdn", "value": "b.example.com"},
+            {"type": "fqdn", "value": "a.example.com", "tags": ["again"]},
+        ],
+    }))
+    .expect("a submission");
+    let origin = submit::Origin {
+        observables: vec![
+            ace_results::NewObservable::new(ace_results::ObservableKind::Fqdn, "b.example.com"),
+            ace_results::NewObservable::new(ace_results::ObservableKind::Fqdn, "c.example.com"),
+        ],
+        ..submit::Origin::default()
+    };
+    let spooled = vec![SubmittedFile {
+        path: AlertPath::new("note.txt".to_owned()).expect("a path"),
+        spooled: stack
+            .bucket
+            .store()
+            .spool_bytes(b"counted")
+            .await
+            .expect("spools"),
+    }];
+    let root =
+        submit::prepare(&stack.orchestrator, &submission, &origin, &spooled).expect("prepares");
+    let mut tx = stack.test_db.db().begin().await.expect("begins");
+    submit::create(
+        &mut tx,
+        &stack.bucket,
+        &stack.orchestrator,
+        &root,
+        &submission,
+        &origin,
+        &spooled,
+        ace_core::tree::DirectivesFrom::hunt("a test"),
+    )
+    .await
+    .expect("creates");
+    tx.commit().await.expect("commits");
+    let counted: (Option<i64>, Option<i64>, i64) = sqlx::query_as(
+        "SELECT observables_added, results_added,
+                (SELECT count(*) FROM analysis.observables o WHERE o.root_id = r.id)
+         FROM analysis.roots r WHERE id = $1",
+    )
+    .bind(root.id)
+    .fetch_one(stack.test_db.db().pool())
+    .await
+    .expect("reads the counts");
+    // a, b and c, and the file
+    assert_eq!(counted, (Some(4), Some(0), 4));
+}

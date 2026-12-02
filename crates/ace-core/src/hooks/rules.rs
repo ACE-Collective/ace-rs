@@ -1,5 +1,6 @@
-//! `observable_modifier`'s rules, compiled and evaluated over a snapshot of a root's tree (`Tree`), as
-//! ace3's `saq/modules/util/observable_modifier.py` evaluates them over its `RootAnalysis`.
+//! `observable_modifier`'s rules, compiled and evaluated over a snapshot of a root's tree (`Tree`), or of
+//! the part of it they can read (`Part`), as ace3's `saq/modules/util/observable_modifier.py` evaluates
+//! them over its `RootAnalysis`.
 //!
 //! Evaluating is pure: it reads the snapshot and changes it as each matched rule's actions would, so a
 //! later rule sees what an earlier one did, as in ace3, and returns what matched. The caller writes that
@@ -89,6 +90,49 @@ fn error(path: String, message: String) -> RuleError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the observable modifier's rules took more than {STEP_BUDGET} steps over this tree")]
 pub struct OverBudget;
+
+/// Why an evaluation stopped before it finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Halt {
+    #[error(transparent)]
+    OverBudget(#[from] OverBudget),
+    /// It read past the part of the tree that was loaded (`Part`), in the rule at `rule` of
+    /// `Rules::rules` once `Rules::evaluate` knows it. The whole tree has none.
+    #[error(
+        "the observable modifier's rules read past the part of the tree that was loaded, {past}"
+    )]
+    Unloaded { past: Past, rule: Option<usize> },
+}
+
+/// What an evaluation over a part of the tree read past it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Past {
+    /// A `global` tree condition, which reads every result: `Rules::reach` plans no part for it.
+    #[error("to a global condition")]
+    Global,
+    /// A link the part doesn't hold. `Rules::reach` plans every link a rule can read, so this one
+    /// means it planned too little.
+    #[error("to a link it doesn't hold")]
+    Link,
+}
+
+impl Halt {
+    const LINK: Halt = Halt::Unloaded {
+        past: Past::Link,
+        rule: None,
+    };
+
+    /// This halt, as one in the rule at `index`.
+    fn in_rule(self, index: usize) -> Halt {
+        match self {
+            Halt::Unloaded { past, rule: None } => Halt::Unloaded {
+                past,
+                rule: Some(index),
+            },
+            other => other,
+        }
+    }
+}
 
 /// What an evaluation may still spend.
 #[derive(Debug)]
@@ -354,6 +398,17 @@ impl Rules {
     }
 }
 
+impl Rule {
+    /// Whether one of its tree conditions is `global`, which reads every result, so no part of the
+    /// tree serves an evaluation that reaches it (`Part`).
+    pub fn reads_every_result(&self) -> bool {
+        self.conditions
+            .tree_conditions
+            .iter()
+            .any(|tc| tc.scope == Scope::Global)
+    }
+}
+
 fn compile_rule(
     rule: &ModifierRule,
     compiler: &mut Compiler,
@@ -471,6 +526,74 @@ pub struct Tree {
     pub root_tags: Vec<String>,
     pub nodes: Vec<Node>,
     pub results: Vec<Analysis>,
+    /// What the tree holds when it is a part of the root's tree (`hooks::slice`); None when it is
+    /// the whole tree, as far as the caps of `ace_sdk::tree` read it.
+    pub part: Option<Part>,
+}
+
+/// What a part of the tree holds. Every observable and result in it is as in the whole tree; what it
+/// leaves out are links, so a walk reads only the links it holds and stops (`Halt::Unloaded`) at any
+/// other. A walk over a part either finds what the same walk over the whole tree finds, and spends no
+/// fewer steps, or stops.
+#[derive(Debug, Clone, Default)]
+pub struct Part {
+    /// The observables whose `parents` are all the whole tree's.
+    pub parents: HashSet<usize>,
+    /// The observables whose `results` are all the whole tree's.
+    pub results: HashSet<usize>,
+    /// The results whose `added` are all the whole tree's.
+    pub added: HashSet<usize>,
+    /// At least as many results as the whole tree has. The check that a module has a result anywhere
+    /// spends one step per result of the whole tree; over a part it spends this many, and walks.
+    pub results_at_most: u64,
+}
+
+impl Tree {
+    /// The results that added `node`, when they are known.
+    fn parents_of(&self, node: usize) -> Result<&[(usize, i64)], Halt> {
+        match &self.part {
+            Some(part) if !part.parents.contains(&node) => Err(Halt::LINK),
+            _ => Ok(&self.nodes[node].parents),
+        }
+    }
+
+    /// The results on `node`, when they are known.
+    fn results_on(&self, node: usize) -> Result<&[usize], Halt> {
+        match &self.part {
+            Some(part) if !part.results.contains(&node) => Err(Halt::LINK),
+            _ => Ok(&self.nodes[node].results),
+        }
+    }
+
+    /// What `result` added, when it is known.
+    fn added_by(&self, result: usize) -> Result<&[(usize, i64)], Halt> {
+        match &self.part {
+            Some(part) if !part.added.contains(&result) => Err(Halt::LINK),
+            _ => Ok(&self.results[result].added),
+        }
+    }
+}
+
+/// How much of a scope a rule's tree conditions may read around an observable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Read {
+    #[default]
+    Nothing,
+    /// The scope's results.
+    Results,
+    /// Its results and what each added (`produces_observable`).
+    Added,
+}
+
+/// What the rules' tree conditions may read around an observable, by scope (`Rules::reach`). A
+/// `global` condition isn't here: it reads every result, so a part of the tree never serves it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reach {
+    pub ancestors: Read,
+    pub parent: Read,
+    pub siblings: Read,
+    pub this: Read,
+    pub descendants: Read,
 }
 
 /// An observable of the tree.
@@ -575,16 +698,68 @@ pub struct Matched {
 }
 
 impl Rules {
+    /// What the tree conditions of the rules of `phase` may read around the observable `node`: those
+    /// of each enabled rule whose checks that no action changes pass on it (its type, value, file
+    /// names and YARA meta tags, and the root's tags, alert type and queue). A rule whose other checks
+    /// fail reads less; none reads more.
+    pub fn reach(&self, tree: &Tree, node: usize, phase: Phase) -> Reach {
+        let n = &tree.nodes[node];
+        let mut reach = Reach::default();
+        for rule in self.rules.iter().filter(|r| r.enabled && r.phase == phase) {
+            let c = &rule.conditions;
+            if c.tree_conditions.is_empty() {
+                continue;
+            }
+            let fixed = (c.observable_types.is_empty()
+                || c.observable_types.iter().any(|&t| n.kind.is_subtype_of(t)))
+                && c.alert_tags
+                    .iter()
+                    .all(|t| tree.root_tags.iter().any(|r| r == t))
+                && (c.alert_type.is_none() || tree.alert_type == c.alert_type)
+                && (c.queue.is_none() || tree.queue == c.queue)
+                && c.has_yara_meta_tags.iter().all(|t| n.yara_meta.contains(t))
+                && c.value_pattern.as_ref().is_none_or(|p| p.test(&n.value))
+                && c.file_name_pattern
+                    .as_ref()
+                    .is_none_or(|p| n.file_names().any(|name| p.test(name)));
+            if !fixed {
+                continue;
+            }
+            for tc in &c.tree_conditions {
+                let read = if tc.produces.is_some() {
+                    Read::Added
+                } else {
+                    Read::Results
+                };
+                let at = match tc.scope {
+                    Scope::Ancestors => &mut reach.ancestors,
+                    Scope::Parent => &mut reach.parent,
+                    Scope::Siblings => &mut reach.siblings,
+                    Scope::This => &mut reach.this,
+                    // a walk down reads what each result added to find the next
+                    Scope::Descendants => {
+                        reach.descendants = Read::Added;
+                        continue;
+                    }
+                    Scope::Global => continue,
+                };
+                *at = (*at).max(read);
+            }
+        }
+        reach
+    }
+
     /// Evaluates the rules of `phase` against the observable `node`, applying each match's actions to
     /// the tree, and returns the matches in order. A rule that matched the observable before, in either
-    /// phase, isn't evaluated again, as in ace3.
+    /// phase, isn't evaluated again, as in ace3. Over a part of the tree it stops at anything the part
+    /// doesn't hold (`Halt::Unloaded`), and the tree it leaves is then to be thrown away.
     pub fn evaluate(
         &self,
         tree: &mut Tree,
         node: usize,
         phase: Phase,
         budget: &mut Budget,
-    ) -> Result<Vec<Matched>, OverBudget> {
+    ) -> Result<Vec<Matched>, Halt> {
         let mut emitted = tree.nodes[node].matched_uuids();
         let mut matches = Vec::new();
         let mut ignores = Vec::new();
@@ -593,12 +768,15 @@ impl Rules {
                 continue;
             }
             budget.spend(1)?;
-            if !rule.conditions.evaluate(tree, node, budget)? {
+            if !rule
+                .conditions
+                .evaluate(tree, node, budget)
+                .map_err(|h| h.in_rule(index))?
+            {
                 continue;
             }
             let applied = apply(&rule.actions, &mut tree.nodes[node]);
             emitted.insert(rule.uuid.clone());
-            tracing::info!(rule = %rule.name, observable = tree.nodes[node].id, ?phase, "an observable modifier rule matched");
             let mut matched = Matched {
                 node,
                 rule: index,
@@ -615,7 +793,8 @@ impl Rules {
                 if phase == Phase::Pre {
                     // ace3's pre phase also keeps everything else off the observable
                     add_unique(&mut tree.nodes[node].directives, ace_sdk::EXCLUDE_ALL);
-                    let (removed, ignored) = ignore(rule, tree, node);
+                    let (removed, ignored) =
+                        ignore(rule, tree, node).map_err(|h| h.in_rule(index))?;
                     matched.removed_from = removed;
                     matched.ignored = ignored;
                 } else {
@@ -626,7 +805,9 @@ impl Rules {
         }
         // ace3's post phase takes the observable out once every rule has been evaluated
         for i in ignores {
-            let (removed, ignored) = ignore(&self.rules[matches[i].rule], tree, node);
+            let rule = matches[i].rule;
+            let (removed, ignored) =
+                ignore(&self.rules[rule], tree, node).map_err(|h| h.in_rule(rule))?;
             matches[i].removed_from = removed;
             matches[i].ignored = ignored;
         }
@@ -705,13 +886,13 @@ fn add_unique(items: &mut Vec<String>, item: &str) {
 /// ace3's `_apply_ignore`: with tree conditions scoped to the parent, the observable leaves the results
 /// of those conditions' modules that added it, and the tree once no result holds it; without, it leaves
 /// the tree. Returns the addition rows it left and whether it left the tree.
-fn ignore(rule: &Rule, tree: &mut Tree, node: usize) -> (Vec<i64>, bool) {
+fn ignore(rule: &Rule, tree: &mut Tree, node: usize) -> Result<(Vec<i64>, bool), Halt> {
     if !rule.has_parent_scope {
         tree.nodes[node].ignored = true;
-        return (Vec::new(), true);
+        return Ok((Vec::new(), true));
     }
     let mut removed = Vec::new();
-    let mut parents = tree.nodes[node].parents.clone();
+    let mut parents = tree.parents_of(node)?.to_vec();
     for module in &rule.parent_modules {
         parents.retain(|&(result, addition)| {
             if !module.is_empty() && tree.results[result].module == *module {
@@ -722,6 +903,7 @@ fn ignore(rule: &Rule, tree: &mut Tree, node: usize) -> (Vec<i64>, bool) {
             }
         });
     }
+    // a result's `added` a part doesn't hold isn't read, so taking the row out of it changes nothing
     for &(result, addition) in &removed {
         tree.results[result].added.retain(|&(_, a)| a != addition);
     }
@@ -730,12 +912,12 @@ fn ignore(rule: &Rule, tree: &mut Tree, node: usize) -> (Vec<i64>, bool) {
     if ignored {
         tree.nodes[node].ignored = true;
     }
-    (removed.into_iter().map(|(_, a)| a).collect(), ignored)
+    Ok((removed.into_iter().map(|(_, a)| a).collect(), ignored))
 }
 
 impl Conditions {
     /// ace3's `RuleConditions.evaluate`, in its order: the cheap checks first, the tree last.
-    fn evaluate(&self, tree: &Tree, node: usize, budget: &mut Budget) -> Result<bool, OverBudget> {
+    fn evaluate(&self, tree: &Tree, node: usize, budget: &mut Budget) -> Result<bool, Halt> {
         let n = &tree.nodes[node];
         if !self.observable_types.is_empty()
             && !self
@@ -812,7 +994,7 @@ impl Conditions {
 }
 
 impl TreeCondition {
-    fn evaluate(&self, tree: &Tree, node: usize, budget: &mut Budget) -> Result<bool, OverBudget> {
+    fn evaluate(&self, tree: &Tree, node: usize, budget: &mut Budget) -> Result<bool, Halt> {
         let found = self.inner(tree, node, budget)?;
         Ok(found != self.negate)
     }
@@ -824,12 +1006,19 @@ impl TreeCondition {
         }
     }
 
-    fn inner(&self, tree: &Tree, node: usize, budget: &mut Budget) -> Result<bool, OverBudget> {
+    fn inner(&self, tree: &Tree, node: usize, budget: &mut Budget) -> Result<bool, Halt> {
         // no result of the module anywhere: no walk can find one
         if !self.analysis_type.is_empty() {
-            budget.spend(tree.results.len() as u64)?;
-            if !tree.results.iter().any(|r| r.module == self.analysis_type) {
-                return Ok(self.match_count == Some(0));
+            match &tree.part {
+                None => {
+                    budget.spend(tree.results.len() as u64)?;
+                    if !tree.results.iter().any(|r| r.module == self.analysis_type) {
+                        return Ok(self.match_count == Some(0));
+                    }
+                }
+                // a part can't say whether the whole tree has one; the walk below finds none when it
+                // hasn't, and ends as the check would have
+                Some(part) => budget.spend(part.results_at_most)?,
             }
         }
         // ace3 looks at descendant observables themselves, analyzed or not, for this one shape
@@ -853,9 +1042,15 @@ impl TreeCondition {
         let candidates: Vec<usize> = match self.scope {
             Scope::Ancestors => ancestors(tree, node, budget)?,
             Scope::Descendants => descendants(tree, node, budget)?,
-            Scope::Parent => tree.nodes[node].parents.iter().map(|&(r, _)| r).collect(),
+            Scope::Parent => tree.parents_of(node)?.iter().map(|&(r, _)| r).collect(),
             Scope::Siblings => siblings(tree, node, budget)?,
-            Scope::This => tree.nodes[node].results.clone(),
+            Scope::This => tree.results_on(node)?.to_vec(),
+            Scope::Global if tree.part.is_some() => {
+                return Err(Halt::Unloaded {
+                    past: Past::Global,
+                    rule: None,
+                });
+            }
             Scope::Global => (0..tree.results.len()).collect(),
         };
         let mut matches = 0;
@@ -875,7 +1070,7 @@ impl TreeCondition {
             }
             if let Some((kind, value)) = &self.produces {
                 let mut any = false;
-                for &(added, _) in &r.added {
+                for &(added, _) in tree.added_by(result)? {
                     budget.spend(1)?;
                     let a = &tree.nodes[added];
                     if !a.kind.is_subtype_of(*kind) {
@@ -908,7 +1103,7 @@ impl TreeCondition {
         tree: &Tree,
         node: usize,
         budget: &mut Budget,
-    ) -> Result<bool, OverBudget> {
+    ) -> Result<bool, Halt> {
         let n = &tree.nodes[node];
         for (attribute, pattern) in &self.observable_match {
             let values: Vec<String> = match attribute {
@@ -941,11 +1136,7 @@ impl TreeCondition {
 
     /// ace3's `_check_details`: each path's value, or any of the values it fans out to through lists,
     /// matches its pattern as Python's `str()` writes it. Empty details match nothing.
-    fn check_details(
-        &self,
-        details: Option<&Value>,
-        budget: &mut Budget,
-    ) -> Result<bool, OverBudget> {
+    fn check_details(&self, details: Option<&Value>, budget: &mut Budget) -> Result<bool, Halt> {
         let Some(details) = details.filter(|d| truthy(d)) else {
             return Ok(false);
         };
@@ -985,7 +1176,7 @@ fn nested_values<'v>(
     data: &'v Value,
     path: &[String],
     budget: &mut Budget,
-) -> Result<Option<Vec<&'v Value>>, OverBudget> {
+) -> Result<Option<Vec<&'v Value>>, Halt> {
     let mut candidates = vec![data];
     let mut fanned_out = false;
     for key in path {
@@ -1083,10 +1274,10 @@ fn py_repr(value: &Value) -> String {
 }
 
 /// The results above the observable: those that added it, those that added theirs, and so on.
-fn ancestors(tree: &Tree, node: usize, budget: &mut Budget) -> Result<Vec<usize>, OverBudget> {
+fn ancestors(tree: &Tree, node: usize, budget: &mut Budget) -> Result<Vec<usize>, Halt> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    let mut stack: Vec<usize> = tree.nodes[node].parents.iter().map(|&(r, _)| r).collect();
+    let mut stack: Vec<usize> = tree.parents_of(node)?.iter().map(|&(r, _)| r).collect();
     while let Some(result) = stack.pop() {
         budget.spend(1)?;
         if !seen.insert(result) {
@@ -1094,8 +1285,7 @@ fn ancestors(tree: &Tree, node: usize, budget: &mut Budget) -> Result<Vec<usize>
         }
         out.push(result);
         stack.extend(
-            tree.nodes[tree.results[result].observable]
-                .parents
+            tree.parents_of(tree.results[result].observable)?
                 .iter()
                 .map(|&(r, _)| r),
         );
@@ -1105,13 +1295,13 @@ fn ancestors(tree: &Tree, node: usize, budget: &mut Budget) -> Result<Vec<usize>
 
 /// The results below the observable: those on what its results added, and so on. Its own results
 /// aren't among them.
-fn descendants(tree: &Tree, node: usize, budget: &mut Budget) -> Result<Vec<usize>, OverBudget> {
+fn descendants(tree: &Tree, node: usize, budget: &mut Budget) -> Result<Vec<usize>, Halt> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     let mut stack = Vec::new();
-    for &own in &tree.nodes[node].results {
-        for &(child, _) in &tree.results[own].added {
-            stack.extend(tree.nodes[child].results.iter().copied());
+    for &own in tree.results_on(node)? {
+        for &(child, _) in tree.added_by(own)? {
+            stack.extend(tree.results_on(child)?.iter().copied());
         }
     }
     while let Some(result) = stack.pop() {
@@ -1120,24 +1310,20 @@ fn descendants(tree: &Tree, node: usize, budget: &mut Budget) -> Result<Vec<usiz
             continue;
         }
         out.push(result);
-        for &(child, _) in &tree.results[result].added {
-            stack.extend(tree.nodes[child].results.iter().copied());
+        for &(child, _) in tree.added_by(result)? {
+            stack.extend(tree.results_on(child)?.iter().copied());
         }
     }
     Ok(out)
 }
 
 /// The observables below the observable.
-fn descendant_nodes(
-    tree: &Tree,
-    node: usize,
-    budget: &mut Budget,
-) -> Result<Vec<usize>, OverBudget> {
+fn descendant_nodes(tree: &Tree, node: usize, budget: &mut Budget) -> Result<Vec<usize>, Halt> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     let mut stack = Vec::new();
-    for &own in &tree.nodes[node].results {
-        stack.extend(tree.results[own].added.iter().map(|&(n, _)| n));
+    for &own in tree.results_on(node)? {
+        stack.extend(tree.added_by(own)?.iter().map(|&(n, _)| n));
     }
     while let Some(other) = stack.pop() {
         budget.spend(1)?;
@@ -1145,24 +1331,24 @@ fn descendant_nodes(
             continue;
         }
         out.push(other);
-        for &result in &tree.nodes[other].results {
-            stack.extend(tree.results[result].added.iter().map(|&(n, _)| n));
+        for &result in tree.results_on(other)? {
+            stack.extend(tree.added_by(result)?.iter().map(|&(n, _)| n));
         }
     }
     Ok(out)
 }
 
 /// Every result on the observables whose results added this one, those results included.
-fn siblings(tree: &Tree, node: usize, budget: &mut Budget) -> Result<Vec<usize>, OverBudget> {
+fn siblings(tree: &Tree, node: usize, budget: &mut Budget) -> Result<Vec<usize>, Halt> {
     let mut seen_nodes = HashSet::new();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for &(parent, _) in &tree.nodes[node].parents {
+    for &(parent, _) in tree.parents_of(node)? {
         let parent_node = tree.results[parent].observable;
         if !seen_nodes.insert(parent_node) {
             continue;
         }
-        for &result in &tree.nodes[parent_node].results {
+        for &result in tree.results_on(parent_node)? {
             budget.spend(1)?;
             if seen.insert(result) {
                 out.push(result);
@@ -1640,5 +1826,194 @@ rules:
         let (both, refused) = rules.and("file.yaml", &section.parsed()[..1]);
         assert_eq!(both.rules().len(), 2);
         assert_eq!(refused[0].path, "file.yaml[0].uuid");
+    }
+
+    /// Every scope of `each_scope_finds_what_ace3_s_walk_finds` but `global`, which a part never serves.
+    const PART_SCOPES: &str = r#"
+rules:
+  - {name: ancestors, uuid: a1, conditions: {tree_conditions: [{analysis_type: email_analyzer, details_match: {email.from: '@third\.example$'}}]}}
+  - {name: parent, uuid: a2, conditions: {tree_conditions: [{analysis_type: crawl, scope: parent}]}}
+  - {name: siblings, uuid: a3, conditions: {tree_conditions: [{analysis_type: file_type, scope: siblings, details_match: {mime: rfc822}}]}}
+  - {name: self, uuid: a4, conditions: {tree_conditions: [{analysis_type: file_type, scope: self, details_match: {mime: html}}]}}
+  - {name: descendants, uuid: a5, conditions: {tree_conditions: [{analysis_type: file_type, scope: descendants}]}}
+  - {name: descendant files, uuid: a6, conditions: {tree_conditions: [{scope: descendants, observable_match: {file_name: '\.html$'}}]}}
+  - {name: none of a module, uuid: a8, conditions: {tree_conditions: [{analysis_type: sandbox, match_count: 0}]}}
+  - {name: negated, uuid: a9, conditions: {tree_conditions: [{analysis_type: crawl, scope: self, negate: true}]}}
+  - {name: produces, uuid: b2, conditions: {tree_conditions: [{scope: self, produces_observable: {type: file, value: '^p$'}}]}}
+"#;
+
+    /// `tree()` as a part that holds every link, so nothing a walk reads is missing.
+    fn whole_as_part(t: &Tree) -> Part {
+        Part {
+            parents: (0..t.nodes.len()).collect(),
+            results: (0..t.nodes.len()).collect(),
+            added: (0..t.results.len()).collect(),
+            results_at_most: t.results.len() as u64,
+        }
+    }
+
+    fn evaluated(rules: &Rules, t: &mut Tree, node: usize) -> (Result<Vec<String>, Halt>, u64) {
+        let mut budget = Budget::new(STEP_BUDGET);
+        let found = rules.evaluate(t, node, Phase::Post, &mut budget).map(|m| {
+            m.into_iter()
+                .map(|m| rules.rules()[m.rule].name.clone())
+                .collect()
+        });
+        (found, STEP_BUDGET - budget.left())
+    }
+
+    /// Issue #22: over a part of the tree that holds what a walk reads, the rules match what they match
+    /// over the whole tree, spending no fewer steps, so a part over its budget means the whole tree may
+    /// be within it but never the other way round.
+    #[test]
+    fn over_a_part_the_rules_match_as_over_the_whole_tree_and_spend_no_less() {
+        let rules = rules(PART_SCOPES);
+        for node in 0..3 {
+            let mut whole = tree();
+            let (expected, spent) = evaluated(&rules, &mut whole, node);
+            let mut part = tree();
+            part.part = Some(whole_as_part(&part));
+            let (found, spent_on_part) = evaluated(&rules, &mut part, node);
+            assert_eq!(found, expected, "node {node}");
+            assert!(
+                spent_on_part >= spent,
+                "node {node}: {spent_on_part} < {spent}"
+            );
+        }
+        // the module nothing has: the whole tree's check stops there, the part's walks, and both say no
+        let mut whole = tree();
+        let (_, spent) = evaluated(&rules, &mut whole, 2);
+        let mut part = tree();
+        part.part = Some(whole_as_part(&part));
+        let (_, spent_on_part) = evaluated(&rules, &mut part, 2);
+        assert!(spent_on_part > spent);
+    }
+
+    /// A walk past a link the part doesn't hold, in the one rule there is.
+    const LINK_IN_THE_RULE: Result<Vec<String>, Halt> = Err(Halt::Unloaded {
+        past: Past::Link,
+        rule: Some(0),
+    });
+
+    #[test]
+    fn over_a_part_a_read_past_what_it_holds_stops() {
+        let global = rules(
+            "rules:\n  - {name: g, uuid: g1, conditions: {tree_conditions: [{scope: global, observable_match: {type: url}}]}}\n",
+        );
+        let mut t = tree();
+        t.part = Some(whole_as_part(&t));
+        assert_eq!(
+            evaluated(&global, &mut t, 1).0,
+            Err(Halt::Unloaded {
+                past: Past::Global,
+                rule: Some(0)
+            })
+        );
+        let mut t = tree();
+        assert_eq!(evaluated(&global, &mut t, 1).0, Ok(vec!["g".to_owned()]));
+
+        // the page's parents are held, its parent's observable's aren't: the walk up stops there
+        let ancestors = rules(
+            "rules:\n  - {name: up, uuid: u1, conditions: {tree_conditions: [{analysis_type: nothing}]}}\n",
+        );
+        let mut t = tree();
+        let mut part = whole_as_part(&t);
+        part.parents.remove(&1);
+        t.part = Some(part);
+        assert_eq!(evaluated(&ancestors, &mut t, 2).0, LINK_IN_THE_RULE);
+        // a part without the url's results can't walk down from it, nor say what it produced
+        for (yaml, drop_results) in [
+            ("[{analysis_type: file_type, scope: descendants}]", true),
+            ("[{scope: self, produces_observable: {type: file}}]", false),
+        ] {
+            let down = rules(&format!(
+                "rules:\n  - {{name: d, uuid: d1, conditions: {{tree_conditions: {yaml}}}}}\n"
+            ));
+            let mut t = tree();
+            let mut part = whole_as_part(&t);
+            if drop_results {
+                part.results.remove(&1);
+            } else {
+                part.added.remove(&1);
+            }
+            t.part = Some(part);
+            assert_eq!(evaluated(&down, &mut t, 1).0, LINK_IN_THE_RULE, "{yaml}");
+        }
+        // a condition scoped to the parent, which an ignore scoped to it always has, reads the parents
+        let ignore = rules(
+            "rules:\n  - {name: i, uuid: i1, conditions: {tree_conditions: [{analysis_type: crawl, scope: parent, negate: true, match_count: 5}]}, actions: {ignore: true}}\n",
+        );
+        let mut t = tree();
+        let mut part = whole_as_part(&t);
+        part.parents.remove(&2);
+        t.part = Some(part);
+        assert_eq!(evaluated(&ignore, &mut t, 2).0, LINK_IN_THE_RULE);
+    }
+
+    /// The check that a module has a result anywhere spends what the part says the whole tree may hold.
+    #[test]
+    fn over_a_part_the_check_for_a_module_spends_the_whole_tree_s_bound() {
+        let rules = rules(
+            "rules:\n  - {name: c, uuid: c1, conditions: {tree_conditions: [{analysis_type: crawl, scope: self}]}}\n",
+        );
+        let mut t = tree();
+        let mut part = whole_as_part(&t);
+        part.results_at_most = STEP_BUDGET;
+        t.part = Some(part);
+        assert_eq!(
+            evaluated(&rules, &mut t, 1).0,
+            Err(Halt::OverBudget(OverBudget))
+        );
+        let mut t = tree();
+        assert_eq!(evaluated(&rules, &mut t, 1).0, Ok(vec!["c".to_owned()]));
+    }
+
+    /// What a part must hold for an observable comes from the rules whose fixed checks pass on it.
+    #[test]
+    fn the_reach_is_the_scopes_of_the_rules_that_can_match() {
+        let rules = rules(
+            r#"
+rules:
+  - {name: url up, uuid: r1, phase: pre, conditions: {observable_types: [url], tree_conditions: [{analysis_type: crawl}]}}
+  - {name: page parent, uuid: r2, phase: pre, conditions: {value_pattern: '^p$', tree_conditions: [{scope: parent, produces_observable: {type: url}}]}}
+  - {name: html below, uuid: r3, phase: pre, conditions: {file_name_pattern: '\.html$', tree_conditions: [{scope: descendants, observable_match: {type: url}}, {scope: siblings, analysis_type: crawl}]}}
+  - {name: everywhere, uuid: r4, phase: pre, conditions: {tree_conditions: [{scope: global, analysis_type: crawl}, {scope: self, analysis_type: crawl}]}}
+  - {name: queued, uuid: r5, phase: pre, conditions: {queue: other, tree_conditions: [{scope: parent, analysis_type: crawl}]}}
+  - {name: disabled, uuid: r6, phase: pre, enabled: false, conditions: {tree_conditions: [{scope: ancestors, analysis_type: crawl}]}}
+  - {name: post, uuid: r7, conditions: {tree_conditions: [{scope: ancestors, analysis_type: crawl}]}}
+  - {name: no tree, uuid: r8, phase: pre, conditions: {value_pattern: x}}
+"#,
+        );
+        let t = tree();
+        let this = Reach {
+            this: Read::Results,
+            ..Reach::default()
+        };
+        assert_eq!(rules.reach(&t, 0, Phase::Pre), this, "the email");
+        assert_eq!(
+            rules.reach(&t, 1, Phase::Pre),
+            Reach {
+                ancestors: Read::Results,
+                ..this
+            },
+            "the url"
+        );
+        assert_eq!(
+            rules.reach(&t, 2, Phase::Pre),
+            Reach {
+                parent: Read::Added,
+                siblings: Read::Results,
+                descendants: Read::Added,
+                ..this
+            },
+            "the page"
+        );
+        assert_eq!(
+            rules.reach(&t, 0, Phase::Post),
+            Reach {
+                ancestors: Read::Results,
+                ..Reach::default()
+            }
+        );
     }
 }
