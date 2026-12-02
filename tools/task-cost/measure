@@ -15,6 +15,11 @@ temporary instrumentation in tools/task-cost/instrumentation.patch, which marks 
 realtime clock, shared by every container of the Docker VM, in the core, the supervisor and the task
 process, and where the lease loop gets the slot back. A stack built without it gives the database's
 figures and the lease's alone. The patch is for a measurement only: apply it, build, take it out.
+With #24's pre-started task processes (tools/task-cost/pre-spawn.patch), apply
+pre-spawn-instrumentation.patch on top of it instead: its `handed` stamp, the request written to a
+process started before the task, puts that process's start outside the task's stages.
+The stage that was "process: spawn to reap" is also given as "process: hand-off (or spawn) to reap":
+from the request handed to a pre-started process, or from the spawn in a build without one.
 
     docker compose -p ace-rs-e2e -f compose.yaml --profile e2e down -v
     make prebuilt
@@ -313,14 +318,31 @@ def stages_of(tid, task, claimed, answered, supervisor, process, in_process, end
             ("pool: tree files fetched", sm["email"], sm["tree"]),
             ("pool: scan output fetched", sm["tree"], sm["scan"]),
             ("pool: request and profile built", sm["scan"], sm["prepared"]),
-            ("pool: command set up", sm["prepared"], sm["spawn"]),
+        ]
+        start = [
             ("process: fork and exec (spawn returns)", sm["spawn"], sm["spawned"]),
             ("process: loader to main", sm["spawned"], pm["main"]),
             ("process: the app's pools and registries built", pm["main"], pm["app_built"]),
             ("process: observable types, roles, type tests installed", pm["app_built"], pm["types_installed"]),
             ("process: to the task mode", pm["types_installed"], pm["tp_main"]),
             ("process: logging set up", pm["tp_main"], pm["logging"]),
-            ("process: request read from stdin", pm["logging"], pm["read"]),
+        ]
+        if "handed" in sm:
+            # #24's pre-started process: its start came before the task, so it is timed apart and
+            # not in the sum; the task's own stages go from the spare taken to the request read
+            for name, a0, b0 in start:
+                s["spare, before its task: " + name.split(": ", 1)[1]] = (b0 - a0) / 1e3
+            s["spare, before its task: waited for its request"] = (sm["handed"] - pm["logging"]) / 1e3
+            s["spare, before its task: started before the claim"] = (claim_start - sm["spawn"]) / 1e3
+            steps += [
+                ("pool: a spare taken, the request handed to it", sm["prepared"], sm["handed"]),
+                ("process: request read from stdin", sm["handed"], pm["read"]),
+            ]
+        else:
+            steps += [("pool: command set up", sm["prepared"], sm["spawn"])] + start + [
+                ("process: request read from stdin", pm["logging"], pm["read"]),
+            ]
+        steps += [
             ("process: request parsed", pm["read"], pm["parsed"]),
             ("process: secrets", pm["parsed"], pm["secrets"]),
             ("process: module built (init)", pm["secrets"], pm["built"]),
@@ -351,6 +373,7 @@ def stages_of(tid, task, claimed, answered, supervisor, process, in_process, end
             s[name] = (b0 - a0) / 1e3
         s["analyze (as the module timed it)"] = int(pf["analyze_us"]) / 1e3
         s["process: spawn to reap"] = (sm["reaped"] - sm["spawn"]) / 1e3
+        s["process: hand-off (or spawn) to reap"] = (sm["reaped"] - sm.get("handed", sm["spawn"])) / 1e3
         s["total: claim to the end answered"] = (sm["ended"] - claim_start) / 1e3
         s["total: claim to the task's directory removed"] = (sm["dropped"] - claim_start) / 1e3
         after_the_end(s, tid, a[0], sm["dropped"], claim_start, ends)

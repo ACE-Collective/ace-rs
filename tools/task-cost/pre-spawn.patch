@@ -1,0 +1,1220 @@
+diff --git a/crates/ace-pool/src/lib.rs b/crates/ace-pool/src/lib.rs
+index 8cab30cc..9d2ab798 100644
+--- a/crates/ace-pool/src/lib.rs
++++ b/crates/ace-pool/src/lib.rs
+@@ -4,8 +4,9 @@
+ //! (`secrets`, PLAN.md 2.24), and nothing else: inputs and outputs go to and from the bucket
+ //! through presigned URLs the API hands out (2.14).
+ //! Containment (2.18) is what a parser's task process applies to itself before the module runs.
+-//! A parser pool's supervisor can also run the commands analysts start from the GUI (`commands`, 5.12),
+-//! each in a contained process of its own. A parser pool whose image carries programs runs them at a task's
++//! A parser pool's supervisor starts each task process before its task comes (`spares`). It can also
++//! run the commands analysts start from the GUI (`commands`, 5.12), each in a contained process of its
++//! own. A parser pool whose image carries programs runs them at a task's
+ //! request in the sandbox runner (`tools`, PLAN.md 7.3). A scanner pool holds the Docker socket and runs
+ //! the scanner images modules' scans ask for (`scanners`, PLAN.md 7.7). A network pool also runs the
+ //! remediators, remediation probes and file collectors it hosts (`actions`, PLAN.md 7.9). A pool reads
+@@ -25,6 +26,7 @@ pub mod rulesets;
+ pub mod run;
+ pub mod scanners;
+ pub mod secrets;
++pub mod spares;
+ pub mod supervisor;
+ pub mod task_log;
+ pub mod task_process;
+diff --git a/crates/ace-pool/src/reap.rs b/crates/ace-pool/src/reap.rs
+index 73806dd7..32aa756d 100644
+--- a/crates/ace-pool/src/reap.rs
++++ b/crates/ace-pool/src/reap.rs
+@@ -78,6 +78,32 @@ impl OwnedChild {
+         Ok(())
+     }
+ 
++    /// Whether the process has ended, without waiting and without reaping it: a spare task process
++    /// that died while it waited (`crate::spares`) is told apart from one still waiting this way.
++    pub fn has_ended(&self) -> io::Result<bool> {
++        if self.reaped {
++            return Ok(true);
++        }
++        let id = libc::id_t::try_from(self.pid).map_err(io::Error::other)?;
++        // SAFETY: siginfo_t is plain data, for which all zeroes is valid, and waitid writes it
++        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
++        // SAFETY: waitid writes `info`, which outlives the call; WNOWAIT leaves the zombie unreaped
++        let done = unsafe {
++            libc::waitid(
++                libc::P_PID,
++                id,
++                &mut info,
++                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
++            )
++        };
++        if done != 0 {
++            return Err(io::Error::last_os_error());
++        }
++        // WNOHANG with nothing to report leaves si_pid zero
++        // SAFETY: waitid filled the SIGCHLD fields or left them zero, which si_pid reads
++        Ok(unsafe { info.si_pid() } != 0)
++    }
++
+     /// Waits for the process to end and reaps it. Cancel-safe: a wait dropped before the process
+     /// ended changes nothing, and the next wait, or the drop, takes over. The wait is bounded by the
+     /// process: a caller that can't wait kills it first.
+@@ -250,6 +276,24 @@ mod tests {
+         owned.kill().expect("a kill after the reap touches nothing");
+     }
+ 
++    #[tokio::test]
++    async fn whether_a_process_has_ended_is_asked_without_reaping_it() {
++        let (_child, mut owned) = spawn("exec sleep 600");
++        assert!(!owned.has_ended().expect("asks"), "it's running");
++        owned.kill().expect("it's killed");
++        // the kill lands asynchronously: the wait below is what says it has ended
++        let pid = owned.pid();
++        let ended = tokio::task::spawn_blocking(move || ended(pid))
++            .await
++            .expect("joins")
++            .expect("it ends");
++        assert_eq!(ended.signal(), Some(libc::SIGKILL));
++        assert!(owned.has_ended().expect("asks"), "a zombie has ended");
++        let reaped = owned.wait().await.expect("still ours to reap");
++        assert_eq!(reaped.status.signal(), Some(libc::SIGKILL));
++        assert!(owned.has_ended().expect("asks"), "and stays ended");
++    }
++
+     #[tokio::test]
+     async fn a_killed_process_is_reaped_with_its_signal() {
+         let (_child, mut owned) = spawn("exec sleep 600");
+diff --git a/crates/ace-pool/src/spares.rs b/crates/ace-pool/src/spares.rs
+new file mode 100644
+index 00000000..e9d6047f
+--- /dev/null
++++ b/crates/ace-pool/src/spares.rs
+@@ -0,0 +1,584 @@
++//! Task processes started ahead of their tasks (#24). A parser pool's supervisor keeps a started
++//! task process for each slot that has none, so a leased task goes to a process that is already
++//! past exec, the dynamic loader and its setup, waiting for its request on stdin. That start was
++//! about 3.4 ms of each parser task's slot time (`docs/measurements/task-cost.md`).
++//!
++//! Nothing moves across containment. A spare is the task process the supervisor used to start for
++//! each task (`crate::supervisor`): exec'd the same way, as the task's user, with an empty
++//! environment, and it does only what a task process did before it read its request: the
++//! binary's observable types and the site's types file, then logging. It reads its request, builds
++//! its module and contains itself after, as before (`crate::task_process`). It reads stdin to its
++//! end, and the supervisor writes one request and closes it, so a process runs one task and exits.
++//!
++//! **Slots.** A slot has one task process at a time, its spare or its task's: `concurrency` permits,
++//! each held by a process from its start until it is reaped. A task takes a spare with its permit,
++//! and once its process is reaped the permit comes back and the next spare starts while the task's
++//! end is sent. So spares never outnumber the free slots, and with every slot idle there are
++//! `concurrency` of them. A spare counts against its slot as the task's process did: the pool's
++//! memory limit is sized by its slots, and the rlimits a task's containment sets (`RLIMIT_CPU`,
++//! `RLIMIT_AS`) count the process's whole life, its start included, as they did.
++//!
++//! **Stale types.** A spare reads the observable types when it starts, and a waiting process
++//! doesn't read them again (PLAN.md decision 66). Each spare carries the supervisor's types
++//! generation (`ObservableKind::generation`) from before it started, and one taken after the
++//! supervisor's types changed is retired and the next one taken, so a spare never runs a task
++//! with types older than the supervisor's.
++//!
++//! **A spare that died** while it waited, killed or crashed, is retired with a WARN and the next
++//! one taken, so its task doesn't fail for it.
++//!
++//! **Shutdown.** `close` stops starting spares and ends the waiting ones: it closes their stdin,
++//! which a task process reads as no task, so it exits 0, and kills one still there after
++//! `CLOSE_WAIT`.
++
++use std::collections::VecDeque;
++use std::io;
++use std::os::unix::net::UnixStream;
++use std::process::{ChildStderr, ChildStdin, ChildStdout, ExitStatus, Stdio};
++use std::sync::{Arc, Mutex};
++use std::time::Duration;
++
++use tokio::io::AsyncReadExt;
++use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
++use tokio::task::JoinHandle;
++use tokio_util::sync::CancellationToken;
++
++use crate::reap::OwnedChild;
++use crate::supervisor::SupervisorConfig;
++
++/// How long `take` waits for a spare when none is ready. A spare starts in milliseconds, so this
++/// is reached only when spares can't be started.
++pub const TAKE_TIMEOUT: Duration = Duration::from_secs(10);
++/// How long a spare whose stdin was closed, at shutdown or when it is retired, has to exit before
++/// it is killed.
++pub const CLOSE_WAIT: Duration = Duration::from_secs(2);
++/// How long the starter waits after a spare failed to start before it tries again.
++const RETRY: Duration = Duration::from_secs(1);
++/// The most of a retired spare's stderr that is kept for its log line.
++const STDERR_KEPT: u64 = 8192;
++
++/// A task process started ahead of its task, waiting for its request on stdin.
++#[derive(Debug)]
++pub struct Spare {
++    pub(crate) child: OwnedChild,
++    pub(crate) stdin: ChildStdin,
++    pub(crate) stdout: ChildStdout,
++    pub(crate) stderr: ChildStderr,
++    /// The supervisor's end of the socket the process has as `TOOL_FD`, in a pool with tools.
++    pub(crate) tools: Option<UnixStream>,
++    /// The supervisor's types generation from before the process started.
++    generation: u64,
++    /// The slot's place, given back when the process is reaped, which starts the next spare.
++    pub(crate) slot: OwnedSemaphorePermit,
++}
++
++impl Spare {
++    pub fn pid(&self) -> libc::pid_t {
++        self.child.pid()
++    }
++}
++
++/// The supervisor's spares. A clone is the same set.
++#[derive(Clone)]
++pub struct Spares {
++    inner: Arc<Inner>,
++}
++
++struct Inner {
++    config: Arc<SupervisorConfig>,
++    ready: Mutex<VecDeque<Spare>>,
++    /// Bumped when a spare is ready or a start failed, which wakes `take`.
++    changed: watch::Sender<u64>,
++    /// Why the last start failed, until one succeeds.
++    failed: Mutex<Option<String>>,
++    stop: CancellationToken,
++    starter: Mutex<Option<JoinHandle<()>>>,
++    generation: fn() -> u64,
++}
++
++fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
++    mutex
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner)
++}
++
++impl Spares {
++    /// Starts a spare for each of `config.concurrency` slots, and the next each time a task
++    /// process is reaped, until `close`. Call it on the runtime.
++    pub fn start(config: SupervisorConfig) -> Spares {
++        Spares::with_generation(config, ace_results::ObservableKind::generation)
++    }
++
++    /// As `start`, with `generation` saying which types the supervisor has: tests change it.
++    fn with_generation(config: SupervisorConfig, generation: fn() -> u64) -> Spares {
++        let slots = config.concurrency.max(1);
++        tracing::info!(
++            spares = slots,
++            "starting a task process ahead of its task for each free slot"
++        );
++        let inner = Arc::new(Inner {
++            config: Arc::new(config),
++            ready: Mutex::new(VecDeque::new()),
++            changed: watch::Sender::new(0),
++            failed: Mutex::new(None),
++            stop: CancellationToken::new(),
++            starter: Mutex::new(None),
++            generation,
++        });
++        let starter = tokio::spawn(inner.clone().keep_started(Arc::new(Semaphore::new(slots))));
++        *lock(&inner.starter) = Some(starter);
++        Spares { inner }
++    }
++
++    /// A spare for a task: one that is ready, or the next to start. A spare whose types are older
++    /// than the supervisor's, or that has died, is retired and the next one taken. Fails at once
++    /// when the last start failed, and after `TAKE_TIMEOUT` when none starts.
++    pub async fn take(&self) -> io::Result<Spare> {
++        let mut changed = self.inner.changed.subscribe();
++        let wait = async {
++            loop {
++                changed.borrow_and_update();
++                if let Some(spare) = self.inner.pop_fresh() {
++                    return Ok(spare);
++                }
++                if let Some(why) = lock(&self.inner.failed).clone() {
++                    return Err(io::Error::other(format!(
++                        "no task process could be started: {why}"
++                    )));
++                }
++                let closed = tokio::select! {
++                    changed = changed.changed() => changed.is_err(),
++                    () = self.inner.stop.cancelled() => true,
++                };
++                if closed {
++                    return Err(io::Error::other("the pool's spares are closed"));
++                }
++            }
++        };
++        match tokio::time::timeout(TAKE_TIMEOUT, wait).await {
++            Ok(taken) => taken,
++            Err(_) => Err(io::Error::other(format!(
++                "no task process was started within {}s",
++                TAKE_TIMEOUT.as_secs()
++            ))),
++        }
++    }
++
++    /// How many spares are ready now.
++    #[cfg(test)]
++    fn ready(&self) -> usize {
++        lock(&self.inner.ready).len()
++    }
++
++    /// The ready spares' pids.
++    #[cfg(test)]
++    fn pids(&self) -> Vec<libc::pid_t> {
++        lock(&self.inner.ready).iter().map(Spare::pid).collect()
++    }
++
++    /// Waits until `count` spares are ready, bounded by `within`, and says whether they are.
++    #[cfg(test)]
++    async fn wait_ready(&self, count: usize, within: Duration) -> bool {
++        let mut changed = self.inner.changed.subscribe();
++        let wait = async {
++            loop {
++                changed.borrow_and_update();
++                if self.ready() >= count {
++                    return true;
++                }
++                if changed.changed().await.is_err() {
++                    return false;
++                }
++            }
++        };
++        tokio::time::timeout(within, wait).await.unwrap_or(false)
++    }
++
++    /// Stops starting spares and ends the waiting ones, each bounded by `CLOSE_WAIT` and a kill.
++    pub async fn close(&self) {
++        self.inner.stop.cancel();
++        let starter = lock(&self.inner.starter).take();
++        if let Some(starter) = starter {
++            // the starter returns at the stop, after a start in progress, which is one spawn: the
++            // timeout only makes that bound explicit
++            match tokio::time::timeout(CLOSE_WAIT, starter).await {
++                Ok(Ok(())) => {}
++                Ok(Err(e)) => tracing::warn!("the spare starter ended badly: {e}"),
++                Err(_) => tracing::warn!("the spare starter didn't stop in time"),
++            }
++        }
++        let spares: Vec<Spare> = lock(&self.inner.ready).drain(..).collect();
++        let count = spares.len();
++        let mut ending = tokio::task::JoinSet::new();
++        for spare in spares {
++            ending.spawn(end(spare));
++        }
++        while let Some(ended) = ending.join_next().await {
++            if let Err(e) = ended {
++                tracing::warn!("ending a spare task process: {e}");
++            }
++        }
++        tracing::info!(spares = count, "ended the spare task processes");
++    }
++}
++
++impl Inner {
++    /// Starts a spare whenever a slot's place is free, until the stop.
++    async fn keep_started(self: Arc<Self>, slots: Arc<Semaphore>) {
++        loop {
++            let slot = tokio::select! {
++                biased;
++                () = self.stop.cancelled() => return,
++                slot = slots.clone().acquire_owned() => match slot {
++                    Ok(slot) => slot,
++                    Err(_) => return,
++                },
++            };
++            // read before the process starts: a change after it can only make it look staler
++            let generation = (self.generation)();
++            let config = self.config.clone();
++            let started = tokio::task::spawn_blocking(move || spawn(&config))
++                .await
++                .map_err(io::Error::other)
++                .and_then(|spawned| spawned);
++            match started {
++                Ok((child, stdin, stdout, stderr, tools)) => {
++                    tracing::debug!(pid = child.pid(), "a spare task process started");
++                    lock(&self.ready).push_back(Spare {
++                        child,
++                        stdin,
++                        stdout,
++                        stderr,
++                        tools,
++                        generation,
++                        slot,
++                    });
++                    *lock(&self.failed) = None;
++                    self.changed.send_modify(|n| *n += 1);
++                }
++                Err(e) => {
++                    tracing::error!(
++                        program = %self.config.program.display(),
++                        "a task process couldn't be started: {e}"
++                    );
++                    *lock(&self.failed) = Some(e.to_string());
++                    self.changed.send_modify(|n| *n += 1);
++                    drop(slot);
++                    tokio::select! {
++                        () = self.stop.cancelled() => return,
++                        () = tokio::time::sleep(RETRY) => {}
++                    }
++                }
++            }
++        }
++    }
++
++    /// The first ready spare that has the supervisor's types and is still there, retiring those
++    /// before it that aren't.
++    fn pop_fresh(&self) -> Option<Spare> {
++        loop {
++            let spare = lock(&self.ready).pop_front()?;
++            let pid = spare.pid();
++            if spare.generation != (self.generation)() {
++                tracing::info!(
++                    pid,
++                    "retiring a spare task process started before the observable types changed"
++                );
++                tokio::spawn(end(spare));
++                continue;
++            }
++            match spare.child.has_ended() {
++                Ok(false) => return Some(spare),
++                Ok(true) => {
++                    tokio::spawn(async move {
++                        let (status, stderr) = end(spare).await;
++                        tracing::warn!(
++                            pid,
++                            status = %status.map_or_else(|e| e.to_string(), |s| s.to_string()),
++                            stderr = %stderr,
++                            "a spare task process ended before it was given a task; the next one takes it"
++                        );
++                    });
++                }
++                Err(e) => {
++                    tracing::warn!(
++                        pid,
++                        "retiring a spare task process that can't be waited for: {e}"
++                    );
++                    tokio::spawn(end(spare));
++                }
++            }
++        }
++    }
++}
++
++/// What a spare is started with: its process, its pipes, and the supervisor's end of its tool socket.
++type Started = (
++    OwnedChild,
++    ChildStdin,
++    ChildStdout,
++    ChildStderr,
++    Option<UnixStream>,
++);
++
++/// Starts a task process: the pool's binary in its task mode, as the task's user, with an empty
++/// environment but for its log filter, and in a pool with tools, a socket as its `TOOL_FD`.
++fn spawn(config: &SupervisorConfig) -> io::Result<Started> {
++    // std's, which this reaps itself (`crate::reap`): tokio's would reap it without its rusage
++    let mut command = std::process::Command::new(&config.program);
++    command
++        .args(&config.args)
++        // the task gets nothing from the supervisor's environment, its token included
++        .env_clear()
++        .env(
++            "ACE_RS_LOG",
++            std::env::var("ACE_RS_LOG").unwrap_or_default(),
++        )
++        .stdin(Stdio::piped())
++        .stdout(Stdio::piped())
++        .stderr(Stdio::piped());
++    if let Some((uid, gid)) = config.user {
++        // std drops the supplementary groups when it sets the uid as root
++        std::os::unix::process::CommandExt::uid(&mut command, uid);
++        std::os::unix::process::CommandExt::gid(&mut command, gid);
++    }
++    // only a pool with tools passes a socket; a task whose module runs none has its process close it
++    let sockets = if config.tools.is_empty() {
++        None
++    } else {
++        let (ours, theirs) = UnixStream::pair()?;
++        ours.set_nonblocking(true)?;
++        crate::tools::pass_as_tool_fd(&mut command, &theirs);
++        Some((ours, theirs))
++    };
++    let mut spawned = command.spawn()?;
++    // killed and reaped if it is dropped before its reap
++    let child = OwnedChild::new(&spawned)?;
++    let tools = sockets.map(|(ours, _theirs)| ours);
++    let (Some(stdin), Some(stdout), Some(stderr)) = (
++        spawned.stdin.take(),
++        spawned.stdout.take(),
++        spawned.stderr.take(),
++    ) else {
++        return Err(io::Error::other("the task process has no pipes"));
++    };
++    Ok((child, stdin, stdout, stderr, tools))
++}
++
++/// Ends a spare that never got a task: closes its stdin, which it reads as no task, waits
++/// `CLOSE_WAIT` for it to exit and kills it after, and reaps it. Returns how it ended and the end
++/// of what it wrote on stderr.
++async fn end(spare: Spare) -> (io::Result<ExitStatus>, String) {
++    let Spare {
++        mut child,
++        stdin,
++        stdout,
++        stderr,
++        tools,
++        slot,
++        ..
++    } = spare;
++    drop(stdin);
++    drop(tools);
++    // read as it goes, so a line it writes as it exits doesn't fail on a closed pipe
++    let errors = tokio::spawn(async move {
++        let mut kept = Vec::new();
++        let stderr = tokio::process::ChildStderr::from_std(stderr)?;
++        stderr.take(STDERR_KEPT).read_to_end(&mut kept).await?;
++        Ok::<_, io::Error>(kept)
++    });
++    let reaped = match tokio::time::timeout(CLOSE_WAIT, child.wait()).await {
++        Ok(reaped) => reaped,
++        Err(_) => {
++            tracing::warn!(
++                pid = child.pid(),
++                "a spare task process didn't exit when its stdin closed; killing it"
++            );
++            // bounded by the kill: SIGKILL ends a process that can't start another
++            match child.kill() {
++                Ok(()) => child.wait().await,
++                // the drop kills and reaps it on a thread of its own
++                Err(e) => Err(e),
++            }
++        }
++    };
++    drop(stdout);
++    // the process is gone, so its stderr is closed and this ends; the timeout makes that explicit
++    let stderr = match tokio::time::timeout(CLOSE_WAIT, errors).await {
++        Ok(Ok(Ok(kept))) => String::from_utf8_lossy(&kept).trim().to_owned(),
++        _ => String::new(),
++    };
++    drop(slot);
++    (reaped.map(|r| r.status), stderr)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::atomic::{AtomicU64, Ordering};
++
++    /// Spares that are `program` with `args`: `cat` waits on stdin and exits 0 at its end, as a
++    /// task process does when it is given no task.
++    fn config(slots: usize, program: &str, args: &[&str]) -> SupervisorConfig {
++        SupervisorConfig {
++            program: program.into(),
++            args: args.iter().map(|a| (*a).to_owned()).collect(),
++            user: None,
++            concurrency: slots,
++            read_paths: Vec::new(),
++            tools: Arc::default(),
++            tool_args: Vec::new(),
++            cache_probes: Arc::default(),
++        }
++    }
++
++    fn fixed() -> u64 {
++        0
++    }
++
++    /// A guard against a hang, not a bound on how soon spares start.
++    const HANG: Duration = Duration::from_secs(30);
++
++    fn alive(pid: libc::pid_t) -> bool {
++        // SAFETY: kill with signal 0 only asks whether the pid exists
++        unsafe { libc::kill(pid, 0) == 0 }
++    }
++
++    /// Whether `pid` is a zombie: it has ended and nobody has reaped it yet.
++    fn zombie(pid: libc::pid_t) -> bool {
++        std::fs::read_to_string(format!("/proc/{pid}/stat"))
++            .ok()
++            .and_then(|stat| Some(stat.rsplit_once(')')?.1.trim_start().starts_with('Z')))
++            .unwrap_or(false)
++    }
++
++    /// Waits for `pid` to be gone, which the reap after a spare's end makes so.
++    async fn gone(pid: libc::pid_t) -> bool {
++        let waiting = std::time::Instant::now();
++        while alive(pid) {
++            if waiting.elapsed() > HANG {
++                return false;
++            }
++            // nothing signals another process's reap to this test, so it polls the pid
++            tokio::time::sleep(Duration::from_millis(10)).await;
++        }
++        true
++    }
++
++    #[tokio::test]
++    async fn each_free_slot_gets_a_spare_and_a_reaped_task_process_is_replaced() {
++        let spares = Spares::with_generation(config(2, "/bin/cat", &[]), fixed);
++        assert!(spares.wait_ready(2, HANG).await, "two spares for two slots");
++        let first = spares.pids();
++        assert_eq!(first.len(), 2, "{first:?}");
++
++        let Spare {
++            mut child,
++            stdin,
++            slot,
++            ..
++        } = spares.take().await.expect("a spare");
++        assert_eq!(child.pid(), first[0], "the oldest first");
++        assert_eq!(spares.pids(), vec![first[1]]);
++        // the task's end: its process exits, and once it's reaped its slot's place goes back
++        drop(stdin);
++        let reaped = child.wait().await.expect("it ends");
++        assert!(reaped.status.success(), "{:?}", reaped.status);
++        drop(slot);
++
++        assert!(spares.wait_ready(2, HANG).await, "a spare in its place");
++        let now = spares.pids();
++        assert_eq!(now.len(), 2, "{now:?}");
++        assert_eq!(now[0], first[1]);
++        assert!(
++            !first.contains(&now[1]),
++            "a new process: {first:?} then {now:?}"
++        );
++        spares.close().await;
++    }
++
++    static TYPES: AtomicU64 = AtomicU64::new(0);
++
++    fn types() -> u64 {
++        TYPES.load(Ordering::SeqCst)
++    }
++
++    #[tokio::test]
++    async fn spares_started_before_the_types_changed_are_retired_and_a_new_one_is_taken() {
++        let spares = Spares::with_generation(config(2, "/bin/cat", &[]), types);
++        assert!(spares.wait_ready(2, HANG).await);
++        let stale = spares.pids();
++        TYPES.fetch_add(1, Ordering::SeqCst);
++
++        let taken = spares.take().await.expect("a spare with the new types");
++        assert!(
++            !stale.contains(&taken.pid()),
++            "{} is one of the stale {stale:?}",
++            taken.pid()
++        );
++        for pid in stale {
++            assert!(gone(pid).await, "stale spare {pid} was ended and reaped");
++        }
++        drop(taken);
++        spares.close().await;
++    }
++
++    #[tokio::test]
++    async fn a_spare_that_died_while_it_waited_is_passed_over() {
++        let spares = Spares::with_generation(config(2, "/bin/cat", &[]), fixed);
++        assert!(spares.wait_ready(2, HANG).await);
++        let pids = spares.pids();
++        // SAFETY: kill takes two integers; the pid is a spare's, unreaped
++        assert_eq!(unsafe { libc::kill(pids[0], libc::SIGKILL) }, 0);
++        let waiting = std::time::Instant::now();
++        while !zombie(pids[0]) {
++            assert!(waiting.elapsed() < HANG, "{} didn't die", pids[0]);
++            // the kill lands asynchronously, and only /proc says when
++            tokio::time::sleep(Duration::from_millis(10)).await;
++        }
++
++        let taken = spares.take().await.expect("the next spare");
++        assert_eq!(taken.pid(), pids[1]);
++        assert!(gone(pids[0]).await, "the dead spare was reaped");
++        drop(taken);
++        spares.close().await;
++    }
++
++    #[tokio::test]
++    async fn close_ends_every_spare_and_kills_one_that_ignores_its_closed_stdin() {
++        let spares = Spares::with_generation(config(3, "/bin/cat", &[]), fixed);
++        assert!(spares.wait_ready(3, HANG).await);
++        let pids = spares.pids();
++        spares.close().await;
++        for pid in pids {
++            assert!(!alive(pid), "{pid} outlived close");
++        }
++        assert!(spares.take().await.is_err(), "none after close");
++
++        let deaf = Spares::with_generation(config(2, "/bin/sh", &["-c", "exec sleep 600"]), fixed);
++        assert!(deaf.wait_ready(2, HANG).await);
++        let pids = deaf.pids();
++        let closing = std::time::Instant::now();
++        deaf.close().await;
++        let took = closing.elapsed();
++        // hang guard: close waits CLOSE_WAIT for each, at once, then kills; a close that waited
++        // for the processes' own 600 s would fail here
++        assert!(took < CLOSE_WAIT + HANG, "{took:?}");
++        for pid in pids {
++            assert!(!alive(pid), "{pid} outlived close");
++        }
++    }
++
++    #[tokio::test]
++    async fn a_spare_that_cant_start_fails_its_task_with_the_reason() {
++        let spares = Spares::with_generation(config(1, "/nonexistent/task-binary", &[]), fixed);
++        let refused = spares.take().await.expect_err("nothing starts");
++        assert!(
++            refused
++                .to_string()
++                .contains("no task process could be started"),
++            "{refused}"
++        );
++        spares.close().await;
++    }
++}
+diff --git a/crates/ace-pool/src/supervisor.rs b/crates/ace-pool/src/supervisor.rs
+index 1f116f6e..80b1059c 100644
+--- a/crates/ace-pool/src/supervisor.rs
++++ b/crates/ace-pool/src/supervisor.rs
+@@ -1,10 +1,10 @@
+ //! The task supervisor (PLAN.md 2.17): a parser pool runs each task in a process of its own.
+ //!
+ //! The supervisor leases tasks like any worker. For each one it downloads the input into the
+-//! task's directory and starts a task process by exec, never fork (#982): the pool's own
+-//! binary again, with the `task` mode, as a non-root user with no capabilities and an empty
+-//! environment. It writes the task on the process's stdin and reads how the task ended from its
+-//! stdout, and logs what the process writes on stderr, its module's log events at their own levels
++//! task's directory and hands the task to a task process it started by exec, never fork (#982),
++//! ahead of the task (`crate::spares`): the pool's own binary again, with the `task` mode, as a
++//! non-root user with no capabilities and an empty environment. It writes the task on the
++//! process's stdin and reads how the task ended from its stdout, and logs what the process writes on stderr, its module's log events at their own levels
+ //! (`crate::task_log`). The task process contains itself (`contain`) before the module touches its
+ //! input, so it runs one thread, can't start a thread or a process, reads only its input and
+ //! writes only its output directory.
+@@ -33,7 +33,7 @@
+ use std::os::unix::fs::PermissionsExt;
+ use std::os::unix::process::ExitStatusExt;
+ use std::path::PathBuf;
+-use std::process::{ExitStatus, Stdio};
++use std::process::ExitStatus;
+ use std::sync::Arc;
+ use std::time::Duration;
+ 
+@@ -49,11 +49,12 @@ use crate::commands::{CommandConfig, run_commands};
+ use crate::containment::SandboxProfile;
+ use crate::modules::{Modules, ModulesHandle, TimedEnd};
+ use crate::pool::{PoolStats, Runner, SHUTDOWN_GRACE, lease_loop};
+-use crate::reap::{CpuTally, OwnedChild};
++use crate::reap::CpuTally;
+ use crate::run::{
+     LeaseKeeper, TaskDir, fetch_email_parts, fetch_input, fetch_scan_output, fetch_tree_files,
+     finish,
+ };
++use crate::spares::{Spare, Spares};
+ use crate::task_log::StderrLines;
+ use crate::tools::{ToolDirs, ToolHost, ToolTable};
+ 
+@@ -107,14 +108,16 @@ pub struct TaskRequest {
+ /// How a supervisor starts task processes.
+ #[derive(Debug, Clone)]
+ pub struct SupervisorConfig {
+-    /// The binary a task process runs, usually the pool's own.
++    /// The binary a task process runs, usually the pool's own. It reads its request on stdin and
++    /// takes an empty stdin as no task (`crate::spares`).
+     pub program: PathBuf,
+     /// Its arguments, such as `task` and the pool's settings.
+     pub args: Vec<String>,
+     /// The (uid, gid) task processes run as. None runs them as the supervisor's own user,
+     /// which keeps its capabilities, so only tests should leave it out.
+     pub user: Option<(u32, u32)>,
+-    /// How many task processes run at once.
++    /// How many task processes run at once, and so how many are started ahead of their tasks
++    /// while no task runs (`crate::spares`).
+     pub concurrency: usize,
+     /// Files and directories every task may read besides its input.
+     pub read_paths: Vec<PathBuf>,
+@@ -194,7 +197,8 @@ impl Supervisor {
+     }
+ 
+     /// Leases tasks and runs each in a task process, up to the concurrency limit, until `stop`
+-    /// fires; then kills the running ones and gives their tasks back (`lease_loop`). With commands, it
++    /// fires; then kills the running ones and gives their tasks back (`lease_loop`), and ends the
++    /// task processes started for tasks that never came (`Spares::close`). With commands, it
+     /// leases and runs those beside the tasks, and ends the running ones as abandoned at the stop.
+     pub async fn run(&self, stop: CancellationToken) -> PoolStats {
+         let commands = self.commands.clone().map(|config| {
+@@ -212,17 +216,20 @@ impl Supervisor {
+     }
+ 
+     async fn run_tasks(&self, stop: CancellationToken) -> PoolStats {
+-        let (client, modules, config) = (
++        let spares = Spares::start(self.config.clone());
++        let (client, modules, config, taken) = (
+             self.client.clone(),
+             self.modules.clone(),
+             self.config.clone(),
++            spares.clone(),
+         );
+         let run: Runner = Arc::new(move |task, shutdown| {
+             // the modules as they are when the task starts
+-            let (client, modules, config) = (client.clone(), modules.now(), config.clone());
++            let (client, modules, config, spares) =
++                (client.clone(), modules.now(), config.clone(), taken.clone());
+             Box::pin(async move {
+                 let id = task.id;
+-                match run_task_process(&client, &modules, &config, task, &shutdown).await {
++                match run_task_process(&client, &modules, &config, &spares, task, &shutdown).await {
+                     Ok(_) => true,
+                     Err(e) => {
+                         tracing::error!(task = id, "the task's end wasn't sent: {e}");
+@@ -231,7 +238,7 @@ impl Supervisor {
+                 }
+             })
+         });
+-        lease_loop(
++        let stats = lease_loop(
+             &self.client,
+             self.config.concurrency,
+             self.lease_wait,
+@@ -239,16 +246,19 @@ impl Supervisor {
+             stop,
+             run,
+         )
+-        .await
++        .await;
++        spares.close().await;
++        stats
+     }
+ }
+ 
+-/// Runs one leased task in a task process and sends its end. `shutdown` kills the process, and
+-/// the task then goes back to the queue.
++/// Runs one leased task in a task process, one of `spares`, and sends its end. `shutdown` kills
++/// the process, and the task then goes back to the queue.
+ pub async fn run_task_process(
+     client: &LeaseClient,
+     modules: &Modules,
+     config: &SupervisorConfig,
++    spares: &Spares,
+     task: LeasedTask,
+     shutdown: &CancellationToken,
+ ) -> Result<TaskEnd, ClientError> {
+@@ -305,41 +315,48 @@ pub async fn run_task_process(
+     };
+     let deadline = manifest.resources.timeout;
+     let tool_cpu = CpuTally::default();
+-    let host = match tool_dirs {
+-        Some(dirs) => {
+-            let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+-            ours.set_nonblocking(true)?;
+-            let host = ToolHost {
+-                table: config.tools.clone(),
+-                declared: manifest.tools,
+-                dirs,
+-                user: config.user,
+-                program: config.program.clone(),
+-                args: config.tool_args.clone(),
+-                deadline: std::time::Instant::now() + deadline,
+-                cpu: tool_cpu.clone(),
+-            };
+-            let socket = tokio::net::UnixStream::from_std(ours)?;
+-            let serving = tokio::spawn(async move { host.serve(socket).await });
+-            Some((serving, theirs))
+-        }
+-        None => None,
+-    };
+-    let (serving, socket) = match host {
+-        Some((serving, socket)) => (Some(serving), Some(socket)),
+-        None => (None, None),
+-    };
+-    let ran = run_process(config, &request, keeper.token(), deadline, socket).await;
+-    if let Some(serving) = serving {
+-        // the task process is gone, so its socket is closed; a run still going is killed, and
+-        // the abort has dropped it once the await returns, so the tally knows it was cut off
+-        serving.abort();
+-        if let Err(e) = serving.await
+-            && !e.is_cancelled()
+-        {
+-            tracing::warn!("serving the task's tools: {e}");
++    let ran = async {
++        // taken as late as it can be, so the spare that started for this slot has had the fetches
++        // above to load
++        let mut spare = spares.take().await?;
++        // a task whose module runs no tools leaves the socket closed, and its process closes its end
++        let serving = match (tool_dirs, spare.tools.take()) {
++            (Some(dirs), Some(ours)) => {
++                let host = ToolHost {
++                    table: config.tools.clone(),
++                    declared: manifest.tools,
++                    dirs,
++                    user: config.user,
++                    program: config.program.clone(),
++                    args: config.tool_args.clone(),
++                    deadline: std::time::Instant::now() + deadline,
++                    cpu: tool_cpu.clone(),
++                };
++                let socket = tokio::net::UnixStream::from_std(ours)?;
++                Some(tokio::spawn(async move { host.serve(socket).await }))
++            }
++            // the pool checked at its start that it carries every tool its modules run
++            (Some(_), None) => {
++                return Err(std::io::Error::other(
++                    "the task's module runs tools and its process has no tool socket",
++                ));
++            }
++            (None, _) => None,
++        };
++        let ran = run_process(&request, keeper.token(), deadline, spare).await;
++        if let Some(serving) = serving {
++            // the task process is gone, so its socket is closed; a run still going is killed, and
++            // the abort has dropped it once the await returns, so the tally knows it was cut off
++            serving.abort();
++            if let Err(e) = serving.await
++                && !e.is_cancelled()
++            {
++                tracing::warn!("serving the task's tools: {e}");
++            }
+         }
++        ran
+     }
++    .await;
+     let mut timed = match ran {
+         Ok(Finished { mut end, cpu, wall }) => {
+             // the tools' runs are over: the task process is gone, and a run still going was
+@@ -419,58 +436,35 @@ pub(crate) fn open_to_task_user(
+ }
+ 
+ /// How a task process ended: the task's end, with its `analyze` time when the process wrote one,
+-/// the process's CPU, or why it couldn't be read, and how long it ran, from its start to its reap.
++/// the process's CPU, or why it couldn't be read, and how long it ran, from the request's hand-off
++/// to its reap.
+ struct Finished {
+     end: TimedEnd,
+     cpu: std::io::Result<Duration>,
+     wall: Duration,
+ }
+ 
+-/// Starts the task process, hands it the request and reads how the task ended. Cancelling
+-/// `cancel` kills it, and so does running past `deadline` (PLAN.md 2.19), which fails the task;
+-/// the task's row keeps its input hashes for replay. The process is reaped here, killed or not,
+-/// for its CPU.
++/// Hands the request to `spare`, a task process waiting for it, and reads how the task ended.
++/// Cancelling `cancel` kills it, and so does running past `deadline` (PLAN.md 2.19), counted from
++/// the hand-off, which fails the task; the task's row keeps its input hashes for replay. The
++/// process is reaped here, killed or not, for its CPU, which includes its start.
+ async fn run_process(
+-    config: &SupervisorConfig,
+     request: &TaskRequest,
+     cancel: &CancellationToken,
+     deadline: Duration,
+-    tools: Option<std::os::unix::net::UnixStream>,
++    spare: Spare,
+ ) -> std::io::Result<Finished> {
+-    // std's, which this reaps itself (`crate::reap`): tokio's would reap it without its rusage
+-    let mut command = std::process::Command::new(&config.program);
+-    command
+-        .args(&config.args)
+-        // the task gets nothing from the supervisor's environment, its token included
+-        .env_clear()
+-        .env(
+-            "ACE_RS_LOG",
+-            std::env::var("ACE_RS_LOG").unwrap_or_default(),
+-        )
+-        .stdin(Stdio::piped())
+-        .stdout(Stdio::piped())
+-        .stderr(Stdio::piped());
+-    if let Some((uid, gid)) = config.user {
+-        // std drops the supplementary groups when it sets the uid as root
+-        std::os::unix::process::CommandExt::uid(&mut command, uid);
+-        std::os::unix::process::CommandExt::gid(&mut command, gid);
+-    }
+-    if let Some(socket) = &tools {
+-        // only this task process gets the socket
+-        crate::tools::pass_as_tool_fd(&mut command, socket);
+-    }
++    // killed and reaped if this returns early or is dropped, as tokio's kill_on_drop did; the
++    // slot's place goes back with the end of this function, after the reap
++    let Spare {
++        mut child,
++        stdin,
++        stdout,
++        stderr,
++        slot: _slot,
++        ..
++    } = spare;
+     let started = std::time::Instant::now();
+-    let mut spawned = command.spawn()?;
+-    // killed and reaped if this returns early or is dropped, as tokio's kill_on_drop did
+-    let mut child = OwnedChild::new(&spawned)?;
+-    drop(tools);
+-    let (Some(stdin), Some(stdout), Some(stderr)) = (
+-        spawned.stdin.take(),
+-        spawned.stdout.take(),
+-        spawned.stderr.take(),
+-    ) else {
+-        return Err(std::io::Error::other("the task process has no pipes"));
+-    };
+     let mut stdin = tokio::process::ChildStdin::from_std(stdin)?;
+     let mut stdout = tokio::process::ChildStdout::from_std(stdout)?;
+     let mut stderr = tokio::process::ChildStderr::from_std(stderr)?;
+diff --git a/crates/ace-pool/src/task_process.rs b/crates/ace-pool/src/task_process.rs
+index 5e06c8bf..2b32217f 100644
+--- a/crates/ace-pool/src/task_process.rs
++++ b/crates/ace-pool/src/task_process.rs
+@@ -19,6 +19,11 @@
+ //!
+ //! Its logging is set up first, before the module is built, so its setup's lines are logged too:
+ //! each event a line of JSON on stderr, which the supervisor logs again (`crate::task_log`).
++//!
++//! The supervisor starts it before its task is leased (`crate::spares`), so it waits for its
++//! request on stdin. An empty stdin is no task: the supervisor ended a spare it didn't need, and
++//! the process exits 0 having done nothing. In a pool with tools it has a socket as `TOOL_FD`
++//! whatever its task, and it closes the socket before containment when its module runs no tools.
+ 
+ use std::io::{Read, Write};
+ use std::process::ExitCode;
+@@ -43,6 +48,21 @@ fn exit(code: i32) -> ExitCode {
+     ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX))
+ }
+ 
++/// Closes `TOOL_FD` when it is the socket a pool with tools gives every task process, so a module
++/// that runs no tools holds no channel to the supervisor. A descriptor 3 that isn't a socket is
++/// left alone: in a pool without tools nothing was passed there.
++fn close_unused_tool_socket() {
++    // SAFETY: libc::stat is plain data, for which all zeroes is valid, and fstat writes it
++    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
++    // SAFETY: fstat writes one stat struct, which lives for the call
++    let open = unsafe { libc::fstat(crate::tools::TOOL_FD, &mut stat) } == 0;
++    if open && stat.st_mode & libc::S_IFMT == libc::S_IFSOCK {
++        // SAFETY: the descriptor is the supervisor's socket, which nothing else in this process
++        // holds or uses
++        unsafe { libc::close(crate::tools::TOOL_FD) };
++    }
++}
++
+ /// The secrets a task process gives its module: those `manifest` declares and no others
+ /// (PLAN.md 2.24), or why they can't be read. It is asked once, for the task's own module.
+ pub type TaskSecrets<'a> = &'a dyn Fn(&Manifest) -> Result<Secrets, String>;
+@@ -56,6 +76,10 @@ pub fn main(registry: &Registry, secrets: TaskSecrets<'_>) -> ExitCode {
+     if let Err(e) = std::io::stdin().read_to_end(&mut bytes) {
+         return setup_failed(format!("reading the request: {e}"));
+     }
++    if bytes.is_empty() {
++        // a spare the supervisor ended unused
++        return ExitCode::SUCCESS;
++    }
+     let request: TaskRequest = match serde_json::from_slice(&bytes) {
+         Ok(request) => request,
+         Err(e) => return setup_failed(format!("the request doesn't read: {e}")),
+@@ -91,7 +115,10 @@ pub fn main(registry: &Registry, secrets: TaskSecrets<'_>) -> ExitCode {
+             Ok(runner) => Some(Arc::new(runner)),
+             Err(e) => return setup_failed(format!("the tool socket: {e}")),
+         },
+-        None => None,
++        None => {
++            close_unused_tool_socket();
++            None
++        }
+     };
+     match contain(&request.profile) {
+         Ok(contained) => eprintln!("contained: {contained:?}"),
+diff --git a/crates/ace-pool/src/testing.rs b/crates/ace-pool/src/testing.rs
+index d5b7b9df..e93d45d2 100644
+--- a/crates/ace-pool/src/testing.rs
++++ b/crates/ace-pool/src/testing.rs
+@@ -533,8 +533,9 @@ impl Module for Capabilities {
+ 
+     fn init(_: &()) -> Result<Self, ModuleError> {
+         let status = std::fs::read_to_string("/proc/self/status")?;
++        // the pid tells one task's process from another's (`crate::spares`)
+         let wanted = [
+-            "Uid:", "Gid:", "Groups:", "CapInh:", "CapPrm:", "CapEff:", "CapAmb:",
++            "Pid:", "Uid:", "Gid:", "Groups:", "CapInh:", "CapPrm:", "CapEff:", "CapAmb:",
+         ];
+         let status = status
+             .lines()
+diff --git a/crates/ace-pool/tests/supervisor.rs b/crates/ace-pool/tests/supervisor.rs
+index b4c1e6c7..01379ea1 100644
+--- a/crates/ace-pool/tests/supervisor.rs
++++ b/crates/ace-pool/tests/supervisor.rs
+@@ -1114,28 +1114,168 @@ impl TaskProcess {
+     }
+ }
+ 
+-/// The supervisor's task process that has contained itself, so it's past exec and setup. Only a
+-/// task process: the supervisor also starts the version probes of its cacheable modules' tools when it
+-/// starts (`ace_pool::cache`), and a container's own seccomp profile shows as `Seccomp: 2` on every
+-/// process in it.
+-fn contained_child(supervisor: u32) -> Option<TaskProcess> {
++/// The supervisor's task processes, contained or still waiting for a task. Only task processes:
++/// the supervisor also starts the version probes of its cacheable modules' tools when it starts
++/// (`ace_pool::cache`).
++fn task_children(supervisor: u32, contained: bool) -> Vec<TaskProcess> {
+     let parent = supervisor.to_string();
+     std::fs::read_dir("/proc")
+         .expect("/proc")
+         .flatten()
+         .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+-        .find_map(|pid| {
++        .filter_map(|pid| {
+             let stat = proc_stat(pid)?;
+             let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+             let command = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+             let task = command.split(|b| *b == 0).nth(1) == Some(&b"task"[..]);
+-            (stat[1] == parent && task && status.lines().any(|line| line == "Seccomp:\t2")).then(
+-                || TaskProcess {
++            // `no_new_privs` is containment's, so a spare waiting for its task hasn't it; a
++            // container's own seccomp profile shows as `Seccomp: 2` on every process in it
++            let has_contained = status.lines().any(|line| line == "NoNewPrivs:\t1")
++                && status.lines().any(|line| line == "Seccomp:\t2");
++            // a zombie is an ended process the supervisor hasn't reaped yet
++            (stat[1] == parent && task && stat[0] != "Z" && has_contained == contained).then(|| {
++                TaskProcess {
+                     pid,
+                     started: stat[19].clone(),
+-                },
+-            )
++                }
++            })
+         })
++        .collect()
++}
++
++/// The supervisor's task process that has contained itself, so it's past exec and setup.
++fn contained_child(supervisor: u32) -> Option<TaskProcess> {
++    task_children(supervisor, true).into_iter().next()
++}
++
++/// Waits until the supervisor has `count` task processes waiting for their tasks, and returns them.
++async fn spares_of(pool: &PoolProcess, count: usize) -> Vec<TaskProcess> {
++    let waiting = Instant::now();
++    loop {
++        let spares = task_children(pool.pid(), false);
++        if spares.len() == count {
++            return spares;
++        }
++        // a guard against a hang, not a bound on how soon they start
++        assert!(
++            waiting.elapsed() < Duration::from_secs(30),
++            "{} spares, not {count}: {spares:?}",
++            spares.len()
++        );
++        // polls /proc for the spares, the state this waits for, as `stuck_task_process` does
++        tokio::time::sleep(Duration::from_millis(20)).await;
++    }
++}
++
++/// The `Pid:` a `test_capabilities` task's note reports: its process's.
++async fn pid_of_task(core: &Core, root: uuid::Uuid) -> u32 {
++    let note: String =
++        sqlx::query_scalar("SELECT details->>'note' FROM analysis.results WHERE root_id = $1")
++            .bind(root)
++            .fetch_one(core.test_db.db().pool())
++            .await
++            .expect("the report");
++    note.split("; ")
++        .find_map(|field| field.strip_prefix("Pid: "))
++        .and_then(|pid| pid.parse().ok())
++        .unwrap_or_else(|| panic!("no pid in {note}"))
++}
++
++/// #24: a task goes to a process started before it, which runs that task alone and exits, and the
++/// next task goes to another, started while the first ran. At one slot the supervisor keeps one
++/// spare, and one again once both tasks are done.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn each_task_runs_in_a_process_of_its_own_started_before_it() {
++    let core = Core::start(
++        testing::test_manifests(),
++        &["test_capabilities"],
++        Duration::from_secs(30),
++    )
++    .await;
++    let mut pool = supervisor(&core, &[]);
++    let before = spares_of(&pool, 1).await;
++
++    let first = root_with_tasks(
++        &core,
++        &["first.example.com".to_owned()],
++        "test_capabilities",
++    )
++    .await;
++    wait_until_idle(&core, first, Duration::from_secs(60)).await;
++    let second = root_with_tasks(
++        &core,
++        &["second.example.com".to_owned()],
++        "test_capabilities",
++    )
++    .await;
++    wait_until_idle(&core, second, Duration::from_secs(60)).await;
++    let after = spares_of(&pool, 1).await;
++    assert!(pool.running(), "the supervisor kept running");
++    let stderr = pool.stop();
++
++    for root in [first, second] {
++        let (state, error) = task_of(&core, root, "test_capabilities").await;
++        assert_eq!((state.as_str(), error), ("done", None), "{stderr}");
++    }
++    let (ran_first, ran_second) = (
++        pid_of_task(&core, first).await,
++        pid_of_task(&core, second).await,
++    );
++    assert_eq!(
++        ran_first, before[0].pid,
++        "the first task went to the spare waiting for it"
++    );
++    assert_ne!(ran_first, ran_second, "one task a process");
++    assert!(
++        ![ran_first, ran_second].contains(&after[0].pid),
++        "the spare left is a third process: {ran_first}, {ran_second}, {after:?}"
++    );
++    assert!(
++        !before[0].exists(),
++        "the first task's process exited after its task"
++    );
++}
++
++/// #24: at shutdown the task processes waiting for tasks that never came are ended, well within
++/// the grace, with nothing to give back.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn shutdown_ends_the_task_processes_waiting_for_tasks() {
++    let core = Core::start(
++        testing::test_manifests(),
++        &["test_capabilities"],
++        Duration::from_secs(30),
++    )
++    .await;
++    let mut command = test_pool(
++        &core,
++        &[
++            "parsers",
++            "--task-user",
++            "ace-rs-task",
++            "--concurrency",
++            "3",
++        ],
++    );
++    // plain text, so a field reads as `name=value`
++    command.env("NO_COLOR", "1");
++    let mut pool = PoolProcess::start(command);
++    let spares = spares_of(&pool, 3).await;
++
++    let stopping = Instant::now();
++    let stderr = pool.terminate(ace_pool::pool::SHUTDOWN_GRACE + Duration::from_secs(5));
++    let took = stopping.elapsed();
++    // hang guard: spares that read their closed stdin exit at once, and `CLOSE_WAIT` bounds one
++    // that doesn't; a supervisor that left them would wait out the grace and be killed
++    assert!(took < ace_pool::pool::SHUTDOWN_GRACE, "{took:?}\n{stderr}");
++    for spare in &spares {
++        assert!(!spare.exists(), "{spare:?} outlived shutdown\n{stderr}");
++    }
++    assert!(
++        stderr.lines().any(
++            |line| line.contains("ended the spare task processes") && line.contains("spares=3")
++        ),
++        "{stderr}"
++    );
+ }
+ 
+ /// Waits for the pool's task process to be in `test_stuck`: contained, then a fifth of a second of

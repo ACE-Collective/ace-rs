@@ -2,7 +2,7 @@
 
 `module-timings.md` found that a parser task holds a pool slot for about 8 ms and uses 3.5 ms of CPU before its module does anything, and that `lure_url_analyzer` held a slot for 12 ms a run while its `analyze` took 0.04 ms. This breaks that time into its stages, for a parser task, a lookup task and `lure_url_analyzer`, and lists what could be cut. Nothing in the code changed: the stages were timed with temporary instrumentation, kept as a patch (`tools/task-cost/instrumentation.patch`) and taken out again. `task-start.md` measured the task process alone, from a shell, before a task process built only its own module; this measures it inside a running stack, with the lease and the end around it.
 
-The owner chose four cuts from this, each an issue: non-PIE or packed relocations (#21, measured and declined: PIE kept), a narrower load for `hooks::pre` (#22), the slot freed before the end is answered (#23, measured and dropped: the runs wait on the core's end handling, not the slots) and pre-spawned processes (#24). This doc and its harness are their baseline. **Each cut is measured as this was: on the instrumented build, with `tools/task-cost/measure`, three kept runs and a warm-up, against the `marked` figures below.** The stages it moves are named under each candidate.
+The owner chose four cuts from this, each an issue: non-PIE or packed relocations (#21, measured and declined: PIE kept), a narrower load for `hooks::pre` (#22), the slot freed before the end is answered (#23, measured and dropped: the runs wait on the core's end handling, not the slots) and pre-spawned processes (#24, measured and dropped: a parser task's latency fell at one slot, and no run was faster or cheaper, at one slot or at 8). This doc and its harness are their baseline. **Each cut is measured as this was: on the instrumented build, with `tools/task-cost/measure`, three kept runs and a warm-up, against the `marked` figures below.** The stages it moves are named under each candidate.
 
 Measured on 2026-12-02 on one machine: Docker (Rancher Desktop) on an arm64 Mac, 10 CPUs and 31 GiB, with ace3's stack up but given no work and a site's dev stack on the same VM (its pools were in a restart loop the whole time). Release binaries from the dev container (`make prebuilt`) in the stack's images, the e2e stack's overlay and one-rule ruleset, every pool at one slot. ace-rs at `df0cb82e`.
 
@@ -204,7 +204,7 @@ The loader script is the experiment that showed non-PIE was worth measuring in t
 
 ## Non-PIE or packed relocations, in the stack (#21)
 
-**Decided 2026-12-02: PIE kept, #21 closed as measured and declined.** ASLR on the image of the process that parses hostile files is worth more than what non-PIE saves: about 1.3 ms of loader time, which shortened a declined parser task's slot time by 1.1 ms (about 10%), and 1.4 ms of CPU a task process. Packed relocations, the only option measured that keeps ASLR, are slower. #24 (pre-spawned processes) is to take the loader out of the slot time instead, and keeps ASLR, but it saves no CPU: the 1.4 ms of process CPU (about 35%, 4.09 to 2.66 ms) that non-PIE would save stays spent. PLAN.md decision 78 records this.
+**Decided 2026-12-02: PIE kept, #21 closed as measured and declined.** ASLR on the image of the process that parses hostile files is worth more than what non-PIE saves: about 1.3 ms of loader time, which shortened a declined parser task's slot time by 1.1 ms (about 10%), and 1.4 ms of CPU a task process. Packed relocations, the only option measured that keeps ASLR, are slower. #24 (pre-spawned processes) was to take the loader out of the slot time instead; it was measured and dropped too, so the loader stays in each task's slot time, PIE is kept for ASLR, and the 1.4 ms of process CPU (about 35%, 4.09 to 2.66 ms) that non-PIE would save stays spent. PLAN.md decision 78 records this.
 
 Packed relative relocations keep ASLR but make the loader slower, not faster. Non-PIE halves the loader. Linked without PIE, a declined parser task's "loader to main" falls from 2.49 to 1.18 ms (median), its process CPU from 4.09 to 2.66 ms, and its slot time from 10.6 to 9.5 ms. With `-z pack-relative-relocs` the relocation table shrinks from 4.5 MB to 105 KB, yet the loader takes 2.86 ms, 0.37 ms more than PIE, with the same page faults.
 
@@ -436,7 +436,7 @@ With the samples one at a time #23 was slightly slower: 27.1, 28.1 and 28.4 s ag
 
 Even at HEAD a slot waited milliseconds for work, and with #23 it waited longer, either for work to come due or for an end permit, which wasn't told apart. What the runs wait on is the core. A declined parser task's end handling in the core rises from 1.5 ms at one slot to 7.8 ms with the eight samples at once and 23 ms on `many_hosts.pcap`, at HEAD. Freeing slots early let a pool put up to twice as many tasks into the core at once, and each end landed later by about what the slot saved: a slot was held 30 to 48% less, and a task's result landed 5 to 40% later, with the summed `run_seconds` on `many_hosts.pcap` rising from 75 to 83 s a run to 88 to 114 s. The two cancel in a run's wall time.
 
-The likely cause in the core is the wait for a root's row lock, which every end and landing takes (*What the end costs in the core*). That is inferred, not measured at 8 slots: the stamps can't tell a wait for the lock from work done under it. What would show it is `pg_locks` sampled during a run at 8 slots, or `tools/lease/measure --statements` at 8 slots, whose lock statements' means would grow with the slots. Whether a pool ever ran out of end permits in these runs wasn't checked either. The target this points to is the core's end handling, not the pool's slot.
+The likely cause in the core is the wait for a root's row lock, which every end and landing takes (*What the end costs in the core*). That is inferred, not measured at 8 slots: the stamps can't tell a wait for the lock from work done under it. #27 is that end handling. What would show it is `pg_locks` sampled during a run at 8 slots, or `tools/lease/measure --statements` at 8 slots, whose lock statements' means would grow with the slots. Whether a pool ever ran out of end permits in these runs wasn't checked either. The target this points to is the core's end handling (#27), not the pool's slot.
 
 ```sh
 # HEAD is 84dfcad1. B is HEAD with tools/task-cost/slot-before-end.patch applied for its build.
@@ -465,7 +465,105 @@ tools/task-cost/measure --label m23-X-j8 --runs 3 --slots 8 --jobs 8
 tools/task-cost/measure --label m23-X-big --runs 3 --slots 8 --sample ace-rs/pcap/many_hosts.pcap
 ```
 
-**What these numbers include.** The instrumented builds. The stacks' databases held each set's roots on top of the last. Not measured: 4 slots, the row-lock waits at 8 slots, and whether any pool ran out of end permits.
+**What these numbers include.** The instrumented builds. The stacks' databases held each set's roots on top of the last. Not measured: 4 slots, the row-lock waits at 8 slots (#27), and whether any pool ran out of end permits.
+
+## Task processes started ahead of their tasks (#24, dropped)
+
+Measured 2026-12-02 and dropped by the owner; #24 closed as not planned. The code was never committed: a parser pool still starts each task's process after the task is leased. Its code and tests are kept as `tools/task-cost/pre-spawn.patch`, to reproduce these runs, and its instrumentation as `tools/task-cost/pre-spawn-instrumentation.patch`, which applies on top of it in place of `instrumentation.patch`: its `handed` stamp is where the request was written to a process started before the task.
+
+**What was built and measured.** A parser or sandbox pool's supervisor kept one started task process for each slot that had none. A slot had one task process at a time, its spare or its task's: `concurrency` permits, each held by a process from its start until its reap. A task took a spare once its request was built, and when the task's process was reaped the next spare started while the task's end was sent. So with every slot idle there were `concurrency` spares, and spares never outnumbered the free slots. A spare was exec'd as before, as the task's user with an empty environment, and did what a task process did before it read its request: the types, then logging. It then read its request, built its module and contained itself, as before, so the containment order was unchanged, and it read stdin to its end, so it ran one task. Its rlimits counted its whole life, its start included, as before, and the module's deadline started when the request was handed over. In a pool with tools every spare got the tool socket, and a task whose module ran no tools closed it before containment. A spare carried the supervisor's types generation from before it started, and one taken after the supervisor's types changed was retired. A spare that died while it waited was retired with a WARN and the next one taken. At shutdown the supervisor closed the spares' stdin, which a task process read as no task and exited 0, and killed any still there after 2 s. Its tests (one task a process, the spare that waited being the one used, a spare replaced after use, stale and dead spares retired, a start failure failing the task with its reason, shutdown ending the spares within its bound) and all of `ace-pool`'s passed. The stale and dead-spare tests failed with their check taken out. `make test` and the e2e comparison were not run on it.
+
+**Found on the way, not changed.** A task process doesn't read the site's types file at all: the supervisor starts it with an empty environment but for `ACE_RS_LOG`, so `ACE_RS_OBSERVABLE_TYPES` isn't set in it and `types_file::start` reads nothing. PLAN.md decision 66 says a contained task process reads the file once, before its containment. This holds at HEAD, with or without #24, and is #26.
+
+**How it was measured.** One stack, made fresh from HEAD's instrumented build, then HEAD (A), #24 (B) and HEAD again (A again), each with the four collections below, each a warm-up and three kept runs. A again ran on A's binaries, copied aside after A's `make prebuilt`. ace-rs at `a7eac344`. The machine and setup of the baseline, ace3's stack up and idle and a site's dev stack in a restart loop.
+
+```sh
+docker compose -p ace-rs-e2e -f compose.yaml --profile e2e down -v
+git apply tools/task-cost/instrumentation.patch && make prebuilt && git apply -R tools/task-cost/instrumentation.patch
+cp -R target/prebuilt target/task-cost/prebuilt-a
+ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep
+collect() {   # X is p24-a, p24-b, p24-a2
+  tools/task-cost/measure --label $1-s1 --runs 3 --build --modules
+  tools/task-cost/measure --label $1-j1 --runs 3 --slots 8 --jobs 1
+  tools/task-cost/measure --label $1-j8 --runs 3 --slots 8 --jobs 8
+  tools/task-cost/measure --label $1-big --runs 3 --slots 8 --sample ace-rs/pcap/many_hosts.pcap
+}
+collect p24-a
+git apply tools/task-cost/pre-spawn.patch tools/task-cost/pre-spawn-instrumentation.patch
+make prebuilt
+git apply -R tools/task-cost/pre-spawn-instrumentation.patch tools/task-cost/pre-spawn.patch
+collect p24-b
+rm -rf target/prebuilt && cp -R target/task-cost/prebuilt-a target/prebuilt
+collect p24-a2
+```
+
+`measure` reads the instrumented #24 build's `handed` stamp, the request written to a spare, and needs it to analyse that build's kept runs (`target/task-cost/p24-b-*`); a build without the stamp is analysed as before. With it, a task's stages run from the request built to the spare taken and handed the request, then to the request read, and the spare's start (fork and exec, the loader, setup) is reported apart as "spare, before its task", outside the sum. Every kept run of every collection had every sample and every task done, with the same task counts in each build: 1,136 at one slot, 1,115 one at a time at 8 slots, 1,115 to 1,132 at once, 1,689 on `many_hosts.pcap`.
+
+**`ace compare`'s seconds**, median (range of three runs):
+
+| Collection | A. HEAD | B. #24 | A again |
+|---|---|---|---|
+| One slot, the eight samples | 28.1 (28.1 to 28.4) | 27.9 (27.6 to 28.1) | 28.6 (27.9 to 29.4) |
+| 8 slots, the eight one at a time | 27.6 (26.8 to 27.9) | 27.4 (26.6 to 27.9) | 26.8 (26.6 to 28.1) |
+| 8 slots, the eight at once | 11.1 (9.8 to 11.6) | 10.6 (10.4 to 11.9) | 11.6 (11.4 to 12.6) |
+| 8 slots, `many_hosts.pcap` | 8.6 (8.4 to 9.4) | 7.9 (7.9 to 8.9) | 7.6 (7.6 to 7.9) |
+
+No run was faster beyond the spread. B's ranges overlap one or both of HEAD's in all four, and on `many_hosts.pcap` HEAD's second set was quicker than B.
+
+**From the claim to the end answered**, ms, median over the class's tasks (range of the three runs' medians). The slot given back follows the end by 0.1 to 0.2 ms in every set, so the slot time moved the same way:
+
+| Collection, class | A. HEAD | B. #24 | A again |
+|---|---|---|---|
+| One slot, parser declined (690) | 9.95 (9.78 to 10.05) | 7.51 (7.02 to 8.25) | 10.02 (9.87 to 10.17) |
+| One slot, parser with a result (483) | 12.22 (11.77 to 12.50) | 9.72 (9.28 to 10.12) | 13.59 (13.24 to 14.01) |
+| One slot, sandbox declined (87) | 10.70 (10.19 to 11.39) | 9.41 (9.21 to 9.72) | 11.52 (11.08 to 13.61) |
+| One slot, sandbox with a result (54) | 73.92 (72.34 to 74.94) | 75.04 (71.33 to 77.04) | 82.93 (81.18 to 82.93) |
+| One slot, lookup (1,809) | 5.41 (5.15 to 5.68) | 6.43 (6.19 to 6.93) | 6.33 (6.25 to 6.40) |
+| 8 slots one at a time, parser declined | 29.71 (28.70 to 31.13) | 26.04 (25.24 to 27.06) | 27.89 (27.73 to 28.11) |
+| 8 slots one at a time, parser with a result | 45.76 (44.71 to 47.22) | 37.84 (36.27 to 38.51) | 49.19 (46.02 to 49.30) |
+| 8 slots one at a time, lookup | 31.19 (28.43 to 33.15) | 38.99 (36.72 to 40.55) | 31.71 (29.17 to 33.13) |
+| 8 slots at once, parser declined | 31.73 (29.56 to 36.16) | 26.68 (25.94 to 27.13) | 29.30 (27.51 to 30.77) |
+| 8 slots at once, parser with a result | 47.28 (41.57 to 58.43) | 43.69 (41.93 to 44.41) | 49.14 (46.72 to 52.52) |
+| 8 slots at once, lookup | 37.20 (33.77 to 45.31) | 38.28 (34.41 to 40.64) | 39.92 (38.42 to 40.44) |
+| `many_hosts.pcap`, parser declined (774) | 47.14 (41.85 to 52.70) | 38.71 (35.32 to 44.58) | 40.55 (38.20 to 43.57) |
+| `many_hosts.pcap`, parser with a result (792) | 81.82 (74.13 to 89.55) | 67.64 (65.11 to 72.34) | 71.07 (69.92 to 71.52) |
+| `many_hosts.pcap`, lookup (3,189) | 60.57 (55.76 to 67.77) | 58.15 (54.66 to 62.23) | 53.65 (52.91 to 54.08) |
+
+Reading the request took 0.08 ms with #24 against 0.01 at HEAD, since the process woke from a blocked read. A spare was ready before its task every time: at one slot it had started 5.9 ms before the task's claim and waited 4.8 ms after its setup, at the median, and at 8 slots a parser pool's spare had waited 42 to 135 ms.
+
+**CPU-seconds a run**, median (range of three):
+
+| Collection: Postgres, core, parsers, sandbox | A. HEAD | B. #24 | A again |
+|---|---|---|---|
+| One slot | 4.1 (3.9–4.3), 2.7, 2.5, 8.1 | 4.9 (4.7–5.4), 2.6, 2.5, 8.1 | 5.0 (4.8–5.0), 2.7, 2.4, 8.1 |
+| 8 slots, one at a time | 4.4 (4.0–4.6), 2.6, 2.8, 8.1 | 4.5 (4.4–4.7), 2.5, 2.6, 8.3 | 4.6 (4.3–4.7), 2.5, 2.6, 8.2 |
+| 8 slots, at once | 4.4 (4.2–5.2), 2.5, 2.7, 8.6 | 4.3 (4.3–4.6), 2.3, 2.6, 8.6 | 4.5 (4.4–4.6), 2.5, 2.6, 8.5 |
+| `many_hosts.pcap` | 6.6 (6.4–7.4), 3.0, 3.6, 0.6 | 5.6 (5.6–6.5), 2.9, 3.4, 0.6 | 5.7 (5.7–6.2), 2.9, 3.4, 0.6 |
+
+No CPU figure moved beyond the spread between HEAD's two sets. A task process's own CPU is the same, as expected: the spare does the same start, earlier.
+
+**The slot idle until its pool's next lease request**, ms, median (parser declined, parser with a result, lookup):
+
+| Collection | A. HEAD | B. #24 | A again |
+|---|---|---|---|
+| One slot | 0.03, 0.03, 0.02 | 0.03, 0.03, 0.02 | 0.03, 0.03, 0.02 |
+| 8 slots, one at a time | 14.1, 7.6, 17.7 | 9.2, 10.0, 16.0 | 14.5, 6.9, 19.1 |
+| 8 slots, at once | 7.0, 4.6, 13.3 | 7.9, 6.9, 12.9 | 5.6, 5.0, 14.0 |
+| `many_hosts.pcap` | 3.3, 5.2, 18.0 | 6.1, 7.3, 15.6 | 2.4, 4.6, 15.8 |
+
+At 8 slots a freed parser slot already waited milliseconds for its next task at HEAD, and with #24 it mostly waited longer.
+
+**What the runs showed.**
+- At one slot a parser task's time from the claim to its end answered fell by 2.4 to 3.9 ms, and the ranges of #24's runs don't overlap either of HEAD's. The process's start left the task: "fork and exec", "loader to main" (2.55 to 2.69 ms at HEAD) and the setup stages are gone from it, and taking a spare and handing it the request took under 0.02 ms.
+- No run's wall time moved beyond the spread, at one slot (27.6 to 28.1 s against HEAD's 27.9 to 29.4) or in any of the three collections at 8 slots. No CPU figure did either.
+- At 8 slots with the samples one at a time, a parser task's time from the claim to its end answered fell beyond HEAD's spread: declined 25.24 to 27.06 ms against 28.70 to 31.13 and 27.73 to 28.11, with a result 36.27 to 38.51 against 44.71 to 47.22 and 46.02 to 49.30 (the ranges of the runs' medians). The core's end handling was about the same in both builds there (declined 8.83 against 9.97 and 11.07, with a result 21.26 against 21.75 and 22.25), so the gain is the process's start leaving the task.
+- With the samples at once and on `many_hosts.pcap` the parser tasks' times fell too, by 1.8 to 14 ms, but #24's range overlaps HEAD again's in both, and HEAD's two sets differ from each other by up to 11 ms, so those are within the drift.
+- A lookup's time didn't fall at 8 slots, and with the samples one at a time it rose by 7 ms against both HEAD sets (38.99 against 31.19 and 31.71). Why wasn't looked into.
+- At one slot the core's end handling of a declined parser task rose from 1.64 and 1.58 ms at HEAD to 2.86 ms with #24, which is why the task's time fell by less than the 3.4 ms estimated. It wasn't explained. One guess, not checked: with parser tasks shorter, more of their ends meet a sibling's landing on the root's lock.
+
+**Why it was dropped.** The shown part: the gain is real for a parser task's latency, at one slot and at 8 slots with the samples one at a time, and it changed no run's wall time or CPU, at one slot or at 8, while the lookups were 7 ms slower with the samples one at a time. The inferred part: at 8 slots the parser pool wasn't short of started processes or of slots. Its spares had waited 42 to 135 ms after their setup when their task came, at the median, and a freed parser slot already waited milliseconds for its next task at HEAD. What the runs wait on there is likely the core's end handling, 6.5 to 42 ms a parser task at 8 slots against 1.6 at one, as #23 found too. That is inferred from these stages, which can't tell a wait for the root's lock from work done under it. The core's end handling at 8 slots is the target this points to: #27.
+
+**What these numbers include.** The instrumented builds. One stack, whose database held each set's roots on top of the last. HEAD's two sets drifted by up to 11 ms on a class's median at 8 slots, so a difference smaller than that between B and either HEAD set isn't read as a change. Not measured: 4 slots, a spare's memory (an idle process that has run the loader and nothing else), and the pool's own log of spares retired or replaced during these runs.
 
 ## Ranked, and what could be cut
 
@@ -483,14 +581,14 @@ The ranking is by the mean share of a declined parser task's 11.11 ms, the most 
 
 **1. The process's start and end (3.75 ms, 34%).**
 
-- *Link the pool binaries as non-PIE executables* (#21). **Decided 2026-12-02: PIE kept, #21 closed as measured and declined**, because ASLR on the hostile-file parser's image is worth more than about 1.3 ms of loader time (1.1 ms, about 10%, of a declined task's slot time) and 1.4 ms of CPU a task process, and packed relocations, the only option that keeps ASLR, are slower. #24 below is to take the loader out of slot time instead, but saves no CPU, so the 1.4 ms of CPU (about 35% of the process's) stays spent (*Non-PIE or packed relocations, in the stack*). Measured alone above, it saved 1.2 to 1.5 ms of wall time and CPU a start. It costs ASLR for the binary's own image: the code and data of the process that parses a hostile file would sit at fixed addresses, which makes an exploit easier to write. Shared libraries, the heap and the stack stay randomized. Containment is unchanged, but losing ASLR is a weaker defence, and the owner kept ASLR. Packed relative relocations (`-z pack-relative-relocs`), the middle ground that keeps PIE, made the start 0.4 ms slower. In the stack, non-PIE took "process: loader to main" from 2.49 to 1.18 ms.
-- *Start the next task's process before its lease arrives* (#24). The supervisor would keep one spawned process per free slot waiting on stdin, through exec, the loader, `ace::app()` and the type install (3.43 ms). Once a task is leased, its request goes to that process. One task still gets one process, and the process still reads the request, builds its module and then contains itself, so nothing moves across containment. This saves about 3.4 ms of slot time and of a task's latency, and no CPU. It costs one idle process per free slot, and a spare that dies has to be replaced and counted. A spare also installs the binary's observable types and reads the site's types file when it starts, before it has a task. Decision 66 has a long-running process read that file again when it changes, and a spare waiting on stdin doesn't. So a spare needs a maximum age, or has to be replaced when the types file changes, or it would analyze with types older than the pool's. To verify: "fork and exec", "loader to main" and the setup stages leave the time between the lease's answer and the request read, and the total falls by about 3.4 ms. It is to be measured at `--slots 8` as well as at one slot, and judged by a run's wall time and by the time from the claim to the end answered, not by slot time alone: #23 cut slot time and changed neither (*The slot given back before the end (#23, dropped)*).
+- *Link the pool binaries as non-PIE executables* (#21). **Decided 2026-12-02: PIE kept, #21 closed as measured and declined**, because ASLR on the hostile-file parser's image is worth more than about 1.3 ms of loader time (1.1 ms, about 10%, of a declined task's slot time) and 1.4 ms of CPU a task process, and packed relocations, the only option that keeps ASLR, are slower. #24 below was to take the loader out of slot time instead, and was measured and dropped too, so the loader stays in each task's slot time and the 1.4 ms of CPU (about 35% of the process's) stays spent (*Non-PIE or packed relocations, in the stack*). Measured alone above, it saved 1.2 to 1.5 ms of wall time and CPU a start. It costs ASLR for the binary's own image: the code and data of the process that parses a hostile file would sit at fixed addresses, which makes an exploit easier to write. Shared libraries, the heap and the stack stay randomized. Containment is unchanged, but losing ASLR is a weaker defence, and the owner kept ASLR. Packed relative relocations (`-z pack-relative-relocs`), the middle ground that keeps PIE, made the start 0.4 ms slower. In the stack, non-PIE took "process: loader to main" from 2.49 to 1.18 ms.
+- *Start the next task's process before its lease arrives* (#24). **Measured 2026-12-02 and dropped by the owner; #24 closed as not planned** (*Task processes started ahead of their tasks (#24, dropped)*). The supervisor kept one started process per free slot waiting on stdin, past exec, the loader and the type install, and a leased task's request went to it, so one task still got one process and nothing moved across containment. The estimate was about 3.4 ms of slot time and latency a parser task and no CPU. At one slot a parser task's time from the claim to its end answered fell by 2.4 to 3.9 ms, less than estimated because the core's end handling of a declined task rose by 1.2 ms, unexplained; at 8 slots with the samples one at a time it fell beyond HEAD's spread too, and with the samples at once and on `many_hosts.pcap` within it. No run's wall time or CPU moved, at one slot or at 8, and the lookups were 7 ms slower with the samples one at a time. So the loader stays in each task's slot time, and PIE is kept for ASLR (PLAN.md decision 78). As for #23, the target is the core's end handling at 8 slots (#27), not the parser pool.
 - *A fork server.* One uncontained, single-threaded process per pool, started once, would fork a child per task. The child builds its module and contains itself as now. This saves exec and the loader (about 3.2 ms) and most of their CPU (about 2.4 ms). The cost is that every task process shares the fork server's address-space layout, so all of them sit at the same addresses, and the server has to stay single-threaded and clean of any task's data. It is more code in the supervisor than the other two. Not chosen.
 - *Reuse one contained process for several tasks of a module* (the issue's first idea). This would save the whole 3.75 ms and most of the process's CPU, but it breaks one task per process: a file that exploits the module could forge the results of every later task that process runs. That is a change to containment, so it isn't a candidate.
 
 **2. The end's handling in the core (2.80 ms declined; 5.7 to 8.6 ms with a result).**
 
-- *Free the slot once the process is reaped, and send the end in the background* (#23). **Measured 2026-12-02 and dropped by the owner; #23 closed as not planned** (*The slot given back before the end (#23, dropped)*). The estimate was 3.04 ms of slot time for a declined parser task, 9.08 for one with a result and 5.89 for a lookup; at one slot it saved 2.3 to 2.9, 6.4 to 7.9 and 3.8 to 4.6, and the slot then idled behind the one end permit the owner's bound allowed. At the stack's 8 slots no run was faster or cheaper beyond the spread: the runs wait on the core, where a declined task's end takes 7.8 to 23 ms instead of 1.5, and an end sent while the next task runs only lands later. The core's end handling, not the slot, is what to cut.
+- *Free the slot once the process is reaped, and send the end in the background* (#23). **Measured 2026-12-02 and dropped by the owner; #23 closed as not planned** (*The slot given back before the end (#23, dropped)*). The estimate was 3.04 ms of slot time for a declined parser task, 9.08 for one with a result and 5.89 for a lookup; at one slot it saved 2.3 to 2.9, 6.4 to 7.9 and 3.8 to 4.6, and the slot then idled behind the one end permit the owner's bound allowed. At the stack's 8 slots no run was faster or cheaper beyond the spread: the runs wait on the core, where a declined task's end takes 7.8 to 23 ms instead of 1.5, and an end sent while the next task runs only lands later. The core's end handling (#27), not the slot, is what to cut.
 - *Load only what the `pre` rules need, not the whole tree, at each landing* (#22, in `hooks::pre` and `hooks::load`). This saves about 1 ms of Postgres time a landing on these small roots, and more on large ones up to the 20,000-row caps, since the load grows with the root. It also shortens the time the root's lock is held, which the other ends wait on. The risk is that a `pre` rule reading something outside what's loaded stops matching. So the narrower load would have to be derived from the rules, as `details_of` already does for results. To verify, on a before-and-after `pg_stat_statements` pair #22 records on one stack (the table above is from one run on an earlier build): the `hooks::load` statements leave the top rows, "core: the end handled" falls for tasks with a result, and the e2e comparison has the same report. Measured in *A narrower load for `hooks::pre` (#22)*: the end handled fell by 0.6 to 2.1 ms for tasks with a result on these samples, and to 55 to 59% of HEAD's second set on a root of 376 observables.
 - *Why a skipped end takes 1 to 3 ms* was not split further. `worker.complete` takes the root's lock, and the completion check and the run-last wake follow. In the first collection, the skipped ends of `yara_scanner_v3_4` and `site_tagger` took 3.0 and 2.9 ms at the median, and `nrd_analyzer`'s took 1.0 ms. The difference is likely the wait for the root's lock while a sibling lands, and it wasn't confirmed.
 
@@ -507,7 +605,7 @@ The ranking is by the mean share of a declined parser task's 11.11 ms, the most 
 - *Fetch the file only when `analyze` reads it.* A contained process can't reach the bucket, so the supervisor would have to serve the bytes over a pipe on demand. Most declined parser tasks left today decline after reading the bytes (YARA, the XLM and archive checks), so the saving is small: at most the 0.6 ms on tasks that never open their file, which weren't counted. This is not recommended.
 - *Keep a file's bytes in the pool, by sha256,* for the next task of the same file in the same pool. This saves about 0.7 ms and a request to the bucket on most of a file's tasks after the first. It costs bounded disk in the pool and a check of each file's sha256 when it is fetched. The bytes stay outside the task process until its request names them, as now.
 
-**What the numbers say about scale.** For every 1,000 task processes, non-PIE linking would have saved about 1.4 CPU-seconds and 1.0 to 1.2 slot-seconds by the medians (declined: PIE kept), and pre-spawned processes about 3.4 slot-seconds and no CPU. Freeing the slot before the end is answered (#23, dropped) saved slot time but no run time at 8 slots, since the end only landed later. The `hooks::load` change would save Postgres time that grows with the root. In this harness 443 of a run's 1,090 pool tasks were task processes.
+**What the numbers say about scale.** For every 1,000 task processes, non-PIE linking would have saved about 1.4 CPU-seconds and 1.0 to 1.2 slot-seconds by the medians (declined: PIE kept), and pre-spawned processes (#24, dropped) about 2.5 slot-seconds at one slot and no CPU. Neither #24 nor freeing the slot before the end is answered (#23, dropped) saved any run time at 8 slots: #23's ends only landed later, and the parser pool was likely not what the runs waited on (*Task processes started ahead of their tasks (#24, dropped)*, *Why it was dropped*). The `hooks::load` change would save Postgres time that grows with the root. In this harness 443 of a run's 1,090 pool tasks were task processes.
 
 ## What else the numbers include
 
@@ -521,9 +619,9 @@ The ranking is by the mean share of a declined parser task's 11.11 ms, the most 
 
 ## Not measured
 
-- The stages at more than one slot, except #23's runs at 8 (*The slot given back before the end (#23, dropped)*), which show the end's handling in the core growing with the slots. `lease.md`'s batching changes the claim's share, and lock contention changes the end's.
+- The stages at more than one slot, except #23's and #24's runs at 8 (*The slot given back before the end (#23, dropped)*, *Task processes started ahead of their tasks (#24, dropped)*), which show the end's handling in the core growing with the slots. `lease.md`'s batching changes the claim's share, and lock contention changes the end's.
 - A production ruleset or a production-sized alert.
-- How long a skipped end waits for the root's lock, separately from the work done under it.
+- How long a skipped end waits for the root's lock, separately from the work done under it (#27).
 - What makes the in-stack start about 1.1 to 1.5 ms longer than the same start alone (*The loader, measured alone*).
-- The pre-spawned process and the fork server: the estimates above are from these stages, not from a build of each. The packed-relocation and non-PIE builds were measured for #21.
+- The fork server: the estimate above is from these stages, not from a build. The pre-spawned process was built and measured for #24, and dropped. The packed-relocation and non-PIE builds were measured for #21.
 - The x86-64 build, whose loader and relocations differ.
