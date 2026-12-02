@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Breaks a task's slot time into its stages, on a stack `tests/e2e/run --keep` left up (issue #10,
-docs/measurements/task-cost.md).
+"""Breaks a task's slot time into its stages, on a stack `tests/e2e/run --keep` left up.
+
+Issue #10, docs/measurements/task-cost.md.
 
 It runs `ace compare --jobs 1` RUNS times over a fixed set of small samples, with the core and the
 pools logging their lease timing events (`ACE_RS_LOG=info,ace_lease=debug`), and keeps for each run

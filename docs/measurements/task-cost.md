@@ -2,7 +2,7 @@
 
 `module-timings.md` found that a parser task holds a pool slot for about 8 ms and uses 3.5 ms of CPU before its module does anything, and that `lure_url_analyzer` held a slot for 12 ms a run while its `analyze` took 0.04 ms. This breaks that time into its stages, for a parser task, a lookup task and `lure_url_analyzer`, and lists what could be cut. Nothing in the code changed: the stages were timed with temporary instrumentation, kept as a patch (`tools/task-cost/instrumentation.patch`) and taken out again. `task-start.md` measured the task process alone, from a shell, before a task process built only its own module; this measures it inside a running stack, with the lease and the end around it.
 
-The owner chose four cuts from this, each an issue: non-PIE or packed relocations (#21), a narrower load for `hooks::pre` (#22), the slot freed before the end is answered (#23) and pre-spawned processes (#24). This doc and its harness are their baseline. **Each cut is measured as this was: on the instrumented build, with `tools/task-cost/measure`, three kept runs and a warm-up, against the `marked` figures below.** The stages it moves are named under each candidate.
+The owner chose four cuts from this, each an issue: non-PIE or packed relocations (#21, measured and declined: PIE kept), a narrower load for `hooks::pre` (#22), the slot freed before the end is answered (#23) and pre-spawned processes (#24). This doc and its harness are their baseline. **Each cut is measured as this was: on the instrumented build, with `tools/task-cost/measure`, three kept runs and a warm-up, against the `marked` figures below.** The stages it moves are named under each candidate.
 
 Measured on 2026-12-02 on one machine: Docker (Rancher Desktop) on an arm64 Mac, 10 CPUs and 31 GiB, with ace3's stack up but given no work and a site's dev stack on the same VM (its pools were in a restart loop the whole time). Release binaries from the dev container (`make prebuilt`) in the stack's images, the e2e stack's overlay and one-rule ruleset, every pool at one slot. ace-rs at `df0cb82e`.
 
@@ -200,7 +200,83 @@ Linking without PIE saves 1.2 to 1.5 ms of wall time and about the same CPU on e
 - the other pools and the core running at the same moment;
 - the supervisor's runtime noticing the exit.
 
-The loader script is the experiment that shows non-PIE is worth doing. **#21's acceptance is the in-stack stage:** "process: loader to main" and "from the claim to the slot given back" in `tools/task-cost/measure`, against the figures above.
+The loader script is the experiment that showed non-PIE was worth measuring in the stack. **#21's acceptance was the in-stack stage:** "process: loader to main" and "from the claim to the slot given back" in `tools/task-cost/measure`, against the figures above. The next section measures it, and records that #21 was declined.
+
+## Non-PIE or packed relocations, in the stack (#21)
+
+**Decided 2026-12-02: PIE kept, #21 closed as measured and declined.** ASLR on the image of the process that parses hostile files is worth more than what non-PIE saves: about 1.3 ms of loader time, which shortened a declined parser task's slot time by 1.1 ms (about 10%), and 1.4 ms of CPU a task process. Packed relocations, the only option measured that keeps ASLR, are slower. #24 (pre-spawned processes) is to take the loader out of the slot time instead, and keeps ASLR, but it saves no CPU: the 1.4 ms of process CPU (about 35%, 4.09 to 2.66 ms) that non-PIE would save stays spent. PLAN.md decision 78 records this.
+
+Packed relative relocations keep ASLR but make the loader slower, not faster. Non-PIE halves the loader. Linked without PIE, a declined parser task's "loader to main" falls from 2.49 to 1.18 ms (median), its process CPU from 4.09 to 2.66 ms, and its slot time from 10.6 to 9.5 ms. With `-z pack-relative-relocs` the relocation table shrinks from 4.5 MB to 105 KB, yet the loader takes 2.86 ms, 0.37 ms more than PIE, with the same page faults.
+
+Measured on 2026-12-02, on the machine and setup of the baseline above. ace-rs at `a27b23de`, with `instrumentation.patch` applied for every build. Each variant changed only `ace-parsers`, through a temporary `crates/ace/build.rs` that gives the link one more argument for that binary alone, so `make prebuilt` built it with the same features as the other binaries:
+
+```rust
+fn main() {
+    // B: "-Wl,-z,pack-relative-relocs"   C: "-no-pie"
+    println!("cargo:rustc-link-arg-bin=ace-parsers=-no-pie");
+}
+```
+
+```sh
+docker compose -p ace-rs-e2e -f compose.yaml --profile e2e down -v
+git apply tools/task-cost/instrumentation.patch
+make prebuilt
+ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep        # a new stack
+tools/task-cost/measure --label v21-pie --runs 3 --build                # A
+# write crates/ace/build.rs with B's argument
+make prebuilt && tools/task-cost/measure --label v21-relr --runs 3 --build
+# C's argument
+make prebuilt && tools/task-cost/measure --label v21-nopie --runs 3 --build
+rm crates/ace/build.rs
+make prebuilt && tools/task-cost/measure --label v21-pie-2 --runs 3 --build   # A again
+git apply -R tools/task-cost/instrumentation.patch
+```
+
+All four ran on one stack, in that order, each with its warm-up and three kept runs (1,136 tasks a run, 690 declined parser tasks over the three). A ran first and last to show drift: its two sets agree within 0.04 ms on the loader stage. `make prebuilt` relinked the `ace` crate's binaries for each variant, and `readelf` showed `ace-sandbox` unchanged (PIE, 4.5 MB of `.rela.dyn`) each time. The sandbox pool's declined tasks are therefore a control: their loader stage was 2.60, 2.64, 2.90 and 2.57 ms over the four sets. During B the control moved by 0.04 ms, so B's slowdown is the parser binary's own, which the binaries measured alone below confirm. During C the control was 2.87 to 2.91 ms in each of the three runs, about 0.3 ms over the A sets. That shift is not explained. It is consistent in all three runs, so it isn't noise between runs; it may be an interaction with the faster parser pool, which wasn't checked.
+
+**A declined parser task**, in milliseconds. The median is over the 690 tasks of a set, with the range of its three runs' medians:
+
+| Variant | Loader to main | Mean | Exit to reap | Spawn to reap | `cpu_seconds` | Claim to slot given back | Mean |
+|---|---|---:|---:|---:|---:|---|---:|
+| A. PIE (HEAD) | 2.51 (2.47 to 2.61) | 2.52 | 0.45 | 4.47 | 4.12 (4.02 to 4.41) | 10.69 (10.25 to 11.62) | 10.93 |
+| A, again | 2.48 (2.41 to 2.51) | 2.48 | 0.44 | 4.41 | 4.06 (3.96 to 4.15) | 10.50 (9.59 to 11.28) | 10.69 |
+| B. PIE, packed relative relocations | 2.86 (2.81 to 2.94) | 2.87 | 0.42 | 4.75 | 4.42 (4.30 to 4.61) | 11.02 (10.57 to 11.67) | 11.23 |
+| C. Non-PIE | 1.18 (1.16 to 1.19) | 1.18 | 0.33 | 2.97 | 2.66 (2.60 to 2.74) | 9.52 (9.13 to 9.97) | 10.17 |
+
+Parser tasks with a result moved the same way: the loader stage was 2.55 and 2.51 ms with PIE, 2.92 packed and 1.20 non-PIE.
+
+The slot time is noisier than the loader stage, because it includes the core's end, and C's range overlaps the second A's. The process's own stages don't overlap: spawn to reap falls by 1.4 to 1.5 ms, about 1.3 ms of it the loader and 0.1 ms the exit, which has fewer copied pages to free.
+
+**Each binary alone**, for page faults, which the stack doesn't record. This is the loop from `tools/task-cost/loader`, run on each variant's binary copied into a container from the e2e stack's parser image, 300 starts a series as `ace-rs-task`. The series are uneven: PIE in 9 series over three sittings, packed relocations in 6 over two and non-PIE in 3 in one, all in one session, so PIE's range covers more of the session's drift than the others'. They ran through a script that called the loader's own series function on each binary. `--binary` now does the same:
+
+```sh
+tools/task-cost/loader --user ace-rs-task --series 3 --runs 300 \
+  --binary target/task-cost/variants/ace-parsers-pie \
+  --binary target/task-cost/variants/ace-parsers-relr \
+  --binary target/task-cost/variants/ace-parsers-nopie
+```
+
+It also times the image's own binary and `/bin/true`. Each variant's binary was copied out of `target/prebuilt` after its `make prebuilt`. The table gives the range of the series' median wall times, then the CPU and minor faults a start:
+
+| Variant | Wall, ms (series medians) | CPU, ms | Minor faults | Size, bytes | `.rela.dyn` + `.relr.dyn` | ASLR of the binary's image |
+|---|---|---|---:|---:|---|---|
+| A. PIE | 2.03 to 2.40 (9 series) | 1.97 to 2.33 | 1,461 | 111,188,584 | 4,497,048 | kept |
+| B. Packed | 2.57 to 2.86 (6 series) | 2.57 to 2.80 | 1,463 | 106,797,016 | 45,072 + 60,864 | kept |
+| C. Non-PIE | 1.26 to 1.31 (3 series) | 1.20 to 1.23 | 546 | 106,734,704 | 45,048 | lost: loaded at a fixed address |
+
+**Why packed relocations don't help.** The faults show where the time goes. A PIE start writes its base address into 185,499 `R_AARCH64_RELATIVE` slots (of 187,377 relocations in `.rela.dyn`), which fill 4.4 MB of `.data.rel.ro`, and each of those pages is copied on its first write. That copy is about 900 of the 1,461 faults, and non-PIE removes it. Packing changes only how the slots are listed: the table shrinks by 4.4 MB, but every slot is still written and every page still copied, so the faults stay the same. Reading the 4.5 MB table was not the cost, since its pages come from the page cache. Why packed is 0.4 ms *slower* wasn't found. A packed relocation keeps its addend in the slot, so the loader reads each slot before it writes it, where RELA's loader only writes. If that read mapped each page before the write copied it, packed would take more faults, but it takes 1,463 against PIE's 1,461, so the faults don't support that explanation. glibc's `LD_DEBUG=statistics` gives no times on arm64.
+
+**What else was looked at, and not measured:**
+- *Lazy binding instead of `-z now`.* The binary already binds now (`FLAGS: BIND_NOW`, `FLAGS_1: NOW PIE`), and only 441 of its 187,818 dynamic relocations (187,377 in `.rela.dyn`, the 441 in `.rela.plt`) are `JUMP_SLOT`s that lazy binding would defer. Lazy binding would also leave the GOT writable. It isn't worth measuring.
+- *Prelinking.* glibc dropped prelink support in 2.36 (the image has 2.41), and prelinking a PIE would fix its address, as non-PIE does.
+- *Fewer relocations in the code.* `.data.rel.ro` is spread over the whole program: `nm` names only 1.1 of its 4.4 MB, mostly anonymous Rust constants (the largest 142 KB) and some C and C++ tables (OpenCV's, libxml2's). The other 3.3 MB has no symbol. No one table would remove a large share.
+- *`-C relocation-model=static` for the whole build.* It would also skip the GOT indirections in the code, but Cargo applies it to every crate and every binary, not to one. The per-binary link argument already removes the relocations.
+
+**Containment with a non-PIE binary.** Every declined and every result-storing parser task in C's runs went through the task process's containment, as its "contained:" stage shows, and finished done, and each sample's comparison report had as many differences from ace3's tree as in A's runs. `tests/e2e/run --only command` passed on a new stack with the non-PIE `ace-parsers` image (the GUI command runs contained on the parser pool, though as the `ace` binary). The ace-pool tests that run contained processes (`containment::`, `hung_tasks::`, `supervisor::`, 75 tests) passed with their own task binaries, `containment-test-task` and `test-pool`, linked without PIE the same way. `readelf` showed `EXEC`.
+
+**The sandbox pool's binary has the same cost.** `ace-sandbox` links the same program with the same 4.5 MB of relocations, and its declined tasks' loader stage is 2.57 to 2.64 ms, like the parsers'. A non-PIE link would cut it the same way, with the same trade-off, since it is a contained parser of hostile files too, so the decision above keeps it PIE as well. `ace-lookups` and `ace-scanners` have the same relocations, but they don't start a process per task, so they pay the loader once.
+
+**What these numbers include.** The instrumented build, which the baseline shows adds 0.15 to 0.2 ms of process CPU in every variant alike. One slot a pool. A site's dev stack was in a restart loop on the same VM, as for the baseline. Only arm64 was measured: x86-64's loader and relocation count differ.
 
 ## Ranked, and what could be cut
 
@@ -218,7 +294,7 @@ The ranking is by the mean share of a declined parser task's 11.11 ms, the most 
 
 **1. The process's start and end (3.75 ms, 34%).**
 
-- *Link the pool binaries as non-PIE executables* (#21). This saves 1.2 to 1.5 ms of wall time and CPU a start, measured alone above. It costs ASLR for the binary's own image: the code and data of the process that parses a hostile file would sit at fixed addresses, which makes an exploit easier to write. Shared libraries, the heap and the stack stay randomized. Containment is unchanged, but losing ASLR is a weaker defence, and that is the owner's call. A possible middle ground, not measured: packed relative relocations (`-z pack-relative-relocs`) keep PIE but shrink the relocation table, though they still write the same pages. To verify: "process: loader to main" in the stack falls from 2.60 ms, and the total falls with it.
+- *Link the pool binaries as non-PIE executables* (#21). **Decided 2026-12-02: PIE kept, #21 closed as measured and declined**, because ASLR on the hostile-file parser's image is worth more than about 1.3 ms of loader time (1.1 ms, about 10%, of a declined task's slot time) and 1.4 ms of CPU a task process, and packed relocations, the only option that keeps ASLR, are slower. #24 below is to take the loader out of slot time instead, but saves no CPU, so the 1.4 ms of CPU (about 35% of the process's) stays spent (*Non-PIE or packed relocations, in the stack*). Measured alone above, it saved 1.2 to 1.5 ms of wall time and CPU a start. It costs ASLR for the binary's own image: the code and data of the process that parses a hostile file would sit at fixed addresses, which makes an exploit easier to write. Shared libraries, the heap and the stack stay randomized. Containment is unchanged, but losing ASLR is a weaker defence, and the owner kept ASLR. Packed relative relocations (`-z pack-relative-relocs`), the middle ground that keeps PIE, made the start 0.4 ms slower. In the stack, non-PIE took "process: loader to main" from 2.49 to 1.18 ms.
 - *Start the next task's process before its lease arrives* (#24). The supervisor would keep one spawned process per free slot waiting on stdin, through exec, the loader, `ace::app()` and the type install (3.43 ms). Once a task is leased, its request goes to that process. One task still gets one process, and the process still reads the request, builds its module and then contains itself, so nothing moves across containment. This saves about 3.4 ms of slot time and of a task's latency, and no CPU. It costs one idle process per free slot, and a spare that dies has to be replaced and counted. A spare also installs the binary's observable types and reads the site's types file when it starts, before it has a task. Decision 66 has a long-running process read that file again when it changes, and a spare waiting on stdin doesn't. So a spare needs a maximum age, or has to be replaced when the types file changes, or it would analyze with types older than the pool's. To verify: "fork and exec", "loader to main" and the setup stages leave the time between the lease's answer and the request read, and the total falls by about 3.4 ms.
 - *A fork server.* One uncontained, single-threaded process per pool, started once, would fork a child per task. The child builds its module and contains itself as now. This saves exec and the loader (about 3.2 ms) and most of their CPU (about 2.4 ms). The cost is that every task process shares the fork server's address-space layout, so all of them sit at the same addresses, and the server has to stay single-threaded and clean of any task's data. It is more code in the supervisor than the other two. Not chosen.
 - *Reuse one contained process for several tasks of a module* (the issue's first idea). This would save the whole 3.75 ms and most of the process's CPU, but it breaks one task per process: a file that exploits the module could forge the results of every later task that process runs. That is a change to containment, so it isn't a candidate.
@@ -244,7 +320,7 @@ The ranking is by the mean share of a declined parser task's 11.11 ms, the most 
 - *Fetch the file only when `analyze` reads it.* A contained process can't reach the bucket, so the supervisor would have to serve the bytes over a pipe on demand. Most declined parser tasks left today decline after reading the bytes (YARA, the XLM and archive checks), so the saving is small: at most the 0.6 ms on tasks that never open their file, which weren't counted. This is not recommended.
 - *Keep a file's bytes in the pool, by sha256,* for the next task of the same file in the same pool. This saves about 0.7 ms and a request to the bucket on most of a file's tasks after the first. It costs bounded disk in the pool and a check of each file's sha256 when it is fetched. The bytes stay outside the task process until its request names them, as now.
 
-**What the numbers say about scale.** For every 1,000 task processes, non-PIE linking would save about 1.2 to 1.5 CPU-seconds and as many slot-seconds, and pre-spawned processes about 3.4 slot-seconds and no CPU. Freeing the slot before the end is answered would save 3 to 9 slot-seconds for every 1,000 tasks of any kind, depending on how many store a result, and no CPU. The `hooks::load` change would save Postgres time that grows with the root. In this harness 443 of a run's 1,090 pool tasks were task processes.
+**What the numbers say about scale.** For every 1,000 task processes, non-PIE linking would have saved about 1.4 CPU-seconds and 1.0 to 1.2 slot-seconds by the medians (declined: PIE kept), and pre-spawned processes about 3.4 slot-seconds and no CPU. Freeing the slot before the end is answered would save 3 to 9 slot-seconds for every 1,000 tasks of any kind, depending on how many store a result, and no CPU. The `hooks::load` change would save Postgres time that grows with the root. In this harness 443 of a run's 1,090 pool tasks were task processes.
 
 ## What else the numbers include
 
@@ -262,5 +338,5 @@ The ranking is by the mean share of a declined parser task's 11.11 ms, the most 
 - A production ruleset or a production-sized alert.
 - How long a skipped end waits for the root's lock, separately from the work done under it.
 - What makes the in-stack start about 1.1 to 1.5 ms longer than the same start alone (*The loader, measured alone*).
-- The packed-relocation build, the pre-spawned process and the fork server: the estimates above are from these stages, not from a build of each.
+- The pre-spawned process and the fork server: the estimates above are from these stages, not from a build of each. The packed-relocation and non-PIE builds were measured for #21.
 - The x86-64 build, whose loader and relocations differ.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Times a pool binary's start with PIE and without, in the pool's own image (issue #10,
-docs/measurements/task-cost.md, *The loader, measured alone*).
+"""Times a pool binary's start with PIE and without, in the pool's own image.
+
+Issue #10, docs/measurements/task-cost.md, *The loader, measured alone*.
 
 A parser task's process spends about 2.6 ms between `exec` and `main` in the dynamic loader, most of
 it relocating the position-independent binary. This starts the binary SERIES x RUNS times with an
@@ -19,6 +20,9 @@ mounted binary is copied into the container's filesystem first, and each binary 
 
     tools/task-cost/loader                       builds the non-PIE binary, then measures
     tools/task-cost/loader --no-build            measures with the binary built before
+    tools/task-cost/loader --binary PATH ...     measures the image's binary, each binary given
+                                                 (another build of ace-parsers, #21) and /bin/true,
+                                                 and builds nothing
 
 What it leaves out, against the in-stack stage "loader to main": the supervisor's fork of a
 multithreaded process (its own stage, "fork and exec"), the task's request, and the other pools
@@ -98,9 +102,10 @@ def build():
 
 
 def series(image, user, binary, runs, mount):
+    """One series of starts of `binary` in IMAGE; `mount` is a host file mounted there, or None."""
     command = ["docker", "run", "--rm", "-i", "--user", user, "--entrypoint", "bash"]
     if mount:
-        command += ["-v", f"{NOPIE}:/opt/nopie/ace-parsers:ro"]
+        command += ["-v", f"{Path(mount).resolve()}:{binary}:ro"]
     command += [image, "-s", binary, str(runs)]
     out = subprocess.run(command, input=LOOP, text=True, capture_output=True, check=True).stdout
     walls, faults, cpu = [], 0, 0.0
@@ -121,19 +126,29 @@ def main(argv):
     parser.add_argument("--runs", type=int, default=300)
     parser.add_argument("--series", type=int, default=3)
     parser.add_argument("--no-build", dest="build", action="store_false")
+    parser.add_argument("--binary", action="append", default=[], metavar="PATH",
+                        help="time this binary instead of the non-PIE build; may be repeated")
+    parser.add_argument("--user", action="append", dest="users", metavar="USER",
+                        help="run as this user (default: root, then ace-rs-task); may be repeated")
     args = parser.parse_args(argv)
-    if args.build:
+    for path in args.binary:
+        if not Path(path).is_file():
+            raise SystemExit(f"task-cost loader: no binary at {path}")
+    if args.build and not args.binary:
         build()
-    forms = [("pie", "/usr/local/bin/ace-parsers", False),
-             ("non-pie", "/opt/nopie/ace-parsers", True),
-             ("true", "/bin/true", False)]
+    given = [(Path(path).name, f"/opt/given/{number}/ace-parsers", path)
+             for number, path in enumerate(args.binary)]
+    # with --binary, the image's own binary may be any build, so it isn't called PIE
+    forms = [("image" if given else "pie", "/usr/local/bin/ace-parsers", None),
+             *(given or [("non-pie", "/opt/nopie/ace-parsers", NOPIE)]),
+             ("true", "/bin/true", None)]
     print(f"{args.image}, {args.series} series of {args.runs} starts; wall ms median (range), "
           "CPU ms and minor faults a start")
-    for user in ["root", "ace-rs-task"]:
+    for user in args.users or ["root", "ace-rs-task"]:
         for name, binary, mount in forms:
             for number in range(1, args.series + 1):
                 walls, faults, cpu = series(args.image, user, binary, args.runs, mount)
-                print(f"  {user:12} {name:8} series {number}: wall {statistics.median(walls):.3f} "
+                print(f"  {user:12} {name:18} series {number}: wall {statistics.median(walls):.3f} "
                       f"({min(walls):.3f} to {max(walls):.3f}), CPU {cpu:.3f}, "
                       f"faults {faults:.0f}", flush=True)
     return 0
