@@ -565,6 +565,166 @@ At 8 slots a freed parser slot already waited milliseconds for its next task at 
 
 **What these numbers include.** The instrumented builds. One stack, whose database held each set's roots on top of the last. HEAD's two sets drifted by up to 11 ms on a class's median at 8 slots, so a difference smaller than that between B and either HEAD set isn't read as a change. Not measured: 4 slots, a spare's memory (an idle process that has run the loader and nothing else), and the pool's own log of spares retired or replaced during these runs.
 
+## The core's end handling at 8 slots, and PostgreSQL 19 (#27)
+
+Measured 2026-12-02, ace-rs at `af3227dc`, on the machine and setup of the baseline (ace3's stack up and idle, a site's dev stack in a restart loop). Nothing in the code changed. #23 and #24 found that at 8 slots a run waits on the core's handling of a task's end, and guessed that the wait was for the root's row lock. This splits that handling into the wait for the lock and the rest, and runs the same collections on PostgreSQL 19.
+
+**The short answer.** At 8 slots the wait for the root's row lock is 21 to 48% of an end's handling in the core, by class and root. It is the largest single part for a lookup, and about half of all the time the core's connections spend in Postgres, or three quarters on `many_hosts.pcap`. While another end waits behind the lock, its holder is waiting for the core's next statement about half the time or more (46 to 66% of the samples of that contended hold, give or take 2 to 4 points). Executing statements is 28 to 52% of it, the commit's WAL flush 2 to 7%, and `NOTIFY`'s commit lock under 1%. Outside the lock, getting a connection and sending `BEGIN`, and for a parser task the two scan statements after the commit, take as long as the lock wait or longer for a declined task. Postgres itself spends about 0.01 ms on them, so that time is in the core, and it isn't explained yet. PostgreSQL 19 changed nothing beyond the spread: not a run's wall time, not the end's handling or any part of it, not the lock-wait share, and not Postgres's or the core's CPU.
+
+**What was added for this.** `instrumentation.patch` now also stamps, in the core, each transaction's start (`begin`, before the pool hands out a connection), `begun` (after `BEGIN`), each root-lock statement (`lock`, `locked`: `queue::lock_root_in_pass` and `orchestrator::lock_root`), and the commit (`commit`, `committed`). The stamps go in a task-local list that the end handler logs as `marks` on its `taskcost end` event. `measure` splits "core: the end handled" at these stamps into its `end: ...` lines. Those lines aren't in the stages' sum. Three options are new:
+
+- `--statements` loads `pg_stat_statements` (Postgres restarts once), resets it before each run and keeps the run's statements, with `pg_stat_lock` on 19.
+- `--locks` runs two `psql` samplers in the postgres container during each run. One reads `pg_stat_activity` every 5 ms: each backend that isn't idle, its state, its wait event, how long its statement has run and the statement. The other reads the locks not granted from `pg_locks` every 50 ms, each with its type, mode, the waiting statement and what the blocking backends are doing (`pg_blocking_pids`). `pg_locks` takes every lock partition, which is why it runs ten times less often.
+- `--pg-set NAME=VALUE` sets a server variable for the collection (`ALTER SYSTEM`, then a reload) and resets it when the collection ends, failed or not. Each run's `run.json` records the settings `ALTER SYSTEM` had made (`server_settings`) and whether it was sampled, and a collection warns when it starts on settings an earlier one left.
+
+A sampler's errors go to `activity.err` and `locks.err` beside its rows, and a collection stops when a sampler reports an error other than its own ending, or kept no rows. `measure --analyze` prints every table below from a collection's kept runs: the `end: ...` lines, the statements, the core's connections by what they did, the lock waits seen, the locks not granted, the holder at each wait at the head of the queue, and the per-run means of `pending_above` and `hooks::load`'s tasks with no result. The first collections here were taken before the sampler checks and the reset were added; their `.err` files don't exist, and their samplers' rows were checked by hand (every run has rows at a 5.00 ms interval).
+
+`tools/task-cost/pg19/` holds the PostgreSQL 19 image (`docker/postgres/Dockerfile` on `postgres:19.0-alpine3.24` with the same pgvector 0.8.7) and `compose`, which writes `compose.pg19.yaml` at the checkout's root (git ignores it; Compose resolves its build contexts from that directory): compose.yaml with that image for the postgres service, for a fresh e2e stack through `ACE_RS_E2E_COMPOSE`, whose `up --build` builds the image. compose.yaml and the dev stacks were not touched.
+
+```sh
+git apply tools/task-cost/instrumentation.patch && make prebuilt && git apply -R tools/task-cost/instrumentation.patch
+collect() {   # $1 is the set: pg18a, pg19, pg18b
+  tools/task-cost/measure --label $1-j8 --runs 3 --build --slots 8 --jobs 8 --statements
+  tools/task-cost/measure --label $1-big --runs 3 --slots 8 --sample ace-rs/pcap/many_hosts.pcap --statements
+  tools/task-cost/measure --label $1-j8-locks --runs 3 --slots 8 --jobs 8 --statements --locks
+  tools/task-cost/measure --label $1-big-locks --runs 3 --slots 8 --sample ace-rs/pcap/many_hosts.pcap --statements --locks
+}
+ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep && collect pg18a      # PostgreSQL 18.6
+docker compose -p ace-rs-e2e -f compose.yaml --profile e2e down -v
+tools/task-cost/pg19/compose && export ACE_RS_E2E_COMPOSE=compose.pg19.yaml
+ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep && collect pg19       # PostgreSQL 19.0
+tools/task-cost/measure --label pg19-j8-dt1ms --runs 3 --slots 8 --jobs 8 --statements \
+  --pg-set "deadlock_timeout = '1ms'" --pg-set "log_lock_waits = off"                 # for pg_stat_lock
+docker compose -p ace-rs-e2e -f compose.pg19.yaml --profile e2e down -v && unset ACE_RS_E2E_COMPOSE
+ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep && collect pg18b      # PostgreSQL 18.6 again
+```
+
+Three fresh stacks, in the order 18, 19, 18, each made by `tests/e2e/run --only none --keep` from the same instrumented binaries. Each collection is a warm-up run and three kept runs, at `--slots 8` (8 parser and 8 sandbox slots, 16 lookups, 4 scanners). Every kept run had every sample and every task done: 1,104 to 1,132 tasks with the eight samples at once, 1,689 on `many_hosts.pcap`. The `-locks` collections are the same runs again with the samplers, which slow what they watch. Over the nine kept runs of each kind (three sets), ranges:
+
+| | Without samplers | With samplers |
+|---|---|---|
+| Eight at once: `ace compare`'s seconds | 9.6 to 11.4 | 10.4 to 12.1 |
+| Eight at once: Postgres CPU-seconds | 3.6 to 4.0 | 5.4 to 7.8 |
+| `many_hosts.pcap`: `ace compare`'s seconds | 7.3 to 8.1 | 8.4 to 10.9 (9.4 to 10.4 on 19, whose runs all had `pending_above`'s good plan) |
+| `many_hosts.pcap`: Postgres CPU-seconds | 5.5 to 6.2 | 7.8 to 10.2 |
+
+With the eight samples a sampled run was up to 0.7 s slower and Postgres used 1.4 to 4 CPU-seconds more. On `many_hosts.pcap`, where a run is shorter and its roots' lock queues longer, the samplers made a run 20 to 30% slower and cost Postgres 2 to 4 CPU-seconds. So the `-locks` collections are used only for where the time goes, and the collections without samplers for the stages and for 18 against 19. The `many_hosts.pcap` shares below come from runs the samplers slowed by 20 to 30%: they show where the time went in those runs, and with less load on Postgres the lock's queues, and the wait's share, may be shorter. `ace compare`'s seconds move in steps of about 0.25 s (it polls), so a difference under about 0.5 s between two runs isn't resolved.
+
+**An end's handling, split.** Means in ms, which add up to the end handled, with the end's median (range of the three runs' medians). The three figures in a cell are the sets 18, 19 and 18 again:
+
+| Eight samples at once | Parser, declined (690 a set) | Parser, with a result (483) | Lookup (1,809) |
+|---|---|---|---|
+| **The end handled, median** | 6.37 (6.23–6.54); 5.95 (4.75–6.61); 5.68 (4.53–6.87) | 16.87 (15.97–17.68); 15.60 (14.94–16.27); 16.45 (14.16–18.51) | 12.11 (11.56–13.32); 12.25 (12.09–12.61); 12.31 (12.09–12.60) |
+| The end handled, mean | 8.93; 9.54; 9.55 | 19.86; 20.49; 21.39 | 13.34; 13.84; 13.70 |
+| Before the transaction (the lease checked; for a result, its schema, its relationships, its uploads read) | 0.03; 0.04; 0.04 | 2.90; 3.19; 3.40 | 1.67; 1.82; 1.78 |
+| A connection taken from the pool and `BEGIN` | 2.48; 2.29; 2.32 | 2.56; 2.63; 2.82 | 2.72; 2.79; 2.79 |
+| In the transaction, before the lock | 0.10; 0.10; 0.10 | 0.18; 0.20; 0.19 | 0.02; 0.02; 0.02 |
+| **The root's lock statement (its wait)** | **2.61; 2.95; 2.94** | **4.62; 4.26; 4.50** | **5.63; 5.83; 5.63** |
+| Under the lock, to `COMMIT` | 0.94; 0.95; 1.01 | 5.46; 5.59; 5.88 | 2.90; 3.00; 3.08 |
+| `COMMIT` | 0.34; 0.34; 0.35 | 0.43; 0.39; 0.41 | 0.40; 0.36; 0.40 |
+| After the commit (a parser task's scans cancelled, `scans::cancel_for_task`) | 2.42; 2.87; 2.80 | 3.71; 4.23; 4.20 | 0.01; 0.01; 0.01 |
+
+| `many_hosts.pcap` | Parser, declined (774) | Parser, with a result (792) | Lookup (3,189) |
+|---|---|---|---|
+| **The end handled, median** | 21.62 (20.28–24.28); 21.10 (19.80–21.85); 20.92 (20.25–22.06) | 35.18 (33.04–38.48); 36.41 (35.78–38.72); 37.28 (37.00–37.72) | 18.91 (17.25–19.95); 19.39 (19.02–19.77); 19.35 (18.80–20.05) |
+| The end handled, mean | 20.65; 20.02; 20.46 | 47.38; 48.59; 48.28 | 21.91; 23.01; 22.57 |
+| Before the transaction | 0.02; 0.03; 0.03 | 10.66; 11.63; 10.38 | 3.18; 3.61; 3.49 |
+| A connection taken and `BEGIN` | 5.22; 5.23; 5.26 | 6.82; 7.21; 6.85 | 5.25; 5.49; 5.22 |
+| In the transaction, before the lock | 0.08; 0.08; 0.08 | 0.00; 0.00; 0.00 | 0.02; 0.02; 0.02 |
+| **The root's lock statement (its wait)** | **7.11; 7.25; 7.47** | **13.38; 13.95; 14.06** | **10.42; 10.79; 10.72** |
+| Under the lock, to `COMMIT` | 0.94; 0.98; 1.00 | 5.54; 5.82; 5.82 | 2.73; 2.82; 2.78 |
+| `COMMIT` | 0.24; 0.25; 0.25 | 0.33; 0.33; 0.37 | 0.29; 0.28; 0.32 |
+| After the commit | 7.04; 6.19; 6.37 | 10.65; 9.64; 10.81 | 0.01; 0.01; 0.01 |
+
+So the lock statement is 29 to 31% of a declined parser task's end with the samples at once and 34 to 37% on `many_hosts.pcap`, 21 to 29% of a parser task's with a result, and 41 to 48% of a lookup's. Its median is lower than its mean (a declined parser end: 0.66 ms median against 2.61 mean with the samples at once), because many ends find the lock free and some wait behind a queue. A landing takes the root's lock twice, once in `land_ending` and again in `finish_in`, and the second is always free. The lock statement's time also holds a round trip to Postgres, about 0.1 ms, which is what it takes when the lock is free (a sandbox task with a result: 0.10 ms).
+
+**Getting a connection, and the scans after the commit.** These two outside the lock are as large as the lock wait for a declined parser task: 4.9 to 5.2 ms of its 8.9 to 9.6 ms mean with the samples at once (55%), and 11.4 to 12.3 of 20.0 to 20.7 on `many_hosts.pcap` (57 to 59%). A sandbox task's declined end on `many_hosts.pcap` spent 10.2 to 11.4 ms (median) getting a connection and sending `BEGIN`. Postgres spends 0.003 ms a `BEGIN` and 0.007 ms on each of the two scan updates (`pg_stat_statements`). `scans::cancel_for_task` runs on the end of every task of a worker with a module that has scanners, here every parser task, whether or not the task had a scan, and each of its two statements takes a connection from the pool. So the time is in the core, before a statement reaches Postgres. What it is wasn't found. The core has one pool of 10 connections (`DbConfig`'s default) for its ends, leases and loops. The 5 ms samples never saw more than 6 of the core's connections busy at once, which argues against an empty pool but can't see a connection held by the core outside a transaction. The other candidates are the pool's own handing-over and the core's runtime. Stamping the pool's acquire apart from `BEGIN`, with the pool's size and idle count, would tell them apart.
+
+**Where the core's database time went**, from the 5 ms samples of the core's connections, as backend-milliseconds a run (median, range of three runs):
+
+| | Eight at once, 18 / 19 / 18 again | `many_hosts.pcap`, 18 / 19 / 18 again |
+|---|---|---|
+| Every busy sample | 12,775 / 13,005 / 12,515 | 35,495 / 34,545 / 39,215 |
+| **Waiting for the root's lock** | **6,730 (6,165–6,795) 53% / 6,545 (5,940–8,185) 50% / 6,360 (6,055–6,470) 51%** | **26,240 (26,030–26,440) 74% / 25,195 (25,130–26,335) 73% / 29,215 (22,080–30,250) 75%** |
+| Executing a statement | 22% / 20% / 23% | 15% / 15% / 15% |
+| Idle in a transaction, waiting for the core | 18% / 20% / 21% | 8% / 8% / 7% |
+| Reading a statement's parameters from the core (`ClientRead` while active) | 4% / 5% / 4% | 2% / 2% / 2% |
+| Flushing WAL at `COMMIT` (`WalSync`) | 4% / 4% / 4% | 1% / 2% / 1% |
+| Any other lock | 0.2–0.3% | 0.0–0.1% |
+
+`pg_stat_statements` agrees: in every run of the three sets the two root-lock statements took 81 to 83% of all the statements' time in Postgres with the eight samples (5.1 to 5.7 of 6.2 to 7.0 s), and 88 to 89% on `many_hosts.pcap` (16.9 to 19.3 of 19.2 to 21.8 s).
+
+The waits are on the root's row (`analysis.roots`, the `FOR UPDATE` row lock): a waiter at the head of the queue waits on the holder's transaction (`transactionid`, `ShareLock`), and those behind it wait on the tuple (`tuple`, `AccessExclusiveLock`). No other lock type showed in more than a few samples. On PostgreSQL 19 with `deadlock_timeout` lowered to 1 ms for one collection (`pg19-j8-dt1ms`; `pg_stat_lock` counts only waits past it), each run counted 972 to 1,020 tuple waits (3.8 to 3.9 s of waiting) and 612 to 635 transaction waits (2.65 to 2.78 s). The 5 ms samples saw lock waits of up to 34 ms with the samples at once (median 4 to 7 ms a wait seen), and up to 1.4 s on `many_hosts.pcap`.
+
+**What the holder was doing.** For each wait at the head of the queue in the 50 ms `pg_locks` samples, the holder's state (156 to 167 samples a set with the eight at once, 407 to 440 on `many_hosts.pcap`). These are shares of the *contended* hold, the time someone waits behind the lock, not of every hold. With 156 to 167 samples a share is good to about ±4 points (one standard error at 50%), and with 407 to 440 to about ±2. A sample whose holder had gone by the time `pg_blocking_pids` read it names no holder and was dropped: 4 to 9% of a set's samples. A holder is likelier to be gone when its last step is short, its `COMMIT` above all, so the `COMMIT` share leans low.
+
+| The lock's holder was | Eight at once, 18 / 19 / 18 again | `many_hosts.pcap`, 18 / 19 / 18 again |
+|---|---|---|
+| idle in the transaction, waiting for the core's next statement | 40% / 50% / 47% | 28% / 35% / 32% |
+| reading the core's statement (`ClientRead`) | 16% / 16% / 17% | 18% / 18% / 15% |
+| executing a statement | 38% / 30% / 28% | 52% / 44% / 51% |
+| flushing WAL at `COMMIT` | 4% / 4% / 7% | 2% / 3% / 1% |
+| waiting for `NOTIFY`'s lock at `COMMIT` | 1% / 0% / 1% | 0% / 0% / 0% |
+
+No one statement dominates the execution share with the eight samples: the largest are the landing's reads of what became eligible (`SELECT o.id, o.depth FROM analysis.observables ...`, 4 to 7% of the samples), the additions and their results, the queued tasks' insert and the results' insert, each 2 to 5%. On `many_hosts.pcap` one statement stood out in two of the three sets: `tree::pending_above`, which `Orchestrator::take_kept_types` calls under the lock for each file whose path it would settle, 51 times a run. The holder was running it in 16% of the samples on the first 18 stack and 11% on the second, the collections where its plan was bad (below). On 19 it was 1.5%.
+
+**`pending_above`'s plan flips.** On a root still being analyzed, the planner estimates one task row for the root, from statistics gathered before the root existed, and can choose a nested loop whose inner side scans every observable of the root for each running task. `auto_explain` caught it on the first 18 stack: 898 running tasks × 218 observables, 162,000 buffer hits and 23 to 29 ms a call. With the other plan the same call takes 0.6 ms. Its 51 calls a run took 0.6 to 0.8 ms in all six of 18's runs without samplers (`pg18a-big`, `pg18b-big`), 22.6 to 24.0 ms in all three of `pg18a-big-locks`, 0.7 ms then 23.8 and 23.9 ms in `pg18b-big-locks`'s three, and 0.55 to 2.9 ms in 19's six. So on 18 the bad plan was in 5 of 12 runs, and in 5 of the 6 sampled runs against none of the 6 unsampled ones. That points at the samplers, or at what they change (a slower run, more time for autovacuum to analyze the tables mid-run), but the cause is open: one guess is the statistics autovacuum gathers while a root is being analyzed, and it wasn't checked. A bad plan costs about 1.2 s a run under the root's lock. One more statement showed on `many_hosts.pcap`: `hooks::load`'s tasks with no result (`t.state = 'done' ... NOT EXISTS ...`), 4 calls a run, 71 to 82 ms a call on 18 in 11 of its 12 runs (0.56 ms in the twelfth) and 27 to 34 ms on 19 in all six, about 300 ms a run under the lock on 18 and 110 ms on 19. Its plan wasn't looked at. The `auto_explain` capture was one more collection, the last on the first 18 stack, after `pg18a-big-locks`; it isn't among the collections above, and the stack was taken down after it, so no other collection ran with its settings (`measure` now resets what `--pg-set` set when a collection ends):
+
+```sh
+tools/task-cost/measure --label pg18a-big-explain --runs 1 --slots 8 --sample ace-rs/pcap/many_hosts.pcap \
+  --pg-set "session_preload_libraries = 'auto_explain'" --pg-set "auto_explain.log_min_duration = '15ms'" \
+  --pg-set "auto_explain.log_analyze = on" --pg-set "auto_explain.log_timing = off" --pg-set "auto_explain.log_buffers = on"
+docker compose -p ace-rs-e2e -f compose.yaml --profile e2e logs postgres   # the plans
+```
+
+**`NOTIFY` at commit.** Postgres takes one database-wide lock to add to the notify queue at commit, so committers that notify go one at a time. A landing notifies: each result's insert does (`results_notify`, `ace_rs_results`), and so does each task queued (`tasks_notify`, `ace_rs_tasks`, one notification per module a transaction). A declined end mostly doesn't. Its task's update to `done` fires `tasks_notify`, whose function sends nothing for a task that is done. It notifies only when it wakes a held-back task, queues one through eligibility, or completes the pass (`root_completions_notify`). Waits on that lock (`object`) were 3 a run in the 5 ms samples, of 0.2 ms each, 0 to 1% of the holders, and on 19 with `deadlock_timeout` at 1 ms, 1 to 4 waits a run past 1 ms, 1 to 9 ms in all. So `NOTIFY` doesn't serialize the ends here.
+
+**PostgreSQL 19 against 18.** Median (range) of three runs:
+
+| | 18 | 19 | 18 again |
+|---|---|---|---|
+| Eight at once: `ace compare`'s seconds | 11.4 (10.6–11.4) | 11.4 (9.6–11.4) | 11.4 (9.6–11.4) |
+| Eight at once: Postgres, core CPU-seconds | 3.6 (3.6–3.9), 2.4 (2.3–2.5) | 3.7 (3.6–3.9), 2.5 (2.4–2.6) | 3.7 (3.7–4.0), 2.4 (2.3–2.5) |
+| `many_hosts.pcap`: `ace compare`'s seconds | 7.9 (7.3–8.1) | 7.9 (7.8–7.9) | 8.1 (7.9–8.1) |
+| `many_hosts.pcap`: Postgres, core CPU-seconds | 5.8 (5.5–6.2), 2.8 (2.8–3.0) | 5.7 (5.7–5.7), 3.1 (3.1–3.1) | 6.0 (5.8–6.1), 3.0 (2.9–3.1) |
+| Eight at once, parser declined: the end handled, median (range of runs' medians) | 6.37 (6.23–6.54) | 5.95 (4.75–6.61) | 5.68 (4.53–6.87) |
+| `many_hosts.pcap`, lookup: the end handled | 18.91 (17.25–19.95) | 19.39 (19.02–19.77) | 19.35 (18.80–20.05) |
+| The root's lock wait, share of the core's busy samples | 53%, 74% | 50%, 73% | 51%, 75% |
+
+Every figure for 19 lies within or beside the range of the two 18 sets, in every class and stage of the tables above. The one statement that moved in every run is `hooks::load`'s (below). What 19 changes that could have mattered:
+
+- *Foreign-key checks are faster.* An end's inserts check foreign keys (`queue.tasks` to `analysis.observables`, the results' and additions' to theirs). Their means didn't move: the results' insert 0.148, 0.141 and 0.160 ms with the eight samples, the tasks' 0.065, 0.064 and 0.069, the observables' 0.084, 0.080 and 0.090. The check is a small part of a 0.05 to 0.15 ms insert.
+- *`NOTIFY` wakes only the backends listening on its channel.* `NOTIFY` wasn't a cost on 18 (above), so there was nothing for this to save.
+- *`pg_stat_lock`* counts waits per lock type, but only those that outlast `deadlock_timeout` (1 s by default). At the default it counted no wait in any run. At 1 ms it gave the counts above, which agree with the samples. 19 also turns `log_lock_waits` on by default, which logs each wait past `deadlock_timeout`.
+- *Autovacuum's new scoring and parallel workers.* Not measured directly. `pending_above`'s bad plan didn't appear in 19's six runs and did in five of 18's twelve, all of them sampled runs. That is one 19 stack, too few to credit 19 with it, and the plan's cause is open (above).
+- *`hooks::load`'s tasks with no result* took 27 to 34 ms a call on 19 against 71 to 82 on 18, in every `many_hosts.pcap` run. Which change in 19 that is wasn't looked into. At 4 calls a run it is about 0.2 s of lock hold a run, which no run's wall time showed beyond the spread.
+
+**The tests on 19.** `make test`'s database parts were run against a PostgreSQL 19.0 server from the same image (a throwaway container on the dev stack's network, its data on a tmpfs), through `ACE_RS_DATABASE_URL` in the dev container. `cargo nextest run --workspace --locked --no-fail-fast` passed: 3,020 tests run, 3,020 passed, 38 skipped, with `TestDb`'s template migrated on 19 (all 97 migrations). The doctests reported no failure. `tools/sqlx-check` applied every migration and then failed on one query's offline data: `ace_service::svs`'s runs with their tests' names (`LEFT JOIN svs.catalog_tests`, `.sqlx/query-e9c99bfe...json`). 19 describes the left-joined `t.name` as nullable, which is right, where 18 said it isn't. The query already marks the column `name?`, so the Rust type is `Option` either way and the code doesn't change. Only the checked-in data does, and it can match one server's answer at a time. The e2e stack on 19 started, migrated, and passed `--only none`. Its comparison wasn't run.
+
+**What these numbers include.** The instrumented build, as for the other sections. The stamps are the core's realtime clock in one process. "A connection taken and `BEGIN`" includes the pool's handing-over, its check of the connection (sqlx pings a connection before handing it out), `BEGIN`'s round trip and any wait for the core's runtime to poll the task again. "The root's lock statement" includes one round trip. "Under the lock" includes every statement and the core's own work between them, and it ends when `COMMIT` is sent; `COMMIT` is its round trip, the WAL flush and `NOTIFY`'s lock. Samples are of `pg_stat_activity` in the postgres container, from connections named `ace`. `ace compare`'s own connections carry that name too, and its reads are in "executing" and "idle". A wait shorter than 5 ms is mostly missed by the samples and counted by the stamps. The stacks' databases held each collection's roots on top of the last, and each stack started empty. `pg_stat_statements` was loaded for every collection, so its own overhead is in every run alike. Not measured: 4 slots, the sandbox pool's tasks with a result (6 a run on `many_hosts.pcap`, 18 with the eight), the bad plan's cause beyond `auto_explain`'s one capture, and production-sized roots or rulesets.
+
+### What upgrading to PostgreSQL 19 would take
+
+It buys no speed in these runs. The owner decided to upgrade anyway (#28).
+
+- **The image.** `docker/postgres/Dockerfile`'s `FROM postgres:19.0-alpine3.24` (`tools/task-cost/pg19/Dockerfile` is that change), and compose.yaml's two `ace-rs-postgres:18.6-pgvector0.8.7` tags and its comment about `/var/lib/postgresql/18/`. pgvector 0.8.7 builds and loads on 19 (migration 0061 creates the extension on a new database), and `pg_stat_statements` is in the image.
+- **The dev stacks' data.** The volume is mounted at `/var/lib/postgresql`, and 19's image keeps its data in `/var/lib/postgresql/19/docker`, beside 18's. A 19 container on an existing volume starts a new, empty cluster and leaves 18's in place. Moving the data is either a dump and restore (`pg_dumpall` from the 18 container, `psql` into the 19 one), which suits dev data, or `pg_upgrade --link` from an image with both servers and pgvector built for each, which is faster on a large database. Each dev stack does this once: ace-rs's `ace-rs_postgres-data` and the site's own. The site's stack builds the same image through its Compose file, and `make stack-check` there fails until its postgres service follows ace-rs's. ace3's databases are MySQL and aren't involved.
+- **The checks**, with no CI: `make test` against a 19 server (nextest and the doctests pass; `tools/sqlx-check` needs `.sqlx` prepared again, below), `make e2e` on a 19 stack (only the stack's start was run here, `--only none`; the comparison wasn't), `bin/check-coexistence`, and the site's `make test` and `make stack-check`.
+- **Code changes found:** none in the code. `.sqlx/query-e9c99bfe...json` is prepared again on 19 (`cargo sqlx prepare --workspace`), which changes its last column's `nullable` from false to true. From then on `make check` passes against 19 and fails against 18, so the dev stacks move together with that commit. 19's own notes list nothing else ace-rs uses: no catalog column it reads was renamed, `standard_conforming_strings` is already on, and it doesn't use MD5 passwords, RADIUS or `json_array()`.
+
+### Cuts to the core's end handling, ranked
+
+Ranked by the share of an end each could remove, from the stamps' means above (eight samples at once, and `many_hosts.pcap`). Nothing here was built.
+
+1. **The scan statements after every parser task's end** (`scans::cancel_for_task`): 2.4 to 2.9 ms of a declined parser end's 8.9 to 9.6 ms (27 to 30%) with the samples at once, 6.2 to 7.0 of 20.0 to 20.7 ms (31 to 34%) on `many_hosts.pcap`, and 3.7 to 10.8 ms of an end with a result. Postgres spends 0.014 ms on them. *The cut:* run the two updates only when the task has a scan, or run them as one statement inside the end's own transaction. *Saves* that latency on each parser end, and two connections taken from the pool. *Risk:* low. A task whose scan was queued or running must still have it cancelled, and inside the transaction it would roll back with the end. *Verify:* "after the last commit" for parser tasks falls to the lookups' 0.01 ms, and `tests/e2e/run --only scanners` and `scans::` pass.
+2. **Getting a connection and `BEGIN`**: 2.3 to 2.8 ms of every end's mean with the samples at once (25 to 28% of a declined parser task's), 5.2 to 7.2 ms on `many_hosts.pcap`, and 10 to 11 ms at the median for a declined sandbox task there. Postgres spends 0.003 ms on `BEGIN`. *First, find it:* stamp the pool's acquire apart from `BEGIN` and log the pool's size and idle count at each, then try `max_connections` above 10 and the pool's check before handing out a connection turned off, one at a time. *Saves* up to that share if it is the pool. *Costs* more Postgres backends, each a few MB. *Verify:* the stage falls, and Postgres's CPU and the lock wait don't rise.
+3. **The lock held for the core's turns.** The lock wait (21 to 48% of an end) shrinks only if each holder keeps the lock for less time. While another end waits for the lock, its holder is waiting for the core's next statement, idle in the transaction or reading it, in 56 to 66% of the samples with the eight at once (about ±4 points) and 46 to 53% on `many_hosts.pcap` (±2). That is the share of the contended hold, the hold someone waits behind; an uncontended hold wasn't sampled. A landing runs its statements one round trip at a time, and the core works between them. *The cut:* fewer round trips under the lock, by sending a landing's fixed writes together (one statement with CTEs, or a function), and reads that don't depend on the locked state done before the lock is taken. *Saves* up to that share of the contended hold, which the waiting ends wait out, so the lock wait would fall by up to about as much. A landing holds the lock 2.9 to 5.9 ms (mean). *Risk:* the eligibility decisions read under the lock now; a read moved out must not decide on state another end changes. It is the largest change of these. *Verify:* "under the lock, to COMMIT" falls for lookups and parser tasks with a result, the lock statement's mean falls in all classes, and the e2e comparison's report is unchanged.
+4. **`pending_above`'s plan** on large roots: 1.2 s a run under the lock on `many_hosts.pcap` when the bad plan is chosen, 11 to 16% of the holders' samples in those sets, and 0 when it isn't. *The cut:* write it so the observable is looked up by `(root_id, id)` for each running task (an `EXISTS` on the observable inside, or the depth kept on the task), so no plan scans the root's observables per task. *Risk:* low; the statement's answer doesn't change. *Verify:* `measure --analyze`'s per-run means for it stay under a few ms in every run, sampled and not, across three fresh stacks, and `auto_explain` (`--pg-set`, as in this section) shows no call over a few ms. `hooks::load`'s statement for tasks with no result (300 ms a run on `many_hosts.pcap`) should be checked the same way.
+5. **Ends of one root in one transaction.** A queue in the core per root, whose ends commit together under one lock and one `COMMIT`, would turn the lock queue into one holder's work. *Saves* the hand-overs between waiters and one WAL flush per end (the flush is 2 to 7% of the hold, `COMMIT` 0.24 to 0.43 ms an end). *Costs* an end's answer waits for the batch, and one end that fails must not fail the others (a savepoint each). It is more code than 1 to 4, and 3 takes most of the same time. *Verify:* as for 3, and the hold per end, from "under the lock" over the ends in a batch.
+6. **`synchronous_commit = off` for an end's transaction.** *Saves* the WAL flush under the lock: the 2 to 7% of the holders' samples, about 0.2 ms an end. *Risk:* a crash of Postgres loses ends it had already answered. Their tasks come back when their leases run out and run again, so nothing is lost but the work. That weakens what an answered end means. Not recommended for this little.
+
+Not a cut: `NOTIFY` (under 1%), and PostgreSQL 19.
+
 ## Ranked, and what could be cut
 
 The ranking is by the mean share of a declined parser task's 11.11 ms, the most common task that runs a process. Containment itself is 0.10 ms and stays.
@@ -609,7 +769,7 @@ The ranking is by the mean share of a declined parser task's 11.11 ms, the most 
 
 ## What else the numbers include
 
-- **One slot a pool.** Each pool runs one task at a time, but the three pools run together, so ends of the same root contend for the root's lock. That contention is in "the end handled", and more slots would make it larger. A wait for a lock and work under one can't be told apart in these stamps.
+- **One slot a pool.** Each pool runs one task at a time, but the three pools run together, so ends of the same root contend for the root's lock. That contention is in "the end handled", and more slots would make it larger. A wait for a lock and work under one can't be told apart in these stamps; the #27 section's stamps split them.
 - **Small roots.** The eight samples make about 140 tasks each. Anything that reads the whole root, such as the lease's tree for lure and `hooks::load`, would cost more on a production alert.
 - **The realtime clock.** The stages are differences between realtime stamps taken in different containers. An NTP adjustment during a run would show as a negative or inflated stage. None was negative, and the means add up to the measured total within 0.01 ms.
 - **Release binaries from the dev container**, built with mold, as the stack's prebuilt images use. The loader script ran in the pool's image from HEAD, not in the stack.
@@ -621,7 +781,7 @@ The ranking is by the mean share of a declined parser task's 11.11 ms, the most 
 
 - The stages at more than one slot, except #23's and #24's runs at 8 (*The slot given back before the end (#23, dropped)*, *Task processes started ahead of their tasks (#24, dropped)*), which show the end's handling in the core growing with the slots. `lease.md`'s batching changes the claim's share, and lock contention changes the end's.
 - A production ruleset or a production-sized alert.
-- How long a skipped end waits for the root's lock, separately from the work done under it (#27).
+- How long a skipped end waits for the root's lock, separately from the work done under it, at one slot. At 8 slots it is split in *The core's end handling at 8 slots, and PostgreSQL 19 (#27)*.
 - What makes the in-stack start about 1.1 to 1.5 ms longer than the same start alone (*The loader, measured alone*).
 - The fork server: the estimate above is from these stages, not from a build. The pre-spawned process was built and measured for #24, and dropped. The packed-relocation and non-PIE builds were measured for #21.
 - The x86-64 build, whose loader and relocations differ.

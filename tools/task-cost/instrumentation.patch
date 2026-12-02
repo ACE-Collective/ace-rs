@@ -23,7 +23,7 @@ index 9e72bbd6..3c626c2f 100644
          // contained: they watch the types file after, or not at all
          let contained = self.lookup_pools.iter().any(|p| p.name == pool)
 diff --git a/crates/ace-core/src/api.rs b/crates/ace-core/src/api.rs
-index a24517bd..4b6e8101 100644
+index a24517bd..1858e038 100644
 --- a/crates/ace-core/src/api.rs
 +++ b/crates/ace-core/src/api.rs
 @@ -1058,6 +1058,8 @@ impl Api {
@@ -35,16 +35,17 @@ index a24517bd..4b6e8101 100644
                  "a claimed task"
              );
              match decided {
-@@ -2526,7 +2528,16 @@ async fn end(
+@@ -2526,7 +2528,17 @@ async fn end(
          Err(e) => return Err(Failure::BadRequest(e.body_text())),
      };
      let span = request_span("end", Some(id), &headers);
 -    end_in(api, id, headers, end).instrument(span).await
 +    let entered = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
-+    let answered = end_in(api, id, headers, end).instrument(span).await;
++    let (answered, marks) = crate::taskcost::scope(end_in(api, id, headers, end).instrument(span)).await;
 +    tracing::debug!(
 +        target: LEASE_TIMING,
 +        task = id,
++        marks = %marks,
 +        entered_at = entered,
 +        left_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64),
 +        "taskcost end"
@@ -53,6 +54,136 @@ index a24517bd..4b6e8101 100644
  }
  
  async fn end_in(
+diff --git a/crates/ace-core/src/db.rs b/crates/ace-core/src/db.rs
+index 8c133cce..778a17c9 100644
+--- a/crates/ace-core/src/db.rs
++++ b/crates/ace-core/src/db.rs
+@@ -263,6 +263,7 @@ impl Db {
+     {
+         let mut attempt = 1;
+         loop {
++            crate::taskcost::mark("begin");
+             let mut tx: Tx<'a> = Tx {
+                 inner: self
+                     .pool
+@@ -272,11 +273,17 @@ impl Db {
+                 committed: Vec::new(),
+                 outer: None,
+             };
++            crate::taskcost::mark("begun");
+             let error = match body(&mut tx).await {
+-                Ok(value) => match tx.commit().await {
+-                    Ok(()) => return Ok(value),
+-                    Err(e) => E::from(e),
+-                },
++                Ok(value) => {
++                    crate::taskcost::mark("commit");
++                    let committed = tx.commit().await;
++                    crate::taskcost::mark("committed");
++                    match committed {
++                        Ok(()) => return Ok(value),
++                        Err(e) => E::from(e),
++                    }
++                }
+                 Err(e) => {
+                     if let Err(rollback) = tx.rollback().await {
+                         tracing::warn!("rolling back a failed transaction failed: {rollback}");
+diff --git a/crates/ace-core/src/lib.rs b/crates/ace-core/src/lib.rs
+index f98c313e..1dbf1a60 100644
+--- a/crates/ace-core/src/lib.rs
++++ b/crates/ace-core/src/lib.rs
+@@ -43,6 +43,7 @@ pub mod scheduler;
+ pub mod submit;
+ pub mod svs;
+ pub mod takes;
++pub mod taskcost;
+ #[cfg(any(test, feature = "testing"))]
+ pub mod testing;
+ pub mod tree;
+diff --git a/crates/ace-core/src/orchestrator.rs b/crates/ace-core/src/orchestrator.rs
+index 6cb2e89a..4d1c8c65 100644
+--- a/crates/ace-core/src/orchestrator.rs
++++ b/crates/ace-core/src/orchestrator.rs
+@@ -1958,6 +1958,7 @@ struct Locked {
+ 
+ /// Locks the root's row until the transaction ends and returns its mode.
+ async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<Locked, OrchestratorError> {
++    crate::taskcost::mark("lock");
+     let row = sqlx::query!(
+         "SELECT analysis_mode, cancelled_at FROM analysis.roots WHERE id = $1 FOR UPDATE",
+         root,
+@@ -1965,6 +1966,7 @@ async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<Locked, OrchestratorEr
+     .fetch_optional(tx.conn())
+     .await?
+     .ok_or(OrchestratorError::NoRoot(root))?;
++    crate::taskcost::mark("locked");
+     Ok(Locked {
+         mode: row.analysis_mode,
+         cancelled: row.cancelled_at.is_some(),
+diff --git a/crates/ace-core/src/queue.rs b/crates/ace-core/src/queue.rs
+index 79dbfa8b..280bf953 100644
+--- a/crates/ace-core/src/queue.rs
++++ b/crates/ace-core/src/queue.rs
+@@ -160,12 +160,15 @@ pub async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<(), QueueError> {
+ /// statement, `lock_root`'s, which a task's end and its delay read the pass from to record its run
+ /// (`Worker::finish_in`).
+ async fn lock_root_in_pass(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>, QueueError> {
+-    Ok(sqlx::query_scalar!(
++    crate::taskcost::mark("lock");
++    let pass = sqlx::query_scalar!(
+         "SELECT pass FROM analysis.roots WHERE id = $1 FOR UPDATE",
+         root
+     )
+     .fetch_optional(tx.conn())
+-    .await?)
++    .await?;
++    crate::taskcost::mark("locked");
++    Ok(pass)
+ }
+ 
+ /// Starts a new analysis pass if the root's last one completed, as when tasks are queued on an
+diff --git a/crates/ace-core/src/taskcost.rs b/crates/ace-core/src/taskcost.rs
+new file mode 100644
+index 00000000..67ef1d6b
+--- /dev/null
++++ b/crates/ace-core/src/taskcost.rs
+@@ -0,0 +1,36 @@
++//! Temporary stamps for tools/task-cost (#27): where a task's end waits in the core. Not for a commit.
++
++use std::cell::RefCell;
++
++tokio::task_local! {
++    static MARKS: RefCell<Vec<(&'static str, u64)>>;
++}
++
++pub fn realtime_us() -> u64 {
++    std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map_or(0, |d| d.as_micros() as u64)
++}
++
++/// Stamps `name` on the end being handled, if this runs inside one (`scope`).
++pub fn mark(name: &'static str) {
++    let now = realtime_us();
++    // outside an end's scope there is nothing to stamp
++    let _ignored = MARKS.try_with(|marks| marks.borrow_mut().push((name, now)));
++}
++
++/// Runs `body` with stamps on, and returns its output with the stamps as `name:us,...`.
++pub async fn scope<F: std::future::Future>(body: F) -> (F::Output, String) {
++    let (out, marks) = MARKS
++        .scope(RefCell::new(Vec::new()), async move {
++            let out = body.await;
++            (out, MARKS.with(|m| m.take()))
++        })
++        .await;
++    let text = marks
++        .iter()
++        .map(|(name, us)| format!("{name}:{us}"))
++        .collect::<Vec<_>>()
++        .join(",");
++    (out, text)
++}
 diff --git a/crates/ace-pool/src/containment.rs b/crates/ace-pool/src/containment.rs
 index f602c1b0..a6048d19 100644
 --- a/crates/ace-pool/src/containment.rs

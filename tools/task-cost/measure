@@ -42,6 +42,12 @@ counts (16 lookups, 4 scanners), and the log filter it needs, whatever the calle
 says. It refuses to run when a pool container's ACE_RS_CONCURRENCY isn't what it set, and stops at a
 run with a failed or absent sample or a task not done. --jobs J has `ace compare` run J samples at
 once.
+
+For #27 (docs/measurements/task-cost.md, *The core's end handling at 8 slots*): --statements loads
+pg_stat_statements and keeps each run's statements (and pg_stat_lock on PostgreSQL 19), --locks
+samples pg_stat_activity each 5 ms and the locks not granted each 50 ms during each run, and
+--pg-set sets a server variable for the collection and resets it when the collection ends. The instrumented core's `marks` on its end
+event split the end's handling into its `end: ...` lines.
 """
 
 import argparse
@@ -98,6 +104,109 @@ def cpu_usage(run):
     return usage
 
 
+PSQL = 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -X -q -At -F "\t" -v ON_ERROR_STOP=0'
+# #27: every backend that isn't idle, each 5 ms; its state, what it waits on, how long its statement
+# and its transaction have run, and the statement
+ACTIVITY = r"""SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, pid, application_name, state,
+       coalesce(wait_event_type, ''), coalesce(wait_event, ''),
+       (extract(epoch FROM clock_timestamp() - query_start) * 1e6)::bigint,
+       coalesce((extract(epoch FROM clock_timestamp() - xact_start) * 1e6)::bigint, -1),
+       regexp_replace(left(query, 160), '\s+', ' ', 'g')
+FROM pg_stat_activity
+WHERE backend_type = 'client backend'
+  AND ((state <> 'idle' AND application_name NOT LIKE 'taskcost%') OR pid = pg_backend_pid())
+\watch i=0.005
+"""
+# #27: each lock not granted, each 50 ms (pg_locks takes every lock partition, so not as often): its
+# type and mode, the waiting statement and how long it has run, and what holds it up
+LOCKS = r"""SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, l.pid, l.locktype, l.mode,
+       coalesce(l.relation::regclass::text, ''), coalesce(l.classid::text, ''), coalesce(l.objid::text, ''),
+       coalesce(a.wait_event, ''), (extract(epoch FROM clock_timestamp() - a.query_start) * 1e6)::bigint,
+       regexp_replace(left(a.query, 160), '\s+', ' ', 'g'),
+       coalesce((SELECT string_agg(b.state || ' ' || coalesce(b.wait_event, '-') || ' '
+                                    || regexp_replace(left(b.query, 80), '\s+', ' ', 'g'), ' | ')
+                 FROM pg_stat_activity b WHERE b.pid = ANY (pg_blocking_pids(l.pid))), '')
+FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+WHERE NOT l.granted AND a.application_name NOT LIKE 'taskcost%'
+\watch i=0.05
+"""
+
+
+def start_sampler(run, name, query, path):
+    """A psql in the postgres container that runs `query` until `stop_samplers`."""
+    out = open(path, "w")
+    err = open(path.with_suffix(".err"), "w")
+    proc = subprocess.Popen(
+        [*run.COMPOSE, "exec", "-T", "-e", f"PGAPPNAME=taskcost_{name}", "postgres", "sh", "-c", PSQL],
+        env=run.ENV, cwd=run.COMPOSE_FILE.parent, stdin=subprocess.PIPE, stdout=out,
+        stderr=err, text=True,
+    )
+    proc.stdin.write(query)
+    proc.stdin.flush()
+    return proc, out, err, path
+
+
+# what a sampler's psql says when stop_samplers ends it, which isn't an error of the sampling
+SAMPLER_STOPPED = re.compile(r"terminating connection due to administrator command|server closed "
+                             r"the connection|connection to server was lost|no connection to the "
+                             r"server|This probably means the server terminated|before or while "
+                             r"processing the request")
+
+
+def stop_samplers(run, samplers):
+    run.sql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE application_name LIKE 'taskcost%'")
+    for proc, out, err, path in samplers:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        out.close()
+        err.close()
+        errors = [line for line in path.with_suffix(".err").read_text().splitlines()
+                  if line.strip() and not SAMPLER_STOPPED.search(line)]
+        rows = sum(1 for line in path.read_text().splitlines() if "\t" in line)
+        if errors or not rows:
+            raise SystemExit(f"task-cost: the {path.stem} sampler failed ({rows} rows): "
+                             + " / ".join(errors[:3]) + f"; see {path.with_suffix('.err')}")
+
+
+def load_statements(run):
+    """pg_stat_statements loaded in the stack's Postgres, which restarts it the first time; the core
+    and the pools are recreated after this anyway."""
+    loaded = run.sql("SHOW shared_preload_libraries")
+    if not loaded or "pg_stat_statements" not in loaded[0][0]:
+        run.sql("ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'")
+        run.compose("restart", "postgres")
+        run.compose("up", "-d", "--wait", "postgres")
+    run.sql("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+
+
+def server_version(run):
+    return int(run.sql("SHOW server_version_num")[0][0])
+
+
+def reset_statistics(run, version):
+    run.sql("SELECT pg_stat_statements_reset()")
+    if version >= 190000:
+        run.sql("SELECT pg_stat_reset_shared('lock')")
+
+
+def save_statistics(run, version, report):
+    rows = run.sql(
+        r"""SELECT calls, total_exec_time, mean_exec_time, stddev_exec_time, min_exec_time,
+                   max_exec_time, rows, regexp_replace(left(query, 300), '\s+', ' ', 'g')
+            FROM pg_stat_statements WHERE query NOT LIKE '%pg_stat_%' AND dbid =
+                 (SELECT oid FROM pg_database WHERE datname = current_database())
+            ORDER BY total_exec_time DESC LIMIT 300"""
+    )
+    (report / "statements.tsv").write_text("\n".join("\t".join(r) for r in rows) + "\n")
+    if version >= 190000:
+        rows = run.sql("SELECT * FROM pg_stat_lock")
+        (report / "pg_stat_lock.tsv").write_text("\n".join("\t".join(r) for r in rows) + "\n")
+
+
 # this harness's slots for the pools --slots leaves alone: compose.yaml's defaults when it was
 # written, set here so a change there doesn't change a collection unseen
 OTHER_SLOTS = {"lookups": 16, "scanners": 4}
@@ -128,6 +237,46 @@ def collect(args, out):
         # the images from make prebuilt's binaries, as tests/e2e/run's own build makes them
         run.ENV["ACE_RS_PREBUILT"] = "target/prebuilt"
         run.compose("build", "ace", *POOLS, "scanners")
+    if args.statements:
+        load_statements(run)
+    version = server_version(run)
+    # what ALTER SYSTEM set before this collection, which it would otherwise inherit unseen
+    inherited = {name: value for name, value in server_settings(run).items()
+                 if name != "shared_preload_libraries"}
+    if inherited:
+        print("task-cost: WARNING: the stack's Postgres has settings an earlier ALTER SYSTEM made, "
+              "which this collection runs with: "
+              + ", ".join(f"{k} = {v}" for k, v in sorted(inherited.items())), file=sys.stderr)
+    names = []
+    try:
+        for setting in args.pg_set or []:
+            names.append(setting.split("=", 1)[0].strip())
+            run.sql(f"ALTER SYSTEM SET {setting}")
+        if names:
+            run.sql("SELECT pg_reload_conf()")
+        collect_runs(args, out, run, samples, expected, version, server_settings(run))
+    finally:
+        # --pg-set is for this collection alone
+        for name in names:
+            run.sql(f"ALTER SYSTEM RESET {name}")
+        if names:
+            run.sql("SELECT pg_reload_conf()")
+
+
+def server_settings(run):
+    """The settings ALTER SYSTEM made (postgresql.auto.conf), by name."""
+    # the file's own entries, the last of each name: a custom variable such as auto_explain.*
+    # is missing from pg_settings while its module isn't loaded, but is in the file
+    rows = run.sql("SELECT DISTINCT ON (name) name, setting FROM pg_file_settings "
+                   "WHERE sourcefile LIKE '%postgresql.auto.conf' ORDER BY name, seqno DESC")
+    settings = {row[0]: row[1] for row in rows if len(row) == 2}
+    # where the server knows the name, the value it runs with
+    rows = run.sql("SELECT name, setting FROM pg_settings WHERE sourcefile LIKE '%postgresql.auto.conf'")
+    settings.update({row[0]: row[1] for row in rows if len(row) == 2})
+    return settings
+
+
+def collect_runs(args, out, run, samples, expected, version, settings):
     run.compose("up", "-d", "--wait", "--force-recreate", "ace", *POOLS, "scanners")
     for service in [*POOLS, "scanners"]:
         slots = run.compose("exec", "-T", service, "printenv", "ACE_RS_CONCURRENCY",
@@ -151,6 +300,12 @@ def collect(args, out):
         # a few seconds early, so a line logged as the run starts isn't missed; lines of other runs
         # are dropped later, since only this run's tasks are read
         since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+        if args.statements:
+            reset_statistics(run, version)
+        samplers = []
+        if args.locks:
+            samplers = [start_sampler(run, "activity", ACTIVITY, report / "activity.tsv"),
+                        start_sampler(run, "locks", LOCKS, report / "locks.tsv")]
         before = cpu_usage(run)
         command = [
             "run", "--rm", "--no-deps", "--user", f"{os.getuid()}:{os.getgid()}",
@@ -167,6 +322,10 @@ def collect(args, out):
         run.compose(*command, check=False, capture=True)
         wall = time.time() - started
         after = cpu_usage(run)
+        if samplers:
+            stop_samplers(run, samplers)
+        if args.statements:
+            save_statistics(run, version, report)
         # the last lines reach the logs a moment after the run
         time.sleep(2)
         logs = []
@@ -193,7 +352,8 @@ def collect(args, out):
         (report / "run.json").write_text(json.dumps({
             "wall": wall, "seconds": result.get("seconds"), "samples": len(roots),
             "failed": len(result.get("failed", [])),
-            "cpu": {s: after[s] - before[s] for s in SERVICES},
+            "cpu": {s: after[s] - before[s] for s in SERVICES}, "server_version": version,
+            "server_settings": settings, "sampled": bool(samplers),
         }, indent=1))
         print(f"run {number}: {len(roots)} samples, {len(rows)} tasks, "
               f"{result.get('seconds', wall):.1f}s", flush=True)
@@ -405,6 +565,287 @@ def stages_of(tid, task, claimed, answered, supervisor, process, in_process, end
     return s
 
 
+def end_split(end):
+    """#27: the core's end handling split at its stamps (instrumentation.patch's `marks` on `taskcost
+    end`): before the first transaction, the connection taken and BEGIN, then in the transaction
+    that takes the root's lock first, what comes before the lock, the lock statement, the work under
+    it to COMMIT, COMMIT, and what follows the last commit."""
+    if not end or "marks" not in end:
+        return {}
+    try:
+        marks = [(n, int(u)) for n, u in (p.split(":") for p in end["marks"].split(",") if ":" in p)]
+        entered, left = int(end["entered_at"]), int(end["left_at"])
+        names = [n for n, _ in marks]
+        out = {}
+        begins = [i for i, (n, _) in enumerate(marks) if n == "begin"]
+        if not begins:
+            out["end: with no transaction"] = (left - entered) / 1e3
+            return out
+        out["end: before the first transaction"] = (marks[begins[0]][1] - entered) / 1e3
+        out["end: connection taken and BEGIN, every transaction"] = sum(
+            marks[i + 1][1] - marks[i][1] for i in begins
+            if i + 1 < len(marks) and marks[i + 1][0] == "begun") / 1e3
+        lock = next((i for i, (n, _) in enumerate(marks) if n == "lock"), None)
+        if lock is not None:
+            begin = max(i for i in begins if i < lock)
+            locked = next(i for i in range(lock, len(marks)) if marks[i][0] == "locked")
+            commit = next(i for i in range(locked, len(marks)) if marks[i][0] == "commit")
+            out["end: in it, before the root's lock"] = (marks[lock][1] - marks[begin + 1][1]) / 1e3
+            out["end: the root's lock statement"] = (marks[locked][1] - marks[lock][1]) / 1e3
+            out["end: under the lock, to COMMIT"] = (marks[commit][1] - marks[locked][1]) / 1e3
+            if commit + 1 < len(marks) and marks[commit + 1][0] == "committed":
+                out["end: COMMIT"] = (marks[commit + 1][1] - marks[commit][1]) / 1e3
+        committed = [u for n, u in marks if n == "committed"]
+        if committed:
+            out["end: after the last commit"] = (left - committed[-1]) / 1e3
+        out["end: transactions"] = len(begins)
+        out["end: lock statements"] = names.count("lock")
+        return out
+    except (StopIteration, ValueError):
+        return {}
+
+
+def query_class(query):
+    if query.startswith("SELECT pass FROM analysis.roots"):
+        return "root lock (an end: SELECT pass ... FOR UPDATE)"
+    if query.startswith("SELECT analysis_mode, cancelled_at FROM analysis.roots"):
+        return "root lock (a landing: SELECT analysis_mode ... FOR UPDATE)"
+    return query[:90]
+
+
+def analyze_samples(runs):
+    """#27: what the samplers saw, over the kept runs."""
+    have = [r for r in runs if (r / "activity.tsv").exists()]
+    if not have:
+        return
+    print("\n== backends sampled from pg_stat_activity (each 5 ms asked): samples a run, median "
+          "(range), and as backend-ms at the measured interval")
+    per_run, episodes, intervals = [], {}, []
+    for run_dir in have:
+        counts, ticks = {}, []
+        seen = {}
+        for line in (run_dir / "activity.tsv").read_text().splitlines():
+            f = line.split("\t")
+            if len(f) != 9:
+                continue
+            ts, pid, app, state, wtype, wevent, since_q, since_x, query = f
+            if app.startswith("taskcost"):
+                ticks.append(int(ts))
+                continue
+            key = (app, state, f"{wtype}:{wevent}" if wtype else "on CPU or in the network",
+                   query_class(query) if state == "active" else "after: " + query_class(query))
+            counts[key] = counts.get(key, 0) + 1
+            if wtype == "Lock":
+                start = (int(ts) - int(since_q)) // 100
+                ep = (pid, start, wevent, query_class(query))
+                seen[ep] = max(seen.get(ep, 0), int(since_q))
+        for (pid, start, wevent, cls), us in seen.items():
+            episodes.setdefault((wevent, cls), []).append(us / 1e3)
+        ticks.sort()
+        interval = (ticks[-1] - ticks[0]) / (len(ticks) - 1) / 1e3 if len(ticks) > 1 else 0
+        intervals.append(interval)
+        per_run.append(counts)
+    print("  measured interval, ms: " + ", ".join(f"{i:.2f}" for i in intervals))
+    keys = {k for c in per_run for k in c}
+    rows = []
+    for key in keys:
+        values = [c.get(key, 0) for c in per_run]
+        rows.append((statistics.median(values), values, key))
+    rows.sort(key=lambda r: -r[0])
+    interval = statistics.median(intervals) if intervals else 0
+    for median, values, (app, state, wait, cls) in rows[:40]:
+        print(f"  {median:7.0f} ({min(values)} to {max(values)})  ~{median * interval:7.0f} ms  "
+              f"{app:6} {state:20} {wait:26} {cls}")
+    print("\n== lock waits seen in pg_stat_activity: one per statement waiting, its longest sampled "
+          "wait, ms (a lower bound: a wait shorter than the interval is mostly missed)")
+    for (wevent, cls), waits in sorted(episodes.items(), key=lambda kv: -sum(kv[1])):
+        waits.sort()
+        print(f"  {wevent:14} {cls:62} n {len(waits):5}  median {statistics.median(waits):7.2f}  "
+              f"p90 {waits[int(len(waits) * 0.9)]:7.2f}  max {waits[-1]:7.2f}  sum {sum(waits):8.0f}")
+    print("\n== locks not granted, from pg_locks each 50 ms: samples a run, median (range)")
+    per_run = []
+    for run_dir in have:
+        counts = {}
+        path = run_dir / "locks.tsv"
+        for line in path.read_text().splitlines() if path.exists() else []:
+            f = line.split("\t")
+            if len(f) != 11:
+                continue
+            _, _, locktype, mode, relation, classid, objid, wevent, _, query, blockers = f
+            what = relation or (f"class {classid} object {objid}" if classid else "")
+            blocked_by = " | ".join(sorted({query_class(b.split(" ", 2)[-1]) if b.startswith("active")
+                                            else b.split(" ", 1)[0] + " in transaction"
+                                            if "transaction" in b else b[:60]
+                                            for b in blockers.split(" | ") if b}))
+            key = (locktype, mode, what, query_class(query), blocked_by)
+            counts[key] = counts.get(key, 0) + 1
+        per_run.append(counts)
+    keys = {k for c in per_run for k in c}
+    rows = sorted(((statistics.median([c.get(k, 0) for c in per_run]),
+                    [c.get(k, 0) for c in per_run], k) for k in keys), key=lambda r: -r[0])
+    for median, values, (locktype, mode, what, cls, blocked_by) in rows[:25]:
+        print(f"  {median:6.0f} ({min(values)} to {max(values)})  {locktype:13} {mode:20} {what:24} "
+              f"{cls[:60]:60} held by: {blocked_by[:120]}")
+    core_time(have)
+    holders(have)
+
+
+def is_root_lock(query):
+    return (query.startswith("SELECT pass FROM analysis.roots")
+            or query.startswith("SELECT analysis_mode, cancelled_at FROM analysis.roots"))
+
+
+def core_time(have):
+    """The core's connections' sampled time by what they were doing, as backend-ms a run (each
+    sample is 5 ms) and a share of every busy sample. Connections named `ace`: `ace compare`'s own
+    carry the name too."""
+    print("\n== the core's connections by what they did (pg_stat_activity samples): backend-ms a "
+          "run, median (range), and its share of the busy samples")
+    per_run = []
+    for run_dir in have:
+        counts = {}
+        for line in (run_dir / "activity.tsv").read_text().splitlines():
+            f = line.split("\t")
+            if len(f) != 9 or f[2] != "ace":
+                continue
+            _, _, _, state, wtype, wevent, _, _, query = f
+            if state == "active" and wtype == "Lock":
+                what = "waiting for the root's lock" if is_root_lock(query) else "waiting for another lock"
+            elif state == "active" and wevent == "WalSync":
+                what = "flushing WAL at COMMIT"
+            elif state == "active" and wevent == "ClientRead":
+                what = "reading a statement from the core"
+            elif state == "active" and not wtype:
+                what = "executing a statement"
+            elif state == "active":
+                what = f"active, {wtype}:{wevent}"
+            elif state.startswith("idle in transaction"):
+                what = "idle in a transaction, waiting for the core"
+            else:
+                what = state
+            counts[what] = counts.get(what, 0) + 1
+            counts["every busy sample"] = counts.get("every busy sample", 0) + 1
+        per_run.append(counts)
+    keys = {k for c in per_run for k in c}
+    total = statistics.median([c.get("every busy sample", 0) for c in per_run]) or 1
+    for key in sorted(keys, key=lambda k: -statistics.median([c.get(k, 0) for c in per_run])):
+        values = [c.get(key, 0) * 5 for c in per_run]
+        print(f"  {key:46} {statistics.median(values):8.0f} ({min(values)} to {max(values)})  "
+              f"{100 * statistics.median(values) / 5 / total:5.1f}%")
+
+
+def holders(have):
+    """For each sampled wait at the head of a root lock's queue (`transactionid`), what the holder
+    was doing. A sample whose holder had gone by the time `pg_blocking_pids` read it names no holder
+    and is dropped, and counted: a holder whose last step is short, such as its COMMIT, is the one
+    most likely to have gone, so the shares lean away from it."""
+    counts, dropped, seen = {}, 0, 0
+    for run_dir in have:
+        path = run_dir / "locks.tsv"
+        for line in path.read_text().splitlines() if path.exists() else []:
+            f = line.split("\t")
+            if len(f) != 11 or f[2] != "transactionid" or not is_root_lock(f[9]):
+                continue
+            seen += 1
+            if not f[10]:
+                dropped += 1
+                continue
+            for holder in f[10].split(" | "):
+                state, _, rest = holder.partition(" ")
+                if state == "idle":
+                    key = "idle in the transaction, waiting for the core"
+                else:
+                    event, _, _ = rest.partition(" ")
+                    key = {"-": "executing a statement", "ClientRead": "reading a statement from "
+                           "the core", "WalSync": "flushing WAL at COMMIT",
+                           "object": "waiting for NOTIFY's lock at COMMIT"}.get(
+                               event, f"active, {event}")
+                counts[key] = counts.get(key, 0) + 1
+    if not seen:
+        return
+    kept = sum(counts.values())
+    print(f"\n== the root lock's holder, at each sampled wait at the head of its queue: {seen} "
+          f"samples over the runs, {dropped} ({100 * dropped / seen:.0f}%) dropped for a holder "
+          f"gone before it was read; shares of the {kept} kept, each about "
+          f"+-{100 * (0.25 / max(kept, 1)) ** 0.5:.0f} points (one standard error at 50%)")
+    for key, value in sorted(counts.items(), key=lambda kv: -kv[1]):
+        print(f"  {key:46} {value:5}  {100 * value / kept:5.1f}%")
+
+
+# #27: tree::pending_above, and hooks::load's tasks with no result
+WATCHED = [
+    ("tree::pending_above", r"AND o\.depth < \$"),
+    ("hooks::load's tasks with no result", r"FROM queue\.tasks t WHERE t\.root_id = \$1 AND "
+     r"t\.state = (\$\d|'done') AND t\.module <> \$\d AND NOT EXISTS"),
+]
+
+
+def statement_key(query):
+    key = re.sub(r"'[^']*'|\$\d+|\b\d+\b|\b(true|false|NULL)\b", "?", query)
+    key = re.sub(r"\(\s*\?(\s*/\*, \.\.\. \*/|(\s*,\s*\?)*)\s*\)", "(?)", key)
+    # the text is kept to 300 characters, before the constants are made parameters or after
+    return key[:150]
+
+
+def analyze_statements(runs):
+    have = [r for r in runs if (r / "statements.tsv").exists()]
+    if not have:
+        return
+    print("\n== statements by total time a run (pg_stat_statements): calls, total ms, mean ms "
+          "(each a median over the runs, with the range of the total)")
+    by_query = {}
+    for run_dir in have:
+        # one row a statement's text a run: the same text can have more than one entry (another
+        # user, or run nested in a function), summed here
+        this_run = {}
+        for line in (run_dir / "statements.tsv").read_text().splitlines():
+            f = line.split("\t")
+            if len(f) != 8:
+                continue
+            calls, total, mean, dev, low, high, rows, query = f
+            # pg_stat_statements keeps the text of a statement's first run after a reset, whose
+            # constants it may have made parameters or not, so the text is keyed with neither
+            query = statement_key(query)
+            c, t, d, h = this_run.get(query, (0, 0.0, 0.0, 0.0))
+            this_run[query] = (c + int(calls), t + float(total), max(d, float(dev)),
+                               max(h, float(high)))
+        for query, (calls, total, dev, high) in this_run.items():
+            by_query.setdefault(query, []).append(
+                (calls, total, total / calls if calls else 0.0, dev, high))
+    rows = []
+    for query, values in by_query.items():
+        totals = [v[1] for v in values] + [0.0] * (len(have) - len(values))
+        rows.append((statistics.median(totals), min(totals), max(totals),
+                     statistics.median([v[0] for v in values]),
+                     statistics.median([v[2] for v in values]),
+                     statistics.median([v[3] for v in values]),
+                     max(v[4] for v in values), query))
+    rows.sort(key=lambda r: -r[0])
+    for total, low, high, calls, mean, dev, top, query in rows[:30]:
+        print(f"  {calls:7.0f} {total:9.1f} ({low:.0f} to {high:.0f}) mean {mean:7.3f} sd {dev:7.3f} "
+              f"max {top:8.2f}  {query[:130]}")
+    print("\n== statements whose plan was seen to change, each run's calls and mean ms")
+    for label, pattern in WATCHED:
+        cells = []
+        for run_dir in have:
+            calls, total = 0, 0.0
+            for line in (run_dir / "statements.tsv").read_text().splitlines():
+                f = line.split("\t")
+                if len(f) == 8 and re.search(pattern, f[7]):
+                    calls += int(f[0])
+                    total += float(f[1])
+            cells.append(f"{run_dir.name} {calls} x {total / calls:.2f}" if calls else
+                         f"{run_dir.name} -")
+        print(f"  {label}: " + ", ".join(cells))
+    for run_dir in have:
+        path = run_dir / "pg_stat_lock.tsv"
+        if path.exists():
+            print(f"\n== pg_stat_lock, {run_dir.name}")
+            for line in path.read_text().splitlines():
+                if line.strip():
+                    print("  " + line)
+
+
 def classify(tid, task, answered, supervisor, in_process, pools):
     pool = answered.get(tid, (pools.get(task["module"], "?"),))[0]
     if task["module"] == "lure_url_analyzer":
@@ -445,6 +886,7 @@ def analyze(args, out):
                 module_pool[task["module"]] = answered[tid][0]
             cls = classify(tid, task, answered, supervisor, in_process, pools)
             stages = stages_of(tid, task, claimed, answered, supervisor, process, in_process, ends)
+            stages.update(end_split(ends.get(tid)))
             bucket = classes.setdefault(cls, {})
             for name, value in stages.items():
                 bucket.setdefault(name, []).append(value)
@@ -489,6 +931,8 @@ def analyze(args, out):
             print(f"  {stage:58} {statistics.median(values):9.3f}  "
                   f"[{min(medians):.3f} to {max(medians):.3f}]  "
                   f"mean {statistics.fmean(values):8.3f}  n {len(values)}")
+    analyze_statements([out / name for name, _, _, _ in per_run])
+    analyze_samples([out / name for name, _, _, _ in per_run])
     if args.modules:
         print("\n== by module: run_seconds ms median, cpu ms median, tasks over all runs")
         by_module = {}
@@ -520,6 +964,13 @@ def main(argv):
                              "in place of one slot a pool; checked as one is")
     parser.add_argument("--jobs", type=int, default=1, metavar="J",
                         help="samples `ace compare` runs at once (default 1)")
+    parser.add_argument("--statements", action="store_true",
+                        help="load pg_stat_statements and keep each run's statements")
+    parser.add_argument("--locks", action="store_true",
+                        help="sample pg_stat_activity each 5 ms and the locks not granted each 50 ms")
+    parser.add_argument("--pg-set", action="append", metavar="NAME=VALUE",
+                        help="ALTER SYSTEM SET this in the stack's Postgres and reload, before the "
+                             "runs; reset when the collection ends")
     parser.add_argument("--pools-from", metavar="LABEL",
                         help="each module's pool from LABEL's runs, for runs whose logs don't say")
     args = parser.parse_args(argv)
