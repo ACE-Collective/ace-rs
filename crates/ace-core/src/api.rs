@@ -2631,15 +2631,6 @@ async fn end_in(
         }
         TaskEnd::Cancelled => worker.cancelled(task).await?,
     }
-    // a task that ends while its scan still runs doesn't wait for it (PLAN.md 7.7)
-    let catalog = api.inner.orchestrator.catalog();
-    if worker
-        .modules()
-        .iter()
-        .any(|m| catalog.get(m).is_some_and(|m| !m.scanners.is_empty()))
-    {
-        crate::scans::cancel_for_task(&api.inner.db, task).await?;
-    }
     Ok(StatusCode::NO_CONTENT)
 }
 

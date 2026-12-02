@@ -714,7 +714,7 @@ It buys no speed in these runs. The owner decided to upgrade anyway, and #28 did
 
 ### Cuts to the core's end handling, ranked
 
-Ranked by the share of an end each could remove, from the stamps' means above (eight samples at once, and `many_hosts.pcap`). Nothing here was built.
+Ranked by the share of an end each could remove, from the stamps' means above (eight samples at once, and `many_hosts.pcap`). Nothing here was built when this was written; 1 was then done in #29 (*The scans stopped inside the end's transaction (#29)*).
 
 1. **The scan statements after every parser task's end** (`scans::cancel_for_task`): 2.4 to 2.9 ms of a declined parser end's 8.9 to 9.6 ms (27 to 30%) with the samples at once, 6.2 to 7.0 of 20.0 to 20.7 ms (31 to 34%) on `many_hosts.pcap`, and 3.7 to 10.8 ms of an end with a result. Postgres spends 0.014 ms on them. *The cut:* run the two updates only when the task has a scan, or run them as one statement inside the end's own transaction. *Saves* that latency on each parser end, and two connections taken from the pool. *Risk:* low. A task whose scan was queued or running must still have it cancelled, and inside the transaction it would roll back with the end. *Verify:* "after the last commit" for parser tasks falls to the lookups' 0.01 ms, and `tests/e2e/run --only scanners` and `scans::` pass.
 2. **Getting a connection and `BEGIN`**: 2.3 to 2.8 ms of every end's mean with the samples at once (25 to 28% of a declined parser task's), 5.2 to 7.2 ms on `many_hosts.pcap`, and 10 to 11 ms at the median for a declined sandbox task there. Postgres spends 0.003 ms on `BEGIN`. *First, find it:* stamp the pool's acquire apart from `BEGIN` and log the pool's size and idle count at each, then try `max_connections` above 10 and the pool's check before handing out a connection turned off, one at a time. *Saves* up to that share if it is the pool. *Costs* more Postgres backends, each a few MB. *Verify:* the stage falls, and Postgres's CPU and the lock wait don't rise.
@@ -724,6 +724,81 @@ Ranked by the share of an end each could remove, from the stamps' means above (e
 6. **`synchronous_commit = off` for an end's transaction.** *Saves* the WAL flush under the lock: the 2 to 7% of the holders' samples, about 0.2 ms an end. *Risk:* a crash of Postgres loses ends it had already answered. Their tasks come back when their leases run out and run again, so nothing is lost but the work. That weakens what an answered end means. Not recommended for this little.
 
 Not a cut: `NOTIFY` (under 1%), and PostgreSQL 19.
+
+## The scans stopped inside the end's transaction (#29)
+
+Measured 2026-12-02, ace-rs at `729b394e` (HEAD) and that commit with #29's change, on the machine and setup of the baseline (ace3's stack up and idle, a site's dev stack in a restart loop), with PostgreSQL 19.0.
+
+**The short answer.** The time a parser task's end spent after its commit was the core waiting for a connection from its pool, twice, not the two statements: the pool had all 10 of its connections open and none idle at the median acquire. The change sends no scan statement for a task with no scan still queued or running, and for one that has, stops it in the end's own transaction. "After the last commit" fell to 0.008 to 0.014 ms (the median in each class and root; the runs' medians 0.008 to 0.016) for parser tasks, as for lookups, and a parser task's end handling fell by 1.7 to 10.2 ms (median), beyond the spread in all but one class and root. No run's wall time or CPU moved beyond the spread.
+
+**Where the time went.** `after-commit-instrumentation.patch`, on top of `instrumentation.patch` at `729b394e` only, stamps `scans::cancel_for_task` as it was: each of its two acquires taken apart from its statement, the pool's idle and open connections before each acquire, and `pinged` where the pool has pinged a connection it hands out (sqlx's `test_before_acquire`, through a `before_acquire` hook, so it also splits each transaction's "connection taken and `BEGIN`"). Means in ms for the two HEAD sets (first; second), at `--slots 8`:
+
+| | Parser declined, eight at once | Parser with a result, eight at once | Parser declined, `many_hosts.pcap` | Parser with a result, `many_hosts.pcap` |
+|---|---|---|---|---|
+| After the last commit | 3.03; 2.57 | 4.04; 4.15 | 7.45; 5.44 | 11.80; 10.34 |
+| After the last commit, median (range of the runs' medians) | 0.68 (0.54–0.99); 0.64 (0.63–0.67) | 1.74 (1.47–1.96); 1.52 (1.41–1.76) | 4.19 (3.57–5.40); 3.48 (2.75–5.06) | 7.63 (7.34–9.41); 7.84 (7.47–8.53) |
+| The first acquire | 1.76; 1.42 | 2.19; 2.11 | 4.79; 3.29 | 6.43; 5.33 |
+| Its statement | 0.10; 0.10 | 0.10; 0.10 | 0.09; 0.09 | 0.09; 0.08 |
+| The second acquire | 1.06; 0.93 | 1.50; 1.70 | 2.45; 1.95 | 5.16; 4.83 |
+| Its statement | 0.10; 0.09 | 0.09; 0.09 | 0.09; 0.09 | 0.09; 0.08 |
+| Idle connections at the first acquire, median (mean) | 0 (1.05; 1.01) | 0 (0.49; 0.50) | 0 (0.38; 0.38) | 0 (0.04; 0.06) |
+
+Every stamped end had 10 connections open, the pool's most (`DbConfig`'s default), and both acquires pinged an idle connection. The rest, from the commit to the first acquire, between the statements and from the second to the answer, was 0.002 to 0.14 ms. A statement is its round trip, 0.08 to 0.10 ms, of which Postgres spends about 0.009 (`pg_stat_statements`). So the time is the wait for one of the pool's 10 connections. That an acquire waits, not the ping or the runtime, is inferred from the idle count: no stamp sits between the pool's permit and its ping. The same wait is in each transaction's start: "connection taken and pinged" is all but 0.06 to 0.08 ms of "connection taken and `BEGIN`" in every class. That is #31.
+
+**Why the statements were after the commit, and what the change keeps.** Nothing in the code or its history gives a reason; the statements ran after any end but a delay or a retry, for every task of a pool with a module that has scanners, scan or not. Moving them into the transaction has to respect the row locks the scans already take. A root's cancellation (`queue::cancel_root`) takes the root's row, its tasks', then their scans', so stopping the scans before the end takes the root's lock could deadlock with it; the change stops them after (`Worker::finish_in`). A scan's end (`ScanWorker::end_in`) and the reaper (`reap_scans`) take the scan's row, then wake its task (`wake_task`), whose `UPDATE` matches, and so waits on, only a delayed task's row. An end writes only a running task's row, so it and a scan's end don't wait on each other whichever of the scan's and the task's rows the end takes first (the review checked the reversed order with a SQL probe). The change takes the scan's first. What changes:
+
+- A task with no scan to stop sends nothing for it. Whether it has one is read in the statement that already finds the task's root, before the root's lock: an `EXISTS` on `queue.scans` by `scans_by_task`. That statement's mean went from 0.014 to 0.020 to 0.022 ms in Postgres. No scan is queued for a running task except by its own delay, so the read can't miss one.
+- A task that has one stops it in one statement, under the root's lock, so that end holds the root's lock one round trip longer (about 0.1 ms). These runs had no such task: `pg_stat_statements` counted 397 to 522 pairs of the old statements in a HEAD run and none in the change's.
+- The scans are stopped with the end, and roll back with it, instead of in a request of their own once it committed.
+- Every way a task ends through `finish_in` now stops its scans, not only an end through the lease API: a result the core rejects, and a task the core fails at its lease, which before left a scan running. A retried task that goes back to the queue still keeps its scan, as does a delay. A retry that ends cancelled had nothing to stop: its root's cancellation stopped its scans in the same transaction that asked the task to stop.
+
+**The runs.** `tools/task-cost/measure` at `--slots 8` (8 parser and 8 sandbox slots, 16 lookups, 4 scanners), each collection a warm-up run and three kept runs, on three fresh stacks in the order HEAD, change, HEAD. Every kept run had every sample and every task done: 1,103 to 1,122 tasks with the eight samples, 1,689 on `many_hosts.pcap`. Median (range of the runs' medians), and the mean:
+
+| Eight samples at once | HEAD | Change | HEAD again |
+|---|---|---|---|
+| `ace compare`'s seconds, each run | 11.4, 10.1, 10.1 | 10.6, 11.4, 12.4 | 10.6, 10.9, 11.6 |
+| Postgres, core CPU-seconds, each run | 4.1, 3.7, 3.8; 2.5, 2.3, 2.5 | 3.9, 3.6, 3.5; 2.5, 2.3, 2.3 | 4.0, 3.7, 3.8; 2.5, 2.4, 2.5 |
+| Parser declined (690): the end handled | 6.22 (4.89–9.25), mean 9.74 | 4.02 (3.35–5.03), mean 6.54 | 5.75 (5.39–7.01), mean 9.06 |
+| its claim to the end answered | 28.73 (27.31–31.13), mean 34.81 | 27.20 (24.69–29.00), mean 30.47 | 28.72 (26.80–30.50), mean 33.00 |
+| its time after the last commit | 0.68 (0.54–0.99), mean 3.03 | **0.010 (0.010–0.010), mean 0.011** | 0.64 (0.63–0.67), mean 2.57 |
+| Parser with a result (483): the end handled | 17.77 (17.13–17.95), mean 20.75 | **12.77 (11.94–14.43), mean 16.42** | 16.20 (15.75–17.12), mean 20.80 |
+| its claim to the end answered | 40.50 (39.01–41.83), mean 48.02 | 38.52 (34.16–43.43), mean 44.07 | 42.09 (41.30–43.31), mean 45.86 |
+| its time after the last commit | 1.74 (1.47–1.96), mean 4.04 | **0.014 (0.014–0.016), mean 0.13** | 1.52 (1.41–1.76), mean 4.15 |
+| Lookup (1,809): the end handled | 12.85 (12.44–13.56) | 12.90 (12.36–13.39) | 12.59 (12.47–12.86) |
+
+| `many_hosts.pcap` | HEAD | Change | HEAD again |
+|---|---|---|---|
+| `ace compare`'s seconds, each run | 7.6, 7.6, 8.9 | 8.1, 7.3, 7.6 | 7.6, 8.1, 7.6 |
+| Postgres, core CPU-seconds, each run | 5.4, 5.5, 6.3; 3.0, 3.0, 3.6 | 5.9, 5.2, 5.5; 3.1, 2.8, 2.9 | 5.4, 5.5, 5.7; 3.0, 3.0, 3.1 |
+| Parser declined (774): the end handled | 22.92 (21.06–27.76), mean 23.46 | **14.79 (14.28–15.24), mean 14.39** | 20.39 (19.85–20.83), mean 19.19 |
+| its claim to the end answered | 44.90 (40.21–52.26), mean 55.33 | **35.51 (33.80–36.51)**, mean 46.89 | 41.83 (39.09–43.14), mean 50.37 |
+| its time after the last commit | 4.19 (3.57–5.40), mean 7.45 | **0.008 (0.008–0.008), mean 0.010** | 3.48 (2.75–5.06), mean 5.44 |
+| Parser with a result (792): the end handled | 37.70 (35.84–40.45), mean 48.62 | **27.55 (26.89–28.29), mean 36.65** | 36.26 (34.68–38.01), mean 45.56 |
+| its claim to the end answered | 70.91 (67.13–85.30), mean 92.31 | 60.18 (56.93–64.96), mean 81.59 | 66.02 (64.75–69.46), mean 87.42 |
+| its time after the last commit | 7.63 (7.34–9.41), mean 11.80 | **0.013 (0.012–0.013), mean 0.015** | 7.84 (7.47–8.53), mean 10.34 |
+| Lookup (3,189): the end handled | 19.38 (18.31–22.34) | 19.56 (18.24–21.28) | 18.29 (17.68–19.53) |
+
+In bold, the figures whose runs' medians lie outside both HEAD sets' ranges. The 0.13 ms mean after the commit for a parser task with a result, with the eight samples, is a tail: 37 of the 3,382 ends in the change's kept runs took over 1 ms after their commit, up to 6.9 ms, and the slowest were `archive` and `email_analyzer` results. A landing removes the uploads of the files its result added once it has committed (`Api::land`), a call to the bucket, which is likely that tail; it is inferred from those ends' modules and wasn't stamped. HEAD's after-commit time holds the same removals. The end's handling fell for every parser class by about what was after the commit; for a declined task with the eight samples the change's range (3.35 to 5.03 ms) overlaps the first HEAD set's (4.89 to 9.25), and its mean fell from 9.74 and 9.06 to 6.54. A parser task's claim to its end answered fell beyond the spread only for a declined task on `many_hosts.pcap`; elsewhere its range overlaps HEAD's. The stages before the commit didn't move beyond the spread: the connection taken and `BEGIN` (a declined parser end's mean: 2.51 and 2.28 ms at HEAD, 2.36 with the change; 6.31 and 5.53 against 5.93 on `many_hosts.pcap`), the root's lock statement, and the work under it. So taking 2 fewer connections from the pool per parser end didn't shorten the others' wait for one by as much as these stamps can see. No run's wall time moved beyond the spread: HEAD's runs took 10.1 to 11.6 s with the eight samples and 7.6 to 8.9 s on `many_hosts.pcap`, the change's 10.6 to 12.4 s and 7.3 to 8.1 s, and `ace compare` moves in steps of about 0.25 s. Nor did Postgres's CPU or the core's.
+
+```sh
+git apply tools/task-cost/instrumentation.patch tools/task-cost/after-commit-instrumentation.patch   # at 729b394e
+make prebuilt && cp -a target/prebuilt target/prebuilt-head
+git apply -R tools/task-cost/after-commit-instrumentation.patch tools/task-cost/instrumentation.patch
+# with the change: instrumentation.patch alone, make prebuilt, cp -a target/prebuilt target/prebuilt-change
+for set in head-a:prebuilt-head change:prebuilt-change head-b:prebuilt-head; do
+  rm -rf target/prebuilt && cp -a target/${set#*:} target/prebuilt
+  docker compose -p ace-rs-e2e -f compose.yaml --profile e2e down -v
+  ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep
+  tools/task-cost/measure --label i29-${set%%:*}-j8 --runs 3 --build --slots 8 --jobs 8 --statements
+  tools/task-cost/measure --label i29-${set%%:*}-big --runs 3 --slots 8 --sample ace-rs/pcap/many_hosts.pcap --statements
+done
+```
+
+**What these numbers include.** The instrumented builds; HEAD's carried `after-commit-instrumentation.patch` too, whose explicit acquires do what `execute(db.pool())` did and whose `before_acquire` hook adds a stamp to every acquire. The change's build had no such hook. `pg_stat_statements` was loaded for every collection. The stacks' databases held each collection's roots on top of the last, and each stack started empty. Not measured: an end that stops a scan, which no run had (the tests cover it, below), 4 slots, and a pool larger than 10 connections (#31).
+
+**The tests.** `lease_api::a_task_with_no_scan_ends_without_a_statement_on_the_scans` counts the statements that update `queue.scans` with a statement-level trigger, over a skipped end of a task whose root's other task waits for a queued scan, and a failed end on another root: 4 at HEAD before the sibling was added (it failed there), 0 with the change. `lease_api::a_task_that_ends_while_its_scan_waits_or_runs_stops_the_scan` checks that a delay leaves a queued scan as it was, that an end from a worker that doesn't hold the lease gets `LeaseLost` and leaves it too, that failing the task cancels it so no pool takes it, that on a root with two scanning tasks ending one stops its own scan and leaves the other's running scan alone, that ending the second asks its scanner's pool to stop at its renewal, and that a result the core rejects (422) fails its task and cancels its scan. Each new case was shown to fail under a mutation: the cancel committed in a transaction of its own (the lease-lost case: the scan was cancelled), the `EXISTS` on the root rather than the task (1 statement instead of 0), the cancel's `UPDATE` on the root rather than the task (the other task's running scan was asked to stop), and the cancel moved back into `end_in` after the end committed (the rejected task's scan stayed queued).
+
+`make e2e PREBUILT=1 ARGS="--only compare,scanners"` on the change (not instrumented) passed every check: 474 samples compared, none failed, 8,295 differences and 0 unexplained, and the scanners check's phishkit and js-deobfuscator scans completed through the queue, a cancelled root's scanner was killed, and an abandoned scan was reported.
 
 ## Ranked, and what could be cut
 

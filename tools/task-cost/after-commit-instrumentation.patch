@@ -1,0 +1,77 @@
+diff --git a/crates/ace-core/src/db.rs b/crates/ace-core/src/db.rs
+index 778a17c9..16b69d5a 100644
+--- a/crates/ace-core/src/db.rs
++++ b/crates/ace-core/src/db.rs
+@@ -217,6 +217,13 @@ impl Db {
+         let pool = PgPoolOptions::new()
+             .max_connections(config.max_connections)
+             .acquire_timeout(config.acquire_timeout)
++            // after the pool's ping of an idle connection (`test_before_acquire`)
++            .before_acquire(|_, _| {
++                Box::pin(async {
++                    crate::taskcost::mark("pinged");
++                    Ok(true)
++                })
++            })
+             .connect_with(config.connect_options())
+             .await?;
+         Ok(Db { pool })
+diff --git a/crates/ace-core/src/scans.rs b/crates/ace-core/src/scans.rs
+index e9b06cbb..15270e82 100644
+--- a/crates/ace-core/src/scans.rs
++++ b/crates/ace-core/src/scans.rs
+@@ -170,6 +170,11 @@ pub async fn cancel_for_root(tx: &mut Tx<'_>, root: Uuid) -> Result<(), DbError>
+ /// Stops the scans of a task that ended without waiting for them, as when its delay ran out first:
+ /// nothing would read what they bring back.
+ pub async fn cancel_for_task(db: &Db, task: TaskId) -> Result<(), DbError> {
++    crate::taskcost::mark_value("s_idle", db.pool().num_idle() as u64);
++    crate::taskcost::mark_value("s_size", u64::from(db.pool().size()));
++    crate::taskcost::mark("s_acquire1");
++    let mut conn = db.pool().acquire().await?;
++    crate::taskcost::mark("s_got1");
+     sqlx::query!(
+         "UPDATE queue.scans
+          SET state = 'cancelled', cancel_requested = true, finished_at = now(),
+@@ -177,15 +182,23 @@ pub async fn cancel_for_task(db: &Db, task: TaskId) -> Result<(), DbError> {
+          WHERE task_id = $1 AND state = 'queued'",
+         task as TaskId,
+     )
+-    .execute(db.pool())
++    .execute(&mut *conn)
+     .await?;
++    crate::taskcost::mark("s_ran1");
++    drop(conn);
++    crate::taskcost::mark_value("s_idle2", db.pool().num_idle() as u64);
++    crate::taskcost::mark("s_acquire2");
++    let mut conn = db.pool().acquire().await?;
++    crate::taskcost::mark("s_got2");
+     sqlx::query!(
+         "UPDATE queue.scans SET cancel_requested = true
+          WHERE task_id = $1 AND state = 'running' AND NOT cancel_requested",
+         task as TaskId,
+     )
+-    .execute(db.pool())
++    .execute(&mut *conn)
+     .await?;
++    crate::taskcost::mark("s_ran2");
++    drop(conn);
+     Ok(())
+ }
+ 
+diff --git a/crates/ace-core/src/taskcost.rs b/crates/ace-core/src/taskcost.rs
+index 67ef1d6b..508f9179 100644
+--- a/crates/ace-core/src/taskcost.rs
++++ b/crates/ace-core/src/taskcost.rs
+@@ -19,6 +19,12 @@ pub fn mark(name: &'static str) {
+     let _ignored = MARKS.try_with(|marks| marks.borrow_mut().push((name, now)));
+ }
+ 
++/// Stamps `name` with `value` in place of the time, as the pool's idle count at an acquire.
++pub fn mark_value(name: &'static str, value: u64) {
++    // outside an end's scope there is nothing to stamp
++    let _ignored = MARKS.try_with(|marks| marks.borrow_mut().push((name, value)));
++}
++
+ /// Runs `body` with stamps on, and returns its output with the stamps as `name:us,...`.
+ pub async fn scope<F: std::future::Future>(body: F) -> (F::Output, String) {
+     let (out, marks) = MARKS

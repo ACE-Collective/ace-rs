@@ -1146,7 +1146,9 @@ impl Worker {
                     )
                     .fetch_optional(tx.conn())
                     .await?;
-                    // a task whose root was cancelled while it ran ends cancelled, as a delay's does
+                    // a task whose root was cancelled while it ran ends cancelled, as a delay's does.
+                    // Its scans were stopped with the root (`cancel_root`), so unlike `finish_in`
+                    // this has none to stop.
                     if row
                         .as_ref()
                         .is_some_and(|r| r.state == TaskState::Cancelled)
@@ -1234,7 +1236,29 @@ impl Worker {
         state: TaskState,
         error: Option<&str>,
     ) -> Result<Uuid, QueueError> {
-        let (root, pass) = self.lock_task_root_in_pass(tx, task).await?;
+        // the task's root, and whether the task has a scan still queued or running, which it no
+        // longer waits for. No scan is queued for a task while it runs but by its own delay.
+        let row = sqlx::query!(
+            r#"SELECT t.root_id,
+                      EXISTS (SELECT 1 FROM queue.scans s
+                              WHERE s.task_id = t.id
+                                AND (s.state = 'queued'
+                                     OR (s.state = 'running' AND NOT s.cancel_requested)))
+                          AS "scanning!"
+               FROM queue.tasks t WHERE t.id = $1"#,
+            task as TaskId
+        )
+        .fetch_optional(tx.conn())
+        .await?
+        .ok_or(QueueError::LeaseLost(task))?;
+        let root = row.root_id;
+        let pass = lock_root_in_pass(tx, root).await?;
+        // a task that ends while its scan still runs doesn't wait for it (PLAN.md 7.7); a task with
+        // none, nearly every one, sends nothing for it. It rolls back with the end if the lease was
+        // lost.
+        if row.scanning {
+            crate::scans::cancel_for_task(tx, task).await?;
+        }
         // the run that ends here is added to the task's runs in this pass (`crate::metrics`): from
         // its claim to now(), this transaction's start, by the database's clock at both ends
         let finished = sqlx::query!(

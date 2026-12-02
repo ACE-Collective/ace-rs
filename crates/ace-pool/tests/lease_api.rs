@@ -3800,6 +3800,369 @@ async fn a_scan_ends_at_a_cancellation_and_at_a_lost_lease() {
     assert_eq!(scans[0].state, ace_core::scans::ScanRowState::Abandoned);
 }
 
+/// Counts the statements that update `queue.scans` from now on, whether or not they change a row, in
+/// `scan_updates`: what a task's end sends to stop its scans, counted by the database.
+async fn count_scan_updates(db: &ace_core::db::Db) {
+    for statement in [
+        "CREATE TABLE public.scan_updates (n integer NOT NULL)",
+        "INSERT INTO public.scan_updates VALUES (0)",
+        "CREATE FUNCTION public.count_scan_update() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN UPDATE public.scan_updates SET n = n + 1; RETURN NULL; END $$",
+        "CREATE TRIGGER count_scan_updates AFTER UPDATE ON queue.scans
+         FOR EACH STATEMENT EXECUTE FUNCTION public.count_scan_update()",
+    ] {
+        sqlx::query(statement)
+            .execute(db.pool())
+            .await
+            .expect("counts the scans' updates");
+    }
+}
+
+async fn scan_updates(db: &ace_core::db::Db) -> i32 {
+    sqlx::query_scalar("SELECT n FROM public.scan_updates")
+        .fetch_one(db.pool())
+        .await
+        .expect("reads the count")
+}
+
+/// Runs a delayed task again now, as when its delay runs out before its scan ends, and leases it.
+async fn lease_delayed_js_task(core: &Core, task: i64) -> ace_sdk::wire::LeasedTask {
+    sqlx::query("UPDATE queue.tasks SET run_after = now() WHERE id = $1 AND state = 'delayed'")
+        .bind(task)
+        .execute(core.test_db.db().pool())
+        .await
+        .expect("runs it now");
+    let leased = ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser")
+        .expect("a client")
+        .lease(
+            &["javascript_deobfuscation".to_owned()],
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("leases")
+        .expect("the task");
+    assert_eq!(leased.id, task);
+    leased
+}
+
+/// A root whose analysis has started with one JavaScript file at each of `names`, each the dropper
+/// with its name appended, so each is a file and a task of its own.
+async fn root_with_js_files(core: &Core, names: &[&str]) -> uuid::Uuid {
+    use ace_core::tree;
+    let db = core.test_db.db();
+    let root = tree::NewRoot::new("file");
+    let mut tx = db.begin().await.expect("begins");
+    tree::create_root(&mut tx, &root).await.expect("creates");
+    tx.commit().await.expect("commits");
+    let dropper = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/ace-rs/js/dropper.js"),
+    )
+    .expect("reads the dropper");
+    let mut tx = db.begin().await.expect("begins");
+    for name in names {
+        let bytes = [dropper.as_slice(), format!("\n// {name}\n").as_bytes()].concat();
+        let sha256 = core
+            .bucket
+            .put_bytes(
+                ALERT_FILES,
+                &bytes,
+                Some(&ace_core::bucket::Hold::root(root.id)),
+            )
+            .await
+            .expect("puts the file")
+            .object
+            .sha256;
+        let observable = tree::upsert_observable(
+            &mut tx,
+            root.id,
+            &ace_results::NewObservable::new(ace_results::ObservableKind::File, sha256.to_hex()),
+        )
+        .await
+        .expect("adds")
+        .id;
+        tree::add_file(&mut tx, root.id, observable, name, &[])
+            .await
+            .expect("records the file");
+    }
+    core.orchestrator
+        .start(&mut tx, root.id)
+        .await
+        .expect("starts");
+    tx.commit().await.expect("commits");
+    root.id
+}
+
+/// A scan's state and whether its pool was asked to stop it, by the scan's task.
+async fn scan_of(
+    core: &Core,
+    root: uuid::Uuid,
+    task: i64,
+) -> (ace_core::scans::ScanRowState, bool, Option<String>) {
+    let scans = ace_core::scans::for_root(core.test_db.db(), root)
+        .await
+        .expect("reads");
+    let scan = scans
+        .iter()
+        .find(|s| s.task.0 == task)
+        .expect("the task's scan");
+    (scan.state, scan.cancel_requested, scan.error.clone())
+}
+
+/// The id of the task of each scan of the root, oldest scan first.
+async fn scanning_tasks(core: &Core, root: uuid::Uuid) -> Vec<i64> {
+    ace_core::scans::for_root(core.test_db.db(), root)
+        .await
+        .expect("reads")
+        .iter()
+        .map(|s| s.task.0)
+        .collect()
+}
+
+/// #29: a task of a module with scanners that never asked for a scan ends without a statement on the
+/// scans, which it once sent after every end, two of them, each on a connection of its own; a scan
+/// its root's other task waits for doesn't count as its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_with_no_scan_ends_without_a_statement_on_the_scans() {
+    let core = scans_core(Duration::from_secs(30)).await;
+    let db = core.test_db.db();
+    count_scan_updates(db).await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
+
+    // a root with two files: one task waits for its scan, the other is skipped
+    let root = root_with_js_files(&core, &["waits.js", "skipped.js"]).await;
+    let end = run_js_task(&core, "parser").await;
+    assert!(
+        matches!(&end, ace_sdk::wire::TaskEnd::Delay { scan: Some(_), .. }),
+        "a delay with a scan: {end:?}"
+    );
+    let [waiting] = scanning_tasks(&core, root).await[..] else {
+        panic!("one scan");
+    };
+    let task = client
+        .lease(
+            &["javascript_deobfuscation".to_owned()],
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("leases")
+        .expect("the other task");
+    assert_ne!(task.id, waiting);
+    client
+        .end(
+            task.id,
+            &ace_sdk::wire::TaskEnd::Skipped {
+                reason: "declined".to_owned(),
+                writes: Vec::new(),
+            },
+        )
+        .await
+        .expect("ends");
+    assert_eq!(
+        scan_of(&core, root, waiting).await,
+        (ace_core::scans::ScanRowState::Queued, false, None)
+    );
+
+    // a root with one file, whose task fails
+    let (root, _, _) = core
+        .root_with_file("file", "ace-rs/js/dropper.js", "other.js")
+        .await;
+    let task = client
+        .lease(
+            &["javascript_deobfuscation".to_owned()],
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("leases")
+        .expect("a task");
+    client
+        .end(
+            task.id,
+            &ace_sdk::wire::TaskEnd::Failed {
+                error: "it broke".to_owned(),
+            },
+        )
+        .await
+        .expect("ends");
+    assert_eq!(
+        common::task_of(&core, root, "javascript_deobfuscation")
+            .await
+            .0,
+        "failed"
+    );
+    assert_eq!(scan_updates(db).await, 0);
+}
+
+/// PLAN.md 7.7: a task whose delay ran out before its scan ended, and that then ends without
+/// waiting for it, stops the scan: a queued one ends cancelled and no pool takes it, a running one's
+/// pool learns at its next renewal. A delay doesn't stop it, since the module still waits for it,
+/// nor does an end whose lease was lost, nor the end of another task of its root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_that_ends_while_its_scan_waits_or_runs_stops_the_scan() {
+    let core = scans_core(Duration::from_secs(30)).await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
+    let scanner =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "scanner").expect("a client");
+    let untouched = (ace_core::scans::ScanRowState::Queued, false, None);
+
+    // queued: the task delays again while it waits, then an end that lost its lease comes, then it
+    // fails
+    let (queued, _, _) = core
+        .root_with_file("file", "ace-rs/js/dropper.js", "dropper.js")
+        .await;
+    run_js_task(&core, "parser").await;
+    let [task_id] = scanning_tasks(&core, queued).await[..] else {
+        panic!("one scan");
+    };
+    let task = lease_delayed_js_task(&core, task_id).await;
+    client
+        .end(
+            task.id,
+            &ace_sdk::wire::TaskEnd::Delay {
+                after_seconds: 60.0,
+                state: serde_json::Value::Null,
+                scan: None,
+                writes: Vec::new(),
+            },
+        )
+        .await
+        .expect("delays");
+    assert_eq!(scan_of(&core, queued, task_id).await, untouched);
+    let task = lease_delayed_js_task(&core, task_id).await;
+    let failed = ace_sdk::wire::TaskEnd::Failed {
+        error: "it broke".to_owned(),
+    };
+    let lost = client.as_worker("w2").end(task.id, &failed).await;
+    assert!(
+        matches!(lost, Err(ace_pool::client::ClientError::LeaseLost(_))),
+        "{lost:?}"
+    );
+    assert_eq!(scan_of(&core, queued, task_id).await, untouched);
+    client.end(task.id, &failed).await.expect("fails");
+    assert_eq!(
+        scan_of(&core, queued, task_id).await,
+        (
+            ace_core::scans::ScanRowState::Cancelled,
+            true,
+            Some("its task ended before a pool took it".to_owned())
+        )
+    );
+    assert!(
+        scanner
+            .lease_scan(Duration::from_secs(1))
+            .await
+            .expect("asks")
+            .is_none()
+    );
+
+    // two tasks of one root: the one whose scan waits is skipped, then the one whose scan runs
+    let root = root_with_js_files(&core, &["running.js", "waiting.js"]).await;
+    run_js_task(&core, "parser").await;
+    run_js_task(&core, "parser").await;
+    let [running, waiting] = scanning_tasks(&core, root).await[..] else {
+        panic!("two scans");
+    };
+    let scan = scanner
+        .lease_scan(Duration::from_secs(5))
+        .await
+        .expect("leases")
+        .expect("a scan");
+    // the oldest scan, the first task's
+    assert_eq!(
+        ace_core::scans::for_root(core.test_db.db(), root)
+            .await
+            .expect("reads")[0]
+            .id,
+        scan.id
+    );
+    let task = lease_delayed_js_task(&core, waiting).await;
+    client
+        .end(
+            task.id,
+            &ace_sdk::wire::TaskEnd::Skipped {
+                reason: "done waiting".to_owned(),
+                writes: Vec::new(),
+            },
+        )
+        .await
+        .expect("ends");
+    assert_eq!(
+        scan_of(&core, root, waiting).await.0,
+        ace_core::scans::ScanRowState::Cancelled
+    );
+    assert_eq!(
+        scan_of(&core, root, running).await,
+        (ace_core::scans::ScanRowState::Running, false, None)
+    );
+    let task = lease_delayed_js_task(&core, running).await;
+    client
+        .end(
+            task.id,
+            &ace_sdk::wire::TaskEnd::Skipped {
+                reason: "done waiting".to_owned(),
+                writes: Vec::new(),
+            },
+        )
+        .await
+        .expect("ends");
+    assert_eq!(
+        scan_of(&core, root, running).await,
+        (ace_core::scans::ScanRowState::Running, true, None)
+    );
+    assert!(
+        scanner
+            .renew_scan(scan.id)
+            .await
+            .expect("renews")
+            .cancel_requested
+    );
+
+    // a result the core rejects fails the task, which stops its scan too
+    let (rejected, _, _) = core
+        .root_with_file("file", "ace-rs/js/dropper.js", "rejected.js")
+        .await;
+    run_js_task(&core, "parser").await;
+    let [task_id] = scanning_tasks(&core, rejected).await[..] else {
+        panic!("one scan");
+    };
+    let task = lease_delayed_js_task(&core, task_id).await;
+    let wrong_type = serde_json::json!({
+        "analysis_type": "email_analysis",
+        "schema_version": 1,
+        "details": {},
+    });
+    let refused = client
+        .end(
+            task.id,
+            &ace_sdk::wire::TaskEnd::Done {
+                result: serde_json::from_value(wrong_type).expect("an envelope"),
+                writes: Vec::new(),
+                probes: Default::default(),
+                keep: true,
+                keep_for_seconds: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(ace_pool::client::ClientError::Api { status: 422, .. })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        common::task_of(&core, rejected, "javascript_deobfuscation")
+            .await
+            .0,
+        "failed"
+    );
+    assert_eq!(
+        scan_of(&core, rejected, task_id).await.0,
+        ace_core::scans::ScanRowState::Cancelled
+    );
+}
+
 /// PLAN.md 7.7: a scan the module doesn't declare, or past its scanner's limits, fails the task, and
 /// a pool that runs no scanner can't lease one.
 #[tokio::test]

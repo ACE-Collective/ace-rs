@@ -48,6 +48,8 @@ pg_stat_statements and keeps each run's statements (and pg_stat_lock on PostgreS
 samples pg_stat_activity each 5 ms and the locks not granted each 50 ms during each run, and
 --pg-set sets a server variable for the collection and resets it when the collection ends. The instrumented core's `marks` on its end
 event split the end's handling into its `end: ...` lines.
+For #29, after-commit-instrumentation.patch (at 729b394e, on top of instrumentation.patch) stamps
+the scan statements that followed an end's commit, and each acquire's ping, for `end: after: ...` lines.
 """
 
 import argparse
@@ -582,9 +584,18 @@ def end_split(end):
             out["end: with no transaction"] = (left - entered) / 1e3
             return out
         out["end: before the first transaction"] = (marks[begins[0]][1] - entered) / 1e3
+        # after-commit-instrumentation.patch stamps `pinged` between them, where the pool has pinged
+        # the connection it took
+        begun = {i: next((j for j in range(i + 1, len(marks)) if marks[j][0] == "begun"), None)
+                 for i in begins}
         out["end: connection taken and BEGIN, every transaction"] = sum(
-            marks[i + 1][1] - marks[i][1] for i in begins
-            if i + 1 < len(marks) and marks[i + 1][0] == "begun") / 1e3
+            marks[begun[i]][1] - marks[i][1] for i in begins if begun[i] is not None) / 1e3
+        pinged = {i: j for i in begins if (j := begun[i]) is not None and marks[j - 1][0] == "pinged"}
+        if pinged:
+            out["end: connection taken and pinged, every transaction"] = sum(
+                marks[j - 1][1] - marks[i][1] for i, j in pinged.items()) / 1e3
+            out["end: BEGIN, every transaction"] = sum(
+                marks[j][1] - marks[j - 1][1] for j in pinged.values()) / 1e3
         lock = next((i for i, (n, _) in enumerate(marks) if n == "lock"), None)
         if lock is not None:
             begin = max(i for i in begins if i < lock)
@@ -598,6 +609,22 @@ def end_split(end):
         committed = [u for n, u in marks if n == "committed"]
         if committed:
             out["end: after the last commit"] = (left - committed[-1]) / 1e3
+        # #29: `scans::cancel_for_task`'s two statements after the commit, each on a connection of
+        # its own (after-commit-instrumentation.patch); `s_idle` and `s_idle2` are the pool's idle
+        # connections before each acquire, in place of a time
+        at = {n: u for n, u in marks if n.startswith("s_")}
+        if "s_ran2" in at and committed:
+            out["end: after: to the scans' first acquire"] = (at["s_acquire1"] - committed[-1]) / 1e3
+            for k in ("1", "2"):
+                out[f"end: after: acquire {k}"] = (at[f"s_got{k}"] - at[f"s_acquire{k}"]) / 1e3
+                out[f"end: after: statement {k}"] = (at[f"s_ran{k}"] - at[f"s_got{k}"]) / 1e3
+            out["end: after: between the statements"] = (at["s_acquire2"] - at["s_ran1"]) / 1e3
+            out["end: after: from the second statement to the answer"] = (left - at["s_ran2"]) / 1e3
+            out["end: after: idle connections at the first acquire"] = at["s_idle"]
+            out["end: after: idle connections at the second acquire"] = at["s_idle2"]
+            out["end: after: connections open"] = at["s_size"]
+            names_after = [n for n, _ in marks[marks.index(("s_acquire1", at["s_acquire1"])):]]
+            out["end: after: acquires that pinged"] = names_after.count("pinged")
         out["end: transactions"] = len(begins)
         out["end: lock statements"] = names.count("lock")
         return out

@@ -167,24 +167,32 @@ pub async fn cancel_for_root(tx: &mut Tx<'_>, root: Uuid) -> Result<(), DbError>
     Ok(())
 }
 
-/// Stops the scans of a task that ended without waiting for them, as when its delay ran out first:
-/// nothing would read what they bring back.
-pub async fn cancel_for_task(db: &Db, task: TaskId) -> Result<(), DbError> {
+/// Stops the scans of a task that ends without waiting for them, as when its delay ran out first:
+/// nothing would read what they bring back. A queued one ends cancelled, and a running one's pool
+/// learns at its next renewal. It runs in the end's own transaction, only for a task that has such a
+/// scan (`Worker::finish_in`).
+///
+/// Where it runs is what keeps it free of deadlocks. `finish_in` runs it right after the root's
+/// lock, before the end writes any other task's row (`check_completion` later wakes delayed
+/// held-back tasks). A scan's end (`ScanWorker::end_in`) and `reap_scans` take scan rows first and
+/// then wake only delayed tasks (`wake_task`), so an end that has taken its scans' rows before any
+/// task's never waits in a cycle with them. `queue::cancel_root` locks the root, then its tasks,
+/// then its scans, so this must come after the root's lock, not before. Moving it after
+/// `check_completion` would let an end hold a delayed task's row while it waits on a scan's, and
+/// `reap_scans`, holding the scan's row, wait on that task's: a deadlock.
+pub async fn cancel_for_task(tx: &mut Tx<'_>, task: TaskId) -> Result<(), DbError> {
+    // each CASE reads the row as it was, so a queued scan ends and a running one is only asked
     sqlx::query!(
         "UPDATE queue.scans
-         SET state = 'cancelled', cancel_requested = true, finished_at = now(),
-             error = 'its task ended before a pool took it'
-         WHERE task_id = $1 AND state = 'queued'",
+         SET cancel_requested = true,
+             state = CASE WHEN state = 'queued' THEN 'cancelled'::queue.scan_state ELSE state END,
+             finished_at = CASE WHEN state = 'queued' THEN now() ELSE finished_at END,
+             error = CASE WHEN state = 'queued' THEN 'its task ended before a pool took it'
+                     ELSE error END
+         WHERE task_id = $1 AND (state = 'queued' OR (state = 'running' AND NOT cancel_requested))",
         task as TaskId,
     )
-    .execute(db.pool())
-    .await?;
-    sqlx::query!(
-        "UPDATE queue.scans SET cancel_requested = true
-         WHERE task_id = $1 AND state = 'running' AND NOT cancel_requested",
-        task as TaskId,
-    )
-    .execute(db.pool())
+    .execute(tx.conn())
     .await?;
     Ok(())
 }
