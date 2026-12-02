@@ -74,6 +74,66 @@ ace-rs's stack can run on the same machine as ace3's:
 `bin/check-coexistence` checks the Compose file against these rules. PLAN.md's *Running beside
 ace3* has the full list.
 
+### Moving the database to a new major version
+
+The stack's Postgres image (`docker/postgres`) keeps each major version's data in a directory of its
+own on the `postgres-data` volume, `/var/lib/postgresql/<major>/docker`, and a new major version's
+image refuses to start while an older version's cluster is still there. So every clone with a dev
+volume moves it once after pulling a change that moves the major version, by a dump and a restore.
+For 18 to 19, from the checkout's root, with the dump and counts in the git-ignored `local/`:
+
+```bash
+docker compose stop                       # every service, so nothing writes after the dump
+docker compose start postgres             # the existing container, still on 18 (`up` would recreate it on 19)
+docker compose exec -T postgres sh -c 'pg_dumpall -U "$POSTGRES_USER"' > local/pg18.sql
+grep -c 'PostgreSQL database cluster dump complete' local/pg18.sql          # 1
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1' \
+    < tools/postgres/counts.sql > local/counts-18.txt
+docker compose stop postgres
+docker run --rm -v ace-rs_postgres-data:/var/lib/postgresql alpine:3.24.2 \
+    mv /var/lib/postgresql/18/docker /var/lib/postgresql/18/docker-before-19
+docker compose up -d --build --wait postgres   # 19, on an empty cluster
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d postgres -c "DROP DATABASE $POSTGRES_DB"'
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d postgres -q' \
+    < local/pg18.sql > local/restore.out 2> local/restore.err
+cat local/restore.err                     # only: ERROR:  role "ace_rs" already exists
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v ON_ERROR_STOP=1' \
+    < tools/postgres/counts.sql > local/counts-19.txt
+diff local/counts-18.txt local/counts-19.txt   # no output
+docker compose up -d
+```
+
+If the stack was already brought up after the pull, its postgres container is on 19 and restarts in a
+loop, and `start` doesn't reach 18. After `docker compose stop`, run the old image on the volume
+instead, and wait until it takes connections:
+
+```bash
+docker run -d --name pg18 -e POSTGRES_USER=ace_rs -e POSTGRES_DB=ace_rs -e POSTGRES_PASSWORD=unused \
+    -v ace-rs_postgres-data:/var/lib/postgresql ace-rs-postgres:18.6-pgvector0.8.7
+until docker exec pg18 pg_isready -U ace_rs; do sleep 1; done
+```
+
+A clone that sets `ACE_RS_POSTGRES_USER` or `ACE_RS_POSTGRES_DB` gives its own values there. Take the
+dump and the counts with `docker exec -i pg18` in place of `docker compose exec -T postgres`, then
+`docker stop pg18 && docker rm pg18` (a clean shutdown) before moving 18's directory.
+
+The one error is the bootstrap role, which the new cluster already has. The test template databases
+aren't in the dump (they take no connections); the tests make them again. A site's stack does the
+same with its own project's volume, `<project>_postgres-data`. Keep the dump and the old cluster in
+`18/docker-before-19` until the new one has been used for a while.
+
+To go back to 18, put the change's files back first: `git revert` its commit, or check out
+`compose.yaml`, `docker/postgres/Dockerfile` and `.sqlx/` from the commit before it. Then
+`docker compose stop`, and with a `docker run` of alpine on the volume, as above, move `18/docker-before-19`
+back to `18/docker` and move 19's cluster aside (`mv /var/lib/postgresql/19/docker
+/var/lib/postgresql/19/docker-abandoned`, or remove it). Then `docker compose up -d --build`.
+Without the second move, a later move to 19 finds the old 19 cluster and starts it, skipping the dump
+and restore without a word. Anything written on 19 since the move is lost on the way back, unless it
+was dumped from 19 first. `up --build` alone doesn't go back: it builds what compose.yaml and the
+Dockerfile name, which is still 19, and while 18's cluster is moved aside the 18 image finds only
+19's and refuses to start, as 19's did. The `.sqlx/` data goes back too, since `make check` compares
+it with the server's answers, and 18's differ from 19's.
+
 ## Testing
 
 The checks and tests run in the Compose stack's dev container, with its Postgres and bucket. There

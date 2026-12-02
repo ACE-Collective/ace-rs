@@ -26,6 +26,3 @@ AGENTS.local.md
 
 # Python bytecode the tools/ scripts and tests/e2e/run leave beside themselves
 __pycache__/
-
-# tools/task-cost/pg19/compose writes it here, beside compose.yaml, whose relative paths it keeps
-/compose.pg19.yaml

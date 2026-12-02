@@ -126,6 +126,6 @@ To update: change the commit and the three hashes in both Dockerfiles and in `MO
 
 ## pgvector (not in this repository)
 
-pgvector 0.8.7 is the Postgres extension the search index keeps its embeddings in (PLAN.md 7.11). `docker/postgres/Dockerfile` builds it onto the stack's pinned Postgres image from its release tarball, `https://github.com/pgvector/pgvector/archive/refs/tags/v0.8.7.tar.gz`, SHA-256 `cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85`, with no `-march=native`, and puts its licence beside it. Its licence is the PostgreSQL License. The image is `ace-rs-postgres:18.6-pgvector0.8.7`, 7 MB larger than its base.
+pgvector 0.8.7 is the Postgres extension the search index keeps its embeddings in (PLAN.md 7.11). `docker/postgres/Dockerfile` builds it onto the stack's pinned Postgres image from its release tarball, `https://github.com/pgvector/pgvector/archive/refs/tags/v0.8.7.tar.gz`, SHA-256 `cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85`, with no `-march=native`, and puts its licence beside it. Its licence is the PostgreSQL License. The image is `ace-rs-postgres:19.0-pgvector0.8.7`, 7 MB larger than its base.
 
 To update: change the version and the hash in the Dockerfile and the tag in `compose.yaml`, and run `ace-search`'s tests and `tests/e2e/run`. An index made by an older pgvector is read by a newer one; its changelog says when one isn't.
