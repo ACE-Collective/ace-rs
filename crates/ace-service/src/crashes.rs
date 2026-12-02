@@ -93,6 +93,66 @@ pub struct CrashDetail {
     pub inputs: Vec<CrashInput>,
 }
 
+/// Up to `limit` failed tasks, the latest first, of `root` and `module` when they're given, after
+/// the task `after`: a page of the crash list. It checks no permission: `Service::crashes` calls it
+/// behind `crash:read`, and the crate exports it only to its own tests (the `testing` feature).
+///
+/// Each task's observable is looked up by `(root_id, id)` in a subquery, so no plan reads more
+/// than one observable a task (issue #30). As a join, filtered by a root newer than the tables'
+/// statistics, the planner could read every observable of the root for each task, having estimated
+/// the root at one row.
+pub async fn failed_tasks(
+    conn: &mut sqlx::PgConnection,
+    limit: i64,
+    root: Option<Uuid>,
+    module: Option<&str>,
+    after: Option<i64>,
+) -> Result<Vec<Crash>, sqlx::Error> {
+    Ok(sqlx::query!(
+        r#"SELECT t.id, t.root_id, r.alerted_at IS NOT NULL AS "alerted!", t.module,
+                  t.observable_id,
+                  (SELECT o.type FROM analysis.observables o
+                   WHERE o.root_id = t.root_id AND o.id = t.observable_id) AS "type!",
+                  (SELECT o.value FROM analysis.observables o
+                   WHERE o.root_id = t.root_id AND o.id = t.observable_id) AS "value!",
+                  t.attempts, t.max_attempts,
+                  coalesce(t.error, '') AS "error!", t.input_hashes, t.created_at,
+                  t.updated_at
+           FROM queue.tasks t
+           JOIN analysis.roots r ON r.id = t.root_id
+           WHERE t.state = 'failed'
+             AND ($2::uuid IS NULL OR t.root_id = $2)
+             AND ($3::text IS NULL OR t.module = $3)
+             AND ($4::bigint IS NULL OR (t.updated_at, t.id) <
+                  (SELECT a.updated_at, a.id FROM queue.tasks a WHERE a.id = $4))
+           ORDER BY t.updated_at DESC, t.id DESC
+           LIMIT $1"#,
+        limit,
+        root,
+        module,
+        after,
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(|row| Crash {
+        id: row.id,
+        root: row.root_id,
+        alerted: row.alerted,
+        module: row.module,
+        observable_id: row.observable_id,
+        observable_type: row.r#type,
+        observable_value: row.value,
+        attempts: row.attempts,
+        max_attempts: row.max_attempts,
+        error: row.error,
+        input_hashes: row.input_hashes,
+        created_at: row.created_at,
+        failed_at: row.updated_at,
+    })
+    .collect())
+}
+
 /// A download's audit row: what was read.
 #[derive(Serialize)]
 struct CrashRead<'a> {
@@ -210,46 +270,8 @@ impl Service {
                             )));
                         }
                     }
-                    let mut crashes: Vec<Crash> = sqlx::query!(
-                        r#"SELECT t.id, t.root_id, r.alerted_at IS NOT NULL AS "alerted!", t.module,
-                                  t.observable_id, o.type, o.value, t.attempts, t.max_attempts,
-                                  coalesce(t.error, '') AS "error!", t.input_hashes, t.created_at,
-                                  t.updated_at
-                           FROM queue.tasks t
-                           JOIN analysis.observables o
-                             ON o.root_id = t.root_id AND o.id = t.observable_id
-                           JOIN analysis.roots r ON r.id = t.root_id
-                           WHERE t.state = 'failed'
-                             AND ($2::uuid IS NULL OR t.root_id = $2)
-                             AND ($3::text IS NULL OR t.module = $3)
-                             AND ($4::bigint IS NULL OR (t.updated_at, t.id) <
-                                  (SELECT a.updated_at, a.id FROM queue.tasks a WHERE a.id = $4))
-                           ORDER BY t.updated_at DESC, t.id DESC
-                           LIMIT $1"#,
-                        limit + 1,
-                        root,
-                        module,
-                        after,
-                    )
-                    .fetch_all(tx.conn())
-                    .await?
-                    .into_iter()
-                    .map(|row| Crash {
-                        id: row.id,
-                        root: row.root_id,
-                        alerted: row.alerted,
-                        module: row.module,
-                        observable_id: row.observable_id,
-                        observable_type: row.r#type,
-                        observable_value: row.value,
-                        attempts: row.attempts,
-                        max_attempts: row.max_attempts,
-                        error: row.error,
-                        input_hashes: row.input_hashes,
-                        created_at: row.created_at,
-                        failed_at: row.updated_at,
-                    })
-                    .collect();
+                    let mut crashes =
+                        failed_tasks(tx.conn(), limit + 1, root, module, after).await?;
                     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
                     let more = crashes.len() > limit;
                     crashes.truncate(limit);

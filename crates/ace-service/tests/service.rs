@@ -2651,6 +2651,184 @@ async fn crashes_are_failed_tasks() {
     assert_eq!(audit_rows(db).await.len(), rows);
 }
 
+/// The crash list's statement before issue #30, for the equivalence test.
+const FAILED_TASKS_BEFORE: &str = "SELECT t.id, t.root_id, r.alerted_at IS NOT NULL, t.module,
+           t.observable_id, o.type, o.value, t.attempts, t.max_attempts,
+           coalesce(t.error, ''), t.input_hashes, t.created_at, t.updated_at
+    FROM queue.tasks t
+    JOIN analysis.observables o
+      ON o.root_id = t.root_id AND o.id = t.observable_id
+    JOIN analysis.roots r ON r.id = t.root_id
+    WHERE t.state = 'failed'
+      AND ($2::uuid IS NULL OR t.root_id = $2)
+      AND ($3::text IS NULL OR t.module = $3)
+      AND ($4::bigint IS NULL OR (t.updated_at, t.id) <
+           (SELECT a.updated_at, a.id FROM queue.tasks a WHERE a.id = $4))
+    ORDER BY t.updated_at DESC, t.id DESC
+    LIMIT $1";
+
+/// A root of `observables` addresses, with a failed task of `module` on the last `failed`, which
+/// failed up to 6 minutes ago, some at the same time; and its id. The last: a scan of the root's
+/// observables in id order stops at a task's own, so tasks on the first observables would hide a
+/// scan of the whole root.
+async fn root_with_failures(db: &Db, observables: i64, failed: i64, module: &str) -> Uuid {
+    let root = Uuid::new_v4();
+    sqlx::query(
+        "WITH root AS (
+             INSERT INTO analysis.roots (id, analysis_mode, event_time_source)
+             VALUES ($1, 'analysis', 'unset') RETURNING id),
+         added AS (
+             INSERT INTO analysis.observables (root_id, type, value)
+             SELECT (SELECT id FROM root), 'ipv4', gen_random_uuid()::text
+             FROM generate_series(1, $2) RETURNING id)
+         INSERT INTO queue.tasks (root_id, observable_id, module, state, attempts, error, updated_at)
+         SELECT $1, id, $4, 'failed', 3, 'boom', now() - make_interval(mins => (id % 7)::int)
+         FROM added ORDER BY id DESC LIMIT $3",
+    )
+    .bind(root)
+    .bind(observables)
+    .bind(failed)
+    .bind(module)
+    .execute(db.pool())
+    .await
+    .expect("adds the root");
+    root
+}
+
+/// The rows the crash list's statement reads for a root's 20 failed tasks, the root newer than
+/// the statistics and `more` observables larger. Counted on a connection of its own in a
+/// transaction (`pg_stat_xact_user_tables`), sequential and index-only scans off, as ace-core's
+/// `root_plans` tests count them.
+async fn failed_tasks_reads(more: i64) -> i64 {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    // finished roots, then the statistics: every root in them is among the most common values, so
+    // a root they don't hold is estimated at one row
+    for _ in 0..3 {
+        root_with_failures(db, 30, 5, "crasher").await;
+    }
+    sqlx::query("ANALYZE")
+        .execute(db.pool())
+        .await
+        .expect("analyzes");
+    let root = root_with_failures(db, 20 + more, 20, "crasher").await;
+    let fresh = ace_core::Db::connect(test_db.config())
+        .await
+        .expect("connects");
+    let mut tx = fresh.begin().await.expect("begins");
+    for setting in [
+        "SET LOCAL enable_seqscan = off",
+        "SET LOCAL enable_indexonlyscan = off",
+    ] {
+        sqlx::query(setting).execute(tx.conn()).await.expect("sets");
+    }
+    let page = ace_service::failed_tasks(tx.conn(), 51, Some(root), None, None)
+        .await
+        .expect("lists");
+    assert_eq!(page.len(), 20);
+    sqlx::query_scalar(
+        "SELECT COALESCE(sum(COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0)), 0)::bigint
+         FROM pg_stat_xact_user_tables",
+    )
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads the counts")
+}
+
+/// A page of a root's crashes reads its failed tasks and one observable each, however many
+/// observables the root has. Before issue #30, filtered by a root newer than the statistics, it
+/// could read each of the root's observables for each task.
+#[tokio::test]
+async fn a_roots_crashes_read_the_same_rows_however_many_observables_it_has() {
+    const MORE: i64 = 1000;
+    // the plans of a small root and a larger one may differ by a row or two
+    const PLANS: i64 = 10;
+    let small = failed_tasks_reads(0).await;
+    let large = failed_tasks_reads(MORE).await;
+    assert!(small > 0, "it read something: {small}");
+    assert!(
+        large <= small + PLANS,
+        "rows read, on the root and with {MORE} more observables: {small}, {large}"
+    );
+}
+
+/// The crash list's lookups give the rows its join gave, in its order, with and without each
+/// filter and cursor, over roots with failed tasks of two modules.
+#[tokio::test]
+async fn the_crash_lists_lookups_answer_as_its_join_did() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let mut roots = Vec::new();
+    for (n, module) in [(3, "crasher"), (8, "other"), (12, "crasher"), (1, "other")] {
+        roots.push(root_with_failures(db, n + 4, n, module).await);
+    }
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM queue.tasks ORDER BY id")
+        .fetch_all(db.pool())
+        .await
+        .expect("reads");
+    let mut conn = db.pool().acquire().await.expect("a connection");
+    let mut compared = 0;
+    for root in roots.iter().map(Some).chain([None]) {
+        for module in [None, Some("crasher"), Some("other")] {
+            for after in [None, Some(ids[2]), Some(ids[10])] {
+                for limit in [1_i64, 5, 51] {
+                    type Row = (
+                        i64,
+                        Uuid,
+                        bool,
+                        String,
+                        i64,
+                        String,
+                        String,
+                        i32,
+                        i32,
+                        String,
+                        Vec<String>,
+                        chrono::DateTime<chrono::Utc>,
+                        chrono::DateTime<chrono::Utc>,
+                    );
+                    let before: Vec<Row> = sqlx::query_as(FAILED_TASKS_BEFORE)
+                        .bind(limit)
+                        .bind(root.copied())
+                        .bind(module)
+                        .bind(after)
+                        .fetch_all(db.pool())
+                        .await
+                        .expect("reads");
+                    let before: Vec<ace_service::Crash> = before
+                        .into_iter()
+                        .map(|r| ace_service::Crash {
+                            id: r.0,
+                            root: r.1,
+                            alerted: r.2,
+                            module: r.3,
+                            observable_id: r.4,
+                            observable_type: r.5,
+                            observable_value: r.6,
+                            attempts: r.7,
+                            max_attempts: r.8,
+                            error: r.9,
+                            input_hashes: r.10,
+                            created_at: r.11,
+                            failed_at: r.12,
+                        })
+                        .collect();
+                    let now =
+                        ace_service::failed_tasks(&mut conn, limit, root.copied(), module, after)
+                            .await
+                            .expect("lists");
+                    assert_eq!(
+                        now, before,
+                        "root {root:?}, module {module:?}, after {after:?}"
+                    );
+                    compared += now.len();
+                }
+            }
+        }
+    }
+    assert!(compared > 100, "{compared} rows compared");
+}
+
 // PLAN.md 5.6's yara_qa router.
 
 const QA_UUID: &str = "4c3c8330-545d-4673-9a7c-7bd4597d0098";

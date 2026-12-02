@@ -740,24 +740,41 @@ async fn load(tx: &mut Tx<'_>, root: Uuid, rules: &Rules) -> Result<Tree, DbErro
         tree.results[result].added.push((node, row.id));
         tree.nodes[node].parents.push((result, row.id));
     }
-    for row in sqlx::query!(
+    for (id, module) in tasks_without_result(tx.conn(), root).await? {
+        if let Some(&i) = index.get(&id.0) {
+            tree.nodes[i].no_analysis.push(module);
+        }
+    }
+    Ok(tree)
+}
+
+/// The root's tasks that ended done with no result, by task id: what each node's `no_analysis`
+/// holds. The type step is left out.
+///
+/// Each done task's result is looked up by `(root_id, observable_id, module)`, so no plan reads
+/// more than one result a task (issue #30). As `NOT EXISTS`, an anti-join, the planner read every
+/// result of the root for each task when it estimated the root at one row, as it does for a root
+/// newer than the table's statistics.
+pub async fn tasks_without_result(
+    conn: &mut sqlx::PgConnection,
+    root: Uuid,
+) -> Result<Vec<(ObservableId, String)>, DbError> {
+    // the result is a subquery, which the planner doesn't turn into a join: one lookup a task
+    Ok(sqlx::query!(
         r#"SELECT t.observable_id AS "id: ObservableId", t.module FROM queue.tasks t
            WHERE t.root_id = $1 AND t.state = 'done' AND t.module <> $2
-             AND NOT EXISTS (SELECT 1 FROM analysis.results r
-                             WHERE r.root_id = t.root_id AND r.observable_id = t.observable_id
-                               AND r.module = t.module)
+             AND (SELECT true FROM analysis.results r
+                  WHERE r.root_id = t.root_id AND r.observable_id = t.observable_id
+                    AND r.module = t.module) IS NULL
            ORDER BY t.id"#,
         root,
         crate::type_step::TYPE_STEP,
     )
-    .fetch_all(tx.conn())
+    .fetch_all(conn)
     .await?
-    {
-        if let Some(&i) = index.get(&row.id.0) {
-            tree.nodes[i].no_analysis.push(row.module);
-        }
-    }
-    Ok(tree)
+    .into_iter()
+    .map(|row| (row.id, row.module))
+    .collect())
 }
 
 /// An observable's row as the rules read it, before its paths, results and links.

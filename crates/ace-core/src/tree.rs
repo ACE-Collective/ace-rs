@@ -974,20 +974,27 @@ pub async fn path_settles(
 
 /// Whether the root has a task that hasn't finished on an observable shallower than `depth`, of a
 /// module not in `except`: one whose result could still add a path to a file at `depth`.
+///
+/// It reads the root's tasks and, for each unfinished one, its observable by `(root_id, id)`, so
+/// no plan reads more than one observable a task (issue #30). As a join, the planner read every
+/// observable of the root for each task when it estimated the root at one row, as it does for a
+/// root newer than the table's statistics.
 pub async fn pending_above<'e>(
     executor: impl PgExecutor<'e>,
     root: Uuid,
     depth: i32,
     except: &[String],
 ) -> Result<bool, DbError> {
+    // the observable's depth is a subquery, which the planner doesn't turn into a join: one
+    // lookup a task
     Ok(sqlx::query_scalar!(
         r#"SELECT EXISTS (
-               SELECT 1 FROM queue.tasks t
-               JOIN analysis.observables o ON o.root_id = t.root_id AND o.id = t.observable_id
+               SELECT FROM queue.tasks t
                WHERE t.root_id = $1
                  AND t.state IN ('queued', 'delayed', 'running')
-                 AND o.depth < $2
                  AND t.module <> ALL($3)
+                 AND (SELECT o.depth FROM analysis.observables o
+                      WHERE o.root_id = t.root_id AND o.id = t.observable_id) < $2
            ) AS "pending!""#,
         root,
         depth,
@@ -995,6 +1002,56 @@ pub async fn pending_above<'e>(
     )
     .fetch_one(executor)
     .await?)
+}
+
+/// The depth of the shallowest observable with a task in the root that hasn't finished, of a module
+/// not in `except`, or none: a file at that depth or shallower has nothing pending above it
+/// (`pending_above`).
+///
+/// It reads each unfinished task once, with its observable by `(root_id, id)` in a subquery, as
+/// `pending_above` does, so `settle_paths` reads them once for all its files rather than once a
+/// file (issue #30).
+pub async fn shallowest_pending<'e>(
+    executor: impl PgExecutor<'e>,
+    root: Uuid,
+    except: &[String],
+) -> Result<Option<i32>, DbError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT min((SELECT o.depth FROM analysis.observables o
+                       WHERE o.root_id = t.root_id AND o.id = t.observable_id))
+           FROM queue.tasks t
+           WHERE t.root_id = $1
+             AND t.state IN ('queued', 'delayed', 'running')
+             AND t.module <> ALL($2)"#,
+        root,
+        except,
+    )
+    .fetch_one(executor)
+    .await?)
+}
+
+/// Settles the path of each of `files`, given with its depth, that has nothing pending above it of
+/// a module not in `last` (`choose_analysis_file`), and returns those files. Whether a file
+/// settles is `pending_above`'s answer, read once for them all (`shallowest_pending`): settling a
+/// path queues no task, so the answer doesn't change between the files.
+pub async fn settle_paths(
+    tx: &mut Tx<'_>,
+    root: Uuid,
+    files: &[(ObservableId, i32)],
+    last: &[String],
+) -> Result<Vec<ObservableId>, DbError> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let shallowest = shallowest_pending(tx.conn(), root, last).await?;
+    let mut settled = Vec::new();
+    for &(file, depth) in files {
+        if shallowest.is_none_or(|pending| depth <= pending) {
+            choose_analysis_file(tx, root, file).await?;
+            settled.push(file);
+        }
+    }
+    Ok(settled)
 }
 
 /// Records that a result added an observable, and under what path if it's a file.
@@ -1087,7 +1144,24 @@ pub async fn held_back(
     if others_pending(pool, root, last).await? {
         return Ok(Some(HeldBack::ByOthers));
     }
-    let below = sqlx::query_scalar!(
+    let below = last_pending_below(pool, root, observable, last).await?;
+    Ok(below.then_some(HeldBack::ByLastBelow))
+}
+
+/// Whether a file below `observable`, and not above it, has a task of a module in `last` that
+/// hasn't finished: `held_back`'s walk below.
+///
+/// Each task's observable is looked up by `(root_id, id)` in a subquery, so no plan reads more
+/// than one observable a task (issue #30). As a join, the planner could read every observable of
+/// the root for each task when it estimated the root at one row, as it does for a root newer than
+/// the table's statistics.
+pub async fn last_pending_below<'e>(
+    executor: impl PgExecutor<'e>,
+    root: Uuid,
+    observable: ObservableId,
+    last: &[String],
+) -> Result<bool, DbError> {
+    Ok(sqlx::query_scalar!(
         r#"WITH RECURSIVE below (observable_id) AS (
                SELECT a.observable_id
                FROM analysis.results r
@@ -1111,12 +1185,12 @@ pub async fn held_back(
                JOIN analysis.results r ON r.id = a.result_id
            )
            SELECT EXISTS (
-               SELECT 1 FROM queue.tasks t
-               JOIN analysis.observables o ON o.root_id = t.root_id AND o.id = t.observable_id
+               SELECT FROM queue.tasks t
                WHERE t.root_id = $1
                  AND t.state IN ('queued', 'delayed', 'running')
                  AND t.module = ANY($3)
-                 AND o.type = $4
+                 AND (SELECT o.type FROM analysis.observables o
+                      WHERE o.root_id = t.root_id AND o.id = t.observable_id) = $4
                  AND t.observable_id <> $2
                  AND t.observable_id IN (SELECT observable_id FROM below)
                  AND t.observable_id NOT IN (SELECT observable_id FROM above)
@@ -1126,9 +1200,8 @@ pub async fn held_back(
         last,
         ObservableKind::File.as_str(),
     )
-    .fetch_one(pool)
-    .await?;
-    Ok(below.then_some(HeldBack::ByLastBelow))
+    .fetch_one(executor)
+    .await?)
 }
 
 /// Whether a module not in `except` has a task in the root that hasn't finished.

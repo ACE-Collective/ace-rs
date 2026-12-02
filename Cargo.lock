@@ -985,6 +985,7 @@ dependencies = [
  "ace-pycompat",
  "ace-results",
  "ace-sdk",
+ "ace-service",
  "ace-store",
  "ace-testkit",
  "argon2",

@@ -238,6 +238,9 @@ pub use commands::{
     parse_command,
 };
 pub use crashes::{Crash, CrashDetail, CrashFilter, CrashInput, CrashPage, MAX_CRASHES_PAGE};
+// a page of the crash list with no permission checked, for this crate's tests to count its rows
+#[cfg(feature = "testing")]
+pub use crashes::failed_tasks;
 pub use detection::{
     DEFAULT_DETECTION_LIFETIME_DAYS, DEFAULT_DETECTION_PAGE_SIZE, DETECTION_LIST,
     DETECTION_PAGE_SIZES, Detection, DetectionExpiry, DetectionExport, DetectionExportRuleset,

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT min((SELECT o.depth FROM analysis.observables o\n                       WHERE o.root_id = t.root_id AND o.id = t.observable_id))\n           FROM queue.tasks t\n           WHERE t.root_id = $1\n             AND t.state IN ('queued', 'delayed', 'running')\n             AND t.module <> ALL($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "min",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e08e531e2dacbe7f9562cb88163695d6a44a728762a9368bb2ec4b30495976d4"
+}

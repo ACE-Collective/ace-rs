@@ -42,6 +42,60 @@ use crate::takes::{self as declared, TakesMode};
 use crate::tree::{self, ObservableId, ResultId};
 use crate::type_step::{self, TYPE_STEP};
 
+/// A root's task as eligibility reads it (`root_tasks`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootTask {
+    pub id: TaskId,
+    pub observable: ObservableId,
+    pub module: String,
+    pub state: TaskState,
+    /// The audit setting marked it as one its declaration would have declined.
+    pub declined: bool,
+    /// It ended incomplete and runs again: on a new pass (`rerun_all`), or when its observable
+    /// changed since its claim (PLAN.md decision 34).
+    pub rerun: bool,
+}
+
+/// The root's tasks, of the observables in `only` when it's given, as eligibility reads them.
+///
+/// The observable's changes are a subquery by `(root_id, id)`, evaluated only for a task that
+/// ended incomplete, so no plan reads more than one observable a task (issue #30). As a join, the
+/// planner read every observable of the root for each task when it estimated the root at one row,
+/// as it does for a root newer than the table's statistics.
+pub async fn root_tasks(
+    conn: &mut sqlx::PgConnection,
+    root: Uuid,
+    only: Option<&[i64]>,
+    rerun_all: bool,
+) -> Result<Vec<RootTask>, DbError> {
+    Ok(sqlx::query!(
+        r#"SELECT t.id AS "id: TaskId", t.observable_id AS "observable_id: ObservableId",
+                  t.module, t.state AS "state: TaskState",
+                  t.declined IS NOT NULL AS "declined!",
+                  (t.state = 'done' AND t.incomplete
+                   AND ($3 OR (SELECT o.changes FROM analysis.observables o
+                               WHERE o.root_id = t.root_id AND o.id = t.observable_id)
+                              > COALESCE(t.seen_changes, -1))) AS "rerun!"
+           FROM queue.tasks t
+           WHERE t.root_id = $1 AND ($2::bigint[] IS NULL OR t.observable_id = ANY($2))"#,
+        root,
+        only,
+        rerun_all,
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(|row| RootTask {
+        id: row.id,
+        observable: row.observable_id,
+        module: row.module,
+        state: row.state,
+        declined: row.declined,
+        rerun: row.rerun,
+    })
+    .collect())
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum OrchestratorError {
     #[error("no root {0}")]
@@ -498,28 +552,13 @@ impl Orchestrator {
         // the tasks that ended incomplete and run again (PLAN.md decision 34): every one on a new
         // pass, otherwise each whose observable changed since its claim
         let mut rerun: BTreeSet<(ObservableId, String)> = BTreeSet::new();
-        for row in sqlx::query!(
-            r#"SELECT t.id AS "id: TaskId", t.observable_id AS "observable_id: ObservableId",
-                      t.module, t.state AS "state: TaskState",
-                      t.declined IS NOT NULL AS "declined!",
-                      (t.state = 'done' AND t.incomplete
-                       AND ($3 OR o.changes > COALESCE(t.seen_changes, -1))) AS "rerun!"
-               FROM queue.tasks t
-               JOIN analysis.observables o ON o.root_id = t.root_id AND o.id = t.observable_id
-               WHERE t.root_id = $1 AND ($2::bigint[] IS NULL OR t.observable_id = ANY($2))"#,
-            root,
-            only.as_deref(),
-            rerun_all,
-        )
-        .fetch_all(tx.conn())
-        .await?
-        {
-            if row.rerun {
-                rerun.insert((row.observable_id, row.module.clone()));
+        for task in root_tasks(tx.conn(), root, only.as_deref(), rerun_all).await? {
+            if task.rerun {
+                rerun.insert((task.observable, task.module.clone()));
             }
             tasks.insert(
-                (row.observable_id, row.module),
-                (row.id, row.state, row.declined),
+                (task.observable, task.module),
+                (task.id, task.state, task.declined),
             );
         }
 
@@ -1267,11 +1306,9 @@ impl Orchestrator {
                 .filter(|c| c.manifest.runs_last)
                 .map(|c| c.key.clone())
                 .collect();
-            for row in unsettled {
-                if !tree::pending_above(tx.conn(), root, row.depth, &last).await? {
-                    tree::choose_analysis_file(tx, root, row.id).await?;
-                }
-            }
+            let files: Vec<(ObservableId, i32)> =
+                unsettled.iter().map(|row| (row.id, row.depth)).collect();
+            tree::settle_paths(tx, root, &files, &last).await?;
         }
         self.show_types(tx, root, mode, scope).await
     }

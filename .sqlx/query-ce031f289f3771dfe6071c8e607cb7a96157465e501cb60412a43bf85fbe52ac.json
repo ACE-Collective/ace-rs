@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT t.id AS \"id: TaskId\", t.observable_id AS \"observable_id: ObservableId\",\n                      t.module, t.state AS \"state: TaskState\",\n                      t.declined IS NOT NULL AS \"declined!\",\n                      (t.state = 'done' AND t.incomplete\n                       AND ($3 OR o.changes > COALESCE(t.seen_changes, -1))) AS \"rerun!\"\n               FROM queue.tasks t\n               JOIN analysis.observables o ON o.root_id = t.root_id AND o.id = t.observable_id\n               WHERE t.root_id = $1 AND ($2::bigint[] IS NULL OR t.observable_id = ANY($2))",
+  "query": "SELECT t.id AS \"id: TaskId\", t.observable_id AS \"observable_id: ObservableId\",\n                  t.module, t.state AS \"state: TaskState\",\n                  t.declined IS NOT NULL AS \"declined!\",\n                  (t.state = 'done' AND t.incomplete\n                   AND ($3 OR (SELECT o.changes FROM analysis.observables o\n                               WHERE o.root_id = t.root_id AND o.id = t.observable_id)\n                              > COALESCE(t.seen_changes, -1))) AS \"rerun!\"\n           FROM queue.tasks t\n           WHERE t.root_id = $1 AND ($2::bigint[] IS NULL OR t.observable_id = ANY($2))",
   "describe": {
     "columns": [
       {
@@ -90,5 +90,5 @@
       null
     ]
   },
-  "hash": "3fb57ecd7109748d8686c56eaf729f0e257ec636f0fd94f5dae67679e4249ab6"
+  "hash": "ce031f289f3771dfe6071c8e607cb7a96157465e501cb60412a43bf85fbe52ac"
 }

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT FROM queue.tasks t\n               WHERE t.root_id = $1\n                 AND t.state IN ('queued', 'delayed', 'running')\n                 AND t.module <> ALL($3)\n                 AND (SELECT o.depth FROM analysis.observables o\n                      WHERE o.root_id = t.root_id AND o.id = t.observable_id) < $2\n           ) AS \"pending!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "pending!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8a25917cd9106ecf09308552588b612e57398948dcedb3629fcd0b468d6140f8"
+}

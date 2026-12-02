@@ -799,11 +799,14 @@ def holders(have):
         print(f"  {key:46} {value:5}  {100 * value / kept:5.1f}%")
 
 
-# #27: tree::pending_above, and hooks::load's tasks with no result
+# #27: tree::pending_above, and hooks::load's tasks with no result; each as a join, and as a
+# lookup a task since #30, when take_kept_types reads tree::shallowest_pending once a landing instead
 WATCHED = [
-    ("tree::pending_above", r"AND o\.depth < \$"),
+    ("tree::pending_above", r"AND o\.depth < \$|AND t\.module <> ALL\(\$\d\) AND \(SELECT o\.depth "),
+    ("tree::shallowest_pending", r"SELECT min\(\(SELECT o\.depth "),
     ("hooks::load's tasks with no result", r"FROM queue\.tasks t WHERE t\.root_id = \$1 AND "
-     r"t\.state = (\$\d|'done') AND t\.module <> \$\d AND NOT EXISTS"),
+     r"t\.state = (\$\d|'done') AND t\.module <> \$\d AND (NOT EXISTS|\(SELECT (true|\$\d) FROM "
+     r"analysis\.results)"),
 ]
 
 

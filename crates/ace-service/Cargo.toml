@@ -12,6 +12,12 @@ publish.workspace = true
 test = false
 doctest = false
 
+[features]
+# Exports what this crate's tests read below the service's permission checks, as ace-core's own
+# `testing` feature does: `failed_tasks`, a page of the crash list. Only the dev-dependency on
+# itself turns it on.
+testing = []
+
 [dependencies]
 ace-core = { path = "../ace-core" }
 ace-pycompat = { path = "../ace-pycompat" }
@@ -43,6 +49,7 @@ uuid = { version = "1.29.0", features = ["serde", "v4"] }
 
 [dev-dependencies]
 ace-core = { path = "../ace-core", features = ["testing"] }
+ace-service = { path = ".", features = ["testing"] }
 ace-sdk = { path = "../ace-sdk" }
 ace-store = { path = "../ace-store" }
 # Its log captures, as ace3's tests use caplog.

@@ -13,6 +13,7 @@ mod delays;
 mod eligibility;
 mod leases;
 mod queue;
+mod root_plans;
 mod rulesets;
 mod submissions;
 mod test_db;
