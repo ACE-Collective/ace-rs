@@ -56,6 +56,33 @@ pub struct RootTask {
     pub rerun: bool,
 }
 
+/// Queues eligibility's pending tasks (`queue::Pending`), adds their ids to `queued` in order, and
+/// returns the last one's id. Each had no task when eligibility read the root's tasks under its
+/// lock, and nothing else queues one in the root while the lock is held, so each is queued; one
+/// that isn't means that read was wrong, and is logged. Public so a test can reach that record.
+pub async fn flush(
+    tx: &mut Tx<'_>,
+    root: Uuid,
+    pending: &mut queue::Pending,
+    queued: &mut Vec<TaskId>,
+) -> Result<Option<TaskId>, QueueError> {
+    let mut last = None;
+    for flushed in pending.flush(tx, root).await? {
+        match flushed.id {
+            Some(id) => queued.push(id),
+            None => tracing::error!(
+                %root,
+                observable = flushed.observable.0,
+                module = %flushed.module,
+                "eligibility decided to queue a task that the root has already, or on an observable \
+                 it doesn't hold: the limit's count and record took it as queued"
+            ),
+        }
+        last = flushed.id;
+    }
+    Ok(last)
+}
+
 /// The root's tasks, of the observables in `only` when it's given, as eligibility reads them.
 ///
 /// The observable's changes are a subquery by `(root_id, id)`, evaluated only for a task that
@@ -605,6 +632,10 @@ impl Orchestrator {
             BTreeMap::new()
         };
         let mut queued = Vec::new();
+        // the tasks decided on, queued together before anything here reads or writes the root's
+        // tasks, and before the end (issue #32): each pair has no task, read under the lock, and
+        // its observable is in the root, so each is queued as it would be on its own
+        let mut pending = queue::Pending::default();
         // each observable's eligible components first, then the facts their declarations read,
         // read once for every observable that has a declaring component (`crate::takes`)
         let mut eligible: Vec<Eligible> = Vec::new();
@@ -676,12 +707,15 @@ impl Orchestrator {
                     // nothing reads the type, or the kept one serves: the rest is queued at once
                     _ if !wanted || reused => true,
                     None => {
-                        queued.extend(queue::enqueue(tx, root, observable.id, TYPE_STEP).await?);
+                        pending.push(observable.id, TYPE_STEP);
                         false
                     }
                     Some((id, _, _)) => {
-                        if requeue_cancelled && queue::requeue_cancelled(tx, *id).await? {
-                            queued.push(*id);
+                        if requeue_cancelled {
+                            flush(tx, root, &mut pending, &mut queued).await?;
+                            if queue::requeue_cancelled(tx, *id).await? {
+                                queued.push(*id);
+                            }
                         }
                         false
                     }
@@ -785,6 +819,10 @@ impl Orchestrator {
                         && (task.is_none() || requeued || again)
                     {
                         let (analysis_type, modules) = self.same_type(component);
+                        // the count's first read counts the tasks decided on before it
+                        if !counts.has(analysis_type) {
+                            flush(tx, root, &mut pending, &mut queued).await?;
+                        }
                         // a rerun's own result counts, as ace3 counts the analysis it reruns, and
                         // one held back isn't waited for, since its result is there already
                         if counts.get(tx, root, analysis_type, &modules).await? >= limit {
@@ -797,17 +835,25 @@ impl Orchestrator {
                             continue;
                         }
                     }
-                    let added = match task {
-                        None => queue::enqueue(tx, root, observable.id, key).await?,
+                    // a new task is pending, with no id until it's flushed
+                    let (added, id) = match task {
+                        None => {
+                            pending.push(observable.id, key);
+                            (true, None)
+                        }
                         Some((id, TaskState::Cancelled, _)) if requeue_cancelled => {
-                            queue::requeue_cancelled(tx, *id).await?.then_some(*id)
+                            flush(tx, root, &mut pending, &mut queued).await?;
+                            let requeued = queue::requeue_cancelled(tx, *id).await?;
+                            (requeued, requeued.then_some(*id))
                         }
                         Some((id, TaskState::Done, _)) if again => {
-                            queue::requeue_incomplete(tx, *id).await?.then_some(*id)
+                            flush(tx, root, &mut pending, &mut queued).await?;
+                            let requeued = queue::requeue_incomplete(tx, *id).await?;
+                            (requeued, requeued.then_some(*id))
                         }
-                        Some(_) => None,
+                        Some(_) => (false, None),
                     };
-                    if added.is_some() {
+                    if added {
                         // every task of a type counts toward its limit, a task of a component with
                         // none among them, but not one the audit queues only to mark, nor a rerun,
                         // whose result counts already
@@ -825,16 +871,25 @@ impl Orchestrator {
                         let marked = matches!(task, Some((_, _, true)));
                         match (added, task) {
                             // a new task is unmarked; a requeued one may carry an old mark
-                            (Some(id), _) if declined.is_some() || marked => {
-                                declared::mark(tx, id, declined).await?;
+                            (true, _) if declined.is_some() || marked => {
+                                // the pending task, the last flushed, is marked by its id
+                                let id = match id {
+                                    Some(id) => Some(id),
+                                    None => flush(tx, root, &mut pending, &mut queued).await?,
+                                };
+                                if let Some(id) = id {
+                                    declared::mark(tx, id, declined).await?;
+                                }
                             }
-                            (None, Some((id, _, true))) if declined.is_none() => {
+                            // a task queued earlier: its row is there, and clearing its mark
+                            // neither reads the pending tasks nor fires a trigger
+                            (false, Some((id, _, true))) if declined.is_none() => {
                                 declared::mark(tx, *id, None).await?;
                             }
                             _ => {}
                         }
                     }
-                    queued.extend(added);
+                    queued.extend(id);
                 }
                 if !no_task || !open {
                     break;
@@ -851,6 +906,8 @@ impl Orchestrator {
                 looked.extend(components.iter().map(|c| c.key.as_str()));
             }
         }
+        // what follows reads the root's tasks: the limit's count, and a hit's own eligibility
+        flush(tx, root, &mut pending, &mut queued).await?;
         for (observable, kind, value, component, limit) in cacheable {
             // counted from the database: a hit before this one may have landed results and queued
             // tasks of its own

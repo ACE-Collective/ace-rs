@@ -1,0 +1,40 @@
+== first start
+returned [1, 2, 3, 4]
+notified ["test_lim_a", "test_limited", "rdap_analyzer", "test_cached"]
+{"id":1,"state":"queued","module":"test_lim_a","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of first start","created_at":"now of first start","updated_at":"now of first start","input_hashes":[],"max_attempts":3,"observable_id":1}
+{"id":2,"state":"queued","module":"test_limited","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of first start","created_at":"now of first start","updated_at":"now of first start","input_hashes":[],"max_attempts":3,"observable_id":1}
+{"id":3,"state":"queued","module":"rdap_analyzer","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of first start","created_at":"now of first start","updated_at":"now of first start","input_hashes":[],"max_attempts":3,"observable_id":1}
+{"id":4,"state":"queued","module":"test_cached","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of first start","created_at":"now of first start","updated_at":"now of first start","input_hashes":[],"max_attempts":3,"observable_id":1}
+== kept
+returned [5, 6, 7, 8]
+notified ["test_lim_a", "test_limited", "rdap_analyzer", "test_cached"]
+{"id":1,"state":"queued","module":"test_lim_a","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of first start","created_at":"now of first start","updated_at":"now of first start","input_hashes":[],"max_attempts":3,"observable_id":1}
+{"id":2,"state":"queued","module":"test_limited","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of first start","created_at":"now of first start","updated_at":"now of first start","input_hashes":[],"max_attempts":3,"observable_id":1}
+{"id":3,"state":"queued","module":"rdap_analyzer","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of first start","created_at":"now of first start","updated_at":"now of first start","input_hashes":[],"max_attempts":3,"observable_id":1}
+{"id":4,"state":"done","module":"test_cached","root_id":"root 0","attempts":1,"declined":null,"run_after":"now of first start","created_at":"now of first start","updated_at":"now of kept","input_hashes":[],"max_attempts":3,"observable_id":1}
+{"id":5,"state":"queued","module":"test_lim_a","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of kept","created_at":"now of kept","updated_at":"now of kept","input_hashes":[],"max_attempts":3,"observable_id":2}
+{"id":6,"state":"queued","module":"test_limited","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of kept","created_at":"now of kept","updated_at":"now of kept","input_hashes":[],"max_attempts":3,"observable_id":2}
+{"id":7,"state":"queued","module":"rdap_analyzer","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of kept","created_at":"now of kept","updated_at":"now of kept","input_hashes":[],"max_attempts":3,"observable_id":2}
+{"id":8,"state":"queued","module":"test_cached","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of kept","created_at":"now of kept","updated_at":"now of kept","input_hashes":[],"max_attempts":3,"observable_id":2}
+== second start
+returned [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+notified ["test_lim_a", "test_limited", "rdap_analyzer", "test_cached"]
+{"id":1,"state":"queued","module":"test_lim_a","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of first start","created_at":"now of first start","updated_at":"now of first start","input_hashes":[],"max_attempts":3,"observable_id":1}
+{"id":2,"state":"queued","module":"test_limited","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of first start","created_at":"now of first start","updated_at":"now of first start","input_hashes":[],"max_attempts":3,"observable_id":1}
+{"id":3,"state":"queued","module":"rdap_analyzer","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of first start","created_at":"now of first start","updated_at":"now of first start","input_hashes":[],"max_attempts":3,"observable_id":1}
+{"id":4,"state":"done","module":"test_cached","root_id":"root 0","attempts":1,"declined":null,"run_after":"now of first start","created_at":"now of first start","updated_at":"now of kept","input_hashes":[],"max_attempts":3,"observable_id":1}
+{"id":5,"state":"queued","module":"test_lim_a","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of kept","created_at":"now of kept","updated_at":"now of kept","input_hashes":[],"max_attempts":3,"observable_id":2}
+{"id":6,"state":"queued","module":"test_limited","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of kept","created_at":"now of kept","updated_at":"now of kept","input_hashes":[],"max_attempts":3,"observable_id":2}
+{"id":7,"state":"queued","module":"rdap_analyzer","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of kept","created_at":"now of kept","updated_at":"now of kept","input_hashes":[],"max_attempts":3,"observable_id":2}
+{"id":8,"state":"queued","module":"test_cached","root_id":"root 0","attempts":0,"declined":null,"run_after":"now of kept","created_at":"now of kept","updated_at":"now of kept","input_hashes":[],"max_attempts":3,"observable_id":2}
+{"id":9,"state":"queued","module":"test_lim_a","root_id":"root 1","attempts":0,"declined":null,"run_after":"now of second start","created_at":"now of second start","updated_at":"now of second start","input_hashes":[],"max_attempts":3,"observable_id":3}
+{"id":10,"state":"queued","module":"test_limited","root_id":"root 1","attempts":0,"declined":null,"run_after":"now of second start","created_at":"now of second start","updated_at":"now of second start","input_hashes":[],"max_attempts":3,"observable_id":3}
+{"id":11,"state":"queued","module":"test_lim_a","root_id":"root 1","attempts":0,"declined":null,"run_after":"now of second start","created_at":"now of second start","updated_at":"now of second start","input_hashes":[],"max_attempts":3,"observable_id":4}
+{"id":12,"state":"queued","module":"test_limited","root_id":"root 1","attempts":0,"declined":null,"run_after":"now of second start","created_at":"now of second start","updated_at":"now of second start","input_hashes":[],"max_attempts":3,"observable_id":4}
+{"id":13,"state":"queued","module":"rdap_analyzer","root_id":"root 1","attempts":0,"declined":null,"run_after":"now of second start","created_at":"now of second start","updated_at":"now of second start","input_hashes":[],"max_attempts":3,"observable_id":3}
+{"id":14,"state":"queued","module":"test_lim_a","root_id":"root 1","attempts":0,"declined":null,"run_after":"now of second start","created_at":"now of second start","updated_at":"now of second start","input_hashes":[],"max_attempts":3,"observable_id":5}
+{"id":15,"state":"queued","module":"test_limited","root_id":"root 1","attempts":0,"declined":null,"run_after":"now of second start","created_at":"now of second start","updated_at":"now of second start","input_hashes":[],"max_attempts":3,"observable_id":5}
+{"id":16,"state":"queued","module":"rdap_analyzer","root_id":"root 1","attempts":0,"declined":null,"run_after":"now of second start","created_at":"now of second start","updated_at":"now of second start","input_hashes":[],"max_attempts":3,"observable_id":5}
+{"id":17,"state":"queued","module":"test_cached","root_id":"root 1","attempts":0,"declined":null,"run_after":"now of second start","created_at":"now of second start","updated_at":"now of second start","input_hashes":[],"max_attempts":3,"observable_id":5}
+{"id":18,"state":"queued","module":"rdap_analyzer","root_id":"root 1","attempts":0,"declined":null,"run_after":"now of second start","created_at":"now of second start","updated_at":"now of second start","input_hashes":[],"max_attempts":3,"observable_id":4}
+{"id":19,"state":"queued","module":"test_cached","root_id":"root 1","attempts":0,"declined":null,"run_after":"now of second start","created_at":"now of second start","updated_at":"now of second start","input_hashes":[],"max_attempts":3,"observable_id":4}

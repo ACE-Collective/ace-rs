@@ -129,24 +129,89 @@ pub async fn enqueue(
     observable: ObservableId,
     module: &str,
 ) -> Result<Option<TaskId>, QueueError> {
-    let id = sqlx::query_scalar!(
-        r#"INSERT INTO queue.tasks (root_id, observable_id, module, max_attempts, input_hashes)
-           SELECT o.root_id, o.id, $3, $4,
-                  CASE WHEN o.type = 'file' THEN ARRAY[o.value] ELSE '{}' END
-           FROM analysis.observables o WHERE o.root_id = $1 AND o.id = $2
-           ON CONFLICT (root_id, observable_id, module) DO NOTHING
-           RETURNING id AS "id: TaskId""#,
-        root,
-        observable as ObservableId,
-        module,
-        DEFAULT_MAX_ATTEMPTS,
-    )
-    .fetch_optional(tx.conn())
-    .await?;
-    if id.is_some() {
-        begin_pass(tx, root).await?;
+    let mut pending = Pending::default();
+    pending.push(observable, module);
+    Ok(pending
+        .flush(tx, root)
+        .await?
+        .pop()
+        .and_then(|queued| queued.id))
+}
+
+/// Tasks of one root to queue, sent as one `INSERT` when the caller flushes them (issue #32), as
+/// `enqueue` would queue each in the order pushed: the ids follow that order, every column is what
+/// `enqueue` set, and `tasks_notify` fires for each row. The caller flushes before anything in its
+/// transaction reads the root's tasks or writes one, and before it ends; until then the tasks
+/// aren't there.
+#[derive(Debug, Default)]
+pub struct Pending {
+    observables: Vec<i64>,
+    modules: Vec<String>,
+}
+
+impl Pending {
+    pub fn push(&mut self, observable: ObservableId, module: &str) {
+        self.observables.push(observable.0);
+        self.modules.push(module.to_owned());
     }
-    Ok(id)
+
+    /// Queues the tasks pushed, each unless the root already has one for its observable and
+    /// module, and begins the root's pass if one was queued. Returns each in the order pushed, with
+    /// its id if it was queued. Sends nothing when nothing was pushed.
+    pub async fn flush(&mut self, tx: &mut Tx<'_>, root: Uuid) -> Result<Vec<Flushed>, QueueError> {
+        if self.observables.is_empty() {
+            return Ok(Vec::new());
+        }
+        let observables = std::mem::take(&mut self.observables);
+        let modules = std::mem::take(&mut self.modules);
+        // the rows are inserted, and take their ids, in the order the SELECT gives them
+        let rows = sqlx::query!(
+            r#"INSERT INTO queue.tasks (root_id, observable_id, module, max_attempts, input_hashes)
+               SELECT o.root_id, o.id, p.module, $4,
+                      CASE WHEN o.type = 'file' THEN ARRAY[o.value] ELSE '{}' END
+               FROM unnest($2::bigint[], $3::text[]) WITH ORDINALITY AS p (observable_id, module, n)
+               JOIN analysis.observables o ON o.root_id = $1 AND o.id = p.observable_id
+               ORDER BY p.n
+               ON CONFLICT (root_id, observable_id, module) DO NOTHING
+               RETURNING id AS "id: TaskId", observable_id, module"#,
+            root,
+            &observables,
+            &modules,
+            DEFAULT_MAX_ATTEMPTS,
+        )
+        .fetch_all(tx.conn())
+        .await?;
+        if !rows.is_empty() {
+            begin_pass(tx, root).await?;
+        }
+        let mut ids: HashMap<(i64, &str), TaskId> = rows
+            .iter()
+            .map(|row| ((row.observable_id, row.module.as_str()), row.id))
+            .collect();
+        let ids: Vec<Option<TaskId>> = observables
+            .iter()
+            .zip(&modules)
+            .map(|(observable, module)| ids.remove(&(*observable, module.as_str())))
+            .collect();
+        Ok(observables
+            .into_iter()
+            .zip(modules)
+            .zip(ids)
+            .map(|((observable, module), id)| Flushed {
+                observable: ObservableId(observable),
+                module,
+                id,
+            })
+            .collect())
+    }
+}
+
+/// A task `Pending::flush` was to queue, and its id if it did.
+#[derive(Debug)]
+pub struct Flushed {
+    pub observable: ObservableId,
+    pub module: String,
+    pub id: Option<TaskId>,
 }
 
 /// Locks the root's row until the transaction ends. Every change that queues or ends tasks

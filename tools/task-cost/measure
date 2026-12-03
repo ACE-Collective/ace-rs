@@ -61,6 +61,7 @@ import bisect
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -1099,9 +1100,41 @@ def spread(values):
     return f"{statistics.median(values):.3f} ({min(values):.3f} to {max(values):.3f})"
 
 
+TAIL_STAGES = ["end: under the lock, to COMMIT", "end: the root's lock statement",
+               "core: end handled", "total: claim to the end answered"]
+
+
+def nearest_rank(values, share):
+    """The nearest-rank percentile: the value at rank ceil(share * n) of n, counted from 1 in
+    ascending order. The 99th of 483 values is the 479th, the fifth largest."""
+    ordered = sorted(values)
+    return ordered[max(math.ceil(share * len(ordered)) - 1, 0)]
+
+
+def analyze_tail(per_run, by_task, modules):
+    """#32's step 3: every end of a class over the kept runs pooled, at its 99th percentile
+    (`nearest_rank`) and its most, and each run's ends of the modules in `modules`, the landings that queue
+    the most."""
+    print("\n== the tail: ms, every end of the class over the runs, p99 / max (tasks)")
+    names = sorted({c for _, _, classes, _ in per_run for c in classes})
+    for cls in names:
+        for stage in TAIL_STAGES:
+            values = [v for _, _, classes, _ in per_run for v in classes.get(cls, {}).get(stage, [])]
+            if values:
+                print(f"  {cls:24} {stage:36} {nearest_rank(values, 0.99):9.1f} / "
+                      f"{max(values):9.1f}  ({len(values)})")
+    for module in modules:
+        print(f"\n== {module}'s ends, ms, each run")
+        for stage in TAIL_STAGES:
+            each = [", ".join(f"{t[stage]:.1f}" for t in run.get(module, []) if stage in t) or "-"
+                    for run in by_task]
+            print(f"  {stage:36} " + "; ".join(each))
+
+
 def analyze(args, out):
     runs = sorted(out.glob("run-[1-9]*"), key=lambda p: int(p.name.split("-")[1]))
     per_run = []  # [{class: {stage: [values]}}]
+    by_task = []  # each run's {module: [stages of each of its tasks]}, for --tail's landings
     module_pool = {}
     pools = {}
     if args.pools_from:
@@ -1110,6 +1143,8 @@ def analyze(args, out):
         tasks, claimed, answered, supervisor, process, in_process, ends = load(run_dir)
         info = json.loads((run_dir / "run.json").read_text())
         classes = {}
+        run_tasks = {}
+        by_task.append(run_tasks)
         for tid, task in tasks.items():
             if task["state"] != "done" or task["runs"] != 1:
                 continue
@@ -1118,6 +1153,7 @@ def analyze(args, out):
             cls = classify(tid, task, answered, supervisor, in_process, pools)
             stages = stages_of(tid, task, claimed, answered, supervisor, process, in_process, ends)
             stages.update(end_split(ends.get(tid)))
+            run_tasks.setdefault(task["module"], []).append(stages)
             bucket = classes.setdefault(cls, {})
             for name, value in stages.items():
                 bucket.setdefault(name, []).append(value)
@@ -1162,6 +1198,8 @@ def analyze(args, out):
             print(f"  {stage:58} {statistics.median(values):9.3f}  "
                   f"[{min(medians):.3f} to {max(medians):.3f}]  "
                   f"mean {statistics.fmean(values):8.3f}  n {len(values)}")
+    if args.tail is not None:
+        analyze_tail(per_run, by_task, args.tail)
     analyze_statements([out / name for name, _, _, _ in per_run])
     analyze_samples([out / name for name, _, _, _ in per_run])
     analyze_pool([out / name for name, _, _, _ in per_run])
@@ -1205,6 +1243,9 @@ def main(argv):
     parser.add_argument("--pg-set", action="append", metavar="NAME=VALUE",
                         help="ALTER SYSTEM SET this in the stack's Postgres and reload, before the "
                              "runs; reset when the collection ends")
+    parser.add_argument("--tail", nargs="*", metavar="MODULE",
+                        help="with --analyze, also each class's p99 and most over the runs pooled, "
+                             "and each run's ends of these modules")
     parser.add_argument("--pools-from", metavar="LABEL",
                         help="each module's pool from LABEL's runs, for runs whose logs don't say")
     args = parser.parse_args(argv)

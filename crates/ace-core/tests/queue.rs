@@ -403,3 +403,84 @@ async fn a_claim_takes_the_oldest_across_modules_and_past_what_another_holds() {
     let idle = common::worker(&test_db, "idle", &["four"], Duration::from_secs(60)).await;
     assert!(idle.claim_up_to(4).await.expect("claims").is_empty());
 }
+
+/// `Pending` queues what it was given in that order, passes over a pair the root has a task for, as
+/// `enqueue` does, and says so for that one, which eligibility logs at ERROR.
+#[tokio::test]
+async fn pending_tasks_are_queued_in_order_and_one_the_root_has_isnt() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (root, ids) = root_with(
+        db,
+        "batch",
+        &[
+            (ObservableKind::Fqdn, "a.example"),
+            (ObservableKind::Fqdn, "b.example"),
+        ],
+    )
+    .await;
+    let mut tx = db.begin().await.expect("begins");
+    let had = queue::enqueue(&mut tx, root, ids[1], "m1")
+        .await
+        .expect("queues")
+        .expect("a task");
+    let mut pending = queue::Pending::default();
+    pending.push(ids[1], "m2");
+    pending.push(ids[1], "m1");
+    pending.push(ids[0], "m1");
+    let flushed = pending.flush(&mut tx, root).await.expect("flushes");
+    // nothing left to send
+    assert!(
+        pending
+            .flush(&mut tx, root)
+            .await
+            .expect("flushes")
+            .is_empty()
+    );
+    tx.commit().await.expect("commits");
+    let got: Vec<(i64, String, Option<TaskId>)> = flushed
+        .into_iter()
+        .map(|f| (f.observable.0, f.module, f.id))
+        .collect();
+    assert_eq!(got.len(), 3);
+    assert_eq!(
+        (got[1].0, got[1].1.as_str(), got[1].2),
+        (ids[1].0, "m1", None)
+    );
+    let (first, last) = (got[0].2.expect("queued"), got[2].2.expect("queued"));
+    assert!(had < first && first < last, "{had:?} {first:?} {last:?}");
+}
+
+/// A pair eligibility decided to queue that isn't queued, here on an observable of another root, is
+/// logged at ERROR with its root, observable and module, and the others are queued.
+#[tokio::test]
+async fn a_pending_task_that_isnt_queued_is_logged_at_error() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (root, ids) = root_with(db, "batch", &[(ObservableKind::Fqdn, "a.example")]).await;
+    let (_, others) = root_with(db, "batch", &[(ObservableKind::Fqdn, "b.example")]).await;
+    let mut pending = queue::Pending::default();
+    pending.push(ids[0], "m1");
+    pending.push(others[0], "m2");
+    let mut queued = Vec::new();
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::orchestrator::flush(&mut tx, root, &mut pending, &mut queued)
+        .await
+        .expect("flushes");
+    tx.commit().await.expect("commits");
+    let text = logs.text();
+    drop(logs);
+    assert_eq!(queued.len(), 1, "a.example's task is queued");
+    let line = text
+        .lines()
+        .find(|line| line.contains("ERROR"))
+        .unwrap_or_else(|| panic!("no ERROR in {text}"));
+    for field in [
+        format!("root={root}"),
+        format!("observable={}", others[0].0),
+        "module=m2".to_owned(),
+    ] {
+        assert!(line.contains(&field), "{field} in {line}");
+    }
+}

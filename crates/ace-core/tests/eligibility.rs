@@ -16,7 +16,7 @@ use ace_core::tree;
 use ace_results::{ObservableKind, ObservableRef};
 use serde_json::json;
 
-use common::{file_type_says_email, manifests, result, root_with, tasks_of, worker};
+use common::{file_type_says_email, manifests, result, root_with, start, tasks_of, worker};
 
 const EMAIL_SHA256: &str = "5d2569cdbe088294e456effabcfd8362108468f12deaf6464f95bc5400f85874";
 
@@ -5066,12 +5066,6 @@ fn cache_orchestrator(settings: Option<serde_json::Value>) -> Orchestrator {
         ]),
         modes,
     )
-}
-
-async fn start(db: &ace_core::db::Db, orchestrator: &Orchestrator, root: uuid::Uuid) {
-    let mut tx = db.begin().await.expect("begins");
-    orchestrator.start(&mut tx, root).await.expect("starts");
-    tx.commit().await.expect("commits");
 }
 
 async fn kept_rows(db: &ace_core::db::Db) -> i64 {

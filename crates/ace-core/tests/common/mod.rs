@@ -17,14 +17,37 @@ pub async fn root_with(
     mode: &str,
     observables: &[(ObservableKind, &str)],
 ) -> (Uuid, Vec<ObservableId>) {
+    let observables: Vec<(ObservableKind, &str, &[&str])> = observables
+        .iter()
+        .map(|&(kind, value)| (kind, value, &[][..]))
+        .collect();
+    root_with_ids(db, mode, &observables).await
+}
+
+/// A root in `mode` with these observables, each with its directives, committed.
+pub async fn root_with_directives(
+    db: &Db,
+    mode: &str,
+    observables: &[(ObservableKind, &str, &[&str])],
+) -> Uuid {
+    root_with_ids(db, mode, observables).await.0
+}
+
+async fn root_with_ids(
+    db: &Db,
+    mode: &str,
+    observables: &[(ObservableKind, &str, &[&str])],
+) -> (Uuid, Vec<ObservableId>) {
     let mut tx = db.begin().await.expect("begins");
     let root = NewRoot::new(mode);
     tree::create_root(&mut tx, &root).await.expect("creates");
     let mut ids = Vec::new();
     // counted as a submission counts them
     let mut added = tree::Added::default();
-    for (kind, value) in observables {
-        let upserted = upsert_observable(&mut tx, root.id, &NewObservable::new(*kind, *value))
+    for (kind, value, directives) in observables {
+        let mut observable = NewObservable::new(*kind, *value);
+        observable.directives = directives.iter().map(|d| (*d).to_owned()).collect();
+        let upserted = upsert_observable(&mut tx, root.id, &observable)
             .await
             .expect("adds");
         ids.push(added.observable(upserted).id);
@@ -32,6 +55,18 @@ pub async fn root_with(
     added.count(&mut tx, root.id).await.expect("counts");
     tx.commit().await.expect("commits");
     (root.id, ids)
+}
+
+/// Starts the analysis of `root`, committed, and returns the tasks it queued.
+pub async fn start(
+    db: &Db,
+    orchestrator: &ace_core::orchestrator::Orchestrator,
+    root: Uuid,
+) -> Vec<ace_core::queue::TaskId> {
+    let mut tx = db.begin().await.expect("begins");
+    let queued = orchestrator.start(&mut tx, root).await.expect("starts");
+    tx.commit().await.expect("commits");
+    queued
 }
 
 /// A worker with its own connection pool, as a worker in another process would have.

@@ -15,7 +15,7 @@ use ace_core::queue::{self, Task};
 use ace_core::testing::TestDb;
 use ace_core::tree::{self, ObservableId};
 use ace_results::ObservableKind;
-use ace_sdk::Manifest;
+use ace_sdk::{Component, Manifest};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -27,6 +27,11 @@ const EMAIL_SHA256: &str = "5d2569cdbe088294e456effabcfd8362108468f12deaf6464f95
 /// rdap_analyzer, a lookup on FQDNs and IPs, and the type step, in a mode with a hook that runs at
 /// the end of a pass, so a landing marks the hooks due.
 fn orchestrator() -> Orchestrator {
+    orchestrator_with(Component::of(ace_mod_rdap::MANIFEST))
+}
+
+/// `orchestrator()` with `rdap` in place of rdap_analyzer's own component.
+fn orchestrator_with(rdap: Component) -> Orchestrator {
     let modes = Modes::ace3().with_mode(AnalysisMode {
         name: "ends".to_owned(),
         module_groups: Vec::new(),
@@ -41,8 +46,8 @@ fn orchestrator() -> Orchestrator {
         "hooks:\n  configuration_defined_tagging:\n    tags: {evil: alert}\n",
     )
     .expect("an overlay");
-    let manifests = vec![ace_mod_rdap::MANIFEST, Manifest::parser::<TypeStep>()];
-    Orchestrator::new(Catalog::new(manifests), modes)
+    let components = vec![rdap, Component::of(Manifest::parser::<TypeStep>())];
+    Orchestrator::new(Catalog::of(components), modes)
         .with_hooks(ace_core::hooks::Hooks::from_section(&overlay.hooks))
 }
 
@@ -239,6 +244,107 @@ async fn a_landing_that_queues_three_tasks_begins_the_pass_once() {
     .await
     .expect("reads");
     assert_eq!(depths, [1, 1, 1]);
+}
+
+/// The statements under the lock of a landing on `a.example.com` that adds `added` FQDNs, each of
+/// which queues an rdap task, with the analysis cache off, so nothing is looked up for them. With
+/// `limit`, rdap has that automation limit.
+async fn landing_that_queues(added: usize, limit: Option<u32>) -> Vec<String> {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let rdap = Component {
+        automation_limit: limit,
+        ..Component::of(ace_mod_rdap::MANIFEST)
+    };
+    let orchestrator = orchestrator_with(rdap).with_cache(ace_core::cache::CacheSettings {
+        enabled: false,
+        ..ace_core::cache::CacheSettings::default()
+    });
+    let (root, tasks) = started(&test_db, &orchestrator).await;
+    let rdap = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let observables: Vec<_> = (0..added)
+        .map(|n| json!({"type": "fqdn", "value": format!("added-{n}.example.com")}))
+        .collect();
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    let landed = orchestrator
+        .land_result(
+            &mut tx,
+            &rdap,
+            &tasks[0],
+            &result(json!({
+                "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+                "observables": observables,
+            })),
+        )
+        .await
+        .expect("lands");
+    tx.commit().await.expect("commits");
+    let sent = under_the_lock(&logs.text());
+    drop(logs);
+    assert_eq!(
+        landed.queued.len(),
+        added,
+        "an rdap task on each FQDN it adds"
+    );
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM queue.tasks WHERE root_id = $1 AND module = 'rdap_analyzer'
+           AND state = 'queued'",
+    )
+    .bind(root)
+    .fetch_one(db.pool())
+    .await
+    .expect("counts");
+    // b.example.com's task is running
+    assert_eq!(queued, i64::try_from(added).expect("small"));
+    sent
+}
+
+/// B4: a landing queues its tasks in one statement however many there are. HEAD sent one
+/// `INSERT INTO queue.tasks` a task. Only each added observable's own writes grow with the landing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_landing_queues_its_tasks_in_one_statement() {
+    let inserts = |sent: &[String]| {
+        sent.iter()
+            .filter(|s| s.starts_with("INSERT INTO queue.tasks"))
+            .count()
+    };
+    // what each observable a result adds sends: its upsert and its addition
+    let per_observable = |s: &&String| {
+        s.starts_with("INSERT INTO analysis.observables")
+            || s.starts_with("INSERT INTO analysis.result_additions")
+    };
+    let few = landing_that_queues(3, None).await;
+    let many = landing_that_queues(12, None).await;
+    assert_eq!(inserts(&few), 1, "{few:#?}");
+    assert_eq!(inserts(&many), 1, "{many:#?}");
+    assert_eq!(few.iter().filter(per_observable).count(), 3 * 2, "{few:#?}");
+    assert_eq!(
+        many.iter().filter(per_observable).count(),
+        12 * 2,
+        "{many:#?}"
+    );
+    let rest = |sent: &[String]| sent.iter().filter(|s| !per_observable(s)).count();
+    assert_eq!(rest(&few), rest(&many), "{few:#?}\n{many:#?}");
+}
+
+/// B4 with a limit: the limit's count is read once, before the first of its tasks, and the tasks
+/// the landing queues after it go in one statement too. Flushing before each limited task's count,
+/// as a count that read again would need, sent one `INSERT` a task.
+#[tokio::test(flavor = "current_thread")]
+async fn a_landing_queues_a_limited_components_tasks_in_one_statement() {
+    let sent = landing_that_queues(6, Some(100)).await;
+    let inserts = sent
+        .iter()
+        .filter(|s| s.starts_with("INSERT INTO queue.tasks"))
+        .count();
+    assert_eq!(inserts, 1, "{sent:#?}");
 }
 
 /// A declined end sends the task's end and the completion check under the lock. HEAD sent 4: the

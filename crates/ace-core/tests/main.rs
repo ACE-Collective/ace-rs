@@ -12,6 +12,7 @@ mod db;
 mod delays;
 mod eligibility;
 mod end_statements;
+mod enqueue_batch;
 mod leases;
 mod listeners;
 mod queue;

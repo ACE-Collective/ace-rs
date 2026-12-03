@@ -153,6 +153,11 @@ impl Counts {
         Ok(count)
     }
 
+    /// Whether `analysis_type`'s count was read, so `get` won't read it.
+    pub fn has(&self, analysis_type: &str) -> bool {
+        self.counts.contains_key(analysis_type)
+    }
+
     /// One more for `analysis_type`, if its count was read: a task queued.
     pub fn add(&mut self, analysis_type: &str) {
         if let Some(count) = self.counts.get_mut(analysis_type) {

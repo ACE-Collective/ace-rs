@@ -1301,6 +1301,108 @@ Each step was shown to fail a test under a mutant, each made in the dev containe
 
 **What these numbers include.** The instrumented builds, with both patches' stamps and the pool's 5 ms log in every set. `pg_stat_statements` was loaded for every collection. Each stack's database held its collections' roots on top of each other, starting empty. The logged runs slow every statement, so they give the counts only, from one run of each build. Not measured: 4 slots, a module the analysis cache keeps (its bookkeeping is still under the lock), production-sized roots and rulesets, and the core's pool above 5, which #41 left for after #32: these collections at a pool of 10 are the next measurement.
 
+### Step 3: a landing's tasks queued in one statement (B4)
+
+Measured 2026-12-03, ace-rs at `9f3eadb0` (HEAD, steps 1 and 2) and that commit with B4, on the same machine and setup, PostgreSQL 19.0, the core's pool at 5.
+
+**The short answer.** The tail moved, and on `many_hosts.pcap` two medians did too; the run's wall time and CPU didn't. A landing that queues many tasks no longer sends one `INSERT queue.tasks` a task under the root's lock: `pcap_http`'s landing on `many_hosts.pcap` went from 1,004 statements under the lock to 241, and its hold from 106 to 124 ms in HEAD's six runs to 35 to 44 ms; `pcap_files`' from 1,006 statements to 629 and 112 to 128 ms to 77 to 84 ms. The ends that waited behind them waited less: on `many_hosts.pcap` the longest lock statement of a lookup fell from 134 and 146 ms to 91, a lookup's claim to its end answered fell at the 99th percentile from 171 and 175 ms to 113, and a parser task with a result's end handled from 149 to 102 ms. On `many_hosts.pcap` a parser task with a result's claim to its end answered fell at the median to 45.3 ms (44.2 to 45.6 over the runs), against HEAD's 46.0 to 49.5 and 47.3 to 49.0, and the ends' handling summed to 27.96 to 28.28 s a run, against HEAD's 28.54 to 30.38: both past HEAD's spread. With the eight samples at once, the change's 99th percentiles sit between HEAD's two sets or below both, and its medians within HEAD's spread. The run's wall time and its CPU moved within the spread: a typical landing queues none to a few tasks, and the statements under the lock a run fell by 6%.
+
+**The change.** Eligibility (`Orchestrator::queue_eligible`) collects the tasks it decides to queue in `queue::Pending` and sends them as one `INSERT … SELECT FROM unnest(…) WITH ORDINALITY … ORDER BY` the order they were decided, so the ids keep that order; each row's columns are those `enqueue`'s single insert set (one statement now serves both: `enqueue` is a `Pending` of one), the pass begins after the insert as it did after the first, and `tasks_notify` fires for each row as before. A pair is pushed only when the tasks read under the root's lock have none for it, on an observable read under the same lock, and nothing else queues a task in the root while it is held, so each is inserted, and the limit's count (`Counts::add`) and record (`limits::release`) taken at the push are what the insert would have made them; a pair that isn't inserted is logged at ERROR. The pending tasks are sent before anything that reads or writes tasks in the same transaction:
+
+- the first read of a limit's count (`Counts::get`, flushed only when the count isn't held yet);
+- a requeue: a cancelled type step, a cancelled task, a task that ended incomplete, so the ids in eligibility's answer and the notifications keep their order;
+- an audited task's mark (`declared::mark`), which needs the new task's id; clearing the mark of a task queued earlier doesn't wait, since it updates an existing row, reads nothing pending and fires no trigger;
+- the analysis cache's lookups, after the main loop: `limits::count` and `try_hit`, whose landing runs eligibility again over the root's tasks.
+
+They were found by reading every statement eligibility and what it calls send between the first push and its end (`queue_eligible_unboxed`, `takes::held` and what it calls, `limits`, `type_step`, the requeues and `declared::mark`) for `queue.tasks`, and every function, view and trigger in the migrations for a read of it: `takes::held` reads observables, files, relationships, additions, directive sources and results but no task; `limits::hold` and `release` touch `analysis.automation_limited` alone; no function or view reads `queue.tasks`, and its only triggers notify. Not batched: the cache's misses, each queued after its own lookup (`try_hit`'s reads come first each time), the hooks' task and YARA QA's. The harness runs no module the cache keeps, so its landings went through the batch.
+
+**The runs.** As steps 1 and 2's, with `9f3eadb0`'s `instrumentation.patch` and `pool-instrumentation.patch`, which applied to both trees unchanged: three fresh stacks, HEAD, the change, HEAD; on each a warm-up and three kept runs of the eight samples at once and of `many_hosts.pcap`, at `--slots 8`, with `--statements`; on the first HEAD stack and the change's, one logged run of each for the counts. Every kept run had every sample and every task done: 1,115 to 1,123 tasks with the eight samples, 1,689 on `many_hosts.pcap`. The tail figures are from the kept runs' `taskcost end` stamps, every end of a class over the three runs pooled (the 99th percentile is the nearest rank), as `measure --analyze --tail pcap_http pcap_files` prints them, with each run's ends of those two modules.
+
+```sh
+git apply tools/task-cost/instrumentation.patch && git apply tools/task-cost/pool-instrumentation.patch
+make prebuilt && cp -a target/prebuilt target/prebuilt-b4-head      # and -change from the change's tree
+git apply -R tools/task-cost/pool-instrumentation.patch && git apply -R tools/task-cost/instrumentation.patch
+collect() {   # $1 the set, $2 the build
+  docker compose -p ace-rs-e2e -f compose.yaml --profile e2e down -v
+  rm -rf target/prebuilt && cp -a target/prebuilt-b4-$2 target/prebuilt
+  ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep
+  tools/task-cost/measure --label b4-$1-j8 --runs 3 --build --slots 8 --jobs 8 --statements
+  tools/task-cost/measure --label b4-$1-big --runs 3 --slots 8 --sample ace-rs/pcap/many_hosts.pcap --statements
+}
+collect head-a head; collect change change; collect head-b head
+# on head-a's and change's stacks, one logged run of each, as *How the statements were found* says
+tools/task-cost/lock-statements target/task-cost/b4-change-big-trace target/task-cost/b4-head-a-j8/pools.json
+# the tail and the two landings, for each set
+for set in head-a-j8 change-j8 head-b-j8 head-a-big change-big head-b-big; do
+  tools/task-cost/measure --label b4-$set --analyze --pools-from b4-head-a-j8 --tail pcap_http pcap_files
+done
+```
+
+**Statements under the lock**, from the logged runs:
+
+| | Eight at once: HEAD | the change | `many_hosts.pcap`: HEAD | the change |
+|---|---|---|---|---|
+| `INSERT queue.tasks` under the lock, a run | 1,067 | 161 | 1,685 | 113 |
+| The largest landing | 164 (`email_analyzer`, 65 tasks) | 100 | 1,006 (`pcap_files`, 378 tasks); 1,004 (`pcap_http`, 764) | 629; 241 |
+| Parser, with a result: mean (median) | 26.2 (19) | 22.3 (19) | 20.8 (19) | 20.0 (19) |
+| The core's own landings: mean, most | 23.4, 36 | 22.6, 35 | 65.9, 1,006 | 42.5, 629 |
+| Every end of a run, summed | 16,932 | 15,933 (−6%) | 25,015 | 23,450 (−6%) |
+
+A lookup's landing and a declined end send what they sent before (16 and 2 at the median): they queue nothing or a task or two.
+
+**The tail**, ms, every end of the class over the three kept runs: p99 / max. HEAD's two sets, then the change:
+
+| Eight samples at once | HEAD | The change | HEAD again |
+|---|---|---|---|
+| Parser with a result (483): under the lock | 27.2 / 38.1 | **22.0 / 26.4** | 25.3 / 33.9 |
+| the root's lock statement | 19.5 / 22.1 | 14.9 / 17.2 | 15.1 / 17.0 |
+| the end handled | 48.1 / 60.2 | 48.9 / 58.5 | 45.6 / 59.8 |
+| Lookup (1,809): under the lock | 7.3 / 15.4 | 5.9 / 10.6 | 6.8 / 12.5 |
+| the root's lock statement | 17.2 / 29.3 | 15.8 / 22.0 | 15.9 / 27.6 |
+| its claim to the end answered | 76.3 / 111.5 | 73.2 / 88.7 | 66.1 / 81.7 |
+
+| `many_hosts.pcap` | HEAD | The change | HEAD again |
+|---|---|---|---|
+| `pcap_http`'s landing under the lock, each run | 119.8, 111.5, 105.6 | **43.5, 35.9, 34.6** | 123.5, 120.9, 119.2 |
+| its end handled, each run | 134.8, 138.2, 133.1 | **77.0, 45.3, 47.5** | 152.7, 152.3, 139.4 |
+| `pcap_files`' landing under the lock, each run | 117.5, 127.6, 124.6 | **76.7, 83.5, 77.3** | 111.7, 122.6, 128.2 |
+| its end handled, each run | 393.5, 393.1, 363.9 | **253.2, 253.5, 254.6** | 384.8, 383.7, 388.1 |
+| Parser with a result (792): the root's lock statement | 119.1 / 141.4 | 22.8 / **50.0** | 19.1 / 131.6 |
+| the end handled | 148.5 / 393.5 | **102.3 / 254.6** | 148.6 / 388.1 |
+| its claim to the end answered | 207.5 / 465.5 | **131.5 / 327.2** | 205.4 / 461.0 |
+| Lookup (3,189): the root's lock statement | 20.0 / 134.3 | 19.6 / **91.4** | 23.3 / 146.3 |
+| the end handled | 41.9 / 146.3 | 44.6 / **106.8** | 62.1 / 163.5 |
+| its claim to the end answered | 170.8 / 195.8 | **112.6 / 145.3** | 174.5 / 197.0 |
+
+In bold, the change's figures below both HEAD sets'. A lookup's 99th percentile under the lock (4.0 to 4.2 ms) didn't move: its own landing is as long as before; what fell is the wait behind the two pcap landings.
+
+**The medians and the runs**, median (range of the runs' medians), ms:
+
+| | HEAD | The change | HEAD again |
+|---|---|---|---|
+| Eight at once: lookup under the lock | 2.52 (2.43–2.70) | 2.34 (2.30–2.36) | 2.30 (2.26–2.32) |
+| parser with a result under the lock | 3.58 (3.44–3.64) | 3.23 (3.14–3.30) | 3.28 (2.98–3.41) |
+| a lookup's claim to its end answered | 29.7 (26.5–35.2) | 27.2 (25.6–28.9) | 28.0 (26.6–29.0) |
+| the root's lock statement, s a run | 4.26, 3.91, 4.84 | 4.08, 4.00, 4.03 | 3.93, 3.91, 3.92 |
+| the ends' handling, s a run | 11.32, 10.40, 12.90 | 10.93, 10.61, 10.30 | 10.56, 10.98, 10.57 |
+| waiting for a connection, s a run | 2.26, 1.95, 2.59 | 2.13, 2.06, 1.87 | 2.09, 2.25, 2.01 |
+| `ace compare`'s seconds | 11.4, 10.4, 11.4 | 11.4, 11.9, 10.3 | 11.9, 10.6, 10.9 |
+| Postgres; core CPU-seconds | 3.4, 3.3, 3.6; 2.2, 2.2, 2.3 | 3.2, 3.1, 3.0; 2.1, 2.2, 2.0 | 3.2, 3.2, 3.1; 2.1, 2.2, 2.1 |
+| `many_hosts.pcap`: lookup under the lock | 2.18 (2.11–2.25) | 2.16 (2.14–2.20) | 2.18 (2.16–2.20) |
+| parser with a result: its claim to its end answered | 47.5 (46.0–49.5) | **45.3 (44.2–45.6)** | 48.2 (47.3–49.0) |
+| a lookup's claim to its end answered | 40.7 (39.6–41.7) | 40.0 (39.9–40.3) | 40.7 (40.5–41.0) |
+| the root's lock statement, s a run | 13.86, 13.20, 12.87 | 12.52, 12.99, 12.57 | 13.49, 13.53, 13.17 |
+| the ends' handling, s a run | 30.18, 29.23, 29.03 | **28.28, 28.17, 27.96** | 30.38, 29.80, 28.54 |
+| waiting for a connection, s a run | 7.49, 7.12, 6.77 | 6.74, 6.58, 6.82 | 7.29, 7.41, 6.37 |
+| `ace compare`'s seconds | 6.3, 6.3, 6.1 | 6.4, 6.3, 6.1 | 6.3, 6.3, 6.1 |
+| Postgres; core CPU-seconds | 4.6, 4.5, 4.4; 2.6, 2.6, 2.6 | 4.5, 4.5, 4.4; 2.6, 2.6, 2.5 | 4.6, 4.5, 4.4; 2.7, 2.6, 2.6 |
+
+On `many_hosts.pcap` the ends' handling summed fell by up to 2 s a run (every run of the change below HEAD's six), and the root's lock statement by about as much within the spread; the run took as long, and why the shorter waits didn't shorten it wasn't measured. Postgres's CPU and the core's didn't move beyond the spread: 1,685 inserts under the lock a run became 113.
+
+**The tests.** `make test` ran 3,072 tests, all passed. `end_statements::a_landing_queues_its_tasks_in_one_statement` lands results that add 3 and 12 FQDNs with the cache off and checks one `INSERT queue.tasks` for each, and that only the added observables' own writes grow; it failed on HEAD (3 inserts). `end_statements::a_landing_queues_a_limited_components_tasks_in_one_statement` does the same for six tasks of a component with an automation limit, whose count is read once before the first: it failed (6 inserts) with the flush made before every limited task's count instead of only before the first. `queue::a_pending_task_that_isnt_queued_is_logged_at_error` flushes a pair on another root's observable and checks the ERROR record's root, observable and module; it failed with the record removed. `tests/enqueue_batch.rs` checks the change against HEAD's rows: four sequences of a start, a landing that adds FQDNs (one with a directive a declaration reads, one lifted from the limit), two skips that free a limit's place, a cancel and a mode change that queues the cancelled tasks again among new ones, and a new pass that reruns an incomplete task, with the declarations applied, audited, and audited with the cache off, and a root whose start lands a kept result among misses and a limit's tasks. After each step it compares every task row (ids, order, and the columns the insert, the requeues and the audit mark set, each time by the transaction it was set in), the ids eligibility returned and the notifications on `ace_rs_tasks` with `tests/enqueue_batch/*.txt`, which `9f3eadb0` wrote; the file's module doc says how to write them there again (`ACE_RS_WRITE_ENQUEUE_BATCH`). One test a flush point shows the read sees the tasks pending before it, and each failed with that flush removed: a limit's first count (the unlimited instance's task on an IP takes the only place), a cacheable component's limit counted at its lookup, a hit's landing's eligibility (the root's ids run without a gap and nothing is logged at ERROR), an audited declined task's mark, and the order of a cancelled task, an incomplete task and a cancelled type step requeued after the tasks pending before them; the equivalence tests failed under four of the six mutants too. `make e2e PREBUILT=1 ARGS="--only compare"` on the change (not instrumented): 474 samples compared, none failed, 8,294 differences, 0 unexplained.
+
+**What these numbers include.** As steps 1 and 2's: the instrumented builds with both patches' stamps and the pool's 5 ms log, `pg_stat_statements` loaded, each stack's collections on top of each other, and one logged run of each build for the counts. The tail is from three runs a set, so a maximum is one end, and a 99th percentile over 483 ends is the fifth largest. Not measured: a module the analysis cache keeps, whose misses are still queued one at a time, 4 slots, production-sized roots, and the core's pool above 5.
+
 ## Ranked, and what could be cut
 
 The ranking is by the mean share of a declined parser task's 11.11 ms, the most common task that runs a process. Containment itself is 0.10 ms and stays.
