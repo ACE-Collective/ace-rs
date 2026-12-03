@@ -176,15 +176,8 @@ pub async fn held(
     // call: a custom plan costs about 0.3 ms to make, more than the statement takes to run, and on a
     // root newer than the statistics it scans the root's observables, where the generic plan reads
     // each by its key (docs/measurements/task-cost.md, *A generic plan for the declarations'
-    // facts*). The transaction's mode is given back after.
-    let before = sqlx::query!(
-        r#"SELECT current_setting('plan_cache_mode') AS "before!",
-                  set_config('plan_cache_mode', 'force_generic_plan', true) AS "now!""#
-    )
-    .fetch_one(tx.conn())
-    .await?
-    .before;
-    let rows = sqlx::query!(
+    // facts*). The statements after it are planned as the transaction says.
+    let query = sqlx::query!(
         r#"SELECT o.id AS "id: ObservableId", (o.redirection_type IS NOT NULL) AS "redirected!",
                   (o.depth = 0) AS "at_root!", o.type_result,
                   f.path AS "path?", f.yara_meta AS "yara_meta?", f.role, s.size AS "size?",
@@ -232,11 +225,11 @@ pub async fn held(
         needs.added_by,
         needs.directive_sources,
         &needs.results,
-    )
-    .fetch_all(tx.conn())
-    .await?;
-    sqlx::query!("SELECT set_config('plan_cache_mode', $1, true)", before)
-        .fetch_one(tx.conn())
+    );
+    let rows = tx
+        .with_settings(&[("plan_cache_mode", "force_generic_plan")], |tx| {
+            Box::pin(async move { Ok::<_, DbError>(query.fetch_all(tx.conn()).await?) })
+        })
         .await?;
     for row in rows {
         let entry = held.entry(row.id).or_default();

@@ -65,6 +65,30 @@ const MAX_CANDIDATES: i64 = 20_000;
 /// The most chunks of an alert its similar-alerts query averages: ace3's `alert_point_ids` limit.
 const MAX_SIMILAR_CHUNKS: i64 = 256;
 
+/// The dense lane's settings, for its statement only (`Tx::with_settings`). `hnsw.ef_search` bounds
+/// how many an index scan returns, and the iterative scan keeps reading while the scope filters rows
+/// out. The planner is kept to the plan the lane is written for, nearest chunks from the index and
+/// each one's root looked up, whatever it believes of the tables' sizes, and plans for this vector:
+/// a plan cached for any vector casts the parameter to a vector again for every row, which measured
+/// ten times slower.
+const DENSE_SETTINGS: &[(&str, &str)] = &[
+    ("statement_timeout", "10s"),
+    ("hnsw.ef_search", "1000"),
+    ("hnsw.iterative_scan", "strict_order"),
+    ("enable_seqscan", "off"),
+    ("enable_hashjoin", "off"),
+    ("enable_mergejoin", "off"),
+    ("plan_cache_mode", "force_custom_plan"),
+];
+/// The sparse lane's settings, for its statement only: the candidates are scored in memory, not
+/// sorted on disk, and planned for these terms, since a plan made for any terms can't use what the
+/// bounds are.
+const SPARSE_SETTINGS: &[(&str, &str)] = &[
+    ("statement_timeout", "10s"),
+    ("work_mem", "64MB"),
+    ("plan_cache_mode", "force_custom_plan"),
+];
+
 /// The index in Postgres.
 #[derive(Debug, Clone)]
 pub struct PgIndex {
@@ -288,24 +312,7 @@ impl PgIndex {
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-                    // LOCAL: for this transaction only. ef_search bounds how many an index scan
-                    // returns, and the iterative scan keeps reading while the scope filters rows out.
-                    // and the planner is kept to the plan the lane is written for, nearest chunks from
-                    // the index and each one's root looked up, whatever it believes of the tables' sizes,
-                    // planned for this vector: a plan cached for any vector casts the parameter to a
-                    // vector again for every row, which measured ten times slower
-                    sqlx::raw_sql(
-                        "SET LOCAL statement_timeout = '10s';
-                         SET LOCAL hnsw.ef_search = 1000;
-                         SET LOCAL hnsw.iterative_scan = strict_order;
-                         SET LOCAL enable_seqscan = off;
-                         SET LOCAL enable_hashjoin = off;
-                         SET LOCAL enable_mergejoin = off;
-                         SET LOCAL plan_cache_mode = force_custom_plan",
-                    )
-                    .execute(tx.conn())
-                    .await?;
-                    let rows = sqlx::query!(
+                    let query = sqlx::query!(
                         r#"SELECT c.root_id, c.kind, c.key, c.chunk, c.title, c.text, c.result_id,
                                   c.observable_id,
                                   1 - (c.embedding <=> $1::real[]::vector) AS "score!"
@@ -326,10 +333,11 @@ impl PgIndex {
                         not_windows.as_deref(),
                         scope.except.as_deref(),
                         wanted,
-                    )
-                    .fetch_all(tx.conn())
-                    .await?;
-                    Ok::<_, DbError>(rows)
+                    );
+                    tx.with_settings(DENSE_SETTINGS, |tx| {
+                        Box::pin(async move { Ok::<_, DbError>(query.fetch_all(tx.conn()).await?) })
+                    })
+                    .await
                 })
             })
             .await?;
@@ -377,15 +385,7 @@ impl PgIndex {
             .db
             .transaction(Isolation::RepeatableRead, |tx| {
                 Box::pin(async move {
-                    // the candidates are scored in memory, not sorted on disk
-                    // and planned for these terms: a plan made for any terms can't use what the bounds are
-                    sqlx::raw_sql(
-                        "SET LOCAL statement_timeout = '10s'; SET LOCAL work_mem = '64MB';
-                         SET LOCAL plan_cache_mode = force_custom_plan",
-                    )
-                        .execute(tx.conn())
-                        .await?;
-                    let rows = sqlx::query!(
+                    let query = sqlx::query!(
                         r#"WITH q AS MATERIALIZED (
                                -- each term, with how many chunks hold it, counted no further than the cap
                                SELECT u.term, u.weight, (
@@ -450,10 +450,11 @@ impl PgIndex {
                         wanted,
                         SELECTIVE_CHUNKS,
                         MAX_CANDIDATES,
-                    )
-                    .fetch_all(tx.conn())
-                    .await?;
-                    Ok::<_, DbError>(rows)
+                    );
+                    tx.with_settings(SPARSE_SETTINGS, |tx| {
+                        Box::pin(async move { Ok::<_, DbError>(query.fetch_all(tx.conn()).await?) })
+                    })
+                    .await
                 })
             })
             .await?;

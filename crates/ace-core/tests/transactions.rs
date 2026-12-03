@@ -344,3 +344,259 @@ async fn a_transaction_runs_at_the_level_it_asks_for() {
     fresh.close().await;
     assert_eq!(read, "read committed");
 }
+
+/// What `Tx::with_settings`' tests set: a planner setting and a timeout.
+const SETTINGS: &[(&str, &str)] = &[
+    ("plan_cache_mode", "force_generic_plan"),
+    ("statement_timeout", "7s"),
+];
+
+/// `plan_cache_mode` and `statement_timeout` as a statement on `conn` sees them.
+async fn settings(conn: &mut sqlx::PgConnection) -> (String, String) {
+    sqlx::query_as(
+        "SELECT current_setting('plan_cache_mode'), current_setting('statement_timeout')",
+    )
+    .fetch_one(conn)
+    .await
+    .expect("reads the settings")
+}
+
+/// The settings of the pool's connection, outside any transaction.
+async fn pooled(db: &Db) -> (String, String) {
+    settings(&mut db.pool().acquire().await.expect("a connection")).await
+}
+
+/// A pool of one connection to the test's database, so every transaction reuses it.
+async fn one_connection(test_db: &TestDb) -> Db {
+    Db::connect(&test_db.config().clone().max_connections(1))
+        .await
+        .expect("connects")
+}
+
+/// A transaction on `db` whose own settings differ from the connection's, as `takes::held`'s caller's
+/// may.
+async fn begun(db: &Db) -> ace_core::db::Tx<'static> {
+    let mut tx = db.begin().await.expect("begins");
+    sqlx::raw_sql(
+        "SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL statement_timeout = '9s'",
+    )
+    .execute(tx.conn())
+    .await
+    .expect("sets the transaction's own");
+    tx
+}
+
+fn transactions_own() -> (String, String) {
+    ("force_custom_plan".to_owned(), "9s".to_owned())
+}
+
+#[tokio::test]
+async fn a_statement_runs_under_its_settings_and_the_transaction_gets_its_own_back() {
+    let test_db = TestDb::new().await;
+    let db = one_connection(&test_db).await;
+    let connections = pooled(&db).await;
+    let mut tx = begun(&db).await;
+    let seen = tx
+        .with_settings(SETTINGS, |tx| {
+            Box::pin(async move { Ok::<_, DbError>(settings(tx.conn()).await) })
+        })
+        .await
+        .expect("runs");
+    assert_eq!(seen, ("force_generic_plan".to_owned(), "7s".to_owned()));
+    assert_eq!(settings(tx.conn()).await, transactions_own());
+    // a name given twice: the last value holds, and the first value before is given back
+    let seen = tx
+        .with_settings(
+            &[
+                ("plan_cache_mode", "force_generic_plan"),
+                ("plan_cache_mode", "auto"),
+            ],
+            |tx| Box::pin(async move { Ok::<_, DbError>(settings(tx.conn()).await) }),
+        )
+        .await
+        .expect("runs");
+    assert_eq!(seen.0, "auto");
+    assert_eq!(settings(tx.conn()).await, transactions_own());
+    tx.commit().await.expect("commits");
+    // the pooled connection's own, for the next transaction to take it
+    assert_eq!(pooled(&db).await, connections);
+}
+
+#[tokio::test]
+async fn a_setting_that_didnt_exist_is_given_back_as_its_default() {
+    let test_db = TestDb::new().await;
+    let db = one_connection(&test_db).await;
+    let mut tx = begun(&db).await;
+    let read = "SELECT current_setting('ace_test.unknown', true)";
+    let before: Option<String> = sqlx::query_scalar(read)
+        .fetch_one(tx.conn())
+        .await
+        .expect("reads it");
+    assert_eq!(before, None, "never set on this connection");
+    let seen: Option<String> = tx
+        .with_settings(&[("ace_test.unknown", "on")], |tx| {
+            Box::pin(async move {
+                Ok::<_, DbError>(sqlx::query_scalar(read).fetch_one(tx.conn()).await?)
+            })
+        })
+        .await
+        .expect("runs");
+    assert_eq!(seen.as_deref(), Some("on"));
+    // a placeholder reset to its default reads empty, as an extension's setting is before its
+    // library loads
+    let after: Option<String> = sqlx::query_scalar(read)
+        .fetch_one(tx.conn())
+        .await
+        .expect("reads it");
+    assert_eq!(after.as_deref(), Some(""));
+    tx.commit().await.expect("commits");
+    // an extension's setting before its library is loaded, as pgvector's are on a new connection,
+    // which the body loads: given back as the extension's default, a value it accepts
+    let mut tx = db.begin().await.expect("begins");
+    let read = "SELECT current_setting('hnsw.ef_search', true)";
+    let before: Option<String> = sqlx::query_scalar(read)
+        .fetch_one(tx.conn())
+        .await
+        .expect("reads it");
+    assert_eq!(before, None, "pgvector isn't loaded on this connection yet");
+    let seen: Option<String> = tx
+        .with_settings(&[("hnsw.ef_search", "100")], |tx| {
+            Box::pin(async move {
+                sqlx::query("SELECT '[1]'::vector")
+                    .execute(tx.conn())
+                    .await?;
+                Ok::<_, DbError>(sqlx::query_scalar(read).fetch_one(tx.conn()).await?)
+            })
+        })
+        .await
+        .expect("runs, and gives the setting back");
+    assert_eq!(seen.as_deref(), Some("100"));
+    let after: Option<String> = sqlx::query_scalar(read)
+        .fetch_one(tx.conn())
+        .await
+        .expect("reads it");
+    assert_eq!(after.as_deref(), Some("40"), "pgvector's default");
+    tx.commit().await.expect("commits");
+}
+
+#[tokio::test]
+async fn a_body_that_fails_gives_its_error_and_the_settings_back() {
+    let test_db = TestDb::new().await;
+    let db = one_connection(&test_db).await;
+    let mut tx = begun(&db).await;
+    // an error of the body's own, which leaves the transaction able to go on
+    let failed = tx
+        .with_settings(SETTINGS, |_| {
+            Box::pin(async move { Err::<(), _>(DbError::Decode("the body's own".to_owned())) })
+        })
+        .await;
+    assert!(
+        matches!(&failed, Err(DbError::Decode(what)) if what == "the body's own"),
+        "{failed:?}"
+    );
+    assert_eq!(settings(tx.conn()).await, transactions_own());
+    tx.commit().await.expect("commits");
+}
+
+#[tokio::test]
+async fn a_statement_that_fails_gives_its_own_error_and_the_rollback_takes_the_settings() {
+    let test_db = TestDb::new().await;
+    let db = one_connection(&test_db).await;
+    let connections = pooled(&db).await;
+    let mut tx = begun(&db).await;
+    // a statement's error aborts the transaction, so the settings can't be given back: the
+    // division's error is returned, not the one the restore met
+    let failed = tx
+        .with_settings(SETTINGS, |tx| {
+            Box::pin(async move {
+                sqlx::query("SELECT 1 / 0").execute(tx.conn()).await?;
+                Ok::<_, DbError>(())
+            })
+        })
+        .await;
+    let code = match &failed {
+        Err(DbError::Sqlx(e)) => e.as_database_error().and_then(|e| e.code()),
+        _ => None,
+    };
+    assert_eq!(code.as_deref(), Some("22012"), "{failed:?}");
+    tx.rollback().await.expect("rolls back");
+    assert_eq!(pooled(&db).await, connections);
+}
+
+#[tokio::test]
+async fn a_savepoint_that_rolls_back_leaves_the_transactions_settings() {
+    let test_db = TestDb::new().await;
+    let db = one_connection(&test_db).await;
+    let mut tx = begun(&db).await;
+    // the settings set in a savepoint whose body fails, and the savepoint rolled back
+    let mut savepoint = tx.savepoint().await.expect("a savepoint");
+    let failed = savepoint
+        .with_settings(SETTINGS, |tx| {
+            Box::pin(async move {
+                sqlx::query("SELECT 1 / 0").execute(tx.conn()).await?;
+                Ok::<_, DbError>(())
+            })
+        })
+        .await;
+    assert!(failed.is_err());
+    savepoint
+        .rollback()
+        .await
+        .expect("rolls the savepoint back");
+    assert_eq!(settings(tx.conn()).await, transactions_own());
+    // a body that rolls back a savepoint of its own, then goes on
+    let seen = tx
+        .with_settings(SETTINGS, |tx| {
+            Box::pin(async move {
+                let mut inner = tx.savepoint().await?;
+                let failed = sqlx::query("SELECT 1 / 0").execute(inner.conn()).await;
+                assert!(failed.is_err());
+                inner.rollback().await?;
+                Ok::<_, DbError>(settings(tx.conn()).await)
+            })
+        })
+        .await
+        .expect("runs");
+    assert_eq!(seen, ("force_generic_plan".to_owned(), "7s".to_owned()));
+    assert_eq!(settings(tx.conn()).await, transactions_own());
+    tx.commit().await.expect("commits");
+}
+
+#[tokio::test]
+async fn a_retried_transaction_starts_from_the_connections_settings() {
+    let test_db = TestDb::new().await;
+    let db = one_connection(&test_db).await;
+    let connections = pooled(&db).await;
+    let attempts = AtomicU32::new(0);
+    // what each attempt saw when it began
+    let began: Mutex<Vec<(String, String)>> = Mutex::default();
+    db.transaction(Isolation::ReadCommitted, |tx| {
+        let (attempts, began) = (&attempts, &began);
+        Box::pin(async move {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            let seen = settings(tx.conn()).await;
+            began.lock().expect("the list").push(seen);
+            tx.with_settings(SETTINGS, |tx| {
+                Box::pin(async move {
+                    if attempt == 1 {
+                        // a serialization failure, under the settings, aborts the first attempt
+                        sqlx::raw_sql(
+                            "DO $$ BEGIN RAISE EXCEPTION 'collided' USING ERRCODE = '40001'; END $$",
+                        )
+                        .execute(tx.conn())
+                        .await?;
+                    }
+                    Ok::<_, DbError>(())
+                })
+            })
+            .await
+        })
+    })
+    .await
+    .expect("the second attempt commits");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        began.into_inner().expect("the list"),
+        [connections.clone(), connections]
+    );
+}

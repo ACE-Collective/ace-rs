@@ -54130,6 +54130,49 @@ mod observable_pattern_tests {
         }
     }
 
+    /// A pattern's lookup is planned for its values, and the list's own query after it is planned
+    /// as the transaction says (issue #46): the lookup puts back the mode it found, not `auto`.
+    #[tokio::test]
+    async fn the_list_after_a_pattern_lookup_keeps_its_transactions_plan_cache_mode() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let actor = admin(db).await;
+        fixtures(db).await;
+        let name = test_db.config().database_name().expect("a database name");
+        // the mode every new connection to the test's database starts with; the name is the
+        // test's own
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"ALTER DATABASE "{name}" SET plan_cache_mode = force_generic_plan"#
+        )))
+        .execute(db.pool())
+        .await
+        .expect("sets the database's mode");
+        // one connection, so the plans read below are the list's
+        let one = Db::connect(&test_db.config().clone().max_connections(1))
+            .await
+            .expect("connects");
+        listing(
+            &service(&one),
+            &actor,
+            vec![patterned(false, &[("fqdn", "*.evil.com")])],
+        )
+        .await
+        .expect("lists");
+        let plans: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT generic_plans, custom_plans FROM pg_prepared_statements
+             WHERE statement LIKE 'WITH matched AS%'",
+        )
+        .fetch_all(one.pool())
+        .await
+        .expect("reads the plans");
+        assert_eq!(plans, [(1, 0)], "the list's query, planned generically");
+        let mode: String = sqlx::query_scalar("SELECT current_setting('plan_cache_mode')")
+            .fetch_one(one.pool())
+            .await
+            .expect("reads the mode");
+        assert_eq!(mode, "force_generic_plan", "the connection's own mode");
+    }
+
     #[tokio::test]
     async fn search_takes_a_pattern_term_and_says_when_it_is_refused() {
         let parsed = syntax::parse("observable_pattern:fqdn:*.evil.com");

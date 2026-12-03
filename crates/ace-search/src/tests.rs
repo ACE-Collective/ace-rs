@@ -2688,3 +2688,73 @@ fn model_cost() {
     );
     assert!(loaded > before);
 }
+
+/// The lanes' planner settings hold for their own statement (issue #46): on a pool of one
+/// connection, the connection the lanes ran on has its own settings back after each. A guard against
+/// a future session-level `SET`: the lanes' `SET LOCAL` never leaked (the leak #46 found was the
+/// pattern lookup's, reproduced in `ace-service`'s
+/// `the_list_after_a_pattern_lookup_keeps_its_transactions_plan_cache_mode`). The connection is new
+/// and pgvector's library isn't loaded on it yet, so `hnsw.*` don't exist before the dense lane, as on
+/// every new connection, and `Tx::with_settings` gives them back as their defaults.
+#[tokio::test]
+async fn the_lanes_leave_their_connections_settings_as_they_were() {
+    const NAMES: &[&str] = &[
+        "plan_cache_mode",
+        "statement_timeout",
+        "work_mem",
+        "enable_seqscan",
+        "enable_hashjoin",
+        "enable_mergejoin",
+        "hnsw.ef_search",
+        "hnsw.iterative_scan",
+    ];
+    let test_db = TestDb::new().await;
+    let db = ace_core::Db::connect(&test_db.config().clone().max_connections(1))
+        .await
+        .expect("connects");
+    let pg = PgIndex::new(db.clone(), None, model());
+    let settings = async || -> Vec<(String, Option<String>)> {
+        sqlx::query_as("SELECT name, current_setting(name, true) FROM unnest($1::text[]) name")
+            .bind(NAMES)
+            .fetch_all(db.pool())
+            .await
+            .expect("reads the settings")
+    };
+    // the pool's one connection, which `connect` has just opened, before anything loads pgvector
+    let before = settings().await;
+    let hnsw = |settings: &[(String, Option<String>)]| -> Vec<Option<String>> {
+        settings
+            .iter()
+            .filter(|(name, _)| name.starts_with("hnsw."))
+            .map(|(_, value)| value.clone())
+            .collect()
+    };
+    let others = |settings: &[(String, Option<String>)]| -> Vec<(String, Option<String>)> {
+        settings
+            .iter()
+            .filter(|(name, _)| !name.starts_with("hnsw."))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(hnsw(&before), [None, None], "pgvector isn't loaded yet");
+    let scope = ace_service::search::Scoped::default();
+    pg.nearest(vec![0.1; DIMENSIONS], &scope, 10, 3, 0.0)
+        .await
+        .expect("searched");
+    let after = settings().await;
+    assert_eq!(others(&after), others(&before), "after the dense lane");
+    // the extension's defaults, now that its library is loaded
+    assert_eq!(
+        hnsw(&after),
+        [Some("40".to_owned()), Some("off".to_owned())],
+        "after the dense lane"
+    );
+    pg.nearest(vec![0.1; DIMENSIONS], &scope, 10, 3, 0.0)
+        .await
+        .expect("searched again on the same connection");
+    assert_eq!(settings().await, after, "after the dense lane again");
+    pg.sparse_lane("invoice phishing evil.com", &scope, 10, 3)
+        .await
+        .expect("searched");
+    assert_eq!(settings().await, after, "after the sparse lane");
+}

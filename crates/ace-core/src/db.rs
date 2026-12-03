@@ -423,6 +423,73 @@ impl Tx<'_> {
         })
     }
 
+    /// Runs `body` with each of `settings` (a Postgres setting's name and its value) in force, then
+    /// gives each the value it had before, so the statements after it in this transaction run as
+    /// they would have: for a planner setting one statement needs, such as `plan_cache_mode`.
+    ///
+    /// A setting is set as `SET LOCAL` sets it, so it never outlives the transaction, nor a
+    /// savepoint that rolls back, and the pooled connection gets its own back whatever happens. The
+    /// values before are given back when `body` fails too. When that can't be done, the error was
+    /// a statement's, which leaves the transaction (or the savepoint) aborted: only a rollback can
+    /// follow, and it takes the settings with it, so `body`'s error is what is returned.
+    ///
+    /// One statement sets them all and reads what they were, and one gives them back. A setting
+    /// that doesn't exist yet, such as an extension's before its library is loaded, is given back
+    /// as its default. A name given twice is given back its first value before.
+    ///
+    /// ```text
+    /// tx.with_settings(&[("plan_cache_mode", "force_generic_plan")], |tx| Box::pin(async move {
+    ///     Ok(sqlx::query!("…").fetch_all(tx.conn()).await?)
+    /// })).await
+    /// ```
+    pub async fn with_settings<'a, T, E, F>(
+        &'a mut self,
+        settings: &[(&str, &str)],
+        body: F,
+    ) -> Result<T, E>
+    where
+        // `&'t mut &'a mut` implies 'a outlives 't, which lets the closure's future borrow what the
+        // caller lends it for the call, as `Db::transaction`'s does
+        F: for<'t> FnOnce(&'t mut &'a mut Self) -> TxFuture<'t, T, E>,
+        E: From<DbError>,
+    {
+        let (names, values): (Vec<&str>, Vec<&str>) = settings.iter().copied().unzip();
+        // a row's value before is read before it is set: a target list is evaluated in order
+        let before: Vec<Option<String>> = sqlx::query!(
+            r#"SELECT current_setting(s.name, true) AS before,
+                      set_config(s.name, s.value, true) AS "set!"
+               FROM unnest($1::text[], $2::text[]) s(name, value)"#,
+            &names as &[&str],
+            &values as &[&str],
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(|e| E::from(e.into()))?
+        .into_iter()
+        .map(|row| row.before)
+        .collect();
+        let mut this = self;
+        let result = body(&mut this).await;
+        // in reverse, so a name given twice ends at its first value before; a null is its default
+        let (names, before): (Vec<&str>, Vec<Option<String>>) =
+            names.into_iter().zip(before).rev().unzip();
+        let restored = sqlx::query!(
+            "SELECT set_config(s.name, s.value, true)
+             FROM unnest($1::text[], $2::text[]) s(name, value)",
+            &names as &[&str],
+            &before as &[Option<String>],
+        )
+        .fetch_all(this.conn())
+        .await;
+        match (result, restored) {
+            (Ok(value), Ok(_)) => Ok(value),
+            (Ok(_), Err(e)) => Err(E::from(e.into())),
+            // a restore that failed left the transaction aborted, and its rollback undoes the
+            // settings (above); the body's error is the one to report
+            (Err(e), _) => Err(e),
+        }
+    }
+
     /// Whether this transaction began `root`'s pass and hasn't completed it since.
     pub(crate) fn pass_begun(&self, root: Uuid) -> bool {
         self.passes_begun.contains(&root)

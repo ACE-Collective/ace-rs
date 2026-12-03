@@ -30,6 +30,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use ace_core::db::{DbError, Tx};
+
 use crate::ServiceError;
 use crate::filters::ANY_TYPE;
 
@@ -183,16 +185,15 @@ impl Refusals {
 }
 
 /// The distinct (type, value) pairs one filter's patterns match, as the list's two arrays, or
-/// `FilterRefused`. `restore` is the statement that sets the transaction's own timeout back.
+/// `FilterRefused`.
 pub(crate) async fn matches(
-    conn: &mut sqlx::PgConnection,
+    tx: &mut Tx<'_>,
     refusals: &Refusals,
     patterns: &[(String, String)],
-    restore: &'static str,
 ) -> Result<(Vec<String>, Vec<String>), ServiceError> {
     let mut found: BTreeSet<(String, String)> = BTreeSet::new();
     for (kind, pattern) in patterns {
-        found.extend(matched(conn, refusals, kind, pattern, restore).await?);
+        found.extend(matched(tx, refusals, kind, pattern).await?);
     }
     // each pattern is bounded, and so is their union, which is what the list's query matches
     if found.len() > MAX_PATTERN_OBSERVABLES {
@@ -206,11 +207,10 @@ pub(crate) async fn matches(
 
 /// One pattern's pairs: ace3's `resolve_observable_pattern`.
 async fn matched(
-    conn: &mut sqlx::PgConnection,
+    tx: &mut Tx<'_>,
     refusals: &Refusals,
     kind: &str,
     pattern: &str,
-    restore: &'static str,
 ) -> Result<Vec<(String, String)>, ServiceError> {
     let pattern = normalized(
         kind,
@@ -224,14 +224,9 @@ async fn matched(
     let any = if kind == ANY_TYPE { "" } else { kind };
     let limit = i64::try_from(MAX_PATTERN_OBSERVABLES + 1).unwrap_or(i64::MAX);
     // the plan is made for these values, so the range is the pattern's own: a plan made once for
-    // any value can't use either index
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "SET LOCAL plan_cache_mode = force_custom_plan; \
-         SET LOCAL statement_timeout = '{PATTERN_LOOKUP_TIMEOUT}'"
-    )))
-    .execute(&mut *conn)
-    .await?;
-    let rows: Result<Vec<(String, String)>, sqlx::Error> = sqlx::query_as(if lookup.from_end {
+    // any value can't use either index; the list's query after it is planned, and timed, as its
+    // transaction says
+    let query = sqlx::query_as(if lookup.from_end {
         END_LOOKUP
     } else {
         START_LOOKUP
@@ -239,12 +234,19 @@ async fn matched(
     .bind(&lookup.range)
     .bind(&lookup.whole)
     .bind(any)
-    .bind(limit)
-    .fetch_all(&mut *conn)
-    .await;
+    .bind(limit);
+    let rows: Result<Vec<(String, String)>, DbError> = tx
+        .with_settings(
+            &[
+                ("plan_cache_mode", "force_custom_plan"),
+                ("statement_timeout", PATTERN_LOOKUP_TIMEOUT),
+            ],
+            |tx| Box::pin(async move { Ok(query.fetch_all(tx.conn()).await?) }),
+        )
+        .await;
     let rows = match rows {
         Ok(rows) => rows,
-        Err(error)
+        Err(DbError::Sqlx(error))
             if error
                 .as_database_error()
                 .and_then(|error| error.code())
@@ -266,11 +268,6 @@ async fn matched(
         }
         Err(error) => return Err(error.into()),
     };
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "SET LOCAL plan_cache_mode = auto; {restore}"
-    )))
-    .execute(&mut *conn)
-    .await?;
     if rows.len() > MAX_PATTERN_OBSERVABLES {
         return Err(refusals.refuse(
             key,

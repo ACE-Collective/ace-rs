@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT set_config('plan_cache_mode', $1, true)",
+  "query": "SELECT set_config(s.name, s.value, true)\n             FROM unnest($1::text[], $2::text[]) s(name, value)",
   "describe": {
     "columns": [
       {
@@ -12,12 +12,13 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "TextArray",
+        "TextArray"
       ]
     },
     "nullable": [
       null
     ]
   },
-  "hash": "27f533ae7f8f05cf4cd327d1d0f9f1e47659a8e0575b2cb070163a5978be2d73"
+  "hash": "40679e601c0f502ba5bddbf1524a5f5b6f603e6bf666e5565de2642d7a570164"
 }

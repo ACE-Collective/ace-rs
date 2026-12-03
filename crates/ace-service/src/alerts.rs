@@ -720,12 +720,7 @@ impl Service {
                     for (at, patterns) in [patterned, not_patterned].into_iter().enumerate() {
                         if let Some(patterns) = patterns {
                             matched[at] = Some(
-                                crate::filters::patterns::matches(
-                                    tx.conn(),
-                                    refusals,
-                                    patterns,
-                                    SET_LIST_TIMEOUT,
-                                )
+                                crate::filters::patterns::matches(tx, refusals, patterns)
                                 .await?,
                             );
                         }
