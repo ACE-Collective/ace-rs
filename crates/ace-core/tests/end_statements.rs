@@ -330,9 +330,10 @@ async fn a_landing_reads_the_pre_rules_part_and_the_declarations_facts_in_a_stat
     drop(logs);
     // the declaration took both: rdap_analyzer added them
     assert_eq!(landed.queued.len(), 2, "{sent:#?}");
+    // the reads: the statement that writes what the landing adds names those tables too
     let reading = |tables: &[&str]| -> Vec<&String> {
         sent.iter()
-            .filter(|s| tables.iter().any(|t| s.contains(t)))
+            .filter(|s| !s.contains("INSERT INTO") && tables.iter().any(|t| s.contains(t)))
             .collect()
     };
     // the pre rules' head, the touched observables and their files (`add_files` read them apart)
@@ -429,7 +430,8 @@ async fn landing_that_queues(added: usize, limit: Option<u32>) -> Vec<String> {
 }
 
 /// B4: a landing queues its tasks in one statement however many there are. HEAD sent one
-/// `INSERT INTO queue.tasks` a task. Only each added observable's own writes grow with the landing.
+/// `INSERT INTO queue.tasks` a task. With C3, what it adds is one statement too, so nothing under
+/// the lock grows with the landing: 3 FQDNs and 12 send the same statements.
 #[tokio::test(flavor = "current_thread")]
 async fn a_landing_queues_its_tasks_in_one_statement() {
     let inserts = |sent: &[String]| {
@@ -437,23 +439,168 @@ async fn a_landing_queues_its_tasks_in_one_statement() {
             .filter(|s| s.starts_with("INSERT INTO queue.tasks"))
             .count()
     };
-    // what each observable a result adds sends: its upsert and its addition
-    let per_observable = |s: &&String| {
-        s.starts_with("INSERT INTO analysis.observables")
-            || s.starts_with("INSERT INTO analysis.result_additions")
-    };
     let few = landing_that_queues(3, None).await;
     let many = landing_that_queues(12, None).await;
     assert_eq!(inserts(&few), 1, "{few:#?}");
     assert_eq!(inserts(&many), 1, "{many:#?}");
-    assert_eq!(few.iter().filter(per_observable).count(), 3 * 2, "{few:#?}");
+    assert_eq!(few, many);
+}
+
+/// C3: a landing writes the observables it adds, their relationships, their directives' sources and
+/// its additions in one statement, and an observable it lists again in a statement of its own, so
+/// that one adds 4 observables, `c` twice, in 2. `de0c77b6` sent 11 for them: an upsert and an
+/// addition each, `c`'s relationship and its directive's source the first time, and its
+/// directive's source again the second, which named it too.
+#[tokio::test(flavor = "current_thread")]
+async fn a_landing_writes_what_it_adds_in_a_statement() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    // the analysis cache off, so nothing is looked up for what it queues
+    let orchestrator = orchestrator().with_cache(ace_core::cache::CacheSettings {
+        enabled: false,
+        ..ace_core::cache::CacheSettings::default()
+    });
+    let (root, tasks) = started(&test_db, &orchestrator).await;
+    let rdap = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await;
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    let landed = orchestrator
+        .land_result(
+            &mut tx,
+            &rdap,
+            &tasks[0],
+            &result(json!({
+                "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+                "observables": [
+                    {"type": "fqdn", "value": "c.example.com", "directives": ["render"],
+                     "relationships": [{"type": "related_to",
+                                        "target": {"type": "fqdn", "value": "d.example.com"}}]},
+                    {"type": "fqdn", "value": "d.example.com"},
+                    {"type": "ipv4", "value": "192.0.2.7"},
+                    {"type": "fqdn", "value": "c.example.com", "tags": ["again"],
+                     "directives": ["render"]},
+                ],
+            })),
+        )
+        .await
+        .expect("lands");
+    tx.commit().await.expect("commits");
+    let sent = under_the_lock(&logs.text());
+    drop(logs);
+    let expected = [
+        "WITH ended AS ( UPDATE queue.tasks",
+        "SELECT depth FROM analysis.observables",
+        "WITH given AS (",
+        "WITH given AS (",
+        "UPDATE analysis.roots SET observables_added = observables_add",
+        "SELECT 1 AS \"part!\"",
+        "INSERT INTO queue.tasks",
+        "UPDATE analysis.roots SET pass =",
+        "WITH woken AS ( UPDATE queue.tasks SET run_after = now() WHER",
+    ];
+    assert!(sent_as(&sent, &expected), "{sent:#?}");
     assert_eq!(
-        many.iter().filter(per_observable).count(),
-        12 * 2,
-        "{many:#?}"
+        landed.queued.len(),
+        2,
+        "an rdap task on each FQDN, none on a reserved IP: {sent:#?}"
     );
-    let rest = |sent: &[String]| sent.iter().filter(|s| !per_observable(s)).count();
-    assert_eq!(rest(&few), rest(&many), "{few:#?}\n{many:#?}");
+    // what it wrote: the four observables' rows once each, c merged, and its additions in order
+    let rows: Vec<(String, Vec<String>, i64)> = sqlx::query_as(
+        "SELECT o.value, o.tags, o.changes FROM analysis.result_additions a
+           JOIN analysis.observables o ON o.root_id = a.root_id AND o.id = a.observable_id
+         WHERE a.root_id = $1 ORDER BY a.id",
+    )
+    .bind(root)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads");
+    let c = ("c.example.com".to_owned(), vec!["again".to_owned()], 2);
+    assert_eq!(
+        rows,
+        [
+            c.clone(),
+            ("d.example.com".to_owned(), Vec::new(), 0),
+            ("192.0.2.7".to_owned(), Vec::new(), 0),
+            c,
+        ]
+    );
+}
+
+/// Each detection an added observable or file carries lands on that observable, beside the result's
+/// own on the observable it analyzed. The landing writes the additions in one statement and pairs
+/// each with its detections after it, so the order there decides which observable a detection is
+/// on: here a file's detection paired with a plain observable, or one dropped off the end, fails.
+#[tokio::test(flavor = "current_thread")]
+async fn each_detection_an_added_observable_or_file_carries_lands_on_it() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let orchestrator = orchestrator();
+    let (root, tasks) = started(&test_db, &orchestrator).await;
+    let rdap = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let first = "e1".repeat(32);
+    let second = "e2".repeat(32);
+
+    let mut tx = db.begin().await.expect("begins");
+    orchestrator
+        .land_result(
+            &mut tx,
+            &rdap,
+            &tasks[0],
+            &result(json!({
+                "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+                "detections": [{"description": "on the analyzed"}],
+                "observables": [
+                    {"type": "fqdn", "value": "c.example.com",
+                     "detections": [{"description": "on c"}]},
+                    {"type": "ipv4", "value": "192.0.2.7"},
+                    {"type": "fqdn", "value": "d.example.com",
+                     "detections": [{"description": "on d"}, {"description": "on d again"}]},
+                ],
+                "files": [
+                    {"path": "first.bin", "sha256": first, "size": 10,
+                     "detections": [{"description": "on the first file"}]},
+                    {"path": "second.bin", "sha256": second, "size": 10,
+                     "detections": [{"description": "on the second file"}]},
+                ],
+            })),
+        )
+        .await
+        .expect("lands");
+    tx.commit().await.expect("commits");
+    let landed: Vec<(String, String)> = sqlx::query_as(
+        "SELECT d.description, o.value FROM analysis.detections d
+           JOIN analysis.observables o ON o.root_id = d.root_id AND o.id = d.observable_id
+         WHERE d.root_id = $1 ORDER BY d.description",
+    )
+    .bind(root)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads");
+    let on = |description: &str, value: &str| (description.to_owned(), value.to_owned());
+    assert_eq!(
+        landed,
+        [
+            on("on c", "c.example.com"),
+            on("on d", "d.example.com"),
+            on("on d again", "d.example.com"),
+            on("on the analyzed", "a.example.com"),
+            on("on the first file", &first),
+            on("on the second file", &second),
+        ]
+    );
 }
 
 /// B4 with a limit: the limit's count is read once, before the first of its tasks, and the tasks
@@ -831,6 +978,349 @@ async fn the_ends_statement_writes_what_the_end_and_the_result_apart_write() {
             ended_together["task"]["runs"],
             json!(if run == 1 { 2 } else { 1 }),
             "run {run}: {ended_together}"
+        );
+    }
+}
+
+/// `de0c77b6`'s check of an addition a replaced result already has (`tree::has_addition`).
+const HAS_ADDITION: &str = "SELECT EXISTS (SELECT 1 FROM analysis.result_additions
+     WHERE result_id = $1 AND observable_id = $2 AND path IS NOT DISTINCT FROM $3)";
+
+/// What `de0c77b6`'s landing (`apply_stored`) sent for each observable and file a result adds, one
+/// addition at a time: its upsert with its relationships, its directives' sources, a file's path,
+/// and its addition unless a replaced result has it.
+async fn added_apart(
+    tx: &mut Tx<'_>,
+    root: Uuid,
+    (result, replaced): (tree::ResultId, bool),
+    depth: i32,
+    from: tree::DirectivesFrom<'_>,
+    additions: &[tree::ResultAddition<'_>],
+) -> Vec<tree::Upserted> {
+    let mut upserted = Vec::new();
+    for addition in additions {
+        let observable = addition.observable;
+        let up = tree::upsert_observable_at(tx, root, observable, depth)
+            .await
+            .expect("upserts");
+        tree::record_directive_sources(tx, root, up.id, &observable.directives, from)
+            .await
+            .expect("records the sources");
+        let path = addition.file.map(|file| file.path);
+        if let Some(file) = addition.file {
+            tree::add_file_at(tx, root, up.id, file.path, file.yara_meta, file.role, depth)
+                .await
+                .expect("adds the path");
+        }
+        let has: bool = sqlx::query_scalar(HAS_ADDITION)
+            .bind(result.0)
+            .bind(up.id.0)
+            .bind(path)
+            .fetch_one(tx.conn())
+            .await
+            .expect("reads");
+        if !replaced || !has {
+            tree::add_result_addition(tx, root, result, up.id, path)
+                .await
+                .expect("adds");
+        }
+        upserted.push(up);
+    }
+    upserted
+}
+
+/// Everything in the root that a result's additions write, as JSON without the ids and times that
+/// differ between twin roots: the observables and the additions in id order, each observable named
+/// by its value, so the order the ids were taken in is compared too.
+async fn additions_rows(db: &Db, root: Uuid) -> serde_json::Value {
+    sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+             'observables', (SELECT jsonb_agg(to_jsonb(o) - 'id' - 'root_id' - 'created_at'
+                                 ORDER BY o.id)
+                             FROM analysis.observables o WHERE o.root_id = $1),
+             'relationships', (SELECT jsonb_agg(jsonb_build_object('of', o.value,
+                                   'row', to_jsonb(r) - 'root_id' - 'observable_id')
+                                   ORDER BY o.value, r.kind, r.target_type, r.target_value)
+                               FROM analysis.relationships r
+                               JOIN analysis.observables o ON o.id = r.observable_id
+                               WHERE r.root_id = $1),
+             'directive_sources', (SELECT jsonb_agg(jsonb_build_object('of', o.value,
+                                       'row', to_jsonb(d) - 'root_id' - 'observable_id'
+                                           - 'created_at')
+                                       ORDER BY o.value, d.directive, d.source, d.added_by)
+                                   FROM analysis.directive_sources d
+                                   JOIN analysis.observables o ON o.id = d.observable_id
+                                   WHERE d.root_id = $1),
+             'files', (SELECT jsonb_agg(jsonb_build_object('of', o.value,
+                           'row', to_jsonb(f) - 'root_id' - 'observable_id' - 'created_at')
+                           ORDER BY o.value, f.path)
+                       FROM analysis.files f JOIN analysis.observables o ON o.id = f.observable_id
+                       WHERE f.root_id = $1),
+             'additions', (SELECT jsonb_agg(jsonb_build_object('of', o.value, 'by', r.module,
+                               'row', to_jsonb(a) - 'id' - 'root_id' - 'result_id'
+                                   - 'observable_id')
+                               ORDER BY a.id)
+                           FROM analysis.result_additions a
+                           JOIN analysis.observables o ON o.id = a.observable_id
+                           JOIN analysis.results r ON r.id = a.result_id
+                           WHERE a.root_id = $1))",
+    )
+    .bind(root)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads the rows")
+}
+
+/// C3's copies, compared live: a result's additions written by `tree::add_from_result` in one
+/// statement leave the rows `de0c77b6` left writing them one at a time (`added_apart`), whatever a
+/// later migration adds to the tables: new observables and observables already in the root, every
+/// column the upsert merges, relationships new and held, directives' sources new and held, files at
+/// new paths, at a path the root has and twice at two paths, an observable listed twice, and the
+/// same result replaced with more, among them a new observable listed twice and a file's observable
+/// both plain and at a path, whose additions are kept once each. Each upsert's id and
+/// whether it inserted are compared too.
+#[tokio::test(flavor = "current_thread")]
+async fn a_results_additions_in_one_statement_write_what_they_wrote_apart() {
+    use ace_results::{FileRole, NewObservable, ObservableRef, Relationship, RelationshipKind};
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let time = |at: &str| {
+        Some(
+            chrono::DateTime::parse_from_rfc3339(at)
+                .expect("a time")
+                .to_utc(),
+        )
+    };
+    let other_sha = "aa".repeat(32);
+
+    // what each twin root holds before: an FQDN with a time, tags, a redirection, a relationship and
+    // a directive's source, and the email at its path, at depth 0
+    let mut held = NewObservable::new(ObservableKind::Fqdn, "held.example.com");
+    held.time = time("2026-01-01T00:00:00.5Z");
+    held.tags = vec!["held".to_owned()];
+    held.directives = vec!["render".to_owned()];
+    held.redirection = Some(ObservableRef::new(ObservableKind::File, EMAIL_SHA256));
+    held.relationships = vec![Relationship::new(
+        RelationshipKind::RelatedTo,
+        ObservableRef::new(ObservableKind::Fqdn, "x.example.com"),
+    )];
+    let email = NewObservable::new(ObservableKind::File, EMAIL_SHA256);
+    let mut twins = Vec::new();
+    for _ in 0..2 {
+        let (root, ids) = root_with(db, "ends", &[(ObservableKind::Fqdn, "a.example.com")]).await;
+        let mut tx = db.begin().await.expect("begins");
+        let held = tree::upsert_observable(&mut tx, root, &held)
+            .await
+            .expect("adds");
+        tree::record_directive_sources(
+            &mut tx,
+            root,
+            held.id,
+            &["render".to_owned()],
+            tree::DirectivesFrom::module("rdap_analyzer"),
+        )
+        .await
+        .expect("records");
+        let email = tree::upsert_observable(&mut tx, root, &email)
+            .await
+            .expect("adds");
+        tree::add_file(
+            &mut tx,
+            root,
+            email.id,
+            "mail.eml",
+            &["type=email".to_owned()],
+        )
+        .await
+        .expect("adds the path");
+        let envelope = result(json!({
+            "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+        }));
+        let (result, _) =
+            tree::store_result(&mut tx, root, ids[0], "rdap_analyzer", &envelope, None)
+                .await
+                .expect("stores");
+        tx.commit().await.expect("commits");
+        twins.push((root, result));
+    }
+
+    // what the result adds
+    let mut new = NewObservable::new(ObservableKind::Fqdn, "new.example.com");
+    new.time = time("2026-02-03T04:05:06.1234567Z");
+    new.tags = vec!["b".to_owned(), "a".to_owned(), "b".to_owned()];
+    new.directives = vec!["render".to_owned(), "sandbox".to_owned()];
+    new.exclude_modules = vec!["yara_scanner_v3_4".to_owned()];
+    new.limit_modules = vec!["rdap_analyzer".to_owned()];
+    new.display_type = Some("domain".to_owned());
+    new.redirection = Some(ObservableRef::new(ObservableKind::Fqdn, "held.example.com"));
+    new.relationships = vec![
+        Relationship::new(
+            RelationshipKind::RelatedTo,
+            ObservableRef::new(ObservableKind::Fqdn, "held.example.com"),
+        ),
+        Relationship::new(
+            RelationshipKind::RelatedTo,
+            ObservableRef::new(ObservableKind::Fqdn, "held.example.com"),
+        ),
+    ];
+    let mut held_again = held.clone();
+    held_again.time = time("2026-03-01T00:00:00Z");
+    held_again.tags = vec!["more".to_owned(), "held".to_owned()];
+    held_again.directives = vec!["render".to_owned(), "crawl".to_owned()];
+    held_again.display_type = Some("held".to_owned());
+    held_again.redirection = Some(ObservableRef::new(
+        ObservableKind::EmailAddress,
+        "a@example.com",
+    ));
+    held_again.limit_modules = vec!["rdap_analyzer".to_owned()];
+    let ip = NewObservable::new(ObservableKind::Ipv4, "192.0.2.9");
+    let mut other = NewObservable::new(ObservableKind::File, other_sha.clone());
+    other.tags = vec!["extracted".to_owned()];
+    other.relationships = vec![Relationship::new(
+        RelationshipKind::ExtractedFrom,
+        ObservableRef::new(ObservableKind::File, EMAIL_SHA256),
+    )];
+    let mut email_again = email.clone();
+    email_again.tags = vec!["mail".to_owned()];
+    let mut new_again = NewObservable::new(ObservableKind::Fqdn, "new.example.com");
+    new_again.tags = vec!["c".to_owned()];
+    new_again.time = time("2020-01-01T00:00:00Z");
+    let later = NewObservable::new(ObservableKind::Fqdn, "later.example.com");
+    let mut fresh = NewObservable::new(ObservableKind::Fqdn, "fresh.example.com");
+    fresh.directives = vec!["crawl".to_owned()];
+    let bytes = NewObservable::new(ObservableKind::File, "bb".repeat(32));
+    let meta = ["kind=inner".to_owned()];
+    let file = |path, role| {
+        Some(tree::AddedFile {
+            path,
+            yara_meta: &meta,
+            role,
+        })
+    };
+    let first: Vec<tree::ResultAddition> = vec![
+        tree::ResultAddition {
+            observable: &new,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &held_again,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &ip,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &new_again,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &other,
+            file: file("x/one.pdf", Some(FileRole::DOCUMENT_PDF)),
+        },
+        tree::ResultAddition {
+            observable: &email_again,
+            file: file("mail.eml", Some(FileRole::EMAIL)),
+        },
+        tree::ResultAddition {
+            observable: &other,
+            file: file("x/two.pdf", None),
+        },
+    ];
+    // the rerun adds an observable the first run didn't, and lists it twice, so its second
+    // statement must see the addition its first wrote; and a file's observable both plain and at a
+    // path, which are two additions
+    let mut second = first.clone();
+    second.insert(
+        3,
+        tree::ResultAddition {
+            observable: &later,
+            file: None,
+        },
+    );
+    second.insert(
+        1,
+        tree::ResultAddition {
+            observable: &fresh,
+            file: None,
+        },
+    );
+    second.extend([
+        tree::ResultAddition {
+            observable: &bytes,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &fresh,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &bytes,
+            file: file("y/three.bin", None),
+        },
+    ]);
+
+    let from = tree::DirectivesFrom::module("rdap_analyzer");
+    let ((apart_root, apart_result), (together_root, together_result)) = (twins[0], twins[1]);
+    for (run, (additions, replaced)) in [(&first, false), (&second, true)].into_iter().enumerate() {
+        let mut tx = db.begin().await.expect("begins");
+        let apart = added_apart(
+            &mut tx,
+            apart_root,
+            (apart_result, replaced),
+            2,
+            from,
+            additions,
+        )
+        .await;
+        tx.commit().await.expect("commits");
+        let mut tx = db.begin().await.expect("begins");
+        let together = tree::add_from_result(
+            &mut tx,
+            together_root,
+            together_result,
+            replaced,
+            2,
+            from,
+            additions,
+        )
+        .await
+        .expect("adds");
+        tx.commit().await.expect("commits");
+
+        // the same observable for each, in the order given, and the same inserts
+        let named = async |root: Uuid, upserted: &[tree::Upserted]| -> Vec<(String, bool)> {
+            let mut named = Vec::new();
+            for up in upserted {
+                let value: String = sqlx::query_scalar(
+                    "SELECT value FROM analysis.observables WHERE root_id = $1 AND id = $2",
+                )
+                .bind(root)
+                .bind(up.id.0)
+                .fetch_one(db.pool())
+                .await
+                .expect("reads");
+                named.push((value, up.inserted));
+            }
+            named
+        };
+        assert_eq!(
+            named(apart_root, &apart).await,
+            named(together_root, &together).await,
+            "run {run}"
+        );
+        let (apart, together) = (
+            additions_rows(db, apart_root).await,
+            additions_rows(db, together_root).await,
+        );
+        assert_eq!(apart, together, "run {run}");
+        // what the comparison covers: the second run kept each addition once, the first run's
+        // and its own, and the listed twice took two statements, each seeing the last
+        let additions = together["additions"].as_array().expect("additions").len();
+        assert_eq!(
+            additions,
+            if run == 0 { 7 } else { 11 },
+            "run {run}: {together:#}"
         );
     }
 }

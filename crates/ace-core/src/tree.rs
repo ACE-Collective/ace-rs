@@ -265,7 +265,9 @@ pub async fn upsert_observable(
 
 /// `upsert_observable` for an observable at `depth`, one more than the observable whose result
 /// added it, or 0 for one a submission or an analyst added. Of two depths the least is kept. The
-/// caller counts an insert in its transaction's `Added`.
+/// caller counts an insert in its transaction's `Added`. A landing upserts what its result adds
+/// with the same columns and conflict in its own statement (`add_from_result`): change them
+/// together.
 pub async fn upsert_observable_at(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -320,7 +322,8 @@ pub async fn upsert_observable_at(
 
 /// Relationships from `observable` that it doesn't have yet. A new one counts as a change to the
 /// observable, which runs again a task of it that ended incomplete (PLAN.md decision 34, migration
-/// 0078's trigger); one it already has doesn't.
+/// 0078's trigger); one it already has doesn't. A landing writes its result's relationships with
+/// the same conflict in its own statement (`add_from_result`): change them together.
 async fn add_relationships(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -328,10 +331,7 @@ async fn add_relationships(
     relationships: &[Relationship],
 ) -> Result<(), DbError> {
     for relationship in relationships {
-        let kind = serde_json::to_value(relationship.kind)
-            .ok()
-            .and_then(|kind| kind.as_str().map(str::to_owned))
-            .ok_or_else(|| DbError::Decode(format!("{:?}", relationship.kind)))?;
+        let kind = relationship_kind(relationship)?;
         sqlx::query!(
             "INSERT INTO analysis.relationships
                  (root_id, observable_id, kind, target_type, target_value)
@@ -347,6 +347,14 @@ async fn add_relationships(
         .await?;
     }
     Ok(())
+}
+
+/// A relationship's kind as `analysis.relationships.kind` stores it.
+fn relationship_kind(relationship: &Relationship) -> Result<String, DbError> {
+    serde_json::to_value(relationship.kind)
+        .ok()
+        .and_then(|kind| kind.as_str().map(str::to_owned))
+        .ok_or_else(|| DbError::Decode(format!("{:?}", relationship.kind)))
 }
 
 /// The root's observables, in the order they were added.
@@ -505,23 +513,240 @@ impl<'a> ResultColumns<'a> {
     }
 }
 
-/// Whether `result` already added `observable` (under `path`, for a file): a rerun's replaced
-/// result keeps what its earlier runs added, once each.
-pub async fn has_addition(
+/// What a result adds to its root, one of what it lists: an observable, or a file's observable
+/// with the path the result names it by (`add_from_result`).
+#[derive(Debug, Clone, Copy)]
+pub struct ResultAddition<'a> {
+    pub observable: &'a NewObservable,
+    pub file: Option<AddedFile<'a>>,
+}
+
+/// A file's path in a result, with its `yara_meta` tags and its role there (`add_file_at`).
+#[derive(Debug, Clone, Copy)]
+pub struct AddedFile<'a> {
+    pub path: &'a str,
+    pub yara_meta: &'a [String],
+    pub role: Option<FileRole>,
+}
+
+/// Writes what `result` adds to the root, at `depth`, in the order given: each observable
+/// upserted (`upsert_observable_at`) with its relationships, the directives it brings recorded as
+/// `from`'s (`record_directive_sources`), a file's path (`add_file_at`), and the addition
+/// (`add_result_addition`), which a replaced result (`replaced`) keeps once each, as its earlier
+/// runs wrote them. Returns each observable's upsert, in the order given.
+///
+/// It sends them in one statement (issue #32), where those functions sent two to five statements
+/// for each. An observable takes its id, and an addition its own, in the order given, as each
+/// statement in turn gave them, and every row and trigger is what those statements made: an
+/// `INSERT … ON CONFLICT DO UPDATE` can't touch one row twice, so an observable listed twice (a file
+/// at two paths) starts a statement of its own, which sees what the one before it wrote as the next
+/// of those statements did. Its SQL copies theirs, and
+/// `end_statements::a_results_additions_in_one_statement_write_what_they_wrote_apart` compares the
+/// rows each writes: change them together.
+pub async fn add_from_result(
     tx: &mut Tx<'_>,
+    root: Uuid,
     result: ResultId,
-    observable: ObservableId,
-    path: Option<&str>,
-) -> Result<bool, DbError> {
-    Ok(sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM analysis.result_additions
-           WHERE result_id = $1 AND observable_id = $2 AND path IS NOT DISTINCT FROM $3) AS "e!""#,
+    replaced: bool,
+    depth: i32,
+    from: DirectivesFrom<'_>,
+    additions: &[ResultAddition<'_>],
+) -> Result<Vec<Upserted>, DbError> {
+    let mut upserted = Vec::with_capacity(additions.len());
+    let mut rest = additions;
+    while !rest.is_empty() {
+        let mut keys = std::collections::HashSet::new();
+        let len = rest
+            .iter()
+            .position(|a| !keys.insert((a.observable.kind, a.observable.value.as_str())))
+            .unwrap_or(rest.len());
+        let (chunk, after) = rest.split_at(len);
+        upserted.extend(add_once_each(tx, root, result, replaced, depth, from, chunk).await?);
+        rest = after;
+    }
+    Ok(upserted)
+}
+
+/// `add_from_result`'s statement, for additions that name each observable once.
+async fn add_once_each(
+    tx: &mut Tx<'_>,
+    root: Uuid,
+    result: ResultId,
+    replaced: bool,
+    depth: i32,
+    from: DirectivesFrom<'_>,
+    additions: &[ResultAddition<'_>],
+) -> Result<Vec<Upserted>, DbError> {
+    let mut kinds = Vec::with_capacity(additions.len());
+    let mut values = Vec::with_capacity(additions.len());
+    let mut times = Vec::with_capacity(additions.len());
+    let mut redirection_kinds = Vec::with_capacity(additions.len());
+    let mut redirection_values = Vec::with_capacity(additions.len());
+    let mut display_types = Vec::with_capacity(additions.len());
+    let mut paths = Vec::with_capacity(additions.len());
+    let mut roles = Vec::with_capacity(additions.len());
+    // the lists each has, which an array of arrays can't hold when their lengths differ
+    let mut lists = Vec::with_capacity(additions.len());
+    for addition in additions {
+        let observable = addition.observable;
+        kinds.push(observable.kind.as_str());
+        values.push(observable.value.as_str());
+        times.push(observable.time);
+        redirection_kinds.push(observable.redirection.as_ref().map(|r| r.kind.as_str()));
+        redirection_values.push(observable.redirection.as_ref().map(|r| r.value.as_str()));
+        display_types.push(observable.display_type.as_deref());
+        paths.push(addition.file.map(|file| file.path));
+        roles.push(
+            addition
+                .file
+                .and_then(|file| file.role)
+                .map(|role| role.as_str().to_owned()),
+        );
+        let relationships = observable
+            .relationships
+            .iter()
+            .map(|relationship| {
+                Ok(serde_json::json!({
+                    "kind": relationship_kind(relationship)?,
+                    "target_type": relationship.target.kind.as_str(),
+                    "target_value": relationship.target.value,
+                }))
+            })
+            .collect::<Result<Vec<_>, DbError>>()?;
+        let yara_meta = addition
+            .file
+            .map(|file| with_role(file.yara_meta, file.role))
+            .unwrap_or_default();
+        lists.push(serde_json::json!({
+            "tags": observable.tags,
+            "directives": observable.directives,
+            "exclude_modules": observable.exclude_modules,
+            "limit_modules": observable.limit_modules,
+            "yara_meta": yara_meta,
+            "relationships": relationships,
+        }));
+    }
+    // `upsert_observable_at`'s, `add_relationships`', `record_directive_sources`', `add_file_at`'s
+    // and `add_result_addition`'s statements, each over every addition; the rows take their ids in
+    // the order the SELECT gives them. Each observable is named once, so each join to `upserted`
+    // finds its own row, and the check for an addition a replaced result has reads none this
+    // statement writes. The flag sits inside NOT EXISTS so that the check plans as an anti-join,
+    // which reads the result's earlier additions once, not once per addition.
+    let rows = sqlx::query!(
+        r#"WITH given AS (
+               SELECT a.n, a.type, a.value, a.time, a.redirection_type, a.redirection_value,
+                      a.display_type, a.path, a.role, l.tags, l.directives, l.exclude_modules,
+                      l.limit_modules, l.yara_meta, l.relationships
+               FROM unnest($4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],
+                           $9::text[], $10::text[], $11::text[], $12::jsonb[])
+                    WITH ORDINALITY AS a (type, value, time, redirection_type, redirection_value,
+                                          display_type, path, role, lists, n)
+               CROSS JOIN LATERAL jsonb_to_record(a.lists) AS l (
+                   tags text[], directives text[], exclude_modules text[], limit_modules text[],
+                   yara_meta text[], relationships jsonb)
+           ),
+           upserted AS (
+               INSERT INTO analysis.observables AS o
+                   (root_id, type, value, time, tags, directives, exclude_modules, redirection_type,
+                    redirection_value, display_type, depth, limit_modules)
+               SELECT $1, type, value, time, tags, directives, exclude_modules, redirection_type,
+                      redirection_value, display_type, $3, limit_modules
+               FROM given ORDER BY n
+               ON CONFLICT (root_id, type, value_hash) DO UPDATE SET
+                   time = COALESCE(o.time, EXCLUDED.time),
+                   depth = LEAST(o.depth, EXCLUDED.depth),
+                   display_type = COALESCE(EXCLUDED.display_type, o.display_type),
+                   redirection_type = CASE
+                       WHEN o.redirection_value IS NULL
+                         OR (EXCLUDED.redirection_type, EXCLUDED.redirection_value)
+                            < (o.redirection_type, o.redirection_value)
+                       THEN EXCLUDED.redirection_type ELSE o.redirection_type END,
+                   redirection_value = CASE
+                       WHEN o.redirection_value IS NULL
+                         OR (EXCLUDED.redirection_type, EXCLUDED.redirection_value)
+                            < (o.redirection_type, o.redirection_value)
+                       THEN EXCLUDED.redirection_value ELSE o.redirection_value END,
+                   tags = analysis.merged(o.tags, EXCLUDED.tags),
+                   directives = analysis.merged(o.directives, EXCLUDED.directives),
+                   exclude_modules = analysis.merged(o.exclude_modules, EXCLUDED.exclude_modules),
+                   limit_modules = analysis.merged(o.limit_modules, EXCLUDED.limit_modules)
+               RETURNING id, (xmax = 0) AS inserted, type, value
+           ),
+           added AS (
+               SELECT g.*, u.id, u.inserted
+               FROM given g JOIN upserted u ON u.type = g.type AND u.value = g.value
+           ),
+           related AS (
+               INSERT INTO analysis.relationships
+                   (root_id, observable_id, kind, target_type, target_value)
+               SELECT $1, a.id, r.kind, r.target_type, r.target_value
+               FROM added a
+               CROSS JOIN LATERAL jsonb_to_recordset(a.relationships)
+                   AS r (kind text, target_type text, target_value text)
+               ORDER BY a.n
+               ON CONFLICT DO NOTHING
+           ),
+           sourced AS (
+               INSERT INTO analysis.directive_sources
+                   (root_id, observable_id, directive, source, added_by)
+               SELECT $1, a.id, d, $13, $14
+               FROM added a CROSS JOIN LATERAL unnest(a.directives) AS d
+               ORDER BY a.n
+               ON CONFLICT DO NOTHING
+           ),
+           filed AS (
+               INSERT INTO analysis.files AS f (root_id, observable_id, path, yara_meta, depth, role)
+               SELECT $1, a.id, a.path, a.yara_meta, $3, a.role
+               FROM added a WHERE a.path IS NOT NULL
+               ORDER BY a.n
+               ON CONFLICT (root_id, observable_id, path)
+               DO UPDATE SET yara_meta = analysis.merged(f.yara_meta, EXCLUDED.yara_meta),
+                             depth = LEAST(f.depth, EXCLUDED.depth),
+                             role = COALESCE(f.role, EXCLUDED.role)
+           ),
+           recorded AS (
+               INSERT INTO analysis.result_additions (root_id, result_id, observable_id, path)
+               SELECT $1, $2, a.id, a.path
+               FROM added a
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM analysis.result_additions x
+                   WHERE $15 AND x.result_id = $2 AND x.observable_id = a.id
+                     AND x.path IS NOT DISTINCT FROM a.path)
+               ORDER BY a.n
+           )
+           SELECT id AS "id!: ObservableId", inserted AS "inserted!" FROM added ORDER BY n"#,
+        root,
         result as ResultId,
-        observable as ObservableId,
-        path,
+        depth,
+        &kinds as &[&str],
+        &values as &[&str],
+        &times as &[Option<DateTime<Utc>>],
+        &redirection_kinds as &[Option<&str>],
+        &redirection_values as &[Option<&str>],
+        &display_types as &[Option<&str>],
+        &paths as &[Option<&str>],
+        &roles as &[Option<String>],
+        &lists as &[Value],
+        from.source.as_str(),
+        from.added_by(),
+        replaced,
     )
-    .fetch_one(tx.conn())
-    .await?)
+    .fetch_all(tx.conn())
+    .await?;
+    if rows.len() != additions.len() {
+        return Err(DbError::Decode(format!(
+            "{} observables upserted for {} additions",
+            rows.len(),
+            additions.len()
+        )));
+    }
+    Ok(rows
+        .into_iter()
+        .map(|row| Upserted {
+            id: row.id,
+            inserted: row.inserted,
+        })
+        .collect())
 }
 
 /// Whether `result` already raised a detection with this description on `observable`.
@@ -625,13 +850,25 @@ impl<'a> DirectivesFrom<'a> {
             by: key,
         }
     }
+
+    /// Who, as `analysis.directive_sources.added_by` stores it: a source the table refuses
+    /// (`unrecorded`) is never written, and every other names who.
+    fn added_by(&self) -> &'a str {
+        if self.by.is_empty() {
+            "unnamed"
+        } else {
+            self.by
+        }
+    }
 }
 
 /// Records where `directives`, which the caller has just added to the observable (`upsert_observable`,
 /// `add_to_observable` or its own update), came from. The observable's directives are what every rule
 /// reads; this is what a declaration's `Condition::DirectiveFrom` reads (`directive_sources`). A
 /// directive and source recorded already for the same `by` is left as it is. Every writer of an
-/// observable's directives in the core and the service calls it with its own source.
+/// observable's directives in the core and the service records their source, through this or, for
+/// the observables and files a result adds, in the landing's own statement (`add_from_result`),
+/// which has the same conflict: change them together.
 pub async fn record_directive_sources(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -642,12 +879,7 @@ pub async fn record_directive_sources(
     if directives.is_empty() {
         return Ok(());
     }
-    // a source the table refuses (`unrecorded`) is never written, and every other names who
-    let by = if from.by.is_empty() {
-        "unnamed"
-    } else {
-        from.by
-    };
+    let by = from.added_by();
     sqlx::query!(
         "INSERT INTO analysis.directive_sources (root_id, observable_id, directive, source, added_by)
          SELECT $1, $2, d, $4, $5 FROM unnest($3::text[]) AS d
@@ -860,7 +1092,8 @@ pub async fn add_file(
 /// `add_file` for a path a result wrote, at `depth`, the depth of the file it adds
 /// (`upsert_observable_at`), with the role its producer gave it, whose `type=` tag joins its
 /// `yara_meta`. The same path at two depths keeps the least, and a path already given a role keeps
-/// it.
+/// it. A landing writes its result's paths with the same conflict in its own statement
+/// (`add_from_result`): change them together.
 pub async fn add_file_at(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -870,13 +1103,7 @@ pub async fn add_file_at(
     role: Option<FileRole>,
     depth: i32,
 ) -> Result<(), DbError> {
-    let mut yara_meta = yara_meta.to_vec();
-    if let Some(role) = role {
-        let tag = role.yara_meta().as_str().to_owned();
-        if !yara_meta.contains(&tag) {
-            yara_meta.push(tag);
-        }
-    }
+    let yara_meta = with_role(yara_meta, role);
     sqlx::query!(
         "INSERT INTO analysis.files AS f (root_id, observable_id, path, yara_meta, depth, role)
          VALUES ($1, $2, $3, $4, $5, $6)
@@ -894,6 +1121,18 @@ pub async fn add_file_at(
     .execute(tx.conn())
     .await?;
     Ok(())
+}
+
+/// A file's `yara_meta` tags at a path, with its role's `type=` tag among them.
+fn with_role(yara_meta: &[String], role: Option<FileRole>) -> Vec<String> {
+    let mut yara_meta = yara_meta.to_vec();
+    if let Some(role) = role {
+        let tag = role.yara_meta().as_str().to_owned();
+        if !yara_meta.contains(&tag) {
+            yara_meta.push(tag);
+        }
+    }
+    yara_meta
 }
 
 /// The observable's depth: 0 for one a submission added, else one more than the shallowest
@@ -1095,7 +1334,9 @@ pub async fn settle_paths(
     Ok(settled)
 }
 
-/// Records that a result added an observable, and under what path if it's a file.
+/// Records that a result added an observable, and under what path if it's a file. A landing records
+/// its result's additions in its own statement (`add_from_result`), which a replaced result keeps
+/// once each: change them together.
 pub async fn add_result_addition(
     tx: &mut Tx<'_>,
     root: Uuid,

@@ -2161,53 +2161,63 @@ impl Orchestrator {
             .chain(&result.analyzed.detections)
             .map(|d| (analyzed, d))
             .collect();
-        for observable in &result.observables {
-            let id = added
-                .observable(tree::upsert_observable_at(tx, root, observable, depth).await?)
-                .id;
-            tree::record_directive_sources(tx, root, id, &observable.directives, from).await?;
-            if !replaced || !tree::has_addition(tx, result_id, id, None).await? {
-                tree::add_result_addition(tx, root, result_id, id, None).await?;
-            }
-            touched.push(id);
-            touches_file |= observable.kind == ObservableKind::File;
-            detections.extend(observable.detections.iter().map(|d| (id, d)));
-        }
-        touches_file |= !result.files.is_empty();
-        for file in &result.files {
-            let mut observable = NewObservable::new(ObservableKind::File, file.sha256.to_hex());
-            observable.tags = file.tags.clone();
-            observable.directives = file.directives.clone();
-            observable.exclude_modules = file.exclude_modules.clone();
-            observable.limit_modules = file.limit_modules.clone();
-            observable.relationships = file.relationships.clone();
-            observable.redirection = file.redirection.clone();
-            let id = added
-                .observable(tree::upsert_observable_at(tx, root, &observable, depth).await?)
-                .id;
-            tree::record_directive_sources(tx, root, id, &observable.directives, from).await?;
-            let yara_meta: Vec<String> = file
-                .yara_meta
-                .iter()
-                .map(|tag| tag.as_str().to_owned())
-                .collect();
-            tree::add_file_at(
-                tx,
-                root,
-                id,
-                file.path.as_str(),
-                &yara_meta,
-                file.role,
-                depth,
+        // the observables it adds and then its files, in one statement (issue #32)
+        let files: Vec<(NewObservable, Vec<String>)> = result
+            .files
+            .iter()
+            .map(|file| {
+                let mut observable = NewObservable::new(ObservableKind::File, file.sha256.to_hex());
+                observable.tags = file.tags.clone();
+                observable.directives = file.directives.clone();
+                observable.exclude_modules = file.exclude_modules.clone();
+                observable.limit_modules = file.limit_modules.clone();
+                observable.relationships = file.relationships.clone();
+                observable.redirection = file.redirection.clone();
+                let yara_meta = file
+                    .yara_meta
+                    .iter()
+                    .map(|tag| tag.as_str().to_owned())
+                    .collect();
+                (observable, yara_meta)
+            })
+            .collect();
+        // each addition with its own detections, built together so that neither list can be in an
+        // order the other isn't
+        let (additions, theirs): (Vec<tree::ResultAddition>, Vec<&[Detection]>) = result
+            .observables
+            .iter()
+            .map(|observable| {
+                let addition = tree::ResultAddition {
+                    observable,
+                    file: None,
+                };
+                (addition, observable.detections.as_slice())
+            })
+            .chain(
+                result
+                    .files
+                    .iter()
+                    .zip(&files)
+                    .map(|(file, (observable, yara_meta))| {
+                        let addition = tree::ResultAddition {
+                            observable,
+                            file: Some(tree::AddedFile {
+                                path: file.path.as_str(),
+                                yara_meta,
+                                role: file.role,
+                            }),
+                        };
+                        (addition, file.detections.as_slice())
+                    }),
             )
-            .await?;
-            if !replaced || !tree::has_addition(tx, result_id, id, Some(file.path.as_str())).await?
-            {
-                tree::add_result_addition(tx, root, result_id, id, Some(file.path.as_str()))
-                    .await?;
-            }
+            .unzip();
+        let upserted =
+            tree::add_from_result(tx, root, result_id, replaced, depth, from, &additions).await?;
+        for ((addition, upserted), theirs) in additions.iter().zip(upserted).zip(theirs) {
+            let id = added.observable(upserted).id;
             touched.push(id);
-            detections.extend(file.detections.iter().map(|d| (id, d)));
+            touches_file |= addition.observable.kind == ObservableKind::File;
+            detections.extend(theirs.iter().map(|d| (id, d)));
         }
         if !result.redirected.is_empty() {
             let target = match tree::redirection(tx.conn(), root, analyzed).await? {

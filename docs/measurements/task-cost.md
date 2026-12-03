@@ -1684,6 +1684,91 @@ The last two sets of the change are a build with the review's fix for audited ma
 
 **What these numbers include.** `ace compare`'s wall time, in steps of about 0.3 s, and `pg_stat_statements` loaded in every run. Uninstrumented builds, so no stage of an end is split, and the numbers aren't comparable with B2's instrumented 5.3 to 5.6 s. Not measured: a run with limits, audited declarations or requeues, where the change sends fewer statements, the eight samples at once, and 4 slots.
 
+### What a result adds, in one statement (C3)
+
+Measured 2026-12-03, ace-rs at `de0c77b6` (HEAD, steps 1 to 7 and #44) and that commit with C3, on the same machine and setup, PostgreSQL 19.0, the core's pool at 5.
+
+**The short answer.** A landing that adds observables or files now writes them in one statement, where it sent two to five for each: their upserts, relationships, directives' sources, files' paths and additions. The statements under the lock a run fell by about 6% with the eight samples and 8% on `many_hosts.pcap`, twice what the plan's ranking estimated for one statement an observable. The landings that add many hold the lock for less: on `many_hosts.pcap` `pcap_http`'s from 36 to 51 ms in HEAD's six runs to 25 to 30 ms, and `pcap_files`' from 79 to 96 ms to 55 to 61. The ends queued behind them waited less: a lookup's longest wait in the root's lock statement fell from 100 and 101 ms to 66 and 68, its claim to its end answered fell at the 99th percentile from 119 and 112 ms to 89 and 86, and a parser task with a result's end handled from 114 and 107 ms to 73 at the 99th percentile. No median moved beyond the spread, with either collection, and neither did any run's wall time or CPU: most landings add none to a few observables. With the eight samples at once nothing moved beyond the spread, the tails included.
+
+**The change.** `tree::add_from_result` writes what a result adds, the observables it lists and then its files, in the order it lists them, as one statement of data-modifying CTEs over `unnest(…) WITH ORDINALITY`: the observables' upsert (`upsert_observable_at`'s), their relationships (`add_relationships`'), their directives' sources (`record_directive_sources`'), the files' paths (`add_file_at`'s) and the additions (`add_result_addition`'s, with `has_addition`'s check for a replaced result folded in, as a `NOT EXISTS` with the flag inside it, which plans as an anti-join that reads the result's earlier additions once, not once an addition). The lists each observable has (tags, directives, excluded and limited modules, YARA meta, relationships) go as a `jsonb` a row, which `jsonb_to_record` turns back into `text[]`; the scalars, the time among them, are bound as arrays, so a time keeps the precision sqlx binds. `apply_stored` calls it once where it sent the writes for each observable and file in turn, and `has_addition` is gone. It builds each addition together with the detections it carries and splits them into two lists after, so the detections it records after the statement can't be paired with another observable's addition. What it keeps:
+
+- *Ids and order.* The upsert and the additions insert `ORDER BY` the given order, so each observable takes its id, and each addition its id, in the order the statements took them one by one (`result_additions.id` keeps the order a result listed them in, which ace3's email body rule reads).
+- *An observable listed twice.* `INSERT … ON CONFLICT DO UPDATE` can't touch one row twice in a statement, and a file at two paths is listed twice. The additions are split into statements at the first observable named again, so each sees what the one before wrote, as the one-at-a-time statements did; the check for a replaced result's addition reads none the same statement writes, because no statement names an observable twice. A result that names nothing twice is one statement.
+- *Triggers.* `observables_count_change` is a `BEFORE UPDATE` row trigger on the upsert, as before. `relationships_count_change` is an `AFTER` row trigger whose update of the observable's change count now runs at the statement's end instead of before the next observable's upsert; it touches only `changes`, which no later write of the statement reads or sets. The foreign keys are checked at the statement's end, after every row it inserts.
+- *Per observable or per result.* Per result was chosen: per observable would have folded each observable's writes into one statement and kept one round trip an observable (the plan's 285 and 574 a run), where per result sends one for a whole result. Both keep the ids, the order and what eligibility reads, which comes after, under the same lock.
+
+What is still sent one at a time, and why: the analyzed observable's own additions, the redirection's and `others`' (each reads the observable it names first), the detections, and the `pre` rules' writes.
+
+**The runs.** As step 4's: each build with `de0c77b6`'s `instrumentation.patch` and `pool-instrumentation.patch`, which applied to both trees unchanged; HEAD built from a worktree of `de0c77b6` in a target directory of its own. Four fresh stacks, HEAD, the change, HEAD, the change, each with a warm-up and three kept runs of the eight samples at once and of `many_hosts.pcap`, at `--slots 8`, with `--statements`; on the first HEAD stack and the first of the change's, one logged run of each for the counts. Every kept run had every sample and every task done: 1,115 to 1,126 tasks with the eight samples, 1,689 on `many_hosts.pcap`.
+
+```sh
+# step 3's collect(), with target/prebuilt-c3-$2 and the labels c3-$1-j8 and c3-$1-big
+collect head-a head; collect change change; collect head-b head; collect change2 change
+# on head-a's and change's stacks, one logged run of each, as *How the statements were found* says
+tools/task-cost/lock-statements target/task-cost/c3-change-big-trace target/task-cost/c3-head-a-j8/pools.json
+for set in head-a-j8 change-j8 head-b-j8 change2-j8 head-a-big change-big head-b-big change2-big; do
+  tools/task-cost/measure --label c3-$set --analyze --pools-from c3-head-a-j8 --tail pcap_http pcap_files
+done
+```
+
+**Statements under the lock**, from the logged runs, mean an end (median, most). A run's sum is the classes' ends times their rounded means:
+
+| | Eight at once: HEAD | the change | `many_hosts.pcap`: HEAD | the change |
+|---|---|---|---|---|
+| Lookup, with a result | 8.6 (8, 13) | 8.6 (8, 12) | 8.4 (8, 11) | 8.4 (8, 11) |
+| Parser, with a result | 14.1 (11, 90) | 12.2 (11, 53) | 12.0 (11, 20) | 10.8 (11, 15) |
+| The core's own landings | 14.9 (13, 30) | 12.3 (10, 30) | 34.6 (13, 623) | 20.4 (10, 318) |
+| Every end of a run, summed | about 9,580 | about 9,020 (−6%) | about 13,820 | about 12,690 (−8%) |
+
+A declined end, a delay and a failure send what they sent. The statement executes in about what the statements it replaces did (`pg_stat_statements`, the kept runs' medians): on `many_hosts.pcap` 162 calls, 59.5 ms a run, against HEAD's 573 upserts, 572 additions and 200 relationships, 75.6 ms with the paths and sources not counted; with the eight samples 132 calls, 40.1 ms, against 306 upserts and 298 additions, 38.7 ms. Its mean, 0.30 to 0.37 ms a call, is a result's whole set. What it saves is the round trips and the core's turns.
+
+**The ends**, ms. The landings that add most, each run's (`--tail`):
+
+| `many_hosts.pcap` | HEAD | The change | HEAD again | The change again |
+|---|---|---|---|---|
+| `pcap_http`'s landing under the lock | 44.2, 50.7, 36.2 | **25.4, 26.3, 29.5** | 43.3, 44.3, 42.3 | **26.5, 27.2, 28.3** |
+| its end handled | 63.9, 76.2, 41.0 | 42.9, 38.3, 48.1 | 62.6, 67.4, 53.2 | 34.7, 43.9, 38.8 |
+| `pcap_files`' landing under the lock | 96.0, 90.1, 81.1 | **57.0, 55.3, 60.8** | 91.8, 78.9, 87.7 | **59.9, 58.1, 56.1** |
+| its end handled | 277.1, 262.5, 239.6 | **200.6, 191.1, 223.6** | 262.0, 246.7, 249.4 | **198.0, 181.3, 202.5** |
+
+Every end of a class over the three kept runs, p99 / max:
+
+| `many_hosts.pcap` | HEAD | The change | HEAD again | The change again |
+|---|---|---|---|---|
+| Lookup (3,189): the root's lock statement | 17.9 / 99.6 | 17.7 / **66.2** | 16.5 / 101.4 | 14.9 / **68.3** |
+| its end handled | 46.6 / 109.5 | 35.9 / **83.1** | 30.4 / 105.9 | 28.0 / **73.6** |
+| its claim to the end answered | 118.7 / 145.8 | **89.4 / 113.1** | 112.1 / 140.9 | **85.8 / 110.9** |
+| Parser with a result (792): the root's lock statement | 63.7 / 108.3 | **22.2 / 60.6** | 53.0 / 98.8 | **34.8 / 66.5** |
+| its end handled | 114.0 / 277.1 | **73.0 / 223.6** | 106.6 / 262.0 | **73.1 / 202.5** |
+| its claim to the end answered | 134.1 / 358.7 | **105.0 / 292.9** | 131.3 / 344.3 | **108.1 / 268.7** |
+
+The medians and the runs, median (range of the runs' medians):
+
+| | HEAD | The change | HEAD again | The change again |
+|---|---|---|---|---|
+| `many_hosts.pcap`: lookup under the lock | 1.70 (1.66–1.73) | 1.72 (1.66–1.81) | 1.64 (1.61–1.67) | 1.65 (1.60–1.67) |
+| a lookup's claim to its end answered | 33.2 (32.1–34.5) | 34.6 (33.2–36.9) | 32.2 (31.5–33.0) | 32.9 (31.7–34.0) |
+| parser with a result under the lock | 2.65 (2.60–2.68) | 2.74 (2.59–2.91) | 2.59 (2.53–2.66) | 2.65 (2.50–2.81) |
+| the root's lock statement, s a run | 10.39, 10.14, 10.50 | 9.89, 10.03, 10.87 | 10.32, 9.89, 9.74 | 9.86, 9.59, 10.07 |
+| the ends' handling, s a run | 23.36, 22.67, 23.28 | 22.14, 22.29, 24.78 | 22.75, 22.14, 21.50 | 22.02, 21.13, 22.24 |
+| `ace compare`'s seconds | 5.6, 5.6, 5.6 | 5.3, 5.3, 5.8 | 5.6, 5.3, 5.3 | 5.3, 5.8, 5.6 |
+| Postgres; core CPU-seconds | 3.8, 3.8, 3.8; 2.3, 2.3, 2.4 | 3.7, 3.8, 4.0; 2.2, 2.2, 2.5 | 3.8, 3.7, 3.7; 2.2, 2.2, 2.3 | 3.7, 3.7, 3.8; 2.2, 2.3, 2.3 |
+| Eight at once: lookup under the lock | 1.72 (1.60–1.81) | 1.76 (1.63–1.83) | 1.75 (1.57–1.84) | 1.74 (1.62–1.79) |
+| a lookup's claim to its end answered | 22.8 (22.1–23.4) | 23.5 (22.5–25.2) | 24.1 (22.8–24.9) | 23.5 (20.5–24.7) |
+| parser with a result under the lock | 2.52 (2.26–2.65) | 2.60 (2.35–2.76) | 2.53 (2.24–2.73) | 2.62 (2.31–2.69) |
+| parser with a result under the lock, p99 / max | 19.6 / 39.3 | 14.4 / 17.7 | 18.7 / 20.8 | 17.9 / 23.1 |
+| `ace compare`'s seconds | 10.1, 10.9, 11.4 | 10.9, 11.6, 11.4 | 10.4, 10.9, 10.9 | 10.4, 11.1, 10.9 |
+| Postgres; core CPU-seconds | 3.0, 3.0, 3.0; 2.0, 1.9, 1.9 | 2.9, 2.9, 2.9; 1.9, 1.9, 1.9 | 2.9, 3.0, 3.1; 1.9, 1.9, 2.0 | 2.9, 3.0, 3.1; 1.9, 1.9, 2.0 |
+
+In bold, the change's figures below both HEAD sets' in both of its sets (for each run's figures, every run of the change below every run of HEAD's).
+
+- **What moved** is the long landings and the ends that queue behind them on one root. `pcap_http` adds 107 observables and `pcap_files` its files, and each sent two or more statements for every one under the lock; now one, or a few where a file has two paths. Their holds fell by about 10 to 40 ms, and the ends waiting on them by about as much at the tail.
+- **What didn't** is every median and the run. A lookup's or a parser task's landing adds none to a few observables, so it saves a statement or two, about 0.1 ms, inside the spread. On `many_hosts.pcap` the change's runs took 5.3 to 5.8 s, median 5.45, against HEAD's 5.3 to 5.6, median 5.6, under `ace compare`'s step of about 0.3 s: not a result. With the eight samples, 10.4 to 11.6 s against 10.1 to 11.4. The root's lock statement summed a run and the ends' handling are within HEAD's spread on both collections.
+
+**The tests.** `end_statements::a_landing_writes_what_it_adds_in_a_statement` lands a result that adds two FQDNs, an IP and the first FQDN again, with a directive and a relationship, and checks the statements under the lock: the additions are 2 statements, where `de0c77b6` sent 11, which failed it there; and that the four additions are there in order, the FQDN's tags merged and its change count 2. `a_landing_queues_its_tasks_in_one_statement` now checks that landings adding 3 and 12 FQDNs send the same statements (at `de0c77b6` the 12 sent 18 more, which failed it). `a_results_additions_in_one_statement_write_what_they_wrote_apart` writes the same additions into twin roots, one by `de0c77b6`'s statements one at a time, run by hand, the other by `add_from_result`, and compares every row each writes (observables with their change counts, in id order; relationships; directives' sources; files' paths; additions in id order) and what each upsert returned: new observables and observables in the root, every merged column (an earlier and a later time, a lower and a higher redirection, display type, tags, directives, excluded and limited modules), relationships new and held and listed twice, files at a new path, at a path the root has and at two paths, an FQDN listed twice, and then the same result replaced with four more additions, among them a new FQDN listed twice, whose second statement must see the addition its first wrote, and a file's observable both plain and at a path, whose additions are kept once each. `each_detection_an_added_observable_or_file_carries_lands_on_it` lands a result whose three observables and two files carry their own detections, one carrying none, and checks which observable each detection is on. `end_rows` and `enqueue_batch`'s fixtures pass unchanged. `a_landing_reads_the_pre_rules_part_and_the_declarations_facts_in_a_statement_each` now leaves writes out of its reads, since the new statement names the tables it looks for. Each new test failed under a mutant, applied and reverted with `git apply`: every addition in a statement of its own failed the count test; a later time kept over the stored one (`COALESCE(EXCLUDED.time, o.time)`) failed the twin test; the replaced result's check made always (`$15 OR EXISTS`) failed both, and, in its later `NOT EXISTS` form, the flag inverted (`NOT $15 AND …`) failed the twin test's rows; no split at an observable named again failed both with `ON CONFLICT DO UPDATE command cannot affect row a second time`; and, before the additions and their detections were built together, the detections listed files first failed the detections test, with every added observable's and file's detections on another addition. `make quick` and `make test` each ran 3,104 tests, all passed. `make e2e PREBUILT=1 ARGS="--only compare"` on the change (not instrumented): 474 samples compared, none failed, 8,291 differences, 0 unexplained (8,292 on the round before; every difference either time is explained or the harness's).
+
+**What these numbers include.** As step 4's: the instrumented builds with both patches' stamps and the pool's 5 ms log, `pg_stat_statements` loaded, each stack's collections on top of each other, and one logged run of each build for the counts, whose sums are from rounded means. A tail's maximum is one end. Not measured: a module the analysis cache keeps, 4 slots, production-sized roots, the core's pool above 5, and an uninstrumented build, so the wall times aren't comparable with #44's 5.1 to 6.1 s.
+
 ## Ranked, and what could be cut
 
 The ranking is by the mean share of a declined parser task's 11.11 ms, the most common task that runs a process. Containment itself is 0.10 ms and stays.
