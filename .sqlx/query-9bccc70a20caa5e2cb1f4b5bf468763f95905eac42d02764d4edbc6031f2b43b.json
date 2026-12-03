@@ -1,0 +1,84 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.analysis_mode, r.cancelled_at, r.pass, r.hooks_due, r.svs_gate_extra_seconds,\n                  EXISTS (SELECT 1 FROM queue.scans s\n                          WHERE s.task_id = $2\n                            AND (s.state = 'queued'\n                                 OR (s.state = 'running' AND NOT s.cancel_requested)))\n                      AS \"scanning!\"\n           FROM analysis.roots r WHERE r.id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "analysis_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "analysis_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "cancelled_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "cancelled_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "pass",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "pass"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "hooks_due",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "hooks_due"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "svs_gate_extra_seconds",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "svs_gate_extra_seconds"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "scanning!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "9bccc70a20caa5e2cb1f4b5bf468763f95905eac42d02764d4edbc6031f2b43b"
+}

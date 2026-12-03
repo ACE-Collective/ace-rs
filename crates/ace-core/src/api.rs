@@ -1896,13 +1896,13 @@ impl Api {
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-                    let root = worker
-                        .finish_in(tx, task, crate::queue::TaskState::Done, None)
+                    let finished = worker
+                        .finish_ended(tx, task, crate::queue::TaskState::Done, None)
                         .await?;
                     crate::writes::apply(tx, stores, owned, writes).await?;
                     // a skip, which leaves no result
-                    worker.ended_without_result(tx, root, task).await?;
-                    crate::queue::check_completion(tx, root).await?;
+                    worker.ended_without_result(tx, &finished).await?;
+                    crate::queue::check_completion(tx, finished.root).await?;
                     Ok::<_, QueueError>(())
                 })
             })

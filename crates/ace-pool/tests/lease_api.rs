@@ -4163,6 +4163,109 @@ async fn a_task_that_ends_while_its_scan_waits_or_runs_stops_the_scan() {
     );
 }
 
+/// #32: a result that lands while its task's scan still waits or runs stops the scan, as any other
+/// end does: a waiting scan is cancelled, a running one asked to stop. The landing reads whether the
+/// task has a scan in its root's lock statement, where its end read it in a statement of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_result_that_lands_while_its_scan_waits_or_runs_stops_the_scan() {
+    let core = scans_core(Duration::from_secs(30)).await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
+    let scanner =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "scanner").expect("a client");
+    let result = serde_json::json!({
+        "analysis_type": "javascript_deobfuscation_analysis",
+        "schema_version": 1,
+        "details": {
+            "dom_snapshot": false, "dom_snapshot_source": null, "error_type": null,
+            "event_count": 0, "exit_code": 0, "extracted_files": [],
+            "secondary_script_count": 0, "stderr": "", "stdout": "",
+            "webcrack_error": null, "webcrack_status": "applied",
+        },
+    });
+    let land = |task: i64| {
+        let client = &client;
+        let result = result.clone();
+        async move {
+            client
+                .end(
+                    task,
+                    &ace_sdk::wire::TaskEnd::Done {
+                        result: serde_json::from_value(result).expect("an envelope"),
+                        writes: Vec::new(),
+                        probes: Default::default(),
+                        keep: false,
+                        keep_for_seconds: None,
+                    },
+                )
+                .await
+                .expect("lands");
+        }
+    };
+
+    // waiting: cancelled
+    let (root, _, _) = core
+        .root_with_file("file", "ace-rs/js/dropper.js", "landed.js")
+        .await;
+    run_js_task(&core, "parser").await;
+    let [task_id] = scanning_tasks(&core, root).await[..] else {
+        panic!("one scan");
+    };
+    let task = lease_delayed_js_task(&core, task_id).await;
+    land(task.id).await;
+    assert_eq!(
+        common::task_of(&core, root, "javascript_deobfuscation")
+            .await
+            .0,
+        "done"
+    );
+    assert_eq!(
+        scan_of(&core, root, task_id).await,
+        (
+            ace_core::scans::ScanRowState::Cancelled,
+            true,
+            Some("its task ended before a pool took it".to_owned())
+        )
+    );
+
+    // running: asked to stop, which its scanner hears when it renews
+    let (root, _, _) = core
+        .root_with_file("file", "ace-rs/js/dropper.js", "landed-running.js")
+        .await;
+    run_js_task(&core, "parser").await;
+    let [task_id] = scanning_tasks(&core, root).await[..] else {
+        panic!("one scan");
+    };
+    let scan = scanner
+        .lease_scan(Duration::from_secs(5))
+        .await
+        .expect("leases")
+        .expect("a scan");
+    assert_eq!(
+        scan_of(&core, root, task_id).await,
+        (ace_core::scans::ScanRowState::Running, false, None)
+    );
+    let task = lease_delayed_js_task(&core, task_id).await;
+    land(task.id).await;
+    assert_eq!(
+        common::task_of(&core, root, "javascript_deobfuscation")
+            .await
+            .0,
+        "done"
+    );
+    assert_eq!(
+        scan_of(&core, root, task_id).await,
+        (ace_core::scans::ScanRowState::Running, true, None)
+    );
+    assert!(
+        scanner
+            .renew_scan(scan.id)
+            .await
+            .expect("renews")
+            .cancel_requested
+    );
+}
+
 /// PLAN.md 7.7: a scan the module doesn't declare, or past its scanner's limits, fails the task, and
 /// a pool that runs no scanner can't lease one.
 #[tokio::test]

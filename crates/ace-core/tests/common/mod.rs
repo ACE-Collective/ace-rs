@@ -107,6 +107,28 @@ pub mod stubs {
         &[]
     );
 
+    /// The type step's stand-in (`file_type`), for a catalog that needs one, which skips every file.
+    pub struct TypeStep;
+
+    impl Module for TypeStep {
+        const NAME: &'static str = "file_type";
+        const INPUTS: &'static [ObservableKind] = &[ObservableKind::File];
+        type Output = ace_results::types::file_type::TypeFacts;
+        type Settings = ();
+        fn init(_: &()) -> Result<Self, ModuleError> {
+            Ok(TypeStep)
+        }
+    }
+
+    impl ace_sdk::Parser for TypeStep {
+        fn analyze(
+            &self,
+            _: &TaskContext<()>,
+        ) -> Result<Outcome<ace_results::types::file_type::TypeFacts>, ModuleError> {
+            Ok(Outcome::Skipped("a stub".to_owned()))
+        }
+    }
+
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub struct SetsRootOutput {}

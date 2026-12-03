@@ -518,31 +518,38 @@ pub async fn add_to_observable(
     observable: ObservableId,
     additions: &ObservableAdditions,
 ) -> Result<(), DbError> {
-    sqlx::query!(
-        "UPDATE analysis.observables
-         SET tags = analysis.merged(tags, $3), directives = analysis.merged(directives, $4)
-         WHERE root_id = $1 AND id = $2",
-        root,
-        observable as ObservableId,
-        &additions.tags,
-        &additions.directives,
-    )
-    .execute(tx.conn())
-    .await?;
-    let yara_meta: Vec<String> = additions
-        .yara_meta
-        .iter()
-        .map(|tag| tag.as_str().to_owned())
-        .collect();
-    sqlx::query!(
-        "UPDATE analysis.files SET yara_meta = analysis.merged(yara_meta, $3)
-         WHERE root_id = $1 AND observable_id = $2",
-        root,
-        observable as ObservableId,
-        &yara_meta,
-    )
-    .execute(tx.conn())
-    .await?;
+    // each update is sent only when it has something to add (issue #32): `analysis.merged` of an
+    // empty array is the array it's given, so the row would stay as it is, and the observable's
+    // change count, which counts only a value that differs (migration 0078), with it
+    if !additions.tags.is_empty() || !additions.directives.is_empty() {
+        sqlx::query!(
+            "UPDATE analysis.observables
+             SET tags = analysis.merged(tags, $3), directives = analysis.merged(directives, $4)
+             WHERE root_id = $1 AND id = $2",
+            root,
+            observable as ObservableId,
+            &additions.tags,
+            &additions.directives,
+        )
+        .execute(tx.conn())
+        .await?;
+    }
+    if !additions.yara_meta.is_empty() {
+        let yara_meta: Vec<String> = additions
+            .yara_meta
+            .iter()
+            .map(|tag| tag.as_str().to_owned())
+            .collect();
+        sqlx::query!(
+            "UPDATE analysis.files SET yara_meta = analysis.merged(yara_meta, $3)
+             WHERE root_id = $1 AND observable_id = $2",
+            root,
+            observable as ObservableId,
+            &yara_meta,
+        )
+        .execute(tx.conn())
+        .await?;
+    }
     add_relationships(tx, root, observable, &additions.relationships).await?;
     Ok(())
 }

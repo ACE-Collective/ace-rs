@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT analysis_mode, cancelled_at, hooks_due, svs_gate_extra_seconds\n         FROM analysis.roots WHERE id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "analysis_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "analysis_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "cancelled_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "cancelled_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "hooks_due",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "hooks_due"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "svs_gate_extra_seconds",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "svs_gate_extra_seconds"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "0fe5184c83f0b640d920f6dc2494497d69f7e6917ed2b7b0a39678688e15fa46"
+}

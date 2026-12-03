@@ -24,6 +24,7 @@ use std::time::Duration;
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgConnection, PgPool, Postgres};
+use uuid::Uuid;
 
 use crate::notify::Notifications;
 
@@ -255,6 +256,7 @@ impl Db {
         Ok(Tx {
             inner: self.pool.begin().await?,
             committed: Vec::new(),
+            passes_begun: Vec::new(),
             outer: None,
         })
     }
@@ -286,6 +288,7 @@ impl Db {
                     .await
                     .map_err(DbError::from)?,
                 committed: Vec::new(),
+                passes_begun: Vec::new(),
                 outer: None,
             };
             let error = match body(&mut tx).await {
@@ -339,8 +342,17 @@ pub struct Tx<'c> {
     inner: sqlx::Transaction<'c, Postgres>,
     /// What `after_commit` was given, in order.
     committed: Vec<AfterCommit>,
-    /// A savepoint's enclosing transaction's list, which takes the savepoint's when it commits.
-    outer: Option<&'c mut Vec<AfterCommit>>,
+    /// The roots whose pass this transaction has begun and not completed since
+    /// (`queue::begin_pass`), whose next `begin_pass` would write nothing.
+    passes_begun: Vec<Uuid>,
+    /// A savepoint's enclosing transaction, which takes the savepoint's lists when it commits.
+    outer: Option<Outer<'c>>,
+}
+
+/// What a savepoint hands the transaction it is in when it commits.
+struct Outer<'c> {
+    committed: &'c mut Vec<AfterCommit>,
+    passes_begun: &'c mut Vec<Uuid>,
 }
 
 /// What a transaction does once it has committed.
@@ -362,11 +374,15 @@ impl Tx<'_> {
         let Tx {
             inner,
             committed,
+            passes_begun,
             outer,
         } = self;
         inner.commit().await?;
         match outer {
-            Some(outer) => outer.extend(committed),
+            Some(outer) => {
+                outer.committed.extend(committed);
+                *outer.passes_begun = passes_begun;
+            }
             None => committed.into_iter().for_each(|run| run()),
         }
         Ok(())
@@ -397,7 +413,27 @@ impl Tx<'_> {
         Ok(Tx {
             inner: (&mut *self.inner).begin().await?,
             committed: Vec::new(),
-            outer: Some(&mut self.committed),
+            // what the transaction knows holds in the savepoint; what the savepoint learns holds
+            // in the transaction only if it commits
+            passes_begun: self.passes_begun.clone(),
+            outer: Some(Outer {
+                committed: &mut self.committed,
+                passes_begun: &mut self.passes_begun,
+            }),
         })
+    }
+
+    /// Whether this transaction began `root`'s pass and hasn't completed it since.
+    pub(crate) fn pass_begun(&self, root: Uuid) -> bool {
+        self.passes_begun.contains(&root)
+    }
+
+    /// Records that this transaction began `root`'s pass, or, with `begun` false, that it
+    /// completed it.
+    pub(crate) fn set_pass_begun(&mut self, root: Uuid, begun: bool) {
+        self.passes_begun.retain(|r| *r != root);
+        if begun {
+            self.passes_begun.push(root);
+        }
     }
 }

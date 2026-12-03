@@ -168,6 +168,25 @@ async fn lock_root_in_pass(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>, Q
     .await?)
 }
 
+/// A task's root as its end locked it: the root, its pass when the lock was taken, and whether the
+/// task had a scan still queued or running to stop (`Worker::finish_locked`).
+#[derive(Debug, Clone, Copy)]
+pub struct LockedRoot {
+    pub root: Uuid,
+    /// None when there's no such root.
+    pub pass: Option<i32>,
+    pub scanning: bool,
+}
+
+/// A task a worker ended (`Worker::finish_ended`): its root, which stays locked, its module and
+/// its observable.
+#[derive(Debug, Clone)]
+pub struct Finished {
+    pub root: Uuid,
+    pub module: String,
+    pub observable: ObservableId,
+}
+
 /// Starts a new analysis pass if the root's last one completed, as when tasks are queued on an
 /// idle root. Locks the root.
 pub async fn begin_pass(tx: &mut Tx<'_>, root: Uuid) -> Result<(), QueueError> {
@@ -176,7 +195,16 @@ pub async fn begin_pass(tx: &mut Tx<'_>, root: Uuid) -> Result<(), QueueError> {
 
 /// `begin_pass`'s statement. A pass that begins records when (`pass_started_at`), which its end's
 /// metrics event measures from (`crate::metrics`).
+///
+/// It runs once a transaction for a root (issue #32). Once it has run, the root's `completed_pass`
+/// differs from its `pass`, so running it again would write nothing, until `check_completion`
+/// completes the pass, which this transaction then records (`Tx::set_pass_begun`). Nothing else
+/// sets `completed_pass`, and its update holds the root's row until the transaction ends, so no
+/// other transaction completes the pass meanwhile.
 async fn start_pass(tx: &mut Tx<'_>, root: Uuid) -> Result<(), DbError> {
+    if tx.pass_begun(root) {
+        return Ok(());
+    }
     sqlx::query!(
         "UPDATE analysis.roots
          SET pass = CASE WHEN completed_pass = pass THEN pass + 1 ELSE pass END,
@@ -186,22 +214,16 @@ async fn start_pass(tx: &mut Tx<'_>, root: Uuid) -> Result<(), DbError> {
     )
     .execute(tx.conn())
     .await?;
+    tx.set_pass_begun(root, true);
     Ok(())
 }
 
 /// Ends the root's current pass if it has no queued, delayed or running tasks left, and returns
 /// the pass. Call it last in a transaction that ended tasks, with the root locked.
 pub async fn check_completion(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>, QueueError> {
-    let active = sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM queue.tasks
-                          WHERE root_id = $1 AND state IN ('queued', 'delayed', 'running'))
-           AS "active!""#,
-        root,
-    )
-    .fetch_one(tx.conn())
-    .await?;
+    // whether anything is left, with the wake's update in the same statement (issue #32)
+    let active = wake_held_back(tx, root).await?;
     if active {
-        wake_held_back(tx, root).await?;
         return Ok(None);
     }
     // the hooks run before the pass ends, once nothing else is left (`crate::hooks`)
@@ -249,6 +271,8 @@ pub async fn check_completion(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>
     .fetch_optional(tx.conn())
     .await?;
     if let Some(pass) = pass {
+        // the next task queued in this transaction begins the next pass (`start_pass`)
+        tx.set_pass_begun(root, false);
         let completed_at = sqlx::query_scalar!(
             "INSERT INTO queue.root_completions (root_id, pass) VALUES ($1, $2)
              RETURNING completed_at",
@@ -294,12 +318,17 @@ pub async fn index_again(conn: &mut sqlx::PgConnection, roots: &[Uuid]) -> Resul
 }
 
 /// Makes the root's tasks that wait for every other module due now, once nothing is left but tasks
-/// the core holds back, and returns how many. They are the tasks of modules that run last
-/// (`Module::RUNS_LAST`), which the lease holds back for 32 s (`HeldBackWait::next`,
-/// `Worker::hold`), so this is what makes them run once the root goes quiet. Every end runs it
-/// (`check_completion`), and so does every hold: the others' last end may come while the task is
+/// the core holds back, and returns whether the root has any task queued, delayed or running. They
+/// are the tasks of modules that run last (`Module::RUNS_LAST`), which the lease holds back for 32 s
+/// (`HeldBackWait::next`, `Worker::hold`), so this is what makes them run once the root goes quiet.
+/// Every end runs it (`check_completion`, which decides from the answer whether the pass is over),
+/// and so does every hold, which ignores the answer: the others' last end may come while the task is
 /// still leased and unmarked, or every other module may have finished when one is held back for a
 /// task below it, and no end may follow to say so.
+///
+/// The wake and the answer are one statement (issue #32). The update changes only `run_after`,
+/// which the answer doesn't read, and both parts read one snapshot under the root's lock. With
+/// nothing queued, delayed or running there is no delayed task to wake, so it writes nothing then.
 ///
 /// It changes only when such a task next asks. Whether it runs is still decided where it's leased,
 /// by `tree::held_back`, so one woken too early is held back again, and one this misses, as when a
@@ -309,21 +338,25 @@ pub async fn index_again(conn: &mut sqlx::PgConnection, roots: &[Uuid]) -> Resul
 /// What isn't marked counts as another module's task here: a task of a module that runs last that
 /// hasn't asked yet, or that its own module delayed. That only puts this off until that task ends
 /// or is held back in its turn. Call it with the root locked.
-async fn wake_held_back(tx: &mut Tx<'_>, root: Uuid) -> Result<u64, QueueError> {
-    Ok(sqlx::query!(
-        "UPDATE queue.tasks SET run_after = now()
-         WHERE root_id = $1 AND state = 'delayed' AND run_after > now()
-           AND held_back_by = $2
-           AND NOT EXISTS (
-               SELECT 1 FROM queue.tasks other
-               WHERE other.root_id = $1 AND other.state IN ('queued', 'delayed', 'running')
-                 AND other.held_back_by IS NULL)",
+async fn wake_held_back(tx: &mut Tx<'_>, root: Uuid) -> Result<bool, QueueError> {
+    Ok(sqlx::query_scalar!(
+        r#"WITH woken AS (
+               UPDATE queue.tasks SET run_after = now()
+               WHERE root_id = $1 AND state = 'delayed' AND run_after > now()
+                 AND held_back_by = $2
+                 AND NOT EXISTS (
+                     SELECT 1 FROM queue.tasks other
+                     WHERE other.root_id = $1 AND other.state IN ('queued', 'delayed', 'running')
+                       AND other.held_back_by IS NULL)
+               RETURNING 1)
+           SELECT EXISTS (SELECT 1 FROM queue.tasks
+                          WHERE root_id = $1 AND state IN ('queued', 'delayed', 'running'))
+           AS "active!""#,
         root,
         crate::tree::HeldBack::ByOthers.as_str(),
     )
-    .execute(tx.conn())
-    .await?
-    .rows_affected())
+    .fetch_one(tx.conn())
+    .await?)
 }
 
 /// Queues the root's hooks task (`crate::hooks`), on its first observable: a new one, or the one that
@@ -899,7 +932,8 @@ impl Worker {
                     if state == TaskState::Cancelled {
                         check_completion(tx, root).await?;
                     } else if held_back.is_some() {
-                        wake_held_back(tx, root).await?;
+                        // whether the root is active decides nothing for a hold
+                        let _active = wake_held_back(tx, root).await?;
                     }
                     Ok::<_, QueueError>(())
                 })
@@ -1193,37 +1227,29 @@ impl Worker {
         self.db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-                    let root = self.finish_in(tx, task, state, error).await?;
+                    let finished = self.finish_ended(tx, task, state, error).await?;
                     // a task ended here leaves no result: a skip, a failure or a cancellation
-                    self.ended_without_result(tx, root, task).await?;
-                    check_completion(tx, root).await?;
+                    self.ended_without_result(tx, &finished).await?;
+                    check_completion(tx, finished.root).await?;
                     Ok::<_, QueueError>(())
                 })
             })
             .await
     }
 
-    /// What follows the end of `task`, which ended in this transaction with no result
+    /// What follows the end of a task that ended in this transaction with no result
     /// (`TaskEnded::without_result`). Whatever ends a task with no result in a transaction of its
-    /// own calls this after `finish_in`.
+    /// own calls this after `finish_ended`, with what it returned.
     pub async fn ended_without_result(
         &self,
         tx: &mut Tx<'_>,
-        root: Uuid,
-        task: TaskId,
+        finished: &Finished,
     ) -> Result<(), QueueError> {
         let Some(ended) = &self.ended else {
             return Ok(());
         };
-        let row = sqlx::query!(
-            r#"SELECT module, observable_id AS "observable_id: ObservableId"
-               FROM queue.tasks WHERE id = $1"#,
-            task as TaskId
-        )
-        .fetch_one(tx.conn())
-        .await?;
         ended
-            .without_result(tx, root, row.observable_id, &row.module)
+            .without_result(tx, finished.root, finished.observable, &finished.module)
             .await
     }
 
@@ -1236,8 +1262,21 @@ impl Worker {
         state: TaskState,
         error: Option<&str>,
     ) -> Result<Uuid, QueueError> {
+        Ok(self.finish_ended(tx, task, state, error).await?.root)
+    }
+
+    /// `finish_in`, returning the task's root, module and observable.
+    pub async fn finish_ended(
+        &self,
+        tx: &mut Tx<'_>,
+        task: TaskId,
+        state: TaskState,
+        error: Option<&str>,
+    ) -> Result<Finished, QueueError> {
         // the task's root, and whether the task has a scan still queued or running, which it no
-        // longer waits for. No scan is queued for a task while it runs but by its own delay.
+        // longer waits for. No scan is queued for a task while it runs but by its own delay. The
+        // scan's condition is `scans::cancel_for_task`'s, and a landing's lock statement's
+        // (`orchestrator::lock_root_for`): change them together.
         let row = sqlx::query!(
             r#"SELECT t.root_id,
                       EXISTS (SELECT 1 FROM queue.scans s
@@ -1251,12 +1290,31 @@ impl Worker {
         .fetch_optional(tx.conn())
         .await?
         .ok_or(QueueError::LeaseLost(task))?;
-        let root = row.root_id;
-        let pass = lock_root_in_pass(tx, root).await?;
+        let pass = lock_root_in_pass(tx, row.root_id).await?;
+        let locked = LockedRoot {
+            root: row.root_id,
+            pass,
+            scanning: row.scanning,
+        };
+        self.finish_locked(tx, task, &locked, state, error).await
+    }
+
+    /// `finish_ended` for a caller that has locked the task's root already and read, in its lock's
+    /// statement, the root's pass and whether the task has a scan to stop (issue #32): a result's
+    /// landing (`Orchestrator::land_ending`).
+    pub async fn finish_locked(
+        &self,
+        tx: &mut Tx<'_>,
+        task: TaskId,
+        locked: &LockedRoot,
+        state: TaskState,
+        error: Option<&str>,
+    ) -> Result<Finished, QueueError> {
+        let (root, pass) = (locked.root, locked.pass);
         // a task that ends while its scan still runs doesn't wait for it (PLAN.md 7.7); a task with
         // none, nearly every one, sends nothing for it. It rolls back with the end if the lease was
         // lost.
-        if row.scanning {
+        if locked.scanning {
             crate::scans::cancel_for_task(tx, task).await?;
         }
         // the run that ends here is added to the task's runs in this pass (`crate::metrics`): from
@@ -1302,7 +1360,11 @@ impl Worker {
                 .type_step(tx, root, ObservableId(finished.observable_id))
                 .await?;
         }
-        Ok(root)
+        Ok(Finished {
+            root,
+            module: finished.module,
+            observable: ObservableId(finished.observable_id),
+        })
     }
 }
 

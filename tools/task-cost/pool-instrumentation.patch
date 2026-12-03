@@ -1,8 +1,8 @@
 diff --git a/crates/ace-core/src/db.rs b/crates/ace-core/src/db.rs
-index 9ce0509..af94f10 100644
+index 1f3b1c8e..86c8cb56 100644
 --- a/crates/ace-core/src/db.rs
 +++ b/crates/ace-core/src/db.rs
-@@ -221,11 +221,45 @@ impl Db {
+@@ -222,11 +222,45 @@ impl Db {
      /// Builds the pool and opens its first connection, so a bad URL or an unreachable server
      /// fails here rather than at the first query.
      pub async fn connect(config: &DbConfig) -> Result<Db, DbError> {
@@ -49,7 +49,7 @@ index 9ce0509..af94f10 100644
          Ok(Db {
              pool,
              notifications: Notifications::new(config.connect_options()),
-@@ -252,8 +286,11 @@ impl Db {
+@@ -253,8 +287,11 @@ impl Db {
  
      /// Starts a transaction.
      pub async fn begin(&self) -> Result<Tx<'static>, DbError> {
@@ -60,9 +60,9 @@ index 9ce0509..af94f10 100644
 -            inner: self.pool.begin().await?,
 +            inner: begun?,
              committed: Vec::new(),
+             passes_begun: Vec::new(),
              outer: None,
-         })
-@@ -280,12 +317,22 @@ impl Db {
+@@ -282,12 +319,22 @@ impl Db {
          let mut attempt = 1;
          loop {
              crate::taskcost::mark("begin");
@@ -88,10 +88,10 @@ index 9ce0509..af94f10 100644
 +                .await
 +                .map_err(DbError::from)?,
                  committed: Vec::new(),
+                 passes_begun: Vec::new(),
                  outer: None,
-             };
 diff --git a/crates/ace-core/src/taskcost.rs b/crates/ace-core/src/taskcost.rs
-index 67ef1d6..51e1db9 100644
+index 67ef1d6b..51e1db94 100644
 --- a/crates/ace-core/src/taskcost.rs
 +++ b/crates/ace-core/src/taskcost.rs
 @@ -19,6 +19,15 @@ pub fn mark(name: &'static str) {

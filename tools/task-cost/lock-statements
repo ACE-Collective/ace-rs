@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Counts the statements each task's end sends while it holds its root's lock (issue #32).
+
+It reads Postgres's log of a collection that logged every statement, as `measure` takes it with
+
+    tools/task-cost/measure --label NAME --runs 1 --slots 8 --jobs 8 \\
+      --pg-set "log_min_duration_statement = 0" --pg-set "log_line_prefix = '%m [%p] %v %x '" \\
+      --pg-set "log_parameter_max_length = 80"
+    docker compose -p ace-rs-e2e -f compose.yaml --profile e2e logs --no-log-prefix --since T0 postgres \\
+      > target/task-cost/NAME/pg.log
+
+groups each backend's statements into transactions, and keeps those that lock a root (`SELECT ...
+FROM analysis.roots ... FOR UPDATE`). A transaction is an end by the task its `UPDATE queue.tasks`
+ends or delays (its first parameter). Each end is classed by its task's module's pool, from a
+collection's `pools.json`, and by whether it stored a result. The kept run's tasks are those in
+`run-1/tasks.tsv`; the warm-up run's are left out.
+
+    tools/task-cost/lock-statements target/task-cost/NAME target/task-cost/OTHER/pools.json [--list CLASS]
+
+With --list it prints, for one class, how often each statement is sent under the lock an end.
+"""
+
+import argparse
+import collections
+import json
+import re
+import statistics
+import sys
+from pathlib import Path
+
+HEAD = re.compile(
+    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+) UTC \[(\d+)\] (\S+) (\d+) "
+    r"(LOG|DETAIL|ERROR|STATEMENT|WARNING|HINT|CONTEXT):\s+(.*)$"
+)
+DURATION = re.compile(r"duration: ([\d.]+) ms\s+(parse|bind|execute|statement)\s*([^:]*):\s*(.*)$")
+
+
+def statements(log):
+    """Each executed statement: (pid, sql, ms, parameters), in the log's order."""
+    logged = []  # [pid, phase, sql, ms, parameters]; a parse's or a bind's keeps its own DETAIL
+    last = None
+    for line in open(log, errors="replace"):
+        line = line.rstrip("\n")
+        m = HEAD.match(line)
+        if not m:
+            if last is not None:
+                last[2] += " " + line.strip()
+            continue
+        last = None
+        pid, kind, msg = m.group(2), m.group(5), m.group(6)
+        if kind == "LOG":
+            d = DURATION.match(msg)
+            if d:
+                last = [pid, d.group(2), d.group(4), float(d.group(1)), ""]
+                logged.append(last)
+        elif kind == "DETAIL" and msg.startswith("Parameters"):
+            for entry in reversed(logged[-50:]):
+                if entry[0] == pid:
+                    entry[4] = msg
+                    break
+    return [
+        (pid, re.sub(r"\s+", " ", sql), ms, params)
+        for pid, phase, sql, ms, params in logged
+        if phase in ("execute", "statement")
+    ]
+
+
+def transactions(stmts):
+    by_pid = collections.defaultdict(list)
+    for s in stmts:
+        by_pid[s[0]].append(s)
+    for ss in by_pid.values():
+        cur = None
+        for s in ss:
+            sql = s[1]
+            if sql.startswith("BEGIN"):
+                cur = [s]
+            elif cur is not None:
+                cur.append(s)
+                if sql.startswith(("COMMIT", "ROLLBACK")):
+                    yield cur
+                    cur = None
+
+
+def param(params, n):
+    m = re.search(r"\$%d = ('[^']*'|NULL)" % n, params)
+    return m.group(1).strip("'") if m else None
+
+
+def is_lock(sql):
+    return "FROM analysis.roots" in sql and sql.endswith("FOR UPDATE")
+
+
+def ends(trace, pools):
+    tasks = {}
+    for line in open(trace / "run-1" / "tasks.tsv"):
+        fields = line.rstrip("\n").split("\t")
+        tasks[fields[0]] = fields[1]
+    for tx in transactions(statements(trace / "pg.log")):
+        locks = [i for i, s in enumerate(tx) if is_lock(s[1])]
+        if not locks:
+            continue
+        task = state = None
+        for s in tx:
+            sql = s[1]
+            if sql.startswith("UPDATE queue.tasks SET state = $3, error = $4, lease_owner = NULL"):
+                task, state = param(s[3], 1), param(s[3], 3)
+                break
+            if "ELSE 'delayed'::queue.task_state" in sql:
+                task, state = param(s[3], 1), "delay"
+                break
+        if task not in tasks:
+            continue
+        stored = any(s[1].startswith("INSERT INTO analysis.results") for s in tx)
+        pool = pools.get(tasks[task], "core")
+        if state == "delay":
+            klass = f"{pool}, delay"
+        elif stored:
+            klass = f"{pool}, with a result"
+        elif any("file_types" in s[1] and s[1].startswith("INSERT") for s in tx):
+            klass = f"{pool}, type step"
+        else:
+            klass = f"{pool}, ended with no result ({state})"
+        under = tx[locks[0] + 1 : -1]
+        yield klass, under
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("trace", type=Path)
+    parser.add_argument("pools", type=Path)
+    parser.add_argument("--list", metavar="CLASS")
+    args = parser.parse_args()
+    pools = json.loads(args.pools.read_text())
+    by_class = collections.defaultdict(list)
+    for klass, under in ends(args.trace, pools):
+        by_class[klass].append(under)
+    if args.list:
+        ends_of = by_class.get(args.list, [])
+        if not ends_of:
+            sys.exit(f"no ends of class {args.list!r}: {sorted(by_class)}")
+        sent = collections.Counter(s[1][:100] for under in ends_of for s in under)
+        for sql, n in sent.most_common():
+            print(f"{n / len(ends_of):7.2f} an end  {sql}")
+        return
+    print(f"{'class':45s} {'ends':>5s} {'mean':>6s} {'median':>6s} {'min':>4s} {'max':>5s} {'exec ms':>8s}")
+    for klass, ends_of in sorted(by_class.items(), key=lambda kv: -len(kv[1])):
+        n = [len(u) for u in ends_of]
+        ex = [sum(s[2] for s in u) for u in ends_of]
+        print(f"{klass:45s} {len(n):5d} {statistics.mean(n):6.1f} {statistics.median(n):6.1f} "
+              f"{min(n):4d} {max(n):5d} {statistics.mean(ex):8.3f}")
+
+
+if __name__ == "__main__":
+    main()

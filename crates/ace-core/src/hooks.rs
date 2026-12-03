@@ -498,17 +498,42 @@ impl Effects {
     }
 }
 
+/// What a root's hooks were marked with when its lock was taken (`analysis.roots.hooks_due` and
+/// `svs_gate_extra_seconds`), so `mark_due` sends nothing that would leave them as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Marked {
+    pub hooks_due: bool,
+    pub svs_gate_extra_seconds: Option<i64>,
+}
+
+impl Marked {
+    /// Marks not read: `mark_due` writes whatever it would.
+    pub(crate) const UNKNOWN: Marked = Marked {
+        hooks_due: false,
+        svs_gate_extra_seconds: None,
+    };
+}
+
 /// Marks the root's hooks due, when a hook runs at the end of a pass in `mode`. In a mode whose only
 /// hook is SVS's, it marks SVS's gate instead (`analysis.roots.svs_gate_extra_seconds`), and
 /// `queue::check_completion` queues the hooks task only while that gate is open.
+///
+/// `marked` is what the root's row held when the caller locked it. A mark it already holds isn't
+/// written again (issue #32): the update would leave the row as it is, and the marks are cleared
+/// only where a pass ends or the hooks run (`queue::check_completion`, `run_hooks`), under the same
+/// lock, never between a caller's lock and this. Give `Marked::UNKNOWN` when they weren't read.
 pub(crate) async fn mark_due(
     tx: &mut Tx<'_>,
     hooks: &Hooks,
     modes: &Modes,
     root: Uuid,
     mode: &str,
+    marked: Marked,
 ) -> Result<(), DbError> {
     if hooks.runs_whatever_svs_says(modes, mode) {
+        if marked.hooks_due {
+            return Ok(());
+        }
         sqlx::query!(
             "UPDATE analysis.roots SET hooks_due = true WHERE id = $1",
             root
@@ -516,10 +541,14 @@ pub(crate) async fn mark_due(
         .execute(tx.conn())
         .await?;
     } else if let Some(svs) = hooks.svs_in(modes, mode) {
+        let seconds = svs.attribution_extra.num_seconds();
+        if marked.svs_gate_extra_seconds == Some(seconds) {
+            return Ok(());
+        }
         sqlx::query!(
             "UPDATE analysis.roots SET svs_gate_extra_seconds = $2 WHERE id = $1",
             root,
-            svs.attribution_extra.num_seconds(),
+            seconds,
         )
         .execute(tx.conn())
         .await?;

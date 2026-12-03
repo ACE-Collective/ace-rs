@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH woken AS (\n               UPDATE queue.tasks SET run_after = now()\n               WHERE root_id = $1 AND state = 'delayed' AND run_after > now()\n                 AND held_back_by = $2\n                 AND NOT EXISTS (\n                     SELECT 1 FROM queue.tasks other\n                     WHERE other.root_id = $1 AND other.state IN ('queued', 'delayed', 'running')\n                       AND other.held_back_by IS NULL)\n               RETURNING 1)\n           SELECT EXISTS (SELECT 1 FROM queue.tasks\n                          WHERE root_id = $1 AND state IN ('queued', 'delayed', 'running'))\n           AS \"active!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "active!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "cb52685800b2029f055db212e302c88dc056a14d848a0c21a9fab6f06d7b9cd2"
+}

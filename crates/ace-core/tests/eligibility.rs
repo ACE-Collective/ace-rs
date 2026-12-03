@@ -4302,35 +4302,17 @@ async fn the_audit_queues_every_task_and_reports_a_declined_one_that_stored_a_re
 /// that takes everything, and one that depends on file_type and reads ace3's result.
 mod typed {
     use ace_results::ObservableKind;
-    use ace_results::types::file_type::TypeFacts;
     use ace_sdk::takes::{Case, Condition, Takes, Text, TypeFact, TypeTest};
     use ace_sdk::{Manifest, Module, ModuleError, Outcome, Parser, TaskContext};
 
     use crate::common::stubs::StubOutput;
+    use crate::common::stubs::TypeStep;
 
     /// A type test the PDF reader lists, so a kept type must hold it to serve a file.
     pub static STARTS_WITH_X: TypeTest = TypeTest {
         name: "test_starts_with_x",
         test: |data| data.starts_with(b"x"),
     };
-
-    pub struct TypeStep;
-
-    impl Module for TypeStep {
-        const NAME: &'static str = "file_type";
-        const INPUTS: &'static [ObservableKind] = &[ObservableKind::File];
-        type Output = TypeFacts;
-        type Settings = ();
-        fn init(_: &()) -> Result<Self, ModuleError> {
-            Ok(TypeStep)
-        }
-    }
-
-    impl Parser for TypeStep {
-        fn analyze(&self, _: &TaskContext<()>) -> Result<Outcome<TypeFacts>, ModuleError> {
-            Ok(Outcome::Skipped("a stub".to_owned()))
-        }
-    }
 
     macro_rules! reader {
         ($ty:ident, $name:literal, { $($extra:tt)* }, $takes:expr) => {

@@ -714,7 +714,7 @@ It buys no speed in these runs. The owner decided to upgrade anyway, and #28 did
 
 ### Cuts to the core's end handling, ranked
 
-Ranked by the share of an end each could remove, from the stamps' means above (eight samples at once, and `many_hosts.pcap`). Nothing here was built when this was written; 1 was then done in #29 (*The scans stopped inside the end's transaction (#29)*), and 4 in #30 (*Lookups a task under the root's lock (#30)*).
+Ranked by the share of an end each could remove, from the stamps' means above (eight samples at once, and `many_hosts.pcap`). Nothing here was built when this was written; 1 was then done in #29 (*The scans stopped inside the end's transaction (#29)*), 4 in #30 (*Lookups a task under the root's lock (#30)*), and 3's first two steps in #32 (*The statements an end sends under the root's lock (#32)*).
 
 1. **The scan statements after every parser task's end** (`scans::cancel_for_task`): 2.4 to 2.9 ms of a declined parser end's 8.9 to 9.6 ms (27 to 30%) with the samples at once, 6.2 to 7.0 of 20.0 to 20.7 ms (31 to 34%) on `many_hosts.pcap`, and 3.7 to 10.8 ms of an end with a result. Postgres spends 0.014 ms on them. *The cut:* run the two updates only when the task has a scan, or run them as one statement inside the end's own transaction. *Saves* that latency on each parser end, and two connections taken from the pool. *Risk:* low. A task whose scan was queued or running must still have it cancelled, and inside the transaction it would roll back with the end. *Verify:* "after the last commit" for parser tasks falls to the lookups' 0.01 ms, and `tests/e2e/run --only scanners` and `scans::` pass.
 2. **Getting a connection and `BEGIN`**: 2.3 to 2.8 ms of every end's mean with the samples at once (25 to 28% of a declined parser task's), 5.2 to 7.2 ms on `many_hosts.pcap`, and 10 to 11 ms at the median for a declined sandbox task there. Postgres spends 0.003 ms on `BEGIN`. *First, find it:* stamp the pool's acquire apart from `BEGIN` and log the pool's size and idle count at each, then try `max_connections` above 10 and the pool's check before handing out a connection turned off, one at a time. *Saves* up to that share if it is the pool. *Costs* more Postgres backends, each a few MB. *Verify:* the stage falls, and Postgres's CPU and the lock wait don't rise.
@@ -1140,6 +1140,166 @@ In bold, the figures outside both HEAD sets' ranges. These two HEAD sets agree w
 **Recommendation.** Ship the change with the pool at 5 (`CORE_POOL` in `crates/ace-app/src/serve.rs`). Listening no longer takes a connection from the transactions, so adding a listener can't starve the pool, and a task's end keeps HEAD's latency. `ace serve-ai`, the hunter and the other commands keep `DbConfig`'s default of 10, as they listen to nothing. For the speed, #31's conclusion holds: the root's lock is the queue, and #32 is the fix. Once #32 is in, run these collections again at 5 and at 10, and raise the pool if the lock's share falls.
 
 **What these numbers include.** The instrumented builds, with `pool-instrumentation.patch`'s 5 ms pool log in both. One set of each variant of the change against two of HEAD in each round; the second round's pool sizes came from the patch's override, not from `CORE_POOL`, which reads the same way in `Db::connect`. The connection sampler, a query every 0.25 s, ran in every set. `pg_stat_statements` was loaded for every collection. Each stack's database held its collections' roots on top of each other, starting empty. Not measured: 4 slots, the GUI under use, a reconnect under load, and production-sized roots.
+
+## The statements an end sends under the root's lock (#32)
+
+Measured 2026-12-03, ace-rs at `7653c709` (HEAD) and that commit with #32's first two steps, on the machine and setup of the baseline (ace3's stack up and idle, a site's dev stack in a restart loop), with PostgreSQL 19.0 and the core's pool at 5 (`CORE_POOL`).
+
+**The short answer.** A task's end holds its root's lock across one round trip a statement, and a lookup's landing sent 25 statements under it, a declined end 4. Each costs the hold about 0.09 ms beyond its execution: the round trip and the core's turn. Almost every one reads what eligibility, the pre rules and the declarations decide on, which another end of the same root changes, so it can't move before the lock; nothing under the lock can move after the commit. What can go is the statements that are redundant or provably change nothing. The change removes those (steps 1 and 2 below): the statements under the lock fell by 31% with the eight samples and 34% on `many_hosts.pcap` (a lookup's landing 25 to 16, a declined end 4 to 2), the hold by about a quarter, and the wait for the lock by 14 to 29% a run on the eight samples and 21 to 35% on `many_hosts.pcap`, about as much as the hold, within the spread. A lookup's claim to its end answered fell by 5 to 6 ms and 10 to 14 ms. On `many_hosts.pcap` the run's wall time moved: 6.1 s in all three runs, against 7.1 to 8.4 s in HEAD's six. With the eight samples at once it didn't move beyond the spread.
+
+**How the statements were found.** `measure --pg-set` turned on Postgres's log of every statement with its parameters (`log_min_duration_statement = 0`, `log_line_prefix = '%m [%p] %v %x '`, `log_parameter_max_length = 80`) for one run, and `tools/task-cost/lock-statements` groups the log into each backend's transactions, keeps those that lock a root, finds each end's task by its `UPDATE queue.tasks`, and counts what it sent between the lock and `COMMIT`, by class. The log slows every statement, so these runs give counts and sequences, not times; the times are the stamps' and `pg_stat_statements`', from the collections without the log. A statement's execution below is its mean in `pg_stat_statements` over the three kept runs of `i41-p5-j8` (HEAD at `--slots 8`, the eight samples at once).
+
+**What a lookup's landing that adds nothing sent under the lock**, in order. The lock was `Orchestrator`'s `SELECT analysis_mode, cancelled_at … FOR UPDATE`:
+
+| # | Statement | Exec, ms | Depends on the locked state? | Step |
+|---:|---|---:|---|---|
+| 1 | `finish_in`'s task's root and whether it has a scan | 0.021 | no: fixed while the worker owns the task | A1 |
+| 2 | `SELECT pass … FOR UPDATE`, the root locked again, always free | 0.012 | redundant | A1 |
+| 3 | the task's end (`UPDATE queue.tasks`) | 0.067 | a write | stays |
+| 4 | the result (`INSERT analysis.results`) | 0.146 | a write | stays |
+| 5, 6 | `add_to_observable`'s two updates, with empty arrays | 0.083, 0.023 | change nothing | A3 |
+| 7 | the analyzed observable's depth | 0.010 | yes (an upsert's `LEAST` can lower it), but used only for what the result adds | A4 |
+| 8 | the root's counts | 0.035 | a write | stays |
+| 9, 10 | `take_kept_types`' two reads | 0.021, 0.017 | yes, but they find nothing when no touched observable is a file | A6 |
+| 11–13 | the pre rules' head, slice of observables, files | 0.010, 0.043, 0.017 | yes | B3 |
+| 14 | `hooks_due = true` | 0.035 | changes nothing once it is true, as in nearly every landing | A5 |
+| 15–17 | eligibility's observables, results and tasks | 0.016, 0.011, 0.028 | yes | B1 |
+| 18–23 | the declarations' facts (`takes::held`) | 0.048, 0.011, 0.012, 0.027, 0.024, 0.010 | yes | B2 |
+| 24, 25 | `check_completion`'s `EXISTS`, then `wake_held_back` | 0.013, 0.014 | yes | A7 |
+| | `COMMIT`, its WAL flush, still under the lock | 0.21–0.35 at the stamps | | |
+
+A result that adds observables adds an upsert (0.081) and an addition (0.037) for each, and each task it queues `INSERT queue.tasks` (0.062) **and** `begin_pass`'s update of the root (0.030). One `pcap_http` landing on `many_hosts.pcap` sent 1,773 statements under the lock (764 tasks, 107 observables, two each), `pcap_files`' 1,439. A declined end, a failure or a cancellation sent its task's end, `SELECT module, observable_id` (which the end's `RETURNING` had just given), and the completion check's two statements: 4, plus a whole eligibility pass when a module depends on the one that ended (`yara_scanner_v3_4` here, 12 to 43 statements). A delay sends 1 or 2.
+
+Each statement holds the lock about 0.09 ms beyond its execution, at `--slots 8`: a lookup's landing held it 3.09 ms at the median (`i41-p5-j8`) for 25 statements with 0.81 ms of execution, a declined end 0.51 ms for 4 with 0.10. On `many_hosts.pcap`, one root, the means of the ends' holds times their counts, with `COMMIT`, add up to about 5.4 s of each 7.1 s run, the core's own ends estimated: the root's lock is held most of the run.
+
+**The plan, and what was ruled out.** Each step keeps the root's lock first, in the order root, task, scan; every read that decides eligibility, a hold, the hooks or completion after the lock is granted, in the transaction; and the same rows and triggers. Ranked by the statements each removes under the lock a run, from the traced runs of HEAD (eight samples at once; `many_hosts.pcap`):
+
+| Rank | Step | Eight at once | `many_hosts` |
+|---:|---|---:|---:|
+| 1 | B2: the declarations' facts in one statement | 4,251 | 6,118 |
+| 2 | A3: an empty addition's updates not sent | 1,510 | 2,390 |
+| 3 | B1: eligibility's three reads in one | 1,686 | 2,447 |
+| 4 | B3: the pre rules' slice in one | 1,570 | 2,344 |
+| 5 | A1: the root locked once, with its pass and the task's scan | 1,459 | 2,344 |
+| 6 | A7: the completion check in one statement | 1,141 | 1,690 |
+| 7 | A6: the kept types' reads only when a file is touched | 1,054 | 1,953 |
+| 8 | A8: `begin_pass` once a transaction; B4: a landing's tasks queued in one statement | 877 + 877 | 1,571 + 1,571 |
+| 9 | A5: the hooks' mark only when it isn't held | 791 | 1,172 |
+| 10 | C1: the task's end and its result in one statement | 734 | 1,172 |
+| 11 | A4: the depth read only when the result adds something | 599 | 1,010 |
+| 12 | A2: the ended task's module from the end's `RETURNING` | 339 | 517 |
+| 13 | C3: each added observable's writes in one statement | 285 | 574 |
+
+The ranking's base was 24,922 statements under the lock a run with the eight samples, from the trace of HEAD made for this plan, whose log wasn't kept, and 37,571 on `many_hosts.pcap`, from the logged HEAD run below, summed from its classes' rounded means. Steps A (1 and 2 below) remove about 31 to 33%, everything about 70%. *Statements under the lock* below counts the logged runs exactly instead: 24,570 and 37,590 for HEAD, and it gives the change's fall from those. Ruled out:
+
+- *Eligibility's reads before the lock, checked again under it.* What they read (the tasks on an observable, its results, additions, relationships, directives) is what the sibling ends of the same root change, the ones queued ahead on the lock, so under contention the check would nearly always fail. Without it a decision is lost: two dependencies of C each read the other still running before the lock, and C is never queued.
+- *Writes before the lock.* The task's row before the root's would deadlock with `cancel_root` (root, then tasks); the observable's row, with a sibling landing on the same observable.
+- *Work after the commit.* Completion's side effects must commit with it (one completion event a pass, PLAN.md 2.11), a wake after the commit can be missed and leave a task that runs last waiting out its 32 s, and `hooks_due` must be visible to the completion check. Only the analysis cache's bookkeeping could move, and before the lock rather than after; the harness runs no module the cache keeps.
+- *Pipelining.* sqlx has no pipeline for statements with parameters; sending several together means one statement (CTEs, `unnest`, JSON) or a function.
+
+The owner chose steps 1 and 2 first and decides on the rest from these numbers.
+
+**The change.** Step 1, statements that repeated what was known:
+
+- **A1.** A landing (`Orchestrator::land_ending`, and `land_kept` for a kept result) locks its root with one statement, `lock_root_for`, which also reads the root's pass, its hooks' marks and whether the task has a scan still queued or running, and ends the task with `Worker::finish_locked`, which takes them. HEAD looked the task's root and scan up again and locked the root a second time for its pass. The scan's subquery may read before the lock is granted; only the task's own delay queues a scan for it, so whether it has one doesn't change while its worker ends it, and a scan that ends meanwhile is passed over by the cancel's own condition, as before.
+- **A2.** `Worker::finish_ended` returns the task's root, module and observable from the end's `RETURNING`, and `ended_without_result` takes them, where it read them again.
+- **A7.** `check_completion` asks whether anything is left and wakes the tasks held back for the others in one statement, `wake_held_back`, which a hold sends too and whose answer it ignores. The wake runs whatever the answer: with nothing queued, delayed or running there is no delayed task for it to wake. It changes only `run_after`, which the answer doesn't read, and both read one snapshot.
+- **A8.** `begin_pass` sends its update once a transaction a root (`Tx` records it). After it, the root's `completed_pass` differs from its `pass`, so the update would write nothing, until `check_completion` completes the pass in the same transaction, which clears the record; nothing else sets `completed_pass`, and the update holds the root's row until the transaction ends. A savepoint starts from its transaction's record and hands its own back only when it commits.
+
+Step 2, statements that change or read nothing:
+
+- **A3.** `add_to_observable` sends the tags-and-directives update only with a tag or a directive to add, and the YARA meta update only with meta. `analysis.merged` of an empty array is the array it's given, and the change count (migration 0078) counts only a value that differs.
+- **A4.** The analyzed observable's depth is read only when the result adds an observable or a file.
+- **A5.** `hooks::mark_due` sends nothing when the lock's statement read the mark it would write (`hooks::Marked`). The marks are cleared only where a pass ends or the hooks run, under the same lock, never between a caller's lock and the mark. Both lock statements (`lock_root` and `lock_root_for`) read the marks from the row they lock, which Postgres reads again when a `FOR UPDATE` waited, so a lock that waited while the hooks cleared the marks sees them cleared. A kept result landed by eligibility (`try_hit`) passes `Marked::UNKNOWN` and writes as before.
+- **A6.** A landing calls `take_kept_types` only when what it touched holds a file: the analyzed observable's type, the result's observables and files, and the types of the refs its redirected and other additions name are all known without a read. Both its statements read only files, so without one they find nothing.
+
+**The runs.** Three fresh stacks, in the order HEAD, the change, HEAD, each with `instrumentation.patch` and `pool-instrumentation.patch` for its build (the change's adapted to its `db.rs`, `orchestrator.rs` and `queue.rs`: the stamps `lock` and `locked` go around `lock_root_for`'s statement, as they go around `lock_root`'s in the patches in `tools/task-cost/` now, where the two are separate statements; the adapted ones are those in `tools/task-cost/`, and HEAD's are `git show 7653c709:tools/task-cost/instrumentation.patch` and its pool patch), the core's pool at 5. Each had a warm-up run and three kept runs of the eight samples at once and of `many_hosts.pcap`, at `--slots 8`, with `--statements`; then, on the first HEAD stack and the change's, one more run of each with every statement logged, for the counts. Every kept run had every sample and every task done: 1,115 to 1,132 tasks with the eight samples, 1,689 on `many_hosts.pcap`.
+
+```sh
+git apply tools/task-cost/instrumentation.patch && git apply tools/task-cost/pool-instrumentation.patch
+make prebuilt && cp -a target/prebuilt target/prebuilt-i32-head      # and -change from the change's tree
+git apply -R tools/task-cost/pool-instrumentation.patch && git apply -R tools/task-cost/instrumentation.patch
+collect() {   # $1 the set, $2 the build
+  docker compose -p ace-rs-e2e -f compose.yaml --profile e2e down -v
+  rm -rf target/prebuilt && cp -a target/prebuilt-i32-$2 target/prebuilt
+  ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep
+  tools/task-cost/measure --label i32-$1-j8 --runs 3 --build --slots 8 --jobs 8 --statements
+  tools/task-cost/measure --label i32-$1-big --runs 3 --slots 8 --sample ace-rs/pcap/many_hosts.pcap --statements
+}
+collect head-a head; collect change change; collect head-b head
+# on head-a's and change's stacks, one logged run of each, as *How the statements were found* says
+tools/task-cost/lock-statements target/task-cost/i32-change-j8-trace target/task-cost/i41-p5-j8/pools.json
+```
+
+**Statements under the lock**, mean an end (median), from the logged runs:
+
+| | Eight at once: HEAD | the change | `many_hosts.pcap`: HEAD | the change |
+|---|---|---|---|---|
+| Lookup, with a result | 25.2 (25) | 16.6 (16) | 25.1 (25) | 16.4 (16) |
+| Parser, declined | 9.3 (4) | 7.6 (2) | 6.2 (4) | 4.2 (2) |
+| Parser, with a result | 37.4 (27) | 25.9 (19) | 29.4 (26) | 20.8 (19) |
+| Lookup or sandbox, declined | 4.0 (4) | 2.0 (2) | 4.0 (4) | 2.0 (2) |
+| The core's own landings | 31.3 (29) | 23.4 (21) | 97.9 (29), at most 1,773 | 65.9 (21), at most 1,006 |
+| Every end of a run, summed | 24,570 | 16,993 (−31%) | 37,590 | 24,974 (−34%) |
+
+The counts fell by what *The plan*'s ranking estimated for steps 1 and 2 from HEAD's trace. A declined end's median, 2, is its task's end and the completion check.
+
+**The ends**, median (range of the runs' medians), with the mean where it says so, in ms. HEAD's two sets, then the change:
+
+| Eight samples at once | HEAD | The change | HEAD again |
+|---|---|---|---|
+| Lookup (1,809): under the lock, to `COMMIT` | 3.11 (3.00–3.32) | **2.35 (2.29–2.42)** | 3.22 (3.16–3.29) |
+| the root's lock statement, mean | 5.80 | 4.56 | 5.87 |
+| the end handled | 12.64 (12.11–13.32) | **9.52 (8.97–9.99)** | 12.39 (12.04–12.89) |
+| its claim to the end answered | 34.53 (32.72–38.07) | **28.47 (26.75–29.48)** | 33.61 (31.94–37.12) |
+| Parser declined (690): under the lock | 0.516 (0.506–0.524) | **0.359 (0.345–0.378)** | 0.520 (0.513–0.540) |
+| the root's lock statement, mean | 2.88 | 2.23 | 2.86 |
+| the end handled | 4.29 (3.79–5.50) | 3.97 (3.79–4.20) | 4.04 (3.69–4.93) |
+| its claim to the end answered | 26.55 (24.61–28.90) | 24.44 (22.51–25.69) | 25.44 (24.78–27.01) |
+| Parser with a result (483): under the lock | 4.18 (4.08–4.28) | **3.29 (3.13–3.40)** | 4.26 (4.20–4.44) |
+| the root's lock statement, mean | 4.57 | 3.61 | 4.33 |
+| the end handled | 13.37 (12.86–13.84) | **10.71 (10.26–11.11)** | 13.57 (12.78–15.47) |
+| its claim to the end answered | 38.51 (37.40–39.82) | **31.66 (31.57–31.90)** | 37.53 (34.84–40.99) |
+| The root's lock statement, s a run (share of the ends' handling) | 5.15–5.40 (37–39%) | **3.84–4.45 (37–38%)** | 5.25–5.30 (37–39%) |
+| The ends' handling, s a run | 13.84–14.42 | **10.25–11.76** | 13.34–14.45 |
+| Waiting for a connection, s a run | 2.97–3.14 | **2.00–2.39** | 2.56–3.05 |
+| `ace compare`'s seconds, each run | 10.9, 10.6, 12.1 | 11.1, 10.4, 9.8 | 10.9, 10.4, 12.4 |
+| Postgres, core CPU-seconds, each run | 3.6, 3.6, 3.5; 2.4, 2.5, 2.4 | **3.4, 3.1, 3.1; 2.3, 2.2, 2.1** | 3.7, 3.6, 3.7; 2.4, 2.4, 2.5 |
+
+| `many_hosts.pcap` | HEAD | The change | HEAD again |
+|---|---|---|---|
+| Lookup (3,189): under the lock, to `COMMIT` | 3.02 (2.86–3.22) | **2.12 (2.07–2.16)** | 2.81 (2.76–2.91) |
+| the root's lock statement, mean | 10.58 | 7.87 | 10.30 |
+| the end handled | 19.70 (18.39–21.54) | **13.89 (13.75–13.99)** | 18.27 (17.83–18.92) |
+| its claim to the end answered | 52.83 (49.80–57.88) | **39.02 (38.41–39.87)** | 48.92 (48.06–50.48) |
+| Parser declined (774): under the lock | 0.653 (0.585–0.733) | **0.512 (0.504–0.524)** | 0.631 (0.605–0.667) |
+| the root's lock statement, mean | 7.42 | 4.95 | 6.43 |
+| the end handled | 15.64 (14.86–17.43) | **10.53 (10.28–10.81)** | 14.48 (14.17–14.67) |
+| its claim to the end answered | 36.06 (32.93–42.91) | **29.49 (28.61–30.74)** | 33.48 (32.02–36.29) |
+| Parser with a result (792): under the lock | 4.04 (3.75–4.44) | **3.03 (3.00–3.05)** | 3.70 (3.65–3.76) |
+| the root's lock statement, mean | 14.38 | 8.58 | 11.17 |
+| the end handled | 28.95 (27.75–31.11) | **20.49 (20.26–20.83)** | 27.13 (26.50–27.48) |
+| its claim to the end answered | 62.33 (59.06–66.86) | **46.63 (43.91–48.54)** | 56.54 (52.20–58.07) |
+| The root's lock statement, s a run (share) | 17.36–19.92 (45–47%) | **12.86–13.03 (44%)** | 16.55–17.19 (44–45%) |
+| The ends' handling, s a run | 37.16–43.34 | **29.03–29.92** | 37.69–37.85 |
+| Waiting for a connection, s a run | 8.87–10.40 | **6.62–7.10** | 8.93–9.58 |
+| `ace compare`'s seconds, each run | 8.4, 7.4, 7.4 | **6.1, 6.1, 6.1** | 7.1, 7.1, 7.9 |
+| Postgres, core CPU-seconds, each run | 5.8, 5.1, 5.3; 3.4, 3.0, 3.0 | **4.4, 4.4, 4.4; 2.6, 2.6, 2.6** | 4.9, 5.0, 5.2; 2.9, 2.9, 3.0 |
+
+In bold, the figures outside both HEAD sets' ranges: for a median, the median and its runs' range lie below every HEAD set's; for a run's figure, every run of the change lies below every run of HEAD's.
+
+- **The hold** fell, with the eight samples, by 0.76 to 0.87 ms for a lookup's landing (24 to 27%), 0.89 to 0.97 ms for a parser task's with a result, and 0.16 ms for a declined end (30 to 31% of its 0.52), close to what 8.5 statements fewer a landing and 2 fewer a declined end at 0.09 ms each would save.
+- **The wait for the lock** fell about as much as the hold, within the spread: the lock statement took 3.84 to 4.45 s a run with the eight samples against 5.15 to 5.40 (14 to 29% less), and 12.86 to 13.03 s on `many_hosts.pcap` against 16.55 to 19.92 (21 to 35% less), where the holds fell 18 to 30%. Its share of the ends' handling didn't move (37 to 39%, 44 to 47%), because the whole handling fell with it. The wait for a connection fell with the lock's queue, by about a quarter, as #31 predicted.
+- **What a task sees.** A lookup's claim to its end answered fell by 5 to 6 ms with the eight samples and by 10 to 14 ms on `many_hosts.pcap`; a parser task with a result's by 6 to 7 ms and 10 to 16 ms.
+- **The run.** On `many_hosts.pcap`, one root, the wall time moved: every one of the change's three runs took 6.1 s in `ace compare`, against 7.1 to 8.4 s in HEAD's six (and 7.1 to 8.1 s in #41's twelve HEAD runs of the same collection), about 1 to 1.3 s faster, beyond the spread and `ace compare`'s steps of about 0.25 s. Postgres used 4.4 CPU-seconds a run against 4.9 to 5.8, and the core 2.6 against 2.9 to 3.4. With the eight samples at once, the runs took 9.8 to 11.1 s against 10.4 to 12.4: within the spread. Postgres's CPU fell there too, 3.1 to 3.4 against 3.5 to 3.7.
+
+**The tests.** The existing tests pass unchanged: `make test` ran 3,057 tests, all passed. `crates/ace-core/tests/end_statements.rs` counts the statements sqlx logged in a transaction (`ace_testkit::LogCapture`) after the root's lock: a landing that adds nothing on an FQDN, in a pass whose hooks are due already, sends 7 (16 at HEAD, which failed it); a declined end 2 (4 at HEAD); a landing that queues three tasks begins the pass once (6 times at HEAD: `try_hit` began it too), and so do three tasks queued in one transaction (3 at HEAD). For each step that leaves a statement out, a test runs HEAD's statement by hand in the state where it's left out and checks that it changes nothing: the empty addition's two updates leave the observable's and its file's rows as they were, the change count included (a tag changes both); the hooks' and the SVS gate's marks the root holds leave its row as it was; `take_kept_types`' two reads find nothing among an FQDN and an IP, and the file among the file; `begin_pass`'s update after the first task leaves the root's row as it was; and with nothing queued, delayed or running, the wake finds no task, even one held back once and cancelled with its wait still to run. Three more check each skip's limit: a task queued after its pass completed in the same transaction begins the next pass, a pass begun in a savepoint rolled back is begun again, and a file a landing adds whose bytes have a kept type takes it and needs no step. `lease_api::a_result_that_lands_while_its_scan_waits_or_runs_stops_the_scan` (ace-pool) checks that a landing stops its task's scan, read now in the lock's statement: a waiting scan is cancelled, a running one asked to stop. Two tests make a lock wait while another transaction holds the root and clears the hooks' marks, as the hooks task does, and check that the hooks are marked due once it commits: a mode set (`lock_root`) and a landing (`lock_root_for`). The statement counts read every statement sqlx logs, the short ones it logs only in `summary` included, all but its reads of Postgres's types and the transaction's `BEGIN` and `COMMIT`.
+
+Each step was shown to fail a test under a mutant, each made in the dev container and undone: A1's scan read as none failed the scan test, and its running arm dropped failed the running case alone; the marks read from a subquery instead of the locked row failed both waiting-lock tests; a `SELECT pg_advisory_xact_lock(1)` added under the lock failed both count tests; A2's module passed as empty failed `a_dependency_that_stores_no_result_lets_its_dependents_run` and the automation limit's test; A3's tags update never sent failed 8 eligibility tests, and its YARA meta update never sent 5; A4's depth never read failed the queueing test above and 2 more; A5's mark never written failed 3 hooks tests; A6's kept types never read in a landing failed the kept-type test above (no other test landed a typed file); A7's wake dropped from the completion check failed `a_task_held_back_for_the_others_is_due_when_the_last_of_them_ends`; A8's record not cleared at a completion failed the next-pass test, and a savepoint that handed back its record when rolled back failed the savepoint test.
+
+`make e2e PREBUILT=1 ARGS="--only compare"` on the change (not instrumented): 474 samples compared, none failed, 8,290 differences, 0 unexplained.
+
+**What these numbers include.** The instrumented builds, with both patches' stamps and the pool's 5 ms log in every set. `pg_stat_statements` was loaded for every collection. Each stack's database held its collections' roots on top of each other, starting empty. The logged runs slow every statement, so they give the counts only, from one run of each build. Not measured: 4 slots, a module the analysis cache keeps (its bookkeeping is still under the lock), production-sized roots and rulesets, and the core's pool above 5, which #41 left for after #32: these collections at a pool of 10 are the next measurement.
 
 ## Ranked, and what could be cut
 
