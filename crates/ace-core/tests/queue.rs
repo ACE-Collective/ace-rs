@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ace_core::orchestrator::Writes;
 use ace_core::queue::{self, TaskId, TaskState};
 use ace_core::testing::TestDb;
 use ace_results::ObservableKind;
@@ -459,15 +460,12 @@ async fn a_pending_task_that_isnt_queued_is_logged_at_error() {
     let db = test_db.db();
     let (root, ids) = root_with(db, "batch", &[(ObservableKind::Fqdn, "a.example")]).await;
     let (_, others) = root_with(db, "batch", &[(ObservableKind::Fqdn, "b.example")]).await;
-    let mut pending = queue::Pending::default();
-    pending.push(ids[0], "m1");
-    pending.push(others[0], "m2");
-    let mut queued = Vec::new();
+    let mut writes = Writes::default();
+    writes.queue(ids[0], "m1");
+    writes.queue(others[0], "m2");
     let logs = ace_testkit::LogCapture::this_thread();
     let mut tx = db.begin().await.expect("begins");
-    ace_core::orchestrator::flush(&mut tx, root, &mut pending, &mut queued)
-        .await
-        .expect("flushes");
+    let queued = writes.apply(&mut tx, root).await.expect("applies");
     tx.commit().await.expect("commits");
     let text = logs.text();
     drop(logs);
@@ -483,4 +481,117 @@ async fn a_pending_task_that_isnt_queued_is_logged_at_error() {
     ] {
         assert!(line.contains(&field), "{field} in {line}");
     }
+}
+
+/// A task eligibility decided to queue again that isn't in the state it read, here one still
+/// queued, is logged at ERROR with its root and id, isn't returned, and what followed from it isn't
+/// written: its mark and its limit's record dropped. The writes around it land, in order.
+#[tokio::test]
+async fn a_requeue_that_doesnt_land_is_logged_at_error_and_nothing_follows_it() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (root, ids) = root_with(
+        db,
+        "batch",
+        &[
+            (ObservableKind::Fqdn, "a.example"),
+            (ObservableKind::Fqdn, "b.example"),
+        ],
+    )
+    .await;
+    let mut tx = db.begin().await.expect("begins");
+    let still_queued = queue::enqueue(&mut tx, root, ids[0], "m1")
+        .await
+        .expect("queues")
+        .expect("a task");
+    ace_core::limits::hold(&mut tx, root, ids[0], "m1", 1)
+        .await
+        .expect("holds");
+    tx.commit().await.expect("commits");
+
+    let mut writes = Writes::default();
+    let first = writes.queue(ids[1], "m1");
+    let requeued = writes.requeue_cancelled(still_queued);
+    writes.queue(ids[1], "m2");
+    writes.mark_written(requeued, Some("declined"));
+    writes.mark_written(first, Some("declined"));
+    writes.release(ids[0], "m1", Some(requeued));
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    let queued = writes.apply(&mut tx, root).await.expect("applies");
+    tx.commit().await.expect("commits");
+    let text = logs.text();
+    drop(logs);
+
+    let line = text
+        .lines()
+        .find(|line| line.contains("ERROR"))
+        .unwrap_or_else(|| panic!("no ERROR in {text}"));
+    for field in [format!("root={root}"), format!("task={}", still_queued.0)] {
+        assert!(line.contains(&field), "{field} in {line}");
+    }
+    let rows: Vec<(i64, i64, String, bool)> = sqlx::query_as(
+        "SELECT id, observable_id, module, declined IS NOT NULL FROM queue.tasks
+         WHERE root_id = $1 ORDER BY id",
+    )
+    .bind(root)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads");
+    let returned: Vec<i64> = queued.iter().map(|id| id.0).collect();
+    assert_eq!(returned, [rows[1].0, rows[2].0], "{rows:?}");
+    let shape: Vec<(i64, &str, bool)> = rows
+        .iter()
+        .map(|(_, observable, module, declined)| (*observable, module.as_str(), *declined))
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (ids[0].0, "m1", false),
+            (ids[1].0, "m1", true),
+            (ids[1].0, "m2", false),
+        ]
+    );
+    let held: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM analysis.automation_limited WHERE root_id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("counts");
+    assert_eq!(held, 1, "the record stays");
+}
+
+/// A cancelled task queued again drops the record of its work held back by a limit, once its
+/// requeue lands.
+#[tokio::test]
+async fn a_requeue_that_lands_drops_its_limit_record() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (root, ids) = root_with(db, "batch", &[(ObservableKind::Fqdn, "a.example")]).await;
+    let mut tx = db.begin().await.expect("begins");
+    let task = queue::enqueue(&mut tx, root, ids[0], "m1")
+        .await
+        .expect("queues")
+        .expect("a task");
+    ace_core::limits::hold(&mut tx, root, ids[0], "m1", 1)
+        .await
+        .expect("holds");
+    queue::cancel_root(&mut tx, root).await.expect("cancels");
+    tx.commit().await.expect("commits");
+
+    let mut writes = Writes::default();
+    let requeued = writes.requeue_cancelled(task);
+    writes.release(ids[0], "m1", Some(requeued));
+    let mut tx = db.begin().await.expect("begins");
+    let queued = writes.apply(&mut tx, root).await.expect("applies");
+    tx.commit().await.expect("commits");
+
+    assert_eq!(queued, [task]);
+    let held: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM analysis.automation_limited WHERE root_id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("counts");
+    assert_eq!(held, 0, "the record is dropped");
 }

@@ -469,6 +469,99 @@ async fn a_landing_queues_a_limited_components_tasks_in_one_statement() {
     assert_eq!(inserts, 1, "{sent:#?}");
 }
 
+/// #44: eligibility decides over its read of the root and then writes, so a landing queues its tasks
+/// in one statement even where a limit's count and an audit mark come between them. rdap, audited,
+/// declines an FQDN without `render`, and an instance of it on IPs has a limit. The landing adds an
+/// FQDN rdap takes, an IP, whose limit is counted, and an FQDN rdap declines. `d8d6a8d2` sent two
+/// `INSERT`s: the first task's before the limit's count and the second's before its mark, which
+/// needed its id; the IP's went in the second.
+#[tokio::test(flavor = "current_thread")]
+async fn a_landing_queues_its_tasks_in_one_statement_around_a_limits_count_and_a_mark() {
+    use ace_sdk::takes::{Condition, Takes};
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let modes = Modes::ace3().with_mode(AnalysisMode {
+        name: "ends".to_owned(),
+        module_groups: Vec::new(),
+        enabled_modules: vec![
+            "rdap_analyzer".to_owned(),
+            "rdap_ip".to_owned(),
+            "file_type".to_owned(),
+        ],
+        disabled_modules: Vec::new(),
+    });
+    let rdap = Component {
+        inputs: vec![ObservableKind::Fqdn],
+        takes: Takes::everything().and(Condition::directive("render"), "no render directive"),
+        ..Component::of(ace_mod_rdap::MANIFEST)
+    };
+    let rdap_ip = Component {
+        key: "rdap_ip".to_owned(),
+        inputs: vec![ObservableKind::Ipv4],
+        automation_limit: Some(100),
+        ..Component::of(ace_mod_rdap::MANIFEST)
+    };
+    let components = vec![rdap, rdap_ip, Component::of(Manifest::parser::<TypeStep>())];
+    let orchestrator = Orchestrator::new(Catalog::of(components), modes)
+        .with_takes(ace_core::takes::TakesMode::Audit)
+        .with_cache(ace_core::cache::CacheSettings {
+            enabled: false,
+            ..ace_core::cache::CacheSettings::default()
+        });
+    let (_, tasks) = started(&test_db, &orchestrator).await;
+    let rdap = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    let landed = orchestrator
+        .land_result(
+            &mut tx,
+            &rdap,
+            &tasks[0],
+            &result(json!({
+                "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+                "observables": [
+                    {"type": "fqdn", "value": "x.example.com", "directives": ["render"]},
+                    {"type": "ipv4", "value": "192.0.2.1"},
+                    {"type": "fqdn", "value": "y.example.com"},
+                ],
+            })),
+        )
+        .await
+        .expect("lands");
+    tx.commit().await.expect("commits");
+    let sent = under_the_lock(&logs.text());
+    drop(logs);
+    let inserts = sent
+        .iter()
+        .filter(|s| s.starts_with("INSERT INTO queue.tasks"))
+        .count();
+    assert_eq!(inserts, 1, "{sent:#?}");
+    let queued: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT o.value, t.module, t.declined IS NOT NULL FROM queue.tasks t
+         JOIN analysis.observables o ON o.root_id = t.root_id AND o.id = t.observable_id
+         WHERE t.id = ANY($1) ORDER BY t.id",
+    )
+    .bind(landed.queued.iter().map(|id| id.0).collect::<Vec<_>>())
+    .fetch_all(db.pool())
+    .await
+    .expect("reads");
+    let row = |value: &str, module: &str, declined| (value.to_owned(), module.to_owned(), declined);
+    assert_eq!(
+        queued,
+        [
+            row("x.example.com", "rdap_analyzer", false),
+            row("192.0.2.1", "rdap_ip", false),
+            row("y.example.com", "rdap_analyzer", true),
+        ]
+    );
+}
+
 /// A declined end sends the task's end and the completion check under the lock. HEAD sent 4: the
 /// task's module and observable read again after the end returned them, and the completion check
 /// as two statements.

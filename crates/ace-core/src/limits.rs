@@ -131,13 +131,20 @@ pub async fn held(
 
 /// What a module's limit counts in one root, for one run of eligibility: each analysis type's count,
 /// read once and then kept up as tasks are queued.
+///
+/// Eligibility writes nothing until every decision is made (issue #44), so a count read during the
+/// run sees none of the tasks it decided on. Each one the database would count once written is
+/// `decided`, and the first read of its type adds those decided before it, as a read after their
+/// writes would have counted them.
 #[derive(Debug, Default)]
 pub struct Counts {
     counts: std::collections::BTreeMap<String, u32>,
+    /// Per analysis type not read yet, the tasks decided on that its count will see once written.
+    unwritten: std::collections::BTreeMap<String, u32>,
 }
 
 impl Counts {
-    /// The count for `analysis_type`, read on first use.
+    /// The count for `analysis_type`, read on first use, with the tasks decided on before it.
     pub async fn get(
         &mut self,
         tx: &mut Tx<'_>,
@@ -148,14 +155,21 @@ impl Counts {
         if let Some(count) = self.counts.get(analysis_type) {
             return Ok(*count);
         }
-        let count = count(tx, root, analysis_type, modules).await?;
+        let count = count(tx, root, analysis_type, modules)
+            .await?
+            .saturating_add(self.unwritten.remove(analysis_type).unwrap_or(0));
         self.counts.insert(analysis_type.to_owned(), count);
         Ok(count)
     }
 
-    /// Whether `analysis_type`'s count was read, so `get` won't read it.
-    pub fn has(&self, analysis_type: &str) -> bool {
-        self.counts.contains_key(analysis_type)
+    /// A task of `analysis_type` decided on and not yet written that `count` will see once it is:
+    /// queued or queued again with no declined mark. Counted by the type's first read; once it has
+    /// been read, `add` keeps the count instead.
+    pub fn decided(&mut self, analysis_type: &str) {
+        if !self.counts.contains_key(analysis_type) {
+            let unwritten = self.unwritten.entry(analysis_type.to_owned()).or_default();
+            *unwritten = unwritten.saturating_add(1);
+        }
     }
 
     /// One more for `analysis_type`, if its count was read: a task queued.
@@ -163,11 +177,5 @@ impl Counts {
         if let Some(count) = self.counts.get_mut(analysis_type) {
             *count = count.saturating_add(1);
         }
-    }
-
-    /// Forgets `analysis_type`'s count, so it is read again: after something this run can't follow,
-    /// such as a cached result landing with eligibility of its own.
-    pub fn forget(&mut self, analysis_type: &str) {
-        self.counts.remove(analysis_type);
     }
 }

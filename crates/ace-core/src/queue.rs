@@ -140,9 +140,8 @@ pub async fn enqueue(
 
 /// Tasks of one root to queue, sent as one `INSERT` when the caller flushes them (issue #32), as
 /// `enqueue` would queue each in the order pushed: the ids follow that order, every column is what
-/// `enqueue` set, and `tasks_notify` fires for each row. The caller flushes before anything in its
-/// transaction reads the root's tasks or writes one, and before it ends; until then the tasks
-/// aren't there.
+/// `enqueue` set, and `tasks_notify` fires for each row. Until the flush the tasks aren't there;
+/// eligibility pushes them only once it has decided everything (`orchestrator::Writes`, issue #44).
 #[derive(Debug, Default)]
 pub struct Pending {
     observables: Vec<i64>,

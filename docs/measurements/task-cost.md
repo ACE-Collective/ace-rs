@@ -1647,6 +1647,43 @@ Medians in ms (range of the runs' medians). In bold, B2 generic's medians whose 
 
 **What these numbers include.** As step 4's: the instrumented builds, `pg_stat_statements` loaded (and now its planning counted), each stack's collections on top of each other, the eight samples first, so `many_hosts.pcap` ran on connections whose plan cache the eight samples had warmed. The change's three sets are one build; its switch reads an environment variable at each call, in every set. That build also had B3's gate on the head's counts, dropped since (it read the same rows: B3, above). One stack a set. The plans table is from three scratch databases, timed under `EXPLAIN ANALYZE`, whose instrumentation slows execution; planning isn't instrumented.
 
+### Eligibility decides, then writes (#44)
+
+Measured 2026-12-03, ace-rs at `d8d6a8d2` (HEAD) and that commit with #44, uninstrumented release builds, PostgreSQL 19.0, the core's pool at 5.
+
+**The short answer.** On `many_hosts.pcap` the change sends the same statements as HEAD: 114 `INSERT queue.tasks` a run in every run of both builds, and 31,553 to 31,873 statements a run in all against HEAD's 31,557 to 31,866. Its runs took 5.1 to 6.6 s, median 5.7, against HEAD's 5.1 to 6.1, median 5.6, over 12 runs of the change and 15 of HEAD. Three of the change's runs (6.3, 6.4 and 6.6 s, each in a different set) are above every HEAD run, and its other nine are within HEAD's range. With the same statements sent, that tail isn't explained. The harness runs no module with an automation limit, nothing audited and no requeue in a landing, so no batch of new tasks was ever split there, and the change has nothing to save on it: where one is split, a landing sends one `INSERT` fewer for each split (`end_statements.rs`, `a_landing_queues_its_tasks_in_one_statement_around_a_limits_count_and_a_mark`: 21 statements under the lock with two `INSERT`s at HEAD, 20 with one).
+
+**The change.** Eligibility reads the root once under its lock, decides every task over that read, and sends the writes together at the end (`orchestrator::Writes`): new tasks, requeues, audit marks and the automation limit's records. The flushes before a limit's first count, a requeue and an audit mark are gone. A limit's first count adds, in memory, the tasks decided before it that the database would count once written (`limits::Counts::decided`). The analysis cache's lookups still come after the writes and stay interleaved, each decided and written in turn: a hit's landing runs eligibility again over the root, and the next lookup's limit count reads what that wrote. They never used the batched inserts.
+
+**The runs.** `make prebuilt` of HEAD (the change stashed) and of the change, each copied aside. Nine fresh stacks, alternating HEAD and the change, starting and ending with HEAD; on each a warm-up and three kept runs of `many_hosts.pcap` at `--slots 8`, with `--statements`. Every kept run had all 1,689 tasks done.
+
+```sh
+collect() {   # $1 the set, $2 the build
+  docker compose -p ace-rs-e2e -f compose.yaml --profile e2e down -v
+  rm -rf target/prebuilt && cp -a target/prebuilt-i44-$2 target/prebuilt
+  ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep
+  tools/task-cost/measure --label i44-$1-big --runs 3 --build --slots 8 --sample ace-rs/pcap/many_hosts.pcap --statements
+}
+collect head-a head; collect change change; collect head-b head; collect change2 change; collect head-c head
+collect change3 change; collect head-d head; collect change4 change; collect head-e head
+```
+
+| `many_hosts.pcap`, 8 slots, in order | `ace compare`'s seconds | run_seconds a task, median (range of the runs') |
+|---|---|---|
+| HEAD | 5.3, 5.9, 5.8 | 25.5 (23.0–27.3) |
+| the change | 6.4, 5.8, 5.8 | 26.7 (25.5–27.3) |
+| HEAD | 5.6, 5.6, 5.6 | 26.2 (26.0–26.8) |
+| the change | 5.1, 5.8, 5.6 | 24.4 (21.8–26.4) |
+| HEAD | 5.1, 5.6, 5.6 | 24.5 (21.8–26.4) |
+| the change | 5.3, 6.3, 5.6 | 26.9 (23.1–28.4) |
+| HEAD | 6.1, 5.8, 5.6 | 26.8 (26.7–27.7) |
+| the change | 5.3, 6.6, 5.6 | 25.6 (23.1–30.0) |
+| HEAD | 5.3, 5.8, 5.8 | 26.5 (23.1–27.5) |
+
+The last two sets of the change are a build with the review's fix for audited marks (round 56), which this sample never reaches.
+
+**What these numbers include.** `ace compare`'s wall time, in steps of about 0.3 s, and `pg_stat_statements` loaded in every run. Uninstrumented builds, so no stage of an end is split, and the numbers aren't comparable with B2's instrumented 5.3 to 5.6 s. Not measured: a run with limits, audited declarations or requeues, where the change sends fewer statements, the eight samples at once, and 4 slots.
+
 ## Ranked, and what could be cut
 
 The ranking is by the mean share of a declined parser task's 11.11 ms, the most common task that runs a process. Containment itself is 0.10 ms and stays.

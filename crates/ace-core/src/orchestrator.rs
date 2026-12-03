@@ -78,31 +78,216 @@ pub struct EligibilityRead {
     pub tasks: Vec<RootTask>,
 }
 
-/// Queues eligibility's pending tasks (`queue::Pending`), adds their ids to `queued` in order, and
-/// returns the last one's id. Each had no task when eligibility read the root's tasks under its
-/// lock, and nothing else queues one in the root while the lock is held, so each is queued; one
-/// that isn't means that read was wrong, and is logged. Public so a test can reach that record.
-pub async fn flush(
+/// The writes one run of eligibility decides on, over its read of the root under the lock, applied
+/// together once every decision is made (issue #44). No read before them comes after a write of
+/// the run, so none can see too few tasks; what a read needs of a decision not yet written, the run
+/// keeps in memory: a limit's count takes each task queued, queued again or with its mark cleared
+/// that the database would count once written (`limits::Counts::decided`).
+///
+/// `apply` sends the task writes in the order decided: each run of new tasks in one statement
+/// (`queue::Pending`), and each task queued again on its own, so the ids, the order eligibility
+/// returns them in and the notifications on `ace_rs_tasks` are what each write alone would give.
+/// Then the writes that follow from them: audit marks and the automation limit's records, which no
+/// trigger reads. Public so a test can reach what `apply` logs.
+///
+/// The analysis cache's lookups come after `apply` and stay interleaved, each decided and written
+/// in turn: a hit lands a result whose own eligibility runs and writes, and the next lookup's
+/// limit count reads what it wrote, which no snapshot taken before the hit can hold.
+#[derive(Debug, Default)]
+pub struct Writes {
+    tasks: Vec<TaskWrite>,
+    then: Vec<Then>,
+}
+
+/// A task eligibility queues, or queues again.
+#[derive(Debug)]
+enum TaskWrite {
+    Queue {
+        observable: ObservableId,
+        module: String,
+    },
+    RequeueCancelled(TaskId),
+    RequeueIncomplete(TaskId),
+}
+
+/// A write that follows the task writes.
+#[derive(Debug)]
+enum Then {
+    /// Marks the task the task write `write` queued, if it was queued.
+    MarkWritten {
+        write: usize,
+        declined: Option<String>,
+    },
+    /// Marks a task queued before the run.
+    Mark {
+        task: TaskId,
+        declined: Option<String>,
+    },
+    Hold {
+        observable: ObservableId,
+        module: String,
+        limit: u32,
+    },
+    /// Drops the limit's record, once the task write `after` has queued its task, when it's given.
+    Release {
+        observable: ObservableId,
+        module: String,
+        after: Option<usize>,
+    },
+}
+
+impl Writes {
+    /// A new task of `module` on `observable`. Returns the write's index.
+    pub fn queue(&mut self, observable: ObservableId, module: &str) -> usize {
+        self.task(TaskWrite::Queue {
+            observable,
+            module: module.to_owned(),
+        })
+    }
+
+    /// `task`, cancelled, queued again (`queue::requeue_cancelled`). Returns the write's index.
+    pub fn requeue_cancelled(&mut self, task: TaskId) -> usize {
+        self.task(TaskWrite::RequeueCancelled(task))
+    }
+
+    /// `task`, ended incomplete, queued again (`queue::requeue_incomplete`). Returns the write's
+    /// index.
+    pub fn requeue_incomplete(&mut self, task: TaskId) -> usize {
+        self.task(TaskWrite::RequeueIncomplete(task))
+    }
+
+    fn task(&mut self, write: TaskWrite) -> usize {
+        self.tasks.push(write);
+        self.tasks.len() - 1
+    }
+
+    /// Marks the task the write `write` queues (`declared::mark`), once it has an id.
+    pub fn mark_written(&mut self, write: usize, declined: Option<&str>) {
+        self.then.push(Then::MarkWritten {
+            write,
+            declined: declined.map(str::to_owned),
+        });
+    }
+
+    /// Marks `task`, queued before the run, or clears its mark (`declared::mark`).
+    pub fn mark(&mut self, task: TaskId, declined: Option<&str>) {
+        self.then.push(Then::Mark {
+            task,
+            declined: declined.map(str::to_owned),
+        });
+    }
+
+    /// Records `module`'s work on `observable` held back at `limit` (`limits::hold`).
+    pub fn hold(&mut self, observable: ObservableId, module: &str, limit: u32) {
+        self.then.push(Then::Hold {
+            observable,
+            module: module.to_owned(),
+            limit,
+        });
+    }
+
+    /// Drops the record of `module`'s work on `observable` held back (`limits::release`): once the
+    /// task write `after` has queued its task, when it's given.
+    pub fn release(&mut self, observable: ObservableId, module: &str, after: Option<usize>) {
+        self.then.push(Then::Release {
+            observable,
+            module: module.to_owned(),
+            after,
+        });
+    }
+
+    /// Sends the writes and returns the ids of the tasks queued, in the order decided.
+    ///
+    /// Each was decided over the root's read under its lock, and nothing else writes the root's
+    /// tasks while the lock is held, so each lands: a new task has none on its pair, a requeued one
+    /// is in the state read. One that doesn't land means that read was wrong, and is logged at
+    /// ERROR; what followed from it (its mark, its limit's record dropped) isn't written.
+    pub async fn apply(
+        self,
+        tx: &mut Tx<'_>,
+        root: Uuid,
+    ) -> Result<Vec<TaskId>, OrchestratorError> {
+        let Writes { tasks, then } = self;
+        // each task write's id, if it landed
+        let mut landed: Vec<Option<TaskId>> = Vec::with_capacity(tasks.len());
+        let mut pending = queue::Pending::default();
+        for write in &tasks {
+            let (task, requeued) = match write {
+                TaskWrite::Queue { observable, module } => {
+                    pending.push(*observable, module);
+                    continue;
+                }
+                TaskWrite::RequeueCancelled(task) => {
+                    flush(tx, root, &mut pending, &mut landed).await?;
+                    (*task, queue::requeue_cancelled(tx, *task).await?)
+                }
+                TaskWrite::RequeueIncomplete(task) => {
+                    flush(tx, root, &mut pending, &mut landed).await?;
+                    (*task, queue::requeue_incomplete(tx, *task).await?)
+                }
+            };
+            if !requeued {
+                tracing::error!(
+                    %root,
+                    task = task.0,
+                    "eligibility decided to queue again a task that wasn't in the state it read: \
+                     the limit's count took it as queued"
+                );
+            }
+            landed.push(requeued.then_some(task));
+        }
+        flush(tx, root, &mut pending, &mut landed).await?;
+        for write in then {
+            match write {
+                Then::MarkWritten { write, declined } => {
+                    if let Some(task) = landed.get(write).copied().flatten() {
+                        declared::mark(tx, task, declined.as_deref()).await?;
+                    }
+                }
+                Then::Mark { task, declined } => {
+                    declared::mark(tx, task, declined.as_deref()).await?;
+                }
+                Then::Hold {
+                    observable,
+                    module,
+                    limit,
+                } => limits::hold(tx, root, observable, &module, limit).await?,
+                Then::Release {
+                    observable,
+                    module,
+                    after,
+                } => {
+                    if after.is_none_or(|write| landed.get(write).copied().flatten().is_some()) {
+                        limits::release(tx, root, observable, &module).await?;
+                    }
+                }
+            }
+        }
+        Ok(landed.into_iter().flatten().collect())
+    }
+}
+
+/// Queues the new tasks in `pending` in one statement and adds each one's id, if it was queued, to
+/// `landed`. One that wasn't is logged at ERROR (`Writes::apply`).
+async fn flush(
     tx: &mut Tx<'_>,
     root: Uuid,
     pending: &mut queue::Pending,
-    queued: &mut Vec<TaskId>,
-) -> Result<Option<TaskId>, QueueError> {
-    let mut last = None;
+    landed: &mut Vec<Option<TaskId>>,
+) -> Result<(), QueueError> {
     for flushed in pending.flush(tx, root).await? {
-        match flushed.id {
-            Some(id) => queued.push(id),
-            None => tracing::error!(
+        if flushed.id.is_none() {
+            tracing::error!(
                 %root,
                 observable = flushed.observable.0,
                 module = %flushed.module,
                 "eligibility decided to queue a task that the root has already, or on an observable \
                  it doesn't hold: the limit's count and record took it as queued"
-            ),
+            );
         }
-        last = flushed.id;
+        landed.push(flushed.id);
     }
-    Ok(last)
+    Ok(())
 }
 
 /// Eligibility's read of a root under its lock: its observables in id order, their results' modules
@@ -774,11 +959,11 @@ impl Orchestrator {
         } else {
             BTreeMap::new()
         };
-        let mut queued = Vec::new();
-        // the tasks decided on, queued together before anything here reads or writes the root's
-        // tasks, and before the end (issue #32): each pair has no task, read under the lock, and
-        // its observable is in the root, so each is queued as it would be on its own
-        let mut pending = queue::Pending::default();
+        // every write the run decides on, sent once every decision is made (issue #44): nothing
+        // before `apply` below writes, so every read here sees the root as read under the lock
+        let mut writes = Writes::default();
+        // what each analysis type's automation limit counts (`crate::limits`)
+        let mut counts = limits::Counts::default();
         // each observable's eligible components first, then the facts their declarations read,
         // read once for every observable that has a declaring component (`crate::takes`)
         let mut eligible: Vec<Eligible> = Vec::new();
@@ -850,14 +1035,16 @@ impl Orchestrator {
                     // nothing reads the type, or the kept one serves: the rest is queued at once
                     _ if !wanted || reused => true,
                     None => {
-                        pending.push(observable.id, TYPE_STEP);
+                        writes.queue(observable.id, TYPE_STEP);
+                        counts.decided(step.manifest.output.name);
                         false
                     }
-                    Some((id, _, _)) => {
+                    Some((id, _, marked)) => {
                         if requeue_cancelled {
-                            flush(tx, root, &mut pending, &mut queued).await?;
-                            if queue::requeue_cancelled(tx, *id).await? {
-                                queued.push(*id);
+                            writes.requeue_cancelled(*id);
+                            // a mark it carries stays, which keeps it out of the count
+                            if !marked {
+                                counts.decided(step.manifest.output.name);
                             }
                         }
                         false
@@ -889,8 +1076,6 @@ impl Orchestrator {
         // the tasks a kept result may stand in for, looked up once everything else is queued
         // (`crate::cache`)
         let mut cacheable = Vec::new();
-        // what each analysis type's automation limit counts (`crate::limits`)
-        let mut counts = limits::Counts::default();
         for (observable, eligible) in observables.iter().zip(eligible) {
             let Eligible {
                 kind,
@@ -963,14 +1148,12 @@ impl Orchestrator {
                     {
                         let (analysis_type, modules) = self.same_type(component);
                         // the count's first read counts the tasks decided on before it
-                        if !counts.has(analysis_type) {
-                            flush(tx, root, &mut pending, &mut queued).await?;
-                        }
-                        // a rerun's own result counts, as ace3 counts the analysis it reruns, and
-                        // one held back isn't waited for, since its result is there already
+                        // (`limits::Counts::decided`); a rerun's own result counts, as ace3 counts
+                        // the analysis it reruns, and one held back isn't waited for, since its
+                        // result is there already
                         if counts.get(tx, root, analysis_type, &modules).await? >= limit {
                             if !again {
-                                limits::hold(tx, root, observable.id, key, limit).await?;
+                                writes.hold(observable.id, key, limit);
                             }
                             if task.is_none() {
                                 no_task |= settled.insert(key);
@@ -978,61 +1161,61 @@ impl Orchestrator {
                             continue;
                         }
                     }
-                    // a new task is pending, with no id until it's flushed
-                    let (added, id) = match task {
-                        None => {
-                            pending.push(observable.id, key);
-                            (true, None)
-                        }
+                    // the task queued or queued again: the read under the lock says it has none
+                    // or is in the state its requeue takes, so each lands (`Writes::apply`)
+                    let write = match task {
+                        None => Some(writes.queue(observable.id, key)),
                         Some((id, TaskState::Cancelled, _)) if requeue_cancelled => {
-                            flush(tx, root, &mut pending, &mut queued).await?;
-                            let requeued = queue::requeue_cancelled(tx, *id).await?;
-                            (requeued, requeued.then_some(*id))
+                            Some(writes.requeue_cancelled(*id))
                         }
                         Some((id, TaskState::Done, _)) if again => {
-                            flush(tx, root, &mut pending, &mut queued).await?;
-                            let requeued = queue::requeue_incomplete(tx, *id).await?;
-                            (requeued, requeued.then_some(*id))
+                            Some(writes.requeue_incomplete(*id))
                         }
-                        Some(_) => (false, None),
+                        Some(_) => None,
                     };
-                    if added {
+                    let marked = matches!(task, Some((_, _, true)));
+                    if let Some(write) = write {
+                        let analysis_type = component.manifest.output.name;
+                        // the database counts it once written unless it ends up marked: audited, a
+                        // task is marked as its declaration says; applied, a requeued one keeps
+                        // its mark
+                        let unmarked = match self.takes {
+                            TakesMode::Audit => declined.is_none(),
+                            _ => !marked,
+                        };
+                        if unmarked {
+                            counts.decided(analysis_type);
+                        }
                         // every task of a type counts toward its limit, a task of a component with
                         // none among them, but not one the audit queues only to mark, nor a rerun,
                         // whose result counts already
                         if declined.is_none() && !again {
-                            counts.add(component.manifest.output.name);
+                            counts.add(analysis_type);
                         }
                         if limit.is_some() {
-                            limits::release(tx, root, observable.id, key).await?;
+                            // a new task's record goes whether or not it lands, as it always has
+                            writes.release(observable.id, key, task.is_some().then_some(write));
                         }
                     }
                     if self.takes == TakesMode::Audit {
                         // a task queued now is marked if the declaration declines it; one queued
                         // earlier and marked is cleared once it takes it, which is when the core
                         // would have queued it without the setting
-                        let marked = matches!(task, Some((_, _, true)));
-                        match (added, task) {
+                        match (write, task) {
                             // a new task is unmarked; a requeued one may carry an old mark
-                            (true, _) if declined.is_some() || marked => {
-                                // the pending task, the last flushed, is marked by its id
-                                let id = match id {
-                                    Some(id) => Some(id),
-                                    None => flush(tx, root, &mut pending, &mut queued).await?,
-                                };
-                                if let Some(id) = id {
-                                    declared::mark(tx, id, declined).await?;
-                                }
+                            (Some(write), _) if declined.is_some() || marked => {
+                                writes.mark_written(write, declined);
                             }
-                            // a task queued earlier: its row is there, and clearing its mark
-                            // neither reads the pending tasks nor fires a trigger
-                            (false, Some((id, _, true))) if declined.is_none() => {
-                                declared::mark(tx, *id, None).await?;
+                            (None, Some((id, state, true))) if declined.is_none() => {
+                                writes.mark(*id, None);
+                                // cleared, an active task is one the database counts
+                                if state.is_active() {
+                                    counts.decided(component.manifest.output.name);
+                                }
                             }
                             _ => {}
                         }
                     }
-                    queued.extend(id);
                 }
                 if !no_task || !open {
                     break;
@@ -1049,8 +1232,11 @@ impl Orchestrator {
                 looked.extend(components.iter().map(|c| c.key.as_str()));
             }
         }
-        // what follows reads the root's tasks: the limit's count, and a hit's own eligibility
-        flush(tx, root, &mut pending, &mut queued).await?;
+        // every decision is made: the writes go now, before the cache's lookups, which come after
+        // them as they would on their own
+        let mut queued = writes.apply(tx, root).await?;
+        // a hit lands a result whose own eligibility writes, and the next lookup's count reads what
+        // it wrote, so each is decided and written in turn
         for (observable, kind, value, component, limit) in cacheable {
             // counted from the database: a hit before this one may have landed results and queued
             // tasks of its own

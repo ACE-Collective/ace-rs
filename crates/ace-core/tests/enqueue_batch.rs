@@ -748,3 +748,330 @@ async fn a_cancelled_type_step_queued_again_follows_the_steps_queued_before_it()
     assert_eq!(queued.len(), 2, "{queued:?}");
     assert!(observables.is_sorted(), "{observables:?}");
 }
+
+/// The unlimited instance alone in `ip`, both instances in `both`: the IPs' instance unlimited, the
+/// FQDNs' held to 1, counting the first's tasks.
+fn ip_then_both() -> Orchestrator {
+    let mode = |name: &str, modules: &[&str]| AnalysisMode {
+        name: name.to_owned(),
+        module_groups: Vec::new(),
+        enabled_modules: modules.iter().map(|m| (*m).to_owned()).collect(),
+        disabled_modules: Vec::new(),
+    };
+    let modes = Modes::ace3()
+        .with_mode(mode("ip", &["test_lim_a"]))
+        .with_mode(mode("both", &["test_lim_a", "test_limited"]));
+    let components = vec![
+        limited("test_lim_a", ObservableKind::Ipv4, None),
+        limited("test_limited", ObservableKind::Fqdn, Some(1)),
+    ];
+    Orchestrator::new(Catalog::of(components), modes)
+}
+
+/// The modules with a task on `value` that's queued, and the modules held back on it.
+async fn queued_and_held(db: &Db, root: Uuid, value: &str) -> (Vec<String>, Vec<String>) {
+    let queued = sqlx::query_scalar(
+        "SELECT t.module FROM queue.tasks t
+         JOIN analysis.observables o ON o.root_id = t.root_id AND o.id = t.observable_id
+         WHERE t.root_id = $1 AND o.value = $2 AND t.state = 'queued' ORDER BY t.module",
+    )
+    .bind(root)
+    .bind(value)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads");
+    let held = sqlx::query_scalar(
+        "SELECT h.module FROM analysis.automation_limited h
+         JOIN analysis.observables o ON o.root_id = h.root_id AND o.id = h.observable_id
+         WHERE h.root_id = $1 AND o.value = $2 ORDER BY h.module",
+    )
+    .bind(root)
+    .bind(value)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads");
+    (queued, held)
+}
+
+/// A limit's first count counts a cancelled task queued again earlier in the same run, which
+/// eligibility hasn't written yet when it reads the count (#44): the IP's task of the unlimited
+/// instance, queued again by the mode change, takes the only place, so the FQDN's is held back.
+#[tokio::test]
+async fn a_limits_first_count_counts_a_cancelled_task_queued_again_before_it() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let orchestrator = ip_then_both();
+    let root = root_with_directives(
+        db,
+        "ip",
+        &[
+            (ObservableKind::Ipv4, "192.0.2.1", &[]),
+            (ObservableKind::Fqdn, "a.example", &[]),
+        ],
+    )
+    .await;
+    start(db, &orchestrator, root).await;
+    let mut tx = db.begin().await.expect("begins");
+    queue::cancel_root(&mut tx, root).await.expect("cancels");
+    tx.commit().await.expect("commits");
+    let mut tx = db.begin().await.expect("begins");
+    orchestrator
+        .set_mode(&mut tx, root, "both")
+        .await
+        .expect("sets the mode");
+    tx.commit().await.expect("commits");
+    let strings = |s: &[&str]| s.iter().map(|m| (*m).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        queued_and_held(db, root, "192.0.2.1").await,
+        (strings(&["test_lim_a"]), strings(&[]))
+    );
+    assert_eq!(
+        queued_and_held(db, root, "a.example").await,
+        (strings(&[]), strings(&["test_limited"]))
+    );
+}
+
+/// A limit's first count counts a task that ended incomplete and is queued again earlier in the same
+/// run, as a read after its requeue counted it: the IP's task of the unlimited instance, which ended
+/// with no result, runs again on the new pass and takes the only place.
+#[tokio::test]
+async fn a_limits_first_count_counts_an_incomplete_task_queued_again_before_it() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let orchestrator = ip_then_both();
+    let root = root_with_directives(
+        db,
+        "ip",
+        &[
+            (ObservableKind::Ipv4, "192.0.2.1", &[]),
+            (ObservableKind::Fqdn, "a.example", &[]),
+        ],
+    )
+    .await;
+    start(db, &orchestrator, root).await;
+    let pool = worker(
+        &test_db,
+        "limited",
+        &["test_lim_a"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let task = claim_on(db, &pool, root, "192.0.2.1").await;
+    pool.complete(task.id).await.expect("skips");
+    let mut tx = db.begin().await.expect("begins");
+    mark_incomplete(&mut tx, task.id).await;
+    let queued = orchestrator
+        .new_pass(&mut tx, root, "both")
+        .await
+        .expect("a new pass");
+    tx.commit().await.expect("commits");
+    assert_eq!(queued, [task.id]);
+    let strings = |s: &[&str]| s.iter().map(|m| (*m).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        queued_and_held(db, root, "a.example").await,
+        (strings(&[]), strings(&["test_limited"]))
+    );
+}
+
+/// `ip_then_both()`'s modes and components with the setting `takes`, the IPs' instance declining an
+/// IP without `render` when `declining`.
+fn ip_then_both_with(takes: TakesMode, declining: bool) -> Orchestrator {
+    let mode = |name: &str, modules: &[&str]| AnalysisMode {
+        name: name.to_owned(),
+        module_groups: Vec::new(),
+        enabled_modules: modules.iter().map(|m| (*m).to_owned()).collect(),
+        disabled_modules: Vec::new(),
+    };
+    let modes = Modes::ace3()
+        .with_mode(mode("ip", &["test_lim_a"]))
+        .with_mode(mode("both", &["test_lim_a", "test_limited"]));
+    let mut ip = limited("test_lim_a", ObservableKind::Ipv4, None);
+    if declining {
+        ip.takes = Takes::everything().and(Condition::directive("render"), "no render directive");
+    }
+    let components = vec![ip, limited("test_limited", ObservableKind::Fqdn, Some(1))];
+    Orchestrator::new(Catalog::of(components), modes).with_takes(takes)
+}
+
+/// The IP's task of the unlimited instance, queued and marked by an audited declaration that
+/// declines it.
+async fn marked_ip_task(db: &Db) -> Uuid {
+    let root = root_with_directives(
+        db,
+        "ip",
+        &[
+            (ObservableKind::Ipv4, "192.0.2.1", &[]),
+            (ObservableKind::Fqdn, "a.example", &[]),
+        ],
+    )
+    .await;
+    start(db, &ip_then_both_with(TakesMode::Audit, true), root).await;
+    let marked: bool = sqlx::query_scalar(
+        "SELECT declined IS NOT NULL FROM queue.tasks WHERE root_id = $1 AND module = 'test_lim_a'",
+    )
+    .bind(root)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads");
+    assert!(marked, "the IP's task is marked");
+    root
+}
+
+/// Applied, a cancelled task queued again keeps the mark an audit left on it, so a limit's first
+/// count later in the run leaves it out, as `limits::count` leaves out a marked task: the FQDN's task
+/// takes the only place.
+#[tokio::test]
+async fn a_limits_first_count_leaves_out_a_requeued_task_that_keeps_its_mark() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let root = marked_ip_task(db).await;
+    let mut tx = db.begin().await.expect("begins");
+    queue::cancel_root(&mut tx, root).await.expect("cancels");
+    tx.commit().await.expect("commits");
+    let mut tx = db.begin().await.expect("begins");
+    ip_then_both_with(TakesMode::Applied, false)
+        .set_mode(&mut tx, root, "both")
+        .await
+        .expect("sets the mode");
+    tx.commit().await.expect("commits");
+    let strings = |s: &[&str]| s.iter().map(|m| (*m).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        queued_and_held(db, root, "192.0.2.1").await,
+        (strings(&["test_lim_a"]), strings(&[]))
+    );
+    assert_eq!(
+        queued_and_held(db, root, "a.example").await,
+        (strings(&["test_limited"]), strings(&[]))
+    );
+}
+
+/// Audited, the mark on a queued task its declaration now takes is cleared, and a limit's first count
+/// later in the run counts it, as a read after the clear did: the IP's task takes the only place, so
+/// the FQDN's is held back.
+#[tokio::test]
+async fn a_limits_first_count_counts_an_active_task_whose_mark_is_cleared_before_it() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let root = marked_ip_task(db).await;
+    let mut tx = db.begin().await.expect("begins");
+    ip_then_both_with(TakesMode::Audit, false)
+        .set_mode(&mut tx, root, "both")
+        .await
+        .expect("sets the mode");
+    tx.commit().await.expect("commits");
+    let marked: bool = sqlx::query_scalar(
+        "SELECT declined IS NOT NULL FROM queue.tasks WHERE root_id = $1 AND module = 'test_lim_a'",
+    )
+    .bind(root)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads");
+    assert!(!marked, "the IP's task's mark is cleared");
+    let strings = |s: &[&str]| s.iter().map(|m| (*m).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        queued_and_held(db, root, "a.example").await,
+        (strings(&[]), strings(&["test_limited"]))
+    );
+}
+
+/// Audited, a new task its declaration declines is queued and marked, and a limit's first count later
+/// in the run leaves it out: the FQDN's task takes the only place.
+#[tokio::test]
+async fn a_limits_first_count_leaves_out_a_new_task_queued_and_declined_before_it() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let root = root_with_directives(
+        db,
+        "both",
+        &[
+            (ObservableKind::Ipv4, "192.0.2.1", &[]),
+            (ObservableKind::Fqdn, "a.example", &[]),
+        ],
+    )
+    .await;
+    start(db, &ip_then_both_with(TakesMode::Audit, true), root).await;
+    let strings = |s: &[&str]| s.iter().map(|m| (*m).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        queued_and_held(db, root, "192.0.2.1").await,
+        (strings(&["test_lim_a"]), strings(&[]))
+    );
+    assert_eq!(
+        queued_and_held(db, root, "a.example").await,
+        (strings(&["test_limited"]), strings(&[]))
+    );
+}
+
+/// Audited, the mark on a task that ended is cleared once its declaration takes it, and a limit's
+/// first count later in the run leaves it out, as `limits::count` counts no ended task: the FQDN's
+/// task takes the only place.
+#[tokio::test]
+async fn a_limits_first_count_leaves_out_an_ended_task_whose_mark_is_cleared_before_it() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let root = marked_ip_task(db).await;
+    let pool = worker(
+        &test_db,
+        "limited",
+        &["test_lim_a"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let task = claim_on(db, &pool, root, "192.0.2.1").await;
+    pool.complete(task.id).await.expect("skips");
+    let mut tx = db.begin().await.expect("begins");
+    ip_then_both_with(TakesMode::Audit, false)
+        .set_mode(&mut tx, root, "both")
+        .await
+        .expect("sets the mode");
+    tx.commit().await.expect("commits");
+    let (state, marked): (String, bool) = sqlx::query_as(
+        "SELECT state::text, declined IS NOT NULL FROM queue.tasks
+         WHERE root_id = $1 AND module = 'test_lim_a'",
+    )
+    .bind(root)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads");
+    assert_eq!((state.as_str(), marked), ("done", false));
+    let strings = |s: &[&str]| s.iter().map(|m| (*m).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        queued_and_held(db, root, "a.example").await,
+        (strings(&["test_limited"]), strings(&[]))
+    );
+}
+
+/// Audited, a cancelled task queued again whose declaration now takes it has its old mark cleared,
+/// and a limit's first count later in the run counts it: the IP's task takes the only place, so the
+/// FQDN's is held back.
+#[tokio::test]
+async fn a_limits_first_count_counts_a_requeued_task_whose_mark_is_cleared() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let root = marked_ip_task(db).await;
+    let mut tx = db.begin().await.expect("begins");
+    queue::cancel_root(&mut tx, root).await.expect("cancels");
+    tx.commit().await.expect("commits");
+    let mut tx = db.begin().await.expect("begins");
+    ip_then_both_with(TakesMode::Audit, false)
+        .set_mode(&mut tx, root, "both")
+        .await
+        .expect("sets the mode");
+    tx.commit().await.expect("commits");
+    let marked: bool = sqlx::query_scalar(
+        "SELECT declined IS NOT NULL FROM queue.tasks WHERE root_id = $1 AND module = 'test_lim_a'",
+    )
+    .bind(root)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads");
+    assert!(!marked, "the IP's task's mark is cleared");
+    let strings = |s: &[&str]| s.iter().map(|m| (*m).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        queued_and_held(db, root, "192.0.2.1").await,
+        (strings(&["test_lim_a"]), strings(&[]))
+    );
+    assert_eq!(
+        queued_and_held(db, root, "a.example").await,
+        (strings(&[]), strings(&["test_limited"]))
+    );
+}
