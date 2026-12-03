@@ -42,7 +42,7 @@ use crate::takes::{self as declared, TakesMode};
 use crate::tree::{self, ObservableId, ResultId};
 use crate::type_step::{self, TYPE_STEP};
 
-/// A root's task as eligibility reads it (`root_tasks`).
+/// A root's task as eligibility reads it (`eligibility_read`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootTask {
     pub id: TaskId,
@@ -54,6 +54,28 @@ pub struct RootTask {
     /// It ended incomplete and runs again: on a new pass (`rerun_all`), or when its observable
     /// changed since its claim (PLAN.md decision 34).
     pub rerun: bool,
+}
+
+/// An observable as eligibility reads it (`eligibility_read`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadObservable {
+    pub id: ObservableId,
+    pub kind: String,
+    pub value: String,
+    pub directives: Vec<String>,
+    pub exclude_modules: Vec<String>,
+    pub limit_modules: Vec<String>,
+    /// It shows ace3's file_type result (`crate::type_step`).
+    pub type_result: bool,
+}
+
+/// What eligibility reads of a root, of the observables in `only` when it's given: the
+/// observables in id order, the module of each result on them, and their tasks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EligibilityRead {
+    pub observables: Vec<ReadObservable>,
+    pub results: Vec<(ObservableId, String)>,
+    pub tasks: Vec<RootTask>,
 }
 
 /// Queues eligibility's pending tasks (`queue::Pending`), adds their ids to `queued` in order, and
@@ -83,26 +105,48 @@ pub async fn flush(
     Ok(last)
 }
 
-/// The root's tasks, of the observables in `only` when it's given, as eligibility reads them.
+/// Eligibility's read of a root under its lock: its observables in id order, their results' modules
+/// and their tasks, of the observables in `only` when it's given (issue #32, B1). One statement, so
+/// one round trip and one snapshot: the three reads it was, each a branch of a `UNION ALL` with its
+/// own rows, so each is planned as it was on its own. Nesting each observable's tasks under it would
+/// look them up one observable at a time, where a plan for a root newer than the statistics may
+/// choose `tasks_by_root` and read the root's every task for each (issue #30); and the rows as JSON
+/// aggregates cost Postgres about 35 ms more than the three reads on a root of 20,000 observables
+/// (docs/measurements/task-cost.md, *Steps 5 to 7*).
 ///
-/// The observable's changes are a subquery by `(root_id, id)`, evaluated only for a task that
+/// A task's observable's changes are a subquery by `(root_id, id)`, evaluated only for a task that
 /// ended incomplete, so no plan reads more than one observable a task (issue #30). As a join, the
 /// planner read every observable of the root for each task when it estimated the root at one row,
 /// as it does for a root newer than the table's statistics.
-pub async fn root_tasks(
+pub async fn eligibility_read(
     conn: &mut sqlx::PgConnection,
     root: Uuid,
     only: Option<&[i64]>,
     rerun_all: bool,
-) -> Result<Vec<RootTask>, DbError> {
-    Ok(sqlx::query!(
-        r#"SELECT t.id AS "id: TaskId", t.observable_id AS "observable_id: ObservableId",
-                  t.module, t.state AS "state: TaskState",
-                  t.declined IS NOT NULL AS "declined!",
-                  (t.state = 'done' AND t.incomplete
-                   AND ($3 OR (SELECT o.changes FROM analysis.observables o
-                               WHERE o.root_id = t.root_id AND o.id = t.observable_id)
-                              > COALESCE(t.seen_changes, -1))) AS "rerun!"
+) -> Result<EligibilityRead, DbError> {
+    // each row is one of the three reads': an observable (1), a result (2) or a task (3), with the
+    // other reads' columns NULL
+    let rows = sqlx::query!(
+        r#"SELECT 1 AS "part!", id AS "observable!: ObservableId", type AS "kind?",
+                  value AS "value?", directives AS "directives?",
+                  exclude_modules AS "exclude_modules?", limit_modules AS "limit_modules?",
+                  type_result AS "type_result?", NULL::text AS "module?",
+                  NULL::bigint AS "task?: TaskId", NULL::queue.task_state AS "state?: TaskState",
+                  NULL::bool AS "declined?", NULL::bool AS "rerun?"
+           FROM analysis.observables
+           WHERE root_id = $1 AND ($2::bigint[] IS NULL OR id = ANY($2))
+           UNION ALL
+           SELECT 2, observable_id, NULL, NULL, NULL, NULL, NULL, NULL, module, NULL, NULL, NULL,
+                  NULL
+           FROM analysis.results
+           WHERE root_id = $1 AND ($2::bigint[] IS NULL OR observable_id = ANY($2))
+           UNION ALL
+           SELECT 3, t.observable_id, NULL, NULL, NULL, NULL, NULL, NULL, t.module, t.id, t.state,
+                  t.declined IS NOT NULL,
+                  t.state = 'done' AND t.incomplete
+                  AND ($3 OR (SELECT o.changes FROM analysis.observables o
+                              WHERE o.root_id = t.root_id AND o.id = t.observable_id)
+                             > COALESCE(t.seen_changes, -1))
            FROM queue.tasks t
            WHERE t.root_id = $1 AND ($2::bigint[] IS NULL OR t.observable_id = ANY($2))"#,
         root,
@@ -110,17 +154,44 @@ pub async fn root_tasks(
         rerun_all,
     )
     .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(|row| RootTask {
-        id: row.id,
-        observable: row.observable_id,
-        module: row.module,
-        state: row.state,
-        declined: row.declined,
-        rerun: row.rerun,
-    })
-    .collect())
+    .await?;
+    let mut read = EligibilityRead::default();
+    for row in rows {
+        let observable = row.observable;
+        let missing = |column: &str| {
+            DbError::Decode(format!(
+                "eligibility's read of observable {}: no {column}",
+                observable.0
+            ))
+        };
+        match row.part {
+            1 => read.observables.push(ReadObservable {
+                id: observable,
+                kind: row.kind.ok_or_else(|| missing("type"))?,
+                value: row.value.ok_or_else(|| missing("value"))?,
+                directives: row.directives.ok_or_else(|| missing("directives"))?,
+                exclude_modules: row
+                    .exclude_modules
+                    .ok_or_else(|| missing("exclude_modules"))?,
+                limit_modules: row.limit_modules.ok_or_else(|| missing("limit_modules"))?,
+                type_result: row.type_result.ok_or_else(|| missing("type_result"))?,
+            }),
+            2 => read
+                .results
+                .push((observable, row.module.ok_or_else(|| missing("module"))?)),
+            _ => read.tasks.push(RootTask {
+                id: row.task.ok_or_else(|| missing("task"))?,
+                observable,
+                module: row.module.ok_or_else(|| missing("module"))?,
+                state: row.state.ok_or_else(|| missing("state"))?,
+                declined: row.declined.ok_or_else(|| missing("declined"))?,
+                rerun: row.rerun.ok_or_else(|| missing("rerun"))?,
+            }),
+        }
+    }
+    // in id order, as eligibility decides and queues them
+    read.observables.sort_by_key(|o| o.id);
+    Ok(read)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -639,39 +710,19 @@ impl Orchestrator {
             Scope::All => None,
             Scope::Observables(ids) => Some(ids.iter().map(|id| id.0).collect()),
         };
-        let observables = sqlx::query!(
-            r#"SELECT id AS "id: ObservableId", type AS kind, value, directives, exclude_modules,
-                      limit_modules, type_result
-               FROM analysis.observables
-               WHERE root_id = $1 AND ($2::bigint[] IS NULL OR id = ANY($2))
-               ORDER BY id"#,
-            root,
-            only.as_deref(),
-        )
-        .fetch_all(tx.conn())
-        .await?;
+        // the observables, their results and their tasks, in one statement (issue #32)
+        let read = eligibility_read(tx.conn(), root, only.as_deref(), rerun_all).await?;
+        let observables = read.observables;
         let mut results: BTreeMap<ObservableId, BTreeSet<String>> = BTreeMap::new();
-        for row in sqlx::query!(
-            r#"SELECT observable_id AS "observable_id: ObservableId", module
-               FROM analysis.results
-               WHERE root_id = $1 AND ($2::bigint[] IS NULL OR observable_id = ANY($2))"#,
-            root,
-            only.as_deref(),
-        )
-        .fetch_all(tx.conn())
-        .await?
-        {
-            results
-                .entry(row.observable_id)
-                .or_default()
-                .insert(row.module);
+        for (observable, module) in read.results {
+            results.entry(observable).or_default().insert(module);
         }
         let mut tasks: BTreeMap<(ObservableId, String), (TaskId, TaskState, bool)> =
             BTreeMap::new();
         // the tasks that ended incomplete and run again (PLAN.md decision 34): every one on a new
         // pass, otherwise each whose observable changed since its claim
         let mut rerun: BTreeSet<(ObservableId, String)> = BTreeSet::new();
-        for task in root_tasks(tx.conn(), root, only.as_deref(), rerun_all).await? {
+        for task in read.tasks {
             if task.rerun {
                 rerun.insert((task.observable, task.module.clone()));
             }

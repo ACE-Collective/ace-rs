@@ -155,18 +155,68 @@ impl Needs {
 /// The facts of `observables` in `root` that declarations read, by observable. A file's path is the
 /// one its tasks read (`tree::analysis_file`); a file without one in the root has no file facts,
 /// and a lease would fail its task. Every observable listed has an entry.
+///
+/// One statement (issue #32, B2), a row an observable: its own row, its file's path, size and type,
+/// and each of its other facts in a subquery looked up by `(root_id, observable_id)`, which the
+/// planner runs per observable rather than as a join, so no plan reads the root's every row for an
+/// observable (issue #30). The facts a declaration doesn't read aren't looked up. How files came
+/// into the root is read after it, from the relationships it returns (`origins`).
 pub async fn held(
     tx: &mut Tx<'_>,
     root: Uuid,
     observables: &[ObservableId],
     needs: &Needs,
 ) -> Result<BTreeMap<ObservableId, Held>, DbError> {
+    use sqlx::types::Json;
     let ids: Vec<i64> = observables.iter().map(|o| o.0).collect();
     let mut held: BTreeMap<ObservableId, Held> =
         observables.iter().map(|o| (*o, Held::default())).collect();
+    let typed_results = needs.results.iter().any(|module| module == TYPE_STEP);
+    // planned generically, the plan made once a connection and kept, not a custom plan at every
+    // call: a custom plan costs about 0.3 ms to make, more than the statement takes to run, and on a
+    // root newer than the statistics it scans the root's observables, where the generic plan reads
+    // each by its key (docs/measurements/task-cost.md, *A generic plan for the declarations'
+    // facts*). The transaction's mode is given back after.
+    let before = sqlx::query!(
+        r#"SELECT current_setting('plan_cache_mode') AS "before!",
+                  set_config('plan_cache_mode', 'force_generic_plan', true) AS "now!""#
+    )
+    .fetch_one(tx.conn())
+    .await?
+    .before;
     let rows = sqlx::query!(
         r#"SELECT o.id AS "id: ObservableId", (o.redirection_type IS NOT NULL) AS "redirected!",
-                  (o.depth = 0) AS "at_root!", o.value, f.path AS "path?", f.yara_meta AS "yara_meta?", f.role, s.size AS "size?"
+                  (o.depth = 0) AS "at_root!", o.type_result,
+                  f.path AS "path?", f.yara_meta AS "yara_meta?", f.role, s.size AS "size?",
+                  t.description AS "description?", t.mime AS "mime?",
+                  t.is_ole_file AS "is_ole_file?", t.is_rtf_file AS "is_rtf_file?",
+                  t.has_pdf_marker AS "has_pdf_marker?", t.is_pe_file AS "is_pe_file?",
+                  t.is_zip_file AS "is_zip_file?", t.is_jar_file AS "is_jar_file?",
+                  t.is_x509 AS "is_x509?", t.is_lnk_file AS "is_lnk_file?",
+                  t.is_email_file AS "is_email_file?",
+                  t.tests AS "tests?: Json<BTreeMap<String, bool>>", t.javascript AS "javascript?",
+                  (SELECT json_agg(json_build_array(r.kind, r.target_type, r.target_value)
+                                   ORDER BY r.kind, r.target_type, r.target_value)
+                   FROM analysis.relationships r
+                   WHERE r.root_id = o.root_id AND r.observable_id = o.id)
+                    AS "relationships: Json<Vec<(String, String, String)>>",
+                  CASE WHEN $4 THEN ARRAY(
+                      SELECT m.module FROM (
+                          SELECT r.module, min(a.id) AS first
+                          FROM analysis.result_additions a
+                          JOIN analysis.results r ON r.id = a.result_id
+                          WHERE a.root_id = o.root_id AND a.observable_id = o.id
+                          GROUP BY r.module) m
+                      ORDER BY m.first) END AS added_by,
+                  CASE WHEN $5 THEN (
+                      SELECT json_agg(json_build_array(d.directive, d.source))
+                      FROM (SELECT DISTINCT directive, source FROM analysis.directive_sources
+                            WHERE root_id = o.root_id AND observable_id = o.id
+                              AND source <> 'unrecorded') d) END
+                    AS "directive_sources: Json<Vec<(String, String)>>",
+                  (SELECT jsonb_object_agg(r.module, r.details) FROM analysis.results r
+                   WHERE r.root_id = o.root_id AND r.observable_id = o.id AND r.module = ANY($6))
+                    AS details
            FROM analysis.observables o
            LEFT JOIN LATERAL (
                SELECT path, yara_meta, role FROM analysis.files
@@ -174,29 +224,44 @@ pub async fn held(
                ORDER BY analyzed DESC, depth, path COLLATE "C" LIMIT 1
            ) f ON o.type = 'file'
            LEFT JOIN store.objects s ON o.type = 'file' AND s.pool = $3 AND s.sha256 = o.value
+           LEFT JOIN store.file_types t ON f.path IS NOT NULL AND t.sha256 = o.value
            WHERE o.root_id = $1 AND o.id = ANY($2)"#,
         root,
         &ids,
         ALERT_FILES,
+        needs.added_by,
+        needs.directive_sources,
+        &needs.results,
     )
     .fetch_all(tx.conn())
     .await?;
-    let files: Vec<String> = rows
-        .iter()
-        .filter(|row| row.path.is_some())
-        .map(|row| row.value.clone())
-        .collect();
-    let mut types = type_step::facts_of(tx.conn(), &files).await?;
+    sqlx::query!("SELECT set_config('plan_cache_mode', $1, true)", before)
+        .fetch_one(tx.conn())
+        .await?;
     for row in rows {
         let entry = held.entry(row.id).or_default();
         entry.redirected = row.redirected;
         // as `tree::at_root` reads it
         entry.at_root = row.at_root;
+        // what the type step found in the bytes, kept by sha256 (`type_step::facts_of`)
+        let facts = type_step::facts_from_row!(nullable row);
         if let Some(path) = row.path {
+            // ace3's file_type result is built from the file's type where the file shows it
+            // (`type_step::results_of`), and a result of the module's own replaces it, below
+            if typed_results
+                && row.type_result
+                && let Some(facts) = &facts
+            {
+                let typed = type_step::Typed {
+                    path: path.clone(),
+                    facts: facts.clone(),
+                };
+                entry.results.insert(TYPE_STEP.to_owned(), typed.details());
+            }
             entry.file = Some(HeldFile {
                 path,
                 size: row.size.and_then(|s| u64::try_from(s).ok()),
-                facts: types.remove(&row.value),
+                facts,
                 role: row.role.and_then(|role| role.parse().ok()),
                 // as the lease reads them
                 yara_meta: row
@@ -207,31 +272,33 @@ pub async fn held(
                     .collect(),
             });
         }
-    }
-    for row in sqlx::query!(
-        r#"SELECT observable_id AS "id: ObservableId", kind, target_type, target_value
-           FROM analysis.relationships
-           WHERE root_id = $1 AND observable_id = ANY($2)
-           ORDER BY observable_id, kind, target_type, target_value"#,
-        root,
-        &ids,
-    )
-    .fetch_all(tx.conn())
-    .await?
-    {
-        let kind = serde_json::from_value(Value::String(row.kind.clone()))
-            .map_err(|e| DbError::Decode(format!("observable {}: {}: {e}", row.id.0, row.kind)))?;
-        let target = row
-            .target_type
-            .parse()
-            .map_err(|e| DbError::Decode(format!("observable {}: {e}", row.id.0)))?;
-        held.entry(row.id)
-            .or_default()
-            .relationships
-            .push(Relationship::new(
+        for (kind, target_type, target_value) in row.relationships.map(|r| r.0).unwrap_or_default()
+        {
+            let id = row.id.0;
+            let kind = serde_json::from_value(Value::String(kind.clone()))
+                .map_err(|e| DbError::Decode(format!("observable {id}: {kind}: {e}")))?;
+            let target = target_type
+                .parse()
+                .map_err(|e| DbError::Decode(format!("observable {id}: {e}")))?;
+            entry.relationships.push(Relationship::new(
                 kind,
-                ace_results::ObservableRef::new(target, row.target_value),
+                ace_results::ObservableRef::new(target, target_value),
             ));
+        }
+        entry.added_by = row.added_by.unwrap_or_default();
+        // as `tree::directive_sources` reads them for a lease
+        for (directive, source) in row.directive_sources.map(|d| d.0).unwrap_or_default() {
+            let source = source
+                .parse()
+                .map_err(|e| DbError::Decode(format!("observable {}: {e}", row.id.0)))?;
+            entry
+                .directive_sources
+                .push(SourcedDirective::new(directive, source));
+        }
+        entry.directive_sources.sort();
+        if let Some(Value::Object(details)) = row.details {
+            entry.results.extend(details);
+        }
     }
     if needs.file_origins {
         let named: BTreeSet<String> = held
@@ -245,75 +312,6 @@ pub async fn held(
         let origins = Arc::new(origins(tx, root, &named.into_iter().collect::<Vec<_>>()).await?);
         for entry in held.values_mut() {
             entry.origins = Some(Arc::clone(&origins));
-        }
-    }
-    if needs.added_by {
-        for row in sqlx::query!(
-            r#"SELECT a.observable_id AS "id: ObservableId", r.module AS "module!"
-               FROM analysis.result_additions a
-               JOIN analysis.results r ON r.id = a.result_id
-               WHERE a.root_id = $1 AND a.observable_id = ANY($2)
-               GROUP BY a.observable_id, r.module
-               ORDER BY a.observable_id, min(a.id)"#,
-            root,
-            &ids,
-        )
-        .fetch_all(tx.conn())
-        .await?
-        {
-            held.entry(row.id).or_default().added_by.push(row.module);
-        }
-    }
-    // as `tree::directive_sources` reads them for a lease
-    if needs.directive_sources {
-        for row in sqlx::query!(
-            r#"SELECT DISTINCT observable_id AS "id: ObservableId", directive, source
-               FROM analysis.directive_sources
-               WHERE root_id = $1 AND observable_id = ANY($2) AND source <> 'unrecorded'"#,
-            root,
-            &ids,
-        )
-        .fetch_all(tx.conn())
-        .await?
-        {
-            let source = row
-                .source
-                .parse()
-                .map_err(|e| DbError::Decode(format!("observable {}: {e}", row.id.0)))?;
-            held.entry(row.id)
-                .or_default()
-                .directive_sources
-                .push(SourcedDirective::new(row.directive, source));
-        }
-        for entry in held.values_mut() {
-            entry.directive_sources.sort();
-        }
-    }
-    // ace3's file_type result is built from the file's type where the file shows it
-    if needs.results.iter().any(|module| module == TYPE_STEP) {
-        for (id, typed) in type_step::results_of(tx.conn(), root, Some(observables)).await? {
-            held.entry(id)
-                .or_default()
-                .results
-                .insert(TYPE_STEP.to_owned(), typed.details());
-        }
-    }
-    if !needs.results.is_empty() {
-        for row in sqlx::query!(
-            r#"SELECT observable_id AS "id: ObservableId", module, details
-               FROM analysis.results
-               WHERE root_id = $1 AND observable_id = ANY($2) AND module = ANY($3)"#,
-            root,
-            &ids,
-            &needs.results,
-        )
-        .fetch_all(tx.conn())
-        .await?
-        {
-            held.entry(row.id)
-                .or_default()
-                .results
-                .insert(row.module, row.details);
         }
     }
     Ok(held)

@@ -1481,6 +1481,172 @@ Each guard was shown to fail under a mutant, made and undone: the insert selecti
 
 **What these numbers include.** As step 3's: the instrumented builds with both patches' stamps and the pool's 5 ms log, `pg_stat_statements` loaded, each stack's collections on top of each other, and one logged run of each build for the counts. A run's wall time is `ace compare`'s, in steps of about 0.3 s. Not measured: a module the analysis cache keeps, 4 slots, production-sized roots, and the core's pool above 5.
 
+### Steps 5 to 7: the reads under the lock merged (B1 to B3)
+
+Measured 2026-12-03, ace-rs at `daae1907` (HEAD, steps 1 to 4) and that commit with B1 to B3, on the same machine and setup, PostgreSQL 19.0, the core's pool at 5.
+
+**The short answer.** A lookup's landing sends 6 statements under the root's lock where it sent 15, and the statements under the lock a run fell by about half (15,189 to 7,960 with the eight samples, 22,278 to 11,373 on `many_hosts.pcap`). With the eight samples at once that shows: a lookup's hold fell from 2.44 and 2.32 ms to 1.73 and 1.66 at the median, its end handled from 9.8 and 9.5 ms to 7.9 and 7.3, its claim to its end answered from 29.8 and 28.6 to 24.2 and 22.6, and the time the root's lock statement took from 2.65 and 2.77 s a run to about 2.0 (`pg_stat_statements`), each beyond HEAD's spread in at least one of the change's two sets. On `many_hosts.pcap` a parser task with a result's hold fell by 0.1 to 0.4 ms, beyond the spread in both sets, and a lookup's didn't move (2.17 ms against 2.22 and 2.13): B2's custom plan, made at every call on that root, cost about as much under the lock as the round trips saved (*A generic plan for the declarations' facts*, below, where the generic plan takes it to 1.64 ms). Neither collection's wall time moved beyond the spread. Every decision is as before: the merged statements return the rows the reads they replace returned, to the same code, under one snapshot instead of several.
+
+**The change.** Each is one statement where there were several, each in the same place under the lock:
+
+- **B1, eligibility's read** (`orchestrator::eligibility_read`, which replaces `root_tasks`): the observables, their results' modules and their tasks, as one `UNION ALL` of the three reads it was, each branch the statement it was on its own, every row tagged with its branch; Rust sorts the observables by id, as the observables' `ORDER BY id` did. A `UNION ALL`'s branches are planned apart, so each keeps its plan: on the large root below, the merged statement read the three reads' buffers summed, under every plan. The rows as JSON aggregates (`json_agg` of each read) were the other form tried, and cost Postgres 52 to 62 ms on a root of 20,000 observables against 8 to 12 for the three reads, all of it building the JSON. Nesting each observable's tasks under it (a `LATERAL` aggregate a row) was ruled out unmeasured: it looks the tasks up one observable at a time, where a custom plan for a root the statistics don't hold can choose `tasks_by_root` and read the root's every task for each (#30).
+- **B2, the declarations' facts** (`takes::held`): one row an observable, its own row and its file's path and size as before, the type kept for its bytes by a `LEFT JOIN` of `store.file_types` (which `type_step::facts_of` read apart), ace3's file_type result built from that row where the file shows it (which `type_step::results_of` read apart), and its relationships, the modules that added it (in the order of their first addition), its directives' sources and the needed modules' results each in a scalar subquery by `(root_id, observable_id)`, which Postgres runs per observable and doesn't turn into a join. The facts no declaration reads aren't looked up (`CASE WHEN`). How files came into the root (`origins`) is still read after it, from the relationships it returns. HEAD sent up to seven statements (six in the harness, whose declarations read no directive's source). It doesn't share B1's statement: which observables it reads is decided in Rust from B1's rows (the exclusions, the type step's gate, the components eligible), and reading the facts of every observable in scope instead would read the whole root's on a start, a new pass or a mode change. It runs with a generic plan, set for that statement alone and the transaction's mode given back after (*A generic plan for the declarations' facts*, below).
+- **B3, the `pre` rules' part** (`hooks::head_and_nodes`): the root's head, the touched observables with what `load` reads of each, and each one's paths and YARA meta tags (a scalar subquery of `analysis.files` by observable, which `add_files` read apart) in one statement, a row an observable joined to the head. `slice` reads its observables around (`add_nodes`) with the same statement, and `load` reads its head with it too, so the head's text is written once. The touched observables are read before the head says whether a part serves: a landing whose part is given up for the whole tree reads what it touched once more than it needed, bounded by what it touched. Joining them only where the head's counts let the part serve was tried after the review (round 51) and dropped (round 52): in the `LEFT JOIN`'s `ON` clause the condition filtered the observables after reading them (`EXPLAIN`: 150 read, then removed), so it saved nothing. The logs had the largest refused read at 0.76 ms, 8 of 2,344 parts given up on `many_hosts.pcap`, 3 ms in all.
+
+**The plans.** `tools/task-cost/merged-reads.sql` explains HEAD's statements and the change's on a scratch database of the dev stack's PostgreSQL 19.0, migrated: five analyzed roots of 2,000 observables, then a root of 20,000 observables, every tenth a file with a path, each with two done tasks, two results, an addition, a relationship and a directive's source, before the statistics hold it (stale) and after (fresh), with a custom plan and a generic one forced. The scoped reads are of the root's last 20 observables in id order. Shared buffers hit, then ms (`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`, one run; HEAD's are its statements summed):
+
+| | Stale, custom | Stale, generic | Fresh, custom | Fresh, generic |
+|---|---|---|---|---|
+| B1 scoped: HEAD's three | 21,014; 7.4 | 2,317; 11.0 | 14; 0.07 | 1,627; 7.6 |
+| B1 scoped: the change | 21,011; 6.4 | 2,317; 9.7 | 14; 0.07 | 1,627; 7.3 |
+| B1 the whole root: HEAD's three | 2,362; 9.1 | 2,317; 11.5 | 3,055; 7.9 | 1,627; 8.4 |
+| B1 the whole root: the change | 2,361; 10.4 | 2,317; 11.9 | 2,907; 7.6 | 1,627; 8.1 |
+| B1 the whole root as JSON, not taken | 2,365; 61.8 | 2,317; 61.8 | 3,055; 53.1 | 1,627; 52.5 |
+| B2: HEAD's seven | 22,367; 5.4 | 112; 0.34 | 73; 0.25 | 111; 0.42 |
+| B2: the change | 20,598; 5.7 | 354; 0.39 | 322; 0.31 | 353; 0.38 |
+| B3: HEAD's three | 20,458; 3.7 | 252; 0.26 | 252; 0.28 | 252; 0.23 |
+| B3: the change | 20,496; 3.6 | 290; 0.23 | 290; 0.20 | 290; 0.21 |
+
+Every plan of the change reads each observable's facts by its key, so none reads more a row as the root grows; `root_plans.rs`'s scaling tests check that below. B2 reads about three times HEAD's buffers on a fresh root, the lookups of 20 observables one at a time where HEAD's `= ANY($2)` scans read neighbouring keys once each, in about the same time; B3 reads 38 more, the files' lookups. The stale custom plans' 20,000 buffers are not the change's: HEAD's scoped reads of the observables, by `root_id = $1 AND id = ANY($2)`, scan the root by `observables_one_per_value` on `root_id` alone and filter the ids when the root is estimated at one row, once a statement (`Rows Removed by Filter: 19980`), and the merged statements keep that scan as it was. It is one pass over the root's observables a statement, not one a row; it is #37's estimate, and for B1 #38's shape too, and it isn't changed here.
+
+**The runs.** As step 4's, with `daae1907`'s `instrumentation.patch` and `pool-instrumentation.patch`, which applied to both trees unchanged; HEAD was built from a worktree of `daae1907` in a target directory of its own. Three fresh stacks, HEAD, the change, HEAD, each with a warm-up and three kept runs of the eight samples at once and of `many_hosts.pcap`, at `--slots 8`, with `--statements`; on the first HEAD stack and the change's, one logged run of each for the counts. One of the change's three runs with the eight samples was slower in every class's tail (a lookup's claim to its end answered 285 ms at the 99th percentile, against 55 and 57 ms in its other two runs and 69 and 72 ms over each HEAD set's three runs), which wasn't explained; so a fourth fresh stack ran the change again (`change2`), and both of the change's sets are given. Every other kept run had every sample and every task done: 1,103 to 1,127 tasks with the eight samples, 1,689 on `many_hosts.pcap`.
+
+```sh
+# step 3's collect(), with target/prebuilt-b13-$2 and the labels b13-$1-j8 and b13-$1-big
+collect head-a head; collect change change; collect head-b head; collect change2 change
+# on head-a's and change's stacks, one logged run of each, as *How the statements were found* says
+tools/task-cost/lock-statements target/task-cost/b13-change-big-trace target/task-cost/b13-head-a-j8/pools.json
+for set in head-a-j8 change-j8 head-b-j8 change2-j8 head-a-big change-big head-b-big change2-big; do
+  tools/task-cost/measure --label b13-$set --analyze --pools-from b13-head-a-j8 --tail pcap_http pcap_files
+done
+```
+
+**Statements under the lock**, from the logged runs, mean an end (median):
+
+| | Eight at once: HEAD | the change | `many_hosts.pcap`: HEAD | the change |
+|---|---|---|---|---|
+| Lookup, with a result | 15.7 (15) | 6.6 (6) | 15.4 (15) | 6.4 (6) |
+| Parser, with a result | 21.2 (18) | 12.1 (9) | 19.0 (18) | 10.0 (9) |
+| Parser, declined | 6.1 (2) | 4.1 (2) | 4.2 (2) | 2.8 (2) |
+| The core's own landings | 21.7 (20) | 12.9 (11) | 41.5 (20), at most 628 | 32.6 (11), at most 621 |
+| Every end of a run, summed | 15,189 | 7,960 (−48%) | 22,278 | 11,373 (−49%) |
+
+A lookup's landing now sends its end with its result, the root's counts, the `pre` rules' part, eligibility's read, the declarations' facts and the completion check. The merged statements execute in what their parts did (`pg_stat_statements`, means a call over the kept runs, HEAD's first set): on `many_hosts.pcap`, B1 0.216 ms against 0.145, 0.064 and 0.019; B2 0.135 ms against 0.044, 0.027, 0.016, 0.016 and 0.009 and two below the 60 statements listed; B3 0.063 ms against 0.041, 0.012 and 0.010. With the eight samples, B1 0.058 against 0.060 summed, B2 0.117 against about 0.13, B3 0.082 against about 0.075. The logged runs' execution under the lock, summed, was 757 ms with HEAD and 767 with the change with the eight samples, 1,501 and 1,599 on `many_hosts.pcap`. What the change saves is the round trips and the core's turns between them. These figures are execution alone: these collections didn't count planning, which `pg_stat_statements` leaves out unless `track_planning` is on, and which a custom plan pays at every call. The merged statements plan dearer than their parts (*A generic plan for the declarations' facts* counts it): with a custom plan, B2 0.27 to 0.31 ms against 0.29 to 0.31 for HEAD's seven summed, B1 0.11 to 0.19 against 0.07 to 0.11 for its three, B3 0.21 to 0.26 against 0.13 to 0.15 (`merged-reads.sql`'s large root, stale and fresh, the median of 21 plannings each, HEAD's medians summed, over three scratch databases).
+
+**The ends**, median (range of the runs' medians), ms. HEAD's two sets, then the change's two:
+
+| Eight samples at once | HEAD | HEAD again | The change | The change again |
+|---|---|---|---|---|
+| Lookup (1,809): under the lock, to `COMMIT` | 2.44 (2.42–2.47) | 2.32 (2.28–2.35) | **1.73 (1.63–1.87)** | **1.66 (1.64–1.67)** |
+| the root's lock statement | 3.68 (3.59–3.82) | 3.57 (3.22–3.93) | 2.98 (2.52–3.57) | **2.58 (2.48–2.74)** |
+| the end handled | 9.84 (9.72–10.03) | 9.51 (9.17–10.18) | **7.88 (7.37–8.97)** | **7.26 (7.05–7.50)** |
+| its claim to the end answered | 29.82 (28.31–30.59) | 28.63 (27.91–30.01) | **24.17 (22.14–27.82)** | **22.56 (22.14–23.20)** |
+| Parser with a result (483): under the lock | 3.27 (3.21–3.34) | 3.20 (3.16–3.25) | **2.57 (2.34–2.84)** | **2.49 (2.44–2.53)** |
+| the end handled | 10.16 (9.11–10.85) | 9.55 (8.95–10.19) | 8.48 (7.71–10.42) | **7.73 (7.54–8.18)** |
+| Parser declined (690): under the lock | 0.363 (0.357–0.378) | 0.374 (0.365–0.380) | 0.386 (0.365–0.419) | 0.381 (0.373–0.392) |
+| `lock_root_for`'s statement, s a run (`pg_stat_statements`) | 2.77 (2.70–2.89) | 2.65 (2.47–2.81) | 1.99 (1.95–2.62) | **2.00 (1.98–2.00)** |
+| `ace compare`'s seconds, each run | 11.9, 11.1, 11.4 | 10.9, 11.1, 11.1 | 11.1, 10.9, 10.4 | 11.6, 10.1, 10.8 |
+| Postgres; core CPU-seconds | 3.4, 3.3, 3.2; 2.1, 2.2, 2.1 | 3.2, 3.2, 3.1; 2.1, 2.2, 2.0 | 3.0, 3.5, 3.0; 1.8, 2.3, 1.8 | 3.2, 2.9, 2.9; 2.0, 1.8, 1.8 |
+
+| `many_hosts.pcap` | HEAD | HEAD again | The change | The change again |
+|---|---|---|---|---|
+| Lookup (3,189): under the lock, to `COMMIT` | 2.22 (2.16–2.45) | 2.13 (2.09–2.16) | 2.17 (2.15–2.21) | 2.17 (2.09–2.27) |
+| the root's lock statement | 7.00 (6.45–8.09) | 6.54 (6.36–6.68) | 6.43 (6.37–6.53) | 6.66 (6.16–6.94) |
+| its claim to the end answered | 42.52 (40.15–48.33) | 40.34 (39.82–41.21) | 39.97 (39.17–40.61) | 40.60 (38.93–42.11) |
+| Parser with a result (792): under the lock | 3.33 (3.04–3.86) | 3.11 (3.06–3.16) | **2.96 (2.88–3.02)** | **2.93 (2.82–3.00)** |
+| the end handled | 22.35 (20.78–26.37) | 21.13 (21.01–21.22) | 21.01 (20.60–21.77) | 20.97 (20.41–22.12) |
+| Parser declined (774): under the lock | 0.613 (0.521–0.694) | 0.527 (0.516–0.537) | 0.530 (0.493–0.565) | 0.575 (0.543–0.609) |
+| `lock_root_for`'s statement, s a run | 9.30 (8.97–10.62) | 9.32 (9.07–9.38) | 9.08 (8.88–9.28) | 9.03 (8.80–9.54) |
+| `ace compare`'s seconds, each run | 7.1, 6.1, 6.1 | 6.1, 6.1, 6.1 | 6.1, 6.1, 6.1 | 6.6, 6.1, 6.3 |
+| Postgres; core CPU-seconds | 5.2, 4.4, 4.4; 3.1, 2.6, 2.6 | 4.5, 4.4, 4.3; 2.6, 2.5, 2.5 | 4.8, 4.8, 4.7; 2.3, 2.3, 2.2 | 4.7, 4.8, 5.0; 2.2, 2.3, 2.3 |
+
+In bold, the medians whose runs' range lies below both HEAD sets' ranges, and the run's figure whose every run lies below every run of HEAD's.
+
+- **With the eight samples** a lookup's hold fell by 0.6 to 0.8 ms, about what 9 statements fewer at 0.09 ms each would save, and a parser task with a result's by 0.6 to 0.8 ms; the wait for the lock and the end handled fell with them, and a lookup's claim to its end answered by 4 to 7 ms. A declined end sends what it sent and holds the lock as long. The tails of the change's second set were below HEAD's (a lookup's claim to its end answered 57.2 / 72.0 ms at the 99th percentile and the maximum, against 68.7 / 91.4 and 71.7 / 81.4); its first set's tails are its slow run's, above. The run's wall time didn't move beyond the spread.
+- **On `many_hosts.pcap`** the statements fell as much, but only a parser task with a result's hold fell beyond HEAD's spread, and a lookup's didn't move. The merged statements execute in what their parts did, so the hold was expected to fall by about the round trips saved; on this root it didn't, because B2's custom plan was made at each call, 0.36 ms under the lock, about what the round trips saved. The tails (`--tail`) and `pcap_http`'s and `pcap_files`' landings held the lock as long as at HEAD. Postgres used 4.7 to 5.0 CPU-seconds a run against 4.3 to 4.5 in HEAD's runs but one (5.2), and the core 2.2 to 2.3 against 2.5 to 3.1; the wall time was 6.1 s in HEAD's runs but one and in four of the change's six. Postgres's extra CPU is planning, which these collections didn't count. With planning counted (`track_planning`), the change as measured here made B2's custom plan at every one of its 1,224 calls a run on `many_hosts.pcap`, 0.36 ms each, about 440 ms a run, and the run's planning summed over every statement was 728 to 775 ms against HEAD's 342 to 475; on the eight samples the plan cache had chosen a generic plan for B2 and B3 after their first calls on each connection, and the planning matched HEAD's. The review's logged runs had B2's binds at 0.50 ms a call on `many_hosts.pcap`, the same cost seen through the statement log.
+
+**The tests.** `make test` ran 3,083 tests, all passed (38 skipped), with the review's fixes and the generic plan. `end_statements::a_landing_that_adds_nothing_sends_only_what_changes_or_decides_something` now expects 4 statements under the lock, eligibility's read one; it failed at HEAD (6). `a_landing_reads_the_pre_rules_part_and_the_declarations_facts_in_a_statement_each` lands two FQDNs with a `pre` rule in the mode and rdap_analyzer declaring on the modules that added an observable, a directive's sources and ace3's file_type result, and checks one statement for the part (head, observables, files) and one for the facts; it failed at HEAD (3 and 6 of the statements it looks for; HEAD's seventh, the results' details, isn't among them). In `root_plans.rs`: `the_lookups_answer_as_the_joins_did` compares eligibility's read with HEAD's three statements over 40 generated roots, whole and for some observables, on a new pass and not, row for row (the roots now vary each observable's directives, exclusions, limits and `type_result`, and mark some tasks declined); `the_declarations_facts_are_what_they_were` compares `takes::held` with HEAD's code, its statements run by hand, over 30 roots whose files have up to three paths (one analyzed, at depths, with valid and invalid YARA meta tags and roles), sizes and types with and without tests and the JavaScript check, relationships, directive sources (unrecorded ones and one directive from two sources), additions by up to three modules and results with details, for three sets of needs, every observable, some, each of five alone and an id the root doesn't hold, by their `Debug` text; `a_parts_observables_are_the_whole_trees` compares the observables `head_and_nodes` reads with the nodes `load` makes of them over the same roots (with tags, display types and values, times, `ignored` and a modifier's matched rules), through `hooks::nodes_read_both_ways`, which the `testing` feature exports. `the_rerun_read_reads_the_same_rows_however_many_observables_the_root_has` now counts eligibility's read of a whole root the statistics don't hold, with a custom plan and a generic one: the root's 1,000 more observables are read once each, as the observables' read read them, and nothing more for each task (1,000 rows more, where the join before #30 read 20,000 more). `the_declarations_facts_read_the_same_rows_however_large_the_root` does the same for the facts of 20 observables beside 1,000 more with every fact, a fourth of each set files with two paths, their bytes stored and typed and `type_result` set, so the files' `LATERAL`, `store.objects`, `store.file_types` and ace3's file_type result all read rows, and it checks a file's path, size, type and file_type result came back; under the generic plan B2 now runs with it reads the same rows of every table on both roots (it allowed one pass over the root's observables under a custom plan before). The store holds 5,000 other files, analyzed, as a running database's does: with a store the statistics see as nearly empty, the planner read the whole pool of `store.objects` once a statement, under a custom plan and a generic one alike, HEAD's statement too. `eligibility::sliced`'s `grow` gives the root as many files with two paths each as it adds fqdns, outside the walks the tests take, so `a_landings_pre_rules_read_the_same_rows_however_large_the_root` counts B3's files subquery as the root grows. `the_declarations_facts_are_read_with_a_generic_plan` checks, by `pg_prepared_statements`, that three calls on a connection whose transaction asks for custom plans use the generic plan, and that the transaction's mode is given back. #22's part-against-whole tests (`eligibility::sliced`) and the `end_rows` and `enqueue_batch` fixtures pass unchanged.
+
+Each merged read was shown to fail a test under a mutant, made and undone. After the review (round 51): B2's files read by root alone (`observable_id + 0 = o.id`, which an index can't serve by observable) failed the declarations' scaling test (352 rows against 10,351), as B3's did the pre rules' (24 against 6,022), which passed with `grow` making no files; and `takes::held` left on the plan cache's own choice, or not giving the mode back, each failed `the_declarations_facts_are_read_with_a_generic_plan`. Before: B1's scope dropped from the tasks' branch failed the equivalence test; its `declined` and `rerun` swapped failed 11 tests (eligibility's reruns and audit, `end_rows` and five `enqueue_batch` fixtures); its `exclude_modules` and `limit_modules` swapped failed 4; the observables left in reverse id order failed 13 (`enqueue_batch`'s order of queued tasks among them). B2's `module = ANY` dropped from the results' subquery, `source <> 'unrecorded'` dropped, `is_pe_file` read from `is_zip_file` and the modules that added an observable in reverse order each failed `the_declarations_facts_are_what_they_were` (the last survived until the generated roots had observables added by more than one module, which they have now). B3's `state = 'done'` dropped from the tasks with no result, the paths ordered without `analyzed DESC`, and `display_type` and `display_value` swapped each failed `a_parts_observables_are_the_whole_trees` alone: #22's tests passed under all three: their roots don't exercise those fields. `make e2e PREBUILT=1 ARGS="--only compare"` on the change (not instrumented): 474 samples compared, none failed, 8,294 differences, 0 unexplained. Again with the review's fixes and B2's generic plan: 474 compared, none failed, 8,291 differences, 0 unexplained.
+
+**What these numbers include.** As step 4's: the instrumented builds with both patches' stamps and the pool's 5 ms log, `pg_stat_statements` loaded, each stack's collections on top of each other, and one logged run of each build for the counts. The plans table is from one scratch database, each statement explained once. Not measured: a module the analysis cache keeps, 4 slots, production-sized roots, the core's pool above 5, and a declaration that reads directive sources or how files came into the root in the stack (the harness's declarations read neither).
+
+### A generic plan for the declarations' facts (B2)
+
+Measured 2026-12-03, ace-rs at `daae1907` (HEAD) and that commit with B1 to B3 and the review's fixes (round 51), on the same machine and setup, PostgreSQL 19.0, the core's pool at 5. The owner asked for B2 to be measured under a forced generic plan before the commit.
+
+**The short answer.** B2 now runs with a generic plan. A custom plan for it costs about 0.3 ms to make, more than the statement takes to run, and the plan cache made one at every call on `many_hosts.pcap`. Forced generic there, planning fell from 728 to 775 ms a run to 305 to 315 (HEAD 342 to 475), and a lookup's hold from 1.98 to 1.64 ms and its lock statement from 6.20 to 5.29 ms, beyond the custom plan's spread and HEAD's; Postgres used 3.7 to 3.8 CPU-seconds a run against 4.2 to 4.4 with the custom plan and 3.8 to 4.4 in HEAD's six runs, and the run took 5.3 to 5.6 s against 5.6 to 6.1 and 5.8 to 6.6, at or below every other run. On a large root the statistics don't hold, the statement took 0.27 to 0.29 ms against 3.6 to 4.2, since the custom plan scans the root's observables there (#37) and the generic one reads each by its key. With the eight samples the plan cache had already chosen a generic plan for B2 after its first calls, so forcing it only adds the two statements that set the mode and give it back: the medians there are a little higher (a lookup's hold 1.73 ms against 1.61), within the runs' spread. B3, forced generic as well, was worse on both collections, and B1's generic plan reads the whole root for a scoped read, so both keep the plan cache's own choice.
+
+**The change.** `takes::held` sets `plan_cache_mode = force_generic_plan` with `set_config(…, true)` in one statement that also reads the mode before, runs its statement, and sets the mode back in another, so no other statement of the transaction changes plan. Two statements more under the lock, for each landing that reads the declarations' facts: a lookup's landing sends 8 where step 5 to 7 left 6 (`pg_stat_statements`: as many calls of each `set_config` statement as of B2, 1,224 a run on `many_hosts.pcap`). The generic plan is made once a connection and kept until a table's statistics change.
+
+**The plans.** `merged-reads.sql` now times each statement too: the median of 21 runs of `EXPLAIN (ANALYZE, SUMMARY)` under each mode, planning (the plan cache's: a custom plan made, or the generic one taken) and execution, on three scratch databases, each filled and explained once. The root now has its files' bytes stored and typed. ms, the range of the three databases' medians; HEAD's are its statements' medians summed:
+
+| Planning + execution, ms | Stale, custom | Stale, generic | Fresh, custom | Fresh, generic |
+|---|---|---|---|---|
+| B2: HEAD's seven | 0.29 + 3.52 to 3.57 | 0.01 + 0.18 to 0.19 | 0.30 + 0.18 to 0.19 | 0.01 + 0.17 to 0.19 |
+| B2: the change | 0.27 to 0.31 + 3.35 to 3.88 | 0.004 + 0.26 to 0.29 | 0.28 to 0.29 + 0.41 | 0.004 + 0.28 to 0.32 |
+| B3: HEAD's three | 0.14 to 0.15 + 3.44 to 3.63 | 0.005 + 0.11 | 0.13 + 0.12 to 0.13 | 0.006 + 0.11 to 0.12 |
+| B3: the change | 0.24 to 0.26 + 3.68 to 3.83 | 0.004 + 0.14 to 0.15 | 0.21 + 0.17 | 0.004 + 0.23 to 0.24 |
+| B1 scoped: the change | 0.15 to 0.19 + 5.6 to 6.0 | 0.01 + 9.3 to 10.4 | 0.11 to 0.12 + 0.05 | 0.004 + 7.1 to 8.4 |
+
+The generic plans of B2 and B3 read the buffers their custom plans read on the fresh root (396 and 293) and those of the fresh root on the stale one, where the custom plans read about 22,000. B1's generic plan reads the root whole for a scoped read (1,900 buffers fresh against 17), so its custom plan stays.
+
+**The runs.** One instrumented build of the change, with a switch for the measurement alone (`ACE_RS_TASKCOST_PLAN`: `custom`, `held`, or `held,part` for B3 too, read at each call and passed to the core through a copy of compose.yaml, as #31's were), and HEAD's instrumented build from step 5 to 7 (`target/prebuilt-b13-head`). Five fresh stacks, HEAD, the change with the plan cache's own choice, B2 generic, B2 and B3 generic, HEAD, each with a warm-up and three kept runs of the eight samples at once and of `many_hosts.pcap`, at `--slots 8`, with `--statements`, which now counts planning (`track_planning`). Every kept run had every sample and every task done: 1,104 to 1,127 tasks with the eight samples, 1,689 on `many_hosts.pcap`.
+
+```sh
+git apply tools/task-cost/instrumentation.patch tools/task-cost/pool-instrumentation.patch
+make prebuilt && cp -a target/prebuilt target/prebuilt-gp-change      # with the switch in the tree
+git apply -R tools/task-cost/pool-instrumentation.patch tools/task-cost/instrumentation.patch
+# compose.taskcost.yaml: compose.yaml with ACE_RS_TASKCOST_PLAN: ${ACE_RS_TASKCOST_PLAN:-} in the ace service
+export ACE_RS_E2E_COMPOSE=compose.taskcost.yaml
+collect() {   # $1 the set, $2 the build, $3 the plan
+  docker compose -p ace-rs-e2e -f compose.taskcost.yaml --profile e2e down -v
+  rm -rf target/prebuilt && cp -a target/prebuilt-$2 target/prebuilt
+  ACE_RS_TASKCOST_PLAN=$3 ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep
+  ACE_RS_TASKCOST_PLAN=$3 tools/task-cost/measure --label gp-$1-j8 --runs 3 --build --slots 8 --jobs 8 --statements
+  ACE_RS_TASKCOST_PLAN=$3 tools/task-cost/measure --label gp-$1-big --runs 3 --slots 8 --sample ace-rs/pcap/many_hosts.pcap --statements
+}
+collect head-a b13-head custom; collect custom gp-change custom; collect held gp-change held
+collect heldpart gp-change held,part; collect head-b b13-head custom
+for set in head-a custom held heldpart head-b; do
+  tools/task-cost/measure --label gp-$set-big --analyze --pools-from b13-head-a-j8   # and -j8
+done
+```
+
+| `many_hosts.pcap` | HEAD | Custom (the cache's choice) | B2 generic | B2 and B3 generic | HEAD again |
+|---|---|---|---|---|---|
+| `ace compare`'s seconds | 6.1, 6.1, 5.8 | 6.1, 5.6, 5.8 | 5.3, 5.6, 5.6 | 5.6, 5.8, 5.6 | 6.6, 5.8, 5.8 |
+| Postgres CPU-seconds | 4.1, 4.0, 3.9 | 4.4, 4.2, 4.2 | 3.7, 3.7, 3.8 | 3.8, 4.0, 3.7 | 4.4, 3.8, 3.9 |
+| The core's CPU-seconds | 2.5, 2.6, 2.5 | 2.2, 2.1, 2.2 | 2.2, 2.2, 2.4 | 2.3, 2.5, 2.3 | 2.8, 2.5, 2.5 |
+| Planning, every statement, ms a run | 474, 475, 461 | 775, 728, 746 | **305, 315, 312** | 319, 329, 309 | 421, 353, 342 |
+| B2: plannings a run, ms each; execution, ms | (seven statements) | 1,224, 0.363; 0.135 | none; 0.094 | none; 0.095 | (seven statements) |
+| Lookup: under the lock, to `COMMIT` | 2.05 (2.00–2.08) | 1.98 (1.90–2.11) | **1.64 (1.63–1.66)** | 1.78 (1.72–1.84) | 1.97 (1.85–2.20) |
+| the root's lock statement | 6.39 (6.13–6.69) | 6.20 (6.10–6.41) | **5.29 (5.28–5.29)** | 5.50 (5.32–5.67) | 6.45 (5.95–7.16) |
+| Parser with a result: under the lock | 3.12 (3.05–3.22) | 2.84 (2.78–2.90) | **2.59 (2.55–2.62)** | 2.76 (2.64–2.82) | 3.10 (3.01–3.27) |
+| the root's lock statement | 7.26 (7.07–7.96) | 6.66 (6.50–6.91) | **5.83 (5.64–6.21)** | 6.21 (5.63–6.62) | 7.37 (6.87–8.41) |
+| Parser declined: under the lock | 0.345 (0.330–0.353) | 0.328 (0.319–0.336) | 0.331 (0.304–0.351) | 0.338 (0.330–0.342) | 0.347 (0.327–0.368) |
+
+| Eight samples at once | HEAD | Custom (the cache's choice) | B2 generic | B2 and B3 generic | HEAD again |
+|---|---|---|---|---|---|
+| `ace compare`'s seconds | 12.1, 11.6, 11.9 | 10.4, 11.3, 10.1 | 9.9, 10.6, 10.6 | 10.8, 10.3, 11.1 | 11.1, 11.1, 9.3 |
+| Postgres CPU-seconds | 3.1, 3.5, 3.1 | 2.9, 3.0, 3.1 | 2.8, 3.0, 3.0 | 2.9, 3.0, 3.5 | 3.0, 3.3, 3.1 |
+| The core's CPU-seconds | 2.1, 2.4, 2.1 | 1.9, 1.9, 1.9 | 1.8, 1.8, 1.9 | 1.9, 1.9, 2.2 | 2.0, 2.2, 2.0 |
+| Planning, every statement, ms a run | 187, 377, 340 | 133, 340, 335 | 126, 346, 339 | 130, 332, 374 | 152, 378, 347 |
+| Lookup: under the lock, to `COMMIT` | 2.31 (2.13–2.61) | 1.61 (1.44–1.70) | 1.73 (1.56–1.82) | 1.90 (1.67–2.18) | 2.18 (2.03–2.33) |
+| the root's lock statement | 3.73 (3.25–4.37) | 2.66 (2.24–3.12) | 2.90 (2.55–3.20) | 3.08 (2.87–3.54) | 3.33 (2.97–3.61) |
+| Parser with a result: under the lock | 3.26 (2.97–3.79) | 2.39 (2.10–2.58) | 2.53 (2.20–2.73) | 2.80 (2.47–3.10) | 3.18 (2.70–3.40) |
+| Parser declined: under the lock | 0.383 (0.349–0.425) | 0.376 (0.350–0.399) | 0.352 (0.337–0.365) | 0.377 (0.346–0.413) | 0.377 (0.344–0.401) |
+
+Medians in ms (range of the runs' medians). In bold, B2 generic's medians whose runs' range lies below the custom set's and both HEAD sets', and its planning, whose every run is below every run of theirs.
+
+- **On `many_hosts.pcap`** the plan cache made B2's custom plan at each of its 1,224 calls a run, 0.36 ms each, about 440 ms of planning a run; B3 and B1 took a generic and a custom plan as before. Forced generic, B2 made no plan in the kept runs and executed in 0.094 ms against 0.135. The hold and the wait for the lock fell for every class with a result, beyond the spread, and Postgres's CPU with them.
+- **With the eight samples** the plan cache chose B2's and B3's generic plans itself on each of the core's five connections (five plannings of each in the first kept run, none after), so forcing B2's plan changed no plan and added the two statements, about 0.1 ms of a lookup's hold at the median, within the spread; Postgres's and the core's CPU didn't move. Which plan the cache picks depends on each connection's first calls and the statistics then: on `many_hosts.pcap` it kept B2's custom plan, on the eight samples it didn't.
+- **B3 generic too** was worse than B2 alone on both collections (a lookup's hold 1.78 against 1.64 ms, and 1.90 against 1.73), since the plan cache had already chosen B3's generic plan in both and forcing it added only two statements more. So B3 keeps the cache's choice. Its custom plan on a new large root costs what B2's did (3.9 to 4.1 ms stale against 0.15 generic, above), for the first calls on a connection, until the cache turns to the generic plan; that is #37's estimate, left to #37.
+
+**Counted from now on.** `measure --statements` turns on `pg_stat_statements.track_planning` and keeps each statement's plannings and planning time; `--analyze` gives each run's planning and execution summed over every statement, and each statement's mean planning beside its mean execution. Before this, every `pg_stat_statements` figure in this document was execution alone.
+
+**What these numbers include.** As step 4's: the instrumented builds, `pg_stat_statements` loaded (and now its planning counted), each stack's collections on top of each other, the eight samples first, so `many_hosts.pcap` ran on connections whose plan cache the eight samples had warmed. The change's three sets are one build; its switch reads an environment variable at each call, in every set. That build also had B3's gate on the head's counts, dropped since (it read the same rows: B3, above). One stack a set. The plans table is from three scratch databases, timed under `EXPLAIN ANALYZE`, whose instrumentation slows execution; planning isn't instrumented.
+
 ## Ranked, and what could be cut
 
 The ranking is by the mean share of a declined parser task's 11.11 ms, the most common task that runs a process. Containment itself is 0.10 ms and stays.

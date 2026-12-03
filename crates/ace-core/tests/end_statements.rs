@@ -99,6 +99,50 @@ fn sent_as(sent: &[String], expected: &[&str]) -> bool {
     sent.len() == expected.len() && sent.iter().zip(expected).all(|(s, e)| s.starts_with(e))
 }
 
+/// `orchestrator()` with the observable modifier's `pre` rules running in the mode, one that reads
+/// no tree, and rdap_analyzer declaring on what a landing's eligibility reads of an FQDN: the
+/// modules that added it, a directive's sources and ace3's file_type result. It takes what was submitted and what rdap_analyzer added.
+fn declaring_and_modified() -> Orchestrator {
+    use ace_sdk::directives::DirectiveSource;
+    use ace_sdk::takes::{Condition, Takes};
+    let modes = Modes::ace3().with_mode(AnalysisMode {
+        name: "ends".to_owned(),
+        module_groups: Vec::new(),
+        enabled_modules: vec![
+            "rdap_analyzer".to_owned(),
+            "file_type".to_owned(),
+            "configuration_defined_tagging".to_owned(),
+            "observable_modifier".to_owned(),
+        ],
+        disabled_modules: Vec::new(),
+    });
+    let overlay = ace_sdk::Overlay::from_yaml(
+        "hooks:
+  configuration_defined_tagging:
+    tags: {evil: alert}
+  observable_modifier:
+    rules:
+      - {name: never, uuid: n1, phase: pre, conditions: {observable_types: [fqdn], value_pattern: '^never\\.'}}
+",
+    )
+    .expect("an overlay");
+    let rdap = Component {
+        takes: Takes::everything().and(
+            Condition::Any(vec![
+                Condition::AtRoot,
+                Condition::added_by("rdap_analyzer"),
+                Condition::directive_from("sandbox", &[DirectiveSource::Analyst]),
+                Condition::result_true("file_type", "is_pe_file"),
+            ]),
+            "neither submitted nor added by rdap_analyzer",
+        ),
+        ..Component::of(ace_mod_rdap::MANIFEST)
+    };
+    let components = vec![rdap, Component::of(Manifest::parser::<TypeStep>())];
+    Orchestrator::new(Catalog::of(components), modes)
+        .with_hooks(ace_core::hooks::Hooks::from_section(&overlay.hooks))
+}
+
 /// A root in the `ends` mode with an FQDN, a second FQDN and a file, started, and the rdap task on
 /// each FQDN claimed by a worker of its own.
 async fn started(test_db: &TestDb, orchestrator: &Orchestrator) -> (Uuid, Vec<Task>) {
@@ -132,7 +176,8 @@ async fn started(test_db: &TestDb, orchestrator: &Orchestrator) -> (Uuid, Vec<Ta
 /// else. `7653c709` sent 16 here: the task's root and scans looked up, the root locked again for its
 /// pass, the task's end and the result apart, the two updates of an empty addition, the analyzed
 /// observable's depth, the hooks' mark, the two reads of kept types for files, and the completion
-/// check's two statements; `87327bf7` sent 7, with the end and the result apart (C1).
+/// check's two statements; `87327bf7` sent 7, with the end and the result apart (C1); `daae1907`
+/// sent 6, with eligibility's observables, results and tasks read apart (B1).
 #[tokio::test(flavor = "current_thread")]
 async fn a_landing_that_adds_nothing_sends_only_what_changes_or_decides_something() {
     let test_db = TestDb::new().await;
@@ -169,9 +214,7 @@ async fn a_landing_that_adds_nothing_sends_only_what_changes_or_decides_somethin
     let expected = [
         "WITH ended AS ( UPDATE queue.tasks SET state = 'done', error ",
         "UPDATE analysis.roots SET observables_added = observables_add",
-        "SELECT id AS \"id: ObservableId\", type AS kind, value, directi",
-        "SELECT observable_id AS \"observable_id: ObservableId\", module",
-        "SELECT t.id AS \"id: TaskId\", t.observable_id AS \"observable_",
+        "SELECT 1 AS \"part!\", id AS \"observable!: ObservableId\", t",
         "WITH woken AS ( UPDATE queue.tasks SET run_after = now() WHER",
     ];
     assert!(sent_as(&sent, &expected), "{sent:#?}");
@@ -244,6 +287,85 @@ async fn a_landing_that_queues_three_tasks_begins_the_pass_once() {
     .await
     .expect("reads");
     assert_eq!(depths, [1, 1, 1]);
+}
+
+/// B2 and B3: a landing that adds two FQDNs, whose `pre` rules read the part of the tree they reach
+/// and whose eligibility reads the facts rdap_analyzer's declaration reads of them. The `pre` rules'
+/// reads of the root's head and of what the landing touched, with each one's paths, are one
+/// statement, and the declarations' facts are one; `daae1907` sent 3 and 7 (the observables with
+/// their file and size, the types of their bytes, their relationships, the modules that added
+/// them, their directives' sources, ace3's file_type results and the other results).
+#[tokio::test(flavor = "current_thread")]
+async fn a_landing_reads_the_pre_rules_part_and_the_declarations_facts_in_a_statement_each() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let orchestrator = declaring_and_modified();
+    let (_, tasks) = started(&test_db, &orchestrator).await;
+    let rdap = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    let landed = orchestrator
+        .land_result(
+            &mut tx,
+            &rdap,
+            &tasks[0],
+            &result(json!({
+                "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+                "observables": [
+                    {"type": "fqdn", "value": "c.example.com"},
+                    {"type": "fqdn", "value": "d.example.com"},
+                ],
+            })),
+        )
+        .await
+        .expect("lands");
+    tx.commit().await.expect("commits");
+    let sent = under_the_lock(&logs.text());
+    drop(logs);
+    // the declaration took both: rdap_analyzer added them
+    assert_eq!(landed.queued.len(), 2, "{sent:#?}");
+    let reading = |tables: &[&str]| -> Vec<&String> {
+        sent.iter()
+            .filter(|s| tables.iter().any(|t| s.contains(t)))
+            .collect()
+    };
+    // the pre rules' head, the touched observables and their files (`add_files` read them apart)
+    let part = reading(&[
+        "origin ->> 'alert_type'",
+        "no_analysis",
+        "SELECT observable_id, path, yara_meta FROM analysis.files",
+    ]);
+    // the declarations' facts
+    let facts = reading(&[
+        "analysis.relationships",
+        "analysis.directive_sources",
+        "store.file_types",
+        "FROM analysis.result_additions a JOIN",
+        "redirection_type IS NOT NULL",
+    ]);
+    assert_eq!((part.len(), facts.len()), (1, 1), "{sent:#?}");
+    for read in [
+        "origin ->> 'alert_type'",
+        "AS no_analysis",
+        "FROM analysis.files f",
+    ] {
+        assert!(part[0].contains(read), "{read}: {}", part[0]);
+    }
+    for read in [
+        "analysis.relationships",
+        "analysis.directive_sources",
+        "store.file_types",
+        "FROM analysis.result_additions a JOIN",
+        "jsonb_object_agg(r.module, r.details)",
+    ] {
+        assert!(facts[0].contains(read), "{read}: {}", facts[0]);
+    }
 }
 
 /// The statements under the lock of a landing on `a.example.com` that adds `added` FQDNs, each of

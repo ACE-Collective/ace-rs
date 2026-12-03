@@ -3125,8 +3125,10 @@ hooks:
 "#;
 
     /// Makes the root larger away from what the landing touches: a result on its file that added
-    /// `n` fqdns, each with a result of its own and a task that ended with none. Counted as a
-    /// landing counts what it adds.
+    /// `n` fqdns, each with a result of its own and a task that ended with none, and `n` files that
+    /// nothing added, each with two paths. Counted as a landing counts what it adds. The files are
+    /// outside the walks down from the root's file, so the parts the tests below read don't hold
+    /// them; they are there for what a part reads of the touched observables' files, by observable.
     async fn grow(
         db: &ace_core::db::Db,
         root: uuid::Uuid,
@@ -3151,9 +3153,19 @@ hooks:
                  SELECT $1, id, 'found_nothing', 'done' FROM added),
              additions AS (
                  INSERT INTO analysis.result_additions (root_id, result_id, observable_id)
-                 SELECT $1, parent.id, added.id FROM parent, added)
+                 SELECT $1, parent.id, added.id FROM parent, added),
+             files AS (
+                 INSERT INTO analysis.observables (root_id, type, value)
+                 SELECT $1, 'file', encode(sha256(('filler' || g)::bytea), 'hex')
+                 FROM generate_series(1, $3) g
+                 RETURNING id),
+             paths AS (
+                 INSERT INTO analysis.files (root_id, observable_id, path, depth, analyzed)
+                 SELECT $1, id, 'filler/' || id || '/' || p, 1, p = 0
+                 FROM files, generate_series(0, 1) p)
              UPDATE analysis.roots
-             SET observables_added = observables_added + $3, results_added = results_added + $3 + 1
+             SET observables_added = observables_added + 2 * $3,
+                 results_added = results_added + $3 + 1
              WHERE id = $1",
         )
         .bind(root)

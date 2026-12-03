@@ -1,0 +1,123 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT 1 AS \"part!\", id AS \"observable!: ObservableId\", type AS \"kind?\",\n                  value AS \"value?\", directives AS \"directives?\",\n                  exclude_modules AS \"exclude_modules?\", limit_modules AS \"limit_modules?\",\n                  type_result AS \"type_result?\", NULL::text AS \"module?\",\n                  NULL::bigint AS \"task?: TaskId\", NULL::queue.task_state AS \"state?: TaskState\",\n                  NULL::bool AS \"declined?\", NULL::bool AS \"rerun?\"\n           FROM analysis.observables\n           WHERE root_id = $1 AND ($2::bigint[] IS NULL OR id = ANY($2))\n           UNION ALL\n           SELECT 2, observable_id, NULL, NULL, NULL, NULL, NULL, NULL, module, NULL, NULL, NULL,\n                  NULL\n           FROM analysis.results\n           WHERE root_id = $1 AND ($2::bigint[] IS NULL OR observable_id = ANY($2))\n           UNION ALL\n           SELECT 3, t.observable_id, NULL, NULL, NULL, NULL, NULL, NULL, t.module, t.id, t.state,\n                  t.declined IS NOT NULL,\n                  t.state = 'done' AND t.incomplete\n                  AND ($3 OR (SELECT o.changes FROM analysis.observables o\n                              WHERE o.root_id = t.root_id AND o.id = t.observable_id)\n                             > COALESCE(t.seen_changes, -1))\n           FROM queue.tasks t\n           WHERE t.root_id = $1 AND ($2::bigint[] IS NULL OR t.observable_id = ANY($2))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "part!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "observable!: ObservableId",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "value?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "directives?",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "exclude_modules?",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "limit_modules?",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "type_result?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "module?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "task?: TaskId",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "state?: TaskState",
+        "type_info": {
+          "Custom": {
+            "name": "queue.task_state",
+            "kind": {
+              "Enum": [
+                "queued",
+                "delayed",
+                "running",
+                "done",
+                "failed",
+                "cancelled"
+              ]
+            }
+          }
+        },
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "declined?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "rerun?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8Array",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "b4ecf44b3a8a203dc24c339b1bb8b26b2c55bd2a2e5ca77b5f08ed110688ff4b"
+}

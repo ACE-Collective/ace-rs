@@ -1,0 +1,229 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT h.alert_type, h.queue, h.root_tags, h.core_tags AS \"core_tags!\",\n                  h.observables_added, h.results_added,\n                  n.id AS \"id?: ObservableId\", n.kind AS \"kind?\", n.value AS \"value?\",\n                  n.tags AS \"tags?\", n.directives AS \"directives?\", n.display_type, n.display_value,\n                  n.ignored AS \"ignored?\", n.time, n.limit_modules AS \"limit_modules?\",\n                  n.exclude_modules AS \"exclude_modules?\", n.modifier,\n                  n.no_analysis AS \"no_analysis?\",\n                  n.files AS \"files: Json<Vec<(String, Vec<String>)>>\"\n           FROM (SELECT origin ->> 'alert_type' AS alert_type, origin ->> 'queue' AS queue,\n                        CASE WHEN jsonb_typeof(origin -> 'tags') = 'array'\n                             THEN ARRAY(SELECT jsonb_array_elements_text(origin -> 'tags'))\n                        END AS root_tags,\n                        tags AS core_tags, observables_added, results_added\n                 FROM analysis.roots WHERE id = $1) h\n           LEFT JOIN (\n               SELECT o.id, o.type AS kind, o.value, o.tags, o.directives, o.display_type,\n                      o.display_value, o.ignored, o.time, o.limit_modules, o.exclude_modules,\n                      (SELECT r.details FROM analysis.results r\n                       WHERE r.root_id = o.root_id AND r.observable_id = o.id AND r.module = $3)\n                        AS modifier,\n                      ARRAY(SELECT t.module FROM (\n                                SELECT t.id, t.module FROM queue.tasks t\n                                WHERE t.root_id = o.root_id AND t.observable_id = o.id\n                                  AND t.state = 'done' AND t.module <> $4\n                                  AND (SELECT r.id FROM analysis.results r\n                                       WHERE r.root_id = t.root_id\n                                         AND r.observable_id = t.observable_id\n                                         AND r.module = t.module) IS NULL\n                                OFFSET 0) t\n                            ORDER BY t.id) AS no_analysis,\n                      -- its paths analyzed first, then shallowest, then by path, as `add_files`\n                      -- orders them\n                      (SELECT json_agg(json_build_array(f.path, f.yara_meta)\n                                       ORDER BY f.analyzed DESC, f.depth, f.path COLLATE \"C\")\n                       FROM analysis.files f\n                       WHERE f.root_id = o.root_id AND f.observable_id = o.id) AS files\n               FROM analysis.observables o WHERE o.root_id = $1 AND o.id = ANY($2)\n           ) n ON true\n           ORDER BY n.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "alert_type",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "queue",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "root_tags",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "core_tags!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "tags"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "observables_added",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "observables_added"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "results_added",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "results_added"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "id?: ObservableId",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "kind?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "type"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "value?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "tags?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "tags"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "directives?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "directives"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "display_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "display_type"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "display_value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "display_value"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "ignored?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "ignored"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "time"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "limit_modules?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "limit_modules"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "exclude_modules?",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "exclude_modules"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "modifier",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "no_analysis?",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 19,
+        "name": "files: Json<Vec<(String, Vec<String>)>>",
+        "type_info": "Json",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8Array",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "6f6b353e8858390a3e5d618ed006832ededd2d18cae0f1abc3303c3575e17ec7"
+}

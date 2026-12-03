@@ -691,10 +691,13 @@ fn skipped(exclusions: &Exclusions, node: &Node) -> bool {
 async fn load(tx: &mut Tx<'_>, root: Uuid, rules: &Rules) -> Result<Tree, DbError> {
     use ace_sdk::tree::{MAX_TREE_OBSERVABLES, MAX_TREE_RESULTS};
 
-    let mut tree = head(tx, root).await?.map(|h| h.tree).unwrap_or_default();
+    let mut tree = head_and_nodes(tx, root, &[])
+        .await?
+        .map(|(head, _)| head.tree)
+        .unwrap_or_default();
     let limit = MAX_TREE_OBSERVABLES as i64 + 1;
-    // what `add_nodes` reads of some observables, read here for every observable a statement at a
-    // time: a change to what a node holds changes both
+    // what `head_and_nodes` reads of some observables, read here for every observable a statement
+    // at a time: a change to what a node holds changes both
     let rows = sqlx::query_as!(
         NodeRow,
         r#"SELECT id AS "id: ObservableId", type AS kind, value, tags, directives, display_type,
@@ -713,7 +716,7 @@ async fn load(tx: &mut Tx<'_>, root: Uuid, rules: &Rules) -> Result<Tree, DbErro
         index.insert(row.id.0, tree.nodes.len());
         tree.nodes.push(row.into_node()?);
     }
-    add_files(tx, root, None, &mut tree, &index).await?;
+    add_files(tx, root, &mut tree, &index).await?;
     let details_of = details_of(rules);
     let every = rules.details_of().contains("");
     let limit = MAX_TREE_RESULTS as i64 + 1;
@@ -857,83 +860,178 @@ struct Head {
     results_added: Option<i64>,
 }
 
-/// The root's head, for `load` and `slice` alike. None when there is no such root.
-async fn head(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<Head>, DbError> {
-    let Some(row) = sqlx::query!(
-        r#"SELECT origin ->> 'alert_type' AS alert_type, origin ->> 'queue' AS queue,
-                  CASE WHEN jsonb_typeof(origin -> 'tags') = 'array'
-                       THEN ARRAY(SELECT jsonb_array_elements_text(origin -> 'tags')) END AS tags,
-                  tags AS core_tags, observables_added, results_added
-           FROM analysis.roots WHERE id = $1"#,
+/// The root's head, and the root's observables `ids` with what `load` reads of each: its paths and
+/// YARA meta tags, the rules its `observable_modifier` result says matched it, and the modules whose
+/// task on it ended with no result (`add_nodes`). For `load` (no observables) and `slice` alike, in
+/// one statement (issue #32, B3). None when there is no such root.
+///
+/// Each subquery is a lookup by the observable: the tasks' order is taken after (OFFSET 0), where the
+/// planner could read the whole table in id order for it, and a task's result is a scalar lookup,
+/// which isn't turned into a join with the root's every result. The observables are read whatever
+/// the head says, so a landing whose part is given up for the whole tree has read what it touched
+/// once more than it needed, bounded by what it touched.
+async fn head_and_nodes(
+    tx: &mut Tx<'_>,
+    root: Uuid,
+    ids: &[i64],
+) -> Result<Option<(Head, Vec<Node>)>, DbError> {
+    use sqlx::types::Json;
+    let rows = sqlx::query!(
+        r#"SELECT h.alert_type, h.queue, h.root_tags, h.core_tags AS "core_tags!",
+                  h.observables_added, h.results_added,
+                  n.id AS "id?: ObservableId", n.kind AS "kind?", n.value AS "value?",
+                  n.tags AS "tags?", n.directives AS "directives?", n.display_type, n.display_value,
+                  n.ignored AS "ignored?", n.time, n.limit_modules AS "limit_modules?",
+                  n.exclude_modules AS "exclude_modules?", n.modifier,
+                  n.no_analysis AS "no_analysis?",
+                  n.files AS "files: Json<Vec<(String, Vec<String>)>>"
+           FROM (SELECT origin ->> 'alert_type' AS alert_type, origin ->> 'queue' AS queue,
+                        CASE WHEN jsonb_typeof(origin -> 'tags') = 'array'
+                             THEN ARRAY(SELECT jsonb_array_elements_text(origin -> 'tags'))
+                        END AS root_tags,
+                        tags AS core_tags, observables_added, results_added
+                 FROM analysis.roots WHERE id = $1) h
+           LEFT JOIN (
+               SELECT o.id, o.type AS kind, o.value, o.tags, o.directives, o.display_type,
+                      o.display_value, o.ignored, o.time, o.limit_modules, o.exclude_modules,
+                      (SELECT r.details FROM analysis.results r
+                       WHERE r.root_id = o.root_id AND r.observable_id = o.id AND r.module = $3)
+                        AS modifier,
+                      ARRAY(SELECT t.module FROM (
+                                SELECT t.id, t.module FROM queue.tasks t
+                                WHERE t.root_id = o.root_id AND t.observable_id = o.id
+                                  AND t.state = 'done' AND t.module <> $4
+                                  AND (SELECT r.id FROM analysis.results r
+                                       WHERE r.root_id = t.root_id
+                                         AND r.observable_id = t.observable_id
+                                         AND r.module = t.module) IS NULL
+                                OFFSET 0) t
+                            ORDER BY t.id) AS no_analysis,
+                      -- its paths analyzed first, then shallowest, then by path, as `add_files`
+                      -- orders them
+                      (SELECT json_agg(json_build_array(f.path, f.yara_meta)
+                                       ORDER BY f.analyzed DESC, f.depth, f.path COLLATE "C")
+                       FROM analysis.files f
+                       WHERE f.root_id = o.root_id AND f.observable_id = o.id) AS files
+               FROM analysis.observables o WHERE o.root_id = $1 AND o.id = ANY($2)
+           ) n ON true
+           ORDER BY n.id"#,
         root,
+        ids,
+        OBSERVABLE_MODIFIER,
+        crate::type_step::TYPE_STEP,
     )
-    .fetch_optional(tx.conn())
-    .await?
-    else {
+    .fetch_all(tx.conn())
+    .await?;
+    let Some(first) = rows.first() else {
         return Ok(None);
     };
     let mut tree = Tree {
-        alert_type: row.alert_type,
-        queue: row.queue,
+        alert_type: first.alert_type.clone(),
+        queue: first.queue.clone(),
         // the submitter's tags, then the core's own (`analysis.roots.tags`)
-        root_tags: row.tags.unwrap_or_default(),
+        root_tags: first.root_tags.clone().unwrap_or_default(),
         ..Tree::default()
     };
-    for tag in row.core_tags {
-        if !tree.root_tags.contains(&tag) {
-            tree.root_tags.push(tag);
+    for tag in &first.core_tags {
+        if !tree.root_tags.contains(tag) {
+            tree.root_tags.push(tag.clone());
         }
     }
-    Ok(Some(Head {
+    let head = Head {
         tree,
-        observables_added: row.observables_added,
-        results_added: row.results_added,
-    }))
+        observables_added: first.observables_added,
+        results_added: first.results_added,
+    };
+    let mut nodes = Vec::new();
+    for row in rows {
+        // the head alone, with no observable of `ids` in the root
+        let Some(id) = row.id else {
+            continue;
+        };
+        let missing = || DbError::Decode(format!("observable {}: a column is NULL", id.0));
+        let mut node = NodeRow {
+            id,
+            kind: row.kind.ok_or_else(missing)?,
+            value: row.value.ok_or_else(missing)?,
+            tags: row.tags.ok_or_else(missing)?,
+            directives: row.directives.ok_or_else(missing)?,
+            display_type: row.display_type,
+            display_value: row.display_value,
+            ignored: row.ignored.ok_or_else(missing)?,
+            time: row.time,
+            limit_modules: row.limit_modules.ok_or_else(missing)?,
+            exclude_modules: row.exclude_modules.ok_or_else(missing)?,
+        }
+        .into_node()?;
+        if let Some(details) = &row.modifier {
+            node.matched = rules::matched_rules(details);
+        }
+        node.no_analysis = row.no_analysis.ok_or_else(missing)?;
+        // as `add_files` gives them
+        for (path, yara_meta) in row.files.map(|files| files.0).unwrap_or_default() {
+            node.paths.push(path);
+            for tag in yara_meta {
+                if !node.yara_meta.contains(&tag) {
+                    node.yara_meta.push(tag);
+                }
+            }
+        }
+        nodes.push(node);
+    }
+    Ok(Some((head, nodes)))
 }
 
-/// Gives the nodes of `index` their files' paths and YARA meta tags, for `load` and `slice` alike:
-/// every file of the root, or those of `only`. The paths go analyzed first, then shallowest, then by
-/// path, and the tags in that order, each once.
+/// The observables `ids` as a part of the tree reads them (`head_and_nodes`) and as the whole tree
+/// reads them (`load`), in id order, without the results and parents a node gets after: for a test
+/// that compares the two, which must hold the same.
+#[cfg(any(test, feature = "testing"))]
+pub async fn nodes_read_both_ways(
+    tx: &mut Tx<'_>,
+    root: Uuid,
+    ids: &[i64],
+) -> Result<(Vec<Node>, Vec<Node>), DbError> {
+    let part = head_and_nodes(tx, root, ids)
+        .await?
+        .map(|(_, nodes)| nodes)
+        .unwrap_or_default();
+    let whole = load(tx, root, &Rules::default())
+        .await?
+        .nodes
+        .into_iter()
+        .filter(|node| ids.contains(&node.id))
+        .map(|node| Node {
+            results: Vec::new(),
+            parents: Vec::new(),
+            ..node
+        })
+        .collect();
+    Ok((part, whole))
+}
+
+/// Gives the nodes of `index` their files' paths and YARA meta tags, for `load`: every file of the
+/// root. The paths go analyzed first, then shallowest, then by path, and the tags in that order,
+/// each once, as `head_and_nodes` gives them to some observables.
 async fn add_files(
     tx: &mut Tx<'_>,
     root: Uuid,
-    only: Option<&[i64]>,
     tree: &mut Tree,
     index: &HashMap<i64, usize>,
 ) -> Result<(), DbError> {
-    // two statements, so the one for some files reads only theirs, by observable
-    let rows: Vec<(i64, String, Vec<String>)> = match only {
-        None => sqlx::query!(
-            r#"SELECT observable_id, path, yara_meta FROM analysis.files
-               WHERE root_id = $1 ORDER BY observable_id, analyzed DESC, depth, path COLLATE "C""#,
-            root,
-        )
-        .fetch_all(tx.conn())
-        .await?
-        .into_iter()
-        .map(|row| (row.observable_id, row.path, row.yara_meta))
-        .collect(),
-        Some([]) => Vec::new(),
-        Some(ids) => sqlx::query!(
-            r#"SELECT observable_id, path, yara_meta FROM analysis.files
-               WHERE root_id = $1 AND observable_id = ANY($2)
-               ORDER BY observable_id, analyzed DESC, depth, path COLLATE "C""#,
-            root,
-            ids,
-        )
-        .fetch_all(tx.conn())
-        .await?
-        .into_iter()
-        .map(|row| (row.observable_id, row.path, row.yara_meta))
-        .collect(),
-    };
-    for (id, path, yara_meta) in rows {
-        let Some(&i) = index.get(&id) else {
+    let rows = sqlx::query!(
+        r#"SELECT observable_id, path, yara_meta FROM analysis.files
+           WHERE root_id = $1 ORDER BY observable_id, analyzed DESC, depth, path COLLATE "C""#,
+        root,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    for row in rows {
+        let Some(&i) = index.get(&row.observable_id) else {
             continue;
         };
         let node = &mut tree.nodes[i];
-        node.paths.push(path);
-        for tag in yara_meta {
+        node.paths.push(row.path);
+        for tag in row.yara_meta {
             if !node.yara_meta.contains(&tag) {
                 node.yara_meta.push(tag);
             }
@@ -1017,11 +1115,17 @@ async fn slice(
 ) -> Result<Option<Tree>, DbError> {
     use ace_sdk::tree::{MAX_TREE_OBSERVABLES, MAX_TREE_RESULTS};
 
-    let Some(Head {
-        mut tree,
-        observables_added: counted_observables,
-        results_added: counted_results,
-    }) = head(tx, root).await?
+    // the head and the touched observables, in one statement, before the head says whether a part
+    // serves
+    let touched: Vec<i64> = observables.iter().map(|o| o.0).collect();
+    let Some((
+        Head {
+            mut tree,
+            observables_added: counted_observables,
+            results_added: counted_results,
+        },
+        touched_nodes,
+    )) = head_and_nodes(tx, root, &touched).await?
     else {
         tracing::debug!(%root, reason = "no root", "the pre rules read the whole tree");
         return Ok(None);
@@ -1076,8 +1180,7 @@ async fn slice(
         ..Part::default()
     };
     let mut index: HashMap<i64, usize> = HashMap::new();
-    let touched: Vec<i64> = observables.iter().map(|o| o.0).collect();
-    add_nodes(tx, root, &touched, &mut tree, &mut index).await?;
+    push_nodes(&mut tree, &mut index, touched_nodes);
 
     // what the rules can read around each observable
     let mut up_from = BTreeSet::new();
@@ -1363,10 +1466,8 @@ fn details_of(rules: &Rules) -> Vec<String> {
         .collect()
 }
 
-/// Adds the root's observables `ids` to `tree`, with what `load` reads of each: its paths and YARA
-/// meta tags (`add_files`), the rules its `observable_modifier` result says matched it, and the
-/// modules whose task on it ended with no result. `load` reads the same of every observable, a
-/// statement at a time: a change to what a node holds changes both.
+/// Adds the root's observables `ids` to `tree`, with what `load` reads of each (`head_and_nodes`,
+/// whose head is the one the caller has already).
 async fn add_nodes(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -1377,55 +1478,20 @@ async fn add_nodes(
     if ids.is_empty() {
         return Ok(());
     }
-    // each subquery a lookup by the observable: the tasks' order is taken after (OFFSET 0), where
-    // the planner could read the whole table in id order for it, and a task's result is a scalar
-    // lookup, which isn't turned into a join with the root's every result
-    let rows = sqlx::query!(
-        r#"SELECT o.id AS "id: ObservableId", o.type AS kind, o.value, o.tags, o.directives,
-                  o.display_type, o.display_value, o.ignored, o.time, o.limit_modules,
-                  o.exclude_modules,
-                  (SELECT r.details FROM analysis.results r
-                   WHERE r.root_id = o.root_id AND r.observable_id = o.id AND r.module = $3) AS modifier,
-                  ARRAY(SELECT t.module FROM (
-                            SELECT t.id, t.module FROM queue.tasks t
-                            WHERE t.root_id = o.root_id AND t.observable_id = o.id
-                              AND t.state = 'done' AND t.module <> $4
-                              AND (SELECT r.id FROM analysis.results r
-                                   WHERE r.root_id = t.root_id AND r.observable_id = t.observable_id
-                                     AND r.module = t.module) IS NULL
-                            OFFSET 0) t
-                        ORDER BY t.id) AS "no_analysis!"
-           FROM analysis.observables o WHERE o.root_id = $1 AND o.id = ANY($2) ORDER BY o.id"#,
-        root,
-        ids,
-        OBSERVABLE_MODIFIER,
-        crate::type_step::TYPE_STEP,
-    )
-    .fetch_all(tx.conn())
-    .await?;
-    for row in rows {
-        let mut node = NodeRow {
-            id: row.id,
-            kind: row.kind,
-            value: row.value,
-            tags: row.tags,
-            directives: row.directives,
-            display_type: row.display_type,
-            display_value: row.display_value,
-            ignored: row.ignored,
-            time: row.time,
-            limit_modules: row.limit_modules,
-            exclude_modules: row.exclude_modules,
-        }
-        .into_node()?;
-        if let Some(details) = &row.modifier {
-            node.matched = rules::matched_rules(details);
-        }
-        node.no_analysis = row.no_analysis;
+    let nodes = head_and_nodes(tx, root, ids)
+        .await?
+        .map(|(_, nodes)| nodes)
+        .unwrap_or_default();
+    push_nodes(tree, index, nodes);
+    Ok(())
+}
+
+/// Adds `nodes` to `tree`, each indexed by its observable's id.
+fn push_nodes(tree: &mut Tree, index: &mut HashMap<i64, usize>, nodes: Vec<Node>) {
+    for node in nodes {
         index.insert(node.id, tree.nodes.len());
         tree.nodes.push(node);
     }
-    add_files(tx, root, Some(ids), tree, index).await
 }
 
 /// Writes what the matches did: each matched observable's result, its `signature_id` observables, its

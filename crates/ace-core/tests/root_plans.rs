@@ -2,6 +2,10 @@
 //! root's lock (issue #30). The crash list's are in ace-service's tests. The planner estimates a root newer than the tables' statistics at one row, and on
 //! that estimate it made a join a read of every observable or result of the root for each task. The
 //! statements now look each task's row up by its key, so what they read doesn't grow with the root.
+//!
+//! Eligibility's read and the declarations' facts, each one statement under the root's lock now
+//! (issue #32, B1 and B2), are checked here too: they answer as the statements they replaced, and
+//! read the same rows however large the root, under a custom plan and a generic one.
 
 use ace_core::testing::TestDb;
 use ace_core::tree::{self, ObservableId};
@@ -59,8 +63,7 @@ const LAST_PENDING_BELOW_BEFORE: &str = "WITH RECURSIVE below (observable_id) AS
           AND t.observable_id IN (SELECT observable_id FROM below)
           AND t.observable_id NOT IN (SELECT observable_id FROM above))";
 
-/// Eligibility's read of a root's tasks (`orchestrator::root_tasks`) before issue #30, for the
-/// equivalence test.
+/// Eligibility's read of a root's tasks before issue #30, for the equivalence test.
 const ROOT_TASKS_BEFORE: &str = "SELECT t.id, t.observable_id, t.module, t.state::text,
            t.declined IS NOT NULL,
            (t.state = 'done' AND t.incomplete
@@ -68,6 +71,18 @@ const ROOT_TASKS_BEFORE: &str = "SELECT t.id, t.observable_id, t.module, t.state
     FROM queue.tasks t
     JOIN analysis.observables o ON o.root_id = t.root_id AND o.id = t.observable_id
     WHERE t.root_id = $1 AND ($2::bigint[] IS NULL OR t.observable_id = ANY($2))";
+
+/// Eligibility's read of a root's observables before issue #32 (B1), for the equivalence test.
+const OBSERVABLES_BEFORE: &str = "SELECT id, type AS kind, value, directives, exclude_modules,
+           limit_modules, type_result
+    FROM analysis.observables
+    WHERE root_id = $1 AND ($2::bigint[] IS NULL OR id = ANY($2))
+    ORDER BY id";
+
+/// Eligibility's read of a root's results before issue #32 (B1), for the equivalence test.
+const RESULTS_BEFORE: &str = "SELECT observable_id, module
+    FROM analysis.results
+    WHERE root_id = $1 AND ($2::bigint[] IS NULL OR observable_id = ANY($2))";
 
 async fn new_root(db: &ace_core::db::Db) -> Uuid {
     let root = Uuid::new_v4();
@@ -155,7 +170,23 @@ async fn analyzed_beside_others(db: &ace_core::db::Db) {
 /// the plan needs, not what the planner chose for a test's small tables.
 async fn reads<F>(test_db: &TestDb, read: F) -> i64
 where
-    F: AsyncFnOnce(&mut sqlx::PgConnection),
+    F: AsyncFnOnce(&mut ace_core::db::Tx<'_>),
+{
+    reads_planned(test_db, Plan::Custom, read).await
+}
+
+/// The plan a statement is run with: the one the plan cache would choose for its first runs on a
+/// connection, a custom plan for the parameters given, or the generic one it may choose after five.
+#[derive(Debug, Clone, Copy)]
+enum Plan {
+    Custom,
+    Generic,
+}
+
+/// `reads`, with the statement planned as `plan` says.
+async fn reads_planned<F>(test_db: &TestDb, plan: Plan, read: F) -> i64
+where
+    F: AsyncFnOnce(&mut ace_core::db::Tx<'_>),
 {
     // a connection that has done nothing else: its first run of a statement is planned for the
     // root it's given, as each of a pool's connections plans a statement it runs rarely
@@ -163,13 +194,18 @@ where
         .await
         .expect("connects");
     let mut tx = fresh.begin().await.expect("begins");
+    let mode = match plan {
+        Plan::Custom => "SET LOCAL plan_cache_mode = force_custom_plan",
+        Plan::Generic => "SET LOCAL plan_cache_mode = force_generic_plan",
+    };
     for setting in [
         "SET LOCAL enable_seqscan = off",
         "SET LOCAL enable_indexonlyscan = off",
+        mode,
     ] {
         sqlx::query(setting).execute(tx.conn()).await.expect("sets");
     }
-    read(tx.conn()).await;
+    read(&mut tx).await;
     sqlx::query_scalar(
         "SELECT COALESCE(sum(COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0)), 0)::bigint
          FROM pg_stat_xact_user_tables",
@@ -189,9 +225,9 @@ async fn pending_above_reads(more: i64) -> i64 {
     add(db, root, 1, 0, &["mod_a"], "done", true).await;
     add(db, root, more, 0, &[], "done", false).await;
     add(db, root, 20, 2, &["mod_a"], "queued", false).await;
-    reads(&test_db, async |conn| {
+    reads(&test_db, async |tx| {
         assert!(
-            !tree::pending_above(&mut *conn, root, 1, &[])
+            !tree::pending_above(tx.conn(), root, 1, &[])
                 .await
                 .expect("reads")
         );
@@ -239,8 +275,8 @@ async fn tasks_without_result_reads(more: i64) -> i64 {
         .await
         .expect("adds results");
     }
-    reads(&test_db, async |conn| {
-        let ended = ace_core::hooks::tasks_without_result(&mut *conn, root)
+    reads(&test_db, async |tx| {
+        let ended = ace_core::hooks::tasks_without_result(tx.conn(), root)
             .await
             .expect("reads");
         assert_eq!(ended.len(), 10);
@@ -331,10 +367,10 @@ async fn last_pending_below_reads(more: i64) -> i64 {
     for &id in elsewhere {
         add_task(db, root, id, "last_mod", "queued").await;
     }
-    reads(&test_db, async |conn| {
+    reads(&test_db, async |tx| {
         let last = vec!["last_mod".to_owned()];
         assert!(
-            !tree::last_pending_below(&mut *conn, root, ObservableId(file), &last)
+            !tree::last_pending_below(tx.conn(), root, ObservableId(file), &last)
                 .await
                 .expect("reads")
         );
@@ -358,10 +394,9 @@ async fn the_walk_below_reads_the_same_rows_however_many_files_the_root_has() {
     );
 }
 
-/// The rows eligibility's read of a root's tasks (`orchestrator::root_tasks`) reads for a root
-/// with 20 tasks that ended incomplete, after `more` observables in id order, the root newer than
-/// the statistics.
-async fn root_tasks_reads(more: i64) -> i64 {
+/// The rows eligibility's read (`orchestrator::eligibility_read`) reads of a root with 20 tasks that
+/// ended incomplete, after `more` observables in id order, the root newer than the statistics.
+async fn eligibility_reads(more: i64, plan: Plan) -> i64 {
     let test_db = TestDb::new().await;
     let db = test_db.db();
     analyzed_beside_others(db).await;
@@ -375,29 +410,33 @@ async fn root_tasks_reads(more: i64) -> i64 {
         .execute(db.pool())
         .await
         .expect("marks the tasks incomplete");
-    reads(&test_db, async |conn| {
-        let tasks = ace_core::orchestrator::root_tasks(&mut *conn, root, None, false)
+    reads_planned(&test_db, plan, async |tx| {
+        let read = ace_core::orchestrator::eligibility_read(tx.conn(), root, None, false)
             .await
             .expect("reads");
-        assert_eq!(tasks.len(), 20);
+        assert_eq!(read.tasks.len(), 20);
+        assert_eq!(read.observables.len() as i64, 20 + more);
     })
     .await
 }
 
-/// Eligibility's read of a root's tasks looks up the observable's changes of each task that ended
-/// incomplete, however many observables the root has. Before issue #30 its join read each of the
-/// root's observables for each task.
+/// Eligibility's read looks up the observable's changes of each task that ended incomplete, however
+/// many observables the root has: it reads each of the root's observables once, as its read of the
+/// observables did on its own, and nothing more for each task, with a custom plan or a generic
+/// one. Before issue #30 its join read each of the root's observables for each task.
 #[tokio::test]
 async fn the_rerun_read_reads_the_same_rows_however_many_observables_the_root_has() {
     const MORE: i64 = 1000;
     const PLANS: i64 = 10;
-    let small = root_tasks_reads(0).await;
-    let large = root_tasks_reads(MORE).await;
-    assert!(small > 0, "it read something: {small}");
-    assert!(
-        large <= small + PLANS,
-        "rows read, on the root and with {MORE} more observables: {small}, {large}"
-    );
+    for plan in [Plan::Custom, Plan::Generic] {
+        let small = eligibility_reads(0, plan).await;
+        let large = eligibility_reads(MORE, plan).await;
+        assert!(small > 0, "{plan:?}: it read something: {small}");
+        assert!(
+            large <= small + MORE + PLANS,
+            "{plan:?}: rows read, on the root and with {MORE} more observables: {small}, {large}"
+        );
+    }
 }
 
 /// The rows of `queue.tasks` that settling `files` files' paths reads, on a root with 20 queued
@@ -483,9 +522,11 @@ async fn varied_root(db: &ace_core::db::Db, seed: u64) -> (Uuid, Vec<i64>) {
     for _ in 0..1 + rng.below(40) {
         let depth = rng.below(5) as i32;
         let kind = if rng.below(2) == 0 { "file" } else { "ipv4" };
+        // a file's value is a sha256, as the store's tables check theirs
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO analysis.observables (root_id, type, value, depth)
-             VALUES ($1, $2, gen_random_uuid()::text, $3) RETURNING id",
+             VALUES ($1, $2, encode(sha256(gen_random_uuid()::text::bytea), 'hex'), $3)
+             RETURNING id",
         )
         .bind(root)
         .bind(kind)
@@ -518,7 +559,8 @@ async fn varied_root(db: &ace_core::db::Db, seed: u64) -> (Uuid, Vec<i64>) {
     let (a, b) = (rng.below(3) as i64, rng.below(3) as i64);
     sqlx::query(
         "UPDATE queue.tasks SET incomplete = (id + $2) % 2 = 0,
-                                seen_changes = CASE WHEN (id + $3) % 3 = 0 THEN NULL ELSE (id + $3) % 3 END
+                                seen_changes = CASE WHEN (id + $3) % 3 = 0 THEN NULL ELSE (id + $3) % 3 END,
+                                declined = CASE WHEN (id + $2) % 5 = 0 THEN 'audited' END
          WHERE root_id = $1",
     )
     .bind(root)
@@ -533,6 +575,19 @@ async fn varied_root(db: &ace_core::db::Db, seed: u64) -> (Uuid, Vec<i64>) {
         .execute(db.pool())
         .await
         .expect("changes observables");
+    // what eligibility reads of an observable's own row, each column a different value
+    sqlx::query(
+        "UPDATE analysis.observables
+         SET directives = CASE WHEN id % 3 = 0 THEN ARRAY['sandbox', 'crawl'] ELSE '{}' END,
+             exclude_modules = CASE WHEN id % 4 = 1 THEN ARRAY['mod_a'] ELSE '{}' END,
+             limit_modules = CASE WHEN id % 5 = 2 THEN ARRAY['mod_b', 'mod_c'] ELSE '{}' END,
+             type_result = type = 'file' AND id % 2 = 0
+         WHERE root_id = $1",
+    )
+    .bind(root)
+    .execute(db.pool())
+    .await
+    .expect("sets the observables' rules");
     (root, ids)
 }
 
@@ -565,6 +620,7 @@ async fn the_lookups_answer_as_the_joins_did() {
     let (mut pending, mut not) = (0, 0);
     let (mut below, mut not_below) = (0, 0);
     let (mut reruns, mut settled, mut unsettled, mut at_shallowest) = (0, 0, 0, 0);
+    let mut declined = 0;
     let lasts: [&[&str]; 3] = [&["mod_c"], &["mod_b", "mod_c"], &MODULES];
     for seed in 0..40 {
         let (root, ids) = varied_root(db, seed).await;
@@ -608,6 +664,61 @@ async fn the_lookups_answer_as_the_joins_did() {
             Some(ids.iter().step_by(2).copied().collect::<Vec<i64>>()),
         ] {
             for rerun_all in [false, true] {
+                let mut conn = db.pool().acquire().await.expect("a connection");
+                let read = ace_core::orchestrator::eligibility_read(
+                    &mut conn,
+                    root,
+                    only.as_deref(),
+                    rerun_all,
+                )
+                .await
+                .expect("reads");
+                let context = format!("seed {seed}, only {only:?}, rerun_all {rerun_all}");
+                type Observable = (
+                    i64,
+                    String,
+                    String,
+                    Vec<String>,
+                    Vec<String>,
+                    Vec<String>,
+                    bool,
+                );
+                let before: Vec<Observable> = sqlx::query_as(OBSERVABLES_BEFORE)
+                    .bind(root)
+                    .bind(only.as_deref())
+                    .fetch_all(db.pool())
+                    .await
+                    .expect("reads");
+                let now: Vec<Observable> = read
+                    .observables
+                    .iter()
+                    .map(|o| {
+                        (
+                            o.id.0,
+                            o.kind.clone(),
+                            o.value.clone(),
+                            o.directives.clone(),
+                            o.exclude_modules.clone(),
+                            o.limit_modules.clone(),
+                            o.type_result,
+                        )
+                    })
+                    .collect();
+                assert_eq!(now, before, "{context}");
+                let mut before: Vec<(i64, String)> = sqlx::query_as(RESULTS_BEFORE)
+                    .bind(root)
+                    .bind(only.as_deref())
+                    .fetch_all(db.pool())
+                    .await
+                    .expect("reads");
+                let mut now: Vec<(i64, String)> = read
+                    .results
+                    .iter()
+                    .map(|(observable, module)| (observable.0, module.clone()))
+                    .collect();
+                now.sort();
+                before.sort();
+                assert_eq!(now, before, "{context}");
                 let mut before: Vec<(i64, i64, String, String, bool, bool)> =
                     sqlx::query_as(ROOT_TASKS_BEFORE)
                         .bind(root)
@@ -616,27 +727,22 @@ async fn the_lookups_answer_as_the_joins_did() {
                         .fetch_all(db.pool())
                         .await
                         .expect("reads");
-                let mut conn = db.pool().acquire().await.expect("a connection");
-                let mut now: Vec<(i64, i64, String, String, bool, bool)> =
-                    ace_core::orchestrator::root_tasks(&mut conn, root, only.as_deref(), rerun_all)
-                        .await
-                        .expect("reads")
-                        .into_iter()
-                        .map(|t| {
-                            let state = format!("{:?}", t.state).to_lowercase();
-                            (t.id.0, t.observable.0, t.module, state, t.declined, t.rerun)
-                        })
-                        .collect();
+                let mut now: Vec<(i64, i64, String, String, bool, bool)> = read
+                    .tasks
+                    .into_iter()
+                    .map(|t| {
+                        let state = format!("{:?}", t.state).to_lowercase();
+                        (t.id.0, t.observable.0, t.module, state, t.declined, t.rerun)
+                    })
+                    .collect();
                 now.sort();
                 before.sort();
-                assert_eq!(
-                    now, before,
-                    "seed {seed}, only {only:?}, rerun_all {rerun_all}"
-                );
+                assert_eq!(now, before, "{context}");
                 // on a new pass every incomplete task reruns, which decides nothing about the
                 // observable's changes; the other pass is the case the rewrite decides
                 if !rerun_all {
                     reruns += now.iter().filter(|t| t.5).count();
+                    declined += now.iter().filter(|t| t.4).count();
                 }
             }
         }
@@ -699,6 +805,7 @@ async fn the_lookups_answer_as_the_joins_did() {
     // the roots gave both answers often enough to compare them
     assert!(pending > 50 && not > 50, "{pending} pending, {not} not");
     assert!(reruns > 0, "{reruns} reruns outside a new pass");
+    assert!(declined > 0, "{declined} tasks marked declined");
     assert!(
         settled > 20 && unsettled > 20,
         "{settled} files settled, {unsettled} not"
@@ -711,4 +818,653 @@ async fn the_lookups_answer_as_the_joins_did() {
         below > 50 && not_below > 50,
         "{below} waiting below, {not_below} not"
     );
+}
+
+/// The declarations' facts of `observables` as `takes::held` read them before issue #32 (B2), in six
+/// statements and two of `type_step`'s, for the equivalence test: `7653c709`'s code, with its
+/// queries unchecked. How files came into the root, read after them and unchanged, is left out.
+async fn held_before(
+    tx: &mut ace_core::db::Tx<'_>,
+    root: Uuid,
+    observables: &[ObservableId],
+    needs: &ace_core::takes::Needs,
+) -> std::collections::BTreeMap<ObservableId, ace_core::takes::Held> {
+    use ace_core::takes::{Held, HeldFile};
+    use sqlx::Row;
+    let ids: Vec<i64> = observables.iter().map(|o| o.0).collect();
+    let mut held: std::collections::BTreeMap<ObservableId, Held> =
+        observables.iter().map(|o| (*o, Held::default())).collect();
+    let rows = sqlx::query(
+        r#"SELECT o.id, (o.redirection_type IS NOT NULL) AS redirected,
+                  (o.depth = 0) AS at_root, o.value, f.path, f.yara_meta, f.role, s.size
+           FROM analysis.observables o
+           LEFT JOIN LATERAL (
+               SELECT path, yara_meta, role FROM analysis.files
+               WHERE root_id = o.root_id AND observable_id = o.id
+               ORDER BY analyzed DESC, depth, path COLLATE "C" LIMIT 1
+           ) f ON o.type = 'file'
+           LEFT JOIN store.objects s ON o.type = 'file' AND s.pool = $3 AND s.sha256 = o.value
+           WHERE o.root_id = $1 AND o.id = ANY($2)"#,
+    )
+    .bind(root)
+    .bind(&ids)
+    .bind(ace_core::bucket::ALERT_FILES)
+    .fetch_all(tx.conn())
+    .await
+    .expect("reads");
+    let files: Vec<String> = rows
+        .iter()
+        .filter(|row| row.get::<Option<String>, _>("path").is_some())
+        .map(|row| row.get("value"))
+        .collect();
+    let mut types = ace_core::type_step::facts_of(tx.conn(), &files)
+        .await
+        .expect("reads");
+    for row in rows {
+        let entry = held.entry(ObservableId(row.get("id"))).or_default();
+        entry.redirected = row.get("redirected");
+        entry.at_root = row.get("at_root");
+        if let Some(path) = row.get::<Option<String>, _>("path") {
+            let value: String = row.get("value");
+            entry.file = Some(HeldFile {
+                path,
+                size: row
+                    .get::<Option<i64>, _>("size")
+                    .and_then(|s| u64::try_from(s).ok()),
+                facts: types.remove(&value),
+                role: row
+                    .get::<Option<String>, _>("role")
+                    .and_then(|role| role.parse().ok()),
+                yara_meta: row
+                    .get::<Option<Vec<String>>, _>("yara_meta")
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|tag| tag.parse().ok())
+                    .collect(),
+            });
+        }
+    }
+    for row in sqlx::query(
+        r#"SELECT observable_id, kind, target_type, target_value
+           FROM analysis.relationships
+           WHERE root_id = $1 AND observable_id = ANY($2)
+           ORDER BY observable_id, kind, target_type, target_value"#,
+    )
+    .bind(root)
+    .bind(&ids)
+    .fetch_all(tx.conn())
+    .await
+    .expect("reads")
+    {
+        let kind: String = row.get("kind");
+        let kind = serde_json::from_value(serde_json::Value::String(kind)).expect("a kind");
+        let target: String = row.get("target_type");
+        held.entry(ObservableId(row.get("observable_id")))
+            .or_default()
+            .relationships
+            .push(ace_results::Relationship::new(
+                kind,
+                ace_results::ObservableRef::new(
+                    target.parse().expect("a type"),
+                    row.get::<String, _>("target_value"),
+                ),
+            ));
+    }
+    if needs.added_by {
+        for row in sqlx::query(
+            r#"SELECT a.observable_id, r.module
+               FROM analysis.result_additions a
+               JOIN analysis.results r ON r.id = a.result_id
+               WHERE a.root_id = $1 AND a.observable_id = ANY($2)
+               GROUP BY a.observable_id, r.module
+               ORDER BY a.observable_id, min(a.id)"#,
+        )
+        .bind(root)
+        .bind(&ids)
+        .fetch_all(tx.conn())
+        .await
+        .expect("reads")
+        {
+            held.entry(ObservableId(row.get("observable_id")))
+                .or_default()
+                .added_by
+                .push(row.get("module"));
+        }
+    }
+    if needs.directive_sources {
+        for row in sqlx::query(
+            r#"SELECT DISTINCT observable_id, directive, source
+               FROM analysis.directive_sources
+               WHERE root_id = $1 AND observable_id = ANY($2) AND source <> 'unrecorded'"#,
+        )
+        .bind(root)
+        .bind(&ids)
+        .fetch_all(tx.conn())
+        .await
+        .expect("reads")
+        {
+            let source: String = row.get("source");
+            held.entry(ObservableId(row.get("observable_id")))
+                .or_default()
+                .directive_sources
+                .push(ace_sdk::directives::SourcedDirective::new(
+                    row.get::<String, _>("directive"),
+                    source.parse().expect("a source"),
+                ));
+        }
+        for entry in held.values_mut() {
+            entry.directive_sources.sort();
+        }
+    }
+    if needs.results.iter().any(|module| module == TYPE_STEP) {
+        for (id, typed) in ace_core::type_step::results_of(tx.conn(), root, Some(observables))
+            .await
+            .expect("reads")
+        {
+            held.entry(id)
+                .or_default()
+                .results
+                .insert(TYPE_STEP.to_owned(), typed.details());
+        }
+    }
+    if !needs.results.is_empty() {
+        for row in sqlx::query(
+            r#"SELECT observable_id, module, details
+               FROM analysis.results
+               WHERE root_id = $1 AND observable_id = ANY($2) AND module = ANY($3)"#,
+        )
+        .bind(root)
+        .bind(&ids)
+        .bind(&needs.results)
+        .fetch_all(tx.conn())
+        .await
+        .expect("reads")
+        {
+            held.entry(ObservableId(row.get("observable_id")))
+                .or_default()
+                .results
+                .insert(row.get("module"), row.get("details"));
+        }
+    }
+    held
+}
+
+/// Gives a varied root's observables the facts declarations and the `pre` rules read: each file some
+/// paths (one of them analyzed, at some depth, with YARA meta tags and a role, some of them invalid),
+/// its bytes a size in the store and a type, each observable some relationships and directive
+/// sources (one unrecorded, one directive from two sources), additions by up to three modules,
+/// tags, a display type and value, a time, an `ignored` mark and a modifier's matched rules, and the
+/// results some details.
+async fn with_facts(db: &ace_core::db::Db, root: Uuid, ids: &[i64], seed: u64) {
+    let mut rng = Lcg(seed ^ 0x5eed);
+    for &id in ids {
+        let (kind, value): (String, String) =
+            sqlx::query_as("SELECT type, value FROM analysis.observables WHERE id = $1")
+                .bind(id)
+                .fetch_one(db.pool())
+                .await
+                .expect("reads");
+        if kind == "file" {
+            let analyzed = rng.below(3);
+            for path in 0..rng.below(4) {
+                sqlx::query(
+                    "INSERT INTO analysis.files (root_id, observable_id, path, yara_meta, role,
+                                                 depth, analyzed)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                )
+                .bind(root)
+                .bind(id)
+                .bind(format!(
+                    "{}/p{path}",
+                    ["a", "B", "c"][rng.below(3) as usize]
+                ))
+                .bind(
+                    [
+                        vec![],
+                        vec!["type=pdf".to_owned()],
+                        vec!["not a tag".to_owned(), "x=1".to_owned()],
+                    ][rng.below(3) as usize]
+                        .clone(),
+                )
+                .bind([None, Some("email.rfc822"), Some("bogus")][rng.below(3) as usize])
+                .bind(rng.below(3) as i32)
+                .bind(path == analyzed)
+                .execute(db.pool())
+                .await
+                .expect("adds a path");
+            }
+            if rng.below(3) != 0 {
+                sqlx::query("INSERT INTO store.objects (pool, sha256, size) VALUES ($1, $2, $3)")
+                    .bind(ace_core::bucket::ALERT_FILES)
+                    .bind(&value)
+                    .bind(rng.below(5000) as i64)
+                    .execute(db.pool())
+                    .await
+                    .expect("stores the bytes");
+            }
+            if rng.below(3) != 0 {
+                sqlx::query(
+                    "INSERT INTO store.file_types
+                         (sha256, description, mime, is_ole_file, is_rtf_file, has_pdf_marker,
+                          is_pe_file, is_zip_file, is_jar_file, is_x509, is_lnk_file, is_email_file,
+                          tests, javascript)
+                     VALUES ($1, 'data ' || $2, 'text/plain', $2 % 2 = 0, $2 % 3 = 0, $2 % 5 = 0,
+                             $2 % 7 = 0, $2 % 2 = 1, $2 % 3 = 1, $2 % 5 = 1, $2 % 7 = 1, $2 % 4 = 0,
+                             CASE $2 % 3 WHEN 0 THEN NULL WHEN 1 THEN '{\"t\": true}'
+                                         ELSE '{\"t\": false, \"u\": true}' END::jsonb,
+                             CASE $2 % 3 WHEN 0 THEN NULL ELSE $2 % 2 = 0 END)",
+                )
+                .bind(&value)
+                .bind(rng.below(1000) as i64)
+                .execute(db.pool())
+                .await
+                .expect("types the bytes");
+            }
+        }
+        for _ in 0..rng.below(4) {
+            let kinds = ["related_to", "is_hash_of", "extracted_from", "delivered_to"];
+            sqlx::query(
+                "INSERT INTO analysis.relationships (root_id, observable_id, kind, target_type,
+                                                     target_value)
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+            )
+            .bind(root)
+            .bind(id)
+            .bind(kinds[rng.below(4) as usize])
+            .bind(["file", "fqdn"][rng.below(2) as usize])
+            .bind(format!("t{}", rng.below(3)))
+            .execute(db.pool())
+            .await
+            .expect("adds a relationship");
+        }
+        for (directive, source, by) in [
+            ("sandbox", "analyst", "user:1"),
+            ("sandbox", "module", "mod_a"),
+            ("sandbox", "analyst", "user:2"),
+            ("crawl", "unrecorded", ""),
+            ("crawl", "hunt", "hunt one"),
+        ] {
+            if rng.below(2) == 0 {
+                sqlx::query(
+                    "INSERT INTO analysis.directive_sources (root_id, observable_id, directive,
+                                                             source, added_by)
+                     VALUES ($1, $2, $3, $4, $5)",
+                )
+                .bind(root)
+                .bind(id)
+                .bind(directive)
+                .bind(source)
+                .bind(by)
+                .execute(db.pool())
+                .await
+                .expect("adds a directive's source");
+            }
+        }
+    }
+    // a second and third module adding some observables, each first in an order of its own
+    for (n, &id) in ids.iter().enumerate().skip(1) {
+        for module in ["mod_b", "mod_a"] {
+            if rng.below(2) == 0 {
+                let parent = ids[rng.below(n as u64) as usize];
+                add_result_adding(db, root, parent, module, &[id]).await;
+            }
+        }
+    }
+    // what the pre rules read of an observable's own row, and the rules that matched it before
+    sqlx::query(
+        "UPDATE analysis.observables
+         SET tags = CASE WHEN id % 3 = 1 THEN ARRAY['evil', 'tagged'] ELSE '{}' END,
+             display_type = CASE WHEN id % 4 = 0 THEN 'shown as ' || id END,
+             display_value = CASE WHEN id % 4 IN (0, 3) THEN 'value ' || id END,
+             time = CASE WHEN id % 5 = 0 THEN '2026-12-03 10:11:12.345+00'::timestamptz END,
+             ignored = id % 7 = 0
+         WHERE root_id = $1",
+    )
+    .bind(root)
+    .execute(db.pool())
+    .await
+    .expect("sets what the rules read");
+    for &id in ids.iter().step_by(3) {
+        sqlx::query(
+            "INSERT INTO analysis.results (root_id, observable_id, module, analysis_type,
+                                           schema_version, details)
+             VALUES ($1, $2, 'observable_modifier', 'observable_modifier_analysis', 1,
+                     jsonb_build_object('matched_rules',
+                                        jsonb_build_array(jsonb_build_object('name', 'r' || $2))))
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(root)
+        .bind(id)
+        .execute(db.pool())
+        .await
+        .expect("adds a modifier's result");
+    }
+    sqlx::query(
+        "UPDATE analysis.results SET details = jsonb_build_object('id', id, 'n', 1.50, 'm', module)
+         WHERE root_id = $1 AND id % 3 <> 0 AND module <> 'observable_modifier'",
+    )
+    .bind(root)
+    .execute(db.pool())
+    .await
+    .expect("sets the results' details");
+}
+
+/// Over varied roots, the declarations' facts read in one statement are what the six statements
+/// read before (B2), for every observable at once, some of them and one at a time, and an id the
+/// root doesn't hold, whatever the declarations need.
+#[tokio::test]
+async fn the_declarations_facts_are_what_they_were() {
+    use ace_core::takes::Needs;
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let needs = [
+        Needs::default(),
+        Needs {
+            added_by: true,
+            directive_sources: true,
+            results: vec!["mod_a".to_owned()],
+            ..Needs::default()
+        },
+        Needs {
+            added_by: true,
+            results: vec![
+                TYPE_STEP.to_owned(),
+                "mod_b".to_owned(),
+                "absent".to_owned(),
+            ],
+            ..Needs::default()
+        },
+    ];
+    let (mut files, mut typed, mut related, mut sourced, mut added_by, mut detailed) =
+        (0, 0, 0, 0, 0, 0);
+    for seed in 0..30 {
+        let (root, ids) = varied_root(db, seed).await;
+        with_facts(db, root, &ids, seed).await;
+        let mut sets: Vec<Vec<ObservableId>> = vec![
+            ids.iter().map(|&id| ObservableId(id)).collect(),
+            ids.iter().step_by(3).map(|&id| ObservableId(id)).collect(),
+            vec![ObservableId(-1)],
+        ];
+        sets.extend(ids.iter().take(5).map(|&id| vec![ObservableId(id)]));
+        for (n, needs) in needs.iter().enumerate() {
+            for set in &sets {
+                let mut tx = db.begin().await.expect("begins");
+                let before = held_before(&mut tx, root, set, needs).await;
+                let now = ace_core::takes::held(&mut tx, root, set, needs)
+                    .await
+                    .expect("reads");
+                tx.rollback().await.expect("rolls back");
+                assert_eq!(
+                    format!("{now:#?}"),
+                    format!("{before:#?}"),
+                    "seed {seed}, needs {n}, observables {set:?}"
+                );
+                for held in now.values() {
+                    files += usize::from(held.file.is_some());
+                    typed += usize::from(held.file.as_ref().is_some_and(|f| f.facts.is_some()));
+                    related += held.relationships.len();
+                    sourced += held.directive_sources.len();
+                    added_by += held.added_by.len();
+                    detailed += held.results.len();
+                }
+            }
+        }
+    }
+    // the roots gave every fact often enough to compare it
+    for (fact, count) in [
+        ("files", files),
+        ("typed files", typed),
+        ("relationships", related),
+        ("directive sources", sourced),
+        ("modules that added", added_by),
+        ("results", detailed),
+    ] {
+        assert!(count > 50, "{count} {fact}");
+    }
+}
+
+/// Makes every fourth of `ids` a file with a type, as the type step leaves one: two paths in the
+/// root, its bytes in the store with a size and a type, and `type_result` set, so ace3's file_type
+/// result is built for it.
+async fn make_files(db: &ace_core::db::Db, root: Uuid, ids: &[i64]) {
+    let files: Vec<i64> = ids.iter().copied().step_by(4).collect();
+    sqlx::query(
+        "WITH files AS (
+             UPDATE analysis.observables
+             SET type = 'file', value = encode(sha256(id::text::bytea), 'hex'), type_result = true
+             WHERE root_id = $1 AND id = ANY($2)
+             RETURNING id, value),
+         paths AS (
+             INSERT INTO analysis.files (root_id, observable_id, path, depth, analyzed)
+             SELECT $1, id, 'f/' || id || '/' || p, 1, p = 0 FROM files, generate_series(0, 1) p),
+         objects AS (
+             INSERT INTO store.objects (pool, sha256, size)
+             SELECT $3, value, 100 FROM files)
+         INSERT INTO store.file_types (sha256, description, mime, is_ole_file, is_rtf_file,
+                                       has_pdf_marker, is_pe_file, is_zip_file, is_jar_file,
+                                       is_x509, is_lnk_file, is_email_file, tests, javascript)
+         SELECT value, 'data', 'text/plain', false, false, false, false, false, false, false,
+                false, false, '{}', NULL
+         FROM files",
+    )
+    .bind(root)
+    .bind(&files)
+    .bind(ace_core::bucket::ALERT_FILES)
+    .execute(db.pool())
+    .await
+    .expect("makes files");
+}
+
+/// The rows `takes::held` reads for 20 observables with every fact, a fourth of them files with
+/// types, after `more` observables with the same facts in id order, the root newer than the
+/// statistics.
+async fn held_reads(more: i64) -> i64 {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    analyzed_beside_others(db).await;
+    // the store holds other roots' files, as a running database's does, and its statistics say so:
+    // it is shared by every root, and while it looks nearly empty the planner reads the pool whole,
+    // once a statement, under a custom plan and a generic one alike
+    sqlx::query(
+        "WITH stored AS (
+             INSERT INTO store.objects (pool, sha256, size)
+             SELECT $1, encode(sha256(('other' || g)::bytea), 'hex'), 100
+             FROM generate_series(1, 5000) g
+             RETURNING sha256)
+         INSERT INTO store.file_types (sha256, description, mime, is_ole_file, is_rtf_file,
+                                       has_pdf_marker, is_pe_file, is_zip_file, is_jar_file,
+                                       is_x509, is_lnk_file, is_email_file)
+         SELECT sha256, 'data', 'text/plain', false, false, false, false, false, false, false,
+                false, false
+         FROM stored",
+    )
+    .bind(ace_core::bucket::ALERT_FILES)
+    .execute(db.pool())
+    .await
+    .expect("stores other files");
+    sqlx::query("ANALYZE store.objects, store.file_types")
+        .execute(db.pool())
+        .await
+        .expect("analyzes the store");
+    let root = new_root(db).await;
+    let mut ids = Vec::new();
+    for n in [more, 20] {
+        ids = add(db, root, n, 1, &["mod_a", "mod_b"], "done", true).await;
+        make_files(db, root, &ids).await;
+        for &id in &ids {
+            add_result_adding(db, root, id, "mod_a", &[id]).await;
+        }
+        sqlx::query(
+            "INSERT INTO analysis.relationships (root_id, observable_id, kind, target_type,
+                                                 target_value)
+             SELECT $1, o, k, 'fqdn', 'x' FROM unnest($2::bigint[]) o,
+                    unnest(ARRAY['related_to', 'is_hash_of']) k",
+        )
+        .bind(root)
+        .bind(&ids)
+        .execute(db.pool())
+        .await
+        .expect("adds relationships");
+        sqlx::query(
+            "INSERT INTO analysis.directive_sources (root_id, observable_id, directive, source,
+                                                     added_by)
+             SELECT $1, o, 'sandbox', 'analyst', 'user:1' FROM unnest($2::bigint[]) o",
+        )
+        .bind(root)
+        .bind(&ids)
+        .execute(db.pool())
+        .await
+        .expect("adds directive sources");
+    }
+    let observables: Vec<ObservableId> = ids.iter().map(|&id| ObservableId(id)).collect();
+    let needs = ace_core::takes::Needs {
+        added_by: true,
+        directive_sources: true,
+        results: vec![TYPE_STEP.to_owned(), "mod_a".to_owned()],
+        ..Default::default()
+    };
+    reads(&test_db, async |tx| {
+        let held = ace_core::takes::held(tx, root, &observables, &needs)
+            .await
+            .expect("reads");
+        assert!(held.values().all(|h| h.relationships.len() == 2
+            && h.added_by == ["mod_a"]
+            && h.directive_sources.len() == 1
+            && h.results.contains_key("mod_a")));
+        // the files' facts were read: the analyzed path, the size, the type and ace3's result
+        let files: Vec<_> = held
+            .values()
+            .filter_map(|h| h.file.as_ref().map(|file| (file, h)))
+            .collect();
+        assert_eq!(files.len(), 5, "a fourth of the 20 are files");
+        for (file, h) in files {
+            assert!(
+                file.path.ends_with("/0"),
+                "the analyzed path: {}",
+                file.path
+            );
+            assert_eq!(file.size, Some(100));
+            assert_eq!(
+                file.facts.as_ref().map(|facts| facts.mime.as_str()),
+                Some("text/plain")
+            );
+            assert!(h.results.contains_key(TYPE_STEP), "ace3's file_type result");
+        }
+    })
+    .await
+}
+
+/// The declarations' facts of some observables read the same rows however many observables, results,
+/// additions, relationships, directive sources and files the root has elsewhere: each fact is looked
+/// up by its observable, so nothing is read again for each observable. `takes::held` plans its
+/// statement generically whatever the session's mode (here a custom plan), and the generic plan reads
+/// the observables themselves by their ids, where a custom plan for a root the statistics don't hold
+/// read the root's every observable once (1,020 rows of `analysis.observables` for 20 with 1,000
+/// more), as the six statements before issue #32 did.
+#[tokio::test]
+async fn the_declarations_facts_read_the_same_rows_however_large_the_root() {
+    const MORE: i64 = 1000;
+    const PLANS: i64 = 10;
+    let small = held_reads(0).await;
+    let large = held_reads(MORE).await;
+    assert!(small > 0, "it read something: {small}");
+    assert!(
+        large <= small + PLANS,
+        "rows read, on the root and with {MORE} more observables: {small}, {large}"
+    );
+}
+
+/// Over varied roots, the observables a part of the tree reads for the `pre` rules, in the statement
+/// that reads the root's head too (B3), are the nodes the whole tree's read makes of them: their
+/// rows, the rules that matched them, their tasks with no result and their paths and YARA meta tags,
+/// for every observable at once and for some.
+#[tokio::test]
+async fn a_parts_observables_are_the_whole_trees() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (mut paths, mut no_analysis, mut matched, mut shown) = (0, 0, 0, 0);
+    for seed in 0..30 {
+        let (root, ids) = varied_root(db, seed).await;
+        with_facts(db, root, &ids, seed).await;
+        sqlx::query(
+            "UPDATE analysis.roots SET observables_added = 0, results_added = 0 WHERE id = $1",
+        )
+        .bind(root)
+        .execute(db.pool())
+        .await
+        .expect("counts the root");
+        for set in [
+            ids.clone(),
+            ids.iter().step_by(3).copied().collect::<Vec<i64>>(),
+        ] {
+            let mut tx = db.begin().await.expect("begins");
+            let (part, whole) = ace_core::hooks::nodes_read_both_ways(&mut tx, root, &set)
+                .await
+                .expect("reads");
+            tx.rollback().await.expect("rolls back");
+            assert_eq!(part.len(), set.len(), "seed {seed}");
+            assert_eq!(
+                format!("{part:#?}"),
+                format!("{whole:#?}"),
+                "seed {seed}, observables {set:?}"
+            );
+            for node in &part {
+                paths += usize::from(node.paths.len() > 1);
+                no_analysis += node.no_analysis.len();
+                matched += node.matched.len();
+                shown += usize::from(node.display_type.is_some() || node.time.is_some());
+            }
+        }
+    }
+    for (what, count) in [
+        ("files with more than one path", paths),
+        ("tasks with no result", no_analysis),
+        ("rules matched", matched),
+        ("display types and times", shown),
+    ] {
+        assert!(count > 20, "{count} {what}");
+    }
+}
+
+/// The declarations' facts are read with a generic plan, made once a connection and kept, not a
+/// custom plan made at every call, and the transaction's plan cache mode is given back after.
+#[tokio::test]
+async fn the_declarations_facts_are_read_with_a_generic_plan() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let root = new_root(db).await;
+    let ids = add(db, root, 3, 1, &["mod_a"], "done", true).await;
+    let observables: Vec<ObservableId> = ids.iter().map(|&id| ObservableId(id)).collect();
+    let needs = ace_core::takes::Needs {
+        added_by: true,
+        results: vec!["mod_a".to_owned()],
+        ..Default::default()
+    };
+    let fresh = ace_core::db::Db::connect(test_db.config())
+        .await
+        .expect("connects");
+    let mut tx = fresh.begin().await.expect("begins");
+    sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
+        .execute(tx.conn())
+        .await
+        .expect("sets");
+    for _ in 0..3 {
+        ace_core::takes::held(&mut tx, root, &observables, &needs)
+            .await
+            .expect("reads");
+    }
+    let mode: String = sqlx::query_scalar("SELECT current_setting('plan_cache_mode')")
+        .fetch_one(tx.conn())
+        .await
+        .expect("reads the mode");
+    assert_eq!(mode, "force_custom_plan", "the mode is given back");
+    let plans: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT generic_plans, custom_plans FROM pg_prepared_statements
+         WHERE statement LIKE '%(o.redirection_type IS NOT NULL)%'
+           AND statement NOT LIKE '%pg_prepared_statements%'",
+    )
+    .fetch_all(tx.conn())
+    .await
+    .expect("reads the plans");
+    assert_eq!(plans, [(3, 0)], "three runs, each with the generic plan");
 }

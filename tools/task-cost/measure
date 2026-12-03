@@ -44,7 +44,9 @@ run with a failed or absent sample or a task not done. --jobs J has `ace compare
 once.
 
 For #27 (docs/measurements/task-cost.md, *The core's end handling at 8 slots*): --statements loads
-pg_stat_statements and keeps each run's statements (and pg_stat_lock on PostgreSQL 19), --locks
+pg_stat_statements and keeps each run's statements (and pg_stat_lock on PostgreSQL 19), with their
+planning counted (`track_planning`, since #32's B2: a custom plan is made at every call, and
+execution times alone leave it out), --locks
 samples pg_stat_activity each 5 ms and the locks not granted each 50 ms during each run, and
 --pg-set sets a server variable for the collection and resets it when the collection ends. The instrumented core's `marks` on its end
 event split the end's handling into its `end: ...` lines.
@@ -195,15 +197,23 @@ def stop_samplers(run, samplers):
                              + " / ".join(errors[:3]) + f"; see {path.with_suffix('.err')}")
 
 
+# what --statements sets in the stack's Postgres, which a later collection keeps
+STATEMENT_SETTINGS = ["shared_preload_libraries", "pg_stat_statements.track_planning"]
+
+
 def load_statements(run):
-    """pg_stat_statements loaded in the stack's Postgres, which restarts it the first time; the core
-    and the pools are recreated after this anyway."""
+    """pg_stat_statements loaded in the stack's Postgres, which restarts it the first time, counting
+    each statement's planning as well as its execution (`track_planning`; a custom plan is made at
+    every call, which execution times alone leave out); the core and the pools are recreated after
+    this anyway."""
     loaded = run.sql("SHOW shared_preload_libraries")
     if not loaded or "pg_stat_statements" not in loaded[0][0]:
         run.sql("ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'")
         run.compose("restart", "postgres")
         run.compose("up", "-d", "--wait", "postgres")
     run.sql("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+    run.sql("ALTER SYSTEM SET pg_stat_statements.track_planning = on")
+    run.sql("SELECT pg_reload_conf()")
 
 
 def server_version(run):
@@ -219,10 +229,11 @@ def reset_statistics(run, version):
 def save_statistics(run, version, report):
     rows = run.sql(
         r"""SELECT calls, total_exec_time, mean_exec_time, stddev_exec_time, min_exec_time,
-                   max_exec_time, rows, regexp_replace(left(query, 300), '\s+', ' ', 'g')
+                   max_exec_time, rows, regexp_replace(left(query, 300), '\s+', ' ', 'g'),
+                   plans, total_plan_time
             FROM pg_stat_statements WHERE query NOT LIKE '%pg_stat_%' AND dbid =
                  (SELECT oid FROM pg_database WHERE datname = current_database())
-            ORDER BY total_exec_time DESC LIMIT 300"""
+            ORDER BY total_exec_time + COALESCE(total_plan_time, 0) DESC LIMIT 300"""
     )
     (report / "statements.tsv").write_text("\n".join("\t".join(r) for r in rows) + "\n")
     if version >= 190000:
@@ -265,7 +276,7 @@ def collect(args, out):
     version = server_version(run)
     # what ALTER SYSTEM set before this collection, which it would otherwise inherit unseen
     inherited = {name: value for name, value in server_settings(run).items()
-                 if name != "shared_preload_libraries"}
+                 if name not in STATEMENT_SETTINGS}
     if inherited:
         print("task-cost: WARNING: the stack's Postgres has settings an earlier ALTER SYSTEM made, "
               "which this collection runs with: "
@@ -1019,53 +1030,82 @@ def statement_key(query):
     return key[:150]
 
 
+def statement_rows(run_dir):
+    """A run's statements.tsv rows as (calls, total exec ms, sd, max, query, plans, total plan ms).
+    A run kept before planning was counted (8 columns) has no planning, given as None."""
+    for line in (run_dir / "statements.tsv").read_text().splitlines():
+        f = line.split("\t")
+        if len(f) == 8:
+            calls, total, _, dev, _, high, _, query = f
+            plans, planned = None, None
+        elif len(f) == 10:
+            calls, total, _, dev, _, high, _, query, plans, planned = f
+            plans, planned = int(plans), float(planned)
+        else:
+            continue
+        yield int(calls), float(total), float(dev), float(high), query, plans, planned
+
+
 def analyze_statements(runs):
     have = [r for r in runs if (r / "statements.tsv").exists()]
     if not have:
         return
     print("\n== statements by total time a run (pg_stat_statements): calls, total ms, mean ms "
-          "(each a median over the runs, with the range of the total)")
+          "(each a median over the runs, with the range of the total); with planning counted "
+          "(track_planning), the total is execution and planning, and the means are given apart")
     by_query = {}
+    sums = []
     for run_dir in have:
         # one row a statement's text a run: the same text can have more than one entry (another
         # user, or run nested in a function), summed here
         this_run = {}
-        for line in (run_dir / "statements.tsv").read_text().splitlines():
-            f = line.split("\t")
-            if len(f) != 8:
-                continue
-            calls, total, mean, dev, low, high, rows, query = f
+        executed, planned_all, counted = 0.0, 0.0, True
+        for calls, total, dev, high, query, plans, planned in statement_rows(run_dir):
+            executed += total
+            if planned is None:
+                counted = False
+            else:
+                planned_all += planned
             # pg_stat_statements keeps the text of a statement's first run after a reset, whose
             # constants it may have made parameters or not, so the text is keyed with neither
             query = statement_key(query)
-            c, t, d, h = this_run.get(query, (0, 0.0, 0.0, 0.0))
-            this_run[query] = (c + int(calls), t + float(total), max(d, float(dev)),
-                               max(h, float(high)))
-        for query, (calls, total, dev, high) in this_run.items():
+            c, t, d, h, p = this_run.get(query, (0, 0.0, 0.0, 0.0, None))
+            if planned is not None:
+                p = (p or 0.0) + planned
+            this_run[query] = (c + calls, t + total, max(d, dev), max(h, high), p)
+        sums.append((run_dir.name, executed, planned_all if counted else None))
+        for query, (calls, total, dev, high, planned) in this_run.items():
             by_query.setdefault(query, []).append(
-                (calls, total, total / calls if calls else 0.0, dev, high))
+                (calls, total + (planned or 0.0), total / calls if calls else 0.0, dev, high,
+                 planned / calls if planned is not None and calls else None))
+    print("  every statement, each run: " + "; ".join(
+        f"{name} execution {executed:.0f} ms"
+        + (f", planning {planned:.0f} ms" if planned is not None else ", planning not counted")
+        for name, executed, planned in sums))
     rows = []
     for query, values in by_query.items():
         totals = [v[1] for v in values] + [0.0] * (len(have) - len(values))
+        plans = [v[5] for v in values if v[5] is not None]
         rows.append((statistics.median(totals), min(totals), max(totals),
                      statistics.median([v[0] for v in values]),
                      statistics.median([v[2] for v in values]),
                      statistics.median([v[3] for v in values]),
-                     max(v[4] for v in values), query))
+                     max(v[4] for v in values),
+                     statistics.median(plans) if plans else None, query))
     rows.sort(key=lambda r: -r[0])
-    for total, low, high, calls, mean, dev, top, query in rows[:30]:
-        print(f"  {calls:7.0f} {total:9.1f} ({low:.0f} to {high:.0f}) mean {mean:7.3f} sd {dev:7.3f} "
-              f"max {top:8.2f}  {query[:130]}")
+    for total, low, high, calls, mean, dev, top, plan, query in rows[:30]:
+        planned = f" plan {plan:6.3f}" if plan is not None else ""
+        print(f"  {calls:7.0f} {total:9.1f} ({low:.0f} to {high:.0f}) mean {mean:7.3f}{planned} "
+              f"sd {dev:7.3f} max {top:8.2f}  {query[:130]}")
     print("\n== statements whose plan was seen to change, each run's calls and mean ms")
     for label, pattern in WATCHED:
         cells = []
         for run_dir in have:
             calls, total = 0, 0.0
-            for line in (run_dir / "statements.tsv").read_text().splitlines():
-                f = line.split("\t")
-                if len(f) == 8 and re.search(pattern, f[7]):
-                    calls += int(f[0])
-                    total += float(f[1])
+            for c, t, _, _, query, _, _ in statement_rows(run_dir):
+                if re.search(pattern, query):
+                    calls += c
+                    total += t
             cells.append(f"{run_dir.name} {calls} x {total / calls:.2f}" if calls else
                          f"{run_dir.name} -")
         print(f"  {label}: " + ", ".join(cells))

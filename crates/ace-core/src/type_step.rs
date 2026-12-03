@@ -75,7 +75,29 @@ macro_rules! facts_from_row {
             javascript: $row.javascript,
         }
     };
+    // a row of an outer join, whose columns are all nullable: None where the bytes have no row,
+    // and every column but `tests` and `javascript` is there when they have one
+    (nullable $row:expr) => {
+        (|| {
+            Some(TypeFacts {
+                description: $row.description?,
+                mime: $row.mime?,
+                is_ole_file: $row.is_ole_file?,
+                is_rtf_file: $row.is_rtf_file?,
+                has_pdf_marker: $row.has_pdf_marker?,
+                is_pe_file: $row.is_pe_file?,
+                is_zip_file: $row.is_zip_file?,
+                is_jar_file: $row.is_jar_file?,
+                is_x509: $row.is_x509?,
+                is_lnk_file: $row.is_lnk_file?,
+                is_email_file: $row.is_email_file?,
+                tests: $row.tests.map(|tests| tests.0).unwrap_or_default(),
+                javascript: $row.javascript,
+            })
+        })()
+    };
 }
+pub(crate) use facts_from_row;
 
 /// Keeps what the type step found in a file's bytes. The same bytes typed again replace what was
 /// kept, but a JavaScript check the new run didn't make keeps the old one's answer.
