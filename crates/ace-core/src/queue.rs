@@ -234,7 +234,7 @@ async fn lock_root_in_pass(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>, Q
 }
 
 /// A task's root as its end locked it: the root, its pass when the lock was taken, and whether the
-/// task had a scan still queued or running to stop (`Worker::finish_locked`).
+/// task had a scan still queued or running to stop (`Worker::finish_storing`).
 #[derive(Debug, Clone, Copy)]
 pub struct LockedRoot {
     pub root: Uuid,
@@ -449,18 +449,6 @@ async fn queue_hooks(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<TaskId>, Queu
         begin_pass(tx, root).await?;
     }
     Ok(id)
-}
-
-/// Marks a task that just ended done as incomplete (PLAN.md decision 34): it runs again once its
-/// observable has changed since its claim, or on the root's next pass.
-pub async fn mark_incomplete(tx: &mut Tx<'_>, task: TaskId) -> Result<(), DbError> {
-    sqlx::query!(
-        "UPDATE queue.tasks SET incomplete = true WHERE id = $1 AND state = 'done'",
-        task as TaskId,
-    )
-    .execute(tx.conn())
-    .await?;
-    Ok(())
 }
 
 /// Queues again a task that ended incomplete, as ace3's engine runs a module again on an analysis
@@ -1364,10 +1352,8 @@ impl Worker {
         self.finish_locked(tx, task, &locked, state, error).await
     }
 
-    /// `finish_ended` for a caller that has locked the task's root already and read, in its lock's
-    /// statement, the root's pass and whether the task has a scan to stop (issue #32): a result's
-    /// landing (`Orchestrator::land_ending`).
-    pub async fn finish_locked(
+    /// `finish_ended`'s end of the task, once its root is locked.
+    async fn finish_locked(
         &self,
         tx: &mut Tx<'_>,
         task: TaskId,
@@ -1375,16 +1361,12 @@ impl Worker {
         state: TaskState,
         error: Option<&str>,
     ) -> Result<Finished, QueueError> {
-        let (root, pass) = (locked.root, locked.pass);
-        // a task that ends while its scan still runs doesn't wait for it (PLAN.md 7.7); a task with
-        // none, nearly every one, sends nothing for it. It rolls back with the end if the lease was
-        // lost.
-        if locked.scanning {
-            crate::scans::cancel_for_task(tx, task).await?;
-        }
+        self.stop_scan(tx, task, locked).await?;
         // the run that ends here is added to the task's runs in this pass (`crate::metrics`): from
-        // its claim to now(), this transaction's start, by the database's clock at both ends
-        let finished = sqlx::query!(
+        // its claim to now(), this transaction's start, by the database's clock at both ends. A
+        // task's end with a result sets the same in its own statement (`finish_storing`): change
+        // them together.
+        let ended = sqlx::query!(
             "UPDATE queue.tasks
              SET state = $3, error = $4, lease_owner = NULL, lease_expires_at = NULL,
                  updated_at = now(), incomplete = false,
@@ -1401,36 +1383,157 @@ impl Worker {
             self.name,
             state as TaskState,
             error,
-            pass,
+            locked.pass,
             self.cost.analyze_seconds,
             self.cost.cpu_seconds,
         )
         .fetch_optional(tx.conn())
-        .await?;
-        let Some(finished) = finished else {
-            return Err(QueueError::LeaseLost(task));
+        .await?
+        .ok_or(QueueError::LeaseLost(task))?;
+        let finished = Finished {
+            root: locked.root,
+            module: ended.module,
+            observable: ObservableId(ended.observable_id),
         };
         // the audit of the modules' declarations: a task one declined that fails (`crate::takes`)
         if state == TaskState::Failed
-            && let Some(declined) = &finished.declined
+            && let Some(declined) = &ended.declined
         {
             crate::takes::report_lost(task, &finished.module, declined, "failed");
         }
-        // a type step that ended lets the file's other tasks be queued, done or failed alike
+        self.after_end(tx, &finished, state).await?;
+        Ok(finished)
+    }
+
+    /// `finish_locked` for a task that ends done with a result, which this stores
+    /// (`tree::store_result`) in the same statement as the end, `incomplete` or not (PLAN.md
+    /// decision 34), where three were sent (issue #32, C1). The result is inserted from the row the
+    /// end updated, so with the lease lost neither is written, and the caller gets `LeaseLost` and
+    /// rolls back. The tables' triggers fire as for the statements apart: the task's notifies only
+    /// a task left claimable, and the result's notify and count its observable's change, after the
+    /// statement, and neither reads the other's table. The `incomplete` mark updated the row again
+    /// on its own, in a column no trigger watches.
+    pub async fn finish_storing(
+        &self,
+        tx: &mut Tx<'_>,
+        task: TaskId,
+        locked: &LockedRoot,
+        incomplete: bool,
+        result: &crate::tree::ResultColumns<'_>,
+    ) -> Result<Stored, QueueError> {
+        self.stop_scan(tx, task, locked).await?;
+        // the UPDATE is `finish_locked`'s with `incomplete` set, and the INSERT `store_result`'s
+        // with the task's root, observable and module: change them together
+        let row = sqlx::query!(
+            r#"WITH ended AS (
+                   UPDATE queue.tasks
+                   SET state = 'done', error = NULL, lease_owner = NULL, lease_expires_at = NULL,
+                       updated_at = now(), incomplete = $5,
+                       run_seconds = CASE WHEN run_pass = $3 THEN run_seconds ELSE 0 END
+                           + GREATEST(COALESCE(EXTRACT(EPOCH FROM now() - claimed_at)::float8, 0),
+                                      0),
+                       runs = CASE WHEN run_pass = $3 THEN runs ELSE 0 END + 1,
+                       analyze_seconds = queue.add_known(
+                           CASE WHEN run_pass = $3 THEN analyze_seconds END, $4),
+                       cpu_seconds = queue.add_known(
+                           CASE WHEN run_pass = $3 THEN cpu_seconds END, $6),
+                       run_pass = $3
+                   WHERE id = $1 AND lease_owner = $2 AND state = 'running'
+                   RETURNING root_id, observable_id, module, declined
+               ), stored AS (
+                   INSERT INTO analysis.results AS r
+                       (root_id, observable_id, module, analysis_type, schema_version, details,
+                        summary, tags, error, cached_at, pivot_links)
+                   SELECT root_id, observable_id, module, $7::text, $8::int4, $9::jsonb, $10::text,
+                          $11::text[], $12::text, $13::timestamptz, $14::jsonb
+                   FROM ended
+                   ON CONFLICT (root_id, observable_id, module) DO UPDATE
+                       SET analysis_type = EXCLUDED.analysis_type,
+                           schema_version = EXCLUDED.schema_version,
+                           details = EXCLUDED.details, summary = EXCLUDED.summary,
+                           tags = EXCLUDED.tags, error = EXCLUDED.error,
+                           cached_at = EXCLUDED.cached_at, pivot_links = EXCLUDED.pivot_links
+                   RETURNING id, (xmax <> 0) AS replaced
+               )
+               SELECT e.module AS "module!", e.declined, e.observable_id AS "observable_id!",
+                      s.id AS "result!: crate::tree::ResultId", s.replaced AS "replaced!"
+               FROM ended e, stored s"#,
+            task as TaskId,
+            self.name,
+            locked.pass,
+            self.cost.analyze_seconds,
+            incomplete,
+            self.cost.cpu_seconds,
+            result.analysis_type,
+            result.schema_version,
+            result.details,
+            result.summary,
+            result.tags,
+            result.error,
+            result.cached_at,
+            result.pivot_links,
+        )
+        .fetch_optional(tx.conn())
+        .await?
+        .ok_or(QueueError::LeaseLost(task))?;
+        let finished = Finished {
+            root: locked.root,
+            module: row.module,
+            observable: ObservableId(row.observable_id),
+        };
+        // a type step's result lands apart (`Api::land_type`) and is never kept, so it doesn't come
+        // here; were it to, its end would queue the file's tasks after its result, not before
+        self.after_end(tx, &finished, TaskState::Done).await?;
+        Ok(Stored {
+            declined: row.declined,
+            result: row.result,
+            replaced: row.replaced,
+        })
+    }
+
+    /// Stops the task's scan, when it has one still queued or running (`LockedRoot::scanning`): a
+    /// task that ends while its scan still runs doesn't wait for it (PLAN.md 7.7); a task with none,
+    /// nearly every one, sends nothing for it. It rolls back with the end if the lease was lost.
+    async fn stop_scan(
+        &self,
+        tx: &mut Tx<'_>,
+        task: TaskId,
+        locked: &LockedRoot,
+    ) -> Result<(), QueueError> {
+        if locked.scanning {
+            crate::scans::cancel_for_task(tx, task).await?;
+        }
+        Ok(())
+    }
+
+    /// What follows a task's end in its transaction: a type step that ended lets the file's other
+    /// tasks be queued, done or failed alike.
+    async fn after_end(
+        &self,
+        tx: &mut Tx<'_>,
+        finished: &Finished,
+        state: TaskState,
+    ) -> Result<(), QueueError> {
         if finished.module == TYPE_STEP
             && matches!(state, TaskState::Done | TaskState::Failed)
             && let Some(ended) = &self.ended
         {
             ended
-                .type_step(tx, root, ObservableId(finished.observable_id))
+                .type_step(tx, finished.root, finished.observable)
                 .await?;
         }
-        Ok(Finished {
-            root,
-            module: finished.module,
-            observable: ObservableId(finished.observable_id),
-        })
+        Ok(())
     }
+}
+
+/// A task that ended done with its result stored in the same statement (`Worker::finish_storing`).
+#[derive(Debug, Clone)]
+pub struct Stored {
+    /// The task's mark, when a module's declaration declined it (`crate::takes`).
+    pub declined: Option<String>,
+    pub result: crate::tree::ResultId,
+    /// Whether it replaced the result of an earlier run that ended incomplete.
+    pub replaced: bool,
 }
 
 /// The channel the queue's trigger notifies when a task becomes claimable. The payload is the

@@ -4297,6 +4297,56 @@ async fn the_audit_queues_every_task_and_reports_a_declined_one_that_stored_a_re
     assert_eq!(report[0].ended, "result");
 }
 
+/// The audit reports a marked task that stores a result as it lands, at ERROR under `ace_takes`,
+/// from the mark its end's statement returns: the landing reads the mark no more (issue #32, C1).
+#[tokio::test]
+async fn the_audit_reports_a_marked_task_that_stores_a_result_from_its_end() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let orchestrator = declaring_orchestrator(ace_core::takes::TakesMode::Audit);
+    late_facts(&test_db, &orchestrator).await;
+    let worker = worker(
+        &test_db,
+        "namer",
+        &["test_takes_name"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let mut task = worker.claim().await.expect("claims").expect("a task");
+    while task.observable.value != "c1".repeat(32) {
+        worker.complete(task.id).await.expect("ends");
+        task = worker.claim().await.expect("claims").expect("a task");
+    }
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    orchestrator
+        .land_result(
+            &mut tx,
+            &worker,
+            &task,
+            &result(json!({"analysis_type": "test_stub", "schema_version": 1,
+                           "details": {"note": ""}})),
+        )
+        .await
+        .expect("lands");
+    tx.commit().await.expect("commits");
+    let text = logs.text();
+    drop(logs);
+    let report = text
+        .lines()
+        .find(|line| line.contains("the declaration would lose that"))
+        .unwrap_or_else(|| panic!("no report in {text}"));
+    assert!(report.contains("ERROR"), "{report}");
+    assert!(report.contains("ace_takes"), "{report}");
+    assert!(report.contains(&format!("task={}", task.id)), "{report}");
+    assert!(report.contains("declined=\"not named .dmg\""), "{report}");
+    assert!(report.contains("ended=\"stored a result\""), "{report}");
+    assert!(
+        !text.contains("SELECT declined FROM queue.tasks"),
+        "the mark is read again: {text}"
+    );
+}
+
 /// A file's type step and modules that read its type (PLAN.md decision 25): `file_type`'s
 /// stand-in, which writes `TypeFacts`, a module that takes PDFs, one that takes `.dmg` names, one
 /// that takes everything, and one that depends on file_type and reads ace3's result.
@@ -5006,40 +5056,9 @@ mod cached {
         }
     }
 
-    /// Keyed on the `newly-registered` read's answer, as the newly registered domains module is.
-    pub struct CachedNrd;
-
-    impl Module for CachedNrd {
-        const NAME: &'static str = "test_cached_nrd";
-        const INPUTS: &'static [ObservableKind] = &[ObservableKind::Fqdn];
-        const READS: &'static [ace_sdk::reads::Read] =
-            &[<ace_sdk::reads::NewlyRegistered as ace_sdk::reads::ReadKind>::READ];
-        const CACHE: Option<Cache> = Some(Cache {
-            reads: &[<ace_sdk::reads::NewlyRegistered as ace_sdk::reads::ReadKind>::READ],
-            ..Cache::new(1, Duration::from_secs(86_400))
-        });
-        type Output = QrCodeAnalysis;
-        type Settings = ();
-
-        fn init(_: &()) -> Result<Self, ModuleError> {
-            Ok(CachedNrd)
-        }
-    }
-
-    impl Lookup for CachedNrd {
-        const TCP_PORTS: &'static [u16] = &[];
-
-        async fn analyze(
-            &self,
-            _: &TaskContext<()>,
-        ) -> Result<Outcome<QrCodeAnalysis>, ModuleError> {
-            Ok(Outcome::Skipped("a stub".to_owned()))
-        }
-    }
-
     pub const LOOKUP: Manifest = Manifest::lookup::<CachedLookup>();
     pub const FILES: Manifest = Manifest::parser::<CachedFiles>();
-    pub const NRD: Manifest = Manifest::lookup::<CachedNrd>();
+    pub const NRD: Manifest = Manifest::lookup::<crate::common::stubs::CachedNrd>();
 }
 
 fn cache_orchestrator(settings: Option<serde_json::Value>) -> Orchestrator {

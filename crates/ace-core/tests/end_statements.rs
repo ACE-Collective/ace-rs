@@ -127,11 +127,12 @@ async fn started(test_db: &TestDb, orchestrator: &Orchestrator) -> (Uuid, Vec<Ta
 }
 
 /// A landing of a result that adds nothing, on an FQDN, in a pass whose hooks are marked due
-/// already, and that the analysis cache doesn't keep: under the root's lock it sends the task's end,
-/// the result, the root's counts, eligibility's reads and the completion check, and nothing else. HEAD sent 16 here: the task's
-/// root and scans looked up, the root locked again for its pass, the two updates of an empty
-/// addition, the analyzed observable's depth, the hooks' mark, the two reads of kept types for
-/// files, and the completion check's two statements.
+/// already, and that the analysis cache doesn't keep: under the root's lock it sends the task's end
+/// with its result, the root's counts, eligibility's reads and the completion check, and nothing
+/// else. `7653c709` sent 16 here: the task's root and scans looked up, the root locked again for its
+/// pass, the task's end and the result apart, the two updates of an empty addition, the analyzed
+/// observable's depth, the hooks' mark, the two reads of kept types for files, and the completion
+/// check's two statements; `87327bf7` sent 7, with the end and the result apart (C1).
 #[tokio::test(flavor = "current_thread")]
 async fn a_landing_that_adds_nothing_sends_only_what_changes_or_decides_something() {
     let test_db = TestDb::new().await;
@@ -166,8 +167,7 @@ async fn a_landing_that_adds_nothing_sends_only_what_changes_or_decides_somethin
     let sent = under_the_lock(&logs.text());
     drop(logs);
     let expected = [
-        "UPDATE queue.tasks SET state = $3, error = $4, lease_owner = ",
-        "INSERT INTO analysis.results AS r (root_id, observable_id, mo",
+        "WITH ended AS ( UPDATE queue.tasks SET state = 'done', error ",
         "UPDATE analysis.roots SET observables_added = observables_add",
         "SELECT id AS \"id: ObservableId\", type AS kind, value, directi",
         "SELECT observable_id AS \"observable_id: ObservableId\", module",
@@ -379,6 +379,330 @@ async fn a_declined_end_sends_two_statements_under_the_lock() {
         ),
         "{sent:#?}"
     );
+}
+
+/// C1: an incomplete landing marks its task incomplete in the end's statement, which stores the
+/// result too. `87327bf7` sent the end, the mark and the result as three statements.
+#[tokio::test(flavor = "current_thread")]
+async fn an_incomplete_landing_marks_its_task_in_the_ends_statement() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let orchestrator = orchestrator();
+    let (_, tasks) = started(&test_db, &orchestrator).await;
+    let rdap = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await;
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    orchestrator
+        .land_ending(
+            &mut tx,
+            &rdap,
+            &tasks[0],
+            &result(json!({
+                "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+            })),
+            &std::collections::BTreeMap::new(),
+            false,
+            Ending::Incomplete,
+        )
+        .await
+        .expect("lands");
+    tx.commit().await.expect("commits");
+    let sent = under_the_lock(&logs.text());
+    drop(logs);
+    assert!(
+        sent[0].starts_with("WITH ended AS ( UPDATE queue.tasks SET state = 'done'"),
+        "{sent:#?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|s| s.starts_with("UPDATE queue.tasks SET incomplete")
+                || s.starts_with("INSERT INTO analysis.results")),
+        "{sent:#?}"
+    );
+    let incomplete: bool = sqlx::query_scalar("SELECT incomplete FROM queue.tasks WHERE id = $1")
+        .bind(tasks[0].id.0)
+        .fetch_one(db.pool())
+        .await
+        .expect("reads");
+    assert!(incomplete);
+}
+
+/// C1's guard: with the lease lost, the end's statement stores no result. The caller gets
+/// `LeaseLost` and rolls back, but the statement itself must write nothing: the result is inserted
+/// from the row the end updated, and none was. Read in the transaction, before its rollback.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lost_lease_stores_no_result() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let orchestrator = orchestrator();
+    let (root, tasks) = started(&test_db, &orchestrator).await;
+    let rdap = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await;
+    sqlx::query("UPDATE queue.tasks SET lease_owner = 'another' WHERE id = $1")
+        .bind(tasks[0].id.0)
+        .execute(db.pool())
+        .await
+        .expect("takes the lease");
+
+    let mut tx = db.begin().await.expect("begins");
+    let lost = orchestrator
+        .land_ending(
+            &mut tx,
+            &rdap,
+            &tasks[0],
+            &result(json!({
+                "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+                "observables": [{"type": "fqdn", "value": "c.example.com"}],
+            })),
+            &std::collections::BTreeMap::new(),
+            false,
+            Ending::Incomplete,
+        )
+        .await;
+    assert!(
+        matches!(
+            lost,
+            Err(ace_core::orchestrator::OrchestratorError::Queue(
+                queue::QueueError::LeaseLost(id)
+            )) if id == tasks[0].id
+        ),
+        "{lost:?}"
+    );
+    let (results, state, incomplete, changes): (i64, String, bool, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM analysis.results WHERE root_id = $1),
+                t.state::text, t.incomplete,
+                (SELECT changes FROM analysis.observables WHERE id = t.observable_id)
+         FROM queue.tasks t WHERE t.id = $2",
+    )
+    .bind(root)
+    .bind(tasks[0].id.0)
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads in the transaction");
+    assert_eq!(
+        (results, state.as_str(), incomplete, changes),
+        (0, "running", false, 0),
+        "nothing written in the transaction"
+    );
+    tx.rollback().await.expect("rolls back");
+}
+
+/// A transaction in which `task` runs again, claimed by `worker` a fixed time before its `now()`.
+async fn running_again<'a>(db: &'a Db, worker: &queue::Worker, task: &Task) -> Tx<'a> {
+    let mut tx = db.begin().await.expect("begins");
+    sqlx::query(
+        "UPDATE queue.tasks SET state = 'running', lease_owner = $2,
+             lease_expires_at = now() + interval '60 seconds',
+             claimed_at = now() - interval '150 seconds'
+         WHERE id = $1",
+    )
+    .bind(task.id.0)
+    .bind(worker.name())
+    .execute(tx.conn())
+    .await
+    .expect("runs the task again");
+    tx
+}
+
+/// The task's row and its result's after its end in `tx`, as JSON without what names the task or
+/// its observable, with whether the row's `updated_at` is the transaction's `now()`; then commits.
+async fn ended_rows(mut tx: Tx<'_>, task: &Task) -> serde_json::Value {
+    let rows: serde_json::Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+             'task', to_jsonb(t) - 'id' - 'observable_id' - 'input_hashes' - 'created_at'
+                 - 'claimed_at' - 'updated_at' - 'run_after',
+             'updated_now', t.updated_at = now(),
+             'result', to_jsonb(r) - 'id' - 'observable_id' - 'created_at')
+         FROM queue.tasks t
+         JOIN analysis.results r ON r.root_id = t.root_id AND r.observable_id = t.observable_id
+             AND r.module = t.module
+         WHERE t.id = $1",
+    )
+    .bind(task.id.0)
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads the rows");
+    tx.commit().await.expect("commits");
+    rows
+}
+
+/// C1's copies, compared live: a task ended by `finish_ended` with its result stored by
+/// `tree::store_result`, and its twin ended by `finish_storing`, leave the same task row and the
+/// same result row, whatever a later migration adds to either: a first run, a second in the same
+/// pass (its time and cost added, its result replaced), and a third in the next pass (started
+/// again).
+#[tokio::test(flavor = "current_thread")]
+async fn the_ends_statement_writes_what_the_end_and_the_result_apart_write() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let orchestrator = orchestrator();
+    let (root, tasks) = started(&test_db, &orchestrator).await;
+    let rdap = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await
+    .with_cost(ace_sdk::wire::RunCost {
+        analyze_seconds: Some(0.25),
+        cpu_seconds: Some(0.5),
+    });
+    let (apart, together) = (&tasks[0], &tasks[1]);
+    for run in 0..3 {
+        if run == 2 {
+            sqlx::query("UPDATE analysis.roots SET pass = pass + 1 WHERE id = $1")
+                .bind(root)
+                .execute(db.pool())
+                .await
+                .expect("begins a pass");
+        }
+        let envelope = result(json!({
+            "analysis_type": "rdap_analysis", "schema_version": 1,
+            "details": {"run": run}, "summary": format!("run {run}"), "tags": ["t"],
+            "pivot_links": [{"url": "https://pivot.example/", "text": "p"}],
+        }));
+
+        let mut tx = running_again(db, &rdap, apart).await;
+        let finished = rdap
+            .finish_ended(&mut tx, apart.id, queue::TaskState::Done, None)
+            .await
+            .expect("ends");
+        tree::store_result(
+            &mut tx,
+            root,
+            finished.observable,
+            &finished.module,
+            &envelope,
+            None,
+        )
+        .await
+        .expect("stores");
+        let ended_apart = ended_rows(tx, apart).await;
+
+        let mut tx = running_again(db, &rdap, together).await;
+        let pass: i32 =
+            sqlx::query_scalar("SELECT pass FROM analysis.roots WHERE id = $1 FOR UPDATE")
+                .bind(root)
+                .fetch_one(tx.conn())
+                .await
+                .expect("locks the root");
+        let locked = queue::LockedRoot {
+            root,
+            pass: Some(pass),
+            scanning: false,
+        };
+        let columns = tree::ResultColumns::of(&envelope, None).expect("encodes");
+        rdap.finish_storing(&mut tx, together.id, &locked, false, &columns)
+            .await
+            .expect("ends and stores");
+        let ended_together = ended_rows(tx, together).await;
+
+        assert_eq!(ended_apart, ended_together, "run {run}");
+        assert_eq!(
+            ended_together["task"]["runs"],
+            json!(if run == 1 { 2 } else { 1 }),
+            "run {run}: {ended_together}"
+        );
+    }
+}
+
+/// The analysis cache's bookkeeping around the root's lock: what it reads, the keyed read's answer
+/// here, goes before the lock, and what it writes (the versions the pool sent, the kept result, the
+/// root's count of it) under it, after the end's statement. `87327bf7` sent the read under the lock
+/// too.
+#[tokio::test(flavor = "current_thread")]
+async fn a_kept_results_reads_go_before_the_lock_and_its_writes_under_it() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let modes = Modes::ace3().with_mode(AnalysisMode {
+        name: "kept".to_owned(),
+        module_groups: Vec::new(),
+        enabled_modules: vec!["test_cached_nrd".to_owned()],
+        disabled_modules: Vec::new(),
+    });
+    let component = Component {
+        cache_ttl: Some(Duration::from_secs(600)),
+        ..Component::of(ace_sdk::Manifest::lookup::<crate::common::stubs::CachedNrd>())
+    };
+    let orchestrator = Orchestrator::new(Catalog::of([component]), modes);
+    let (root, _) = root_with(db, "kept", &[(ObservableKind::Fqdn, "kept.example")]).await;
+    let mut tx = db.begin().await.expect("begins");
+    orchestrator.start(&mut tx, root).await.expect("starts");
+    tx.commit().await.expect("commits");
+    let pool = worker(
+        &test_db,
+        "kept",
+        &["test_cached_nrd"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let task = pool.claim().await.expect("claims").expect("a task");
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    orchestrator
+        .land_ending(
+            &mut tx,
+            &pool,
+            &task,
+            &result(json!({
+                "analysis_type": "qr_code_analysis", "schema_version": 1,
+                "details": {"extracted_text": "kept", "inverted": false},
+            })),
+            &std::collections::BTreeMap::from([("library:stub".to_owned(), "1.0".to_owned())]),
+            false,
+            Ending::Done,
+        )
+        .await
+        .expect("lands");
+    tx.commit().await.expect("commits");
+    let text = logs.text();
+    drop(logs);
+    let all = statements(&text);
+    let under = under_the_lock(&text);
+    let before = &all[..all.len() - under.len() - 1];
+    assert!(
+        sent_as(
+            before,
+            &["SELECT EXISTS (SELECT 1 FROM nrd.domains WHERE domain = ANY($1))"]
+        ),
+        "{before:#?}"
+    );
+    assert!(
+        sent_as(
+            &under[..4],
+            &[
+                "WITH ended AS ( UPDATE queue.tasks",
+                "INSERT INTO cache.probes",
+                "INSERT INTO cache.results",
+                "INSERT INTO cache.activity",
+            ]
+        ),
+        "{under:#?}"
+    );
+    assert!(
+        !under.iter().any(|s| s.contains("nrd.domains")),
+        "{under:#?}"
+    );
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM cache.results")
+        .fetch_one(db.pool())
+        .await
+        .expect("counts");
+    assert_eq!(kept, 1);
 }
 
 /// A row as JSON, to compare before and after a statement.

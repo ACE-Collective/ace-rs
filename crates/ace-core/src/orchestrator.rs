@@ -252,6 +252,98 @@ fn landable<'a>(
     Cow::Owned(kept)
 }
 
+/// A result with ace3's observable classes' rules applied (`observable_rules`), and the targets of
+/// the relationships it adds that are neither in its root nor added by it, which it drops: what its
+/// landing reads under the root's lock before it writes anything (`rule`).
+struct Ruled<'a> {
+    result: Cow<'a, ResultEnvelope<Value>>,
+    unlandable: Vec<ObservableRef>,
+}
+
+/// `result` ruled for its landing in `root`. A task's end has had the rules applied already
+/// (`Api::land`), a kept result may not have; a task's end was refused for the targets
+/// (`check_relationship_targets`), a cache hit in another root, or a result landed without that
+/// check, drops them.
+async fn rule<'a>(
+    tx: &mut Tx<'_>,
+    root: Uuid,
+    module: &str,
+    result: &'a ResultEnvelope<Value>,
+) -> Result<Ruled<'a>, DbError> {
+    let result = crate::observable_rules::apply_to_result(root, module, result);
+    let unlandable = unlandable_targets(tx.conn(), root, &result).await?;
+    if !unlandable.is_empty() {
+        tracing::warn!(
+            %root,
+            %module,
+            "a result related observables to {} not in the root; those relationships are dropped",
+            unlandable.len()
+        );
+    }
+    Ok(Ruled { result, unlandable })
+}
+
+/// What keeping a task's result writes, read before its root's lock (`Orchestrator::plan_keep`).
+struct PlannedKeep<'a> {
+    /// The component's key.
+    module: String,
+    /// The versions its pool sent, and its scans' images.
+    probes: BTreeMap<String, String>,
+    /// The result to keep, when it may be kept.
+    keep: Option<KeptResult<'a>>,
+}
+
+struct KeptResult<'a> {
+    key: [u8; 32],
+    result: &'a ResultEnvelope<Value>,
+    file_paths: Vec<i32>,
+    /// Its size compressed.
+    bytes: usize,
+    ttl: std::time::Duration,
+}
+
+impl PlannedKeep<'_> {
+    /// Writes what was planned, under the root's lock: the versions, the kept result and its
+    /// holds, and the root's count of it. These stay under the lock. `cache::count` reads the root's
+    /// pass, which a sibling's end can begin, and adds to the row of the root's pass and module that
+    /// eligibility's lookups add their hits and misses to under the lock; `cache::keep` updates the
+    /// `store.objects` row of each file it keeps, which a sibling's landing that adds the same
+    /// bytes, or a hit that holds them (`cache::hold_files`), updates under the lock; and
+    /// `cache::record_probes` locks its module's row, which every root's end of the module would
+    /// then hold through its wait for its own root's lock. Taken before the lock, the first two
+    /// would deadlock with a sibling holding the lock, and the third would make every root's ends of
+    /// the module queue behind each other's waits.
+    async fn write(self, tx: &mut Tx<'_>, task: &Task) -> Result<(), DbError> {
+        if !self.probes.is_empty() {
+            cache::record_probes(tx, &self.module, &self.probes).await?;
+        }
+        let Some(kept) = self.keep else {
+            return Ok(());
+        };
+        cache::keep(
+            tx,
+            &cache::Keep {
+                key: kept.key,
+                module: &self.module,
+                observable_type: task.observable.kind.as_str(),
+                observable_value: task.observable.value.as_str(),
+                result: kept.result,
+                file_paths: kept.file_paths,
+                ttl: kept.ttl,
+            },
+        )
+        .await?;
+        cache::count(
+            tx,
+            task.root,
+            &self.module,
+            cache::Activity::Kept { bytes: kept.bytes },
+            std::time::Duration::ZERO,
+        )
+        .await
+    }
+}
+
 /// How a task's result ends it (`Orchestrator::land_ending`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
@@ -1081,7 +1173,7 @@ impl Orchestrator {
             marked: hooks::Marked::UNKNOWN,
         };
         let landed = self
-            .apply_result(
+            .apply_hit(
                 tx,
                 root,
                 &locked,
@@ -1089,8 +1181,7 @@ impl Orchestrator {
                 kind,
                 &component.key,
                 &envelope,
-                Some(kept.created_at),
-                false,
+                kept.created_at,
             )
             .await?;
         Ok(Hit::Landed(landed))
@@ -1126,12 +1217,10 @@ impl Orchestrator {
         cached_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<Landed, OrchestratorError> {
         let (locked, end) = lock_root_for(tx, task.root, task.id).await?;
-        worker
-            .finish_locked(tx, task.id, &end, TaskState::Done, None)
+        let ruled = rule(tx, task.root, &task.module, envelope).await?;
+        let stored = self
+            .end_storing(tx, worker, task, &end, &ruled, false, Some(cached_at))
             .await?;
-        if self.takes == TakesMode::Audit {
-            declared::report_if_marked(tx, task.id, &task.module, "stored a result").await?;
-        }
         // a lookup at the lease counts its hit; a miss there was counted when the task was queued
         cache::count(
             tx,
@@ -1141,18 +1230,44 @@ impl Orchestrator {
             std::time::Duration::ZERO,
         )
         .await?;
-        self.apply_result(
+        self.apply_stored(
             tx,
             task.root,
             &locked,
             task.observable.id,
             task.observable.kind,
             &task.module,
-            envelope,
-            Some(cached_at),
+            &ruled,
+            (stored.result, stored.replaced),
             true,
         )
         .await
+    }
+
+    /// Ends `task` done with `ruled` as its result, stored in the same statement
+    /// (`Worker::finish_storing`), and reports a task a declaration declined, under the audit.
+    #[allow(clippy::too_many_arguments)]
+    async fn end_storing(
+        &self,
+        tx: &mut Tx<'_>,
+        worker: &Worker,
+        task: &Task,
+        end: &queue::LockedRoot,
+        ruled: &Ruled<'_>,
+        incomplete: bool,
+        cached_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<queue::Stored, OrchestratorError> {
+        let columns = tree::ResultColumns::of(&ruled.result, cached_at)?;
+        let stored = worker
+            .finish_storing(tx, task.id, end, incomplete, &columns)
+            .await?;
+        // the end's statement returns the task's mark, which the audit read again before
+        if self.takes == TakesMode::Audit
+            && let Some(declined) = &stored.declined
+        {
+            declared::report_lost(task.id, &task.module, declined, "stored a result");
+        }
+        Ok(stored)
     }
 
     /// Starts analysis of a new root: queues what is eligible for every observable it has. A
@@ -1598,78 +1713,91 @@ impl Orchestrator {
     ) -> Result<Landed, OrchestratorError> {
         let root = task.root;
         let analyzed = task.observable.id;
-        let (locked, end) = lock_root_for(tx, root, task.id).await?;
-        worker
-            .finish_locked(tx, task.id, &end, TaskState::Done, None)
-            .await?;
-        if ending == Ending::Incomplete {
-            queue::mark_incomplete(tx, task.id).await?;
-        }
-        if self.takes == TakesMode::Audit {
-            declared::report_if_marked(tx, task.id, &task.module, "stored a result").await?;
-        }
-        match ending {
-            Ending::Done => self.keep(tx, task, result, probes, writes, None).await?,
-            Ending::DoneKeptFor(at_most) => {
-                self.keep(tx, task, result, probes, writes, Some(at_most))
+        // what of the analysis cache's bookkeeping only reads, before the root's lock: none of it
+        // reads the root's state (`plan_keep`)
+        let keep = match ending {
+            Ending::Done => {
+                self.plan_keep(tx, task, result, probes, writes, None)
                     .await?
             }
-            Ending::DoneNotKept | Ending::Incomplete => {}
+            Ending::DoneKeptFor(at_most) => {
+                self.plan_keep(tx, task, result, probes, writes, Some(at_most))
+                    .await?
+            }
+            Ending::DoneNotKept | Ending::Incomplete => None,
+        };
+        let (locked, end) = lock_root_for(tx, root, task.id).await?;
+        let ruled = rule(tx, root, &task.module, result).await?;
+        let stored = self
+            .end_storing(
+                tx,
+                worker,
+                task,
+                &end,
+                &ruled,
+                ending == Ending::Incomplete,
+                None,
+            )
+            .await?;
+        if let Some(keep) = keep {
+            keep.write(tx, task).await?;
         }
-        self.apply_result(
+        self.apply_stored(
             tx,
             root,
             &locked,
             analyzed,
             task.observable.kind,
             &task.module,
-            result,
-            None,
+            &ruled,
+            (stored.result, stored.replaced),
             true,
         )
         .await
     }
 
-    /// Keeps a task's result for later roots, when its module's are kept and it may be
-    /// (`cache::refusal`), with the versions its pool sent, for its module's time to live or
-    /// `at_most`, whichever is shorter.
-    async fn keep(
+    /// What keeping a task's result for later roots writes, when its module's are kept and it may
+    /// be (`cache::refusal`), with the versions its pool sent, for its module's time to live or
+    /// `at_most`, whichever is shorter. Read before the task's root is locked (issue #32): the
+    /// versions its scans ran (`scans::image_ids`) are the task's own scans', its file's path was
+    /// settled at its lease (`tree::choose_analysis_file`), and its lists' entries and keyed reads'
+    /// answers are of no root (`cache::extended`), so the root's lock orders none of them. What it
+    /// writes waits for the lock (`PlannedKeep::write`).
+    async fn plan_keep<'r>(
         &self,
         tx: &mut Tx<'_>,
         task: &Task,
-        result: &ResultEnvelope<Value>,
+        result: &'r ResultEnvelope<Value>,
         probes: &BTreeMap<String, String>,
         writes: bool,
         at_most: Option<std::time::Duration>,
-    ) -> Result<(), OrchestratorError> {
+    ) -> Result<Option<PlannedKeep<'r>>, OrchestratorError> {
         let catalog = self.catalog();
         let Some(component) = catalog.component(&task.module) else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(ttl) = component
             .cache_ttl
             .filter(|_| cache::caches(&self.cache, component))
         else {
-            return Ok(());
+            return Ok(None);
         };
         let ttl = at_most.map_or(ttl, |at_most| ttl.min(at_most));
         if ttl.is_zero() {
-            return Ok(());
+            return Ok(None);
         }
         // the images its task's scans ran are versions as its tools' are (`Cache::scanners`)
-        let scanned;
-        let probes = match component.manifest.cache.map(|cache| cache.scanners) {
-            Some(scanners) if !scanners.is_empty() => {
-                let mut with = probes.clone();
-                with.extend(crate::scans::image_ids(tx, task.id, scanners).await?);
-                scanned = with;
-                &scanned
-            }
-            _ => probes,
-        };
-        if !probes.is_empty() {
-            cache::record_probes(tx, &component.key, probes).await?;
+        let mut probes = probes.clone();
+        if let Some(scanners) = component.manifest.cache.map(|cache| cache.scanners)
+            && !scanners.is_empty()
+        {
+            probes.extend(crate::scans::image_ids(tx, task.id, scanners).await?);
         }
+        let mut planned = PlannedKeep {
+            module: component.key.clone(),
+            probes,
+            keep: None,
+        };
         let analyzed = if task.observable.kind == ObservableKind::File {
             tree::analysis_file(tx.conn(), task.root, task.observable.id)
                 .await?
@@ -1678,7 +1806,7 @@ impl Orchestrator {
             None
         };
         let observable = (task.observable.kind, task.observable.value.as_str());
-        let (places, bytes) = match cache::refusal(
+        let (file_paths, bytes) = match cache::refusal(
             component,
             result,
             writes,
@@ -1688,53 +1816,39 @@ impl Orchestrator {
             Ok(kept) => kept,
             Err(why) => {
                 tracing::debug!(task = %task.id, module = %task.module, "the result isn't kept: {why}");
-                return Ok(());
+                return Ok(Some(planned));
             }
         };
         let value = task.observable.value.as_str();
-        let Some(extended) = cache::extended(tx, component, value, Some(probes)).await? else {
+        let Some(extended) = cache::extended(tx, component, value, Some(&planned.probes)).await?
+        else {
             tracing::warn!(
                 task = %task.id, module = %task.module,
                 "the result isn't kept: its pool sent none of the versions its key holds, or its \
                  scan ran in no container"
             );
-            return Ok(());
+            return Ok(Some(planned));
         };
         let kind = task.observable.kind.as_str();
         let Some(key) = cache::key(component, kind, value, &extended) else {
-            return Ok(());
+            return Ok(Some(planned));
         };
-        cache::keep(
-            tx,
-            &cache::Keep {
-                key,
-                module: &component.key,
-                observable_type: kind,
-                observable_value: value,
-                result,
-                file_paths: places,
-                ttl,
-            },
-        )
-        .await?;
-        cache::count(
-            tx,
-            task.root,
-            &component.key,
-            cache::Activity::Kept { bytes },
-            std::time::Duration::ZERO,
-        )
-        .await?;
-        Ok(())
+        planned.keep = Some(KeptResult {
+            key,
+            result,
+            file_paths,
+            bytes,
+            ttl,
+        });
+        Ok(Some(planned))
     }
 
-    /// What a result's landing writes, whether a task's end made it or the cache kept it
-    /// (`cached_at`, when the kept one's task ended): the result row, the observables it adds, its
-    /// additions, its detections, the hooks' rules over what it touched, and what became eligible.
-    /// `complete` checks the root's completion last, as a task's end does; a hit made while
-    /// eligibility runs leaves that to whatever ran it.
+    /// A kept result's landing while eligibility runs (`try_hit`): its row, marked with when the
+    /// kept one's task ended (`cached_at`), then `apply_stored`'s, which leave the root's completion
+    /// to whatever ran eligibility. A task's end stores its result with the end itself
+    /// (`end_storing`).
     #[allow(clippy::too_many_arguments)]
-    async fn apply_result(
+    async fn apply_hit(
         &self,
         tx: &mut Tx<'_>,
         root: Uuid,
@@ -1743,33 +1857,51 @@ impl Orchestrator {
         analyzed_kind: ObservableKind,
         module: &str,
         result: &ResultEnvelope<Value>,
-        cached_at: Option<chrono::DateTime<chrono::Utc>>,
+        cached_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Landed, OrchestratorError> {
+        let ruled = rule(tx, root, module, result).await?;
+        let stored =
+            tree::store_result(tx, root, analyzed, module, &ruled.result, Some(cached_at)).await?;
+        self.apply_stored(
+            tx,
+            root,
+            locked,
+            analyzed,
+            analyzed_kind,
+            module,
+            &ruled,
+            stored,
+            false,
+        )
+        .await
+    }
+
+    /// What a result's landing writes after its row (`stored`, and whether it replaced an
+    /// incomplete run's): the observables it adds, its additions, its detections, the hooks' rules
+    /// over what it touched, and what became eligible. `complete` checks the root's completion last,
+    /// as a task's end does; a hit made while eligibility runs leaves that to whatever ran it.
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_stored(
+        &self,
+        tx: &mut Tx<'_>,
+        root: Uuid,
+        locked: &Locked,
+        analyzed: ObservableId,
+        analyzed_kind: ObservableKind,
+        module: &str,
+        ruled: &Ruled<'_>,
+        (result_id, replaced): (ResultId, bool),
         complete: bool,
     ) -> Result<Landed, OrchestratorError> {
         let mode = locked.mode.clone();
         // whether what the result touches holds a file, the only observables a kept type serves
         // (`take_kept_types`), kept as each is touched
         let mut touches_file = analyzed_kind == ObservableKind::File;
-        // what ace3's observable classes refuse or change, before anything is written; a task's
-        // end has had them applied already (`Api::land`), a kept result may not have
-        let result = &*crate::observable_rules::apply_to_result(root, module, result);
-        // a task's end was refused for these (`check_relationship_targets`); a cache hit in another
-        // root, or a result landed without that check, drops them
-        let unlandable = unlandable_targets(tx.conn(), root, result).await?;
-        if !unlandable.is_empty() {
-            tracing::warn!(
-                %root,
-                %module,
-                "a result related observables to {} not in the root; those relationships are dropped",
-                unlandable.len()
-            );
-        }
-        // a rerun of an incomplete task replaces its result, and keeps what it added once each
-        let (result_id, replaced) =
-            tree::store_result(tx, root, analyzed, module, result, cached_at).await?;
+        let result = &*ruled.result;
+        let unlandable: &[ObservableRef] = &ruled.unlandable;
         let mut added = tree::Added::default();
         added.result(!replaced);
-        tree::add_to_observable(tx, root, analyzed, &landable(&result.analyzed, &unlandable))
+        tree::add_to_observable(tx, root, analyzed, &landable(&result.analyzed, unlandable))
             .await?;
         // the directives it adds are the module's (PLAN.md decision 44), a kept result's too
         let from = tree::DirectivesFrom::module(module);
@@ -1849,7 +1981,7 @@ impl Orchestrator {
             };
             if let Some((id, kind)) = target {
                 touches_file |= kind == ObservableKind::File;
-                tree::add_to_observable(tx, root, id, &landable(&result.redirected, &unlandable))
+                tree::add_to_observable(tx, root, id, &landable(&result.redirected, unlandable))
                     .await?;
                 tree::record_directive_sources(tx, root, id, &result.redirected.directives, from)
                     .await?;
@@ -1868,7 +2000,7 @@ impl Orchestrator {
         for other in &result.others {
             match tree::find_observable(tx.conn(), root, &other.observable).await? {
                 Some(id) => {
-                    tree::add_to_observable(tx, root, id, &landable(&other.additions, &unlandable))
+                    tree::add_to_observable(tx, root, id, &landable(&other.additions, unlandable))
                         .await?;
                     tree::record_directive_sources(tx, root, id, &other.additions.directives, from)
                         .await?;
@@ -2110,7 +2242,7 @@ async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<Locked, OrchestratorEr
 }
 
 /// `lock_root` for `task`'s end, which also reads the root's pass and whether the task has a scan
-/// still queued or running, for `Worker::finish_locked`. One statement where a landing sent three
+/// still queued or running, for `Worker::finish_storing`. One statement where a landing sent three
 /// before (issue #32): the root found by the task, the lock, and the lock again with the pass. Only
 /// the task's own delay queues a scan for it, so whether it has one doesn't change while its worker
 /// ends it, and a scan that ends meanwhile is passed over by the cancel's own condition

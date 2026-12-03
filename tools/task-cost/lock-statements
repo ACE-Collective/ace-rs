@@ -11,8 +11,9 @@ It reads Postgres's log of a collection that logged every statement, as `measure
 
 groups each backend's statements into transactions, and keeps those that lock a root (`SELECT ...
 FROM analysis.roots ... FOR UPDATE`). A transaction is an end by the task its `UPDATE queue.tasks`
-ends or delays (its first parameter). Each end is classed by its task's module's pool, from a
-collection's `pools.json`, and by whether it stored a result. The kept run's tasks are those in
+ends or delays (its first parameter), alone or with its result (`WITH ended AS ( UPDATE ...`). Each
+end is classed by its task's module's pool, from a collection's `pools.json`, and by whether it
+stored a result. The kept run's tasks are those in
 `run-1/tasks.tsv`; the warm-up run's are left out.
 
     tools/task-cost/lock-statements target/task-cost/NAME target/task-cost/OTHER/pools.json [--list CLASS]
@@ -106,12 +107,17 @@ def ends(trace, pools):
             if sql.startswith("UPDATE queue.tasks SET state = $3, error = $4, lease_owner = NULL"):
                 task, state = param(s[3], 1), param(s[3], 3)
                 break
+            # an end with its result in one statement (#32, C1)
+            if sql.startswith("WITH ended AS ( UPDATE queue.tasks SET state = 'done'"):
+                task, state = param(s[3], 1), "done"
+                break
             if "ELSE 'delayed'::queue.task_state" in sql:
                 task, state = param(s[3], 1), "delay"
                 break
         if task not in tasks:
             continue
-        stored = any(s[1].startswith("INSERT INTO analysis.results") for s in tx)
+        stored = any(s[1].startswith(("INSERT INTO analysis.results", "WITH ended AS ( UPDATE queue.tasks"))
+                     for s in tx)
         pool = pools.get(tasks[task], "core")
         if state == "delay":
             klass = f"{pool}, delay"

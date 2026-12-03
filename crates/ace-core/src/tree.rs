@@ -432,7 +432,9 @@ pub async fn insert_result_from(
 /// (PLAN.md decision 34), the same result row with what this run made in place of what the last
 /// one did. True when it replaced one; the caller counts a result it didn't replace in its
 /// transaction's `Added`. ace3 runs the module again on the same analysis, whose
-/// details it writes again; what it added to the tree before stays there.
+/// details it writes again; what it added to the tree before stays there. A task's end stores its
+/// result with the same columns and conflict in its own statement (`queue::Worker::finish_storing`):
+/// change them together.
 pub async fn store_result(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -441,6 +443,7 @@ pub async fn store_result(
     result: &ResultEnvelope<Value>,
     cached_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<(ResultId, bool), DbError> {
+    let columns = ResultColumns::of(result, cached_at)?;
     let row = sqlx::query!(
         r#"INSERT INTO analysis.results AS r
                (root_id, observable_id, module, analysis_type, schema_version, details, summary,
@@ -455,20 +458,51 @@ pub async fn store_result(
         root,
         observable as ObservableId,
         module,
-        result.analysis_type(),
-        i32::try_from(result.schema_version())
-            .map_err(|_| DbError::Decode("schema version past i32".to_owned()))?,
-        result.details,
-        result.summary,
-        &result.tags,
-        result.error,
-        cached_at,
-        serde_json::to_value(&result.pivot_links)
-            .map_err(|e| DbError::Decode(format!("the pivot links don't encode: {e}")))?,
+        columns.analysis_type,
+        columns.schema_version,
+        columns.details,
+        columns.summary,
+        columns.tags,
+        columns.error,
+        columns.cached_at,
+        columns.pivot_links,
     )
     .fetch_one(tx.conn())
     .await?;
     Ok((row.id, row.replaced))
+}
+
+/// A result's columns in `analysis.results` besides its root, observable and module, as
+/// `store_result` and a task's end (`queue::Worker::finish_storing`) write them.
+pub struct ResultColumns<'a> {
+    pub analysis_type: &'a str,
+    pub schema_version: i32,
+    pub details: &'a Value,
+    pub summary: Option<&'a str>,
+    pub tags: &'a [String],
+    pub error: Option<&'a str>,
+    pub cached_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub pivot_links: Value,
+}
+
+impl<'a> ResultColumns<'a> {
+    pub fn of(
+        result: &'a ResultEnvelope<Value>,
+        cached_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<ResultColumns<'a>, DbError> {
+        Ok(ResultColumns {
+            analysis_type: result.analysis_type(),
+            schema_version: i32::try_from(result.schema_version())
+                .map_err(|_| DbError::Decode("schema version past i32".to_owned()))?,
+            details: &result.details,
+            summary: result.summary.as_deref(),
+            tags: &result.tags,
+            error: result.error.as_deref(),
+            cached_at,
+            pivot_links: serde_json::to_value(&result.pivot_links)
+                .map_err(|e| DbError::Decode(format!("the pivot links don't encode: {e}")))?,
+        })
+    }
 }
 
 /// Whether `result` already added `observable` (under `path`, for a file): a rerun's replaced

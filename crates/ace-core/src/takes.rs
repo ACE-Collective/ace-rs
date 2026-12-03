@@ -424,26 +424,6 @@ pub async fn audit_report(executor: impl sqlx::PgExecutor<'_>) -> Result<Vec<Los
     .await?)
 }
 
-/// Logs the task if the audit marked it, as one that `ended` as it did.
-pub async fn report_if_marked(
-    tx: &mut Tx<'_>,
-    task: crate::queue::TaskId,
-    module: &str,
-    ended: &str,
-) -> Result<(), DbError> {
-    let declined = sqlx::query_scalar!(
-        "SELECT declined FROM queue.tasks WHERE id = $1",
-        task as crate::queue::TaskId,
-    )
-    .fetch_optional(tx.conn())
-    .await?
-    .flatten();
-    if let Some(declined) = declined {
-        report_lost(task, module, &declined, ended);
-    }
-    Ok(())
-}
-
 /// Logs a marked task that ended with a result or failed, at ERROR under `ace_takes`: the audit's
 /// report as it happens. `declined` is the task's mark.
 pub fn report_lost(task: crate::queue::TaskId, module: &str, declined: &str, ended: &str) {

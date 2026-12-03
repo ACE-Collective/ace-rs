@@ -1,5 +1,5 @@
 //! ace3's observable classes' rules (`ace_sdk::observable_rules`) over what lands in a root: the
-//! observables a module's result adds (`Orchestrator::apply_result`, a task's end and a cache hit
+//! observables a module's result adds (`orchestrator::rule`, a task's end and a cache hit
 //! alike) and a submission's (`submit::create`). ace3 builds every observable through its type's
 //! class, a module's `add_observable_by_spec`, its API's submission and its hunter alike, so a
 //! value the class refuses never reaches a root and one it changes is kept changed.

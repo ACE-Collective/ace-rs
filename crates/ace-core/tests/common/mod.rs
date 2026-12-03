@@ -11,6 +11,8 @@ use ace_core::tree::{self, NewRoot, ObservableId, upsert_observable};
 use ace_results::{NewObservable, ObservableKind};
 use uuid::Uuid;
 
+pub mod recording;
+
 /// A root in `mode` with these observables, committed.
 pub async fn root_with(
     db: &Db,
@@ -80,10 +82,16 @@ pub async fn worker(test_db: &TestDb, name: &str, modules: &[&str], lease: Durat
     )
 }
 
-/// Modules that do nothing, for eligibility's tests: one that depends on `archive`, and a
-/// stand-in for ace3's `alert_added_to_event`, which runs in dispositioned mode.
+/// Modules that do nothing, for eligibility's tests: one that depends on `archive`, a stand-in
+/// for ace3's `alert_added_to_event`, which runs in dispositioned mode, and two the analysis cache
+/// keeps.
 pub mod stubs {
+    use std::time::Duration;
+
+    use ace_results::types::sandbox::QrCodeAnalysis;
     use ace_results::{AnalysisType, ObservableKind};
+    use ace_sdk::cache::Cache;
+    use ace_sdk::reads::{NewlyRegistered, Read, ReadKind};
     use ace_sdk::{Lookup, Manifest, Module, ModuleError, Outcome, TaskContext};
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};
@@ -232,6 +240,61 @@ pub mod stubs {
         const TCP_PORTS: &'static [u16] = &[];
 
         async fn analyze(&self, _: &TaskContext<()>) -> Result<Outcome<StubOutput>, ModuleError> {
+            Ok(Outcome::Skipped("a stub".to_owned()))
+        }
+    }
+
+    /// A cacheable lookup on FQDNs and IPs.
+    pub struct Cached;
+
+    impl Module for Cached {
+        const NAME: &'static str = "test_cached";
+        const INPUTS: &'static [ObservableKind] = &[ObservableKind::Fqdn, ObservableKind::Ipv4];
+        const CACHE: Option<Cache> = Some(Cache::new(1, Duration::from_secs(86_400)));
+        type Output = QrCodeAnalysis;
+        type Settings = ();
+        fn init(_: &()) -> Result<Self, ModuleError> {
+            Ok(Cached)
+        }
+    }
+
+    impl Lookup for Cached {
+        const TCP_PORTS: &'static [u16] = &[];
+        async fn analyze(
+            &self,
+            _: &TaskContext<()>,
+        ) -> Result<Outcome<QrCodeAnalysis>, ModuleError> {
+            Ok(Outcome::Skipped("a stub".to_owned()))
+        }
+    }
+
+    /// A cacheable lookup keyed on the `newly-registered` read's answer, as the newly registered
+    /// domains module is.
+    pub struct CachedNrd;
+
+    impl Module for CachedNrd {
+        const NAME: &'static str = "test_cached_nrd";
+        const INPUTS: &'static [ObservableKind] = &[ObservableKind::Fqdn];
+        const READS: &'static [Read] = &[<NewlyRegistered as ReadKind>::READ];
+        const CACHE: Option<Cache> = Some(Cache {
+            reads: &[<NewlyRegistered as ReadKind>::READ],
+            ..Cache::new(1, Duration::from_secs(86_400))
+        });
+        type Output = QrCodeAnalysis;
+        type Settings = ();
+
+        fn init(_: &()) -> Result<Self, ModuleError> {
+            Ok(CachedNrd)
+        }
+    }
+
+    impl Lookup for CachedNrd {
+        const TCP_PORTS: &'static [u16] = &[];
+
+        async fn analyze(
+            &self,
+            _: &TaskContext<()>,
+        ) -> Result<Outcome<QrCodeAnalysis>, ModuleError> {
             Ok(Outcome::Skipped("a stub".to_owned()))
         }
     }

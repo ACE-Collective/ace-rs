@@ -15,7 +15,7 @@
 //! ```sh
 //! git worktree add local/ace-rs-9f3eadb0 9f3eadb0     # under local/, which the dev container sees
 //! cp crates/ace-core/tests/enqueue_batch.rs local/ace-rs-9f3eadb0/crates/ace-core/tests/
-//! cp crates/ace-core/tests/common/mod.rs local/ace-rs-9f3eadb0/crates/ace-core/tests/common/
+//! cp -R crates/ace-core/tests/common local/ace-rs-9f3eadb0/crates/ace-core/tests/
 //! echo 'mod enqueue_batch;' >> local/ace-rs-9f3eadb0/crates/ace-core/tests/main.rs
 //! docker compose exec -T -w /workspace/local/ace-rs-9f3eadb0 -e CARGO_TARGET_DIR=/workspace/target/9f3eadb0 \
 //!     -e ACE_RS_WRITE_ENQUEUE_BATCH=1 dev cargo nextest run --locked -p ace-core --test integration enqueue_batch::
@@ -33,27 +33,23 @@ use ace_core::eligibility::Catalog;
 use ace_core::limits::IGNORE_AUTOMATION_LIMITS;
 use ace_core::modes::{AnalysisMode, Modes};
 use ace_core::orchestrator::Orchestrator;
-use ace_core::queue::{self, TaskId, Worker};
+use ace_core::queue::{self, TaskId};
 use ace_core::takes::TakesMode;
 use ace_core::testing::TestDb;
 use ace_results::ObservableKind;
 use ace_sdk::Component;
 use ace_sdk::takes::{Condition, Takes};
 use serde_json::{Value, json};
-use sqlx::postgres::PgListener;
 use uuid::Uuid;
 
+use crate::common::recording::{Recording, claim_on};
 use crate::common::stubs::TypeStep;
 use crate::common::{result, root_with_directives, start, tasks_of, worker};
 
 const EMAIL_SHA256: &str = "5d2569cdbe088294e456effabcfd8362108468f12deaf6464f95bc5400f85874";
 
 mod stubs {
-    use std::time::Duration;
-
     use ace_results::ObservableKind;
-    use ace_results::types::sandbox::QrCodeAnalysis;
-    use ace_sdk::cache::Cache;
     use ace_sdk::{Lookup, Module, ModuleError, Outcome, TaskContext};
 
     use crate::common::stubs::StubOutput;
@@ -75,30 +71,6 @@ mod stubs {
     impl Lookup for Limited {
         const TCP_PORTS: &'static [u16] = &[];
         async fn analyze(&self, _: &TaskContext<()>) -> Result<Outcome<StubOutput>, ModuleError> {
-            Ok(Outcome::Skipped("a stub".to_owned()))
-        }
-    }
-
-    /// A cacheable lookup on FQDNs.
-    pub struct Cached;
-
-    impl Module for Cached {
-        const NAME: &'static str = "test_cached";
-        const INPUTS: &'static [ObservableKind] = &[ObservableKind::Fqdn, ObservableKind::Ipv4];
-        const CACHE: Option<Cache> = Some(Cache::new(1, Duration::from_secs(86_400)));
-        type Output = QrCodeAnalysis;
-        type Settings = ();
-        fn init(_: &()) -> Result<Self, ModuleError> {
-            Ok(Cached)
-        }
-    }
-
-    impl Lookup for Cached {
-        const TCP_PORTS: &'static [u16] = &[];
-        async fn analyze(
-            &self,
-            _: &TaskContext<()>,
-        ) -> Result<Outcome<QrCodeAnalysis>, ModuleError> {
             Ok(Outcome::Skipped("a stub".to_owned()))
         }
     }
@@ -124,7 +96,7 @@ fn picky() -> Component {
 }
 
 fn cached() -> Component {
-    let manifest = ace_sdk::Manifest::lookup::<stubs::Cached>();
+    let manifest = ace_sdk::Manifest::lookup::<crate::common::stubs::Cached>();
     Component {
         cache_ttl: Some(Duration::from_secs(600)),
         ..Component::of(manifest)
@@ -160,179 +132,57 @@ fn everything(takes: TakesMode) -> Orchestrator {
     )
 }
 
-/// What the test records of each step: its name, the transaction's `now()` (as `to_jsonb` writes
-/// it), the ids eligibility returned, and the notifications it sent.
-struct Recording {
-    db: Db,
-    listener: PgListener,
-    roots: Vec<Uuid>,
-    steps: Vec<(String, String)>,
-    text: String,
-}
-
-impl Recording {
-    async fn new(db: &Db) -> Recording {
-        let mut listener = PgListener::connect_with(db.pool())
-            .await
-            .expect("connects a listener");
-        listener.listen("ace_rs_tasks").await.expect("listens");
-        Recording {
-            db: db.clone(),
-            listener,
-            roots: Vec::new(),
-            steps: Vec::new(),
-            text: String::new(),
-        }
-    }
-
-    /// Records that a step began in `tx`, whose `now()` its rows' times are matched with.
-    async fn begin(&mut self, tx: &mut Tx<'_>, name: &str) {
-        let now: Value = sqlx::query_scalar("SELECT to_jsonb(now())")
-            .fetch_one(tx.conn())
-            .await
-            .expect("reads now");
-        self.steps
-            .push((name.to_owned(), now.as_str().expect("a time").to_owned()));
-    }
-
-    /// Records the step `name`: the ids it returned, the notifications sent since the last step
-    /// (once its transaction has committed) and every task's row.
-    async fn step(&mut self, name: &str, returned: &[TaskId]) {
-        // a notification of our own marks where the step's end: Postgres delivers them in order
-        let mark = format!("--- {name}");
-        sqlx::query("SELECT pg_notify('ace_rs_tasks', $1)")
-            .bind(&mark)
-            .execute(self.db.pool())
-            .await
-            .expect("notifies");
-        let mut notified = Vec::new();
-        loop {
-            // hang guard: the mark was sent above, so it arrives unless notifications are lost
-            let notification = tokio::time::timeout(Duration::from_secs(30), self.listener.recv())
-                .await
-                .expect("the mark arrives")
-                .expect("receives");
-            if notification.payload() == mark {
-                break;
-            }
-            notified.push(notification.payload().to_owned());
-        }
-        // what the insert sets, and eligibility's requeues and audit mark after it
-        let rows: Vec<Value> = sqlx::query_scalar(
-            "SELECT jsonb_build_object(
-                 'id', id, 'root_id', root_id, 'observable_id', observable_id, 'module', module,
-                 'max_attempts', max_attempts, 'input_hashes', input_hashes, 'state', state,
-                 'attempts', attempts, 'run_after', run_after, 'created_at', created_at,
-                 'updated_at', updated_at, 'declined', declined)
-             FROM queue.tasks ORDER BY id",
-        )
-        .fetch_all(self.db.pool())
+/// Records the step `name`: the ids it returned, the notifications sent since the last step (once
+/// its transaction has committed) and every task's row.
+async fn step(recording: &mut Recording, db: &Db, name: &str, returned: &[TaskId]) {
+    let notified: Vec<String> = recording
+        .notified(name)
         .await
-        .expect("reads the tasks");
-        let returned: Vec<i64> = returned.iter().map(|id| id.0).collect();
-        self.text.push_str(&format!(
-            "== {name}\nreturned {returned:?}\nnotified {notified:?}\n"
-        ));
-        for row in rows {
-            let line = self.normal(row).await;
-            self.text.push_str(&line);
-            self.text.push('\n');
-        }
-    }
-
-    /// A task's row with its root named by the order roots were seen, each time named by the step
-    /// whose transaction's `now()` it is, or `set` when it is another time.
-    async fn normal(&mut self, row: Value) -> String {
-        let Value::Object(fields) = row else {
-            panic!("a row is an object");
-        };
-        let mut out = serde_json::Map::new();
-        for (key, value) in fields {
-            let value = match (key.as_str(), &value) {
-                ("root_id", Value::String(root)) => {
-                    let root: Uuid = root.parse().expect("a uuid");
-                    let n = match self.roots.iter().position(|r| *r == root) {
-                        Some(n) => n,
-                        None => {
-                            self.roots.push(root);
-                            self.roots.len() - 1
-                        }
-                    };
-                    json!(format!("root {n}"))
-                }
-                ("run_after" | "created_at" | "updated_at", Value::String(time)) => {
-                    match self.steps.iter().find(|(_, now)| now == time) {
-                        Some((step, _)) => json!(format!("now of {step}")),
-                        None => json!("set"),
-                    }
-                }
-                _ => value,
-            };
-            out.insert(key, value);
-        }
-        serde_json::to_string(&out).expect("serializes")
-    }
-
-    /// Compares what was recorded with `tests/enqueue_batch/<name>.txt`, or writes it there with
-    /// `ACE_RS_WRITE_ENQUEUE_BATCH` (at `9f3eadb0` only: the module doc says how).
-    fn check(&self, name: &str) {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/enqueue_batch")
-            .join(format!("{name}.txt"));
-        if std::env::var_os("ACE_RS_WRITE_ENQUEUE_BATCH").is_some() {
-            std::fs::create_dir_all(path.parent().expect("a directory"))
-                .expect("makes the directory");
-            std::fs::write(&path, &self.text).expect("writes");
-            return;
-        }
-        let expected =
-            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let first = expected
-            .lines()
-            .zip(self.text.lines())
-            .enumerate()
-            .find(|(_, (e, a))| e != a);
-        if let Some((line, (expected, actual))) = first {
-            panic!(
-                "{name}: the tasks differ from what 9f3eadb0 queued, first at line {}:\n\
-                 expected {expected}\nactual   {actual}",
-                line + 1
-            );
-        }
-        assert_eq!(
-            expected.lines().count(),
-            self.text.lines().count(),
-            "{name}: as many lines as 9f3eadb0's"
-        );
+        .into_iter()
+        .map(|(_, payload)| payload)
+        .collect();
+    // what the insert sets, and eligibility's requeues and audit mark after it
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+             'id', id, 'root_id', root_id, 'observable_id', observable_id, 'module', module,
+             'max_attempts', max_attempts, 'input_hashes', input_hashes, 'state', state,
+             'attempts', attempts, 'run_after', run_after, 'created_at', created_at,
+             'updated_at', updated_at, 'declined', declined)
+         FROM queue.tasks ORDER BY id",
+    )
+    .fetch_all(db.pool())
+    .await
+    .expect("reads the tasks");
+    let returned: Vec<i64> = returned.iter().map(|id| id.0).collect();
+    recording.text.push_str(&format!(
+        "== {name}\nreturned {returned:?}\nnotified {notified:?}\n"
+    ));
+    for row in rows {
+        let line = recording.normal(row, &["run_after", "created_at", "updated_at"]);
+        recording.text.push_str(&line);
+        recording.text.push('\n');
     }
 }
 
-/// Claims the task of `worker`'s module on the observable `value` in `root`, giving back the others it
-/// claims first.
-async fn claim_on(db: &Db, worker: &Worker, root: Uuid, value: &str) -> queue::Task {
-    let id: i64 = sqlx::query_scalar(
-        "SELECT t.id FROM queue.tasks t
-         JOIN analysis.observables o ON o.root_id = t.root_id AND o.id = t.observable_id
-         WHERE t.root_id = $1 AND o.value = $2 AND t.module = ANY($3)",
-    )
-    .bind(root)
-    .bind(value)
-    .bind(worker.modules())
-    .fetch_one(db.pool())
-    .await
-    .expect("a task");
-    let mut released = Vec::new();
-    let task = loop {
-        let task = worker.claim().await.expect("claims").expect("a task");
-        if task.id.0 == id {
-            break task;
-        }
-        released.push(task.id);
-    };
-    for other in released {
-        worker.release(other).await.expect("releases");
-    }
-    task
+/// Compares what was recorded with `tests/enqueue_batch/<name>.txt`, or writes it there with
+/// `ACE_RS_WRITE_ENQUEUE_BATCH` (at `9f3eadb0` only: the module doc says how).
+fn check(recording: &Recording, name: &str) {
+    recording.check(
+        "enqueue_batch",
+        name,
+        "ACE_RS_WRITE_ENQUEUE_BATCH",
+        "9f3eadb0",
+    );
+}
+
+/// Marks a task that ended done as incomplete, as a landing that ended incomplete did apart from the
+/// task's end at `9f3eadb0`.
+async fn mark_incomplete(tx: &mut Tx<'_>, task: TaskId) {
+    sqlx::query("UPDATE queue.tasks SET incomplete = true WHERE id = $1 AND state = 'done'")
+        .bind(task.0)
+        .execute(tx.conn())
+        .await
+        .expect("marks");
 }
 
 /// A start, a landing that adds observables, two skips that free a limit's place, a mode change that
@@ -342,7 +192,7 @@ async fn claim_on(db: &Db, worker: &Worker, root: Uuid, value: &str) -> queue::T
 async fn everything_steps(orchestrator: Orchestrator, name: &str) {
     let test_db = TestDb::new().await;
     let db = test_db.db();
-    let mut recording = Recording::new(db).await;
+    let mut recording = Recording::new(db, &["ace_rs_tasks"]).await;
     let root = root_with_directives(
         db,
         "batch",
@@ -359,7 +209,7 @@ async fn everything_steps(orchestrator: Orchestrator, name: &str) {
     recording.begin(&mut tx, "start").await;
     let queued = orchestrator.start(&mut tx, root).await.expect("starts");
     tx.commit().await.expect("commits");
-    recording.step("start", &queued).await;
+    step(&mut recording, db, "start", &queued).await;
 
     // rdap's result on a.example adds FQDNs, one with `render`, one lifted from the limit, and an IP
     let rdap = worker(
@@ -393,7 +243,7 @@ async fn everything_steps(orchestrator: Orchestrator, name: &str) {
         .await
         .expect("lands");
     tx.commit().await.expect("commits");
-    recording.step("landing", &landed.queued).await;
+    step(&mut recording, db, "landing", &landed.queued).await;
 
     // a limited task that ends with nothing frees a place for the work held back, which the
     // second takes
@@ -408,9 +258,13 @@ async fn everything_steps(orchestrator: Orchestrator, name: &str) {
     for value in ["a.example", "b.example"] {
         let task = claim_on(db, &limited, root, value).await;
         limited.complete(task.id).await.expect("skips");
-        recording
-            .step(&format!("the limited task's skip on {value}"), &[])
-            .await;
+        step(
+            &mut recording,
+            db,
+            &format!("the limited task's skip on {value}"),
+            &[],
+        )
+        .await;
     }
 
     // cancelled, then a new mode: the cancelled tasks are queued again among the new ones
@@ -424,7 +278,7 @@ async fn everything_steps(orchestrator: Orchestrator, name: &str) {
         .await
         .expect("sets the mode");
     tx.commit().await.expect("commits");
-    recording.step("mode change", &queued).await;
+    step(&mut recording, db, "mode change", &queued).await;
 
     // the landed rdap task marked incomplete runs again on a new pass
     let done: i64 = sqlx::query_scalar(
@@ -437,17 +291,15 @@ async fn everything_steps(orchestrator: Orchestrator, name: &str) {
     .expect("a done task");
     let mut tx = db.begin().await.expect("begins");
     recording.begin(&mut tx, "new pass").await;
-    queue::mark_incomplete(&mut tx, TaskId(done))
-        .await
-        .expect("marks");
+    mark_incomplete(&mut tx, TaskId(done)).await;
     let queued = orchestrator
         .new_pass(&mut tx, root, "batch_again")
         .await
         .expect("a new pass");
     tx.commit().await.expect("commits");
-    recording.step("new pass", &queued).await;
+    step(&mut recording, db, "new pass", &queued).await;
 
-    recording.check(name);
+    check(&recording, name);
 }
 
 #[tokio::test]
@@ -495,14 +347,14 @@ async fn what_a_cache_hit_queues_is_what_one_insert_a_task_queued() {
         ],
         TakesMode::Applied,
     );
-    let mut recording = Recording::new(db).await;
+    let mut recording = Recording::new(db, &["ace_rs_tasks"]).await;
     let first =
         root_with_directives(db, "batch", &[(ObservableKind::Fqdn, "x.example", &[])]).await;
     let mut tx = db.begin().await.expect("begins");
     recording.begin(&mut tx, "first start").await;
     let queued = orchestrator.start(&mut tx, first).await.expect("starts");
     tx.commit().await.expect("commits");
-    recording.step("first start", &queued).await;
+    step(&mut recording, db, "first start", &queued).await;
     let pool = worker(
         &test_db,
         "cached",
@@ -525,7 +377,7 @@ async fn what_a_cache_hit_queues_is_what_one_insert_a_task_queued() {
         .await
         .expect("lands");
     tx.commit().await.expect("commits");
-    recording.step("kept", &landed.queued).await;
+    step(&mut recording, db, "kept", &landed.queued).await;
 
     let second = root_with_directives(
         db,
@@ -540,7 +392,7 @@ async fn what_a_cache_hit_queues_is_what_one_insert_a_task_queued() {
     recording.begin(&mut tx, "second start").await;
     let queued = orchestrator.start(&mut tx, second).await.expect("starts");
     tx.commit().await.expect("commits");
-    recording.step("second start", &queued).await;
+    step(&mut recording, db, "second start", &queued).await;
     let hit: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM analysis.results WHERE root_id = $1 AND module = 'test_cached')",
     )
@@ -549,7 +401,7 @@ async fn what_a_cache_hit_queues_is_what_one_insert_a_task_queued() {
     .await
     .expect("reads");
     assert!(hit, "the kept result landed in the second root");
-    recording.check("cache_hit");
+    check(&recording, "cache_hit");
 }
 
 // Each place eligibility queues its pending tasks before it goes on: a mutant without the flush there
@@ -834,9 +686,7 @@ async fn an_incomplete_task_queued_again_follows_the_tasks_queued_before_it() {
     while let Some(task) = rdap.claim().await.expect("claims") {
         rdap.complete(task.id).await.expect("completes");
         let mut tx = db.begin().await.expect("begins");
-        queue::mark_incomplete(&mut tx, task.id)
-            .await
-            .expect("marks");
+        mark_incomplete(&mut tx, task.id).await;
         tx.commit().await.expect("commits");
     }
     sqlx::query("DELETE FROM queue.tasks WHERE root_id = $1 AND module = 'test_lim_a'")
