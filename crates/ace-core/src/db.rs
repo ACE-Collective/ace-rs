@@ -25,6 +25,8 @@ use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgConnection, PgPool, Postgres};
 
+use crate::notify::Notifications;
+
 /// The migrations in `crates/ace-core/migrations`, built into the binary.
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
@@ -65,6 +67,9 @@ pub enum DbError {
     /// A row the code can't read, such as an observable type it doesn't know.
     #[error("unreadable row: {0}")]
     Decode(String),
+    /// The notification listener couldn't take a subscription (`crate::notify`).
+    #[error("the notification listener: {0}")]
+    Listener(String),
 }
 
 /// SQLSTATE `serialization_failure`.
@@ -204,10 +209,12 @@ impl DbConfig {
     }
 }
 
-/// A component's connection pool.
+/// A component's connection pool, and its listener for notifications, which holds a connection of
+/// its own outside the pool (`crate::notify`).
 #[derive(Debug, Clone)]
 pub struct Db {
     pool: PgPool,
+    notifications: Notifications,
 }
 
 impl Db {
@@ -219,7 +226,10 @@ impl Db {
             .acquire_timeout(config.acquire_timeout)
             .connect_with(config.connect_options())
             .await?;
-        Ok(Db { pool })
+        Ok(Db {
+            pool,
+            notifications: Notifications::new(config.connect_options()),
+        })
     }
 
     /// Applies the migrations that haven't run. Each runs in its own transaction, so one that
@@ -232,6 +242,12 @@ impl Db {
     /// The pool, for reads that need no transaction.
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// The listener every subscriber to a notification channel shares, on one connection outside
+    /// the pool.
+    pub fn notifications(&self) -> &Notifications {
+        &self.notifications
     }
 
     /// Starts a transaction.

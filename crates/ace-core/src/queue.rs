@@ -46,12 +46,12 @@ use ace_results::ObservableKind;
 use ace_sdk::DelayedRun;
 use ace_sdk::wire::RunCost;
 use chrono::{DateTime, Utc};
-use sqlx::postgres::PgListener;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::db::{Db, DbError, Isolation, Retryable, Tx};
+use crate::notify::{Notice, Subscription};
 use crate::tree::ObservableId;
 
 /// A task's row id.
@@ -847,7 +847,7 @@ impl Worker {
                 Some(until_due) if until_due < fallback => (until_due, true),
                 _ => (fallback, false),
             };
-            match wakeups.wait(&self.modules, wait).await? {
+            match wakeups.wait(&self.modules, wait).await {
                 Wake::Notified => count.notified += 1,
                 Wake::TimedOut if due => count.due += 1,
                 Wake::TimedOut => count.timed_out += 1,
@@ -1334,37 +1334,32 @@ pub struct WakeCount {
 /// doesn't spin.
 const MIN_WAIT: Duration = Duration::from_millis(20);
 
-/// A worker's subscription to the queue's notifications, on a connection of its own.
+/// A worker's subscription to the queue's notifications, on its `Db`'s listener (`crate::notify`),
+/// which takes no connection from the pool.
 pub struct Wakeups {
-    listener: PgListener,
+    subscription: Subscription,
 }
 
 impl Wakeups {
     pub async fn listen(db: &Db) -> Result<Wakeups, QueueError> {
-        let mut listener = PgListener::connect_with(db.pool()).await?;
-        listener.listen(TASKS_CHANNEL).await?;
-        Ok(Wakeups { listener })
+        let subscription = db.notifications().subscribe(TASKS_CHANNEL).await?;
+        Ok(Wakeups { subscription })
     }
 
     /// Waits for a notification about one of `modules`, or until `timeout` passes.
     /// Notifications about other modules are skipped.
-    pub async fn wait(
-        &mut self,
-        modules: &[String],
-        timeout: Duration,
-    ) -> Result<Wake, QueueError> {
+    pub async fn wait(&mut self, modules: &[String], timeout: Duration) -> Wake {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            match tokio::time::timeout_at(deadline, self.listener.try_recv()).await {
-                Err(_) => return Ok(Wake::TimedOut),
-                // the connection dropped and reconnects; anything sent meanwhile is lost
-                Ok(Ok(None)) => return Ok(Wake::Notified),
-                Ok(Ok(Some(notification))) => {
-                    if modules.iter().any(|m| m == notification.payload()) {
-                        return Ok(Wake::Notified);
+            match tokio::time::timeout_at(deadline, self.subscription.recv()).await {
+                Err(_) => return Wake::TimedOut,
+                // the listener reconnected, or this fell behind: one of its tasks may be waiting
+                Ok(Notice::Missed) => return Wake::Notified,
+                Ok(Notice::Payload(module)) => {
+                    if modules.contains(&module) {
+                        return Wake::Notified;
                     }
                 }
-                Ok(Err(e)) => return Err(e.into()),
             }
         }
     }
@@ -1448,31 +1443,25 @@ pub struct CancelWatch {
 
 impl CancelWatch {
     pub async fn start(db: &Db) -> Result<CancelWatch, QueueError> {
-        let mut listener = PgListener::connect_with(db.pool()).await?;
-        listener.listen(CANCEL_CHANNEL).await?;
+        let mut subscription = db.notifications().subscribe(CANCEL_CHANNEL).await?;
         let tokens: Arc<Mutex<HashMap<TaskId, CancellationToken>>> = Arc::default();
         let watched = tokens.clone();
         let handle = tokio::spawn(async move {
             loop {
-                match listener.recv().await {
-                    Ok(notification) => {
-                        let Ok(id) = notification.payload().parse::<i64>() else {
-                            continue;
-                        };
-                        let token = watched
-                            .lock()
-                            .ok()
-                            .and_then(|tokens| tokens.get(&TaskId(id)).cloned());
-                        if let Some(token) = token {
-                            tracing::info!(task = id, "the task was cancelled");
-                            token.cancel();
-                        }
-                    }
-                    // the renewals still deliver a cancel meanwhile
-                    Err(e) => {
-                        tracing::warn!("the cancel listener failed: {e}");
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                    }
+                // a cancel missed while the listener reconnected comes with the next renewal
+                let Notice::Payload(payload) = subscription.recv().await else {
+                    continue;
+                };
+                let Ok(id) = payload.parse::<i64>() else {
+                    continue;
+                };
+                let token = watched
+                    .lock()
+                    .ok()
+                    .and_then(|tokens| tokens.get(&TaskId(id)).cloned());
+                if let Some(token) = token {
+                    tracing::info!(task = id, "the task was cancelled");
+                    token.cancel();
                 }
             }
         });
@@ -1635,43 +1624,40 @@ pub struct Completion {
     pub pass: i32,
 }
 
-/// A subscription to roots' completions, on a connection of its own, for whatever acts once a
-/// root's analysis is done, such as alert routing.
+/// A subscription to roots' completions, on its `Db`'s listener (`crate::notify`), for whatever acts
+/// once a root's analysis is done, such as alert routing.
 pub struct Completions {
-    listener: PgListener,
+    subscription: Subscription,
 }
 
 impl Completions {
     pub async fn listen(db: &Db) -> Result<Completions, QueueError> {
-        let mut listener = PgListener::connect_with(db.pool()).await?;
-        listener.listen(COMPLETIONS_CHANNEL).await?;
-        Ok(Completions { listener })
+        let subscription = db.notifications().subscribe(COMPLETIONS_CHANNEL).await?;
+        Ok(Completions { subscription })
     }
 
-    /// The next completion, or None if none comes within `timeout`. A notification lost while
-    /// the listener reconnected is in `queue.root_completions` all the same.
-    pub async fn next(&mut self, timeout: Duration) -> Result<Option<Completion>, QueueError> {
+    /// The next completion, or None if none comes within `timeout` or the listener may have missed
+    /// one (it reconnected, or this fell behind). A completion whose notification was lost is in
+    /// `queue.root_completions` all the same, so on None a caller looks there.
+    pub async fn next(&mut self, timeout: Duration) -> Option<Completion> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            match tokio::time::timeout_at(deadline, self.listener.try_recv()).await {
-                Err(_) => return Ok(None),
-                Ok(Ok(None)) => continue,
-                Ok(Ok(Some(notification))) => {
-                    let parsed = notification.payload().split_once('/').and_then(|(r, p)| {
+            match tokio::time::timeout_at(deadline, self.subscription.recv()).await {
+                Err(_) | Ok(Notice::Missed) => return None,
+                Ok(Notice::Payload(payload)) => {
+                    let parsed = payload.split_once('/').and_then(|(r, p)| {
                         Some(Completion {
                             root: r.parse().ok()?,
                             pass: p.parse().ok()?,
                         })
                     });
                     match parsed {
-                        Some(completion) => return Ok(Some(completion)),
-                        None => tracing::warn!(
-                            payload = notification.payload(),
-                            "an unreadable completion notification"
-                        ),
+                        Some(completion) => return Some(completion),
+                        None => {
+                            tracing::warn!(payload, "an unreadable completion notification");
+                        }
                     }
                 }
-                Ok(Err(e)) => return Err(e.into()),
             }
         }
     }

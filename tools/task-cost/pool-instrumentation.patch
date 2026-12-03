@@ -1,8 +1,8 @@
 diff --git a/crates/ace-core/src/db.rs b/crates/ace-core/src/db.rs
-index 778a17c..ae484c0 100644
+index 9ce0509..af94f10 100644
 --- a/crates/ace-core/src/db.rs
 +++ b/crates/ace-core/src/db.rs
-@@ -214,11 +214,45 @@ impl Db {
+@@ -221,11 +221,45 @@ impl Db {
      /// Builds the pool and opens its first connection, so a bad URL or an unreachable server
      /// fails here rather than at the first query.
      pub async fn connect(config: &DbConfig) -> Result<Db, DbError> {
@@ -46,10 +46,10 @@ index 778a17c..ae484c0 100644
 +                }
 +            });
 +        }
-         Ok(Db { pool })
-     }
- 
-@@ -236,8 +270,11 @@ impl Db {
+         Ok(Db {
+             pool,
+             notifications: Notifications::new(config.connect_options()),
+@@ -252,8 +286,11 @@ impl Db {
  
      /// Starts a transaction.
      pub async fn begin(&self) -> Result<Tx<'static>, DbError> {
@@ -62,7 +62,7 @@ index 778a17c..ae484c0 100644
              committed: Vec::new(),
              outer: None,
          })
-@@ -264,12 +301,22 @@ impl Db {
+@@ -280,12 +317,22 @@ impl Db {
          let mut attempt = 1;
          loop {
              crate::taskcost::mark("begin");

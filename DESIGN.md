@@ -156,7 +156,7 @@ File bytes go into a content-addressed bucket, which is [`ace3/saq/cas/`](../ace
 Postgres over MySQL, for four things ACE works around today:
 
 - DDL runs inside transactions, so a failed migration rolls back instead of leaving half a schema.
-- `LISTEN/NOTIFY` wakes workers, so nothing polls.
+- `LISTEN/NOTIFY` wakes workers, so nothing polls. A process's listeners share one connection outside its pool (`ace_core::notify`), which reconnects on its own and tells each listener what it may have missed, so listening never takes a connection from the transactions.
 - JSONB with GIN indexes lets queries reach into analysis details.
 - Template databases let each test worker copy a migrated, seeded database instead of running four Alembic chains.
 

@@ -1029,6 +1029,118 @@ Either one lets the core's transactions use all 10 connections, which is twice w
 
 **What these numbers include.** The instrumented build, with `pool-instrumentation.patch`'s stamps and its 5 ms log in every set, HEAD's too. The waiting count is the core's transactions only: an acquire for a statement run straight on the pool (the lease API's checks, the workers' claims) waits for a connection too but isn't counted, and isn't stamped. The `--backends` samples run a query every 5 ms, which slows a run, so the levers are judged on the runs without them. `pg_stat_statements` was loaded for every collection. Each stack's database held its collections' roots on top of each other, starting empty. Not measured: a pool of 15, which is what the core's transactions would have with the listeners outside the pool; 4 slots; the GUI's connections under use; and production-sized roots, where the lock's queue is longer.
 
+## The listeners taken out of the pool (#41)
+
+Measured 2026-12-02, ace-rs at `c71397cf` (HEAD) against the same commit with #41's change, in two rounds, on the machine and setup of the baseline (ace3's stack up and idle, a site's dev stack up), with PostgreSQL 19.0.
+
+**The short answer.** The core's listeners now share one connection outside the pool, so its transactions have all 10 of the pool's connections instead of 5. The wait for a connection fell by half, and as #31 predicted, the wait moved onto the root's lock. The lock statement's share of the ends' handling rose from 36 to 40% to 59 to 62% with the eight samples at once, and from 43 to 46% to 70 to 71% on `many_hosts.pcap`. The ends' handling took about half as long again. No run was faster or slower beyond the spread, and Postgres used at most 0.5 CPU-seconds a run more. A declined parser task on `many_hosts.pcap` waited 7 to 8 ms longer from its claim to its end answered, and a lookup there 2.5 ms longer. So the change is for uptime and gives no speed. The speed is still in #32. A second round measured the core's pool at 5 and 6 with the change: at 5 every figure lies within HEAD's, and at 6 the lock's share and a declined parser task's end already rise. **`ace serve`'s pool is 5** (`CORE_POOL` in `crates/ace-app/src/serve.rs`), what its transactions had at HEAD, until #32 shortens the lock; then run these collections again and revisit it.
+
+**What changed.** `ace_core::notify` gives each `Db` one listener connection, opened in a pool of one by its first subscription and kept for the `Db`'s life. A task reads it and hands each notification to the channel's subscribers through a `broadcast` channel. The lease API, `Wakeups` (the hooks worker, the QA recorder), `Completions` (routing, search), `CancelWatch` and the alert view's feed each subscribe to it. A subscription takes no connection. `ace serve` builds one `Db`, so it has one listener connection where it had 5 pooled ones, or 6 with an alert page open, and its pool is now 5 connections, which its transactions and the lease API's claims share. `ace serve-ai`, the hunter, `ace compare` and the collectors subscribe to nothing and open none. The stack's Postgres therefore sees at most 6 connections from `ace serve` (5 pooled and 1 listener, against 10 at HEAD), 10 from `ace serve-ai`, 10 from the hunter and 10 from `ace compare`, against `max_connections` of 100. A test's `TestDb` pool of 8 gains at most 1 listener connection, and only in tests that subscribe.
+
+When the connection is lost, the task logs it at WARN and reconnects at once. A failed attempt is logged at ERROR, with the host and port, and retried after 1 s, doubling up to 30 s. The pool of one gets 10 s to open a connection and 5 s more for its `LISTEN`s. When it only timed out, which is all sqlx's pool says of a refused connection, a full server or one starting up, one direct connection of at most 10 s says which, and the ERROR carries that. Each `LISTEN` is bounded at 5 s, and a subscription waits at most 20 s for the task, so one made while an attempt hangs on a server that never answers fails and its caller falls back. A connection that has heard nothing for 30 s is checked with a no-op `LISTEN`, which finds a connection that died without a word, and keeps it reading as a listener in `pg_stat_activity` (this harness tells the core's backends by that). The 30 s run from the last thing heard, a `LISTEN` or a check, whatever requests come in between. Notifications sent while the connection was down are lost, so after a reconnect every subscriber gets `Notice::Missed` and checks again, as it does at its fallback timeout. A subscriber that falls more than 1,024 notices behind gets one too. `Wakeups` treats it as a wakeup, as `try_recv`'s `None` was. `Completions::next` returns `None`, so routing and search look in `queue.root_completions` at once, where before they waited out their poll. The lease API wakes every waiting lease, as its `*` did. The alert view wakes every watch; its feed subscribes with the first watch and runs from then on, since the channel stays listened to anyway. `CancelWatch` ignores it, since the next renewal delivers a cancel.
+
+**How it was measured.** `tools/task-cost/measure` with `instrumentation.patch` and `pool-instrumentation.patch`. The pool patch no longer applied to the change's `db.rs`, so it was adapted to it. The adapted version is the one in `tools/task-cost/` now. Three fresh stacks, in the order HEAD, the change, HEAD. Each had a warm-up run and three kept runs of the eight samples at once (`--slots 8 --jobs 8`) and of `many_hosts.pcap` (`--slots 8`), both with `--statements`. Every kept run had every sample and every task done: 1,115 to 1,127 tasks with the eight samples, 1,689 on `many_hosts.pcap`. A `psql` in the postgres container counted the client backends by application name and address every 0.25 s through each set. The core's address is the one whose backends `LISTEN`.
+
+```sh
+# HEAD (the change stashed) and the change, each with both patches; the change's pool patch adapted
+git apply tools/task-cost/instrumentation.patch tools/task-cost/pool-instrumentation.patch
+make prebuilt; cp -a target/prebuilt target/prebuilt-i41-head      # and -change from the change's tree
+git apply -R tools/task-cost/pool-instrumentation.patch tools/task-cost/instrumentation.patch
+collect() {   # $1 the set, $2 the build
+  docker compose -p ace-rs-e2e -f compose.yaml --profile e2e down -v
+  rm -rf target/prebuilt && cp -a target/prebuilt-i41-$2 target/prebuilt
+  ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep
+  tools/task-cost/measure --label i41-$1-j8 --runs 3 --build --slots 8 --jobs 8 --statements
+  tools/task-cost/measure --label i41-$1-big --runs 3 --slots 8 --sample ace-rs/pcap/many_hosts.pcap --statements
+}
+collect head-a head; collect change change; collect head-b head
+```
+
+**The figures, with the pool at 10.** From `measure --analyze`'s section *the core's pool (#31)* and its per-class tables. The ranges are over the runs, and HEAD's cover both of its sets (6 runs):
+
+| Eight samples at once | HEAD (two sets) | The change |
+|---|---|---|
+| The core's backends in `pg_stat_activity`, median of the samples | 10: 5 `LISTEN`, 5 pooled | 11: 1 `LISTEN`, 10 pooled |
+| Client backends of the whole stack, peak | 16, 16 | 18 |
+| At an end's first transaction, no connection idle | 76 to 79% | 63% |
+| Waiting for a connection, mean ms an end | 2.23 to 2.77 | 1.51 to 1.72 |
+| Waiting for a connection, s a run (share of the ends' handling) | 2.5 to 3.1 (20 to 22%) | 1.7 to 1.9 (8 to 9%) |
+| The root's lock statement, s a run (share) | 4.9 to 5.7 (36 to 40%) | **11.6 to 13.7 (59 to 62%)** |
+| The ends' handling, s a run | 12.8 to 14.6 | **18.9 to 23.2** |
+| `ace compare`'s seconds, each run | 11.1, 11.1, 11.6; 11.4, 10.6, 9.8 | 10.4, 11.1, 11.9 |
+| Postgres CPU-seconds | 3.3 to 3.7 | 3.7 to 4.2 |
+| Core CPU-seconds | 2.3 to 2.5 | 2.3 to 2.6 |
+| Lookup (1,809): the end handled, median (range of the runs' medians) | 12.74 (11.96 to 13.59); 12.30 (11.36 to 13.22) | **19.46 (18.41 to 21.47)** |
+| Lookup: its claim to the end answered | 34.07 (32.52 to 36.63); 34.51 (32.30 to 37.10) | 33.85 (32.06 to 36.52) |
+| Parser declined (690): the end handled | 3.74 (3.41 to 3.78), mean 6.88; 3.82 (3.23 to 4.80), mean 6.40 | 4.10 (3.16 to 4.73), mean 9.40 |
+| Parser declined: its claim to the end answered | 26.54 (25.80 to 27.73); 26.00 (24.94 to 26.86) | 28.18 (26.39 to 30.66) |
+
+| `many_hosts.pcap` | HEAD (two sets) | The change |
+|---|---|---|
+| The core's backends, median of the samples | 10: 5 `LISTEN`, 5 pooled | 11: 1 `LISTEN`, 10 pooled |
+| Client backends of the whole stack, peak | 11, 11 | 13 |
+| At an end's first transaction, no connection idle | 95 to 96% | 90 to 91% |
+| Waiting for a connection, mean ms an end | 5.11 to 5.86 | 3.65 to 4.28 |
+| Waiting for a connection, s a run (share) | 8.9 to 10.2 (23 to 26%) | 6.4 to 7.4 (11 to 12%) |
+| The root's lock statement, s a run (share) | 16.7 to 18.5 (43 to 46%) | **41.5 to 42.5 (70 to 71%)** |
+| The ends' handling, s a run | 37.2 to 40.2 | **58.3 to 60.8** |
+| `ace compare`'s seconds, each run | 7.1, 7.6, 7.1; 7.3, 7.3, 7.8 | 7.6, 7.3, 7.4 |
+| Postgres CPU-seconds | 5.0 to 5.4 | 5.4 to 5.5 |
+| Core CPU-seconds | 2.9 to 3.1 | 2.9 to 3.0 |
+| Lookup (3,189): the end handled | 18.06 (17.75 to 18.48); 18.54 (18.15 to 18.84) | **31.15 (30.51 to 31.88)** |
+| Lookup: its claim to the end answered | 49.25 (48.34 to 49.87); 49.37 (48.16 to 50.99) | **51.94 (51.28 to 52.81)** |
+| Parser declined (774): the end handled | 14.42 (14.04 to 14.83); 14.73 (14.37 to 15.08) | **25.87 (25.19 to 26.27)** |
+| Parser declined: its claim to the end answered | 33.06 (31.88 to 34.51); 34.33 (33.30 to 35.50) | **41.55 (41.12 to 42.27)** |
+
+In bold, the figures outside both HEAD sets' ranges. The two HEAD sets agree with each other and with #31's four, so the stacks didn't drift.
+
+- **Where the wait went.** With the eight samples, each run spent about 1 s less waiting for a connection and 7 s more on the root's lock. On `many_hosts.pcap` it was 2.5 s less and 24 s more. The lock lets one end through at a time, so more ends inside their transactions means a longer queue on the lock, with each waiter holding a backend. #31's pool of 20 did the same with 15 connections for the transactions, and 10 sits between that and HEAD's 5.
+- **What a task sees.** With the eight samples, a lookup's and a declined parser task's time from claim to end answered didn't move beyond the spread. On `many_hosts.pcap` both rose: the lookup by 2.5 ms at the median, the declined parser task by 7 to 8 ms. Its end now waits 19.6 ms for the root's lock at the median, against 6.4 to 6.6. The lookups' claim statement got a little faster, 1.76 ms against 2.04 to 2.11 on `many_hosts.pcap`, since the lease's claim takes its connection from the same pool. No run's wall time moved.
+- **`run_seconds` fell**, from a median of 22.6 to 25.4 ms a task to 16.7 to 19.0 with the eight samples. That is not a speed-up. `run_seconds` stops when the end's transaction starts, and the transaction now starts sooner and then waits on the lock inside it.
+- **Postgres's connections.** The core holds one more backend than before (11 against 10), all of its pooled ones busy under load. The whole stack's peak, `ace compare`'s pool included, was 13 to 18 against 11 to 16.
+
+**The pool at 5 and 6.** Owner's request after the first round: ship the change with the core's pool at what its transactions had at HEAD, so a task's end keeps HEAD's latency until #32. Four more fresh stacks, in the order HEAD, the change with the pool at 5, the change at 6, HEAD, each with a warm-up and three kept runs of both collections as above. One build of each: the pool's size came from `pool-instrumentation.patch`'s `ACE_RS_TASKCOST_POOL_MAX`, passed to the `ace` service alone through `compose.taskcost.yaml` as in #31 (`ACE_RS_E2E_COMPOSE`), and `printenv` in the core's container showed 5 and 6, and nothing for HEAD. Every kept run had every sample and every task done, and no run logged an ERROR or a pool timeout in the core. HEAD's columns are both of its sets (6 runs):
+
+| Eight samples at once | HEAD | Pool of 5 | Pool of 6 |
+|---|---|---|---|
+| The core's backends, median of the samples | 10: 5 `LISTEN`, 5 pooled | 6: 1 `LISTEN`, 5 pooled | 7: 1, 6 |
+| Waiting for a connection, mean ms an end | 2.27 to 2.72 | 2.27 to 2.51 | 1.99 to 2.79 |
+| Waiting for a connection, s a run (share) | 2.6 to 3.1 (20 to 22%) | 2.6 to 2.8 (20%) | 2.2 to 3.1 (16 to 18%) |
+| The root's lock statement, s a run (share) | 4.8 to 5.6 (37 to 40%) | 5.0 to 5.4 (38 to 39%) | **6.0 to 8.6 (43 to 45%)** |
+| The ends' handling, s a run | 12.7 to 14.6 | 13.0 to 14.1 | 13.4 to **19.1** |
+| `ace compare`'s seconds, each run | 10.4, 10.3, 10.4; 10.6, 11.4, 9.6 | 9.8, 10.3, 10.4 | 11.9, 11.1, 11.4 |
+| Postgres CPU-seconds | 3.4 to 3.9 | 3.4 to 3.6 | 3.5 to 4.1 |
+| Lookup: the claim statement, median | 1.415; 1.351 | 1.319 | 1.361 |
+| Lookup: its claim to the end answered | 33.06 (31.68 to 35.40); 32.55 (29.67 to 36.72) | 33.09 (31.93 to 35.06) | 33.52 (30.71 to 38.73) |
+| Parser declined: its claim to the end answered | 27.10 (25.99 to 28.67); 26.31 (24.92 to 29.45) | 25.67 (24.18 to 27.08) | 27.56 (26.58 to 28.90) |
+| Parser with a result: its claim to the end answered | 38.65 (38.56 to 39.71); 37.07 (32.69 to 44.78) | 37.41 (32.57 to 39.87) | 38.05 (34.93 to 40.82) |
+
+| `many_hosts.pcap` | HEAD | Pool of 5 | Pool of 6 |
+|---|---|---|---|
+| Waiting for a connection, mean ms an end | 5.16 to 5.43 | 5.19 to 5.29 | 4.87 to 5.03 |
+| Waiting for a connection, s a run (share) | 9.0 to 9.5 (23 to 25%) | 9.0 to 9.2 (24 to 26%) | 8.5 to 8.7 (21%) |
+| The root's lock statement, s a run (share) | 16.6 to 18.1 (44 to 45%) | 16.3 to 16.7 (44 to 45%) | **21.4 (52 to 53%)** |
+| The ends' handling, s a run | 37.2 to 40.2 | 36.0 to 37.7 | **40.3 to 41.1** |
+| `ace compare`'s seconds, each run | 7.1, 7.1, 8.1; 7.1, 7.1, 7.1 | 7.1, 7.1, 7.1 | 7.1, 7.1, 7.1 |
+| Postgres CPU-seconds | 5.0 to 5.4 | 4.9 to 5.0 | 5.0 |
+| Lookup: the claim statement, median | 2.053; 2.106 | 1.999 | 2.058 |
+| Lookup: the end handled | 18.49 (17.76 to 19.15); 17.95 (17.77 to 18.10) | 17.87 (17.40 to 18.25) | **20.37 (20.01 to 20.73)** |
+| Lookup: its claim to the end answered | 49.38 (47.31 to 51.78); 48.78 (47.70 to 49.31) | 48.35 (46.91 to 49.49) | 48.73 (48.00 to 49.85) |
+| Parser declined: the end handled | 14.80 (14.15 to 15.30); 14.35 (13.75 to 14.63) | 14.67 (14.22 to 15.91) | **17.14 (16.16 to 17.96)** |
+| Parser declined: its claim to the end answered | 34.23 (34.01 to 34.43); 33.03 (32.19 to 33.32) | 33.83 (32.83 to 34.97) | **35.42 (34.94 to 36.67)** |
+| Parser with a result: its claim to the end answered | 56.50 (55.63 to 57.22); 56.51 (55.57 to 58.24) | 55.97 (53.16 to 57.91) | 57.53 (55.69 to 59.25) |
+
+In bold, the figures outside both HEAD sets' ranges. These two HEAD sets agree with the first round's.
+
+- **At 5,** every figure lies within HEAD's: the wait for a connection, the lock's share, the ends' handling, each class's claim to its end answered, the run's time and Postgres's CPU. That is what to expect: the transactions have the same 5 connections as at HEAD, and the listeners were never doing a transaction's work.
+- **At 6,** one more end at a time gets into its transaction and waits on the lock there. On `many_hosts.pcap` the lock's share rises to 52 to 53%, a lookup's and a declined parser task's ends take 2 to 3 ms longer, and the declined task's claim to its end answered is 1 to 2 ms longer than HEAD's. With the eight samples, the lock's share rises to 43 to 45%.
+- **The lease's claims share the pool, and 5 doesn't starve them.** A lookup's claim statement took 1.32 ms at the median with the eight samples and 2.00 on `many_hosts.pcap` at 5, against 1.35 to 1.42 and 2.05 to 2.11 at HEAD. The claims had the same 5 connections at HEAD.
+- **Postgres's connections.** The core holds 6 backends at the median at 5 (1 `LISTEN`, 5 pooled), against 10 at HEAD. The whole stack's peak was 7 to 12 against 12 to 16.
+
+**Recommendation.** Ship the change with the pool at 5 (`CORE_POOL` in `crates/ace-app/src/serve.rs`). Listening no longer takes a connection from the transactions, so adding a listener can't starve the pool, and a task's end keeps HEAD's latency. `ace serve-ai`, the hunter and the other commands keep `DbConfig`'s default of 10, as they listen to nothing. For the speed, #31's conclusion holds: the root's lock is the queue, and #32 is the fix. Once #32 is in, run these collections again at 5 and at 10, and raise the pool if the lock's share falls.
+
+**What these numbers include.** The instrumented builds, with `pool-instrumentation.patch`'s 5 ms pool log in both. One set of each variant of the change against two of HEAD in each round; the second round's pool sizes came from the patch's override, not from `CORE_POOL`, which reads the same way in `Db::connect`. The connection sampler, a query every 0.25 s, ran in every set. `pg_stat_statements` was loaded for every collection. Each stack's database held its collections' roots on top of each other, starting empty. Not measured: 4 slots, the GUI under use, a reconnect under load, and production-sized roots.
+
 ## Ranked, and what could be cut
 
 The ranking is by the mean share of a declined parser task's 11.11 ms, the most common task that runs a process. Containment itself is 0.10 ms and stays.

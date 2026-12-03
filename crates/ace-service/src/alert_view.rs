@@ -13,20 +13,22 @@
 //! The watch is `LISTEN ace_rs_results`, which migration 0029's trigger notifies with a result's root and
 //! id when it lands, and migration 0063's with the root when the alert's owner changes, so an open page
 //! can say so. A notification is a wakeup and carries nothing to show: the watcher reads the tree
-//! again through `alert_tree`, which checks its permission again. One listener serves every watch in the
-//! process, on a connection of its own, and only while something watches: it starts with the first
-//! watch and stops within a second of the last one going. Each watch holds one `watch` channel's
+//! again through `alert_tree`, which checks its permission again. One feed serves every watch in the
+//! process: it subscribes to the channel with the first watch and runs from then on, as the channel
+//! stays listened to anyway. The subscription is on the `Db`'s listener (`ace_core::notify`), whose
+//! one connection is outside the pool and shared with the core's listeners, so an open page takes no
+//! connection from the transactions. Each watch holds one `watch` channel's
 //! receiver, whose value is a count, so a burst of landings while the watcher is busy is one wakeup and
 //! nothing queues up behind a slow one. Notifications go out at commit and aren't ordered by result id,
 //! so a watcher reads the whole tree on every wakeup rather than results after an id.
 //!
-//! A notification sent while the listener reconnects is lost, so on reconnecting it wakes every watch.
+//! A notification sent while the listener reconnects is lost, so on reconnecting (`Notice::Missed`) the
+//! feed wakes every watch.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use sqlx::postgres::PgListener;
+use ace_core::notify::{Notice, Subscription};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -41,9 +43,6 @@ pub const MAX_TREE_OBSERVABLES: i64 = 5000;
 /// The channel migration 0029's trigger notifies, with `<root>/<result id>`, and migration 0063's, with
 /// `<root>/owner`.
 pub const RESULTS_CHANNEL: &str = "ace_rs_results";
-
-/// How often the listener, with nothing to hear, checks whether anything still watches.
-const IDLE_CHECK: Duration = Duration::from_secs(1);
 
 /// That a result added an observable to the tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +85,7 @@ impl AlertTree {
     }
 }
 
-/// One open watch on an alert. Dropping it stops it, and the last one to go stops the listener.
+/// One open watch on an alert. Dropping it stops it.
 pub struct AlertWatch {
     root: Uuid,
     receiver: Option<watch::Receiver<u64>>,
@@ -133,12 +132,20 @@ impl std::fmt::Debug for AlertWatch {
     }
 }
 
-/// The process's listener and who it wakes. `Service` holds one, shared by its clones.
+/// The process's feed and who it wakes. `Service` holds one, shared by its clones.
 #[derive(Debug, Default)]
 pub(crate) struct Feed {
     state: Arc<FeedState>,
-    /// Held while a listener starts, so two first watches don't start two.
-    starting: tokio::sync::Mutex<()>,
+    /// The feed's task, started by the first watch; two first watches start one.
+    task: tokio::sync::OnceCell<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.get() {
+            task.abort();
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -149,7 +156,6 @@ struct FeedState {
 #[derive(Debug, Default)]
 struct FeedInner {
     roots: HashMap<Uuid, watch::Sender<u64>>,
-    listening: bool,
 }
 
 impl FeedState {
@@ -177,37 +183,21 @@ impl FeedState {
     }
 }
 
-/// The listener's loop: wakes the watches of each notified root, every watch after a reconnect, and
-/// ends when nothing watches.
-async fn listen(mut listener: PgListener, state: Arc<FeedState>) {
+/// The feed's loop: wakes the watches of each notified root, and every watch after a reconnect.
+async fn listen(mut subscription: Subscription, state: Arc<FeedState>) {
     loop {
-        match tokio::time::timeout(IDLE_CHECK, listener.try_recv()).await {
-            Err(_) => {}
-            Ok(Ok(Some(notification))) => {
-                let root = notification
-                    .payload()
+        match subscription.recv().await {
+            Notice::Payload(payload) => {
+                let root = payload
                     .split_once('/')
                     .and_then(|(root, _)| root.parse::<Uuid>().ok());
                 match root {
                     Some(root) => state.wake(Some(root)),
-                    None => tracing::warn!(
-                        payload = notification.payload(),
-                        "an unreadable result notification"
-                    ),
+                    None => tracing::warn!(payload, "an unreadable result notification"),
                 }
             }
-            // the connection dropped and sqlx reconnects; what was sent meanwhile is lost
-            Ok(Ok(None)) => state.wake(None),
-            Ok(Err(error)) => {
-                tracing::warn!("the result listener failed, so it starts again: {error}");
-                state.wake(None);
-                tokio::time::sleep(IDLE_CHECK).await;
-            }
-        }
-        let mut inner = state.lock();
-        if inner.roots.is_empty() {
-            inner.listening = false;
-            return;
+            // the listener reconnected, or this fell behind: what was sent meanwhile is lost
+            Notice::Missed => state.wake(None),
         }
     }
 }
@@ -305,39 +295,35 @@ impl Service {
             })
             .await?;
         let feed = &self.feed;
-        let _starting = feed.starting.lock().await;
-        let receiver = {
-            let mut inner = feed.state.lock();
-            let receiver = inner
-                .roots
-                .entry(id)
-                .or_insert_with(|| watch::channel(0).0)
-                .subscribe();
-            if inner.listening {
-                return Ok(AlertWatch {
-                    root: id,
-                    receiver: Some(receiver),
-                    feed: feed.state.clone(),
-                });
-            }
-            receiver
-        };
+        let receiver = feed
+            .state
+            .lock()
+            .roots
+            .entry(id)
+            .or_insert_with(|| watch::channel(0).0)
+            .subscribe();
+        // made before the feed is sure to listen, so a failure below drops it and its entry
         let watch = AlertWatch {
             root: id,
             receiver: Some(receiver),
             feed: feed.state.clone(),
         };
-        let mut listener = self.gate.listener().await?;
-        listener.listen(RESULTS_CHANNEL).await?;
-        feed.state.lock().listening = true;
-        tokio::spawn(listen(listener, feed.state.clone()));
+        feed.task
+            .get_or_try_init(|| async {
+                let subscription = self
+                    .gate
+                    .db()
+                    .notifications()
+                    .subscribe(RESULTS_CHANNEL)
+                    .await?;
+                Ok::<_, ServiceError>(tokio::spawn(listen(subscription, feed.state.clone())))
+            })
+            .await?;
         Ok(watch)
     }
 
-    /// How many alerts have an open watch, and whether the listener runs, for a test to see that a
-    /// closed page leaves nothing behind.
-    pub fn watching(&self) -> (usize, bool) {
-        let inner = self.feed.state.lock();
-        (inner.roots.len(), inner.listening)
+    /// How many alerts have an open watch, for a test to see that a closed page leaves nothing behind.
+    pub fn watching(&self) -> usize {
+        self.feed.state.lock().roots.len()
     }
 }

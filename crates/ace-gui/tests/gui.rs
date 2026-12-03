@@ -2720,7 +2720,7 @@ impl Stack {
     /// Waits until nothing watches and no stream is open.
     async fn wait_until_closed(&self) {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        while self.service.watching() != (0, false) || self.gui.open_streams() != 0 {
+        while self.service.watching() != 0 || self.gui.open_streams() != 0 {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "still watching {:?} with {} streams open",
@@ -2734,7 +2734,7 @@ impl Stack {
 
 /// PLAN.md 5.8: when Postgres notifies of a new result, the open page's stream sends the tree with it as
 /// a Datastar fragment; a stream that opens behind the page catches up; and when the client goes, its
-/// watch, its place and the listener go too.
+/// watch and its place go too.
 #[tokio::test]
 async fn a_result_that_lands_is_pushed_to_an_open_stream() {
     let stack = stack_with(LiveLimits {
@@ -2748,11 +2748,7 @@ async fn a_result_that_lands_is_pushed_to_an_open_stream() {
     let session = session_of(&stack, "alice").await;
     let version = stack.page_version(root, &session).await;
     let work = stack.page_work(root, &session).await;
-    assert_eq!(
-        stack.service.watching(),
-        (0, false),
-        "a page alone watches nothing"
-    );
+    assert_eq!(stack.service.watching(), 0, "a page alone watches nothing");
 
     let mut stream = stack
         .open_stream(
@@ -2772,7 +2768,7 @@ async fn a_result_that_lands_is_pushed_to_an_open_stream() {
     })
     .await;
     assert_eq!(quiet, "", "nothing changed");
-    assert_eq!(stack.service.watching(), (1, true));
+    assert_eq!(stack.service.watching(), 1);
     assert_eq!(stack.gui.open_streams(), 1);
 
     land(
@@ -2842,11 +2838,7 @@ async fn a_result_that_lands_is_pushed_to_an_open_stream() {
     })
     .await;
     assert_eq!(nothing, "");
-    assert_eq!(
-        stack.service.watching(),
-        (1, true),
-        "three streams, one alert"
-    );
+    assert_eq!(stack.service.watching(), 1, "three streams, one alert");
     assert_eq!(stack.gui.open_streams(), 3);
 
     drop((stream, behind, current));
@@ -3054,7 +3046,7 @@ async fn an_open_alert_page_is_told_when_its_owner_changes() {
         1,
         "the notice came on the page's one stream"
     );
-    assert_eq!(stack.service.watching(), (1, true));
+    assert_eq!(stack.service.watching(), 1);
 
     // a reload draws her as the owner, and a stream from that page is quiet
     let reloaded = page(session.clone()).await;

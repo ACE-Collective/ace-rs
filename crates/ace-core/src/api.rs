@@ -98,9 +98,6 @@ use opentelemetry::propagation::{Extractor, TextMapPropagator};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use serde_json::Value;
 use sha2::Digest;
-use sqlx::postgres::PgListener;
-use tokio::sync::broadcast;
-use tokio::task::JoinHandle;
 use tracing::Instrument;
 
 use crate::actions::{ActionCatalog, ActionError, ActionWorker};
@@ -108,6 +105,7 @@ use crate::bucket::{ALERT_FILES, Bucket, BucketError, Hold};
 use crate::commands::{CommandState, CommandWorker};
 use crate::db::{Db, DbError, Isolation, Retryable};
 use crate::lists::ListCache;
+use crate::notify::{Notice, Subscription};
 use crate::orchestrator::{Ending, Orchestrator, OrchestratorError, Rejected};
 use crate::queue::{HeldBackWait, QueueError, TASKS_CHANNEL, Task, TaskId, Worker};
 use crate::scans::{EndedScan, ScanRowState, ScanWorker};
@@ -387,6 +385,17 @@ impl ApiConfig {
     }
 }
 
+/// Why a lease's wait ended (`Api::woken`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Woken {
+    /// A notification it wants, or one it may have missed: claim again.
+    Notice,
+    /// Its time ran out.
+    Until,
+    /// The API is shutting down.
+    Stopping,
+}
+
 /// The lease API's state, cheap to clone into each request.
 #[derive(Clone)]
 pub struct Api {
@@ -398,10 +407,9 @@ struct Inner {
     bucket: Bucket,
     orchestrator: Arc<Orchestrator>,
     config: ApiConfig,
-    /// The module of each task that became claimable, or `*` when the listener reconnected and
-    /// may have missed some.
-    wakeups: broadcast::Sender<String>,
-    listener: JoinHandle<()>,
+    /// The queue's notifications, the module of each task that became claimable, which each
+    /// waiting lease subscribes to again (`Subscription::resubscribe`).
+    wakeups: Subscription,
     /// Fires at shutdown, so waiting lease requests answer at once.
     stopping: tokio_util::sync::CancellationToken,
     /// The analyst-edited lists, as of the newest version a lease has read (PLAN.md 5.14).
@@ -410,14 +418,8 @@ struct Inner {
     stores: crate::reads::ReadStores,
 }
 
-impl Drop for Inner {
-    fn drop(&mut self) {
-        self.listener.abort();
-    }
-}
-
 impl Api {
-    /// The API, with one listener on the queue's notifications for every waiting lease.
+    /// The API, with one subscription to the queue's notifications that every waiting lease copies.
     pub async fn new(
         db: Db,
         bucket: Bucket,
@@ -431,27 +433,7 @@ impl Api {
             bucket.clone(),
             config.archive.clone(),
         );
-        let mut listener = PgListener::connect_with(db.pool()).await?;
-        listener.listen(TASKS_CHANNEL).await?;
-        let (wakeups, _) = broadcast::channel(1024);
-        let sender = wakeups.clone();
-        let listener = tokio::spawn(async move {
-            loop {
-                let module = match listener.try_recv().await {
-                    Ok(Some(notification)) => notification.payload().to_owned(),
-                    Ok(None) => "*".to_owned(),
-                    Err(e) => {
-                        tracing::warn!("the lease API's queue listener failed: {e}");
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                        "*".to_owned()
-                    }
-                };
-                // no receivers is fine: nobody is waiting
-                if sender.send(module).is_err() {
-                    tracing::trace!("a wakeup with no lease waiting");
-                }
-            }
-        });
+        let wakeups = db.notifications().subscribe(TASKS_CHANNEL).await?;
         Ok(Api {
             inner: Arc::new(Inner {
                 db,
@@ -459,7 +441,6 @@ impl Api {
                 orchestrator: Arc::new(orchestrator),
                 config,
                 wakeups,
-                listener,
                 stopping: tokio_util::sync::CancellationToken::new(),
                 lists: ListCache::default(),
                 stores: crate::reads::ReadStores::new(config_snort_rules)
@@ -675,6 +656,29 @@ impl Api {
         ))
     }
 
+    /// The wait of every lease between its claims: until a notification `wanted` takes, one that
+    /// may have been missed (the listener reconnected, or this fell behind), `until`, or shutdown.
+    async fn woken(
+        &self,
+        wakeups: &mut Subscription,
+        wanted: impl Fn(&str) -> bool,
+        until: tokio::time::Instant,
+    ) -> Woken {
+        let sleep = tokio::time::sleep_until(until);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                () = &mut sleep => return Woken::Until,
+                () = self.inner.stopping.cancelled() => return Woken::Stopping,
+                notice = wakeups.recv() => match notice {
+                    Notice::Missed => return Woken::Notice,
+                    Notice::Payload(payload) if wanted(&payload) => return Woken::Notice,
+                    Notice::Payload(_) => {}
+                },
+            }
+        }
+    }
+
     /// Claims an action of `handlers` for `worker`, waiting up to `wait` for one.
     async fn lease_action_for(
         &self,
@@ -682,7 +686,7 @@ impl Api {
         handlers: &[(ace_sdk::actions::ActionKind, String)],
         wait: Duration,
     ) -> Result<Option<ace_sdk::actions::LeasedAction>, Failure> {
-        let mut wakeups = self.inner.wakeups.subscribe();
+        let mut wakeups = self.inner.wakeups.resubscribe();
         let deadline = tokio::time::Instant::now() + wait;
         let payloads: Vec<String> = handlers
             .iter()
@@ -695,22 +699,9 @@ impl Api {
             if self.inner.stopping.is_cancelled() {
                 return Ok(None);
             }
-            let sleep = tokio::time::sleep_until(deadline);
-            tokio::pin!(sleep);
-            loop {
-                tokio::select! {
-                    () = &mut sleep => return Ok(None),
-                    () = self.inner.stopping.cancelled() => return Ok(None),
-                    woken = wakeups.recv() => match woken {
-                        Ok(payload) if payload == "*" || payloads.contains(&payload) => break,
-                        Ok(_) => {}
-                        Err(broadcast::error::RecvError::Lagged(_)) => break,
-                        Err(broadcast::error::RecvError::Closed) => {
-                            (&mut sleep).await;
-                            return Ok(None);
-                        }
-                    },
-                }
+            let wanted = |payload: &str| payloads.iter().any(|p| p == payload);
+            if self.woken(&mut wakeups, wanted, deadline).await != Woken::Notice {
+                return Ok(None);
             }
         }
     }
@@ -722,7 +713,7 @@ impl Api {
         scanners: &[String],
         wait: Duration,
     ) -> Result<Option<ace_sdk::scanners::LeasedScan>, Failure> {
-        let mut wakeups = self.inner.wakeups.subscribe();
+        let mut wakeups = self.inner.wakeups.resubscribe();
         let deadline = tokio::time::Instant::now() + wait;
         let payloads: Vec<String> = scanners
             .iter()
@@ -760,22 +751,9 @@ impl Api {
             if self.inner.stopping.is_cancelled() {
                 return Ok(None);
             }
-            let sleep = tokio::time::sleep_until(deadline);
-            tokio::pin!(sleep);
-            loop {
-                tokio::select! {
-                    () = &mut sleep => return Ok(None),
-                    () = self.inner.stopping.cancelled() => return Ok(None),
-                    woken = wakeups.recv() => match woken {
-                        Ok(payload) if payload == "*" || payloads.contains(&payload) => break,
-                        Ok(_) => {}
-                        Err(broadcast::error::RecvError::Lagged(_)) => break,
-                        Err(broadcast::error::RecvError::Closed) => {
-                            (&mut sleep).await;
-                            return Ok(None);
-                        }
-                    },
-                }
+            let wanted = |payload: &str| payloads.iter().any(|p| p == payload);
+            if self.woken(&mut wakeups, wanted, deadline).await != Woken::Notice {
+                return Ok(None);
             }
         }
     }
@@ -915,7 +893,7 @@ impl Api {
         worker: &CommandWorker,
         wait: Duration,
     ) -> Result<Option<LeasedCommand>, Failure> {
-        let mut wakeups = self.inner.wakeups.subscribe();
+        let mut wakeups = self.inner.wakeups.resubscribe();
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             if let Some(command) = worker.claim().await? {
@@ -930,22 +908,9 @@ impl Api {
             if self.inner.stopping.is_cancelled() {
                 return Ok(None);
             }
-            let sleep = tokio::time::sleep_until(deadline);
-            tokio::pin!(sleep);
-            loop {
-                tokio::select! {
-                    () = &mut sleep => return Ok(None),
-                    () = self.inner.stopping.cancelled() => return Ok(None),
-                    woken = wakeups.recv() => match woken {
-                        Ok(payload) if payload == "*" || payload == COMMANDS => break,
-                        Ok(_) => {}
-                        Err(broadcast::error::RecvError::Lagged(_)) => break,
-                        Err(broadcast::error::RecvError::Closed) => {
-                            (&mut sleep).await;
-                            return Ok(None);
-                        }
-                    },
-                }
+            let wanted = |payload: &str| payload == COMMANDS;
+            if self.woken(&mut wakeups, wanted, deadline).await != Woken::Notice {
+                return Ok(None);
             }
         }
     }
@@ -960,7 +925,7 @@ impl Api {
         wait: Duration,
         most: usize,
     ) -> Result<Vec<LeasedTask>, Failure> {
-        let mut wakeups = self.inner.wakeups.subscribe();
+        let mut wakeups = self.inner.wakeups.resubscribe();
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             let mut clock = std::time::Instant::now();
@@ -984,22 +949,11 @@ impl Api {
                 let due_in = (due - Utc::now()).to_std().unwrap_or_default();
                 until = until.min(due_in.max(Duration::from_millis(20)));
             }
-            let sleep = tokio::time::sleep(until);
-            tokio::pin!(sleep);
-            loop {
-                tokio::select! {
-                    () = &mut sleep => break,
-                    () = self.inner.stopping.cancelled() => return Ok(Vec::new()),
-                    woken = wakeups.recv() => match woken {
-                        Ok(module) if module == "*" || worker.modules().contains(&module) => break,
-                        Ok(_) => {}
-                        Err(broadcast::error::RecvError::Lagged(_)) => break,
-                        Err(broadcast::error::RecvError::Closed) => {
-                            (&mut sleep).await;
-                            break;
-                        }
-                    },
-                }
+            let wanted = |module: &str| worker.modules().iter().any(|m| m == module);
+            // at `until` it claims again, which finds a task come due or answers at the deadline
+            let until = tokio::time::Instant::now() + until;
+            if self.woken(&mut wakeups, wanted, until).await == Woken::Stopping {
+                return Ok(Vec::new());
             }
         }
     }

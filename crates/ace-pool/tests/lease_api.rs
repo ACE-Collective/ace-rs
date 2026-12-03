@@ -8745,3 +8745,87 @@ async fn a_sandbox_submission_is_recorded_once_and_counts_only_what_was_sent() {
     )
     .await;
 }
+
+/// #41: a lease waiting up to 600 s for a task claims one whose notification was lost, once the
+/// core's listener reconnects after its connection was ended: the listener's `Notice::Missed` sends
+/// the lease to claim again. The task's notification is switched off, so only that can find it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_lease_claims_again_when_the_listener_reconnects() {
+    let module = "test_recorded_message_ids";
+    let core = Core::start_configured(
+        ace_core::eligibility::Catalog::new(vec![ace_sdk::Manifest::lookup::<
+            recorded::AsksTheStore,
+        >()]),
+        ace_core::modes::Modes::ace3(),
+        &[module],
+        Duration::from_secs(30),
+        |mut config| {
+            config.max_wait = Duration::from_secs(600);
+            config
+        },
+    )
+    .await;
+    let db = core.test_db.db();
+    sqlx::query("ALTER TABLE queue.tasks DISABLE TRIGGER tasks_notify")
+        .execute(db.pool())
+        .await
+        .expect("switches the task notifications off");
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let lease = tokio::spawn(async move {
+        client
+            .lease(&[module.to_owned()], Duration::from_secs(600))
+            .await
+    });
+    // the lease found nothing and waits once it has looked for the next task due, its last
+    // statement before the wait
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
+                             AND query LIKE 'SELECT min(run_after) FROM queue.tasks%')",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("reads the backends");
+        if waiting {
+            break;
+        }
+        // hang guard: the lease reaches its wait at once; this only stops one that never does from
+        // hanging the run
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the lease never waited"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    root_of(
+        &core,
+        ace_results::ObservableKind::Fqdn,
+        &["example.com"],
+        module,
+    )
+    .await;
+    let pids: Vec<i32> = sqlx::query_scalar(
+        "SELECT pid FROM pg_stat_activity
+         WHERE datname = current_database() AND query LIKE 'LISTEN%'",
+    )
+    .fetch_all(db.pool())
+    .await
+    .expect("reads the backends");
+    assert_eq!(pids.len(), 1, "{pids:?}");
+    sqlx::query("SELECT pg_terminate_backend($1)")
+        .bind(pids[0])
+        .execute(db.pool())
+        .await
+        .expect("terminates");
+    // hang guard: the reconnect is immediate; this only stops a lease that waits out its 600 s from
+    // hanging the run
+    let leased = tokio::time::timeout(Duration::from_secs(60), lease)
+        .await
+        .expect("the lease answers")
+        .expect("joins")
+        .expect("leases")
+        .expect("a task");
+    assert_eq!(leased.module, module);
+}

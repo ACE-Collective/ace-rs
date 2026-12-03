@@ -28,8 +28,8 @@
 //! - Every `LiveLimits::heartbeat` the stream sends a comment and checks the session again with the
 //!   cookie it opened with, so it ends within one heartbeat of a logout, an expiry, a password change or
 //!   a disable. A draw checks `alert:read` again, so it ends when that goes too.
-//! - It spawns nothing. When the client goes, the server drops the stream and with it the watch, and
-//!   the listener stops once nothing watches. A client that stays connected and stops reading isn't
+//! - It spawns nothing. When the client goes, the server drops the stream and with it the watch. A
+//!   client that stays connected and stops reading isn't
 //!   noticed until the socket's buffers fill and a write blocks; the two limits bound how many of those
 //!   there can be.
 //!

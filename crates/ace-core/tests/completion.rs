@@ -70,7 +70,7 @@ async fn drain(worker: Arc<Worker>, orchestrator: Arc<Orchestrator>) {
 /// Every completion notification about `root` until none comes for `quiet`.
 async fn notifications(completions: &mut Completions, root: Uuid, quiet: Duration) -> Vec<i32> {
     let mut passes = Vec::new();
-    while let Some(Completion { root: r, pass }) = completions.next(quiet).await.expect("listens") {
+    while let Some(Completion { root: r, pass }) = completions.next(quiet).await {
         if r == root {
             passes.push(pass);
         }

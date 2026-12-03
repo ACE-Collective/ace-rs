@@ -328,7 +328,6 @@ pub async fn run_recorder(
             Ok(None) => continue,
             Err(e) => {
                 tracing::error!("the QA recorder couldn't claim a task: {e}");
-                wakeups = None;
                 tokio::time::sleep(fallback).await;
                 continue;
             }

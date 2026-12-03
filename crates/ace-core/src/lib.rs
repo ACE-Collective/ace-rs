@@ -32,6 +32,7 @@ pub mod metrics;
 pub mod modes;
 pub mod monitoring;
 pub mod normal;
+pub mod notify;
 pub mod nrd;
 pub mod observable_rules;
 pub mod orchestrator;

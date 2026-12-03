@@ -1733,7 +1733,6 @@ pub async fn run_worker(
             Ok(None) => continue,
             Err(e) => {
                 tracing::error!("the hooks worker couldn't claim a task: {e}");
-                wakeups = None;
                 tokio::time::sleep(fallback).await;
                 continue;
             }

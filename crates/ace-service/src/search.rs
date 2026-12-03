@@ -1551,21 +1551,16 @@ pub async fn run_worker(service: Service, poll: Duration, stop: CancellationToke
         }
         let wait = async {
             match completions.as_mut() {
-                Some(listening) => listening.next(poll).await.map(|_| ()),
-                None => {
-                    tokio::time::sleep(poll).await;
-                    Ok(())
+                Some(listening) => {
+                    // a completion, a missed one or the poll: each ends the wait the same way
+                    let _ended = listening.next(poll).await;
                 }
+                None => tokio::time::sleep(poll).await,
             }
         };
         tokio::select! {
             _ = stop.cancelled() => return,
-            waited = wait => {
-                if let Err(e) = waited {
-                    tracing::warn!("the completions listener failed; listening again: {e}");
-                    completions = None;
-                }
-            }
+            () = wait => {}
         }
     }
 }
