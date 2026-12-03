@@ -60,7 +60,9 @@ const RULES_FILE_POLL: Duration = Duration::from_secs(10);
 /// connection of their own (`ace_core::notify`). Until #41 they held 5 of a pool of 10, so the rest had
 /// 5. With all 10 the ends queued on the root's lock instead, and a task's end got slower; at 5 the
 /// latencies are HEAD's, and at 6 they already rise (docs/measurements/task-cost.md, *The listeners
-/// taken out of the pool (#41)*). Revisit it once #32 shortens the root's lock.
+/// taken out of the pool (#41)*). After #32 shortened the root's lock it was measured again at 3, 5,
+/// 8 and 10: no run was faster at any of them, and past 5 the queue on the lock only grew (*Core pool
+/// size after #32*).
 const CORE_POOL: u32 = 5;
 
 pub fn run(app: &App, telemetry: &mut ace_pool::telemetry::Telemetry) -> Result<ExitCode> {

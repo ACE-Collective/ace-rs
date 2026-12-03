@@ -696,11 +696,19 @@ def end_split(end):
         return {}
 
 
+# the root locks that read the root's mode with the row: `lock_root_for`'s, a landing's, which reads
+# the marks and the scans too since #32's A1 (9f3eadb0); `lock_root`'s, which reads the marks; and
+# `lock_root`'s before them, which older collections hold. An end's `SELECT pass` is apart.
+ROOT_LOCKS = ("SELECT r.analysis_mode, r.cancelled_at, r.pass, r.hooks_due",
+              "SELECT analysis_mode, cancelled_at, hooks_due",
+              "SELECT analysis_mode, cancelled_at FROM analysis.roots")
+
+
 def query_class(query):
     if query.startswith("SELECT pass FROM analysis.roots"):
         return "root lock (an end: SELECT pass ... FOR UPDATE)"
-    if query.startswith("SELECT analysis_mode, cancelled_at FROM analysis.roots"):
-        return "root lock (a landing: SELECT analysis_mode ... FOR UPDATE)"
+    if query.startswith(ROOT_LOCKS):
+        return "root lock (SELECT analysis_mode ... FOR UPDATE)"
     return query[:90]
 
 
@@ -931,8 +939,7 @@ def analyze_pool(runs):
 
 
 def is_root_lock(query):
-    return (query.startswith("SELECT pass FROM analysis.roots")
-            or query.startswith("SELECT analysis_mode, cancelled_at FROM analysis.roots"))
+    return query.startswith(("SELECT pass FROM analysis.roots", *ROOT_LOCKS))
 
 
 def core_time(have):

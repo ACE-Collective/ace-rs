@@ -1769,6 +1769,102 @@ In bold, the change's figures below both HEAD sets' in both of its sets (for eac
 
 **What these numbers include.** As step 4's: the instrumented builds with both patches' stamps and the pool's 5 ms log, `pg_stat_statements` loaded, each stack's collections on top of each other, and one logged run of each build for the counts, whose sums are from rounded means. A tail's maximum is one end. Not measured: a module the analysis cache keeps, 4 slots, production-sized roots, the core's pool above 5, and an uninstrumented build, so the wall times aren't comparable with #44's 5.1 to 6.1 s.
 
+## Core pool size after #32
+
+Measured 2026-12-03, ace-rs at `36a57485` (#32's steps A1 to A8, B1 to B3, C1, C3 and #44), on the same machine and setup, PostgreSQL 19.0.
+
+**The short answer.** The core's pool stays at 5 (`CORE_POOL`). No size from 3 to 10 made a run faster: on `many_hosts.pcap` every size's median was 5.3 s over 9 runs, and with the eight samples at once the medians of 5, 8 and 10 were within 0.25 s of each other, while 3 was 0.51 s slower than 5. #32 shortened what an end does under the root's lock, but it did not change what #41 found: the lock lets one end of a root through at a time, so each connection added to the pool adds one more end waiting in the queue. The time the ends spent in the root's lock statement grew almost in proportion to the pool. On `many_hosts.pcap` it was 4.0 s a run at 3, 9.8 at 5, 19.1 at 8 and 25.1 at 10, and Postgres's CPU rose with it, by 0.5 CPU-seconds a run from 3 to 10. The hold under the lock didn't move with the size. A pool of 3 cut the lock's queue and Postgres's CPU, and the wait moved to the pool instead, with no run faster. Its 0.51 s with the eight samples comes with ranges that overlap almost entirely, so it doesn't show that 3 is slower, and nothing shows that it is faster.
+
+**How it was measured.** The pool's size came from an override read once in `serve.rs`, `ACE_RS_TASKCOST_POOL_MAX` in place of `CORE_POOL`, which was applied for the builds and then taken out. A copy of compose.yaml, `compose.taskcost.yaml`, passed it to the `ace` service alone through `ACE_RS_E2E_COMPOSE`, as in #31. The core logged the size it took, and `printenv` in its container showed it on every stack. There were two builds. The first was an uninstrumented release build, with the override and nothing else, and it gave the wall time, the CPU, `pg_stat_statements` and the sampled lock waits. The second had `instrumentation.patch` and `pool-instrumentation.patch`, whose own override in `Db::connect` reads the same variable, and it gave the end's stages: the wait for a connection, the root's lock statement and the hold under the lock. For the uninstrumented build there were 12 fresh stacks, alternating the sizes in the order 5, 10, 3, 8, 10, 5, 8, 3, 5, 10, 3, 8. Each stack had a warm-up and three kept runs of the eight samples at once and of `many_hosts.pcap`, at `--slots 8`, with `--statements`. The first stack of each size also ran both collections again with `--locks --backends`, under labels of their own, so the samplers didn't load the runs that gave the wall time. The instrumented build had one fresh stack of each size, in the order 5, 10, 3, 8, with the same two collections and `--statements`. Every kept run had every sample and every task done: 1,104 to 1,130 tasks with the eight samples and 1,689 on `many_hosts.pcap`. No run logged an ERROR in the core.
+
+```sh
+# the override, applied for the builds, then taken out
+#   serve.rs: let core_pool = env ACE_RS_TASKCOST_POOL_MAX, parsed, else CORE_POOL; Db::connect(... .max_connections(core_pool))
+make prebuilt; cp -a target/prebuilt target/prebuilt-pool-u
+git checkout crates/ace-app/src/serve.rs
+git apply tools/task-cost/instrumentation.patch tools/task-cost/pool-instrumentation.patch
+make prebuilt; cp -a target/prebuilt target/prebuilt-pool-i
+git apply -R tools/task-cost/pool-instrumentation.patch tools/task-cost/instrumentation.patch
+# compose.taskcost.yaml: compose.yaml with ACE_RS_TASKCOST_POOL_MAX: ${ACE_RS_TASKCOST_POOL_MAX:-} in the ace service
+export ACE_RS_E2E_COMPOSE=compose.taskcost.yaml
+collect() {   # $1 the set, $2 the build (u or i), $3 the pool, $4 lk for the sampled collections
+  export ACE_RS_TASKCOST_POOL_MAX=$3
+  docker compose -p ace-rs-e2e -f compose.taskcost.yaml --profile e2e down -v
+  rm -rf target/prebuilt && cp -a target/prebuilt-pool-$2 target/prebuilt
+  ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep
+  tools/task-cost/measure --label p-$1-j8 --runs 3 --build --slots 8 --jobs 8 --statements
+  tools/task-cost/measure --label p-$1-big --runs 3 --slots 8 --sample ace-rs/pcap/many_hosts.pcap --statements
+  if [[ $4 == lk ]]; then
+    tools/task-cost/measure --label p-$1-j8-lk --runs 3 --slots 8 --jobs 8 --locks --backends
+    tools/task-cost/measure --label p-$1-big-lk --runs 3 --slots 8 --sample ace-rs/pcap/many_hosts.pcap --locks --backends
+  fi
+}
+collect u5a u 5 lk; collect u10a u 10 lk; collect u3a u 3 lk; collect u8a u 8 lk
+collect u10b u 10; collect u5b u 5; collect u8b u 8; collect u3b u 3
+collect u5c u 5; collect u10c u 10; collect u3c u 3; collect u8c u 8
+collect i5 i 5; collect i10 i 10; collect i3 i 3; collect i8 i 8
+```
+
+**The uninstrumented runs**, 9 kept runs of each size (three stacks of three), as the median (range). The root's lock statement is the sum, over a run, of `pg_stat_statements`' time for the two statements by which an end locks the root: `lock_root_for`'s, which a landing sends, and `SELECT pass … FOR UPDATE`, which the other ends send. `lock_root`'s, which eligibility, a mode switch and a type step send, took about 73 calls and 0.8 ms a run, and is left out. Almost all of that time is waiting:
+
+| Eight samples at once | 3 | 5 | 8 | 10 |
+|---|---|---|---|---|
+| `ace compare`'s seconds | 10.87 (9.61–11.37) | 10.36 (9.59–11.12) | 10.36 (9.87–11.60) | 10.61 (9.84–12.37) |
+| Core CPU-seconds | 1.77 (1.70–1.93) | 1.75 (1.71–1.93) | 1.73 (1.68–1.85) | 1.78 (1.69–2.16) |
+| Postgres CPU-seconds | 2.78 (2.61–3.05) | 2.84 (2.75–3.08) | 2.96 (2.83–3.15) | 3.07 (2.90–3.64) |
+| The root's lock statements, s a run | 1.37 (1.09–1.45) | 2.93 (2.59–3.45) | 5.30 (4.56–5.83) | 7.23 (5.73–9.80) |
+
+| `many_hosts.pcap` | 3 | 5 | 8 | 10 |
+|---|---|---|---|---|
+| `ace compare`'s seconds | 5.34 (5.08–6.35) | 5.34 (5.08–6.60) | 5.33 (5.08–5.85) | 5.35 (5.08–5.84) |
+| Core CPU-seconds | 2.00 (1.95–2.40) | 2.08 (2.02–2.61) | 2.10 (2.06–2.41) | 2.15 (2.14–2.31) |
+| Postgres CPU-seconds | 3.40 (3.30–4.09) | 3.65 (3.49–4.42) | 3.78 (3.65–4.16) | 3.91 (3.74–4.45) |
+| The root's lock statements, s a run | 3.99 (3.76–5.03) | 9.75 (9.22–12.17) | 19.12 (18.23–20.94) | 25.12 (24.52–29.92) |
+
+**The sampled runs** (`--locks --backends`), each size's first stack, as each of the three runs. The lock wait is the core's backends sampled every 5 ms while waiting on a lock in either root lock statement. The connections in use are the core's backends outside `LISTEN` that were not idle, counted from the first sample with one busy to the last:
+
+| | 3 | 5 | 8 | 10 |
+|---|---|---|---|---|
+| Eight at once: waiting for the root's lock, backend-s | 1.5, 1.6, 1.4 | 3.3, 3.1, 3.3 | 6.2, 6.9, 5.8 | 8.5, 8.1, 8.7 |
+| connections in use, mean; every one busy, share of samples | 0.5, 0.5, 0.4; 7 to 8% | 0.7 each; 5 to 6% | 1.0 each; 4% | 1.2 each; 3% |
+| `many_hosts.pcap`: waiting for the root's lock, backend-s | 4.9, 4.9, 4.9 | 11.3, 11.5, 12.2 | 22.1, 22.3, 23.7 | 29.9, 30.1, 31.1 |
+| connections in use, mean; every one busy, share of samples | 1.5, 1.3, 1.8; 31 to 42% | 3.0, 2.8, 3.1; 34 to 39% | 4.4, 3.8, 4.6; 27 to 34% | 5.2, 4.9, 4.5; 25 to 28% |
+
+The core opened as many connections as its pool allowed at every size, and never more: 3, 5, 8 and 10.
+
+**The instrumented runs**, one stack of each size, as the median of every end over the three runs (the range of the runs' medians), ms:
+
+| `many_hosts.pcap` | 3 | 5 | 8 | 10 |
+|---|---|---|---|---|
+| Lookup (3,189): waiting for a connection | 1.98 (1.93–1.99) | 1.48 (1.47–1.48) | 1.11 (1.07–1.17) | 0.92 (0.84–1.04) |
+| the root's lock statement | 2.12 (2.06–2.21) | 5.07 (4.93–5.15) | 10.29 (9.98–10.42) | 13.73 (13.06–15.16) |
+| under the lock, to `COMMIT` (the hold) | 1.58 (1.54–1.62) | 1.67 (1.65–1.70) | 1.68 (1.62–1.76) | 1.74 (1.65–1.90) |
+| the end handled | 8.16 (7.98–8.28) | 10.89 (10.69–11.13) | 15.76 (15.08–16.28) | 18.32 (17.31–20.27) |
+| its claim to the end answered | 31.82 (31.21–32.49) | 32.87 (32.73–32.98) | 34.08 (32.42–34.94) | 35.06 (33.05–39.31) |
+| Parser with a result (792): the root's lock statement | 3.13 (3.05–3.18) | 5.83 (5.74–5.91) | 11.55 (10.51–12.67) | 14.87 (13.16–17.20) |
+| under the lock (the hold) | 2.35 (2.33–2.45) | 2.56 (2.53–2.57) | 2.53 (2.41–2.60) | 2.67 (2.50–2.98) |
+| its claim to the end answered | 40.35 (39.00–41.14) | 37.99 (37.42–38.34) | 42.72 (38.69–46.55) | 43.53 (40.35–47.51) |
+| Parser declined (774): its claim to the end answered | 23.47 (22.71–23.87) | 23.43 (23.18–23.79) | 27.23 (26.15–27.87) | 29.81 (29.33–32.17) |
+| The ends' handling, s a run | 16.96 to 17.34 | 21.23 to 21.86 | 29.32 to 32.31 | 34.89 to 44.52 |
+| of it waiting for a connection; in the root's lock statement | 34 to 35%; 23 to 25% | 23%; 45 to 46% | 14 to 15%; 63 to 66% | 10%; 73 to 74% |
+| `ace compare`'s seconds | 5.6, 5.6, 5.3 | 5.3, 5.3, 5.3 | 5.6, 5.6, 5.3 | 5.3, 5.3, 6.4 |
+
+| Eight samples at once | 3 | 5 | 8 | 10 |
+|---|---|---|---|---|
+| Lookup (1,809): the root's lock statement | 1.29 (1.09–1.55) | 2.89 (2.67–3.16) | 4.77 (4.55–4.97) | 5.52 (4.73–6.06) |
+| under the lock (the hold) | 1.64 (1.48–1.73) | 1.76 (1.69–1.83) | 1.89 (1.75–2.06) | 1.91 (1.77–2.00) |
+| its claim to the end answered | 25.93 (24.21–29.31) | 24.79 (23.88–25.46) | 22.95 (22.05–25.00) | 22.10 (20.05–23.38) |
+| Parser with a result (483): its claim to the end answered | 30.51 (28.27–32.72) | 28.91 (27.82–29.81) | 27.98 (25.63–31.15) | 26.45 (25.88–28.29) |
+| The ends' handling: waiting for a connection; in the root's lock statement | 31 to 32%; 18% | 19 to 20%; 36 to 38% | 11%; 51 to 52% | 7 to 8%; 60 to 62% |
+| `ace compare`'s seconds | 11.1, 11.9, 10.9 | 11.4, 10.6, 11.4 | 10.1, 9.8, 12.1 | 10.9, 10.3, 10.9 |
+
+- **The hold didn't move.** A lookup's hold under the lock was 1.58 to 1.74 ms on `many_hosts.pcap` at every size, and a parser task's with a result 2.35 to 2.67. The pool sets how many ends wait for the lock, not how long each one holds it. Past 5, each added connection only lengthens the queue: from 5 to 10 a lookup's lock statement went from 5.1 to 13.7 ms on `many_hosts.pcap`, and the wait for a connection fell by only 0.56 ms.
+- **What a task sees.** On `many_hosts.pcap`, where every end waits on one root, a declined parser task's claim to its end answered was 23.4 ms at 3 and at 5, 27.2 at 8 and 29.8 at 10. With the eight samples at once, where the roots wait on each other less, a lookup's went the other way: 25.9 ms at 3, 24.8 at 5, 23.0 at 8 and 22.1 at 10. Here the ranges of 5 and 10 don't overlap, but the instrumented build had one stack a size. Neither direction showed in a run's wall time.
+- **At 3,** the root's lock statement fell to 40% of its time at 5, and Postgres used 0.25 CPU-seconds a run less on `many_hosts.pcap`. The wait moved to the pool: a third of the ends' handling was waiting for a connection, and every connection was busy in 31 to 42% of the samples. A lookup's claim, which takes its connection from the same pool, went from 1.22 to 1.29 ms at the median on `many_hosts.pcap`. A parser task's with a result went from 38.0 to 40.3 ms. With the eight samples its 9 runs had a median of 10.87 s against 5's 10.36, with ranges of 9.61 to 11.37 and 9.59 to 11.12. Its instrumented runs took 10.9 to 11.9 s against 10.6 to 11.4.
+- **Why 5 stays.** A size is better only if runs are faster, and none were. Below 5, the pool starts to queue the lease's claims as well as the ends. Above 5, the cost goes up, in Postgres's CPU and its backends, the root's lock queue and the ends' tail, and nothing comes back. #32 cut the work under the lock, but every end of a root still goes through that lock one at a time, so the lock, not the pool, still sets the pace. A larger pool would pay off only once ends of the same root stop serializing on its row.
+
+**What these numbers include.** `ace compare`'s wall time, in steps of about 0.3 s. `pg_stat_statements` was loaded in every run, with planning counted. The sampled runs ran with the 5 ms samplers, so their wall times run about 0.3 to 0.5 s above the plain runs'. The instrumented runs carry both patches' stamps and the pool's 5 ms log, and there was one stack of each size, against three for the uninstrumented build. Each stack's database held its collections' roots on top of each other, starting empty. A size's 9 runs came from three stacks spread over the hour, with the other sizes in between. Until this measurement, `measure --analyze` didn't know `lock_root_for`'s merged statement (#32's A1, `9f3eadb0`) or `lock_root`'s current one as root locks: `core_time` counted its wait as "waiting for another lock", `holders` left its waits out, and the sampled tables showed its text. `is_root_lock` and `query_class` now know both (`ROOT_LOCKS`). Analysed again, `p-u5a-big-lk`'s "waiting for another lock", 8,200 backend-ms a run (49% of the busy samples), is gone, and "waiting for the root's lock" went from 3,340 (20%) to 11,515 (69%). The holder's table went from 81 samples to 282. Adding `lock_root`'s statement changed nothing there: it ran in no kept run of that collection. The tables above don't depend on `measure`'s classification. Not measured: 4 slots, a pool of 4, 6 or 7, production-sized roots, many roots at once beyond the eight samples, and `ace serve-ai`, the hunter and `ace compare`, which keep `DbConfig`'s default of 10.
+
 ## Ranked, and what could be cut
 
 The ranking is by the mean share of a declined parser task's 11.11 ms, the most common task that runs a process. Containment itself is 0.10 ms and stays.
