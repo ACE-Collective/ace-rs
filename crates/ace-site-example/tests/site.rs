@@ -1583,6 +1583,7 @@ fn task_request(
         outputs,
         tools: None,
         scan_output: None,
+        observable_types: Default::default(),
     }
 }
 
@@ -1651,6 +1652,49 @@ fn a_site_s_parser_logs_from_its_task_process() {
     );
     // the rest of stderr is as it was
     assert!(stderr.contains("contained: Contained"), "{stderr}");
+}
+
+/// #26, PLAN.md decision 66: the production binary's task process, which has an empty environment
+/// and so no types file, takes the observable types its request carries before it reads the task, so
+/// a task on an observable of a type only the site's types file defines runs. An entry it can't
+/// merge is left out with an ERROR, and the task runs all the same.
+#[test]
+fn a_task_process_takes_the_observable_types_its_request_carries() {
+    // the binary's types before the file's, as the binary installs them, whichever test runs first
+    ace_results::install_types(ace_site_example::OBSERVABLE_TYPES).expect("the site's types");
+    let file = "types:\n  zz_site_attachment:\n    extends: file\n";
+    let entries = ace_sdk::overlay::parse_types_file(file).expect("parses");
+    // this process, which writes the request, has the types as the supervisor has them
+    assert!(ace_results::merge_file_types(&entries).refused.is_empty());
+    let dir = tempfile::tempdir().expect("a directory");
+    let module = "example_ticket_file";
+    let mut request = task_request(dir.path(), module, module, None, b"see TICKET-42");
+    request.task.observable.kind = "zz_site_attachment".parse().expect("the site's type");
+    request.observable_types = entries;
+    request.observable_types.insert(
+        "zz_site_orphan".to_owned(),
+        ace_results::FileType {
+            extends: Some("zz_no_such_type".to_owned()),
+            ..Default::default()
+        },
+    );
+
+    let (code, stdout, stderr) = task_process(&request);
+    assert_eq!(code, Some(0), "{stderr}");
+    let end: Value = serde_json::from_slice(&stdout).expect("a task's end");
+    assert_eq!(end["end"]["outcome"], "done", "{end}");
+    assert_eq!(
+        end["end"]["result"]["details"]["tickets"],
+        json!(["TICKET-42"])
+    );
+    let refused: Vec<ace_pool::task_log::TaskLog> = stderr
+        .lines()
+        .filter_map(ace_pool::task_log::TaskLog::parse)
+        .map(|event| event.expect("an event that reads"))
+        .filter(|event| event.level == "ERROR")
+        .collect();
+    assert_eq!(refused.len(), 1, "{stderr}");
+    assert_eq!(refused[0].fields["type"], "zz_site_orphan", "{stderr}");
 }
 
 /// A site's parser runs in a task process that builds it alone, from the settings its request

@@ -20,6 +20,9 @@
 //!     the sandbox runner's tool process: read what to run on stdin, contain, exec it
 //! test-pool parsers ... --tool NAME=PATH
 //!     the same, with a tool its modules may run, PATH run as NAME with no data of its own
+//! test-pool parsers ... --types PATH
+//!     the same, with the observable types of the types file at PATH merged into its own, as a pool
+//!     binary merges the file `ACE_RS_OBSERVABLE_TYPES` names
 //! test-pool task
 //!     a task process: read a task on stdin, build its module from the settings it carries,
 //!     contain, run it, write its end on stdout
@@ -53,6 +56,7 @@ struct Args {
     ruleset_poll: Duration,
     commands: bool,
     tools: Vec<ace_sdk::tools::ToolSpec>,
+    types: Option<std::path::PathBuf>,
 }
 
 fn parse() -> Result<Args, String> {
@@ -73,6 +77,7 @@ fn parse() -> Result<Args, String> {
         commands: false,
         // the dev image's, which are the sandbox image's
         tools: ace_sdk::tools::SANDBOX_TOOLS.to_vec(),
+        types: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -90,6 +95,7 @@ fn parse() -> Result<Args, String> {
                     path.to_owned(),
                 ));
             }
+            "--types" => parsed.types = Some(args.next().ok_or("--types takes a path")?.into()),
             "--task-user" => {
                 parsed.task_user = Some(args.next().ok_or("--task-user takes a name")?)
             }
@@ -145,6 +151,23 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(path) = &args.types {
+        let merged = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| ace_sdk::overlay::parse_types_file(&text))
+            .map(|entries| ace_results::merge_file_types(&entries));
+        match merged {
+            Ok(merged) if merged.refused.is_empty() => {}
+            Ok(merged) => {
+                eprintln!("the types file {}: {:?}", path.display(), merged.refused);
+                return ExitCode::from(2);
+            }
+            Err(e) => {
+                eprintln!("the types file {}: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        }
+    }
     // modules and the client are built before any thread starts, so containment can follow
     let modules = match ace_pool::testing::modules(&args.settings) {
         Ok(modules) => Arc::new(modules.with_tools(&args.tools)),

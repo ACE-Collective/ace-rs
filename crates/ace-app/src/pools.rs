@@ -165,6 +165,61 @@ pub(crate) const SETTINGS_POLL: Duration = Duration::from_secs(10);
 /// The variable that lists, `:`-separated, the paths a lookup pool's sandbox may also read.
 pub const POOL_READ_PATHS: &str = "ACE_RS_POOL_READ_PATHS";
 
+/// `profile`, also reading the files a contained pool reads again when they change: each settings
+/// file's directory (PLAN.md decision 65) and the observable types file's, `types_dir` (decision
+/// 66). A directory, since Landlock holds to a file's inode and a checkout replaces a file it
+/// updates.
+fn watched_reads(
+    mut profile: ace_pool::containment::SandboxProfile,
+    settings_files: &[String],
+    types_dir: Option<PathBuf>,
+) -> ace_pool::containment::SandboxProfile {
+    for file in settings_files {
+        if let Some(dir) = Path::new(file).parent() {
+            profile = profile.allow_read_if_exists(dir);
+        }
+    }
+    if let Some(dir) = types_dir {
+        profile = profile.allow_read_if_exists(dir);
+    }
+    profile
+}
+
+/// What a lookup pool's process may touch once it contains itself: its modules' and handlers'
+/// ports and `connection_ports`, the lease API's port `api_port`, the bucket's when it needs it
+/// (`PoolDefinition::lookup_sandbox_with`), the files it reads again when they change
+/// (`watched_reads`: each of `settings_files` and the observable types file), and the paths the
+/// deployment lets it read (`POOL_READ_PATHS`).
+fn lookup_profile(
+    modules: &Modules,
+    handlers: &ace_pool::actions::Handlers,
+    api_port: u16,
+    connection_ports: &[u16],
+    settings_files: &[String],
+) -> Result<ace_pool::containment::SandboxProfile, String> {
+    let endpoint = std::env::var(ace_pool::pool::BUCKET_ENDPOINT_VAR).ok();
+    let mut profile = PoolDefinition::lookup_sandbox_with(
+        modules,
+        handlers.collects_files(),
+        api_port,
+        endpoint.as_deref(),
+        connection_ports,
+        POOL_ADDRESS_SPACE,
+    )?;
+    for spec in handlers.specs() {
+        for &port in spec.tcp_ports {
+            profile = profile.allow_port(port);
+        }
+    }
+    profile = watched_reads(profile, settings_files, crate::types_file::dir());
+    // read-only paths the deployment lets the pool read, such as a checkout a module's own setting
+    // points into (the clicker modules' `config_path`, which they read again when it changes)
+    for path in read_paths(std::env::var(POOL_READ_PATHS).ok().as_deref()) {
+        profile = profile.allow_read_if_exists(path);
+    }
+    Ok(profile)
+}
+
 /// `POOL_READ_PATHS`' paths: each absolute one, in order; a relative one is ignored, logged.
 fn read_paths(value: Option<&str>) -> Vec<PathBuf> {
     value
@@ -659,14 +714,13 @@ pub fn lookup_main(pool: &LookupPool) -> ExitCode {
         eprintln!("no port in ACE_RS_API_URL");
         return ExitCode::from(2);
     };
-    let endpoint = std::env::var(ace_pool::pool::BUCKET_ENDPOINT_VAR).ok();
-    let mut profile = match PoolDefinition::lookup_sandbox_with(
+    let settings_files = ace_sdk::overlay::settings_files(&loaded);
+    let profile = match lookup_profile(
         &modules,
-        handlers.collects_files(),
+        &handlers,
         port,
-        endpoint.as_deref(),
         &connection_ports,
-        POOL_ADDRESS_SPACE,
+        &settings_files,
     ) {
         Ok(profile) => profile,
         Err(e) => {
@@ -674,24 +728,6 @@ pub fn lookup_main(pool: &LookupPool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    for spec in handlers.specs() {
-        for &port in spec.tcp_ports {
-            profile = profile.allow_port(port);
-        }
-    }
-    // each settings file's directory, which the pool reads again when a file changes: a directory,
-    // since Landlock holds to a file's inode and a checkout replaces a file it updates
-    let settings_files = ace_sdk::overlay::settings_files(&loaded);
-    for file in &settings_files {
-        if let Some(dir) = Path::new(file).parent() {
-            profile = profile.allow_read_if_exists(dir);
-        }
-    }
-    // read-only paths the deployment lets the pool read, such as a checkout a module's own setting
-    // points into (the clicker modules' `config_path`, which they read again when it changes)
-    for path in read_paths(std::env::var(POOL_READ_PATHS).ok().as_deref()) {
-        profile = profile.allow_read_if_exists(path);
-    }
     match ace_pool::contain_pool(&profile) {
         Ok(contained) => {
             eprintln!(
@@ -806,6 +842,55 @@ mod tests {
             [PathBuf::from("/signatures"), PathBuf::from("/etc/extra")]
         );
         assert!(read_paths(None).is_empty());
+    }
+
+    /// #26, PLAN.md decision 66: a contained pool may read the types file's directory, as it may
+    /// each settings file's, so it reads the file again when it changes. It used to read only the
+    /// settings files', and read the types file once, before its containment.
+    #[test]
+    fn a_contained_pool_reads_the_types_file_s_directory_and_each_settings_file_s() {
+        let types = tempfile::tempdir().expect("a directory");
+        let settings = tempfile::tempdir().expect("a directory");
+        let file = settings.path().join("settings.yaml").display().to_string();
+        let profile = watched_reads(
+            ace_pool::containment::SandboxProfile::default(),
+            &[file],
+            Some(types.path().to_path_buf()),
+        );
+        assert_eq!(
+            profile.read_paths,
+            [settings.path().to_path_buf(), types.path().to_path_buf()]
+        );
+    }
+
+    /// #26, PLAN.md decision 66: a lookup pool's profile lets it read the directory of the types
+    /// file the process read when it started, so it reads the file again once it's contained.
+    #[test]
+    fn a_lookup_pool_s_profile_reads_the_types_file_s_directory() {
+        let types = tempfile::tempdir().expect("a directory");
+        let file = types.path().join("observable_types.yaml");
+        std::fs::write(&file, "types: {}\n").expect("the types file");
+        let _seen = crate::types_file::testing::read_from(&file);
+        let modules = Registry::new()
+            .build(&[], &ace_sdk::Secrets::new())
+            .expect("no modules");
+        let profile = lookup_profile(
+            &modules,
+            &ace_pool::actions::Handlers::new(),
+            7443,
+            &[],
+            &[],
+        )
+        .expect("a profile");
+        assert!(
+            profile.read_paths.contains(&types.path().to_path_buf()),
+            "{:?}",
+            profile.read_paths
+        );
+        assert!(
+            !profile.read_paths.contains(&file),
+            "the directory, not the file"
+        );
     }
 
     /// PLAN.md decision 65: a change to a settings file's contents is seen once at the next read,

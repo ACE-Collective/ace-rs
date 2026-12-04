@@ -207,6 +207,60 @@ async fn a_modules_log_events_in_a_task_process_reach_the_pools_log_at_their_lev
     );
 }
 
+/// #26, PLAN.md decision 66: a task process has the observable types the site's types file added to
+/// its supervisor's, though it can't read the file, so a task on an observable of a type only the
+/// file defines runs, and its module sees where the type sits. A task process used to have the
+/// binary's types alone, and its request didn't read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_process_has_the_types_its_supervisor_read_from_the_types_file() {
+    let types = tempfile::tempdir().expect("a directory");
+    let path = types.path().join("observable_types.yaml");
+    let file = "types:\n  zz_site_host:\n    extends: fqdn\n    description: a host only the site's file names\n";
+    std::fs::write(&path, file).expect("the types file");
+    // the core's process knows them as the core does, from the same file
+    let entries = ace_sdk::overlay::parse_types_file(file).expect("parses");
+    assert!(ace_results::merge_file_types(&entries).refused.is_empty());
+    let site_host: ObservableKind = "zz_site_host".parse().expect("the site's type");
+
+    let core = Core::start(
+        testing::test_manifests(),
+        &["test_kind"],
+        Duration::from_secs(30),
+    )
+    .await;
+    let db = core.test_db.db();
+    let root = NewRoot::new("analysis");
+    let mut tx = db.begin().await.expect("begins");
+    tree::create_root(&mut tx, &root).await.expect("creates");
+    let observable = tree::upsert_observable(
+        &mut tx,
+        root.id,
+        &NewObservable::new(site_host, "host.example.com".to_owned()),
+    )
+    .await
+    .expect("adds")
+    .id;
+    ace_core::queue::enqueue(&mut tx, root.id, observable, "test_kind")
+        .await
+        .expect("queues");
+    tx.commit().await.expect("commits");
+
+    let types_arg = path.display().to_string();
+    let mut pool = supervisor(&core, &["--types", &types_arg]);
+    wait_until_idle(&core, root.id, Duration::from_secs(60)).await;
+    let stderr = pool.stop();
+
+    let (state, error) = task_of(&core, root.id, "test_kind").await;
+    assert_eq!((state.as_str(), error), ("done", None), "{stderr}");
+    let note: String =
+        sqlx::query_scalar("SELECT details->>'note' FROM analysis.results WHERE root_id = $1")
+            .bind(root.id)
+            .fetch_one(db.pool())
+            .await
+            .expect("the note");
+    assert_eq!(note, "zz_site_host < fqdn");
+}
+
 /// PLAN.md 3.6: a task process's end carries how long its module's `analyze` took, which the
 /// process wrote with its end, and the CPU of the process and of its tools, which the supervisor read
 /// from their rusage when it reaped them. A process that panicked wrote no end, so its task has no

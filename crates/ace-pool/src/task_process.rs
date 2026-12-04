@@ -15,7 +15,9 @@
 //!
 //! The request is read before the module is built, because it names the module. It was always
 //! read and parsed before containment; what the module does with the task's input still comes
-//! after.
+//! after. The observable types the site's types file added come with it, from the supervisor's
+//! merge of the file, and are merged before the rest is parsed, since the task's observable may be
+//! of one of them (PLAN.md decision 66).
 //!
 //! Its logging is set up first, before the module is built, so its setup's lines are logged too:
 //! each event a line of JSON on stderr, which the supervisor logs again (`crate::task_log`).
@@ -47,6 +49,25 @@ fn exit(code: i32) -> ExitCode {
 /// (PLAN.md 2.24), or why they can't be read. It is asked once, for the task's own module.
 pub type TaskSecrets<'a> = &'a dyn Fn(&Manifest) -> Result<Secrets, String>;
 
+/// Merges the observable types the request carries (`TaskRequest::observable_types`) into this
+/// process's, so it has the types its supervisor had when it wrote the request. They come from the
+/// supervisor's own merge, so an entry refused here is a bug, logged at ERROR.
+fn merge_types(request: &[u8]) {
+    #[derive(serde::Deserialize)]
+    struct Types {
+        #[serde(default)]
+        observable_types: std::collections::BTreeMap<String, ace_results::FileType>,
+    }
+    // a request that doesn't read fails the whole request's parse next, which says why
+    let Ok(types) = serde_json::from_slice::<Types>(request) else {
+        return;
+    };
+    let merged = ace_results::merge_file_types(&types.observable_types);
+    for (name, why) in &merged.refused {
+        tracing::error!(r#type = %name, "an observable type the supervisor handed is left out: {why}");
+    }
+}
+
 /// Runs one task in this process, contained, and returns the process's exit code. Of
 /// `registry`'s modules it builds the one the request on stdin names, with the request's
 /// settings and what `secrets` gives for it.
@@ -56,6 +77,8 @@ pub fn main(registry: &Registry, secrets: TaskSecrets<'_>) -> ExitCode {
     if let Err(e) = std::io::stdin().read_to_end(&mut bytes) {
         return setup_failed(format!("reading the request: {e}"));
     }
+    // the supervisor's types first, since the task's observable may be of a type only they have
+    merge_types(&bytes);
     let request: TaskRequest = match serde_json::from_slice(&bytes) {
         Ok(request) => request,
         Err(e) => return setup_failed(format!("the request doesn't read: {e}")),

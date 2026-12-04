@@ -215,7 +215,8 @@ startup with its path.
 - `secrets:` are `env:<VARIABLE>` or `file:<path>`. A process resolves only the secrets of the
   connections its own components bind.
 - `ACE_RS_OBSERVABLE_TYPES` names a site's types file, in ace3's `observable_types.yaml` format, which
-  every process reads and a long-running one reads again (PLAN.md decision 66).
+  every process reads and a long-running one reads again (PLAN.md decision 66). A parser pool's task
+  process, whose environment is cleared, gets its supervisor's types with its task instead.
 - The stack's variables all start with `ACE_RS_`; `compose.yaml` says what each is for.
 
 ## Architecture

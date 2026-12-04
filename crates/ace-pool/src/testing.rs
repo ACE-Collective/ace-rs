@@ -72,6 +72,7 @@ pub fn registry() -> Registry {
         .parser::<Capabilities>()
         .parser::<PanickingParser>()
         .parser::<Logs>()
+        .parser::<Kind>()
         .parser::<Spin>()
         .parser::<Stuck>()
         .parser::<WritesFiles>()
@@ -165,6 +166,7 @@ pub fn test_manifests() -> Vec<ace_sdk::Manifest> {
         ace_sdk::Manifest::parser::<Capabilities>(),
         ace_sdk::Manifest::parser::<PanickingParser>(),
         ace_sdk::Manifest::parser::<Logs>(),
+        ace_sdk::Manifest::parser::<Kind>(),
         ace_sdk::Manifest::parser::<Spin>(),
         ace_sdk::Manifest::parser::<Stuck>(),
         ace_sdk::Manifest::parser::<WritesFiles>(),
@@ -223,6 +225,7 @@ note_type!(
 );
 
 note_type!(LogsNote, "test_logs_note", "test_logs");
+note_type!(KindNote, "test_kind_note", "test_kind");
 
 /// How many `test_counted` tasks run right now, and the most that ever ran at once.
 pub static RUNNING: AtomicUsize = AtomicUsize::new(0);
@@ -610,6 +613,33 @@ impl ace_sdk::Parser for Logs {
         Ok(Outcome::Done(ResultEnvelope::new(LogsNote {
             note: format!("logged about {value}"),
         })))
+    }
+}
+
+/// A parser that notes its observable's type and the types that type extends, as its process sees
+/// them.
+pub struct Kind;
+
+impl Module for Kind {
+    const NAME: &'static str = "test_kind";
+    const INPUTS: &'static [ObservableKind] = &[ObservableKind::Fqdn];
+    type Output = KindNote;
+    type Settings = ();
+
+    fn init(_: &()) -> Result<Self, ModuleError> {
+        Ok(Kind)
+    }
+}
+
+impl ace_sdk::Parser for Kind {
+    fn analyze(&self, ctx: &TaskContext<()>) -> Result<Outcome<KindNote>, ModuleError> {
+        let kind = ctx.observable().kind;
+        let note = std::iter::once(kind)
+            .chain(kind.ancestors())
+            .map(ObservableKind::as_str)
+            .collect::<Vec<_>>()
+            .join(" < ");
+        Ok(Outcome::Done(ResultEnvelope::new(KindNote { note })))
     }
 }
 

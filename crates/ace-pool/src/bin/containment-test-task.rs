@@ -148,6 +148,12 @@ fn act(action: &str, argument: Option<&str>) -> io::Result<String> {
             let bytes = fs::read(argument()?)?;
             Ok(format!("read {} bytes", bytes.len()))
         }
+        "read-after-input" => {
+            // until the test closes stdin, so it can change the file once this is contained
+            io::stdin().read_to_end(&mut Vec::new())?;
+            let bytes = fs::read(argument()?)?;
+            Ok(format!("read {} bytes", bytes.len()))
+        }
         "write" => {
             fs::write(argument()?, "written by a test task\n")?;
             Ok("wrote".into())

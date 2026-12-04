@@ -140,6 +140,44 @@ fn opening_a_file_outside_the_allowed_paths_is_refused() {
     run(&[&read[..], &["/etc/passwd"]].concat()).assert_refused();
 }
 
+/// PLAN.md decisions 65 and 66: a contained process allowed a file's directory reads the file a
+/// checkout replaced after the process contained itself, as a pool watching its settings or its
+/// observable types file does. One allowed only the file holds the replaced inode, and is refused.
+#[test]
+fn a_file_replaced_after_containment_reads_when_its_directory_is_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let watched = dir.path().join("watched");
+    fs::create_dir(&watched).unwrap();
+    let file = watched.join("observable_types.yaml");
+    for allowed in [&watched, &file] {
+        fs::write(&file, "types: {}\n").unwrap();
+        let mut child = start(&["--read", path(allowed), "read-after-input", path(&file)]);
+        let mut stdout = BufReader::new(child.stdout.take().expect("its stdout"));
+        let mut line = String::new();
+        stdout.read_line(&mut line).expect("the contained line");
+        assert!(line.starts_with("contained"), "{line}");
+        // replaced as a checkout replaces it: a new file renamed over the old
+        let new = watched.join("new.yaml");
+        fs::write(&new, "types:\n  zz_new: {}\n").unwrap();
+        fs::rename(&new, &file).unwrap();
+        drop(child.stdin.take());
+        let output = child.wait_with_output().expect("the test task ends");
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut stdout, &mut rest).expect("the rest of its stdout");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if allowed == &watched {
+            assert!(output.status.success(), "{stderr}");
+            assert_eq!(rest.trim(), "read 20 bytes", "{stderr}");
+        } else {
+            assert_eq!(output.status.code(), Some(4), "{rest}{stderr}");
+            assert!(
+                stderr.contains("Permission denied (os error 13)"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
 #[test]
 fn writing_outside_the_write_paths_is_refused() {
     let dir = tempfile::tempdir().unwrap();

@@ -30,6 +30,7 @@
 //! the CPU-time limit. A task process still running at its module's deadline is killed and its
 //! task fails; the task's row keeps its error and the hashes of its inputs (PLAN.md 2.19).
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
@@ -102,6 +103,11 @@ pub struct TaskRequest {
     /// The output archive of the task's latest scan (PLAN.md 7.7).
     #[serde(default)]
     pub scan_output: Option<PathBuf>,
+    /// The observable types the site's types file added to the supervisor's, as they were when it
+    /// wrote this request (`ace_results::file_types`). The task process can't read the file: its
+    /// environment is cleared and its user may not open it (PLAN.md decision 66).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub observable_types: BTreeMap<String, ace_results::FileType>,
 }
 
 /// How a supervisor starts task processes.
@@ -302,6 +308,7 @@ pub async fn run_task_process(
         profile,
         tools: tool_dirs.as_ref().map(|dirs| dirs.scratch.clone()),
         scan_output,
+        observable_types: ace_results::file_types(),
     };
     let deadline = manifest.resources.timeout;
     let tool_cpu = CpuTally::default();

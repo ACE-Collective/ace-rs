@@ -370,7 +370,7 @@ fn set_current(list: Vec<ObservableKind>) {
 }
 
 /// One type as ace3's `observable_types.yaml` writes it under `types:`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FileType {
     pub extends: Option<String>,
@@ -426,10 +426,21 @@ pub fn merge_file_types(entries: &BTreeMap<String, FileType>) -> FileTypesMerged
         pending.push((name, entry));
     }
     // a parent first: each round places the entries whose parent is placed, until none is left or
-    // a round places nothing (an unknown parent, or a cycle)
+    // a round places nothing (an unknown parent, or a cycle). An entry whose parent is another
+    // entry waits for that entry to be placed in this merge, so a child is made again on its
+    // parent's new definition, not on the one the parent had before.
+    let names: std::collections::BTreeSet<&str> =
+        pending.iter().map(|(name, _)| name.as_str()).collect();
+    let mut placed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     loop {
         let before = pending.len();
         pending.retain(|&(name, entry)| {
+            if let Some(parent) = &entry.extends
+                && names.contains(parent.as_str())
+                && !placed.contains(parent)
+            {
+                return true;
+            }
             let parent = match &entry.extends {
                 None => None,
                 // a parent that is the type itself, or has it among its ancestors, would make a
@@ -457,7 +468,11 @@ pub fn merge_file_types(entries: &BTreeMap<String, FileType>) -> FileTypesMerged
             let known = list.iter().position(|k| k.as_str() == name.as_str());
             let same = known.is_some_and(|i| {
                 let k = list[i];
+                // a parent made again in this merge makes its child again, on its new definition
                 k.parent() == wanted.parent
+                    && !wanted
+                        .parent
+                        .is_some_and(|p| merged.changed.iter().any(|c| c == p.as_str()))
                     && k.is_deprecated() == wanted.deprecated
                     && k.default_display_type() == entry.default_display_type.as_deref()
                     && k.description() == entry.description.as_deref()
@@ -484,6 +499,7 @@ pub fn merge_file_types(entries: &BTreeMap<String, FileType>) -> FileTypesMerged
                     }
                 }
             }
+            placed.insert(name.clone());
             false
         });
         if pending.is_empty() || pending.len() == before {
@@ -504,6 +520,28 @@ pub fn merge_file_types(entries: &BTreeMap<String, FileType>) -> FileTypesMerged
         set_current(list);
     }
     merged
+}
+
+/// The types a types file added to this process's (`merge_file_types`), as they are now, in the
+/// file's form: what a process hands one it starts, for `merge_file_types` there to give it the same
+/// types, since a contained process can't read the file (PLAN.md decision 66).
+pub fn file_types() -> BTreeMap<String, FileType> {
+    let base: &[ObservableKind] = INSTALLED
+        .get()
+        .map_or(ObservableKind::BUILTIN, Vec::as_slice);
+    ObservableKind::all()
+        .iter()
+        .filter(|kind| !base.contains(kind))
+        .map(|kind| {
+            let entry = FileType {
+                extends: kind.parent().map(|p| p.as_str().to_owned()),
+                default_display_type: kind.default_display_type().map(str::to_owned),
+                description: kind.description().map(str::to_owned),
+                deprecated: kind.is_deprecated(),
+            };
+            (kind.as_str().to_owned(), entry)
+        })
+        .collect()
 }
 
 /// Why a binary's list of kinds is refused.
@@ -745,13 +783,40 @@ mod tests {
             "zz_file_parent".to_owned(),
             file_type(Some("fqdn"), Some("Renamed")),
         );
-        assert_eq!(merge_file_types(&changed).changed, ["zz_file_parent"]);
+        // the child is made again on its parent's new definition, though it sorts first
+        assert_eq!(
+            merge_file_types(&changed).changed,
+            ["zz_file_parent", "zz_file_child"]
+        );
         let parent: ObservableKind = "zz_file_parent".parse().expect("a type");
         assert_eq!(parent.default_display_type(), Some("Renamed"));
+        // a parent that extends another type now: its unchanged child sits under the new one
+        changed.insert(
+            "zz_file_parent".to_owned(),
+            file_type(Some("url"), Some("Renamed")),
+        );
+        merge_file_types(&changed);
+        let child: ObservableKind = "zz_file_child".parse().expect("a type");
+        let ancestors: Vec<&str> = child.ancestors().map(ObservableKind::as_str).collect();
+        assert_eq!(ancestors, ["zz_file_parent", "url"]);
         // a type the file no longer lists stays, since rows may hold it
         let none = merge_file_types(&BTreeMap::new());
         assert!(none.added.is_empty() && none.changed.is_empty());
         assert!("zz_file_child".parse::<ObservableKind>().is_ok());
+        // what the file added, as it is now, which a process hands one it starts
+        let handed = file_types();
+        assert_eq!(
+            handed.get("zz_file_parent"),
+            Some(&file_type(Some("url"), Some("Renamed")))
+        );
+        assert_eq!(
+            handed.get("zz_file_child"),
+            Some(&file_type(Some("zz_file_parent"), None))
+        );
+        assert!(
+            !handed.contains_key("fqdn"),
+            "the binary's own isn't handed"
+        );
     }
     use serde::Deserialize;
 
