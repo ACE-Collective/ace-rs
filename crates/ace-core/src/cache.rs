@@ -454,7 +454,9 @@ pub async fn keep(tx: &mut Tx<'_>, keep: &Keep<'_>) -> Result<i64, DbError> {
 }
 
 /// Holds a kept result's files for `root`, as a task's end does for the files its result adds.
-/// False when one is gone from the bucket, or going, which makes the row a miss.
+/// False when one is gone from the bucket, or going, which makes the row a miss. It waits for an
+/// object's row another transaction holds, so it is for a caller that holds no root's lock (a
+/// lease's lookup, `Api::land_kept`); under the lock, `hold_files_under_root`.
 pub async fn hold_files(tx: &mut Tx<'_>, root: uuid::Uuid, kept: &Kept) -> Result<bool, DbError> {
     let holder = root.to_string();
     for sha256 in &kept.files {
@@ -469,25 +471,91 @@ pub async fn hold_files(tx: &mut Tx<'_>, root: uuid::Uuid, kept: &Kept) -> Resul
         if present != Some(true) {
             return Ok(false);
         }
-        sqlx::query!(
-            "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
-             VALUES ($1, $2, 'root', $3, NULL)
-             ON CONFLICT (pool, sha256, holder_kind, holder_id) DO UPDATE SET expires_at = NULL",
-            ALERT_FILES,
-            sha256,
-            holder,
-        )
-        .execute(tx.conn())
-        .await?;
-        sqlx::query!(
-            "UPDATE store.objects SET last_held_at = now() WHERE pool = $1 AND sha256 = $2",
-            ALERT_FILES,
-            sha256,
-        )
-        .execute(tx.conn())
-        .await?;
+        hold_for_root(tx, &holder, sha256).await?;
     }
     Ok(true)
+}
+
+/// What `hold_files_under_root` did with a kept result's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holding {
+    /// The root holds them all.
+    Held,
+    /// One is gone from the bucket, or going.
+    Gone,
+    /// Another transaction holds one's row, so nothing was held.
+    Locked,
+}
+
+/// `hold_files` for a caller that holds the root's lock (eligibility's lookup,
+/// `Orchestrator::try_hit`), which never waits for an object's row: every path that puts or holds
+/// an object while it locks a root takes the object first (issue #48), so one waiting here could
+/// hold the row this root's lock is waited for with. A row another transaction holds is skipped,
+/// and the root holds none of the files; the caller queues the module's task instead, whose lease
+/// lands the kept result through `hold_files` (`Api::land_kept`) before any pool sees it.
+pub async fn hold_files_under_root(
+    tx: &mut Tx<'_>,
+    root: uuid::Uuid,
+    kept: &Kept,
+) -> Result<Holding, DbError> {
+    let mut files = kept.files.clone();
+    files.sort_unstable();
+    files.dedup();
+    let taken = sqlx::query!(
+        r#"SELECT state = 'present' AS "present!" FROM store.objects
+           WHERE pool = $1 AND sha256 = ANY($2) FOR UPDATE SKIP LOCKED"#,
+        ALERT_FILES,
+        &files,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    if taken.len() < files.len() {
+        // a row it didn't take is gone, or another transaction's
+        let there = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "count!" FROM store.objects WHERE pool = $1 AND sha256 = ANY($2)"#,
+            ALERT_FILES,
+            &files,
+        )
+        .fetch_one(tx.conn())
+        .await?;
+        return Ok(
+            if usize::try_from(there).unwrap_or(usize::MAX) > taken.len() {
+                Holding::Locked
+            } else {
+                Holding::Gone
+            },
+        );
+    }
+    if taken.iter().any(|row| !row.present) {
+        return Ok(Holding::Gone);
+    }
+    let holder = root.to_string();
+    for sha256 in &files {
+        hold_for_root(tx, &holder, sha256).await?;
+    }
+    Ok(Holding::Held)
+}
+
+/// The root's hold on an object whose row the transaction has locked.
+async fn hold_for_root(tx: &mut Tx<'_>, holder: &str, sha256: &str) -> Result<(), DbError> {
+    sqlx::query!(
+        "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
+         VALUES ($1, $2, 'root', $3, NULL)
+         ON CONFLICT (pool, sha256, holder_kind, holder_id) DO UPDATE SET expires_at = NULL",
+        ALERT_FILES,
+        sha256,
+        holder,
+    )
+    .execute(tx.conn())
+    .await?;
+    sqlx::query!(
+        "UPDATE store.objects SET last_held_at = now() WHERE pool = $1 AND sha256 = $2",
+        ALERT_FILES,
+        sha256,
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
 }
 
 /// The kept result as `component`'s result for an observable analyzed under `analyzed`: each file

@@ -435,15 +435,7 @@ impl Bucket {
     ) -> Result<(), BucketError> {
         self.pool(pool)?;
         let hex = sha256.to_hex();
-        let state = sqlx::query_scalar!(
-            r#"SELECT state AS "state: ObjectState" FROM store.objects
-               WHERE pool = $1 AND sha256 = $2 FOR UPDATE"#,
-            pool,
-            hex,
-        )
-        .fetch_optional(tx.conn())
-        .await?;
-        match state {
+        match lock_row(tx, pool, &hex).await? {
             None => Err(BucketError::NotFound {
                 pool: pool.to_owned(),
                 sha256: *sha256,
@@ -454,6 +446,21 @@ impl Bucket {
             }),
             Some(ObjectState::Present) => take_hold(tx, pool, &hex, hold).await,
         }
+    }
+
+    /// Locks the object's row, if the pool has it, until the caller's transaction ends, as `put_in`
+    /// and `hold_in` do. For a caller that puts or holds the object later in the transaction, after
+    /// it locks a root: every landing locks the object first (`Api::land`), so taking the object
+    /// after the root would wait in a cycle with one in the same root (issue #48).
+    pub async fn lock_in(
+        &self,
+        tx: &mut Tx<'_>,
+        pool: &str,
+        sha256: &Sha256,
+    ) -> Result<(), BucketError> {
+        self.pool(pool)?;
+        lock_row(tx, pool, &sha256.to_hex()).await?;
+        Ok(())
     }
 
     /// Releases a hold, which starts the object's grace period again. False when there was no
@@ -871,6 +878,22 @@ pub async fn release_holders_in(
         .await?;
     }
     Ok(holds)
+}
+
+/// Locks the object's row until the transaction ends; its state, or none when the pool hasn't it.
+async fn lock_row(
+    tx: &mut Tx<'_>,
+    pool: &str,
+    sha256: &str,
+) -> Result<Option<ObjectState>, BucketError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT state AS "state: ObjectState" FROM store.objects
+               WHERE pool = $1 AND sha256 = $2 FOR UPDATE"#,
+        pool,
+        sha256,
+    )
+    .fetch_optional(tx.conn())
+    .await?)
 }
 
 async fn take_hold(

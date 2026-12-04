@@ -3800,6 +3800,372 @@ async fn a_scan_ends_at_a_cancellation_and_at_a_lost_lease() {
     assert_eq!(scans[0].state, ace_core::scans::ScanRowState::Abandoned);
 }
 
+/// A root with two JavaScript files, so two deobfuscator tasks, each held by the root.
+async fn root_with_two_js(core: &Core) -> uuid::Uuid {
+    use ace_core::tree::{self, NewRoot};
+    let db = core.test_db.db();
+    let root = NewRoot::new("file");
+    let mut tx = db.begin().await.expect("begins");
+    tree::create_root(&mut tx, &root).await.expect("creates");
+    tx.commit().await.expect("commits");
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/ace-rs/js");
+    let mut files = Vec::new();
+    for name in ["dropper.js", "blob_redirect.js"] {
+        let put = core
+            .bucket
+            .put_file(
+                ALERT_FILES,
+                &samples.join(name),
+                Some(&ace_core::bucket::Hold::root(root.id)),
+            )
+            .await
+            .expect("puts the sample");
+        files.push((name, put.object.sha256));
+    }
+    let mut tx = db.begin().await.expect("begins");
+    for (name, sha256) in files {
+        let observable = tree::upsert_observable(
+            &mut tx,
+            root.id,
+            &ace_results::NewObservable::new(ace_results::ObservableKind::File, sha256.to_hex()),
+        )
+        .await
+        .expect("adds")
+        .id;
+        tree::add_file(&mut tx, root.id, observable, name, &[])
+            .await
+            .expect("records the file");
+    }
+    core.orchestrator
+        .start(&mut tx, root.id)
+        .await
+        .expect("starts");
+    tx.commit().await.expect("commits");
+    root.id
+}
+
+/// Uploads `bytes` to `url`, through a file in `dir`.
+async fn upload_bytes(
+    client: &ace_pool::client::LeaseClient,
+    url: &ace_sdk::wire::Presigned,
+    dir: &Path,
+    bytes: &[u8],
+) {
+    let path = dir.join(Sha256(sha2::Sha256::digest(bytes).into()).to_hex());
+    std::fs::write(&path, bytes).expect("writes");
+    client.upload(url, &path).await.expect("uploads");
+}
+
+/// A deobfuscator's delay with a scan that takes `extra` too, a file its module wrote and uploaded,
+/// as the deobfuscator's `.dom.json` is.
+fn delay_with_input(extra: &[u8]) -> ace_sdk::wire::TaskEnd {
+    ace_sdk::wire::TaskEnd::Delay {
+        after_seconds: 60.0,
+        state: serde_json::json!({}),
+        scan: Some(
+            ace_sdk::scanners::ScanRequest::new("js-deobfuscator", Duration::from_secs(30)).input(
+                ace_sdk::scanners::ScanInput {
+                    name: "job/page.dom.json".to_owned(),
+                    sha256: Sha256(sha2::Sha256::digest(extra).into()),
+                    size: extra.len() as u64,
+                },
+            ),
+        ),
+        writes: Vec::new(),
+    }
+}
+
+/// How many sessions in this test's database wait for a lock another holds.
+async fn sessions_waiting(db: &ace_core::db::Db) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(DISTINCT l.pid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+         WHERE NOT l.granted AND a.datname = current_database()",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("reads pg_locks")
+}
+
+/// Waits until `sessions` sessions in the test's database wait for a lock, `what` being the last
+/// of them, named in the failure if it never does. Each test has a database of its own, so a
+/// waiting session in it is the test's.
+async fn until_sessions_wait(db: &ace_core::db::Db, sessions: i64, what: &str) {
+    let started = std::time::Instant::now();
+    while sessions_waiting(db).await < sessions {
+        // hang guard: each waiter's first statements reach the lock it waits for; this only stops
+        // one that never does hanging the run
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "{what} never waited for a lock"
+        );
+        // polls pg_locks for the wait, the state this waits for
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Issue #48: a delay that queues a scan, and a scan's end, put the same bytes in one root. A scan's
+/// end (as a landing) takes the bucket object's row and then the root's; the delay took the root's
+/// and then the object's, so the two waited in a cycle, and Postgres aborted one (40P01), which
+/// `Db::transaction` ran again. The root's row is held while each starts, so that each reaches the
+/// first lock it takes before either goes on: the delay waits for the root, the scan's end for
+/// whatever it takes after what it holds. Every path now takes the object first, and both commit
+/// at the first try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delay_with_a_scan_and_a_scans_end_putting_the_same_bytes_both_commit() {
+    let core = scans_core(Duration::from_secs(30)).await;
+    let db = core.test_db.db();
+    let root = root_with_two_js(&core).await;
+    // one task delays with its scan, which a scanner leases
+    run_js_task(&core, "parser").await;
+    let scanner =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "scanner").expect("a client");
+    let scan = scanner
+        .lease_scan(Duration::from_secs(5))
+        .await
+        .expect("leases")
+        .expect("a scan");
+    // the other runs, and its module wrote a file whose bytes are the scan's output's
+    let delayer =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "delayer").expect("a client");
+    let task = delayer
+        .lease(
+            &["javascript_deobfuscation".to_owned()],
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("leases")
+        .expect("the other task");
+    let same: &[u8] = b"{\"bytes\": \"the delay's input and the scan's output\"}";
+    let sha256 = Sha256(sha2::Sha256::digest(same).into());
+    let dir = tempfile::tempdir().expect("a directory");
+    let url = delayer
+        .upload_url(task.id, &sha256, same.len() as u64)
+        .await
+        .expect("a URL");
+    upload_bytes(&delayer, &url, dir.path(), same).await;
+    let url = scanner
+        .scan_upload_url(scan.id, &sha256, same.len() as u64)
+        .await
+        .expect("a URL");
+    upload_bytes(&scanner, &url, dir.path(), same).await;
+
+    let deadlocks = deadlocks_counted(db).await;
+    let mut holder = db.begin().await.expect("begins");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root)
+        .execute(holder.conn())
+        .await
+        .expect("holds the root's row");
+    let delay = tokio::spawn(async move {
+        delayer
+            .end(task.id, &delay_with_input(same))
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 1, "the delay").await;
+    let ended = tokio::spawn(async move {
+        scanner
+            .end_scan(
+                scan.id,
+                &ace_sdk::scanners::ScanEnd {
+                    outcome: ace_sdk::scanners::ScanOutcome::Completed { exit_code: 0 },
+                    output: Some(ace_sdk::scanners::ScanOutputRecord {
+                        sha256,
+                        size: same.len() as u64,
+                    }),
+                    image_id: None,
+                    proxied: None,
+                },
+            )
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 2, "the scan's end").await;
+    holder.rollback().await.expect("lets the root's row go");
+    // hang guard: both go on once the root's row is let go, or Postgres's deadlock check aborts one
+    // within its deadlock_timeout; this only stops a lost wake hanging the run
+    let (delayed, ended) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(delay, ended)
+    })
+    .await
+    .expect("both end");
+    assert_eq!(delayed.expect("doesn't panic"), Ok(()));
+    assert_eq!(ended.expect("doesn't panic"), Ok(()));
+    assert_eq!(
+        deadlocks_counted(db).await,
+        deadlocks,
+        "the two waited in a cycle"
+    );
+    // the bytes are the root's, once, and the delayed task's scan is queued
+    let holds: Vec<(String, String)> = sqlx::query_as(
+        "SELECT holder_kind, holder_id FROM store.holds WHERE pool = $1 AND sha256 = $2",
+    )
+    .bind(ALERT_FILES)
+    .bind(sha256.to_hex())
+    .fetch_all(db.pool())
+    .await
+    .expect("reads");
+    assert_eq!(holds, [("root".to_owned(), root.to_string())]);
+    let scans: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT task_id, state::text FROM queue.scans WHERE root_id = $1 ORDER BY id",
+    )
+    .bind(root)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads");
+    assert_eq!(scans.len(), 2, "{scans:?}");
+    assert_eq!(scans[0].1, "completed");
+    assert_eq!(scans[1], (task.id, "queued".to_owned()));
+}
+
+/// A delay with a scan whose root was cancelled while its task ran ends the task cancelled and
+/// queues no scan. The file the module uploaded for the scan is put in the bucket before the root's
+/// lock (issue #48), and stays the root's, as a landing's files in a cancelled root do; the upload
+/// goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delay_with_a_scan_in_a_cancelled_root_keeps_its_input_as_the_roots() {
+    let core = scans_core(Duration::from_secs(30)).await;
+    let db = core.test_db.db();
+    let (root, _, _) = core
+        .root_with_file("file", "ace-rs/js/dropper.js", "dropper.js")
+        .await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
+    let task = client
+        .lease(
+            &["javascript_deobfuscation".to_owned()],
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("leases")
+        .expect("the task");
+    let extra: &[u8] = b"{\"dom\": \"a cancelled root's\"}";
+    let sha256 = Sha256(sha2::Sha256::digest(extra).into());
+    let dir = tempfile::tempdir().expect("a directory");
+    let url = client
+        .upload_url(task.id, &sha256, extra.len() as u64)
+        .await
+        .expect("a URL");
+    upload_bytes(&client, &url, dir.path(), extra).await;
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::queue::cancel_root(&mut tx, root)
+        .await
+        .expect("cancels");
+    tx.commit().await.expect("commits");
+
+    let delayed = client.end(task.id, &delay_with_input(extra)).await;
+    assert!(
+        matches!(delayed, Err(ace_pool::client::ClientError::Cancelled(id)) if id == task.id),
+        "{delayed:?}"
+    );
+    assert_eq!(core.tasks(root).await[0].2, "cancelled");
+    assert!(
+        ace_core::scans::for_root(db, root)
+            .await
+            .expect("reads")
+            .is_empty()
+    );
+    let holds: Vec<(String, String)> = sqlx::query_as(
+        "SELECT holder_kind, holder_id FROM store.holds WHERE pool = $1 AND sha256 = $2",
+    )
+    .bind(ALERT_FILES)
+    .bind(sha256.to_hex())
+    .fetch_all(db.pool())
+    .await
+    .expect("reads");
+    assert_eq!(holds, [("root".to_owned(), root.to_string())]);
+    assert!(
+        core.bucket
+            .store()
+            .exists(ALERT_FILES, &sha256)
+            .await
+            .expect("asks the bucket")
+    );
+    let upload = core.bucket.fetch_upload(task.id, &sha256).await.map(|_| ());
+    assert!(
+        matches!(
+            upload,
+            Err(ace_core::bucket::BucketError::Store(
+                ace_store::StoreError::NotFound { .. }
+            ))
+        ),
+        "{upload:?}"
+    );
+}
+
+/// A delay with a scan whose lease is lost while it waits for its root ends with the lease lost,
+/// and leaves nothing of what it put before the root's lock (issue #48): no row of the file it
+/// uploaded for the scan, no hold on it, and no scan. The bytes stay in the bucket, which no row
+/// names, as a landing's do when it loses its lease.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delay_with_a_scan_that_loses_its_lease_leaves_no_rows_of_its_input() {
+    let core = scans_core(Duration::from_secs(30)).await;
+    let db = core.test_db.db();
+    let (root, _, _) = core
+        .root_with_file("file", "ace-rs/js/dropper.js", "dropper.js")
+        .await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
+    let task = client
+        .lease(
+            &["javascript_deobfuscation".to_owned()],
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("leases")
+        .expect("the task");
+    let extra: &[u8] = b"{\"dom\": \"a lost lease's\"}";
+    let sha256 = Sha256(sha2::Sha256::digest(extra).into());
+    let dir = tempfile::tempdir().expect("a directory");
+    let url = client
+        .upload_url(task.id, &sha256, extra.len() as u64)
+        .await
+        .expect("a URL");
+    upload_bytes(&client, &url, dir.path(), extra).await;
+
+    let mut holder = db.begin().await.expect("begins");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root)
+        .execute(holder.conn())
+        .await
+        .expect("holds the root's row");
+    let delay = tokio::spawn(async move { client.end(task.id, &delay_with_input(extra)).await });
+    // the delay has put the file and waits for the root
+    until_sessions_wait(db, 1, "the delay").await;
+    sqlx::query("UPDATE queue.tasks SET lease_owner = 'other' WHERE id = $1")
+        .bind(task.id)
+        .execute(holder.conn())
+        .await
+        .expect("takes the lease");
+    holder.commit().await.expect("commits");
+    // hang guard: the delay goes on once the root's row is let go; this only stops a lost wake
+    // hanging the run
+    let delayed = tokio::time::timeout(Duration::from_secs(60), delay)
+        .await
+        .expect("ends")
+        .expect("doesn't panic");
+    assert!(
+        matches!(delayed, Err(ace_pool::client::ClientError::LeaseLost(id)) if id == task.id),
+        "{delayed:?}"
+    );
+    let rows: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM store.objects WHERE pool = $1 AND sha256 = $2),
+                (SELECT count(*) FROM store.holds WHERE pool = $1 AND sha256 = $2)",
+    )
+    .bind(ALERT_FILES)
+    .bind(sha256.to_hex())
+    .fetch_one(db.pool())
+    .await
+    .expect("reads");
+    assert_eq!(rows, (0, 0), "the input's object and holds");
+    assert!(
+        ace_core::scans::for_root(db, root)
+            .await
+            .expect("reads")
+            .is_empty()
+    );
+}
+
 /// Counts the statements that update `queue.scans` from now on, whether or not they change a row, in
 /// `scan_updates`: what a task's end sends to stop its scans, counted by the database.
 async fn count_scan_updates(db: &ace_core::db::Db) {
@@ -6733,29 +7099,6 @@ type TaskRow = (
     bool,
 );
 
-/// Waits until a session in the test's database waits for a lock, `never` being the failure if
-/// none does. Each test has a database of its own, so a waiting session in it is the test's request.
-async fn until_a_session_waits_on_a_lock(db: &ace_core::Db, never: &str) {
-    let started = std::time::Instant::now();
-    loop {
-        let waiting: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
-             WHERE datname = current_database() AND wait_event_type = 'Lock')",
-        )
-        .fetch_one(db.pool())
-        .await
-        .expect("reads pg_stat_activity");
-        if waiting {
-            return;
-        }
-        // hang guard: the request reaches the lock at once; this only keeps one that never does
-        // from hanging the run
-        assert!(started.elapsed() < Duration::from_secs(60), "{never}");
-        // polls pg_stat_activity for the wait, the state this waits for
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 /// The states of a root's tasks by observable value and module.
 async fn task_rows(
     core: &Core,
@@ -7240,8 +7583,7 @@ async fn a_lease_request_dropped_before_its_answer_gives_its_tasks_back() {
     }
     // the request decides the leases one at a time, so once a session waits on the locked row, the
     // second's has begun and the first's is decided; the answer waits for the second
-    until_a_session_waits_on_a_lock(db, "the second task's lease never waited on the locked row")
-        .await;
+    until_sessions_wait(db, 1, "the second task's lease").await;
     assert_eq!(
         states().await,
         [running.clone(), running.clone(), running.clone()]
@@ -7347,7 +7689,7 @@ async fn a_request_that_outlasts_its_leases_answers_only_with_tasks_it_holds() {
     });
     // the request has claimed the three once it waits on the row, since it decides their leases
     // after the claim
-    until_a_session_waits_on_a_lock(db, "the request never waited on the locked row").await;
+    until_sessions_wait(db, 1, "the request").await;
     // past the three leases, by the database's clock, however late the request claimed them: the
     // reaper takes the three back, and then the row is let go (issue #43)
     let started = std::time::Instant::now();
@@ -9010,4 +9352,800 @@ async fn a_leases_wait_for_a_delayed_task_ends_when_the_delay_does() {
         return;
     }
     panic!("in four tries the lease never waited: its claim always came after the delay ended");
+}
+
+// ---- a cache hit under the root's lock never waits for an object's row (issue #48) ----
+
+mod kept_files {
+    use ace_results::ObservableKind;
+    use ace_sdk::cache::{Cache, CachePaths};
+    use ace_sdk::{Lookup, Module, ModuleError, Outcome, TaskContext};
+
+    #[derive(
+        Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+    )]
+    #[serde(deny_unknown_fields)]
+    pub struct KeptNote {}
+
+    impl ace_results::AnalysisType for KeptNote {
+        const NAME: &'static str = "test_kept_note";
+        const VERSION: u32 = 1;
+        const MODULE: &'static str = "test_keeps_files";
+    }
+
+    #[derive(
+        Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+    )]
+    #[serde(deny_unknown_fields)]
+    pub struct AddsNote {}
+
+    impl ace_results::AnalysisType for AddsNote {
+        const NAME: &'static str = "test_adds_note";
+        const VERSION: u32 = 1;
+        const MODULE: &'static str = "test_adds";
+    }
+
+    /// Where `Keeps` puts the files it adds: under a directory named after its observable.
+    pub fn dir(_: ObservableKind, value: &str) -> String {
+        format!("{value}/")
+    }
+
+    /// A cacheable lookup whose results add files, whose tasks the tests end themselves.
+    pub struct Keeps;
+
+    impl Module for Keeps {
+        const NAME: &'static str = "test_keeps_files";
+        const INPUTS: &'static [ObservableKind] = &[ObservableKind::Fqdn];
+        const ADDS_FETCHED_FILES: bool = true;
+        const CACHE: Option<Cache> = Some(Cache {
+            paths: CachePaths::Under(dir),
+            ..Cache::new(1, std::time::Duration::from_secs(3600))
+        });
+        type Output = KeptNote;
+        type Settings = ();
+        fn init(_: &()) -> Result<Self, ModuleError> {
+            Ok(Keeps)
+        }
+    }
+
+    impl Lookup for Keeps {
+        const TCP_PORTS: &'static [u16] = &[];
+        async fn analyze(&self, _: &TaskContext<()>) -> Result<Outcome<KeptNote>, ModuleError> {
+            Err(ModuleError::other("the tests end its tasks themselves"))
+        }
+    }
+
+    /// A lookup whose results add observables and files, whose tasks the tests end themselves.
+    pub struct Adds;
+
+    impl Module for Adds {
+        const NAME: &'static str = "test_adds";
+        const INPUTS: &'static [ObservableKind] = &[ObservableKind::Fqdn];
+        const ADDS_FETCHED_FILES: bool = true;
+        type Output = AddsNote;
+        type Settings = ();
+        fn init(_: &()) -> Result<Self, ModuleError> {
+            Ok(Adds)
+        }
+    }
+
+    impl Lookup for Adds {
+        const TCP_PORTS: &'static [u16] = &[];
+        async fn analyze(&self, _: &TaskContext<()>) -> Result<Outcome<AddsNote>, ModuleError> {
+            Err(ModuleError::other("the tests end its tasks themselves"))
+        }
+    }
+}
+
+/// A core running `Keeps` and `Adds`, in a mode `kept` that runs both.
+async fn kept_files_core() -> Core {
+    let mode = ace_core::modes::AnalysisMode {
+        name: "kept".to_owned(),
+        module_groups: Vec::new(),
+        enabled_modules: vec!["test_keeps_files".to_owned(), "test_adds".to_owned()],
+        disabled_modules: Vec::new(),
+    };
+    Core::start_with(
+        ace_core::eligibility::Catalog::new([
+            ace_sdk::Manifest::lookup::<kept_files::Keeps>(),
+            ace_sdk::Manifest::lookup::<kept_files::Adds>(),
+        ]),
+        ace_core::modes::Modes::ace3().with_mode(mode),
+        &["test_keeps_files", "test_adds"],
+        Duration::from_secs(30),
+    )
+    .await
+}
+
+/// A root in the `kept` mode with a task of `module` on each fqdn in `values`.
+async fn kept_root(core: &Core, module: &str, values: &[&str]) -> uuid::Uuid {
+    let root = ace_core::tree::NewRoot::new("kept");
+    let mut tx = core.test_db.db().begin().await.expect("begins");
+    ace_core::tree::create_root(&mut tx, &root)
+        .await
+        .expect("creates");
+    tx.commit().await.expect("commits");
+    for value in values {
+        queue_on(
+            core,
+            root.id,
+            ace_results::ObservableKind::Fqdn,
+            value,
+            module,
+        )
+        .await;
+    }
+    root.id
+}
+
+/// A `Done` end of `module`'s task that adds `files`, uploaded for `task` first, and the fqdns
+/// `adds`.
+async fn done_adding(
+    client: &ace_pool::client::LeaseClient,
+    module: &str,
+    task: i64,
+    dir: &Path,
+    files: &[(&str, &[u8])],
+    adds: &[&str],
+) -> ace_sdk::wire::TaskEnd {
+    let mut result = match module {
+        "test_keeps_files" => ace_results::ResultEnvelope::new(kept_files::KeptNote {}).to_raw(),
+        _ => ace_results::ResultEnvelope::new(kept_files::AddsNote {}).to_raw(),
+    }
+    .expect("raw");
+    for (path, bytes) in files {
+        let sha256 = Sha256(sha2::Sha256::digest(bytes).into());
+        let url = client
+            .upload_url(task, &sha256, bytes.len() as u64)
+            .await
+            .expect("a URL");
+        upload_bytes(client, &url, dir, bytes).await;
+        result.files.push(
+            serde_json::from_value(serde_json::json!({
+                "path": path, "sha256": sha256.to_hex(), "size": bytes.len(),
+            }))
+            .expect("a file"),
+        );
+    }
+    for value in adds {
+        result.observables.push(ace_results::NewObservable::new(
+            ace_results::ObservableKind::Fqdn,
+            *value,
+        ));
+    }
+    ace_sdk::wire::TaskEnd::Done {
+        result,
+        writes: Vec::new(),
+        probes: Default::default(),
+        keep: true,
+        keep_for_seconds: None,
+    }
+}
+
+/// Leases the tasks of `module` in `root`, one per client, by their observables' values.
+async fn lease_each(
+    core: &Core,
+    module: &str,
+    values: &[&str],
+) -> Vec<(ace_pool::client::LeaseClient, i64)> {
+    let mut leased = Vec::new();
+    for _ in values {
+        let client = ace_pool::client::LeaseClient::new(
+            &core.url,
+            common::TOKEN,
+            &format!("w{}", leased.len()),
+        )
+        .expect("a client");
+        let task = lease_one(&client, module).await;
+        leased.push((task.observable.value.clone(), client, task.id));
+    }
+    values
+        .iter()
+        .map(|value| {
+            let at = leased
+                .iter()
+                .position(|(v, _, _)| v == value)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "no task on {value}: {:?}",
+                        leased.iter().map(|l| &l.0).collect::<Vec<_>>()
+                    )
+                });
+            let (_, client, task) = leased.remove(at);
+            (client, task)
+        })
+        .collect()
+}
+
+/// Cancels the root's analysis, so its queued tasks are leased no more.
+async fn cancel(core: &Core, root: uuid::Uuid) {
+    let mut tx = core.test_db.db().begin().await.expect("begins");
+    ace_core::queue::cancel_root(&mut tx, root)
+        .await
+        .expect("cancels");
+    tx.commit().await.expect("commits");
+}
+
+/// The root's results of `module`, as (observable value, whether a kept result stood in).
+async fn results_of(core: &Core, root: uuid::Uuid, module: &str) -> Vec<(String, bool)> {
+    sqlx::query_as(
+        "SELECT o.value, r.cached_at IS NOT NULL FROM analysis.results r
+         JOIN analysis.observables o ON o.id = r.observable_id
+         WHERE r.root_id = $1 AND r.module = $2 ORDER BY o.value",
+    )
+    .bind(root)
+    .bind(module)
+    .fetch_all(core.test_db.db().pool())
+    .await
+    .expect("reads")
+}
+
+/// The result kept for known.example, which adds `bytes`, landed in a root of its own, which is
+/// then cancelled: its landing queued test_adds on known.example, which no later lease is for.
+async fn keep_a_result_adding(core: &Core, dir: &Path, bytes: &[u8]) -> uuid::Uuid {
+    let first = kept_root(core, "test_keeps_files", &["known.example"]).await;
+    let [(client, task)] = &lease_each(core, "test_keeps_files", &["known.example"]).await[..]
+    else {
+        unreachable!("one task")
+    };
+    let end = done_adding(
+        client,
+        "test_keeps_files",
+        *task,
+        dir,
+        &[("known.example/same.bin", bytes)],
+        &[],
+    )
+    .await;
+    client.end(*task, &end).await.expect("ends");
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM cache.results")
+        .fetch_one(core.test_db.db().pool())
+        .await
+        .expect("counts");
+    assert_eq!(kept, 1);
+    cancel(core, first).await;
+    first
+}
+
+/// A landing that adds known.example in a root of its own, through the lease API.
+async fn land_adding_known(core: &Core, dir: &Path, value: &str) -> uuid::Uuid {
+    let root = kept_root(core, "test_adds", &[value]).await;
+    let [(client, task)] = &lease_each(core, "test_adds", &[value]).await[..] else {
+        unreachable!("one task")
+    };
+    let end = done_adding(client, "test_adds", *task, dir, &[], &["known.example"]).await;
+    client.end(*task, &end).await.expect("ends");
+    root
+}
+
+/// How many of `logs`' lines say a hit in `root` found a kept result's file another transaction's.
+/// Only the root's own lines count: a capture of every thread has other tests' too, when tests
+/// share a process.
+fn locked_hits(logs: &ace_testkit::LogCapture, root: uuid::Uuid) -> usize {
+    let root = root.to_string();
+    logs.text()
+        .lines()
+        .filter(|line| {
+            line.contains(&root) && line.contains("a kept result's file is another transaction's")
+        })
+        .count()
+}
+
+/// A kept result whose file the bucket is deleting is a miss: the module's task is queued, and the
+/// root holds none of the result's files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hit_whose_file_is_going_is_a_miss() {
+    let core = kept_files_core().await;
+    let db = core.test_db.db();
+    let dir = tempfile::tempdir().expect("a directory");
+    let bytes: &[u8] = b"bytes the bucket is deleting";
+    keep_a_result_adding(&core, dir.path(), bytes).await;
+    sqlx::query("UPDATE store.objects SET state = 'deleting' WHERE pool = $1 AND sha256 = $2")
+        .bind(ALERT_FILES)
+        .bind(Sha256(sha2::Sha256::digest(bytes).into()).to_hex())
+        .execute(db.pool())
+        .await
+        .expect("marks the object going");
+    let logs = ace_testkit::LogCapture::all_threads();
+    let root = land_adding_known(&core, dir.path(), "c.example").await;
+    let taken = locked_hits(&logs, root);
+    assert_eq!(results_of(&core, root, "test_keeps_files").await, []);
+    assert!(
+        core.tasks(root).await.contains(&(
+            "test_keeps_files".to_owned(),
+            "known.example".to_owned(),
+            "queued".to_owned()
+        )),
+        "{:?}",
+        core.tasks(root).await
+    );
+    let held: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM store.holds WHERE holder_kind = 'root' AND holder_id = $1",
+    )
+    .bind(root.to_string())
+    .fetch_one(db.pool())
+    .await
+    .expect("counts");
+    assert_eq!(held, 0);
+    assert_eq!(taken, 0, "a going file was taken for another's row");
+}
+
+/// Issue #48: a landing that adds an observable a kept result stands in for holds the kept result's
+/// files under its root's lock (`Orchestrator::try_hit`), while a sibling's landing that adds the
+/// same bytes has locked their row (`Bucket::put_in`) and waits for the root. The hit waited for the
+/// row in a cycle with it, and Postgres aborted one (40P01), which `Db::transaction` ran again. The
+/// root's row is held while each starts, so that the landing with the hit waits for the root first
+/// and gets it first, and the other has locked the row by then. The hit now skips a row another
+/// transaction holds and leaves the module's task queued, for its lease to land the kept result,
+/// and both commit at the first try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hit_and_a_landing_putting_the_same_bytes_in_one_root_both_commit() {
+    let core = kept_files_core().await;
+    let db = core.test_db.db();
+    let dir = tempfile::tempdir().expect("a directory");
+    let same: &[u8] = b"bytes a kept result and a sibling's landing both add";
+
+    let first = keep_a_result_adding(&core, dir.path(), same).await;
+
+    // alone, a landing that adds known.example lands the kept result in place of a task
+    let alone = land_adding_known(&core, dir.path(), "c.example").await;
+    assert_eq!(
+        results_of(&core, alone, "test_keeps_files").await,
+        [("known.example".to_owned(), true)]
+    );
+    cancel(&core, alone).await;
+
+    // in another root, b.example's landing adds known.example while a.example's adds the bytes
+    let root = kept_root(&core, "test_adds", &["a.example", "b.example"]).await;
+    let mut leased = lease_each(&core, "test_adds", &["a.example", "b.example"])
+        .await
+        .into_iter();
+    let (adds_bytes, bytes_task) = leased.next().expect("a.example's");
+    let (adds_known, known_task) = leased.next().expect("b.example's");
+    let puts = done_adding(
+        &adds_bytes,
+        "test_adds",
+        bytes_task,
+        dir.path(),
+        &[("a.example/same.bin", same)],
+        &[],
+    )
+    .await;
+    let hits = done_adding(
+        &adds_known,
+        "test_adds",
+        known_task,
+        dir.path(),
+        &[],
+        &["known.example"],
+    )
+    .await;
+
+    let deadlocks = deadlocks_counted(db).await;
+    let mut holder = db.begin().await.expect("begins");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root)
+        .execute(holder.conn())
+        .await
+        .expect("holds the root's row");
+    let logs = ace_testkit::LogCapture::all_threads();
+    let hit = tokio::spawn(async move {
+        adds_known
+            .end(known_task, &hits)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 1, "the landing with the hit").await;
+    let put = tokio::spawn(async move {
+        adds_bytes
+            .end(bytes_task, &puts)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 2, "the landing that adds the bytes").await;
+    holder.rollback().await.expect("lets the root's row go");
+    // hang guard: both go on once the root's row is let go, or Postgres's deadlock check aborts one
+    // within its deadlock_timeout; this only stops a lost wake hanging the run
+    let (hit, put) =
+        tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(hit, put) })
+            .await
+            .expect("both end");
+    assert_eq!(hit.expect("doesn't panic"), Ok(()));
+    assert_eq!(put.expect("doesn't panic"), Ok(()));
+    assert_eq!(
+        locked_hits(&logs, root),
+        1,
+        "the hit wasn't taken for another's row:\n{}",
+        logs.text()
+    );
+    assert_eq!(
+        deadlocks_counted(db).await,
+        deadlocks,
+        "the two waited in a cycle"
+    );
+    // the hit was put off: the module's task is queued for its lease, and no kept result stood in
+    assert_eq!(results_of(&core, root, "test_keeps_files").await, []);
+    assert!(
+        core.tasks(root).await.contains(&(
+            "test_keeps_files".to_owned(),
+            "known.example".to_owned(),
+            "queued".to_owned()
+        )),
+        "{:?}",
+        core.tasks(root).await
+    );
+    let holders: Vec<(String, String)> = sqlx::query_as(
+        "SELECT holder_kind, holder_id FROM store.holds
+         WHERE pool = $1 AND sha256 = $2 AND holder_kind = 'root' ORDER BY holder_id",
+    )
+    .bind(ALERT_FILES)
+    .bind(Sha256(sha2::Sha256::digest(same).into()).to_hex())
+    .fetch_all(db.pool())
+    .await
+    .expect("reads");
+    let mut roots = vec![first.to_string(), alone.to_string(), root.to_string()];
+    roots.sort();
+    assert_eq!(
+        holders,
+        roots
+            .into_iter()
+            .map(|r| ("root".to_owned(), r))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// The deadlocks Postgres has counted in this test's database. A session reports the deadlocks it
+/// counted only when it goes idle, up to 10 seconds later, or when it ends, so this ends every other
+/// session in the database and waits for them to go before it reads. The core's pool opens new
+/// ones as it needs them.
+async fn deadlocks_counted(db: &ace_core::db::Db) -> i64 {
+    let mut own = db.pool().acquire().await.expect("a connection");
+    let others: Vec<i32> = sqlx::query_scalar(
+        "SELECT pid FROM pg_stat_activity
+         WHERE datname = current_database() AND pid <> pg_backend_pid()",
+    )
+    .fetch_all(&mut *own)
+    .await
+    .expect("reads pg_stat_activity");
+    sqlx::query("SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid")
+        .bind(&others)
+        .execute(&mut *own)
+        .await
+        .expect("ends the other sessions");
+    let started = std::time::Instant::now();
+    loop {
+        let left: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE pid = ANY($1::int[])")
+                .bind(&others)
+                .fetch_one(&mut *own)
+                .await
+                .expect("reads pg_stat_activity");
+        if left == 0 {
+            break;
+        }
+        // hang guard: a terminated session ends at once; this only stops one that never does
+        // hanging the run
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the other sessions never ended"
+        );
+        // polls pg_stat_activity for the sessions to go, the state this waits for
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sqlx::query_scalar("SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()")
+        .fetch_one(&mut *own)
+        .await
+        .expect("reads pg_stat_database")
+}
+
+/// A YARA result of the file at `target` with a match of a rule in QA mode, as the YARA
+/// module's end has it, so its landing queues a `yara_qa` task.
+fn yara_qa_match(target: &str) -> ace_sdk::wire::TaskEnd {
+    use ace_results::types::yara::{ScanResult, YaraScanResults};
+    let meta = serde_json::json!({
+        "uuid": "6a1d3b7e-2f4c-4e8a-9b0d-5c7e1f2a3b4c",
+        "modifiers": "qa",
+    });
+    let result = ace_results::ResultEnvelope::new(YaraScanResults {
+        scan_results: vec![ScanResult {
+            rule: "qa_candidate".to_owned(),
+            namespace: "fixture".to_owned(),
+            meta: meta.as_object().expect("an object").clone(),
+            tags: Vec::new(),
+            commit: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+            ruleset: None,
+            target: target.to_owned(),
+            strings: Vec::new(),
+            context: Vec::new(),
+            match_context: Vec::new(),
+        }],
+    })
+    .to_raw()
+    .expect("raw");
+    ace_sdk::wire::TaskEnd::Done {
+        result,
+        writes: Vec::new(),
+        probes: Default::default(),
+        keep: false,
+        keep_for_seconds: None,
+    }
+}
+
+/// Issue #48, in `ace serve`'s QA recorder: it ended its task under the root's lock and then held
+/// the matched file's object (`yara_qa::record`), while a landing in the same root that adds the
+/// same bytes locks the object's row (`Bucket::put_in`) and then the root's. The two waited in a
+/// cycle, and Postgres aborted one (40P01), which `Db::transaction` ran again. The root's row is
+/// held while each starts, so that each reaches the first lock it takes before either goes on: the
+/// recorder waits first, so it gets the root first. The recorder now locks the object's row before
+/// the root's, and both commit at the first try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_qa_recorder_and_a_landing_putting_the_same_bytes_both_commit() {
+    let yara = ace_mod_yara::MANIFEST.name;
+    let mode = ace_core::modes::AnalysisMode {
+        name: "qa".to_owned(),
+        module_groups: Vec::new(),
+        enabled_modules: vec![yara.to_owned(), "test_adds".to_owned()],
+        disabled_modules: Vec::new(),
+    };
+    let core = Core::start_with(
+        ace_core::eligibility::Catalog::new([
+            ace_mod_yara::MANIFEST,
+            ace_sdk::Manifest::lookup::<kept_files::Adds>(),
+        ]),
+        ace_core::modes::Modes::ace3().with_mode(mode),
+        &[yara, "test_adds"],
+        Duration::from_secs(30),
+    )
+    .await;
+    let db = core.test_db.db();
+    let dir = tempfile::tempdir().expect("a directory");
+    let same: &[u8] = b"xx QA ONLY xx, which a sibling's landing adds too";
+    let (root, sha256) = common::root_with_bytes(&core, "qa", same, "invoice.pdf").await;
+    queue_on(
+        &core,
+        root,
+        ace_results::ObservableKind::Fqdn,
+        "a.example",
+        "test_adds",
+    )
+    .await;
+
+    // the YARA result with a QA match lands, which queues the recorder's task
+    let scanner =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "yara").expect("a client");
+    let scanned = lease_one(&scanner, yara).await;
+    scanner
+        .end(scanned.id, &yara_qa_match("invoice.pdf"))
+        .await
+        .expect("ends");
+    let worker = ace_core::yara_qa::recorder_worker(db.clone());
+    let qa = worker.claim().await.expect("claims").expect("the QA task");
+    assert_eq!(qa.module, ace_core::yara_qa::QA_MODULE);
+    // a.example's task adds the same bytes as a file of its result
+    let (adds, adds_task) = lease_each(&core, "test_adds", &["a.example"])
+        .await
+        .remove(0);
+    let puts = done_adding(
+        &adds,
+        "test_adds",
+        adds_task,
+        dir.path(),
+        &[("a.example/same.bin", same)],
+        &[],
+    )
+    .await;
+
+    let deadlocks = deadlocks_counted(db).await;
+    let mut holder = db.begin().await.expect("begins");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root)
+        .execute(holder.conn())
+        .await
+        .expect("holds the root's row");
+    let bucket = core.bucket.clone();
+    let recorded = tokio::spawn(async move {
+        ace_core::yara_qa::record(&worker, &bucket, &qa)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 1, "the recorder").await;
+    let landed = tokio::spawn(async move {
+        adds.end(adds_task, &puts)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 2, "the landing that adds the bytes").await;
+    holder.rollback().await.expect("lets the root's row go");
+    // hang guard: both go on once the root's row is let go, or Postgres's deadlock check aborts one
+    // within its deadlock_timeout; this only stops a lost wake hanging the run
+    let (recorded, landed) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(recorded, landed)
+    })
+    .await
+    .expect("both end");
+    let recorded = recorded.expect("doesn't panic").expect("records");
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(landed.expect("doesn't panic"), Ok(()));
+    assert_eq!(
+        deadlocks_counted(db).await,
+        deadlocks,
+        "the two waited in a cycle"
+    );
+    // the bytes are the root's and the QA match's
+    let mut holds: Vec<(String, String)> = sqlx::query_as(
+        "SELECT holder_kind, holder_id FROM store.holds WHERE pool = $1 AND sha256 = $2",
+    )
+    .bind(ALERT_FILES)
+    .bind(sha256.to_hex())
+    .fetch_all(db.pool())
+    .await
+    .expect("reads");
+    holds.sort();
+    assert_eq!(
+        holds,
+        [
+            ("root".to_owned(), root.to_string()),
+            ("yara_qa".to_owned(), recorded[0].to_string()),
+        ]
+    );
+}
+
+/// How a QA match is removed while the recorder renews it.
+#[derive(Clone, Copy)]
+enum Removal {
+    Purge,
+    Prune,
+}
+
+/// A QA match's renewal and its purge, or its prune, at once. Two roots hold the same file, whose
+/// YARA results each have a match of the same QA rule: the first root's is recorded, and the second
+/// root's renews it. The file's object row is held while each starts, so that the renewal waits for
+/// it first and gets it first, and the removal has taken the match's row by then and waits for the
+/// object to release the match's hold. The recorder took the object and then waited for the match's
+/// row (issue #48's order alone), so the two waited in a cycle, and Postgres aborted one (40P01).
+/// It now locks the file's existing match rows first, as the removal does, and both commit at the
+/// first try.
+async fn a_renewal_and_a_removal_of_one_qa_match_both_commit(removal: Removal) {
+    let yara = ace_mod_yara::MANIFEST.name;
+    let mode = ace_core::modes::AnalysisMode {
+        name: "qa".to_owned(),
+        module_groups: Vec::new(),
+        enabled_modules: vec![yara.to_owned()],
+        disabled_modules: Vec::new(),
+    };
+    let core = Core::start_with(
+        ace_core::eligibility::Catalog::new([ace_mod_yara::MANIFEST]),
+        ace_core::modes::Modes::ace3().with_mode(mode),
+        &[yara],
+        Duration::from_secs(30),
+    )
+    .await;
+    let db = core.test_db.db();
+    let bytes: &[u8] = b"xx QA ONLY xx, in two roots";
+    let (first, sha256) = common::root_with_bytes(&core, "qa", bytes, "invoice.pdf").await;
+    let (second, _) = common::root_with_bytes(&core, "qa", bytes, "invoice.pdf").await;
+    let scanner =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "yara").expect("a client");
+    for _ in [first, second] {
+        let scanned = lease_one(&scanner, yara).await;
+        scanner
+            .end(scanned.id, &yara_qa_match("invoice.pdf"))
+            .await
+            .expect("ends");
+    }
+    let worker = ace_core::yara_qa::recorder_worker(db.clone());
+    let mut claimed = Vec::new();
+    while let Some(task) = worker.claim().await.expect("claims") {
+        claimed.push(task);
+    }
+    assert_eq!(claimed.len(), 2, "{claimed:?}");
+    let at = claimed
+        .iter()
+        .position(|t| t.root == first)
+        .expect("the first root's");
+    let recorded = ace_core::yara_qa::record(&worker, &core.bucket, &claimed.remove(at))
+        .await
+        .expect("records");
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    let renewal = claimed.remove(0);
+    assert_eq!(renewal.root, second);
+    if let Removal::Prune = removal {
+        sqlx::query("UPDATE yara.qa_matches SET expires_at = now() - interval '1 day'")
+            .execute(db.pool())
+            .await
+            .expect("expires the match");
+    }
+
+    let deadlocks = deadlocks_counted(db).await;
+    let mut holder = db.begin().await.expect("begins");
+    sqlx::query("SELECT 1 FROM store.objects WHERE pool = $1 AND sha256 = $2 FOR UPDATE")
+        .bind(ALERT_FILES)
+        .bind(sha256.to_hex())
+        .execute(holder.conn())
+        .await
+        .expect("holds the object's row");
+    let bucket = core.bucket.clone();
+    let renewed = tokio::spawn(async move {
+        ace_core::yara_qa::record(&worker, &bucket, &renewal)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 1, "the renewal").await;
+    let removing = db.clone();
+    let ids = recorded.clone();
+    let removed = tokio::spawn(async move {
+        let ids = &ids;
+        removing
+            .transaction(ace_core::db::Isolation::ReadCommitted, |tx| {
+                Box::pin(async move {
+                    Ok::<_, ace_core::yara_qa::QaError>(match removal {
+                        Removal::Purge => {
+                            ace_core::yara_qa::purge_in(
+                                tx,
+                                "6a1d3b7e-2f4c-4e8a-9b0d-5c7e1f2a3b4c",
+                                ace_core::yara_qa::PurgeTarget::Matches(ids),
+                            )
+                            .await?
+                            .0
+                        }
+                        Removal::Prune => ace_core::yara_qa::prune_expired_in(tx).await?,
+                    })
+                })
+            })
+            .await
+            .map(|removed| removed.len())
+            .map_err(|e| format!("{e:#}"))
+    });
+    // the removal waits too, or, a prune, skips the match the renewal has locked and ends
+    let started = std::time::Instant::now();
+    while !removed.is_finished() && sessions_waiting(db).await < 2 {
+        // hang guard: the removal reaches the lock it waits for, or its end, at once; this only
+        // stops one that never does hanging the run
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the removal never waited or ended"
+        );
+        // polls pg_locks for the wait, the state this waits for
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    holder.rollback().await.expect("lets the object's row go");
+    // hang guard: both go on once the object's row is let go, or Postgres's deadlock check aborts
+    // one within its deadlock_timeout; this only stops a lost wake hanging the run
+    let (renewed, removed) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(renewed, removed)
+    })
+    .await
+    .expect("both end");
+    assert_eq!(renewed.expect("doesn't panic"), Ok(recorded.clone()));
+    let removed = removed.expect("doesn't panic").expect("removes");
+    assert_eq!(
+        deadlocks_counted(db).await,
+        deadlocks,
+        "the two waited in a cycle"
+    );
+    // a purge removes the renewed match after the renewal; a prune skips it, and the renewal keeps it
+    let left: Vec<(i64, i32)> = sqlx::query_as("SELECT id, hit_count FROM yara.qa_matches")
+        .fetch_all(db.pool())
+        .await
+        .expect("reads");
+    match removal {
+        Removal::Purge => {
+            assert_eq!(removed, 1);
+            assert_eq!(left, []);
+        }
+        Removal::Prune => {
+            assert_eq!(removed, 0);
+            assert_eq!(left, [(recorded[0], 2)]);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renewal_and_a_purge_of_one_qa_match_both_commit() {
+    a_renewal_and_a_removal_of_one_qa_match_both_commit(Removal::Purge).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renewal_and_a_prune_of_one_qa_match_both_commit() {
+    a_renewal_and_a_removal_of_one_qa_match_both_commit(Removal::Prune).await;
 }

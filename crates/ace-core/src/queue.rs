@@ -1025,6 +1025,8 @@ impl Worker {
     /// `delay` inside the caller's transaction, which also queues what the task waits for, such as
     /// its scan (PLAN.md 7.7). The task's root stays locked. None when the root was cancelled while
     /// the task ran, so the task ended cancelled instead; otherwise when it runs again, and its root.
+    /// A caller that puts bucket objects in the transaction puts them before this, as a landing
+    /// does before the root's lock (issue #48).
     pub async fn delay_in(
         &self,
         tx: &mut Tx<'_>,

@@ -560,15 +560,16 @@ struct KeptResult<'a> {
 
 impl PlannedKeep<'_> {
     /// Writes what was planned, under the root's lock: the versions, the kept result and its
-    /// holds, and the root's count of it. These stay under the lock. `cache::count` reads the root's
-    /// pass, which a sibling's end can begin, and adds to the row of the root's pass and module that
-    /// eligibility's lookups add their hits and misses to under the lock; `cache::keep` updates the
-    /// `store.objects` row of each file it keeps, which a sibling's landing that adds the same
-    /// bytes, or a hit that holds them (`cache::hold_files`), updates under the lock; and
+    /// holds, and the root's count of it. `cache::count` reads the root's pass, which a sibling's
+    /// end can begin, and adds to the row of the root's pass and module that eligibility's lookups
+    /// add their hits and misses to under the lock, so it stays under the lock. `cache::keep` holds
+    /// and updates the `store.objects` row of each file it keeps, under the lock, without waiting
+    /// for any: each is a file the result adds, which a cacheable module uploads
+    /// (`ace_sdk::cache::refusal` refuses one that adds stored files or reads files into its root),
+    /// so the landing put it and locked its row before the root's (`Api::land`, issue #48).
     /// `cache::record_probes` locks its module's row, which every root's end of the module would
-    /// then hold through its wait for its own root's lock. Taken before the lock, the first two
-    /// would deadlock with a sibling holding the lock, and the third would make every root's ends of
-    /// the module queue behind each other's waits.
+    /// hold through its wait for its own root's lock if it were taken before, so every root's ends
+    /// of the module would queue behind each other's waits.
     async fn write(self, tx: &mut Tx<'_>, task: &Task) -> Result<(), DbError> {
         if !self.probes.is_empty() {
             cache::record_probes(tx, &self.module, &self.probes).await?;
@@ -1396,8 +1397,19 @@ impl Orchestrator {
         let Some(envelope) = cache::for_path(component, &kept, analyzed.as_deref()) else {
             return missed(tx, root, &component.key, started).await;
         };
-        if !cache::hold_files(tx, root, &kept).await? {
-            return missed(tx, root, &component.key, started).await;
+        match cache::hold_files_under_root(tx, root, &kept).await? {
+            cache::Holding::Held => {}
+            cache::Holding::Gone => return missed(tx, root, &component.key, started).await,
+            cache::Holding::Locked => {
+                // a fallback taken: the hit waits for the task's lease, whose lookup (`Api::leased`'s
+                // `land_kept`) holds the files with no root's lock and lands the kept result
+                tracing::info!(
+                    %root, module = %component.key, observable = observable.0, kept = kept.id,
+                    "a kept result's file is another transaction's now; its task is queued, and its \
+                     lease lands the kept result"
+                );
+                return missed(tx, root, &component.key, started).await;
+            }
         }
         let lookup = started.elapsed();
         cache::count(tx, root, &component.key, cache::Activity::Hit, lookup).await?;

@@ -89,6 +89,17 @@ impl Retryable for QaError {
 
 /// Records a claimed QA task's matches and ends it, in one transaction: the task's end, a row
 /// per match and the holds on the file. Returns the rows' ids.
+///
+/// It locks in the order every other path takes the same rows: the file's existing match rows
+/// first, in id order, as a purge and a prune take them before they release the matches' holds
+/// on the file; then the file's object, before the task's end locks its root, as a landing in the
+/// same root that adds the same bytes takes them (`Api::land`, issue #48); then it records the
+/// matches and takes their holds. A match recorded for the first time has no row to lock: its
+/// insert comes with the object locked, and no prune can take a row that fresh. One case is left.
+/// A row that another recorder inserts and commits after this one's `lock_matches` isn't locked by
+/// this one, so a purge that holds that row while it waits for the object can deadlock with this
+/// recorder. Postgres aborts one of the two and `Db::transaction` runs it again; issue #55's shared
+/// lock for holds would remove the cycle.
 pub async fn record(worker: &Worker, bucket: &Bucket, task: &Task) -> Result<Vec<i64>, QaError> {
     let sha256: Sha256 = task.observable.value.parse().map_err(|_| {
         QaError::Invalid(format!("{} isn't a file's sha256", task.observable.value))
@@ -97,8 +108,11 @@ pub async fn record(worker: &Worker, bucket: &Bucket, task: &Task) -> Result<Vec
         .db()
         .transaction(Isolation::ReadCommitted, |tx| {
             Box::pin(async move {
+                let matches = matches_in(tx, task).await?;
+                lock_matches(tx, &matches, &sha256).await?;
+                bucket.lock_in(tx, ALERT_FILES, &sha256).await?;
                 let root = worker.finish_in(tx, task.id, TaskState::Done, None).await?;
-                let ids = record_in(tx, bucket, task, &sha256).await?;
+                let ids = record_in(tx, bucket, task, &sha256, matches).await?;
                 queue::check_completion(tx, root).await?;
                 Ok::<_, QaError>(ids)
             })
@@ -106,12 +120,15 @@ pub async fn record(worker: &Worker, bucket: &Bucket, task: &Task) -> Result<Vec
         .await
 }
 
-async fn record_in(
-    tx: &mut Tx<'_>,
-    bucket: &Bucket,
-    task: &Task,
-    sha256: &Sha256,
-) -> Result<Vec<i64>, QaError> {
+/// A QA match a task records: the scan result, its rule's uuid and the rule's version.
+struct QaMatch {
+    scan: ScanResult,
+    uuid: String,
+    version: String,
+}
+
+/// The QA matches in the task's YARA results that are kept: those of rules with a uuid.
+async fn matches_in(tx: &mut Tx<'_>, task: &Task) -> Result<Vec<QaMatch>, QaError> {
     let results = sqlx::query_scalar!(
         "SELECT details FROM analysis.results
          WHERE root_id = $1 AND observable_id = $2 AND analysis_type = $3 ORDER BY id",
@@ -121,58 +138,108 @@ async fn record_in(
     )
     .fetch_all(tx.conn())
     .await?;
-    let expires_at = Utc::now()
-        + chrono::Duration::from_std(RETENTION).map_err(|e| QaError::Invalid(e.to_string()))?;
-    let mut ids = Vec::new();
+    let mut matches = Vec::new();
     for details in results {
-        for m in qa_in(&details) {
-            let meta = Meta::from_json(&m.meta);
+        for scan in qa_in(&details) {
+            let meta = Meta::from_json(&scan.meta);
             let Some(uuid) = meta.uuid().filter(|u| !u.is_empty()) else {
-                tracing::warn!(rule = %m.rule, "a rule in QA mode has no uuid; its match isn't kept");
+                tracing::warn!(rule = %scan.rule, "a rule in QA mode has no uuid; its match isn't kept");
                 continue;
             };
-            let version = m
+            let version = scan
                 .commit
                 .clone()
                 .unwrap_or_else(|| VERSION_UNKNOWN.to_owned());
-            let recorded = serde_json::to_value(&m).map_err(|e| QaError::Invalid(e.to_string()))?;
-            let id = sqlx::query_scalar!(
-                "INSERT INTO yara.qa_matches AS q
-                     (signature_uuid, signature_version, rule, namespace, ruleset, sha256,
-                      file_path, root_id, observable_id, match, expires_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-                 ON CONFLICT (signature_uuid, signature_version, sha256) DO UPDATE
-                 SET hit_count = q.hit_count + 1, last_seen = now(),
-                     expires_at = EXCLUDED.expires_at, rule = EXCLUDED.rule,
-                     namespace = EXCLUDED.namespace, file_path = EXCLUDED.file_path,
-                     root_id = EXCLUDED.root_id, observable_id = EXCLUDED.observable_id,
-                     match = EXCLUDED.match
-                 RETURNING id",
+            matches.push(QaMatch {
+                scan,
                 uuid,
                 version,
-                m.rule,
-                m.namespace,
-                m.ruleset,
-                sha256.to_hex(),
-                m.target,
-                task.root,
-                task.observable.id.0,
-                recorded,
-                expires_at,
-            )
-            .fetch_one(tx.conn())
-            .await?;
-            bucket
-                .hold_in(
-                    tx,
-                    ALERT_FILES,
-                    sha256,
-                    &Hold::new(HOLDER_KIND, id.to_string()).until(expires_at),
-                )
-                .await?;
-            tracing::info!(rule = %m.rule, %uuid, %version, %sha256, id, "recorded a YARA QA match");
-            ids.push(id);
+            });
         }
+    }
+    Ok(matches)
+}
+
+/// Locks the rows the matches of the file `sha256` already have, in id order, until the
+/// transaction ends.
+async fn lock_matches(
+    tx: &mut Tx<'_>,
+    matches: &[QaMatch],
+    sha256: &Sha256,
+) -> Result<(), QaError> {
+    if matches.is_empty() {
+        return Ok(());
+    }
+    let uuids: Vec<String> = matches.iter().map(|m| m.uuid.clone()).collect();
+    let versions: Vec<String> = matches.iter().map(|m| m.version.clone()).collect();
+    sqlx::query_scalar!(
+        "SELECT q.id FROM yara.qa_matches q
+         JOIN unnest($2::text[], $3::text[]) AS k(signature_uuid, signature_version)
+           ON k.signature_uuid = q.signature_uuid AND k.signature_version = q.signature_version
+         WHERE q.sha256 = $1
+         ORDER BY q.id FOR UPDATE OF q",
+        sha256.to_hex(),
+        &uuids,
+        &versions,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    Ok(())
+}
+
+async fn record_in(
+    tx: &mut Tx<'_>,
+    bucket: &Bucket,
+    task: &Task,
+    sha256: &Sha256,
+    matches: Vec<QaMatch>,
+) -> Result<Vec<i64>, QaError> {
+    let expires_at = Utc::now()
+        + chrono::Duration::from_std(RETENTION).map_err(|e| QaError::Invalid(e.to_string()))?;
+    let mut ids = Vec::new();
+    for QaMatch {
+        scan: m,
+        uuid,
+        version,
+    } in matches
+    {
+        let recorded = serde_json::to_value(&m).map_err(|e| QaError::Invalid(e.to_string()))?;
+        let id = sqlx::query_scalar!(
+            "INSERT INTO yara.qa_matches AS q
+                 (signature_uuid, signature_version, rule, namespace, ruleset, sha256,
+                  file_path, root_id, observable_id, match, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             ON CONFLICT (signature_uuid, signature_version, sha256) DO UPDATE
+             SET hit_count = q.hit_count + 1, last_seen = now(),
+                 expires_at = EXCLUDED.expires_at, rule = EXCLUDED.rule,
+                 namespace = EXCLUDED.namespace, file_path = EXCLUDED.file_path,
+                 root_id = EXCLUDED.root_id, observable_id = EXCLUDED.observable_id,
+                 match = EXCLUDED.match
+             RETURNING id",
+            uuid,
+            version,
+            m.rule,
+            m.namespace,
+            m.ruleset,
+            sha256.to_hex(),
+            m.target,
+            task.root,
+            task.observable.id.0,
+            recorded,
+            expires_at,
+        )
+        .fetch_one(tx.conn())
+        .await?;
+        bucket
+            .hold_in(
+                tx,
+                ALERT_FILES,
+                sha256,
+                &Hold::new(HOLDER_KIND, id.to_string()).until(expires_at),
+            )
+            .await?;
+        tracing::info!(rule = %m.rule, %uuid, %version, %sha256, id, "recorded a YARA QA match");
+        ids.push(id);
     }
     Ok(ids)
 }
@@ -208,8 +275,11 @@ pub struct Purged {
 ///
 /// The rows are locked in id order, and a purge and a renewal of the same match take turns: a
 /// renewal that commits first is purged with its row, and one that waits finds no row and records
-/// a new one. A recorder renewing several of the purge's matches at once can deadlock with it;
-/// Postgres rolls one back, and the caller's `Db::transaction` runs it again.
+/// a new one. The recorder locks a file's match rows in id order too, before the file's object
+/// whose hold a purge releases (`record`), so the two don't wait in a cycle over the rows it
+/// locked. A row another recorder commits after that lock isn't among them: a purge holding it
+/// while it waits for the object can deadlock with the recorder, and the transaction Postgres
+/// aborts runs again (issue #55 removes the cycle).
 pub async fn purge_in(
     tx: &mut Tx<'_>,
     signature_uuid: &str,
@@ -255,8 +325,9 @@ pub async fn purge_in(
 /// ace3's daily `ace yara-qa prune`, one batch: removes up to `MAX_PURGE` matches past their expiry,
 /// oldest expiry first, in the caller's transaction, and releases each one's hold on its file as a
 /// purge does, so the bucket's GC takes a file nothing else holds after its grace. A match the
-/// recorder is renewing right now is skipped, and its renewal keeps it. Returns what it removed;
-/// fewer than `MAX_PURGE` means none are left.
+/// recorder is renewing right now is skipped, and its renewal keeps it; a renewal that reaches a
+/// match the prune took waits for it before it locks the file's object (`record`), so the two
+/// don't wait in a cycle. Returns what it removed; fewer than `MAX_PURGE` means none are left.
 pub async fn prune_expired_in(tx: &mut Tx<'_>) -> Result<Vec<Purged>, QaError> {
     let limit = i64::try_from(MAX_PURGE).unwrap_or(i64::MAX);
     let mut pruned: Vec<Purged> = sqlx::query_as!(

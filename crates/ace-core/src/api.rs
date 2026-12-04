@@ -865,12 +865,16 @@ impl Api {
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-                    let Some((_, root)) = worker.delay_in(tx, task, after, state).await? else {
-                        return Ok::<_, LandError>(None);
-                    };
+                    // the objects before the root, as a landing and a scan's end take them, so two
+                    // that put the same bytes in one root don't wait in a cycle (issue #48), and the
+                    // upload isn't made under the root's lock. A root cancelled meanwhile keeps
+                    // them, as it keeps a landing's files.
                     for (_, spooled) in files {
                         bucket.put_in(tx, ALERT_FILES, spooled, Some(hold)).await?;
                     }
+                    let Some((_, root)) = worker.delay_in(tx, task, after, state).await? else {
+                        return Ok::<_, LandError>(None);
+                    };
                     Ok(Some(crate::scans::queue(tx, task, root, request).await?))
                 })
             })
@@ -1914,6 +1918,12 @@ impl Api {
                     let finished = worker
                         .finish_ended(tx, task, crate::queue::TaskState::Done, None)
                         .await?;
+                    // under the root's lock, so an svs-capture or email-archive write puts or
+                    // holds its object after the root, the reverse of a landing (issue #48). No
+                    // cycle with a landing comes of it, though an archive reuses an email's object
+                    // another root archived (`EmailArchive::prepare`): those objects are in the
+                    // svs_samples and email_archive pools, which no landing, scan's end or hit puts
+                    // or holds.
                     crate::writes::apply(tx, stores, owned, writes).await?;
                     // a skip, which leaves no result
                     worker.ended_without_result(tx, &finished).await?;
