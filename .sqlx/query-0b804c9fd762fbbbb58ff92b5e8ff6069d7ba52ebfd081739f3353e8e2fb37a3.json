@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE queue.scans\n         SET state = 'abandoned', finished_at = now(), lease_owner = NULL,\n             lease_expires_at = NULL,\n             error = 'its pool stopped reporting on it before it ended'\n         WHERE root_id = $1 AND state = 'running' AND lease_expires_at < now()\n         RETURNING task_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "task_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "queue.scans",
+            "name": "task_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0b804c9fd762fbbbb58ff92b5e8ff6069d7ba52ebfd081739f3353e8e2fb37a3"
+}

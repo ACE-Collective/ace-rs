@@ -1807,6 +1807,13 @@ pub async fn reap_expired_leases(
         )
         .fetch_all(tx.conn())
         .await?;
+        // a task that fails here never reaches its worker's end (`Worker::finish_in`), which stops a
+        // scan it no longer waits for, so the scan would run on to its timeout for nothing. After
+        // the tasks, as `cancel_root` takes them: root, tasks, scans. A cancelled one's scans were
+        // stopped with its root, and one queued again may still read its scan.
+        for row in rows.iter().filter(|row| row.state == TaskState::Failed) {
+            crate::scans::cancel_for_task(tx, row.id).await?;
+        }
         if let Some(ended) = ended {
             for row in &rows {
                 if row.module == TYPE_STEP && row.state == TaskState::Failed {
@@ -1824,7 +1831,15 @@ pub async fn reap_expired_leases(
         Ok::<_, QueueError>(rows)
                 })
             })
-            .await?;
+            .await;
+        // one root that fails doesn't keep the reaper from the others
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::error!(%root, "the reaper failed on a root's expired leases: {e:#}");
+                continue;
+            }
+        };
         for row in rows {
             match row.state {
                 TaskState::Failed => reaped.failed.push(row.id),

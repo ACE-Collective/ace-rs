@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE queue.scans\n         SET state = 'abandoned', finished_at = now(),\n             error = 'no scanner pool took it in time'\n         WHERE root_id = $1 AND state = 'queued'\n           AND created_at + make_interval(secs => timeout_seconds::float8 + $2) < now()\n         RETURNING task_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "task_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "queue.scans",
+            "name": "task_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "91d164f44b210da2c6a8d13b41ef9e80b78ed497ee4cc421456e80eda64ab6b5"
+}

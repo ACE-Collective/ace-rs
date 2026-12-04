@@ -340,6 +340,17 @@ pub fn result(value: serde_json::Value) -> ace_results::ResultEnvelope<serde_jso
     serde_json::from_value(value).expect("a result envelope")
 }
 
+/// How many sessions in this test's database wait for a lock another holds.
+pub async fn sessions_waiting(db: &Db) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(DISTINCT l.pid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+         WHERE NOT l.granted AND a.datname = current_database()",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("reads pg_locks")
+}
+
 /// The root's tasks as (module, observable value, state) in a stable order.
 pub async fn tasks_of(db: &Db, root: Uuid) -> Vec<(String, String, String)> {
     sqlx::query_as(

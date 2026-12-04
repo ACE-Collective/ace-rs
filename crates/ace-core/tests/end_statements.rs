@@ -20,7 +20,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::common::stubs::TypeStep;
-use crate::common::{result, root_with, worker};
+use crate::common::{result, root_with, sessions_waiting, worker};
 
 const EMAIL_SHA256: &str = "5d2569cdbe088294e456effabcfd8362108468f12deaf6464f95bc5400f85874";
 
@@ -1812,17 +1812,6 @@ async fn a_file_a_landing_adds_takes_the_type_kept_for_its_bytes() {
     );
 }
 
-/// Whether a session in this test's database waits for a lock another holds.
-async fn waits_for_a_lock(db: &Db) -> bool {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-                        WHERE NOT l.granted AND a.datname = current_database())",
-    )
-    .fetch_one(db.pool())
-    .await
-    .expect("reads pg_locks")
-}
-
 async fn hooks_due(db: &Db, root: Uuid) -> bool {
     sqlx::query_scalar("SELECT hooks_due FROM analysis.roots WHERE id = $1")
         .bind(root)
@@ -1860,7 +1849,7 @@ where
     .expect("clears the marks");
     let waiting = tokio::spawn(lock);
     let started = std::time::Instant::now();
-    while !waits_for_a_lock(db).await {
+    while sessions_waiting(db).await == 0 {
         assert!(
             !waiting.is_finished(),
             "it ended without waiting for the lock"

@@ -19,6 +19,10 @@
 //! what that means. Cancelling a root cancels its queued scans and asks its running ones to stop
 //! (`cancel_for_root`), and a task that ends while its scan still runs asks it to stop too
 //! (`cancel_for_task`).
+//!
+//! Whatever ends a scan or wakes its task locks the scan's root first (`queue::lock_root`), as the
+//! rest of the queue does before it changes a task, so the rows of a root's tasks and scans are
+//! taken by one transaction at a time.
 
 use std::time::Duration;
 
@@ -29,7 +33,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::db::{Db, DbError, Isolation, Tx};
-use crate::queue::{QueueError, TaskId};
+use crate::queue::{QueueError, TaskId, lock_root};
 
 /// The most an error on a scan's row holds.
 const MAX_ERROR_CHARS: usize = 2000;
@@ -170,16 +174,12 @@ pub async fn cancel_for_root(tx: &mut Tx<'_>, root: Uuid) -> Result<(), DbError>
 /// Stops the scans of a task that ends without waiting for them, as when its delay ran out first:
 /// nothing would read what they bring back. A queued one ends cancelled, and a running one's pool
 /// learns at its next renewal. It runs in the end's own transaction, only for a task that has such a
-/// scan (`Worker::finish_in`).
+/// scan (`Worker::finish_in`), and in the lease reaper's for a task it fails
+/// (`queue::reap_expired_leases`).
 ///
-/// Where it runs is what keeps it free of deadlocks. `finish_in` runs it right after the root's
-/// lock, before the end writes any other task's row (`check_completion` later wakes delayed
-/// held-back tasks). A scan's end (`ScanWorker::end_in`) and `reap_scans` take scan rows first and
-/// then wake only delayed tasks (`wake_task`), so an end that has taken its scans' rows before any
-/// task's never waits in a cycle with them. `queue::cancel_root` locks the root, then its tasks,
-/// then its scans, so this must come after the root's lock, not before. Moving it after
-/// `check_completion` would let an end hold a delayed task's row while it waits on a scan's, and
-/// `reap_scans`, holding the scan's row, wait on that task's: a deadlock.
+/// Every caller holds the root's lock, as a scan's end (`ScanWorker::end_in`), `reap_scans` and
+/// `queue::cancel_root` do before they take a scan's or a task's row (issue #34), so none of them
+/// waits on another for those rows.
 pub async fn cancel_for_task(tx: &mut Tx<'_>, task: TaskId) -> Result<(), DbError> {
     // each CASE reads the row as it was, so a queued scan ends and a running one is only asked
     sqlx::query!(
@@ -315,13 +315,21 @@ impl ScanWorker {
     }
 
     /// Ends a scan the worker holds and wakes its task, inside `tx`, which also puts its output in the
-    /// bucket.
+    /// bucket. It locks the scan's root first, as every change to a root's tasks does
+    /// (`queue::lock_root`): `queue::cancel_root` holds the root, then the task, then wants the scan,
+    /// so an end that took the scan's row before the root's deadlocked with it (issue #34).
     pub async fn end_in(
         &self,
         tx: &mut Tx<'_>,
         id: i64,
         ended: &EndedScan<'_>,
     ) -> Result<(), QueueError> {
+        // a scan's root never changes (`scans_keep_their_record`), so it can be read before the lock
+        let root = sqlx::query_scalar!("SELECT root_id FROM queue.scans WHERE id = $1", id)
+            .fetch_optional(tx.conn())
+            .await?
+            .ok_or(QueueError::LeaseLost(TaskId(id)))?;
+        lock_root(tx, root).await?;
         let error = ended.error.map(bounded_error);
         let (sha256, size) = match ended.output {
             Some((sha256, size)) => (
@@ -420,50 +428,85 @@ pub struct ReapedScans {
 /// expired, and a queued one no pool took in time. Neither runs again. The pool that held a running
 /// one removes its container when it starts again, or at its next sweep if it never does
 /// (`ace_pool::scanners`).
-pub async fn reap_scans(db: &Db) -> Result<ReapedScans, DbError> {
+///
+/// One transaction per root, which locks the root first, as `queue::reap_expired_leases` does: a
+/// wake changes the root's task, and `queue::cancel_root` holds the root, then the task, then wants
+/// the scan, so a reaper that took the scan's row before the root's deadlocked with it (issue #34).
+pub async fn reap_scans(db: &Db) -> Result<ReapedScans, QueueError> {
     let grace = QUEUED_GRACE.as_secs_f64();
-    let (unreported, untaken) = db
-        .transaction(Isolation::ReadCommitted, |tx| {
-            Box::pin(async move {
-                let unreported = sqlx::query_scalar!(
-                    "UPDATE queue.scans
-                     SET state = 'abandoned', finished_at = now(), lease_owner = NULL,
-                         lease_expires_at = NULL,
-                         error = 'its pool stopped reporting on it before it ended'
-                     WHERE state = 'running' AND lease_expires_at < now()
-                     RETURNING task_id",
-                )
-                .fetch_all(tx.conn())
-                .await?;
-                let untaken = sqlx::query_scalar!(
-                    "UPDATE queue.scans
-                     SET state = 'abandoned', finished_at = now(),
-                         error = 'no scanner pool took it in time'
-                     WHERE state = 'queued'
-                       AND created_at + make_interval(secs => timeout_seconds::float8 + $1) < now()
-                     RETURNING task_id",
-                    grace,
-                )
-                .fetch_all(tx.conn())
-                .await?;
-                for task in unreported.iter().chain(&untaken) {
-                    wake_task(tx, *task).await?;
-                }
-                Ok::<_, DbError>((unreported.len() as u64, untaken.len() as u64))
+    // the two conditions are `reap_root`'s updates': change them together
+    let roots = sqlx::query_scalar!(
+        r#"SELECT root_id AS "root_id!" FROM queue.scans
+           WHERE state = 'running' AND lease_expires_at < now()
+           UNION
+           SELECT root_id FROM queue.scans
+           WHERE state = 'queued'
+             AND created_at + make_interval(secs => timeout_seconds::float8 + $1) < now()
+           ORDER BY 1"#,
+        grace,
+    )
+    .fetch_all(db.pool())
+    .await?;
+    let mut reaped = ReapedScans::default();
+    for root in roots {
+        let ended = db
+            .transaction(Isolation::ReadCommitted, |tx| {
+                Box::pin(reap_root(tx, root, grace))
             })
-        })
-        .await?;
-    if unreported + untaken > 0 {
-        tracing::warn!(
-            unreported,
-            untaken,
-            "ended scans nothing will finish as abandoned"
-        );
+            .await;
+        // one root that fails doesn't keep the reaper from the others
+        let (unreported, untaken) = match ended {
+            Ok(ended) => ended,
+            Err(e) => {
+                tracing::error!(%root, "the reaper failed on a root's scans: {e:#}");
+                continue;
+            }
+        };
+        if unreported + untaken > 0 {
+            tracing::warn!(
+                %root,
+                unreported,
+                untaken,
+                "ended scans nothing will finish as abandoned"
+            );
+        }
+        reaped.unreported += unreported;
+        reaped.untaken += untaken;
     }
-    Ok(ReapedScans {
-        unreported,
-        untaken,
-    })
+    Ok(reaped)
+}
+
+/// `reap_scans` for one root, in its transaction: the root locked, its scans ended, their tasks
+/// woken. Returns how many were running and how many queued.
+async fn reap_root(tx: &mut Tx<'_>, root: Uuid, grace: f64) -> Result<(u64, u64), QueueError> {
+    lock_root(tx, root).await?;
+    let unreported = sqlx::query_scalar!(
+        "UPDATE queue.scans
+         SET state = 'abandoned', finished_at = now(), lease_owner = NULL,
+             lease_expires_at = NULL,
+             error = 'its pool stopped reporting on it before it ended'
+         WHERE root_id = $1 AND state = 'running' AND lease_expires_at < now()
+         RETURNING task_id",
+        root,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    let untaken = sqlx::query_scalar!(
+        "UPDATE queue.scans
+         SET state = 'abandoned', finished_at = now(),
+             error = 'no scanner pool took it in time'
+         WHERE root_id = $1 AND state = 'queued'
+           AND created_at + make_interval(secs => timeout_seconds::float8 + $2) < now()
+         RETURNING task_id",
+        root,
+        grace,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    for task in unreported.iter().chain(&untaken) {
+        wake_task(tx, *task).await?;
+    }
+    Ok((unreported.len() as u64, untaken.len() as u64))
 }
 
 /// A scan's row, for tests and for the GUI's task details.

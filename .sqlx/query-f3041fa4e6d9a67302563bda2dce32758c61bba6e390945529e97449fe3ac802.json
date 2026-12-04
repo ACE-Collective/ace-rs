@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT root_id AS \"root_id!\" FROM queue.scans\n           WHERE state = 'running' AND lease_expires_at < now()\n           UNION\n           SELECT root_id FROM queue.scans\n           WHERE state = 'queued'\n             AND created_at + make_interval(secs => timeout_seconds::float8 + $1) < now()\n           ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "root_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f3041fa4e6d9a67302563bda2dce32758c61bba6e390945529e97449fe3ac802"
+}

@@ -19,6 +19,7 @@ mod listeners;
 mod queue;
 mod root_plans;
 mod rulesets;
+mod scans;
 mod submissions;
 mod test_db;
 mod transactions;
