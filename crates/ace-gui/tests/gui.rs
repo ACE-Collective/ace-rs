@@ -2672,6 +2672,28 @@ async fn read_stream(
     }
 }
 
+/// The first whole event in a stream's text that holds `marker`. A read's text holds every event
+/// since the last read, heartbeats' among them, and an earlier event can share words with the one a
+/// test waits for, so a test checks the event its change caused and not the text around it.
+fn event_with<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+    text.split_inclusive("\n\n")
+        .find(|event| event.ends_with("\n\n") && event.contains(marker))
+}
+
+/// Reads `response` until a whole event holding `marker` has come, and returns that event and all
+/// the read's text.
+async fn read_event(
+    response: &mut reqwest::Response,
+    within: std::time::Duration,
+    marker: &str,
+) -> (String, String) {
+    let (text, _) = read_stream(response, within, |text| event_with(text, marker).is_some()).await;
+    let event = event_with(&text, marker)
+        .unwrap_or_else(|| panic!("no event with {marker:?}: {text}"))
+        .to_owned();
+    (event, text)
+}
+
 impl Stack {
     async fn open_stream(&self, path: &str, session: &str) -> reqwest::Response {
         self.get(path)
@@ -23230,10 +23252,10 @@ mod work_panel {
         assert_eq!(stream.status(), StatusCode::OK);
         let within = std::time::Duration::from_secs(10);
         // the page's panel, and only its times move on a heartbeat while it runs
-        let (moved, _) = read_stream(&mut stream, within, |text| text.contains("alert-work")).await;
+        let (moved, sent) = read_event(&mut stream, within, r#"id="alert-work""#).await;
         assert!(
-            !moved.contains("alert-tree"),
-            "the tree is the page's: {moved}"
+            !sent.contains("alert-tree"),
+            "the tree is the page's: {sent}"
         );
         assert!(moved.contains("<td>queued</td>"), "{moved}");
 
@@ -23247,17 +23269,19 @@ mod work_panel {
         .execute(db.pool())
         .await
         .expect("claims it");
-        let (claimed, _) =
-            read_stream(&mut stream, within, |text| text.contains("on parsers/7")).await;
+        let (claimed, _) = read_event(&mut stream, within, "on parsers/7").await;
         assert!(claimed.contains("<td>running</td>"), "{claimed}");
         assert!(claimed.contains("1 running"), "{claimed}");
 
+        // the core ends the task and its pass in one transaction (`finish_ended`, then
+        // `check_completion`), so no heartbeat sees one without the other
+        let mut tx = db.begin().await.expect("begins");
         sqlx::query(
             "UPDATE queue.tasks SET state = 'done', lease_owner = NULL, lease_expires_at = NULL,
                  run_seconds = 0.5, runs = 1 WHERE id = $1",
         )
         .bind(task)
-        .execute(db.pool())
+        .execute(tx.conn())
         .await
         .expect("ends it");
         sqlx::query(
@@ -23265,15 +23289,16 @@ mod work_panel {
              SELECT id, 1, pass_started_at + interval '45 seconds' FROM analysis.roots WHERE id = $1",
         )
         .bind(root)
-        .execute(db.pool())
+        .execute(tx.conn())
         .await
         .expect("completes the pass");
         sqlx::query("UPDATE analysis.roots SET completed_pass = 1 WHERE id = $1")
             .bind(root)
-            .execute(db.pool())
+            .execute(tx.conn())
             .await
             .expect("ends the pass");
-        let (done, _) = read_stream(&mut stream, within, |text| text.contains("analyzed in")).await;
+        tx.commit().await.expect("commits");
+        let (done, _) = read_event(&mut stream, within, "analyzed in").await;
         assert!(
             done.contains(
                 "<strong>Analysis</strong> analyzed in 15s, after waiting 30s for the first task"
