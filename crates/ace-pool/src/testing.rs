@@ -887,7 +887,8 @@ fn test_command(argv: &[String]) -> std::io::Result<u8> {
 /// A parser that runs the tool `test-tool` (`test-pool --tool test-tool=PATH`) with the arguments its
 /// input file holds, one a line, `{input}` standing for the input's path, keeping a file named `out`,
 /// and says how the run ended: `stopped: REASON`, `exited CODE`, `signal N`, or `error: WHY` for a
-/// run that didn't happen, with the start of its stdout and what it kept.
+/// run that didn't happen, with the start of its stdout and what it kept. The run has five seconds,
+/// or as many as a first line `timeout=SECONDS` gives it.
 pub struct RunsTool;
 
 impl Module for RunsTool {
@@ -913,11 +914,22 @@ impl ace_sdk::Parser for RunsTool {
         let file = ctx.input_file()?;
         let input = file.local_path.display().to_string();
         let text = std::fs::read_to_string(&file.local_path)?;
-        let args: Vec<String> = text.lines().map(|l| l.replace("{input}", &input)).collect();
+        let mut lines = text.lines().peekable();
+        let seconds = match lines.peek().and_then(|l| l.strip_prefix("timeout=")) {
+            Some(seconds) => {
+                let seconds = seconds
+                    .parse()
+                    .map_err(|e| ModuleError::other(format!("timeout={seconds}: {e}")))?;
+                lines.next();
+                seconds
+            }
+            None => 5,
+        };
+        let args: Vec<String> = lines.map(|l| l.replace("{input}", &input)).collect();
         let run = ToolRun::new("test-tool", args)
             .read(&file.local_path)
             .keep("out")
-            .timeout(Duration::from_secs(5));
+            .timeout(Duration::from_secs(seconds));
         let note = match ctx.run_tool(run) {
             Ok(output) => {
                 let status = match output.status {

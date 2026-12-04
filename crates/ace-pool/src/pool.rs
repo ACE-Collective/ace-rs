@@ -206,15 +206,16 @@ pub type Runner = Arc<
 ///
 /// At `stop` it leases no more, stops the running tasks, which give their leases back, and waits
 /// up to `grace` for them (PLAN.md 2.21). A task still running then is abandoned and its lease is
-/// given back here, each call bounded, so shutdown ends by `grace` plus the release calls,
-/// whatever an upstream does. A request in flight at `stop` is dropped, and the core gives back
-/// what it had claimed for it, but for a task whose lease it was deciding just then, which comes
-/// back when its lease runs out (`ace_core::api`'s `InHand`).
+/// given back here, each call bounded by `release_timeout`, so shutdown ends by `grace` plus the
+/// release calls, whatever an upstream or the core does. A request in flight at `stop` is dropped,
+/// and the core gives back what it had claimed for it, but for a task whose lease it was deciding
+/// just then, which comes back when its lease runs out (`ace_core::api`'s `InHand`).
 pub async fn lease_loop(
     client: &LeaseClient,
     concurrency: usize,
     lease_wait: Duration,
     grace: Duration,
+    release_timeout: Duration,
     stop: CancellationToken,
     run: Runner,
 ) -> PoolStats {
@@ -322,7 +323,7 @@ pub async fn lease_loop(
     let abandoned: Vec<i64> = lock(&held).iter().copied().collect();
     for id in abandoned {
         stats.released_at_deadline += 1;
-        match tokio::time::timeout(RELEASE_TIMEOUT, client.release(id)).await {
+        match tokio::time::timeout(release_timeout, client.release(id)).await {
             Ok(Ok(())) => tracing::info!(task = id, "gave the task back"),
             Ok(Err(e)) => tracing::warn!(task = id, "giving the task back failed: {e}"),
             Err(_) => tracing::warn!(task = id, "giving the task back timed out"),
@@ -353,6 +354,7 @@ pub struct AsyncPool {
     /// How long one lease request waits for a task.
     lease_wait: Duration,
     grace: Duration,
+    release_timeout: Duration,
 }
 
 impl AsyncPool {
@@ -363,6 +365,7 @@ impl AsyncPool {
             concurrency: definition.concurrency.max(1),
             lease_wait: Duration::from_secs(10),
             grace: SHUTDOWN_GRACE,
+            release_timeout: RELEASE_TIMEOUT,
         }
     }
 
@@ -374,6 +377,12 @@ impl AsyncPool {
     /// How long shutdown waits for running tasks before it gives their leases back.
     pub fn shutdown_grace(mut self, grace: Duration) -> Self {
         self.grace = grace;
+        self
+    }
+
+    /// How long one call that gives a lease back at shutdown may take (`RELEASE_TIMEOUT`).
+    pub fn release_timeout(mut self, timeout: Duration) -> Self {
+        self.release_timeout = timeout;
         self
     }
 
@@ -399,6 +408,7 @@ impl AsyncPool {
             self.concurrency,
             self.lease_wait,
             self.grace,
+            self.release_timeout,
             stop,
             run,
         )

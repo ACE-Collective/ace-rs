@@ -1,0 +1,7 @@
+# cargo-nextest's configuration (https://nexte.st/docs/configuration/).
+
+# Every run writes a JUnit report to target/nextest/default/junit.xml, with each test's result and a
+# failed test's output, so a failure seen once can still be named afterwards (issue #47). The next
+# run overwrites it.
+[profile.default.junit]
+path = "junit.xml"

@@ -113,6 +113,10 @@ docker compose exec -T -e CI=true dev cargo nextest run --locked -p ace-mod-rdap
 docker compose exec -T -e CI=true dev cargo nextest run --locked -p ace-core --test integration wakeups::
 ```
 
+- **A failed run's report.** Every nextest run writes `target/nextest/default/junit.xml`
+  (`.config/nextest.toml`): each test's result, and a failed test's output. `target/` is the dev
+  container's volume, so read it with `docker compose exec -T dev cat target/nextest/default/junit.xml`,
+  and copy it out before the next run, which overwrites it.
 - **One test program per crate.** In the crates whose `tests/` has several files, `tests/main.rs`
   declares them as modules and `Cargo.toml` sets `autotests = false`, so the target is
   `--test integration` and a test's name starts with its file's module. A new file there is built

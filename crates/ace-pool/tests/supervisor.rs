@@ -1264,6 +1264,10 @@ async fn cancelling_a_root_kills_its_running_task_process_and_the_task_ends_canc
 /// PLAN.md 3.6: a task cancelled while one of its tools runs has that run cut off, killed and reaped
 /// without its rusage, so the task's CPU goes null rather than a sum that leaves the tool out, and
 /// the supervisor's log says why.
+///
+/// The cancel reaches the supervisor with a renewal of the lease, so it comes as late as the core
+/// answers one. Nothing else may end the tool first: it gets a budget past the task's own 30-second
+/// deadline, so only the cancel ends it, however slowly the core answers short of that (issue #47).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_run_cut_off_by_its_tasks_end_leaves_the_tasks_cpu_unknown() {
     const RENEWAL: Duration = Duration::from_secs(1);
@@ -1274,9 +1278,15 @@ async fn a_tool_run_cut_off_by_its_tasks_end_leaves_the_tasks_cpu_unknown() {
     )
     .await;
     let tool = format!("test-tool={}", env!("CARGO_BIN_EXE_containment-test-task"));
-    // the module gives its tool five seconds, far longer than a cancel takes to reach it
-    let (root, sha256) =
-        root_with_bytes(&core, "event", b"--uncontained\nsleep\n60", "sleeps.txt").await;
+    // the tool would sleep past the task's deadline (`testing::RunsTool`'s 30 s), and the budget the
+    // module gives it is longer still
+    let (root, sha256) = root_with_bytes(
+        &core,
+        "event",
+        b"timeout=120\n--uncontained\nsleep\n60",
+        "sleeps.txt",
+    )
+    .await;
     common::enqueue(&core, root, &sha256.to_hex(), "test_runs_tool").await;
     let mut pool = supervisor(&core, &["--tool", &tool]);
     // the tool, once it has exec'd: the supervisor's child whose arguments say sleep
@@ -1379,38 +1389,85 @@ async fn shutdown_kills_a_running_task_process_and_gives_its_lease_back_in_time(
     assert_eq!(owner.as_deref(), Some("test/the-next-worker"));
 }
 
-/// A result whose uploads outlast the lease lands on its first attempt, because the lease stays
-/// kept until the end lands. This was a bug here after 4.5 fixed it in the Python pool.
+/// A result's end keeps the task's lease until it lands, however long its uploads and its landing
+/// take. This was a bug here after 4.5 fixed it in the Python pool: the lease went when the module
+/// returned, so a result that took longer than a lease to land was taken back and ran again.
+///
+/// The test holds the landing: it locks the task's root, which a landing locks first and a renewal
+/// doesn't touch, and lets go only once a whole lease has passed since the landing began, with the
+/// lease renewed past it. That is the state the keeper must keep. No reaper runs, so a core slow to
+/// answer a renewal only makes the test wait longer for one, where a reaper would take the task
+/// back from a renewal a lease late (issue #47).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_result_whose_uploads_outlast_the_lease_lands_on_its_first_attempt() {
-    // a 3-second lease, and files enough that uploading them and landing them take longer
-    let core = Core::start(
-        testing::test_manifests(),
-        &["test_writes_files"],
-        Duration::from_secs(3),
-    )
-    .await;
-    let reaper_stop = tokio_util::sync::CancellationToken::new();
-    let reaper = tokio::spawn(ace_core::queue::run_reaper(
-        core.test_db.db().clone(),
-        Duration::from_millis(200),
-        reaper_stop.clone(),
-        None,
-    ));
-    let root = root_with_tasks(&core, &["1500.example.com".to_owned()], "test_writes_files").await;
-    let mut pool = supervisor(&core, &[]);
-    let started = Instant::now();
-    wait_until_idle(&core, root, Duration::from_secs(240)).await;
-    let took = started.elapsed();
-    pool.stop();
-    reaper_stop.cancel();
-    reaper.await.expect("the reaper stops");
-    assert!(
-        took > Duration::from_secs(3),
-        "this took {took:?}, inside one lease"
-    );
-
+async fn a_result_whose_landing_outlasts_the_lease_keeps_the_lease_and_lands_on_its_first_attempt()
+{
+    const LEASE: Duration = Duration::from_secs(3);
+    let core = Core::start(testing::test_manifests(), &["test_writes_files"], LEASE).await;
     let db = core.test_db.db().pool();
+    let root = root_with_tasks(&core, &["3.example.com".to_owned()], "test_writes_files").await;
+    let mut held = db.begin().await.expect("begins");
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *held)
+        .await
+        .expect("the holder's pid");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root)
+        .execute(&mut *held)
+        .await
+        .expect("locks the root");
+    let mut pool = supervisor(&core, &[]);
+
+    // the landing waits on the root: the module has returned and the files are uploaded
+    let waiting = Instant::now();
+    let began: f64 = loop {
+        let began: Option<f64> = sqlx::query_scalar(
+            "SELECT extract(epoch FROM now())::float8 FROM pg_stat_activity
+             WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))
+             LIMIT 1",
+        )
+        .bind(holder)
+        .fetch_optional(db)
+        .await
+        .expect("the blocked");
+        if let Some(began) = began {
+            break began;
+        }
+        assert!(
+            // hang guard: not a bound on how soon the task reaches its end
+            waiting.elapsed() < Duration::from_secs(60),
+            "the result never began landing"
+        );
+        // polls pg_stat_activity for the landing, the state this waits for
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // a lease after that, the lease is still held: it was renewed while the end waited
+    let waiting = Instant::now();
+    loop {
+        let kept: bool = sqlx::query_scalar(
+            "SELECT state = 'running' AND lease_expires_at > now()
+                    AND extract(epoch FROM now()) > $2 + $3
+             FROM queue.tasks WHERE root_id = $1 AND module = 'test_writes_files'",
+        )
+        .bind(root)
+        .bind(began)
+        .bind(LEASE.as_secs_f64())
+        .fetch_one(db)
+        .await
+        .expect("the task");
+        if kept {
+            break;
+        }
+        assert!(
+            // hang guard: renewals come every second; a keeper that stopped renewing never moves lease_expires_at past began + LEASE
+            waiting.elapsed() < Duration::from_secs(60),
+            "the lease wasn't kept a lease past the start of the landing"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    held.rollback().await.expect("rolls back");
+    wait_until_idle(&core, root, Duration::from_secs(60)).await;
+    let stderr = pool.stop();
+
     let (state, attempts): (String, i32) = sqlx::query_as(
         "SELECT state::text, attempts FROM queue.tasks
          WHERE root_id = $1 AND module = 'test_writes_files'",
@@ -1419,13 +1476,13 @@ async fn a_result_whose_uploads_outlast_the_lease_lands_on_its_first_attempt() {
     .fetch_one(db)
     .await
     .expect("the task");
-    assert_eq!((state.as_str(), attempts), ("done", 1));
+    assert_eq!((state.as_str(), attempts), ("done", 1), "{stderr}");
     let files: i64 = sqlx::query_scalar("SELECT count(*) FROM analysis.files WHERE root_id = $1")
         .bind(root)
         .fetch_one(db)
         .await
         .expect("the files");
-    assert_eq!(files, 1500);
+    assert_eq!(files, 3);
 }
 
 /// The URLs a root's url_extraction result holds, sorted.

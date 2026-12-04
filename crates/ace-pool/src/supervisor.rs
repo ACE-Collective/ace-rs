@@ -49,7 +49,7 @@ use crate::client::{ClientError, LeaseClient};
 use crate::commands::{CommandConfig, run_commands};
 use crate::containment::SandboxProfile;
 use crate::modules::{Modules, ModulesHandle, TimedEnd};
-use crate::pool::{PoolStats, Runner, SHUTDOWN_GRACE, lease_loop};
+use crate::pool::{PoolStats, RELEASE_TIMEOUT, Runner, SHUTDOWN_GRACE, lease_loop};
 use crate::reap::{CpuTally, OwnedChild};
 use crate::run::{
     LeaseKeeper, TaskDir, fetch_email_parts, fetch_input, fetch_scan_output, fetch_tree_files,
@@ -242,6 +242,7 @@ impl Supervisor {
             self.config.concurrency,
             self.lease_wait,
             self.grace,
+            RELEASE_TIMEOUT,
             stop,
             run,
         )
