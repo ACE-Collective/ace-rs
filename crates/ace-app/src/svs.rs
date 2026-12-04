@@ -673,14 +673,13 @@ fn scheduler_actor(task: &str) -> Result<ace_service::Actor> {
     })
 }
 
-/// `ace svs coverage refresh` over `service`: its line and its exit code. ace3's `cli_coverage_refresh`.
-pub async fn coverage_refresh(service: &ace_service::Service) -> Result<(String, u8)> {
+/// `ace svs coverage refresh` over `service`, as of `db`'s clock, which the stored times it compares
+/// with are on: its line and its exit code. ace3's `cli_coverage_refresh`.
+pub async fn coverage_refresh(service: &ace_service::Service, db: &Db) -> Result<(String, u8)> {
+    let now = db.now().await.context("reading the database's clock")?;
     Ok(
         match service
-            .refresh_svs_coverage(
-                &scheduler_actor("svs_coverage_refresh")?,
-                chrono::Utc::now(),
-            )
+            .refresh_svs_coverage(&scheduler_actor("svs_coverage_refresh")?, now)
             .await
         {
             Ok(result) => (
@@ -699,16 +698,13 @@ pub async fn coverage_refresh(service: &ace_service::Service) -> Result<(String,
     )
 }
 
-/// `ace svs coverage snapshot` over `service`: its line and its exit code. ace3's
-/// `cli_coverage_snapshot`.
-pub async fn coverage_snapshot(service: &ace_service::Service) -> Result<(String, u8)> {
+/// `ace svs coverage snapshot` over `service`, filing `db`'s day and refreshing as of its clock: its
+/// line and its exit code. ace3's `cli_coverage_snapshot`.
+pub async fn coverage_snapshot(service: &ace_service::Service, db: &Db) -> Result<(String, u8)> {
+    let now = db.now().await.context("reading the database's clock")?;
     Ok(
         match service
-            .write_svs_coverage_snapshot(
-                &scheduler_actor("svs_coverage_snapshot")?,
-                None,
-                chrono::Utc::now(),
-            )
+            .write_svs_coverage_snapshot(&scheduler_actor("svs_coverage_snapshot")?, None, now)
             .await
         {
             Ok(result) => {
@@ -816,10 +812,11 @@ fn run_coverage(app: &crate::App, command: SvsCoverageCommand) -> Result<ExitCod
             ace_core::eligibility::Catalog::new(vec![]),
             ace_core::modes::Modes::ace3(),
         );
-        let service = ace_service::Service::new(db, orchestrator).with_attack_catalog(catalog);
+        let service =
+            ace_service::Service::new(db.clone(), orchestrator).with_attack_catalog(catalog);
         let (out, code) = match command {
-            SvsCoverageCommand::Snapshot => coverage_snapshot(&service).await?,
-            _ => coverage_refresh(&service).await?,
+            SvsCoverageCommand::Snapshot => coverage_snapshot(&service, &db).await?,
+            _ => coverage_refresh(&service, &db).await?,
         };
         print!("{out}");
         Ok(ExitCode::from(code))

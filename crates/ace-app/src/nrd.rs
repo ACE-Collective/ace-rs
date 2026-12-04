@@ -27,7 +27,7 @@ use ace_core::nrd::{ListState, Rebuild, Source};
 use ace_sdk::http::HttpClient;
 use ace_sdk::{NrdList, NrdSection};
 use ace_service::{Actor, Service};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG, LAST_MODIFIED};
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
@@ -99,12 +99,13 @@ impl Refresher {
         self
     }
 
-    /// One run: ace3's `refresh()`.
+    /// One run, its check interval measured to `now`: ace3's `refresh()`.
     pub async fn refresh(
         &self,
         service: &Service,
         actor: &Actor,
         section: &NrdSection,
+        now: DateTime<Utc>,
     ) -> Result<Refreshed, String> {
         if section.url_lists.is_empty() {
             tracing::info!("no nrd url_lists configured; nothing to do");
@@ -122,7 +123,7 @@ impl Refresher {
                 .rebuild(service, actor, section, &config_hash, "config_hash change")
                 .await;
         }
-        let elapsed = Utc::now() - state.last_refreshed_at;
+        let elapsed = now - state.last_refreshed_at;
         if elapsed.num_milliseconds() < (section.check_interval_hours as i64) * 3_600_000 {
             tracing::debug!(
                 "no NRD refresh needed (last refreshed {:.2}h ago < {}h interval)",

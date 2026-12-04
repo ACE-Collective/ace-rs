@@ -50,6 +50,10 @@ pub struct Claimed {
     pub scheduled_for: DateTime<Utc>,
     /// When the task is due again.
     pub next_due: DateTime<Utc>,
+    /// The database's `now()` at the claim, which is the run's `started_at`: the moment the run
+    /// acts at, for the partitions it keeps, the day it files and the cutoffs it compares with
+    /// stored times (issue #52).
+    pub started_at: DateTime<Utc>,
 }
 
 /// A run's row.
@@ -76,7 +80,7 @@ pub type Next<'a> = &'a (dyn Fn(DateTime<Utc>) -> Option<DateTime<Utc>> + Sync);
 /// row was made with another schedule. A row with the same schedule keeps its due time, so a
 /// restart doesn't move it.
 pub async fn ensure(db: &Db, task: &str, schedule: &str, next: Next<'_>) -> Result<(), DbError> {
-    let now = db_now(db).await?;
+    let now = db.now().await?;
     let due = next(now).ok_or_else(|| no_next(task, schedule))?;
     sqlx::query!(
         "INSERT INTO scheduler.tasks AS t (name, schedule, due_at) VALUES ($1, $2, $3)
@@ -156,6 +160,7 @@ pub async fn claim(
         run,
         scheduled_for: row.due_at,
         next_due,
+        started_at: row.now,
     }))
 }
 
@@ -235,12 +240,6 @@ pub async fn due_at(db: &Db, task: &str) -> Result<Option<DateTime<Utc>>, DbErro
             .fetch_optional(db.pool())
             .await?,
     )
-}
-
-async fn db_now(db: &Db) -> Result<DateTime<Utc>, DbError> {
-    Ok(sqlx::query_scalar!(r#"SELECT now() AS "now!""#)
-        .fetch_one(db.pool())
-        .await?)
 }
 
 fn no_next(task: &str, schedule: &str) -> DbError {

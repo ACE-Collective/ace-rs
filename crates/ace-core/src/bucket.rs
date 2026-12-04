@@ -622,13 +622,18 @@ impl Bucket {
     }
 
     /// ace3's `cas orphans`: lists the pool's keys in the bucket and deletes the bytes no index row
-    /// names, once they're older than `orphan_grace`, so a put still in its transaction, which uploads
-    /// before it commits, isn't taken for one. A key the bucket's naming doesn't make is counted and
-    /// left. This is the one operation that lists the bucket, so it runs weekly, as in ace3.
-    pub async fn orphans(&self, pool: &str) -> Result<OrphanStats, BucketError> {
+    /// names, once they're older than `orphan_grace` at `now`, so a put still in its transaction, which
+    /// uploads before it commits, isn't taken for one. A key the bucket's naming doesn't make is
+    /// counted and left. This is the one operation that lists the bucket, so it runs weekly, as in
+    /// ace3.
+    pub async fn orphans(
+        &self,
+        pool: &str,
+        now: DateTime<Utc>,
+    ) -> Result<OrphanStats, BucketError> {
         self.pool(pool)?;
         let prefix = format!("{pool}/");
-        let cutoff = Utc::now().timestamp()
+        let cutoff = now.timestamp()
             - i64::try_from(self.settings.orphan_grace.as_secs()).unwrap_or(i64::MAX);
         let mut stats = OrphanStats::default();
         let listed = self.store.list_entries(&prefix).await?;

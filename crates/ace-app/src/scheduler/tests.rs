@@ -759,6 +759,8 @@ async fn svs_coverage_refresh_refreshes_coverage() {
         }))
     );
     assert_eq!(coverage_rows(db).await, 5);
+    // as of the run's time, which is the database's, not the host's
+    assert_eq!(refreshed_at(db).await, Some(run.started_at));
     let audit: (serde_json::Value, String, String) =
         sqlx::query_as("SELECT actor::jsonb, action, target_kind FROM service.audit")
             .fetch_one(db.pool())
@@ -842,7 +844,6 @@ async fn svs_coverage_snapshot_files_the_day() {
     let db = fixture.db();
     let task = builtin("svs_coverage_snapshot");
     make_due(db, &task).await;
-    let before = Utc::now().date_naive();
 
     let run = run_once(&fixture, vec![task], "svs_coverage_snapshot").await;
 
@@ -862,10 +863,12 @@ async fn svs_coverage_snapshot_files_the_day() {
     .fetch_all(db.pool())
     .await
     .expect("reads the snapshots");
-    assert_eq!(days.len(), 1, "{days:?}");
-    assert!(days[0].0 == before || days[0].0 == Utc::now().date_naive());
-    assert_eq!(days[0].1, 5);
-    assert_eq!(summary["snapshot_date"], json!(days[0].0.to_string()));
+    assert_eq!(days, [(run.started_at.date_naive(), 5)]);
+    assert_eq!(
+        summary["snapshot_date"],
+        json!(run.started_at.date_naive().to_string())
+    );
+    assert_eq!(refreshed_at(db).await, Some(run.started_at));
     let actions: Vec<(String, String)> =
         sqlx::query_as("SELECT actor ->> 'id', action FROM service.audit ORDER BY id")
             .fetch_all(db.pool())
@@ -1009,9 +1012,8 @@ async fn analysis_cache_partitions_drops_the_old_days_and_makes_the_ones_ahead()
     use ace_core::cache::{DAYS_AHEAD, partition_name};
     let fixture = Fixture::new().await;
     let db = fixture.db();
-    let before = Utc::now().date_naive();
     // a day forty days back, past the default 35, made by hand, holding a row
-    let old = before - chrono::Duration::days(40);
+    let old = Utc::now().date_naive() - chrono::Duration::days(40);
     let old_name = partition_name(old);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE cache.{old_name} PARTITION OF cache.results
@@ -1036,18 +1038,12 @@ async fn analysis_cache_partitions_drops_the_old_days_and_makes_the_ones_ahead()
     let run = run_once(&fixture, vec![task], "analysis_cache_partitions").await;
 
     assert_eq!(run.outcome.as_deref(), Some("succeeded"), "{run:?}");
-    // the run read the clock between this read and the one before it, which differ across midnight
-    let today = Utc::now().date_naive();
-    let days_from = |first: chrono::NaiveDate| -> Vec<String> {
-        (0..=DAYS_AHEAD)
-            .map(|ahead| partition_name(first + chrono::Duration::days(ahead)))
-            .collect()
-    };
-    let made = cache_days(db).await;
-    assert!(
-        made == days_from(today) || made == days_from(before),
-        "{made:?}"
-    );
+    // the days from the run's own
+    let today = run.started_at.date_naive();
+    let expected: Vec<String> = (0..=DAYS_AHEAD)
+        .map(|ahead| partition_name(today + chrono::Duration::days(ahead)))
+        .collect();
+    assert_eq!(cache_days(db).await, expected);
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cache.results")
         .fetch_one(db.pool())
         .await
@@ -1072,7 +1068,7 @@ async fn analysis_cache_partitions_drops_the_old_days_and_makes_the_ones_ahead()
         .maintain_analysis_cache(
             &builtin("analysis_cache_partitions").actor,
             &ace_core::cache::CacheSettings::default(),
-            Utc::now() + chrono::Duration::days(1),
+            run.started_at + chrono::Duration::days(1),
         )
         .await
         .expect("runs");
@@ -1094,9 +1090,8 @@ async fn email_archive_partitions_drops_the_old_weeks_and_makes_the_ones_ahead()
     use ace_core::email_archive::week_of;
     let fixture = Fixture::new().await;
     let db = fixture.db();
-    let before = Utc::now().naive_utc();
     // a week ten weeks back, made by hand, holding a row
-    let (old, old_end) = week_of(before - chrono::Duration::weeks(10));
+    let (old, old_end) = week_of(Utc::now().naive_utc() - chrono::Duration::weeks(10));
     let old_name = partition_name("archive", old);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE email_archive.{old_name} PARTITION OF email_archive.archive
@@ -1120,28 +1115,13 @@ async fn email_archive_partitions_drops_the_old_weeks_and_makes_the_ones_ahead()
     let run = run_once(&fixture, vec![task], "email_archive_partitions").await;
 
     assert_eq!(run.outcome.as_deref(), Some("succeeded"), "{run:?}");
-    // the run read the clock between this read and the one before it, which differ across a week's
-    // turn
-    let now = Utc::now().naive_utc();
-    let weeks_at = |now: chrono::NaiveDateTime, table: &str| -> Vec<String> {
-        let (this_week, _) = week_of(now);
-        let (oldest_kept, _) = week_of(now - chrono::Duration::days(30));
-        let mut expected = Vec::new();
-        let mut week = oldest_kept;
-        while week <= this_week + chrono::Duration::weeks(WEEKS_AHEAD) {
-            // the oldest week is made only while a row of it can still be kept
-            if week + chrono::Duration::days(7) > now - chrono::Duration::days(30) {
-                expected.push(partition_name(table, week));
-            }
-            week += chrono::Duration::weeks(1);
-        }
-        expected
-    };
+    // the weeks around the run's own time
+    let now = run.started_at.naive_utc();
     for table in ace_core::email_archive::partitions::TABLES {
-        let made = archive_weeks(db, table).await;
-        assert!(
-            made == weeks_at(now, table) || made == weeks_at(before, table),
-            "{table}: {made:?}"
+        assert_eq!(
+            archive_weeks(db, table).await,
+            weeks_kept(now, table),
+            "{table}"
         );
     }
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM email_archive.archive")
@@ -1164,9 +1144,7 @@ async fn email_archive_partitions_drops_the_old_weeks_and_makes_the_ones_ahead()
     .execute(db.pool())
     .await
     .expect("a row past the weeks made");
-    let later = (Utc::now() + chrono::Duration::weeks(1))
-        .naive_utc()
-        .and_utc();
+    let later = run.started_at + chrono::Duration::weeks(1);
     let done = fixture
         .service
         .maintain_email_archive(
@@ -1191,6 +1169,271 @@ async fn email_archive_partitions_drops_the_old_weeks_and_makes_the_ones_ahead()
     );
 }
 
+/// When coverage was last refreshed as of, as its state records.
+async fn refreshed_at(db: &Db) -> Option<DateTime<Utc>> {
+    sqlx::query_scalar("SELECT refreshed_at FROM svs.coverage_state WHERE id = 1")
+        .fetch_one(db.pool())
+        .await
+        .expect("the refresh's state")
+}
+
+/// The weeks of `table` a run at `now` keeps: from the oldest a row of which can still be kept, to
+/// `WEEKS_AHEAD` past this one.
+fn weeks_kept(now: chrono::NaiveDateTime, table: &str) -> Vec<String> {
+    use ace_core::email_archive::partitions::{WEEKS_AHEAD, partition_name};
+    use ace_core::email_archive::week_of;
+    let (this_week, _) = week_of(now);
+    let (oldest_kept, _) = week_of(now - chrono::Duration::days(30));
+    let mut expected = Vec::new();
+    let mut week = oldest_kept;
+    while week <= this_week + chrono::Duration::weeks(WEEKS_AHEAD) {
+        // the oldest week is made only while a row of it can still be kept
+        if week + chrono::Duration::days(7) > now - chrono::Duration::days(30) {
+            expected.push(partition_name(table, week));
+        }
+        week += chrono::Duration::weeks(1);
+    }
+    expected
+}
+
+/// Runs `task`'s job once, outside the scheduler, as a run that started at `started_at`: a run's
+/// time apart from the host's, as when the two clocks disagree or a day's turn falls between the
+/// claim and the job (issue #52).
+async fn run_at(
+    fixture: &Fixture,
+    task: &Configured,
+    bucket: &Bucket,
+    overlay: ace_sdk::Overlay,
+    started_at: DateTime<Utc>,
+) -> Result<Done, String> {
+    (task.task.job)(TaskContext {
+        service: fixture.service.clone(),
+        bucket: bucket.clone(),
+        actor: task.actor.clone(),
+        overlay: Arc::new(overlay),
+        archive: ace_core::email_archive::ArchiveConfig::default(),
+        node: "test/1".to_owned(),
+        started_at,
+    })
+    .await
+}
+
+/// The analysis cache's partitions are the days from the run's day, not the host's.
+#[tokio::test]
+async fn analysis_cache_partitions_keeps_the_days_of_its_run_s_time() {
+    use ace_core::cache::{DAYS_AHEAD, partition_name};
+    let fixture = Fixture::new().await;
+    let db = fixture.db();
+    let started_at = db.now().await.expect("reads the clock") - chrono::Duration::days(10);
+
+    let done = run_at(
+        &fixture,
+        &builtin("analysis_cache_partitions"),
+        &fixture.bucket,
+        ace_sdk::Overlay::default(),
+        started_at,
+    )
+    .await
+    .expect("runs");
+
+    assert_eq!(done.error, None, "{done:?}");
+    let first = started_at.date_naive();
+    let expected: Vec<String> = (0..=DAYS_AHEAD)
+        .map(|ahead| partition_name(first + chrono::Duration::days(ahead)))
+        .collect();
+    assert_eq!(cache_days(db).await, expected);
+}
+
+/// The email archive's partitions are the weeks around the run's time, not the host's.
+#[tokio::test]
+async fn email_archive_partitions_keeps_the_weeks_of_its_run_s_time() {
+    let fixture = Fixture::new().await;
+    let db = fixture.db();
+    let started_at = db.now().await.expect("reads the clock") - chrono::Duration::weeks(5);
+
+    let done = run_at(
+        &fixture,
+        &builtin("email_archive_partitions"),
+        &fixture.bucket,
+        ace_sdk::Overlay::default(),
+        started_at,
+    )
+    .await
+    .expect("runs");
+
+    assert_eq!(done.error, None, "{done:?}");
+    for table in ace_core::email_archive::partitions::TABLES {
+        assert_eq!(
+            archive_weeks(db, table).await,
+            weeks_kept(started_at.naive_utc(), table),
+            "{table}"
+        );
+    }
+}
+
+/// The coverage snapshot files the run's day, and the refresh before it is as of the run's time.
+#[tokio::test]
+async fn svs_coverage_snapshot_files_its_run_s_day() {
+    let mut fixture = Fixture::new().await;
+    pinned(&mut fixture);
+    let db = fixture.db();
+    let started_at = db.now().await.expect("reads the clock") - chrono::Duration::days(3);
+
+    let done = run_at(
+        &fixture,
+        &builtin("svs_coverage_snapshot"),
+        &fixture.bucket,
+        ace_sdk::Overlay::default(),
+        started_at,
+    )
+    .await
+    .expect("runs");
+
+    assert_eq!(
+        done.summary["snapshot_date"],
+        json!(started_at.date_naive().to_string())
+    );
+    let days: Vec<chrono::NaiveDate> =
+        sqlx::query_scalar("SELECT DISTINCT snapshot_date FROM svs.coverage_snapshots")
+            .fetch_all(db.pool())
+            .await
+            .expect("reads the snapshots");
+    assert_eq!(days, [started_at.date_naive()]);
+    assert_eq!(refreshed_at(db).await, Some(started_at));
+}
+
+/// The run timers time a run out by the run's time: one registered an hour ago isn't past its
+/// start timeout, of 30 minutes, at a run's time two hours ago.
+#[tokio::test]
+async fn svs_run_timers_move_runs_by_their_run_s_time() {
+    let fixture = Fixture::new().await;
+    let db = fixture.db();
+    let run = stale_run(db).await;
+    let started_at = db.now().await.expect("reads the clock") - chrono::Duration::hours(2);
+
+    let done = run_at(
+        &fixture,
+        &builtin("svs_run_timers"),
+        &fixture.bucket,
+        ace_sdk::Overlay::default(),
+        started_at,
+    )
+    .await
+    .expect("runs");
+
+    assert_eq!(done.summary["timed_out"], 0, "{done:?}");
+    assert_eq!(run_state(db, run).await, "created");
+}
+
+/// The NRD refresh measures its check interval to the run's time: a list refreshed now is past its
+/// 24 hours at a run's time 25 hours ahead, so the run asks upstream.
+#[tokio::test]
+async fn nrd_refresh_measures_its_interval_to_its_run_s_time() {
+    let fixture = Fixture::new().await;
+    let db = fixture.db();
+    let (base, feeds, _) = feed_server(false).await;
+    serve_feed(&feeds, "/first.txt", "first.txt", Some("\"a\""), None);
+    let overlay = ace_sdk::Overlay {
+        nrd: nrd_section(&base, &[("/first.txt", &[])]),
+        ..ace_sdk::Overlay::default()
+    };
+    let task = builtin("nrd_refresh");
+    let now = db.now().await.expect("reads the clock");
+    let built = run_at(&fixture, &task, &fixture.bucket, overlay.clone(), now)
+        .await
+        .expect("runs");
+    assert_eq!(built.summary["rebuilt"], true, "{built:?}");
+    feeds.lock().expect("unpoisoned").requests.clear();
+
+    let done = run_at(
+        &fixture,
+        &task,
+        &fixture.bucket,
+        overlay,
+        now + chrono::Duration::hours(25),
+    )
+    .await
+    .expect("runs");
+
+    assert_eq!(
+        done.summary,
+        json!({"rebuilt": false, "why": "upstream unchanged"})
+    );
+    let requests = std::mem::take(&mut feeds.lock().expect("unpoisoned").requests);
+    assert_eq!(requests.len(), 1, "one HEAD request: {requests:?}");
+}
+
+/// The orphan sweep's grace is measured to the run's time: with an hour's grace, bytes put now are
+/// kept by a run started now and deleted by one started two hours ahead.
+#[tokio::test]
+async fn bucket_orphans_measures_its_grace_to_its_run_s_time() {
+    let fixture = Fixture::new().await;
+    let db = fixture.db();
+    let pool = &fixture.pool;
+    let bucket = Bucket::new(
+        db.clone(),
+        fixture.bucket.store().clone(),
+        BucketSettings {
+            orphan_grace: Duration::from_secs(3600),
+            pools: [(
+                pool.clone(),
+                PoolConfig {
+                    retention: Retention::Held {
+                        grace: Duration::ZERO,
+                    },
+                },
+            )]
+            .into(),
+            ..BucketSettings::default()
+        },
+    );
+    let orphan = fixture.unique("orphan");
+    bucket
+        .store()
+        .put_raw(
+            &Store::key(pool, &sha256_of(&orphan)).expect("a key"),
+            orphan.clone(),
+        )
+        .await
+        .expect("writes");
+    let task = builtin("bucket_orphans");
+    let now = db.now().await.expect("reads the clock");
+    let swept = async |started_at| {
+        let done = run_at(
+            &fixture,
+            &task,
+            &bucket,
+            ace_sdk::Overlay::default(),
+            started_at,
+        )
+        .await
+        .expect("runs");
+        let stats = &done.summary[pool.as_str()];
+        (stats["within_grace"].clone(), stats["deleted"].clone())
+    };
+
+    assert_eq!(swept(now).await, (json!(1), json!(0)), "inside the grace");
+    assert_eq!(
+        swept(now + chrono::Duration::hours(2)).await,
+        (json!(0), json!(1)),
+        "past the grace at the run's time"
+    );
+    fixture.clean_up().await;
+}
+
+/// Waits until the database's clock is past the second `seconds` (Unix time) ends in.
+async fn past_second(db: &Db, seconds: i64) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while db.now().await.expect("reads the clock").timestamp() <= seconds {
+        // hang guard: the database's clock passes a second within one; a minute is far past that
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the database's clock didn't pass {seconds}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn bucket_orphans_deletes_bytes_no_index_row_names() {
     let fixture = Fixture::new().await;
@@ -1213,8 +1456,17 @@ async fn bucket_orphans_deletes_bytes_no_index_row_names() {
         .put_raw(&stray, b"stray".to_vec())
         .await
         .expect("writes");
-    // the grace is zero, and the bucket keeps a key's time to the second
-    tokio::time::sleep(Duration::from_millis(2100)).await;
+    // the grace is zero, and the bucket keeps a key's time to the second: a key is past it once the
+    // run's time, the database's, is in a later second than the key's
+    let newest = store
+        .list_entries(&format!("{pool}/"))
+        .await
+        .expect("lists")
+        .iter()
+        .map(|entry| entry.modified_seconds)
+        .max()
+        .expect("the keys");
+    past_second(fixture.db(), newest).await;
     let task = builtin("bucket_orphans");
     make_due(fixture.db(), &task).await;
 
@@ -1570,6 +1822,11 @@ async fn a_lease_keeps_a_second_run_out_and_an_expired_one_is_abandoned() {
     let runs = scheduler::runs(db, "leased", 10).await.expect("reads");
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[1].id, first.run);
+    // each claim returns the moment its run's row records it started
+    assert_eq!(
+        (runs[1].started_at, runs[0].started_at),
+        (first.started_at, second.started_at)
+    );
     assert_eq!(runs[1].outcome.as_deref(), Some("abandoned"));
     assert!(runs[0].ended_at.is_none());
     // the abandoned run's late end doesn't touch the task the second run holds
@@ -2336,7 +2593,7 @@ async fn nrd_refresh_goes_through_ace3_s_steps_as_ace3_did() {
             borrowed.iter().map(|(u, b)| (*u, b.as_slice())).collect();
         let section = nrd_section(&base, &as_slices);
         let outcome = refresher
-            .refresh(&fixture.service, &nrd_actor(), &section)
+            .refresh(&fixture.service, &nrd_actor(), &section, Utc::now())
             .await;
         assert_eq!(
             i32::from(outcome.is_err()),
@@ -2390,7 +2647,7 @@ async fn nrd_refresh_retries_a_server_error_and_a_broken_body_once() {
     }
     let section = nrd_section(&base, &[("/first.txt", &["/backup.txt"])]);
     let done = refresher
-        .refresh(&fixture.service, &nrd_actor(), &section)
+        .refresh(&fixture.service, &nrd_actor(), &section, Utc::now())
         .await
         .expect("rebuilt");
     let crate::nrd::Refreshed::Rebuilt { state, .. } = done else {
@@ -2419,7 +2676,7 @@ async fn nrd_refresh_retries_a_server_error_and_a_broken_body_once() {
         .await
         .expect("deletes");
     let done = refresher
-        .refresh(&fixture.service, &nrd_actor(), &section)
+        .refresh(&fixture.service, &nrd_actor(), &section, Utc::now())
         .await
         .expect("rebuilt");
     let crate::nrd::Refreshed::Rebuilt { state, .. } = done else {
@@ -2445,7 +2702,7 @@ async fn nrd_refresh_verifies_certificates_and_runs_as_its_component() {
     let untrusted = crate::nrd::Refresher::new(&section)
         .expect("a client")
         .without_backoff()
-        .refresh(&fixture.service, &nrd_actor(), &section)
+        .refresh(&fixture.service, &nrd_actor(), &section, Utc::now())
         .await;
     assert!(untrusted.is_err(), "{untrusted:?}");
     assert_eq!(
@@ -2489,7 +2746,7 @@ async fn nrd_refresh_verifies_certificates_and_runs_as_its_component() {
     };
     let refused = crate::nrd::Refresher::new(&section)
         .expect("a client")
-        .refresh(&fixture.service, &task.actor, &section)
+        .refresh(&fixture.service, &task.actor, &section, Utc::now())
         .await;
     assert_eq!(
         refused.err().as_deref(),

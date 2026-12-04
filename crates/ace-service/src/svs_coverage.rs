@@ -1238,10 +1238,10 @@ impl Service {
             .await
     }
 
-    /// Refreshes coverage, then files its rows that aren't retired under `snapshot_date` (today, UTC,
-    /// when None): ace3's `write_snapshot`. A second snapshot on the same day replaces the day. A failed
-    /// refresh returns before anything is written. It needs `svs:coverage_snapshot` and
-    /// `svs:coverage_refresh`, and records the snapshot.
+    /// Refreshes coverage as of `now`, then files its rows that aren't retired under `snapshot_date`
+    /// (`now`'s day, UTC, when None): ace3's `write_snapshot`. A second snapshot on the same day
+    /// replaces the day. A failed refresh returns before anything is written. It needs
+    /// `svs:coverage_snapshot` and `svs:coverage_refresh`, and records the snapshot.
     pub async fn write_svs_coverage_snapshot(
         &self,
         actor: &Actor,
@@ -1256,7 +1256,7 @@ impl Service {
             });
         }
         self.refresh_svs_coverage(actor, now).await?;
-        let day = snapshot_date.unwrap_or_else(|| Utc::now().date_naive());
+        let day = snapshot_date.unwrap_or_else(|| now.date_naive());
         let snapshot = self
             .gate
             .write(

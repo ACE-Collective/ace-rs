@@ -245,6 +245,14 @@ impl Db {
         &self.pool
     }
 
+    /// The database's clock, `now()`: what a time compared with stored timestamps is read from,
+    /// rather than the host's, which can disagree with it.
+    pub async fn now(&self) -> Result<chrono::DateTime<chrono::Utc>, DbError> {
+        Ok(sqlx::query_scalar!(r#"SELECT now() AS "now!""#)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
     /// The listener every subscriber to a notification channel shares, on one connection outside
     /// the pool.
     pub fn notifications(&self) -> &Notifications {

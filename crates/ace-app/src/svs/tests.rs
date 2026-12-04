@@ -795,7 +795,7 @@ async fn coverage_cli_refresh_and_status() {
         "coverage has never been refreshed\nworklist: empty\n"
     );
 
-    let (out, code) = coverage_refresh(&service).await.expect("runs");
+    let (out, code) = coverage_refresh(&service, db).await.expect("runs");
     assert_eq!(code, 0, "{out}");
     assert!(
         out.starts_with("5 rows: 5 changed (5 new, 0 retired) in ") && out.ends_with("ms\n"),
@@ -826,7 +826,7 @@ async fn coverage_cli_reports_a_failure() {
     let db = test_db.db();
     let service = coverage_service(db);
     break_coverage(db).await;
-    let (out, code) = coverage_refresh(&service).await.expect("runs");
+    let (out, code) = coverage_refresh(&service, db).await.expect("runs");
     assert_eq!(code, 1);
     assert!(
         out.starts_with("coverage refresh failed: ") && out.contains("boom"),
@@ -847,15 +847,20 @@ async fn coverage_cli_snapshot() {
     let test_db = TestDb::new().await;
     let db = test_db.db();
     let service = coverage_service(db);
-    let before = chrono::Utc::now().date_naive();
-    let (out, code) = coverage_snapshot(&service).await.expect("runs");
+    let (out, code) = coverage_snapshot(&service, db).await.expect("runs");
     assert_eq!(code, 0, "{out}");
-    let today = chrono::Utc::now().date_naive();
-    assert!(
-        [before, today]
-            .iter()
-            .any(|day| out == format!("snapshot of {day} against ATT&CK v99.0: 5 rows\n")),
-        "{out}"
+    // the day of the time the refresh before it was as of
+    let refreshed: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT refreshed_at FROM svs.coverage_state WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .expect("the refresh's state");
+    assert_eq!(
+        out,
+        format!(
+            "snapshot of {} against ATT&CK v99.0: 5 rows\n",
+            refreshed.date_naive()
+        )
     );
     let filed: i64 = sqlx::query_scalar("SELECT count(*) FROM svs.coverage_snapshots")
         .fetch_one(db.pool())
@@ -874,7 +879,7 @@ async fn coverage_cli_snapshot() {
     .await
     .expect("adds a test");
     break_coverage(db).await;
-    let (out, code) = coverage_snapshot(&service).await.expect("runs");
+    let (out, code) = coverage_snapshot(&service, db).await.expect("runs");
     assert_eq!(code, 1);
     assert!(
         out.starts_with("coverage snapshot failed: ") && out.contains("boom"),
@@ -885,6 +890,58 @@ async fn coverage_cli_snapshot() {
         .await
         .expect("counts");
     assert_eq!(filed, 5, "the failed snapshot filed nothing");
+}
+
+/// The coverage commands act at the database's time, not the host's: with every session's `now()` three
+/// days behind the host's clock, a refresh is as of the database's time and a snapshot files its day.
+#[tokio::test]
+async fn coverage_cli_acts_at_the_database_s_time() {
+    let test_db = TestDb::new().await;
+    // pg_catalog listed after it, so the schema's now() is the one an unqualified call finds
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"CREATE SCHEMA skewed;
+           CREATE FUNCTION skewed.now() RETURNS timestamptz LANGUAGE sql STABLE
+               AS $$ SELECT pg_catalog.now() - interval '3 days' $$;
+           ALTER DATABASE "{}" SET search_path = skewed, pg_catalog, "$user", public;"#,
+        test_db.name()
+    )))
+    .execute(test_db.db().pool())
+    .await
+    .expect("puts the database's clock behind");
+    let db = &Db::connect(test_db.config()).await.expect("connects");
+    let service = coverage_service(db);
+    let clock = async || db.now().await.expect("reads the clock");
+    let refreshed_at = async || -> chrono::DateTime<chrono::Utc> {
+        sqlx::query_scalar("SELECT refreshed_at FROM svs.coverage_state WHERE id = 1")
+            .fetch_one(db.pool())
+            .await
+            .expect("the refresh's state")
+    };
+    let before = clock().await;
+    assert!(
+        chrono::Utc::now() - before > chrono::Duration::days(2),
+        "the database's clock is behind the host's: {before}"
+    );
+
+    let (out, code) = coverage_refresh(&service, db).await.expect("runs");
+    let after = clock().await;
+    assert_eq!(code, 0, "{out}");
+    let refreshed = refreshed_at().await;
+    assert!(before <= refreshed && refreshed <= after, "{refreshed}");
+
+    let before = clock().await;
+    let (out, code) = coverage_snapshot(&service, db).await.expect("runs");
+    let after = clock().await;
+    assert_eq!(code, 0, "{out}");
+    let refreshed = refreshed_at().await;
+    assert!(before <= refreshed && refreshed <= after, "{refreshed}");
+    assert_eq!(
+        out,
+        format!(
+            "snapshot of {} against ATT&CK v99.0: 5 rows\n",
+            refreshed.date_naive()
+        )
+    );
 }
 
 /// test_worklist.py's `test_cli_status_counts_the_worklist`, and the status's lines from a state: every

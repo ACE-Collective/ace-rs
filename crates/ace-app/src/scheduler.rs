@@ -150,6 +150,9 @@ pub struct TaskContext {
     /// The process running the task, host and process id, as its run's row names it: what
     /// `bucket_node_stats` reports its read cache under.
     pub node: String,
+    /// The run's `started_at`, the database's `now()` when it was claimed: the moment a task acts at,
+    /// rather than the host's clock, which can disagree with the database's and with the run's row.
+    pub started_at: DateTime<Utc>,
 }
 
 /// A run's future.
@@ -269,7 +272,7 @@ impl Task {
                     Box::pin(async move {
                         let done = ctx
                             .service
-                            .remove_bucket_orphans(&ctx.actor, &ctx.bucket)
+                            .remove_bucket_orphans(&ctx.actor, &ctx.bucket, ctx.started_at)
                             .await
                             .map_err(|e| e.to_string())?;
                         Ok(Done::ok(summary(&done)))
@@ -313,7 +316,7 @@ impl Task {
                     Box::pin(async move {
                         let done = ctx
                             .service
-                            .maintain_email_archive(&ctx.actor, &ctx.archive, Utc::now())
+                            .maintain_email_archive(&ctx.actor, &ctx.archive, ctx.started_at)
                             .await
                             .map_err(|e| e.to_string())?;
                         let problems: Vec<String> = done
@@ -343,7 +346,7 @@ impl Task {
                         );
                         let done = ctx
                             .service
-                            .maintain_analysis_cache(&ctx.actor, &settings, Utc::now())
+                            .maintain_analysis_cache(&ctx.actor, &settings, ctx.started_at)
                             .await
                             .map_err(|e| e.to_string())?;
                         Ok(Done {
@@ -430,7 +433,7 @@ impl Task {
                     Box::pin(async move {
                         let done = ctx
                             .service
-                            .run_svs_timers(&ctx.actor, chrono::Utc::now())
+                            .run_svs_timers(&ctx.actor, ctx.started_at)
                             .await
                             .map_err(|e| e.to_string())?;
                         Ok(Done {
@@ -451,7 +454,7 @@ impl Task {
                     Box::pin(async move {
                         let done = ctx
                             .service
-                            .refresh_svs_coverage(&ctx.actor, chrono::Utc::now())
+                            .refresh_svs_coverage(&ctx.actor, ctx.started_at)
                             .await
                             .map_err(|e| e.to_string())?;
                         Ok(Done::ok(json!({
@@ -475,7 +478,7 @@ impl Task {
                     Box::pin(async move {
                         let done = ctx
                             .service
-                            .write_svs_coverage_snapshot(&ctx.actor, None, chrono::Utc::now())
+                            .write_svs_coverage_snapshot(&ctx.actor, None, ctx.started_at)
                             .await
                             .map_err(|e| e.to_string())?;
                         Ok(Done::ok(json!({
@@ -539,7 +542,7 @@ impl Task {
                     Box::pin(async move {
                         let refresher = crate::nrd::Refresher::new(&ctx.overlay.nrd)?;
                         let done = refresher
-                            .refresh(&ctx.service, &ctx.actor, &ctx.overlay.nrd)
+                            .refresh(&ctx.service, &ctx.actor, &ctx.overlay.nrd, ctx.started_at)
                             .await?;
                         Ok(Done::ok(done.summary()))
                     })
@@ -780,6 +783,7 @@ impl Scheduler {
                             overlay: self.overlay.clone(),
                             archive: self.archive.clone(),
                             node: self.node.clone(),
+                            started_at: claimed.started_at,
                         };
                         runs.spawn(run_one(
                             self.db.clone(),

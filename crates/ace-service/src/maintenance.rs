@@ -77,18 +77,19 @@ impl Service {
         Ok(done)
     }
 
-    /// The orphan sweep of every pool (`Bucket::orphans`). Needs `bucket:gc`.
+    /// The orphan sweep of every pool (`Bucket::orphans`), as of `now`. Needs `bucket:gc`.
     pub async fn remove_bucket_orphans(
         &self,
         actor: &Actor,
         bucket: &Bucket,
+        now: chrono::DateTime<chrono::Utc>,
     ) -> Result<PoolOrphans, ServiceError> {
         self.require(actor, "remove_bucket_orphans", &BUCKET_GC)
             .await?;
         let mut done = PoolOrphans::new();
         let pools: Vec<String> = bucket.pools().map(|(name, _)| name.to_owned()).collect();
         for pool in pools {
-            let stats = bucket.orphans(&pool).await?;
+            let stats = bucket.orphans(&pool, now).await?;
             done.insert(pool, stats);
         }
         Ok(done)
