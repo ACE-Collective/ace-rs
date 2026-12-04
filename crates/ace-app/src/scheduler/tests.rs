@@ -18,6 +18,7 @@ use ace_core::bucket::{Bucket, BucketSettings, Hold, PoolConfig, Retention};
 use ace_core::testing::TestDb;
 use ace_results::Sha256;
 use ace_store::{BucketConfig, NodeCache, Store};
+use chrono::Timelike;
 use sha2::Digest;
 
 use super::*;
@@ -71,6 +72,8 @@ impl Fixture {
         self.test_db.db()
     }
 
+    /// A scheduler for these tasks, which come due on their schedules only half an hour from now
+    /// (`off_the_turn`).
     fn scheduler(&self, tasks: Vec<Configured>, node: &str) -> Scheduler {
         Scheduler {
             node: node.to_owned(),
@@ -80,7 +83,7 @@ impl Fixture {
                 self.db().clone(),
                 self.service.clone(),
                 self.bucket.clone(),
-                tasks,
+                tasks.into_iter().map(off_the_turn).collect(),
             )
         }
     }
@@ -121,6 +124,24 @@ fn builtin(name: &str) -> Configured {
         .into_iter()
         .find(|t| t.task.name == name)
         .expect("a core task")
+}
+
+/// `task` due next 29 to 30 minutes after it's made, and hourly after that, at the minute half an
+/// hour from now. On its own schedule a task comes due again at the next minute's or hour's turn: a
+/// run a test made due, claimed before the turn and ended after it, is followed at once by a second
+/// run the test didn't make, and the test's count of runs, or its read of what the last one did,
+/// depends on when it ran. Half an hour is far past how long any of these tests runs. The
+/// schedule's text stays the task's own, since the tasks' rows and `monitor_scheduler`'s
+/// records show it and the scheduler, finding it unchanged, keeps the due time the test set; and it
+/// stays hourly, so a task due hours ago has missed due times for a claim to skip.
+fn off_the_turn(mut task: Configured) -> Configured {
+    let minute = (Utc::now() + chrono::Duration::minutes(30)).minute();
+    task.cron = Arc::new(
+        croner::parser::CronParser::new()
+            .parse(&format!("{minute} * * * *"))
+            .expect("an hourly schedule"),
+    );
+    task
 }
 
 /// Makes the task due an hour ago.
@@ -988,9 +1009,9 @@ async fn analysis_cache_partitions_drops_the_old_days_and_makes_the_ones_ahead()
     use ace_core::cache::{DAYS_AHEAD, partition_name};
     let fixture = Fixture::new().await;
     let db = fixture.db();
-    let today = Utc::now().date_naive();
+    let before = Utc::now().date_naive();
     // a day forty days back, past the default 35, made by hand, holding a row
-    let old = today - chrono::Duration::days(40);
+    let old = before - chrono::Duration::days(40);
     let old_name = partition_name(old);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE cache.{old_name} PARTITION OF cache.results
@@ -1015,10 +1036,18 @@ async fn analysis_cache_partitions_drops_the_old_days_and_makes_the_ones_ahead()
     let run = run_once(&fixture, vec![task], "analysis_cache_partitions").await;
 
     assert_eq!(run.outcome.as_deref(), Some("succeeded"), "{run:?}");
-    let expected: Vec<String> = (0..=DAYS_AHEAD)
-        .map(|ahead| partition_name(today + chrono::Duration::days(ahead)))
-        .collect();
-    assert_eq!(cache_days(db).await, expected);
+    // the run read the clock between this read and the one before it, which differ across midnight
+    let today = Utc::now().date_naive();
+    let days_from = |first: chrono::NaiveDate| -> Vec<String> {
+        (0..=DAYS_AHEAD)
+            .map(|ahead| partition_name(first + chrono::Duration::days(ahead)))
+            .collect()
+    };
+    let made = cache_days(db).await;
+    assert!(
+        made == days_from(today) || made == days_from(before),
+        "{made:?}"
+    );
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM cache.results")
         .fetch_one(db.pool())
         .await
@@ -1065,9 +1094,9 @@ async fn email_archive_partitions_drops_the_old_weeks_and_makes_the_ones_ahead()
     use ace_core::email_archive::week_of;
     let fixture = Fixture::new().await;
     let db = fixture.db();
-    let now = Utc::now().naive_utc();
+    let before = Utc::now().naive_utc();
     // a week ten weeks back, made by hand, holding a row
-    let (old, old_end) = week_of(now - chrono::Duration::weeks(10));
+    let (old, old_end) = week_of(before - chrono::Duration::weeks(10));
     let old_name = partition_name("archive", old);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE email_archive.{old_name} PARTITION OF email_archive.archive
@@ -1091,9 +1120,12 @@ async fn email_archive_partitions_drops_the_old_weeks_and_makes_the_ones_ahead()
     let run = run_once(&fixture, vec![task], "email_archive_partitions").await;
 
     assert_eq!(run.outcome.as_deref(), Some("succeeded"), "{run:?}");
-    let (this_week, _) = week_of(now);
-    let (oldest_kept, _) = week_of(now - chrono::Duration::days(30));
-    for table in ace_core::email_archive::partitions::TABLES {
+    // the run read the clock between this read and the one before it, which differ across a week's
+    // turn
+    let now = Utc::now().naive_utc();
+    let weeks_at = |now: chrono::NaiveDateTime, table: &str| -> Vec<String> {
+        let (this_week, _) = week_of(now);
+        let (oldest_kept, _) = week_of(now - chrono::Duration::days(30));
         let mut expected = Vec::new();
         let mut week = oldest_kept;
         while week <= this_week + chrono::Duration::weeks(WEEKS_AHEAD) {
@@ -1103,7 +1135,14 @@ async fn email_archive_partitions_drops_the_old_weeks_and_makes_the_ones_ahead()
             }
             week += chrono::Duration::weeks(1);
         }
-        assert_eq!(archive_weeks(db, table).await, expected, "{table}");
+        expected
+    };
+    for table in ace_core::email_archive::partitions::TABLES {
+        let made = archive_weeks(db, table).await;
+        assert!(
+            made == weeks_at(now, table) || made == weeks_at(before, table),
+            "{table}: {made:?}"
+        );
     }
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM email_archive.archive")
         .fetch_one(db.pool())
