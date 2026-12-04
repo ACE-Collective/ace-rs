@@ -1646,6 +1646,12 @@ impl Api {
                     for file in files {
                         bucket.put_in(tx, ALERT_FILES, file, Some(hold)).await?;
                     }
+                    if writes.iter().any(crate::writes::Checked::locks_target) {
+                        // the root before an action's target, as a delay and a skip take them
+                        // (`writes::apply`, issue #54); the other writes don't need the root, so
+                        // an email archive's upload isn't made under its lock
+                        crate::queue::lock_root(tx, task.root).await?;
+                    }
                     crate::writes::apply(tx, stores, task, writes).await?;
                     orchestrator
                         .land_ending(tx, worker, task, result, probes, !writes.is_empty(), ending)

@@ -456,6 +456,16 @@ pub async fn ask_for_collection(
 ) -> Result<(Requested, Vec<Uuid>), ActionError> {
     let spec = catalog.require(ActionKind::FileCollection, new.handler)?;
     check_target(spec, new.observable_type, new.observable_value)?;
+    // the roots before the target, as a task's end in a root takes them (`attach`, issue #54), and
+    // in id order, as a request that locks several roots for update takes them, so neither waits
+    // in a cycle with this. The key share is what `queue.action_roots`'s foreign key takes anyway,
+    // and a missing root is `attach`'s to refuse.
+    let _locked = sqlx::query_scalar!(
+        "SELECT id FROM analysis.roots WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
+        new.roots,
+    )
+    .fetch_all(tx.conn())
+    .await?;
     lock_target(tx, ActionKind::FileCollection, spec.name, new).await?;
     let pending = sqlx::query_scalar!(
         "SELECT id FROM queue.actions
@@ -674,6 +684,11 @@ async fn lock_target(
 }
 
 /// Makes the action one of `root`'s. Attaching it again changes nothing.
+///
+/// The row's foreign key takes a key share on the root, so the caller holds the root before the
+/// target (issue #54): a task's end in the root holds it `FOR UPDATE` (`queue::lock_root`), and
+/// `ask_for_collection` takes its roots' key shares first. A landing that took the key share here
+/// and its own `FOR UPDATE` later waited on another landing's key share, as that one did on its.
 async fn attach(tx: &mut Tx<'_>, action: i64, root: Uuid) -> Result<(), ActionError> {
     sqlx::query!(
         "INSERT INTO queue.action_roots (action_id, root_id) VALUES ($1, $2)

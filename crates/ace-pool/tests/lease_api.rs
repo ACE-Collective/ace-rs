@@ -8847,6 +8847,303 @@ async fn a_module_asks_for_a_file_reads_its_collection_and_lets_go_of_it() {
     .await;
 }
 
+/// A `Done` end of a `test_file_collection` task with a `file-collection` write.
+fn done_asking() -> ace_sdk::wire::TaskEnd {
+    let result = ace_results::ResultEnvelope::new(ace_sdk::example::LineStats {
+        lines: 1,
+        longest_line: 5,
+        first_line: ace_results::Bytes::new(b"asked".to_vec()),
+        truncated: false,
+    });
+    ace_sdk::wire::TaskEnd::Done {
+        result: result.to_raw().expect("JSON"),
+        writes: vec![write(
+            "file-collection",
+            serde_json::json!({"collector": "fake_edr"}),
+        )],
+        probes: Default::default(),
+        keep: true,
+        keep_for_seconds: None,
+    }
+}
+
+/// Holds `root`'s row until the returned transaction ends, as a landing's lock does.
+async fn hold_root(db: &ace_core::db::Db, root: uuid::Uuid) -> ace_core::db::Tx<'static> {
+    let mut holder = db.begin().await.expect("begins");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root)
+        .execute(holder.conn())
+        .await
+        .expect("holds the root's row");
+    holder
+}
+
+/// Issue #54: two landings in one root, each with a `file-collection` write on a location of its
+/// own. A landing applied its writes before it locked the root, so the write's `queue.action_roots`
+/// row took a key-share lock on the root through its foreign key, and the landing's own lock then
+/// asked for `FOR UPDATE` on the row: with both holding the key share, each waited on the other's
+/// upgrade, and Postgres aborted one (40P01), which `Db::transaction` ran again. The root's row is
+/// held while both start, so both reach their first wait on it before either goes on. A landing
+/// now locks the root before its writes, and both commit at the first try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_landings_asking_for_files_in_one_root_both_commit() {
+    let core = asks_core().await;
+    let db = core.test_db.db();
+    let kind = ace_results::ObservableKind::FileLocation;
+    let module = "test_file_collection";
+    let other = "host1@C:\\Users\\bob\\other.ps1";
+    let root = root_of(&core, kind, &[LOCATION], module).await;
+    queue_on(&core, root, kind, other, module).await;
+    let first =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let second =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w2").expect("a client");
+    let one = lease_one(&first, module).await;
+    let two = lease_one(&second, module).await;
+
+    let deadlocks = deadlocks_counted(db).await;
+    let holder = hold_root(db, root).await;
+    let landed_one = tokio::spawn(async move {
+        first
+            .end(one.id, &done_asking())
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 1, "the first landing").await;
+    let landed_two = tokio::spawn(async move {
+        second
+            .end(two.id, &done_asking())
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 2, "the second landing").await;
+    holder.rollback().await.expect("lets the root's row go");
+    // hang guard: both go on once the root's row is let go, or Postgres's deadlock check aborts one
+    // within its deadlock_timeout; this only stops a lost wake hanging the run
+    let (landed_one, landed_two) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(landed_one, landed_two)
+    })
+    .await
+    .expect("both end");
+    assert_eq!(landed_one.expect("doesn't panic"), Ok(()));
+    assert_eq!(landed_two.expect("doesn't panic"), Ok(()));
+    assert_eq!(
+        deadlocks_counted(db).await,
+        deadlocks,
+        "the two waited in a cycle"
+    );
+    let asked = collections(&core).await;
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(
+        asked
+            .iter()
+            .all(|(_, status, _, roots)| status == "NEW" && roots == &[root])
+    );
+}
+
+/// Issue #54: a request for a collection for several alerts, from the GUI or the service, and a
+/// delay asking for the same file in one of them. The request took the target's lock and then the
+/// roots' key-share locks, through `queue.action_roots`'s foreign key; a delay locks its root and
+/// then the target, so the two waited in a cycle. The delay reaches the root's row first and the
+/// request second, while a holder keeps it. The request now takes its roots' key-share locks, in
+/// order, before the target's, and both commit at the first try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_for_several_alerts_and_a_delay_asking_for_the_same_file_both_commit() {
+    let core = asks_core().await;
+    let db = core.test_db.db();
+    let kind = ace_results::ObservableKind::FileLocation;
+    let module = "test_file_collection";
+    let root = root_of(&core, kind, &[LOCATION], module).await;
+    let other = root_of(&core, kind, &["host2@C:\\x.ps1"], "archive").await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let task = lease_one(&client, module).await;
+    assert_eq!(task.root, root);
+
+    let deadlocks = deadlocks_counted(db).await;
+    let holder = hold_root(db, root).await;
+    let delayed = tokio::spawn(async move {
+        client
+            .end(
+                task.id,
+                &delay_with(vec![write(
+                    "file-collection",
+                    serde_json::json!({"collector": "fake_edr"}),
+                )]),
+            )
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 1, "the delay").await;
+    let requested = tokio::spawn(ask_for(db.clone(), vec![other, root]));
+    until_sessions_wait(db, 2, "the request").await;
+    holder.rollback().await.expect("lets the root's row go");
+    // hang guard: both go on once the root's row is let go, or Postgres's deadlock check aborts one
+    // within its deadlock_timeout; this only stops a lost wake hanging the run
+    let (delayed, requested) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(delayed, requested)
+    })
+    .await
+    .expect("both end");
+    assert_eq!(delayed.expect("doesn't panic"), Ok(()));
+    assert_eq!(requested.expect("doesn't panic"), Ok(()));
+    assert_eq!(
+        deadlocks_counted(db).await,
+        deadlocks,
+        "the two waited in a cycle"
+    );
+    let asked = collections(&core).await;
+    assert_eq!(
+        asked.len(),
+        1,
+        "one collection, which both joined: {asked:?}"
+    );
+    let mut roots = asked[0].3.clone();
+    roots.sort();
+    let mut both = vec![root, other];
+    both.sort();
+    assert_eq!(roots, both);
+}
+
+/// An analyst's request for the fake collector's collection of `LOCATION` for `roots`, in a
+/// transaction of its own, as the service makes it.
+async fn ask_for(db: ace_core::db::Db, roots: Vec<uuid::Uuid>) -> Result<(), String> {
+    let catalog =
+        ace_core::actions::ActionCatalog::new(&[&FAKE_COLLECTOR, &FAKE_PROBE]).expect("a catalog");
+    let analyst = serde_json::json!({"kind": "user", "id": uuid::Uuid::new_v4()});
+    let (catalog, analyst, roots) = (&catalog, &analyst, &roots);
+    db.transaction(ace_core::db::Isolation::ReadCommitted, |tx| {
+        Box::pin(async move {
+            ace_core::actions::ask_for_collection(
+                tx,
+                catalog,
+                &ace_core::actions::CollectionRequest {
+                    handler: "fake_edr",
+                    observable_type: "file_location",
+                    observable_value: LOCATION,
+                    roots,
+                    requested_by: analyst,
+                    user: None,
+                },
+            )
+            .await
+        })
+    })
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// Issue #54, review round 85: a request for several alerts locks them in id order, as a
+/// transaction that locks several roots for update does (`svs_association`'s closing of a
+/// maintenance window's alerts). The holder keeps the lower root while the closer waits for it,
+/// with the higher still free, and the request, naming the higher first, waits too. Had the
+/// request taken the higher root's key share first, the closer, once it had the lower, would wait
+/// for the higher while the request waited for the lower.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_for_several_alerts_locks_them_in_the_order_others_do() {
+    let core = asks_core().await;
+    let db = core.test_db.db();
+    let kind = ace_results::ObservableKind::FileLocation;
+    let mut roots = [
+        root_of(&core, kind, &["host2@C:\\a.ps1"], "archive").await,
+        root_of(&core, kind, &["host2@C:\\b.ps1"], "archive").await,
+    ];
+    roots.sort();
+    let (lower, higher) = (roots[0], roots[1]);
+
+    let deadlocks = deadlocks_counted(db).await;
+    let holder = hold_root(db, lower).await;
+    let closer = db.clone();
+    let closed = tokio::spawn(async move {
+        let mut tx = closer.begin().await.map_err(|e| format!("{e:#}"))?;
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = ANY ($1) ORDER BY id FOR UPDATE")
+            .bind(vec![lower, higher])
+            .execute(tx.conn())
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        tx.commit().await.map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 1, "the closer").await;
+    let requested = tokio::spawn(ask_for(db.clone(), vec![higher, lower]));
+    until_sessions_wait(db, 2, "the request").await;
+    holder.rollback().await.expect("lets the root's row go");
+    // hang guard: both go on once the root's row is let go, or Postgres's deadlock check aborts one
+    // within its deadlock_timeout; this only stops a lost wake hanging the run
+    let (closed, requested) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(closed, requested)
+    })
+    .await
+    .expect("both end");
+    assert_eq!(closed.expect("doesn't panic"), Ok(()));
+    assert_eq!(requested.expect("doesn't panic"), Ok(()));
+    assert_eq!(
+        deadlocks_counted(db).await,
+        deadlocks,
+        "the two waited in a cycle"
+    );
+}
+
+/// Issue #54, review round 85: a landing with a `file-collection-release` write, and a request for
+/// the same file for its root. The release takes the target's lock; had the landing taken it
+/// before the root's, the request, holding the root's key share, would wait for the target while
+/// the landing waited for the root behind that key share. The request reaches the root first and
+/// the landing second, while a holder keeps it. The landing now locks the root before the release,
+/// and both commit at the first try: the request's collection, then the release of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_landing_releasing_a_file_and_a_request_for_it_both_commit() {
+    let core = asks_core().await;
+    let db = core.test_db.db();
+    let kind = ace_results::ObservableKind::FileLocation;
+    let module = "test_file_collection";
+    let root = root_of(&core, kind, &[LOCATION], module).await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let task = lease_one(&client, module).await;
+    let mut end = done_asking();
+    if let ace_sdk::wire::TaskEnd::Done { writes, .. } = &mut end {
+        *writes = vec![write(
+            "file-collection-release",
+            serde_json::json!({"collector": "fake_edr",
+                               "observables": [{"type": "file_location", "value": LOCATION}]}),
+        )];
+    }
+
+    let deadlocks = deadlocks_counted(db).await;
+    let holder = hold_root(db, root).await;
+    let requested = tokio::spawn(ask_for(db.clone(), vec![root]));
+    until_sessions_wait(db, 1, "the request").await;
+    let landed = tokio::spawn(async move {
+        client
+            .end(task.id, &end)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 2, "the landing").await;
+    holder.rollback().await.expect("lets the root's row go");
+    // hang guard: both go on once the root's row is let go, or Postgres's deadlock check aborts one
+    // within its deadlock_timeout; this only stops a lost wake hanging the run
+    let (requested, landed) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(requested, landed)
+    })
+    .await
+    .expect("both end");
+    assert_eq!(requested.expect("doesn't panic"), Ok(()));
+    assert_eq!(landed.expect("doesn't panic"), Ok(()));
+    assert_eq!(
+        deadlocks_counted(db).await,
+        deadlocks,
+        "the two waited in a cycle"
+    );
+    // the analyst asked, so the root letting go leaves the collection standing
+    let asked = collections(&core).await;
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        (asked[0].1.as_str(), asked[0].3.as_slice()),
+        ("NEW", &[][..])
+    );
+}
+
 /// The file collection writes are refused, failing the task with nothing written, from a module
 /// that doesn't declare them (403), with a body that doesn't read (400), naming a collector the core
 /// hasn't or a handler that isn't a collector (403), twice in one end (403), past the release's

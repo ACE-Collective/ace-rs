@@ -97,6 +97,24 @@ pub enum Checked {
     SandboxSubmission(SandboxSubmissionRecord),
 }
 
+impl Checked {
+    /// Whether landing it takes an action's target lock (`actions::lock_target`), which comes after
+    /// the root's lock on every path (issue #54).
+    pub fn locks_target(&self) -> bool {
+        // No wildcard arm: a new variant must answer whether it calls `actions::lock_target`.
+        match self {
+            Checked::RemediationCheck { .. }
+            | Checked::FileCollection { .. }
+            | Checked::FileCollectionRelease { .. } => true,
+            Checked::SmtpLog(_)
+            | Checked::EmailThread(_)
+            | Checked::EmailArchive(_)
+            | Checked::SvsCapture(_)
+            | Checked::SandboxSubmission(_) => false,
+        }
+    }
+}
+
 /// What the core checks a task's writes against besides the task: its email archive, its bucket,
 /// the action handlers its catalog has, and whether the writes came with a delay.
 #[derive(Clone, Copy)]
@@ -526,6 +544,13 @@ fn smtp_address(address: &str) -> &[u8] {
 }
 
 /// Writes the checked writes in the transaction that ends `task`, or delays it.
+///
+/// A write that `locks_target` takes the action's target lock and then a key share on the root,
+/// through `queue.action_roots`, so the caller locks the task's root first (issue #54): a delay and
+/// a skip lock it before they call this, and a landing does when one of its writes locks a target.
+/// Taken the other way round, two landings in one root each hold the key share and wait to upgrade
+/// it, and a landing and a request for the same file (`actions::ask_for_collection`) wait on each
+/// other's target and root.
 pub async fn apply(
     tx: &mut Tx<'_>,
     stores: Stores<'_>,

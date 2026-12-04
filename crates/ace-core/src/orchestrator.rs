@@ -1962,8 +1962,9 @@ impl Orchestrator {
     ) -> Result<Landed, OrchestratorError> {
         let root = task.root;
         let analyzed = task.observable.id;
-        // what of the analysis cache's bookkeeping only reads, before the root's lock: none of it
-        // reads the root's state (`plan_keep`)
+        // what of the analysis cache's bookkeeping only reads, before `lock_root_for`: none of it
+        // reads the root's state (`plan_keep`). A landing whose writes lock an action's target
+        // holds the root's lock already (`writes::apply`), and has nothing to keep (`cache::refusal`)
         let keep = match ending {
             Ending::Done => {
                 self.plan_keep(tx, task, result, probes, writes, None)
