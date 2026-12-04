@@ -1057,7 +1057,11 @@ pub struct NrdList {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ScheduledTaskSection {
-    /// A five-field cron expression, in UTC, as ace3's `etc/cron.yaml` schedules its cadences.
+    /// A five-field cron expression, in UTC, as ace3's `etc/cron.yaml` schedules its cadences, or one
+    /// of the names `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly` and `@annually`. Six or
+    /// seven fields (seconds, a year) are refused. As in yacron, a day of month and a weekday must
+    /// both match, a step may start at a number (`0/15`) and a weekday range may end at Sunday's 0
+    /// (`6-0`); `ace_app`'s scheduler docs list what else differs.
     pub schedule: Option<String>,
     /// How long a run may take before it's stopped.
     pub timeout_seconds: Option<u64>,

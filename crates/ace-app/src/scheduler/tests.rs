@@ -1902,17 +1902,147 @@ fn the_overlay_s_scheduler_section_sets_each_task_over_its_defaults() {
             "scheduler:\n  bucket_gc:\n    schedule: 'hourly'\n",
             "scheduler.bucket_gc.schedule \"hourly\"",
         ),
+        // croner's default parser takes a leading seconds field and a trailing year (issue #51)
+        (
+            "scheduler:\n  bucket_gc:\n    schedule: '*/5 * * * * *'\n",
+            "scheduler.bucket_gc.schedule \"*/5 * * * * *\"",
+        ),
+        (
+            "scheduler:\n  bucket_gc:\n    schedule: '0 0 * * * * 2026'\n",
+            "scheduler.bucket_gc.schedule \"0 0 * * * * 2026\"",
+        ),
         (
             "scheduler:\n  bucket_gc:\n    timeout_seconds: 0\n",
             "scheduler.bucket_gc.timeout_seconds: a run needs at least a second",
         ),
     ] {
         let overlay = ace_sdk::Overlay::from_yaml(yaml).expect("parses");
-        let error = configure(&Task::builtin(), &overlay.scheduler)
-            .err()
-            .expect("refused");
+        let Err(error) = configure(&Task::builtin(), &overlay.scheduler) else {
+            panic!("{yaml:?} is refused");
+        };
         assert!(error.starts_with(why), "{error}");
     }
+
+    // a day of month and a weekday must both match, as in yacron: the first Monday of a month,
+    // the next after 2026-11-08 being 2026-12-07
+    let first_monday = configured(
+        &Task::builtin(),
+        "scheduler:\n  bucket_gc:\n    schedule: '0 5 1-7 * 1'\n",
+    );
+    let after = first_monday[0].next("2026-11-08T12:34:56Z".parse().expect("a time"));
+    assert_eq!(after, Some("2026-12-07T05:00:00Z".parse().expect("a time")));
+    assert_eq!(
+        first_monday[0].next(after.expect("a time")),
+        Some("2027-01-04T05:00:00Z".parse().expect("a time"))
+    );
+
+    // what yacron's parser takes and croner's alone doesn't, with yacron's firings after
+    // 2026-11-08T12:34:56Z, run in ace3's cron container
+    let start: DateTime<Utc> = "2026-11-08T12:34:56Z".parse().expect("a time");
+    for (schedule, firings) in [
+        (
+            "0/15 * * * *",
+            &["2026-11-08T12:45:00Z", "2026-11-08T13:00:00Z"][..],
+        ),
+        (
+            "5/15 * * * *",
+            &["2026-11-08T12:35:00Z", "2026-11-08T12:50:00Z"],
+        ),
+        (
+            "0 0 * * 6-0",
+            &[
+                "2026-11-14T00:00:00Z",
+                "2026-11-15T00:00:00Z",
+                "2026-11-21T00:00:00Z",
+            ],
+        ),
+        (
+            "0 0 * * 3/2",
+            &[
+                "2026-11-11T00:00:00Z",
+                "2026-11-13T00:00:00Z",
+                "2026-11-18T00:00:00Z",
+            ],
+        ),
+        (
+            "0 0 * * 6/1",
+            &["2026-11-14T00:00:00Z", "2026-11-21T00:00:00Z"],
+        ),
+        (
+            "0 0 * * */2",
+            &[
+                "2026-11-10T00:00:00Z",
+                "2026-11-12T00:00:00Z",
+                "2026-11-14T00:00:00Z",
+                "2026-11-15T00:00:00Z",
+            ],
+        ),
+        (
+            "0 0 * * 6-0,1",
+            &[
+                "2026-11-09T00:00:00Z",
+                "2026-11-14T00:00:00Z",
+                "2026-11-15T00:00:00Z",
+                "2026-11-16T00:00:00Z",
+            ],
+        ),
+        (
+            "0 0 * * 1-0/2",
+            &[
+                "2026-11-09T00:00:00Z",
+                "2026-11-11T00:00:00Z",
+                "2026-11-13T00:00:00Z",
+                "2026-11-15T00:00:00Z",
+                "2026-11-16T00:00:00Z",
+            ],
+        ),
+    ] {
+        let task = configured(
+            &Task::builtin(),
+            &format!("scheduler:\n  bucket_gc:\n    schedule: '{schedule}'\n"),
+        );
+        let mut at = start;
+        let mut seen = Vec::new();
+        for _ in firings {
+            at = task[0].next(at).expect("a next time");
+            seen.push(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        }
+        assert_eq!(seen, firings, "{schedule}");
+    }
+    // and what yacron refuses: a step with no start, a range running backwards that doesn't end at
+    // Sunday, and a step whose next value is past the field's end (Sunday's 7 for a weekday)
+    for schedule in [
+        "/15 * * * *",
+        "0 0 * * 5-1",
+        "0 22-2 * * *",
+        "0 23/2 * * *",
+        "0 0 * * 6/2",
+        "0 0 * * 6-0/2",
+        "0 0 1 dec/2 *",
+        "*/60 * * * *",
+    ] {
+        let overlay = ace_sdk::Overlay::from_yaml(&format!(
+            "scheduler:\n  bucket_gc:\n    schedule: '{schedule}'\n"
+        ))
+        .expect("parses");
+        let Err(error) = configure(&Task::builtin(), &overlay.scheduler) else {
+            panic!("{schedule:?} is refused");
+        };
+        assert!(
+            error.starts_with(&format!("scheduler.bucket_gc.schedule {schedule:?}")),
+            "{error}"
+        );
+    }
+
+    // yacron's names, as the docs say: @hourly is the top of each hour
+    let named = configured(
+        &Task::builtin(),
+        "scheduler:\n  bucket_gc:\n    schedule: '@hourly'\n",
+    );
+    assert_eq!(
+        named[0].next("2026-11-08T12:34:56Z".parse().expect("a time")),
+        Some("2026-11-08T13:00:00Z".parse().expect("a time"))
+    );
 }
 
 // ---- nrd_refresh (PLAN.md 7.4) ----

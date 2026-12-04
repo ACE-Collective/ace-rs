@@ -220,6 +220,151 @@ pub fn is_timedelta_string(value: &str) -> bool {
     TIMEDELTA.is_match(value)
 }
 
+/// A step in one of a cron expression's first six fields, as [`cron_fields`] hands it to its
+/// caller's check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CronStep {
+    /// 0 minute, 1 hour, 2 day of month, 3 month, 4 weekday, 5 croniter's second.
+    pub field: usize,
+    /// Where the step starts: the number or name before it, a range's start, or the field's
+    /// lowest value for `*`.
+    pub start: u32,
+    /// Whether it starts at a single value (`5/15`), rather than a range or `*`.
+    pub single: bool,
+    pub step: u32,
+}
+
+/// The lowest value of each of a cron expression's first six fields.
+const CRON_LOWEST: [u32; 6] = [0, 0, 1, 1, 0, 0];
+
+/// A value of cron field `field` ([`CronStep::field`]), a number or a month's or weekday's name.
+fn cron_value(field: usize, text: &str) -> Option<u32> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    const WEEKDAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+    if let Ok(value) = text.parse() {
+        return Some(value);
+    }
+    let names: &[&str] = match field {
+        3 => &MONTHS,
+        4 => &WEEKDAYS,
+        _ => return None,
+    };
+    let position = names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(text))?;
+    u32::try_from(position)
+        .ok()
+        .map(|i| i + u32::from(field == 3))
+}
+
+/// A cron expression's fields, rewritten where croner's sloppy ranges read them otherwise than
+/// both ace3's parsers, croniter (hunts, SVS windows) and yacron's `crontab` (scheduled tasks), do.
+/// A step with no start (`/15`), which croner's sloppy ranges take, is refused, and a step from a
+/// single weekday stops at Saturday (`3/2` is Wednesday and Friday, where croner adds Sunday's 7).
+/// `check` sees every step in the first six fields first, to refuse the ones its parser does; a
+/// seventh, croniter's year, is left to croner.
+pub fn cron_fields(
+    expression: &str,
+    check: impl Fn(CronStep) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let mut fields: Vec<String> = expression.split_whitespace().map(str::to_owned).collect();
+    for (field, text) in fields.iter().enumerate() {
+        for part in text.split(',') {
+            let Some((range, step)) = part.split_once('/') else {
+                continue;
+            };
+            if range.is_empty() {
+                return Err("a step needs a start, as in */15 or 0/15".to_owned());
+            }
+            let Some(&lowest) = CRON_LOWEST.get(field) else {
+                continue;
+            };
+            let start = match range.split_once('-') {
+                _ if range == "*" => Some(lowest),
+                Some((start, _)) => cron_value(field, start),
+                None => cron_value(field, range),
+            };
+            if let (Some(start), Ok(step)) = (start, step.parse()) {
+                let single = range != "*" && !range.contains('-');
+                check(CronStep {
+                    field,
+                    start,
+                    single,
+                    step,
+                })?;
+            }
+        }
+    }
+    if let Some(weekday) = fields.get_mut(4) {
+        let parts: Vec<String> = weekday
+            .split(',')
+            .map(|part| match part.split_once('/') {
+                Some((start, step)) if start != "*" && !start.contains('-') => {
+                    format!("{start}-6/{step}")
+                }
+                _ => part.to_owned(),
+            })
+            .collect();
+        *weekday = parts.join(",");
+    }
+    Ok(fields)
+}
+
+/// The last value croniter reads in each of a cron expression's first six fields, the sixth its
+/// second.
+const CRONITER_LAST: [u32; 6] = [59, 23, 31, 12, 6, 59];
+
+/// A cron expression as ace3's croniter (6.2.4) reads it, for hunts and SVS windows: five fields,
+/// a sixth that is the second, and a seventh that is the year. croner reads a sixth field as the
+/// second when it comes first, so the second is moved there.
+///
+/// As croniter does, a day of month and a weekday that are both restricted fire when either
+/// matches (Vixie cron's rule), and a step may start at a number (`0/15`, `5/15`), which croner
+/// takes only with its sloppy ranges, the rest of [`cron_fields`]'s rewrites applied. A step from
+/// a field's last value is refused (`6/2`, `23/2`, `59/5`): croniter reads it as something else
+/// again (`6/2` as Tuesday, Thursday, Saturday and Sunday, `23/2` as the even hours), and croner as
+/// that value alone. One from an earlier value whose next is past the end (`5/2`, `58/5`) is that
+/// value alone in both. A year step must start at a single year (`2027/2`): croniter counts `*/2`
+/// from 1970, firing in even years, where croner counts from its first year, firing in odd ones,
+/// so a step from `*` or a range is refused. The `@` names are croner's (`@yearly`, `@annually`, `@monthly`, `@weekly`,
+/// `@daily`, `@hourly`). croniter takes some that croner refuses: `@midnight`, a last weekday
+/// written `L5` (croner's `5L`, which croniter refuses), and a weekday range that wraps past Sunday
+/// (`6-0`, `5-1`).
+pub fn cron(expression: &str) -> Result<croner::Cron, croner::errors::CronError> {
+    let fields = cron_fields(expression, |step| {
+        if step.single && step.start >= CRONITER_LAST[step.field] {
+            return Err(format!(
+                "a step from a field's last value, {}, which croniter misreads",
+                step.start
+            ));
+        }
+        Ok(())
+    })
+    .map_err(|e| croner::errors::CronError::InvalidPattern(format!("{expression:?}: {e}")))?;
+    if let Some(year) = fields.get(6)
+        && year.split(',').any(|part| {
+            part.split_once('/')
+                .is_some_and(|(start, _)| start.parse::<u32>().is_err())
+        })
+    {
+        return Err(croner::errors::CronError::InvalidPattern(format!(
+            "{expression:?}: a year step must start at a year, as in 2027/2, which croniter \
+             counts from 1970 otherwise"
+        )));
+    }
+    let mut fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+    if matches!(fields.len(), 6 | 7) {
+        let second = fields.remove(5);
+        fields.insert(0, second);
+    }
+    croner::parser::CronParser::builder()
+        .sloppy_ranges(true)
+        .build()
+        .parse(&fields.join(" "))
+}
+
 /// `HuntConfig.validate_frequency`: a timedelta string or a cron expression croniter takes.
 fn check_frequency(value: &str) -> Result<(), &'static str> {
     if value.is_empty() {
@@ -228,7 +373,7 @@ fn check_frequency(value: &str) -> Result<(), &'static str> {
     if is_timedelta_string(value) {
         return Ok(());
     }
-    match croner::parser::CronParser::new().parse(value) {
+    match cron(value) {
         Ok(_) => Ok(()),
         Err(_) => Err("frequency must be a timedelta string or a valid cron expression"),
     }
@@ -909,10 +1054,107 @@ mod tests {
         );
     }
 
+    /// Each expression's next firings after 2026-11-08T12:34:56Z as croniter 6.2.4 gives them, run
+    /// in ace3's cron container.
+    #[test]
+    fn cron_fires_when_croniter_does() {
+        let start = "2026-11-08T12:34:56Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        for (expression, firings) in [
+            // a seventh field is the year
+            (
+                "0 12 * * * 30 2027",
+                &["2027-01-01T12:00:30Z", "2027-01-02T12:00:30Z"][..],
+            ),
+            // a day of month or a weekday, not both
+            (
+                "0 5 1-7 * 1",
+                &[
+                    "2026-11-09T05:00:00Z",
+                    "2026-11-16T05:00:00Z",
+                    "2026-11-23T05:00:00Z",
+                    "2026-11-30T05:00:00Z",
+                    "2026-12-01T05:00:00Z",
+                ],
+            ),
+            // a step from a number
+            (
+                "0/15 * * * *",
+                &["2026-11-08T12:45:00Z", "2026-11-08T13:00:00Z"],
+            ),
+            (
+                "5/15 * * * *",
+                &["2026-11-08T12:35:00Z", "2026-11-08T12:50:00Z"],
+            ),
+            (
+                "0 0/6 * * *",
+                &["2026-11-08T18:00:00Z", "2026-11-09T00:00:00Z"],
+            ),
+            // a step from a weekday stops at Saturday
+            (
+                "0 0 * * 3/2",
+                &[
+                    "2026-11-11T00:00:00Z",
+                    "2026-11-13T00:00:00Z",
+                    "2026-11-18T00:00:00Z",
+                ],
+            ),
+            (
+                "0 0 * * 5/2",
+                &["2026-11-13T00:00:00Z", "2026-11-20T00:00:00Z"],
+            ),
+            // a step whose next value is past the field's end: only its start
+            (
+                "58/5 * * * *",
+                &["2026-11-08T12:58:00Z", "2026-11-08T13:58:00Z"],
+            ),
+            // a year step from a year
+            (
+                "* * * * * 0 2027/2",
+                &["2027-01-01T00:00:00Z", "2027-01-01T00:01:00Z"],
+            ),
+            (
+                "0 0 1 1 * 0 2027/2",
+                &["2027-01-01T00:00:00Z", "2029-01-01T00:00:00Z"],
+            ),
+        ] {
+            let cron = cron(expression).unwrap_or_else(|e| panic!("{expression}: {e}"));
+            let mut at = start;
+            let mut seen = Vec::new();
+            for _ in firings {
+                at = cron.find_next_occurrence(&at, false).unwrap();
+                seen.push(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+            }
+            assert_eq!(seen, firings, "{expression}");
+        }
+        // croniter refuses a step with no start, and misreads one from the field's last value
+        // (`6/2` fires on Tuesday, Thursday, Saturday and Sunday, `23/2` on even hours, `59/5`
+        // every five minutes), which neither it nor croner reads as that value alone
+        for expression in [
+            "/15 * * * *",
+            "0 0 * * 6/2",
+            "0 0 * * sat/1",
+            "0 23/2 * * *",
+            "59/5 * * * *",
+            // the sixth field, the second, as the minute
+            "* * * * * /5",
+            "* * * * * 59/5",
+            // a year step from `*`: croniter counts it from 1970 (2028, 2030), croner from its
+            // first year (2027, 2029)
+            "0 0 1 1 * 0 */2",
+        ] {
+            assert!(cron(expression).is_err(), "{expression}");
+        }
+    }
+
     #[test]
     fn frequencies_are_timedeltas_or_cron() {
         assert!(check_frequency("*/5 * * * *").is_ok());
         assert!(check_frequency("@hourly").is_ok());
+        // croniter's seconds come sixth, after the weekday, and its year seventh
+        assert!(check_frequency("0 * * * * 30").is_ok());
+        assert!(check_frequency("0 12 * * * 30 *").is_ok());
         assert!(check_frequency("every day").is_err());
         assert_eq!(check_frequency(""), Err("frequency must not be empty"));
     }

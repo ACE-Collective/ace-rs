@@ -117,8 +117,7 @@ pub fn next_execution_time(
         });
     }
     if !config.frequency.is_empty() {
-        let cron = croner::parser::CronParser::new()
-            .parse(&config.frequency)
+        let cron = crate::model::cron(&config.frequency)
             .map_err(|e| format!("hunt {} has a bad cron schedule: {e}", config.name))?;
         let from = state.last_executed_time.unwrap_or(now);
         return cron
@@ -256,5 +255,42 @@ mod tests {
         assert_eq!(timedelta_str(TimeDelta::hours(26)), "1 day, 2:00:00");
         assert_eq!(timedelta_str(TimeDelta::days(3)), "3 days, 0:00:00");
         assert_eq!(timedelta_str(TimeDelta::minutes(-1)), "-1 day, 23:59:00");
+    }
+
+    /// ace3's croniter reads a sixth field as the second and a seventh as the year: these are
+    /// daily at 12:00:30, the next time croniter 6.2.4 gives after 12:34:56.
+    #[test]
+    fn a_cron_hunt_s_sixth_field_is_its_second() {
+        let last = "2026-11-08T12:34:56Z".parse::<DateTime<Utc>>().unwrap();
+        let state = State {
+            last_executed_time: Some(last),
+            ..State::default()
+        };
+        for frequency in ["0 12 * * * 30", "0 12 * * * 30 *"] {
+            let rule = crate::yaml::load(
+                &format!(
+                    "uuid: u\nname: n\ntype: splunk\nenabled: true\ndescription: d\n\
+                     alert_type: a\nfrequency: '{frequency}'\ntime_range: '00:01:00'\n\
+                     full_coverage: true\nuse_index_time: true\n"
+                ),
+                "rule.yaml",
+                &mut crate::yaml::Budget::new(crate::yaml::Limits::default()),
+            )
+            .unwrap();
+            let mut errors = Vec::new();
+            let config = HuntConfig::validate(
+                &rule,
+                &crate::types::Splunk::default(),
+                &crate::model::QueryDefaults::default(),
+                &mut errors,
+            )
+            .unwrap()
+            .unwrap_or_else(|| panic!("{frequency:?} is refused: {errors:?}"));
+            assert_eq!(
+                next_execution_time(&config, &state, last),
+                Ok("2026-11-09T12:00:30Z".parse().unwrap()),
+                "{frequency}"
+            );
+        }
     }
 }

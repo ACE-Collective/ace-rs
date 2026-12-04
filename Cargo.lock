@@ -136,7 +136,6 @@ dependencies = [
  "aes-gcm",
  "axum",
  "chrono",
- "croner",
  "fancy-regex 0.19.2",
  "flate2",
  "getrandom 0.4.3",

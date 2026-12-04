@@ -232,7 +232,13 @@ svs:
 ### The scheduler block
 
 Each scheduled task has a default schedule and timeout. The overlay's `scheduler:` section changes them,
-by task name. Schedules are five-field cron expressions in UTC.
+by task name. Schedules are five-field cron expressions in UTC, or one of `@hourly`, `@daily`,
+`@weekly` (Sunday at 00:00), `@monthly` and `@yearly` (or `@annually`). A schedule with six or seven
+fields (seconds or a year) is refused. When a schedule sets both the day of month and the weekday,
+both must match, as in ace3: `0 5 1-7 * 1` is 05:00 on the first Monday of each month. A step may
+start at a number (`5/15` is minutes 5, 20, 35 and 50), and a weekday range may end at Sunday
+(`6-0`); any other range that runs backwards, such as `22-2`, is refused. So is a step whose next
+value is past the end of its field, such as `23/2` for hours or `6/2` for weekdays.
 
 | Key | Notes |
 |---|---|

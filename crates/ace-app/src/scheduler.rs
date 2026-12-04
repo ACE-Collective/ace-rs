@@ -73,7 +73,21 @@
 //!
 //! **Configuration.** The overlay's `scheduler:` section, by task name: `schedule` (five-field cron,
 //! UTC, as ace3's containers run with `TZ=UTC`), `timeout_seconds` and `enabled`, each key refused when
-//! unknown and each left out keeping the default. A task this build doesn't have logs a warning and is
+//! unknown and each left out keeping the default. A schedule may also be one of the names yacron's
+//! parser takes for ace3's `etc/cron.yaml`: `@hourly` (`0 * * * *`), `@daily` (`0 0 * * *`), `@weekly`
+//! (`0 0 * * 0`), `@monthly` (`0 0 1 * *`), and `@yearly` or `@annually` (`0 0 1 1 *`). A six- or
+//! seven-field schedule, with seconds or a year, is refused, as are `@reboot`, which yacron runs once
+//! at its start, and `@midnight`. As in yacron (its `crontab` 0.22.8), a schedule that restricts
+//! both the day of month and the weekday is due only when both match: `0 5 1-7 * 1` is 05:00 on a
+//! month's first Monday, not every Monday and every day from the 1st to the 7th as Vixie cron reads
+//! it. A step may start at a number (`0/15`, `5/15`), but not be left without one (`/15`), and a
+//! weekday range may end at Sunday's 0 (`6-0`, `fri-sun`), as in yacron. yacron refuses every other
+//! range that runs backwards (`5-1`, `22-2`), and so does this. A step from one weekday stops at
+//! Saturday (`3/2` is Wednesday and Friday), and a step whose next value is past its field's last
+//! (Sunday's 7 for a weekday) is refused as yacron refuses it: `23/2`, `6/2`, `6-0/2`, `dec/2`,
+//! `*/60`. Where croner and yacron still
+//! differ: yacron's `L5` (the month's last Friday) is refused, and croner's `5L`, `1#2` and `15W`,
+//! which yacron refuses, are taken. A task this build doesn't have logs a warning and is
 //! skipped (2.23), and a schedule that doesn't parse stops startup. Replicas should share one overlay:
 //! a replica with another schedule for a task works its due time out again.
 //!
@@ -149,7 +163,7 @@ pub type Job = Arc<dyn Fn(TaskContext) -> Run + Send + Sync>;
 pub struct Task {
     /// Its name in the overlay and in `scheduler.tasks`: lowercase letters, digits and `_`.
     pub name: String,
-    /// The default schedule, five-field cron in UTC.
+    /// The default schedule, five-field cron or an `@` name in UTC (the module's *Configuration*).
     pub schedule: String,
     /// The default timeout.
     pub timeout: Duration,
@@ -557,6 +571,51 @@ impl Configured {
     }
 }
 
+/// The last value yacron's parser (`crontab` 0.22.8) takes in each field, Sunday being 7 too.
+const YACRON_LAST: [u32; 5] = [59, 23, 31, 12, 7];
+
+/// `schedule` rewritten so croner reads it as yacron's parser (`crontab` 0.22.8) does: in the
+/// weekday field, a range that ends at Sunday's 0 ends at its 7 instead (`6-0` is Saturday and
+/// Sunday, which croner refuses as a range running backwards), with `ace_hunt::model::cron_fields`'
+/// rewrites. A step whose next value is past its field's last is refused, as yacron refuses it
+/// (`23/2`, `6-0/2`, `dec/2`, `*/60`).
+fn as_yacron_reads(schedule: &str) -> Result<String, String> {
+    let mut fields = ace_hunt::model::cron_fields(schedule, |step| {
+        // a sixth field is croner's to refuse, as the schedule's length
+        let Some(&last) = YACRON_LAST.get(step.field) else {
+            return Ok(());
+        };
+        if step.start + step.step > last {
+            return Err(format!(
+                "a step's next value, {}, is past the field's last, {last}",
+                step.start + step.step
+            ));
+        }
+        Ok(())
+    })?;
+    if let [_, _, _, _, weekday] = fields.as_mut_slice() {
+        let parts: Vec<String> = weekday
+            .split(',')
+            .map(|part| {
+                let (range, step) = match part.split_once('/') {
+                    Some((range, step)) => (range, Some(step)),
+                    None => (part, None),
+                };
+                let range = match range.split_once('-') {
+                    Some((start, "0")) => format!("{start}-7"),
+                    _ => range.to_owned(),
+                };
+                match step {
+                    Some(step) => format!("{range}/{step}"),
+                    None => range,
+                }
+            })
+            .collect();
+        *weekday = parts.join(",");
+    }
+    Ok(fields.join(" "))
+}
+
 /// The tasks with the overlay's `scheduler:` section over their defaults. A section for a task the
 /// binary doesn't have is logged and skipped; a bad name, schedule or timeout is an error.
 pub fn configure(
@@ -587,8 +646,20 @@ pub fn configure(
         }
         let section = overlay.get(&task.name).cloned().unwrap_or_default();
         let schedule = section.schedule.unwrap_or_else(|| task.schedule.clone());
-        let cron = croner::parser::CronParser::new()
-            .parse(&schedule)
+        // croner's default parser also takes a leading seconds field and a trailing year, and a
+        // schedule here is five fields (issue #51); a day of month and a weekday must both match,
+        // and a step may start at a number, as yacron's do
+        let cron = as_yacron_reads(&schedule)
+            .and_then(|rewritten| {
+                croner::parser::CronParser::builder()
+                    .seconds(croner::parser::Seconds::Disallowed)
+                    .year(croner::parser::Year::Disallowed)
+                    .dom_and_dow(true)
+                    .sloppy_ranges(true)
+                    .build()
+                    .parse(&rewritten)
+                    .map_err(|e| e.to_string())
+            })
             .map_err(|e| format!("scheduler.{}.schedule {schedule:?}: {e}", task.name))?;
         let timeout = match section.timeout_seconds {
             Some(0) => {

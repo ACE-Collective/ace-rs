@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ace_hunt::correlate::scripts::{py_repr_value, py_str, strip};
-use ace_hunt::model::is_timedelta_string;
+use ace_hunt::model::{cron, is_timedelta_string};
 use ace_hunt::value::{Map, Value};
 use ace_sdk::SvsRunsSection;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -75,9 +75,7 @@ pub fn cron_interval(expression: &str, start: DateTime<Utc>) -> Result<TimeDelta
             ace_hunt::value::py_repr(expression)
         ))
     };
-    let cron = croner::parser::CronParser::new()
-        .parse(expression)
-        .map_err(|_| invalid())?;
+    let cron = cron(expression).map_err(|_| invalid())?;
     let mut previous = cron
         .find_next_occurrence(&start, false)
         .map_err(|_| invalid())?;
@@ -555,6 +553,14 @@ mod tests {
     fn cron_interval_is_the_largest_gap() {
         assert_eq!(cron_interval("0 9 * * 1-5", now()), Ok(TimeDelta::days(3)));
         assert_eq!(cron_interval("* * * * *", now()), Ok(TimeDelta::minutes(1)));
+        // croniter's sixth field is the second, not the first field: daily at midnight and every
+        // five minutes, where a leading seconds field reads every hour or every five seconds on
+        // Sundays
+        assert_eq!(cron_interval("0 0 * * * 0", now()), Ok(TimeDelta::days(1)));
+        assert_eq!(
+            cron_interval("*/5 * * * * 0", now()),
+            Ok(TimeDelta::minutes(5))
+        );
         assert!(cron_interval("whenever", now()).is_err());
     }
 
