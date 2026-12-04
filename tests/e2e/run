@@ -1168,8 +1168,14 @@ def check_result_pages(page, expect):
 def check_graph(page, root, expect):
     """PLAN.md 5.13: the alert page's Graph link opens its relationship graph, which vis.js draws from the
     JSON API's graph of the alert. The library holds a node for the alert and for each observable, result
-    and tag the alert has, each laid out, the email, its attachment, the domain and each module's result
-    among them, and the page's policy refuses nothing and nothing throws."""
+    and tag the alert has, the email, its attachment, the domain and each module's result among them, and
+    the layout has moved every node from where vis first placed it. The page's policy refuses nothing and
+    nothing throws.
+
+    The page marks the graph drawn once vis's stabilization, capped at a number of iterations, has
+    ended and the canvas has been painted, not when the physics settles, which nothing bounds (issue
+    #33). So the check runs with vis's `stabilized` event dropped: a page that waits for it never
+    marks the graph drawn, and the check fails on it however fast the machine is."""
     page.events.clear()
     page.call("Page.navigate", url=f"{GUI_IN_STACK}/alerts/{root}")
     page.wait("the alert page", "document.readyState === 'complete' && "
@@ -1180,32 +1186,57 @@ def check_graph(page, root, expect):
     )
     if not expect(href == f"/alerts/{root}/graph", f"the alert page links to its graph: {href}"):
         return
-    page.call("Page.navigate", url=f"{GUI_IN_STACK}{href}")
-    try:
-        page.wait("vis.js to draw the graph", "document.getElementById('graph')?.dataset.drawn === 'true'",
-                  within=60)
-        drawn = True
-    except SystemExit as error:
-        log(str(error))
-        drawn = False
-    status = page.evaluate("document.getElementById('graph-status')?.textContent ?? null")
-    if not expect(drawn, f"vis.js drew the alert's graph: {status}"):
-        return
-    state = page.evaluate(
-        """(() => {
-            const graph = document.getElementById('graph');
-            const { network, nodes, edges } = graph.aceGraph;
-            const positions = network.getPositions();
-            const canvas = graph.querySelector('canvas');
-            return {
-                labels: nodes.get().map(n => n.label),
-                laidOut: nodes.getIds().every(id => Number.isFinite(positions[id]?.x)
-                                                    && Number.isFinite(positions[id]?.y)),
-                edges: edges.length,
-                canvas: canvas ? [canvas.width, canvas.height] : null,
+    # Runs before the page's own scripts. It catches vis's assignment of window.vis (its UMD wrapper)
+    # and, before any network exists, makes Network's emit drop `stabilized`: each network binds
+    # this.emit when it's built, so the prototype is where to change it. It also keeps the positions
+    # vis gives the nodes when the network is built, before any layout, to compare with afterwards.
+    hook = page.call("Page.addScriptToEvaluateOnNewDocument", source="""(() => {
+        Object.defineProperty(window, 'vis', { configurable: true, set(vis) {
+            const emit = vis.Network.prototype.emit;
+            vis.Network.prototype.emit = function (event, ...rest) {
+                return event === 'stabilized' ? this : emit.call(this, event, ...rest);
             };
-        })()"""
-    )
+            const Network = vis.Network;
+            vis.Network = function (container, data, options) {
+                const network = new Network(container, data, options);
+                window.aceRsE2eFirstPositions = network.getPositions();
+                return network;
+            };
+            Object.defineProperty(window, 'vis',
+                { value: vis, writable: true, configurable: true, enumerable: true });
+        } });
+    })()""")["identifier"]
+    try:
+        page.call("Page.navigate", url=f"{GUI_IN_STACK}{href}")
+        try:
+            page.wait("vis.js to draw the graph",
+                      "document.getElementById('graph')?.dataset.drawn === 'true'", within=60)
+            drawn = True
+        except SystemExit as error:
+            log(str(error))
+            drawn = False
+        status = page.evaluate("document.getElementById('graph-status')?.textContent ?? null")
+        if not expect(drawn, f"vis.js drew the alert's graph, with its `stabilized` event dropped: "
+                             f"{status}"):
+            return
+        state = page.evaluate(
+            """(() => {
+                const graph = document.getElementById('graph');
+                const { network, nodes, edges } = graph.aceGraph;
+                const first = window.aceRsE2eFirstPositions ?? {};
+                const now = network.getPositions();
+                const canvas = graph.querySelector('canvas');
+                return {
+                    labels: nodes.get().map(n => n.label),
+                    unmoved: nodes.getIds().filter(id => !first[id] || !now[id]
+                        || (first[id].x === now[id].x && first[id].y === now[id].y)).length,
+                    edges: edges.length,
+                    canvas: canvas ? [canvas.width, canvas.height] : null,
+                };
+            })()"""
+        )
+    finally:
+        page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=hook)
     counts = sql(
         f"""SELECT (SELECT count(*) FROM analysis.observables WHERE root_id = '{root}'),
                    (SELECT count(*) FROM analysis.results WHERE root_id = '{root}'),
@@ -1225,9 +1256,10 @@ def check_graph(page, root, expect):
         missing.append("file: ...invoice.zip")
     expect(not missing, f"the graph has the email, its attachment, the domain and each module's result: "
                         f"missing {missing} of {sorted(labels)}")
-    expect(state["laidOut"] and state["edges"] >= len(labels) - 1 and state["canvas"]
+    expect(state["unmoved"] == 0 and state["edges"] >= len(labels) - 1 and state["canvas"]
            and min(state["canvas"]) > 0,
-           f"vis.js laid out every node on its canvas: {state['edges']} edges, canvas {state['canvas']}")
+           f"vis.js laid out every node on its canvas, moving each from where it first placed it: "
+           f"{state['unmoved']} unmoved, {state['edges']} edges, canvas {state['canvas']}")
     refused = [
         e["params"]["entry"]["text"] for e in page.events
         if e["method"] == "Log.entryAdded"

@@ -47,9 +47,18 @@
     );
     // what a test reads to see what the library holds
     container.aceGraph = { network: network, nodes: nodes, edges: edges };
+    // Drawn means the layout's first stabilization, capped at physics.stabilization.iterations
+    // (vis's default, 1000), has ended and the canvas has been painted after it. vis then animates
+    // the physics a tick or two a frame until the layout settles, which on the end-to-end test's
+    // alert of 117 nodes took 3,000 to 4,500 ticks more, 25 to 80 s in headless Chrome: nothing
+    // bounds it, so the mark doesn't wait for it (issue #33).
+    network.once("stabilizationIterationsDone", function () {
+      network.once("afterDrawing", function () {
+        container.dataset.drawn = "true";
+      });
+    });
     network.once("stabilized", function () {
       network.fit();
-      container.dataset.drawn = "true";
     });
     var said = graph.nodes.length + " nodes and " + graph.edges.length + " edges.";
     say(graph.note ? said + " " + graph.note : said);
