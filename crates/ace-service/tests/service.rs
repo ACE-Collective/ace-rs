@@ -24976,6 +24976,11 @@ async fn a_whole_validation_through_the_workers() {
 
 // ---- the routes' service: the status, the list, the reports and their downloads ----
 
+/// The sample `completed_validation`'s corpus skipped.
+fn skipped_sha256() -> String {
+    "ef".repeat(32)
+}
+
 /// A completed validation of BASE..head whose report lists `rows`, as ace3's API tests make one.
 async fn completed_validation(
     db: &Db,
@@ -24996,7 +25001,7 @@ async fn completed_validation(
     );
     result.head_sha = head.to_owned();
     result.skipped = vec![svs_yara::corpus::Skipped {
-        sha256: "ef".repeat(32),
+        sha256: skipped_sha256(),
         file_path: Some("files/payroll-2026.xlsm".to_owned()),
         reason: "unsafe_path".to_owned(),
         detail: String::new(),
@@ -25036,6 +25041,18 @@ async fn the_status_names_rules_and_never_a_sample() {
         vec![result_row(ValidationCategory::Regression, &"44".repeat(32))],
     )
     .await;
+    // The status carries the validation's uuid, which is random: give it hex the skipped sample's
+    // sha256 shares, so a marker short enough to turn up in a uuid fails here every run.
+    let uuid_like_the_sample: Uuid = "efefefef-efef-4fef-8fef-efefefefefef"
+        .parse()
+        .expect("a uuid");
+    sqlx::query("UPDATE svs.validations SET uuid = $1 WHERE uuid = $2")
+        .bind(uuid_like_the_sample)
+        .bind(uuid)
+        .execute(db.pool())
+        .await
+        .expect("sets the uuid");
+    let uuid = uuid_like_the_sample;
 
     let status = validating(db, &repo)
         .svs_validation_status(&admin(db).await, uuid)
@@ -25075,9 +25092,12 @@ async fn the_status_names_rules_and_never_a_sample() {
         status.report_path,
         format!("/signatures/validations/{uuid}")
     );
-    let text = format!("{status:?}");
+    // Without the uuid, which shares the skipped sample's hex, so a fragment of that sha256 (as a
+    // log shortens one) is still caught.
+    let text = format!("{status:?}").replace(&uuid.to_string(), "");
     for secret in shas
         .iter()
+        .chain([&skipped_sha256()])
         .map(String::as_str)
         .chain(["efef", "payroll-2026.xlsm"])
     {
