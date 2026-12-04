@@ -29,7 +29,12 @@ const SOURCES: &[&str] = &[
 ];
 
 fn main() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vendor/libxml2");
+    // Read when the script runs, not with `env!` when it compiles: Cargo keeps a compiled build
+    // script across source directories that share a target directory, so a path compiled in
+    // names the directory it was first built from, which may be gone (#42).
+    let manifest_dir =
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let root = PathBuf::from(manifest_dir).join("../../vendor/libxml2");
     let mut build = cc::Build::new();
     build
         .include(&root)

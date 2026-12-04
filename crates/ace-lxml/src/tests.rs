@@ -134,3 +134,39 @@ fn target_events_match_lxml() {
         failed.join("\n")
     );
 }
+
+/// No build script in the workspace reads an environment variable with `env!` or `option_env!`.
+/// Cargo doesn't rebuild a build script when a variable it set itself changes, so a script built
+/// in one source directory and run from another, through a shared target directory, would still
+/// see the first directory's `CARGO_MANIFEST_DIR` (#42). A script reads them with `std::env`.
+#[test]
+fn build_scripts_read_the_environment_when_they_run() {
+    let manifest_dir =
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let root = std::path::Path::new(&manifest_dir).join("../..");
+    let mut scripts = Vec::new();
+    for dir in ["crates", "vendor"] {
+        for entry in std::fs::read_dir(root.join(dir)).expect("listing the workspace") {
+            let script = entry.expect("a directory entry").path().join("build.rs");
+            if script.is_file() {
+                scripts.push(script);
+            }
+        }
+    }
+    assert!(
+        scripts.iter().any(|s| s.ends_with("ace-lxml/build.rs")),
+        "found no build scripts under {}",
+        root.display()
+    );
+    let offending: Vec<_> = scripts
+        .iter()
+        .filter(|script| {
+            let source = std::fs::read_to_string(script).expect("reading a build script");
+            source.contains("env!(")
+        })
+        .collect();
+    assert!(
+        offending.is_empty(),
+        "these build scripts use env!: {offending:?}"
+    );
+}
