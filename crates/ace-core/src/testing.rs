@@ -16,6 +16,9 @@
 //! The server is the one `ACE_RS_DATABASE_URL` names. The URL's user needs `CREATEDB`.
 
 pub mod rule_repo;
+mod waits;
+
+pub use waits::{Wait, Waits};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

@@ -11,10 +11,41 @@ use ace_core::db::{Db, DbConfig};
 use ace_core::queue::{self, QueueError, TaskState, Worker, reap_expired_leases, run_reaper};
 use ace_core::testing::TestDb;
 use ace_results::ObservableKind;
+use chrono::{DateTime, Utc};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
 use common::{root_with, worker};
+
+/// The task's lease's end, `None` once no worker holds it.
+async fn lease_end(db: &Db, task: queue::TaskId) -> Option<DateTime<Utc>> {
+    sqlx::query_scalar("SELECT lease_expires_at FROM queue.tasks WHERE id = $1")
+        .bind(task.0)
+        .fetch_one(db.pool())
+        .await
+        .expect("reads the lease")
+}
+
+/// Waits until the task's lease runs to `past` or beyond: renewals have kept it that long. No
+/// reaper runs meanwhile, so a renewal the database answers late makes this wait longer, and
+/// doesn't lose the task (issue #43).
+async fn until_the_lease_is_kept_past(db: &Db, task: queue::TaskId, past: DateTime<Utc>) {
+    let started = Instant::now();
+    loop {
+        let end = lease_end(db, task).await.expect("still leased");
+        if end >= past {
+            return;
+        }
+        // hang guard: a renewal every third of a lease gets there in a few leases; this only
+        // keeps a lease nobody renews from hanging the run
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the lease ends at {end}, never renewed to {past}"
+        );
+        // polls the task's row for the renewals, the state this waits for
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
 
 /// Set to a test database's name, it makes `worker_process` the killed worker.
 const CHILD: &str = "ACE_RS_LEASE_TEST_CHILD";
@@ -82,12 +113,10 @@ async fn killing_a_worker_mid_task_reruns_the_task_after_its_lease_expires() {
     .expect("the worker process claims within 30 seconds");
     assert_eq!(claimed, task.0);
 
-    // while it lives, its renewals keep the task through two lease lengths
-    tokio::time::sleep(LEASE * 2).await;
-    assert_eq!(
-        reap_expired_leases(db, None).await.expect("reaps"),
-        Default::default()
-    );
+    // while it lives, its renewals keep the task two lease lengths past its claim's
+    let first = lease_end(db, task).await.expect("leased");
+    let two = chrono::Duration::from_std(LEASE * 2).expect("in range");
+    until_the_lease_is_kept_past(db, task, first + two).await;
     assert_eq!(
         queue::state(db, task).await.expect("reads"),
         Some(TaskState::Running)
@@ -107,6 +136,8 @@ async fn killing_a_worker_mid_task_reruns_the_task_after_its_lease_expires() {
     assert!(ends_within_a_lease, "the lease runs past a lease length");
     child.kill().await.expect("kills the worker process");
     let killed = Instant::now();
+    // the end of the last lease it renewed; one renewal still in flight could only move it later
+    let last = lease_end(db, task).await.expect("still leased");
     let rescuer = worker(
         &test_db,
         "rescuer",
@@ -127,7 +158,9 @@ async fn killing_a_worker_mid_task_reruns_the_task_after_its_lease_expires() {
         stop.clone(),
         None,
     ));
-    let rerun = tokio::time::timeout(Duration::from_secs(10), async {
+    // hang guard: the lease ends within a lease of the kill, and the reaper runs every 100 ms;
+    // this only keeps a task that never comes back from hanging the run
+    let rerun = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             if let Some(task) = rescuer.claim().await.expect("claims") {
                 return task;
@@ -136,15 +169,24 @@ async fn killing_a_worker_mid_task_reruns_the_task_after_its_lease_expires() {
         }
     })
     .await
-    .expect("the task is claimable again within 10 seconds");
+    .expect("the task is claimable again");
     let waited = killed.elapsed();
     stop.cancel();
     reaper.await.expect("the reaper stops");
     println!("claimed again {waited:?} after the kill");
     assert_eq!(rerun.id, task);
     assert_eq!(rerun.attempts, 2);
-    // the last renewal was at most a third of a lease before the kill
-    assert!(waited >= LEASE / 2, "{waited:?}");
+    // the reaper took it back only once its lease had run out, by the database's clock
+    let claimed_again: DateTime<Utc> =
+        sqlx::query_scalar("SELECT claimed_at FROM queue.tasks WHERE id = $1")
+            .bind(task.0)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads the claim");
+    assert!(
+        claimed_again >= last,
+        "claimed again at {claimed_again}, before the lease's end at {last}"
+    );
     rescuer.complete(rerun.id).await.expect("completes");
     assert_eq!(
         queue::state(db, task).await.expect("reads"),
@@ -216,16 +258,12 @@ async fn renewing_extends_the_lease_and_the_keeper_fires_when_the_task_is_lost()
     assert!(renewed.expires_at >= claimed.lease_expires_at);
     assert!(!renewed.cancel_requested);
 
-    // the keeper renews past several lease lengths
+    // the keeper renews past several lease lengths. How often it renews isn't checked here, since
+    // any bound on it races the database; `cancellation.rs`'s
+    // `without_the_notification_the_next_renewal_delivers_the_cancel` pins the rate
     let keeper = holder.keep_lease(task);
-    tokio::time::sleep(lease * 3).await;
-    assert!(
-        reap_expired_leases(db, None)
-            .await
-            .expect("reaps")
-            .requeued
-            .is_empty()
-    );
+    let three = chrono::Duration::from_std(lease * 3).expect("in range");
+    until_the_lease_is_kept_past(db, task, renewed.expires_at + three).await;
     assert!(!keeper.token().is_cancelled());
 
     // once the task is taken away, the keeper's next renewal fails and its token fires
@@ -237,7 +275,9 @@ async fn renewing_extends_the_lease_and_the_keeper_fires_when_the_task_is_lost()
     .execute(db.pool())
     .await
     .expect("takes the task away");
-    tokio::time::timeout(lease, keeper.token().cancelled())
+    // hang guard: the keeper's next renewal, a third of a lease away, fires it; this only keeps a
+    // token that never fires from hanging the run
+    tokio::time::timeout(Duration::from_secs(60), keeper.token().cancelled())
         .await
-        .expect("the token fires within a lease");
+        .expect("the token fires");
 }

@@ -6733,6 +6733,29 @@ type TaskRow = (
     bool,
 );
 
+/// Waits until a session in the test's database waits for a lock, `never` being the failure if
+/// none does. Each test has a database of its own, so a waiting session in it is the test's request.
+async fn until_a_session_waits_on_a_lock(db: &ace_core::Db, never: &str) {
+    let started = std::time::Instant::now();
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock')",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("reads pg_stat_activity");
+        if waiting {
+            return;
+        }
+        // hang guard: the request reaches the lock at once; this only keeps one that never does
+        // from hanging the run
+        assert!(started.elapsed() < Duration::from_secs(60), "{never}");
+        // polls pg_stat_activity for the wait, the state this waits for
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// The states of a root's tasks by observable value and module.
 async fn task_rows(
     core: &Core,
@@ -7216,26 +7239,9 @@ async fn a_lease_request_dropped_before_its_answer_gives_its_tasks_back() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     // the request decides the leases one at a time, so once a session waits on the locked row, the
-    // second's has begun and the first's is decided; the answer waits for the second. Each test has
-    // a database of its own, so a waiting session in it is the request's.
-    let started = std::time::Instant::now();
-    loop {
-        let waiting: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
-             WHERE datname = current_database() AND wait_event_type = 'Lock')",
-        )
-        .fetch_one(db.pool())
-        .await
-        .expect("reads pg_stat_activity");
-        if waiting {
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "the second task's lease never waited on the locked row"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // second's has begun and the first's is decided; the answer waits for the second
+    until_a_session_waits_on_a_lock(db, "the second task's lease never waited on the locked row")
+        .await;
     assert_eq!(
         states().await,
         [running.clone(), running.clone(), running.clone()]
@@ -7339,8 +7345,33 @@ async fn a_request_that_outlasts_its_leases_answers_only_with_tasks_it_holds() {
         let client = client.clone();
         async move { client.lease_up_to(&[], Duration::from_secs(10), 8).await }
     });
-    // past the lease: the reaper takes the three back, and then the row is let go
-    tokio::time::sleep(lease + Duration::from_millis(500)).await;
+    // the request has claimed the three once it waits on the row, since it decides their leases
+    // after the claim
+    until_a_session_waits_on_a_lock(db, "the request never waited on the locked row").await;
+    // past the three leases, by the database's clock, however late the request claimed them: the
+    // reaper takes the three back, and then the row is let go (issue #43)
+    let started = std::time::Instant::now();
+    loop {
+        let expired: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM queue.tasks
+             WHERE root_id = $1 AND state = 'running' AND lease_expires_at < now()",
+        )
+        .bind(root)
+        .fetch_one(db.pool())
+        .await
+        .expect("counts");
+        if expired == 3 {
+            break;
+        }
+        // hang guard: the leases run out a lease after the claim; this only keeps leases that never
+        // do from hanging the run
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "{expired} of the three leases ran out"
+        );
+        // polls the leases, the state this waits for
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     // the second claims come after the reaper takes the tasks back
     let reaping = chrono::Utc::now();
     let reaped = ace_core::queue::reap_expired_leases(db, None)
@@ -8873,6 +8904,7 @@ async fn a_waiting_lease_claims_again_when_the_listener_reconnects() {
         .execute(db.pool())
         .await
         .expect("switches the task notifications off");
+    let waits = core.waits();
     let client =
         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
     let lease = tokio::spawn(async move {
@@ -8880,28 +8912,14 @@ async fn a_waiting_lease_claims_again_when_the_listener_reconnects() {
             .lease(&[module.to_owned()], Duration::from_secs(600))
             .await
     });
-    // the lease found nothing and waits once it has looked for the next task due, its last
-    // statement before the wait
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        let waiting: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
-                             AND query LIKE 'SELECT min(run_after) FROM queue.tasks%')",
-        )
-        .fetch_one(db.pool())
-        .await
-        .expect("reads the backends");
-        if waiting {
-            break;
-        }
-        // hang guard: the lease reaches its wait at once; this only stops one that never does from
-        // hanging the run
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the lease never waited"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // the lease found nothing and waits, for its 600 s with nothing due, so the task queued next is
+    // found only by a wakeup
+    let wait = waits.until(|_| true, "the lease never waited").await;
+    assert_eq!(
+        (wait.worker.as_str(), wait.due),
+        ("test/w1", false),
+        "{wait:?}"
+    );
     root_of(
         &core,
         ace_results::ObservableKind::Fqdn,
@@ -8931,4 +8949,65 @@ async fn a_waiting_lease_claims_again_when_the_listener_reconnects() {
         .expect("leases")
         .expect("a task");
     assert_eq!(leased.module, module);
+}
+
+/// #50: a lease request for a worker whose only task is delayed waits only until the delay ends,
+/// and its wait's event, logged once it has read when that is, says so. The listener test above
+/// relies on the event coming after that read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_leases_wait_for_a_delayed_task_ends_when_the_delay_does() {
+    let module = "test_counted";
+    let core = Core::start(
+        ace_pool::testing::test_manifests(),
+        &[module],
+        Duration::from_secs(30),
+    )
+    .await;
+    let db = core.test_db.db();
+    let holder = ace_core::queue::Worker::new(
+        db.clone(),
+        "holder",
+        vec![module.to_owned()],
+        Duration::from_secs(30),
+    );
+    let waits = core.waits();
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    // the task's run_after is the database's now() plus the delay, and the wait is measured from
+    // the core's clock: the two containers' clocks aren't one clock
+    const CLOCKS: Duration = Duration::from_millis(50);
+    // the lease waits only if its first claim comes before the delay ends; a try whose claim came
+    // later took the task without waiting and shows nothing, so the next has twice the delay; four
+    // tries, since the fourth's 16 s is the last delay shorter than the lease's 20 s wait
+    let mut delay = Duration::from_secs(2);
+    for tries in 1..=4 {
+        let value = format!("try{tries}.example.com");
+        common::root_with_tasks(&core, &[value], module).await;
+        let task = holder.claim().await.expect("claims").expect("the task");
+        holder
+            .delay(task.id, delay, &serde_json::json!({}))
+            .await
+            .expect("delays");
+        let before = waits.seen().len();
+        // hang guard: the delay ends within seconds; this only keeps a lease that never answers
+        // from hanging the run
+        let leased = tokio::time::timeout(
+            Duration::from_secs(60),
+            client.lease(&[module.to_owned()], Duration::from_secs(20)),
+        )
+        .await
+        .expect("the lease answers")
+        .expect("leases")
+        .expect("the task");
+        assert_eq!(leased.id, task.id.0);
+        let seen = waits.seen().split_off(before);
+        let Some(wait) = seen.first() else {
+            delay *= 2;
+            continue;
+        };
+        assert!(wait.due, "{seen:?}");
+        assert!(wait.wait <= delay + CLOCKS, "{seen:?}");
+        return;
+    }
+    panic!("in four tries the lease never waited: its claim always came after the delay ended");
 }

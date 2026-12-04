@@ -1061,10 +1061,12 @@ async fn a_task_held_back_for_the_others_is_due_when_the_last_of_them_ends() {
     let before = record().await;
     // a module's own delay, which is another module's task still to run
     let splunk = worker(&test_db, "splunk", &["proxy_domain_splunk"], lease).await;
-    let task = splunk.claim().await.expect("claims").expect("the task");
-    let own = Duration::from_millis(1500);
+    let delayed = splunk.claim().await.expect("claims").expect("the task");
+    // a minute, far past what the steps below take however slowly the database answers, so the
+    // task is still delayed at the end of them; its delay is then ended by moving its time back
+    // (issue #43)
     let due = splunk
-        .delay(task.id, own, &json!({"sid": "1"}))
+        .delay(delayed.id, minute, &json!({"sid": "1"}))
         .await
         .expect("delays");
 
@@ -1087,8 +1089,13 @@ async fn a_task_held_back_for_the_others_is_due_when_the_last_of_them_ends() {
     );
     assert_eq!(splunk.next_due().await.expect("reads"), Some(due));
 
-    tokio::time::sleep(own).await;
+    sqlx::query("UPDATE queue.tasks SET run_after = now() WHERE id = $1")
+        .bind(delayed.id.0)
+        .execute(db.pool())
+        .await
+        .expect("ends the delay");
     let task = splunk.claim().await.expect("claims").expect("the task");
+    assert_eq!(task.id, delayed.id);
     splunk.complete(task.id).await.expect("completes");
     // the last of the others ended: both are due, 58 seconds early
     let mut woken = Vec::new();

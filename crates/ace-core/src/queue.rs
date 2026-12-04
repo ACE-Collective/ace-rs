@@ -909,7 +909,8 @@ impl Worker {
     }
 
     /// Claims the next task, waiting for a wakeup while there is none. Each wait lasts at most
-    /// `fallback`, after which the worker tries to claim anyway.
+    /// `fallback`, after which the worker tries to claim anyway. Each wait begins with a
+    /// [`WAITING`] event, once the claim found nothing and `next_due` has answered.
     pub async fn next_task(
         &self,
         wakeups: &mut Wakeups,
@@ -932,6 +933,14 @@ impl Worker {
                 Some(until_due) if until_due < fallback => (until_due, true),
                 _ => (fallback, false),
             };
+            tracing::debug!(
+                target: WAITING,
+                worker = self.name.as_str(),
+                modules = ?self.modules,
+                wait_ms = millis(wait),
+                due,
+                "waiting for a task"
+            );
             match wakeups.wait(&self.modules, wait).await {
                 Wake::Notified => count.notified += 1,
                 Wake::TimedOut if due => count.due += 1,
@@ -1562,6 +1571,21 @@ pub struct WakeCount {
 /// The shortest wait for a task that is due, so a worker that keeps losing the race for it
 /// doesn't spin.
 const MIN_WAIT: Duration = Duration::from_millis(20);
+
+/// The target of the event a worker logs at debug when it begins to wait for a task: its claim
+/// found nothing and it has read when its next task is due, so a task queued after the event is one
+/// that only a wakeup or the wait's end finds. `Worker::next_task` logs it before each wait, and
+/// the lease API before each wait of a pool's lease request. Its fields are the worker's name
+/// (`worker`), its `modules`, the wait's length in milliseconds (`wait_ms`) and whether the wait
+/// ends when a delayed task comes due (`due`), and for a lease request how many tasks it asked for
+/// (`most`). `ACE_RS_LOG=info,ace_wait=debug` turns them on; tests wait for them
+/// (`testing::Waits`).
+pub const WAITING: &str = "ace_wait";
+
+/// A wait's length in whole milliseconds, for a [`WAITING`] event.
+pub(crate) fn millis(wait: Duration) -> u64 {
+    u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)
+}
 
 /// A worker's subscription to the queue's notifications, on its `Db`'s listener (`crate::notify`),
 /// which takes no connection from the pool.

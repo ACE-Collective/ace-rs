@@ -4,8 +4,9 @@
 //! ```text
 //! test-pool once [--settings JSON]
 //!     lease one task, run it in this process, and exit
-//! test-pool lookups [--contained] [--concurrency N] [--settings JSON]
-//!     run as an async pool until SIGTERM; --contained applies contain_pool first
+//! test-pool lookups [--contained] [--concurrency N] [--lease-wait-secs N] [--settings JSON]
+//!     run as an async pool until SIGTERM, each lease request waiting up to N seconds (2) for a
+//!     task; --contained applies contain_pool first
 //! test-pool parsers [--task-user NAME] [--concurrency N] [--read PATH]... [--settings JSON]
 //!                  [--rulesets DIR [--ruleset-poll-ms N]]
 //!     run as a parser pool's supervisor until SIGTERM, one task process per task; with
@@ -50,6 +51,7 @@ struct Args {
     settings: Value,
     contained: bool,
     concurrency: usize,
+    lease_wait: Duration,
     task_user: Option<String>,
     read_paths: Vec<std::path::PathBuf>,
     rulesets: Option<std::path::PathBuf>,
@@ -70,6 +72,7 @@ fn parse() -> Result<Args, String> {
         settings: Value::Object(Default::default()),
         contained: false,
         concurrency: 4,
+        lease_wait: Duration::from_secs(2),
         task_user: None,
         read_paths: Vec::new(),
         rulesets: None,
@@ -110,6 +113,13 @@ fn parse() -> Result<Args, String> {
                     args.next()
                         .and_then(|n| n.parse().ok())
                         .ok_or("--ruleset-poll-ms takes a number")?,
+                );
+            }
+            "--lease-wait-secs" => {
+                parsed.lease_wait = Duration::from_secs(
+                    args.next()
+                        .and_then(|n| n.parse().ok())
+                        .ok_or("--lease-wait-secs takes a number")?,
                 );
             }
             "--concurrency" => {
@@ -233,7 +243,7 @@ fn main() -> ExitCode {
                 concurrency: args.concurrency,
                 sandbox: Default::default(),
             };
-            with_runtime(lookups(client, definition))
+            with_runtime(lookups(client, definition, args.lease_wait))
         }
         "parsers" => {
             let user = match &args.task_user {
@@ -411,9 +421,13 @@ async fn once(client: LeaseClient, modules: Arc<Modules>) -> ExitCode {
     }
 }
 
-async fn lookups(client: LeaseClient, definition: PoolDefinition) -> ExitCode {
+async fn lookups(
+    client: LeaseClient,
+    definition: PoolDefinition,
+    lease_wait: Duration,
+) -> ExitCode {
     let stop = stop_on_signal();
-    let pool = AsyncPool::new(client, &definition).lease_wait(Duration::from_secs(2));
+    let pool = AsyncPool::new(client, &definition).lease_wait(lease_wait);
     let stats = pool.run(stop).await;
     println!("ran {} tasks, {} errors", stats.tasks, stats.errors);
     ExitCode::SUCCESS

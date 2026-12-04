@@ -4,6 +4,8 @@
 #![allow(dead_code)]
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ace_core::api::{Api, ApiConfig, PoolAccess};
@@ -11,7 +13,7 @@ use ace_core::bucket::{ALERT_FILES, Bucket, BucketSettings, Hold};
 use ace_core::eligibility::Catalog;
 use ace_core::modes::Modes;
 use ace_core::orchestrator::Orchestrator;
-use ace_core::testing::TestDb;
+use ace_core::testing::{TestDb, Waits};
 use ace_core::tree::{self, NewRoot, ObservableId};
 use ace_results::{NewObservable, ObservableKind, Sha256};
 use ace_sdk::Manifest;
@@ -35,6 +37,9 @@ pub struct Core {
     pub port: u16,
     config: ApiConfig,
     serving: std::sync::Mutex<Option<Serving>>,
+    /// The waits its lease requests begin, kept once a test asks for them (`waits`).
+    waits: Waits,
+    watching: Arc<AtomicBool>,
     _cache: tempfile::TempDir,
 }
 
@@ -128,12 +133,24 @@ impl Core {
             port,
             config,
             serving: std::sync::Mutex::new(None),
+            waits: Waits::new(),
+            watching: Arc::default(),
             _cache: cache,
         };
         // the first API keeps the listener that chose the port: closing it and binding the port
         // again left a moment in which another test's connection could take it (AddrInUse)
         core.serve_api(Some(listener)).await;
         core
+    }
+
+    /// The waits its lease requests begin from now on (`ace_core::queue::WAITING`), for a test that
+    /// must act only once a pool's request waits in the core. The API serves in this process, on
+    /// tasks of its own, so its requests' events reach the test only through a subscriber attached
+    /// to them. That subscriber is then theirs alone, so a test that asks for this can't also
+    /// capture the API's other records.
+    pub fn waits(&self) -> &Waits {
+        self.watching.store(true, Ordering::SeqCst);
+        &self.waits
     }
 
     /// Starts a new lease API, with nothing of the last one's, behind `port`.
@@ -155,8 +172,21 @@ impl Core {
             .await
             .expect("binds");
         let address = upstream.local_addr().expect("an address");
+        let (waits, watching) = (self.waits.clone(), self.watching.clone());
+        let router = api.router().layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let (waits, watching) = (waits.clone(), watching.clone());
+                async move {
+                    if watching.load(Ordering::SeqCst) {
+                        waits.attach(next.run(request)).await
+                    } else {
+                        next.run(request).await
+                    }
+                }
+            },
+        ));
         let server = tokio::spawn(async move {
-            if let Err(e) = ace_core::api::serve(upstream, api, std::future::pending()).await {
+            if let Err(e) = axum::serve(upstream, router).await {
                 eprintln!("the lease API stopped: {e}");
             }
         });
@@ -259,24 +289,33 @@ pub fn test_pool(core: &Core, args: &[&str]) -> std::process::Command {
 
 /// A root with one fqdn per value, each with a task for `module`, committed. Returns the root.
 pub async fn root_with_tasks(core: &Core, values: &[String], module: &str) -> Uuid {
-    let db = core.test_db.db();
+    let mut tx = core.test_db.db().begin().await.expect("begins");
+    let root = root_with_tasks_in(&mut tx, values, module).await;
+    tx.commit().await.expect("commits");
+    root
+}
+
+/// `root_with_tasks` in `tx`, which the caller commits.
+pub async fn root_with_tasks_in(
+    tx: &mut ace_core::db::Tx<'_>,
+    values: &[String],
+    module: &str,
+) -> Uuid {
     let root = NewRoot::new("analysis");
-    let mut tx = db.begin().await.expect("begins");
-    tree::create_root(&mut tx, &root).await.expect("creates");
+    tree::create_root(tx, &root).await.expect("creates");
     for value in values {
         let id = tree::upsert_observable(
-            &mut tx,
+            tx,
             root.id,
             &NewObservable::new(ObservableKind::Fqdn, value.clone()),
         )
         .await
         .expect("adds")
         .id;
-        ace_core::queue::enqueue(&mut tx, root.id, id, module)
+        ace_core::queue::enqueue(tx, root.id, id, module)
             .await
             .expect("queues");
     }
-    tx.commit().await.expect("commits");
     root.id
 }
 

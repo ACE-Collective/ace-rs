@@ -479,17 +479,32 @@ async fn a_killed_pool_takes_as_many_tasks_with_it_as_it_has_slots_and_they_come
     let lease = Duration::from_secs(3);
     let core = Core::start(testing::test_manifests(), &["test_counted"], lease).await;
     let db = core.test_db.db();
-    let pool = PoolProcess::start(test_pool(&core, &["lookups", "--concurrency", "3"]));
-    // it runs a task, so it is up. A request asks for the slots free when it is sent, and the
-    // one sent while that task ran asked for two; the test pool asks again every two seconds, so
-    // by now the request it waits on asked for all three
-    let first = root_with_tasks(&core, &["first.example.com".to_owned()], "test_counted").await;
-    wait_until_idle(&core, first, Duration::from_secs(60)).await;
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    signal(&pool, libc::SIGSTOP);
-
+    // the seven tasks, written but not yet committed, so that only their commit comes between the
+    // freeze and the frozen request's claim
     let values: Vec<String> = (0..7).map(|i| format!("host{i}.example.com")).collect();
-    let root = root_with_tasks(&core, &values, "test_counted").await;
+    let mut tx = db.begin().await.expect("begins");
+    let root = common::root_with_tasks_in(&mut tx, &values, "test_counted").await;
+    // its first request asks for all three slots and waits for the API's longest, 20 seconds
+    let waits = core.waits();
+    let pool = PoolProcess::start(test_pool(
+        &core,
+        &["lookups", "--concurrency", "3", "--lease-wait-secs", "20"],
+    ));
+    // once that request waits in the core, the core holds it for the pool, frozen or not, and
+    // answers it when the tasks commit (issue #43)
+    let request = waits
+        .until(
+            |wait| wait.worker.starts_with("test/test-pool-"),
+            "the pool's request never waited",
+        )
+        .await;
+    assert_eq!(request.most, Some(3), "{request:?}");
+    // hang guard: the request waits its 20 s (`--lease-wait-secs`) for the commit below, which
+    // needs one round trip; this only checks the pool asked with that wait
+    assert!(request.wait > Duration::from_secs(10), "{request:?}");
+    signal(&pool, libc::SIGSTOP);
+    tx.commit().await.expect("commits");
+
     let leased = || async {
         let leased: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM queue.tasks
@@ -519,6 +534,15 @@ async fn a_killed_pool_takes_as_many_tasks_with_it_as_it_has_slots_and_they_come
     );
     signal(&pool, libc::SIGKILL);
     drop(pool);
+    // the ends of the three leases it held, which it was frozen before it could renew
+    let held: Vec<(i64, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        "SELECT id, lease_expires_at FROM queue.tasks WHERE root_id = $1 AND state = 'running'",
+    )
+    .bind(root)
+    .fetch_all(db.pool())
+    .await
+    .expect("the held leases");
+    assert_eq!(held.len(), 3, "{held:?}");
 
     let stop = CancellationToken::new();
     let reaper = tokio::spawn(ace_core::queue::run_reaper(
@@ -556,10 +580,19 @@ async fn a_killed_pool_takes_as_many_tasks_with_it_as_it_has_slots_and_they_come
         ],
         "the four it never held ran once, and the three it held ran again"
     );
-    // the three waited for their leases to run out, and no longer than that and a reaper's pass
-    assert!(
-        killed.elapsed() >= lease - Duration::from_secs(1),
-        "{:?}",
-        killed.elapsed()
-    );
+    // the three were claimed again only once their leases had run out, by the database's clock,
+    // however long the kill came after their claims (issue #43)
+    for (id, end) in held {
+        let (attempts, claimed): (i32, chrono::DateTime<chrono::Utc>) =
+            sqlx::query_as("SELECT attempts, claimed_at FROM queue.tasks WHERE id = $1")
+                .bind(id)
+                .fetch_one(db.pool())
+                .await
+                .expect("the task");
+        assert_eq!(attempts, 2, "task {id}");
+        assert!(
+            claimed >= end,
+            "task {id} was claimed again at {claimed}, before its lease's end at {end}"
+        );
+    }
 }

@@ -918,7 +918,8 @@ impl Api {
     /// Claims tasks for `worker`, `most` at most, waiting up to `wait` for the first. It answers as
     /// soon as one is leased, with as many as were due then, and never waits to fill the list: the
     /// worker asked for what it can start now, and a task that isn't due yet is for whoever is free
-    /// when it is.
+    /// when it is. Each wait begins with a `queue::WAITING` event, once the claim found nothing and
+    /// `next_due` has answered.
     async fn lease_for(
         &self,
         worker: &Worker,
@@ -945,10 +946,24 @@ impl Api {
                 return Ok(Vec::new());
             }
             let mut until = deadline - now;
-            if let Some(due) = worker.next_due().await? {
-                let due_in = (due - Utc::now()).to_std().unwrap_or_default();
-                until = until.min(due_in.max(Duration::from_millis(20)));
+            let mut due = false;
+            if let Some(next) = worker.next_due().await? {
+                let due_in = (next - Utc::now())
+                    .to_std()
+                    .unwrap_or_default()
+                    .max(Duration::from_millis(20));
+                due = due_in < until;
+                until = until.min(due_in);
             }
+            tracing::debug!(
+                target: crate::queue::WAITING,
+                worker = worker.name(),
+                modules = ?worker.modules(),
+                most,
+                wait_ms = crate::queue::millis(until),
+                due,
+                "waiting for a task"
+            );
             let wanted = |module: &str| worker.modules().iter().any(|m| m == module);
             // at `until` it claims again, which finds a task come due or answers at the deadline
             let until = tokio::time::Instant::now() + until;
