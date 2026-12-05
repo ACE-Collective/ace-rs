@@ -3459,10 +3459,7 @@ async fn run_js_task(core: &Core, worker: &str) -> ace_sdk::wire::TaskEnd {
     let client =
         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, worker).expect("a client");
     let task = client
-        .lease(
-            &["javascript_deobfuscation".to_owned()],
-            Duration::from_secs(5),
-        )
+        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("a task");
@@ -3541,7 +3538,7 @@ async fn a_scan_runs_between_a_tasks_two_runs() {
         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "scanner").expect("a client");
     let asked = std::time::Instant::now();
     let scan = scanner
-        .lease_scan(Duration::from_secs(5))
+        .lease_scan(common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("a scan");
@@ -3706,7 +3703,7 @@ async fn a_scan_ends_at_a_cancellation_and_at_a_lost_lease() {
         .await;
     run_js_task(&core, "parser").await;
     let scan = scanner
-        .lease_scan(Duration::from_secs(5))
+        .lease_scan(common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("a scan");
@@ -3763,7 +3760,7 @@ async fn a_scan_ends_at_a_cancellation_and_at_a_lost_lease() {
         .await;
     run_js_task(&core, "parser").await;
     let scan = scanner
-        .lease_scan(Duration::from_secs(5))
+        .lease_scan(common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("a scan");
@@ -3918,7 +3915,7 @@ async fn a_delay_with_a_scan_and_a_scans_end_putting_the_same_bytes_both_commit(
     let scanner =
         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "scanner").expect("a client");
     let scan = scanner
-        .lease_scan(Duration::from_secs(5))
+        .lease_scan(common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("a scan");
@@ -3926,10 +3923,7 @@ async fn a_delay_with_a_scan_and_a_scans_end_putting_the_same_bytes_both_commit(
     let delayer =
         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "delayer").expect("a client");
     let task = delayer
-        .lease(
-            &["javascript_deobfuscation".to_owned()],
-            Duration::from_secs(5),
-        )
+        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("the other task");
@@ -4030,10 +4024,7 @@ async fn a_delay_with_a_scan_in_a_cancelled_root_keeps_its_input_as_the_roots() 
     let client =
         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
     let task = client
-        .lease(
-            &["javascript_deobfuscation".to_owned()],
-            Duration::from_secs(5),
-        )
+        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("the task");
@@ -4105,10 +4096,7 @@ async fn a_delay_with_a_scan_that_loses_its_lease_leaves_no_rows_of_its_input() 
     let client =
         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
     let task = client
-        .lease(
-            &["javascript_deobfuscation".to_owned()],
-            Duration::from_secs(5),
-        )
+        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("the task");
@@ -4198,10 +4186,7 @@ async fn lease_delayed_js_task(core: &Core, task: i64) -> ace_sdk::wire::LeasedT
         .expect("runs it now");
     let leased = ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser")
         .expect("a client")
-        .lease(
-            &["javascript_deobfuscation".to_owned()],
-            Duration::from_secs(5),
-        )
+        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("the task");
@@ -4303,10 +4288,7 @@ async fn a_task_with_no_scan_ends_without_a_statement_on_the_scans() {
         panic!("one scan");
     };
     let task = client
-        .lease(
-            &["javascript_deobfuscation".to_owned()],
-            Duration::from_secs(5),
-        )
+        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("the other task");
@@ -4331,10 +4313,7 @@ async fn a_task_with_no_scan_ends_without_a_statement_on_the_scans() {
         .root_with_file("file", "ace-rs/js/dropper.js", "other.js")
         .await;
     let task = client
-        .lease(
-            &["javascript_deobfuscation".to_owned()],
-            Duration::from_secs(5),
-        )
+        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("a task");
@@ -4427,7 +4406,7 @@ async fn a_task_that_ends_while_its_scan_waits_or_runs_stops_the_scan() {
         panic!("two scans");
     };
     let scan = scanner
-        .lease_scan(Duration::from_secs(5))
+        .lease_scan(common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("a scan");
@@ -4600,7 +4579,7 @@ async fn a_result_that_lands_while_its_scan_waits_or_runs_stops_the_scan() {
         panic!("one scan");
     };
     let scan = scanner
-        .lease_scan(Duration::from_secs(5))
+        .lease_scan(common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("a scan");
@@ -4640,7 +4619,7 @@ async fn a_scan_request_outside_the_modules_declaration_fails_its_task() {
     let client =
         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
     let task = client
-        .lease(&[], Duration::from_secs(5))
+        .lease(&[], common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("a task");
@@ -4966,10 +4945,7 @@ async fn queue_js_scan(core: &Core, settings: serde_json::Value) {
     let client =
         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
     let task = client
-        .lease(
-            &["javascript_deobfuscation".to_owned()],
-            Duration::from_secs(5),
-        )
+        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("a task");

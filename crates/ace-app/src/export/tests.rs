@@ -25,7 +25,9 @@ fn service(test_db: &TestDb) -> Service {
 fn settings() -> RunSettings {
     RunSettings {
         interval: Duration::from_millis(10),
-        publish_timeout: Duration::from_secs(5),
+        // hang guard: a publish to `Memory` answers at once unless a test makes it take longer, and
+        // touches no database; only a starved runtime could hold it past 5 s (issue #49)
+        publish_timeout: Duration::from_secs(60),
     }
 }
 

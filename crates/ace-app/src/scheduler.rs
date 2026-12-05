@@ -117,7 +117,7 @@ pub const POLL: Duration = Duration::from_secs(15);
 pub const LEASE_MARGIN: Duration = Duration::from_secs(60);
 /// How long shutdown waits for the running tasks to stop and their ends to be recorded.
 pub const STOP_WAIT: Duration = Duration::from_secs(10);
-/// How long recording a run's end may take.
+/// How long recording a run's end may take, unless `Scheduler::record_timeout` says otherwise.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a task's run did: its summary for the run's row, and an error when it found something wrong
@@ -698,6 +698,8 @@ pub struct Scheduler {
     pub node: String,
     pub poll: Duration,
     pub stop_wait: Duration,
+    /// How long recording a run's end may take; `RECORD_TIMEOUT` unless set.
+    pub record_timeout: Duration,
     /// The site overlay the tasks read, such as `nrd_refresh`'s feeds.
     pub overlay: Arc<ace_sdk::Overlay>,
     /// The email archive's retention, for `email_archive_partitions`.
@@ -715,6 +717,7 @@ impl Scheduler {
             node: format!("{host}/{}", std::process::id()),
             poll: POLL,
             stop_wait: STOP_WAIT,
+            record_timeout: RECORD_TIMEOUT,
             overlay: Arc::default(),
             archive: ace_core::email_archive::ArchiveConfig::default(),
         }
@@ -791,6 +794,7 @@ impl Scheduler {
                             claimed.run,
                             context,
                             stopping.clone(),
+                            self.record_timeout,
                         ));
                     }
                     Ok(None) => {}
@@ -839,6 +843,7 @@ async fn run_one(
     run: i64,
     context: TaskContext,
     stop: CancellationToken,
+    record_timeout: Duration,
 ) -> String {
     let name = task.task.name.clone();
     let mut job = tokio::spawn((task.task.job)(context));
@@ -873,7 +878,7 @@ async fn run_one(
         }
     }
     let recorded = tokio::time::timeout(
-        RECORD_TIMEOUT,
+        record_timeout,
         scheduler::finish(&db, &name, run, outcome, error.as_deref(), summary.as_ref()),
     )
     .await;

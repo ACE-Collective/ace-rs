@@ -2882,7 +2882,9 @@ async fn a_stream_ends_with_its_session_and_checks_its_reader() {
     let live = format!("/alerts/{root}/live?v={version}");
 
     let mut stream = stack.open_stream(&live, &session).await;
-    let (beats, ended) = read_stream(&mut stream, std::time::Duration::from_secs(5), |text| {
+    // hang guard: two heartbeats come within half a second; a minute only keeps a stream that
+    // sends none from hanging the run (5 s was short of a stall, issue #49)
+    let (beats, ended) = read_stream(&mut stream, std::time::Duration::from_secs(60), |text| {
         text.matches(": heartbeat\n").count() >= 2
     })
     .await;
@@ -2894,7 +2896,8 @@ async fn a_stream_ends_with_its_session_and_checks_its_reader() {
         .await
         .expect("answered");
     assert_eq!(logout.status(), StatusCode::SEE_OTHER);
-    let (_, ended) = read_stream(&mut stream, std::time::Duration::from_secs(5), |_| false).await;
+    // hang guard: the next heartbeat, 200 ms away, finds the session gone and ends the stream
+    let (_, ended) = read_stream(&mut stream, std::time::Duration::from_secs(60), |_| false).await;
     assert!(ended, "the stream ended with the session");
     stack.wait_until_closed().await;
 
@@ -23303,13 +23306,17 @@ mod work_panel {
             done.contains("<td>file_type</td><td class=\"nowrap\">0.5s</td><td>1</td>"),
             "{done}"
         );
-        // done, so the heartbeats read it no more and send only themselves
-        let (quiet, _) = read_stream(&mut stream, std::time::Duration::from_millis(800), |_| {
-            false
+        // done, so the heartbeats read it no more and send only themselves: three of them, which
+        // span two whole heartbeats after the done panel. Counted, not timed, so a slow stack
+        // makes this wait longer rather than read too few (issue #49)
+        // hang guard: three heartbeats come within a second; a minute only keeps a stream that sends
+        // none from hanging the run
+        let (quiet, _) = read_stream(&mut stream, std::time::Duration::from_secs(60), |text| {
+            text.matches(": heartbeat\n").count() >= 3
         })
         .await;
         assert!(!quiet.contains("datastar-patch-elements"), "{quiet}");
-        assert!(quiet.contains(": heartbeat"), "{quiet}");
+        assert!(quiet.matches(": heartbeat\n").count() >= 3, "{quiet}");
     }
 }
 

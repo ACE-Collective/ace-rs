@@ -24,6 +24,16 @@ pub const TOKEN: &str = "ace-rs-test-pool-token";
 /// The admin token, for replays.
 pub const ADMIN_TOKEN: &str = "ace-rs-test-admin-token";
 
+/// How long a test's lease request waits for a task or a scan it expects: the most a core waits,
+/// which caps a longer request. The core claims before it waits, so a task or scan already queued
+/// comes back at once. For `lease`, the wait also covers a task whose row another transaction holds,
+/// which the claim skips until it's free. `lease_scan` claims once, skipping locked rows, then waits
+/// only for a new scan's notice, so for it this is only a hang guard. A few seconds' wait came back
+/// empty when the database stalled that long (issue #49).
+// hang guard: a claimable task comes back in one claim; this only keeps a request for a task that
+// never comes from hanging the test
+pub const LEASE_WAIT: Duration = ace_core::api::DEFAULT_MAX_WAIT;
+
 /// A core serving the lease API on a test database. Pools reach it through a proxy on `port`, so a test
 /// can stop the API, which cuts every connection, and start a new one on the same port, as when
 /// `ace serve` restarts.

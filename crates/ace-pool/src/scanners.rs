@@ -57,7 +57,8 @@ pub const SWEEP: Duration = Duration::from_secs(60);
 pub const SWEEP_GRACE: Duration = Duration::from_secs(120);
 /// The most a scan's inputs may hold, together.
 pub const MAX_INPUT_BYTES: u64 = 256 << 20;
-/// How long a lease request waits for a scan.
+/// How long a lease request waits for a scan: the core's default most, which caps a longer one
+/// (`ace_core::api::DEFAULT_MAX_WAIT`, a crate the pool doesn't depend on).
 const LEASE_WAIT: Duration = Duration::from_secs(20);
 /// How long the pool waits before leasing again after the API failed.
 const BACKOFF: Duration = Duration::from_secs(5);

@@ -567,6 +567,9 @@ mod tests {
     /// off; an untrusted certificate is an error, never read.
     #[test]
     fn a_certificate_is_read_only_with_a_trusted_chain() {
+        // hang guard: each answer below comes from a server in this process or a refused connect;
+        // a short timeout turned a slow one into TimeoutError, not the answer asserted (issue #49)
+        let timeout = Duration::from_secs(60);
         let ca_key = rcgen::KeyPair::generate().expect("a key");
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -597,7 +600,7 @@ mod tests {
         let trusting = RealTls::with_roots(roots);
         // reached as localhost, a name the certificate doesn't have
         let cert = trusting
-            .peer_certificate("localhost", port, Duration::from_secs(5))
+            .peer_certificate("localhost", port, timeout)
             .expect("the certificate");
         assert_eq!(cert.dns_names, ["other.test", "www.other.test"]);
         assert_eq!(
@@ -621,7 +624,7 @@ mod tests {
             .expect("a root");
         let untrusting = RealTls::with_roots(other_roots);
         assert_eq!(
-            untrusting.peer_certificate("localhost", port, Duration::from_secs(5)),
+            untrusting.peer_certificate("localhost", port, timeout),
             Err("SSLCertVerificationError".to_owned())
         );
         // no roots: each handshake fails, and the hunter doesn't
@@ -629,7 +632,7 @@ mod tests {
             RealTls::with_roots(rustls::RootCertStore::empty()).peer_certificate(
                 "localhost",
                 port,
-                Duration::from_secs(5)
+                timeout
             ),
             Err("SSLError".to_owned())
         );
@@ -638,7 +641,7 @@ mod tests {
         let closed_port = closed.local_addr().expect("an address").port();
         drop(closed);
         assert_eq!(
-            trusting.peer_certificate("localhost", closed_port, Duration::from_secs(5)),
+            trusting.peer_certificate("localhost", closed_port, timeout),
             Err("ConnectionRefusedError".to_owned())
         );
     }

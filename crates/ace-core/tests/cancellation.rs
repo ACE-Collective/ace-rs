@@ -267,7 +267,10 @@ async fn a_dispositioned_alert_runs_only_alert_added_to_event() {
     assert_eq!(dispositioned.cancelled.cancelled.len(), 3);
     assert_eq!(dispositioned.cancelled.signalled, [rdap.id]);
     assert_eq!(dispositioned.queued.len(), 2, "one per observable");
-    tokio::time::timeout(Duration::from_secs(5), keeper.token().cancelled())
+    // hang guard: the notification tells it at once, and failing that each renewal, every 10 s of
+    // the 30 s lease, would; a minute keeps a cancel neither delivers from hanging the run (5 s
+    // failed when the notification came late, issue #49)
+    tokio::time::timeout(Duration::from_secs(60), keeper.token().cancelled())
         .await
         .expect("the running lookup is told");
     lookups.cancelled(rdap.id).await.expect("ends the lookup");

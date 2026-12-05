@@ -78,7 +78,11 @@ impl Fixture {
         Scheduler {
             node: node.to_owned(),
             poll: Duration::from_millis(50),
-            stop_wait: Duration::from_secs(2),
+            // hang guard: a stop waits this long for its runs to record their ends, and each record
+            // may take as long; 2 s and 5 s dropped a run's "stopped" when the database was slow to
+            // take it (issue #49)
+            stop_wait: Duration::from_secs(60),
+            record_timeout: Duration::from_secs(60),
             ..Scheduler::new(
                 self.db().clone(),
                 self.service.clone(),
@@ -1939,10 +1943,10 @@ async fn shutdown_stops_a_running_task_within_its_bound() {
     let stopping = tokio::time::Instant::now();
     stop.cancel();
     running.await.expect("stops");
-    // hang guard: the run never ends by itself, and its timeout is an hour; 3 s catches a stop that
-    // waits for it
+    // hang guard: the run never ends by itself, and its timeout is an hour; a stop that didn't end
+    // it would wait out the fixture's 60 s stop_wait, so half that tells them apart
     assert!(
-        stopping.elapsed() < Duration::from_secs(3),
+        stopping.elapsed() < Duration::from_secs(30),
         "{:?}",
         stopping.elapsed()
     );

@@ -253,6 +253,9 @@ fn sha256(token: &str) -> [u8; 32] {
     sha2::Sha256::digest(token.as_bytes()).into()
 }
 
+/// The longest a lease request waits for a task, unless `ApiConfig::max_wait` says otherwise.
+pub const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(20);
+
 /// The pools and limits the API serves.
 #[derive(Debug, Clone)]
 pub struct ApiConfig {
@@ -289,7 +292,7 @@ impl ApiConfig {
             admin_token_sha256: None,
             max_end_bytes: 64 << 20,
             lease: Duration::from_secs(60),
-            max_wait: Duration::from_secs(20),
+            max_wait: DEFAULT_MAX_WAIT,
             url_expiry: Duration::from_secs(900),
             snort_rules: None,
             archive: crate::email_archive::ArchiveConfig::default(),

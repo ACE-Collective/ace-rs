@@ -67,12 +67,21 @@ async fn drain(worker: Arc<Worker>, orchestrator: Arc<Orchestrator>) {
     }
 }
 
-/// Every completion notification about `root` until none comes for `quiet`.
-async fn notifications(completions: &mut Completions, root: Uuid, quiet: Duration) -> Vec<i32> {
+/// Every completion notification about `root`: the first, waited for up to `first`, then each that
+/// comes before none has for `quiet`. The first is waited for apart from the quiet, which a commit
+/// the database was slow to send could outlast (issue #49).
+async fn notifications(
+    completions: &mut Completions,
+    root: Uuid,
+    first: Duration,
+    quiet: Duration,
+) -> Vec<i32> {
     let mut passes = Vec::new();
-    while let Some(Completion { root: r, pass }) = completions.next(quiet).await {
+    let mut wait = first;
+    while let Some(Completion { root: r, pass }) = completions.next(wait).await {
         if r == root {
             passes.push(pass);
+            wait = quiet;
         }
     }
     passes
@@ -114,7 +123,15 @@ async fn each_analysis_pass_ends_with_exactly_one_completion() {
             }
         }
         slots.join_all().await;
-        let seen = notifications(&mut completions, root, Duration::from_millis(500)).await;
+        // hang guard: the pass's last end sends its notification as it commits; a minute only keeps
+        // one that never comes from hanging the run. Half a second after it catches a second one.
+        let seen = notifications(
+            &mut completions,
+            root,
+            Duration::from_secs(60),
+            Duration::from_millis(500),
+        )
+        .await;
         assert_eq!(seen, [pass], "pass {pass}'s notifications");
         let recorded: Vec<i32> = queue::completions(db, root)
             .await

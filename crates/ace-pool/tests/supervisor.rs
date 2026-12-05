@@ -1377,7 +1377,7 @@ async fn shutdown_kills_a_running_task_process_and_gives_its_lease_back_in_time(
 
     let next = ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "the-next-worker")
         .expect("a client")
-        .lease(&[], Duration::from_secs(5))
+        .lease(&[], common::LEASE_WAIT)
         .await
         .expect("leases")
         .expect("the task, given back");

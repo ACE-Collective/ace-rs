@@ -339,7 +339,9 @@ fn a_ruleset_loaded_from_its_bytes_scans_like_the_one_built() {
         path: "alert/sample.bin",
         mime_type: "application/octet-stream",
         meta_tags: &tags,
-        timeout: Some(Duration::from_secs(5)),
+        // hang guard: the scan of a few bytes ends at once; a timeout of seconds could end it first
+        // on a loaded machine (issue #49)
+        timeout: Some(Duration::from_secs(60)),
     };
     let from_build = Scanner::new(&built.ruleset).scan(&request).unwrap();
     let from_bytes = Scanner::new(&loaded).scan(&request).unwrap();

@@ -24897,7 +24897,10 @@ async fn the_workers_start_and_stop() {
     }
 
     stop.cancel();
-    tokio::time::timeout(Duration::from_secs(5), running)
+    // hang guard: idle workers return at the stop once a claim under way ends; workers that didn't
+    // watch it would poll forever, so a minute still tells them apart (5 s failed a claim the
+    // database was slow to answer, issue #49)
+    tokio::time::timeout(Duration::from_secs(60), running)
         .await
         .expect("stops")
         .expect("joins");

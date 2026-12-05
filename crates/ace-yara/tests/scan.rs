@@ -22,7 +22,9 @@ fn scan(options: &LoadOptions, path: &str, mime_type: &str, meta_tags: &[&str]) 
             path,
             mime_type,
             meta_tags: &tags,
-            timeout: Some(Duration::from_secs(5)),
+            // hang guard: the scan of a few bytes ends at once; a timeout of seconds could end it
+            // first on a loaded machine (issue #49)
+            timeout: Some(Duration::from_secs(60)),
         })
         .unwrap()
 }
