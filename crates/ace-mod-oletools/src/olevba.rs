@@ -971,10 +971,7 @@ mod tests {
     /// A VBA document whose `dir` stream is cut to one byte: `_extract_vba` raises `struct.error`
     /// on its first read.
     fn short_dir_stream() -> Vec<u8> {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../samples/ace3/office/receipt_687790.doc"
-        );
+        let path = ace_testkit::manifest_dir().join("../../samples/ace3/office/receipt_687790.doc");
         let mut data = std::fs::read(path).expect("the sample");
         let name: Vec<u8> = "dir"
             .encode_utf16()

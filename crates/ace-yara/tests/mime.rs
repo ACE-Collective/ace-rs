@@ -39,7 +39,7 @@ fn file_command(path: &Path) -> String {
 fn libmagic_agrees_with_file_on_the_fixture_set() {
     let mut files = Vec::new();
     files_under(&common::fixture("mime"), &mut files);
-    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let samples = ace_testkit::manifest_dir().join("../../samples");
     files_under(&samples, &mut files);
     files.sort();
 
@@ -83,7 +83,7 @@ fn no_bytes_is_inode_x_empty_as_file_says_of_an_empty_file() {
 fn a_zip_is_found_by_its_end_of_central_directory() {
     // libmagic's buffer API can't read at offsets from the end, so it calls this
     // application/octet-stream; `file` on the path, and this crate, call it a zip.
-    let zip = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/ace3/archive/evil.zip");
+    let zip = ace_testkit::manifest_dir().join("../../samples/ace3/archive/evil.zip");
     let typer = MimeTyper::open(Path::new(DEFAULT_DATABASE)).unwrap();
     assert_eq!(
         typer.mime_type(&std::fs::read(&zip).unwrap()).unwrap(),

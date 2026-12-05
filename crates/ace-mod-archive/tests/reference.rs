@@ -3,7 +3,6 @@
 //! explained in differences.md, next to this file.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use ace_mod_archive::ArchiveAnalyzer;
 use ace_sdk::Outcome;
@@ -36,10 +35,8 @@ fn sample(
 
 #[test]
 fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let harness = Harness::<ArchiveAnalyzer>::new()
         .expect("harness")
         .with_typer(ace_mod_files::file_type::type_of);

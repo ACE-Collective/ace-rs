@@ -1,18 +1,14 @@
 //! PLAN.md 1.25 and 1.26: the email module against ace3's reference dumps for its email
 //! fixtures. Every difference is listed and explained in differences.md, next to this file.
 
-use std::path::Path;
-
 use ace_mod_email::EmailAnalyzer;
 use ace_testkit::Harness;
 use ace_testkit::reference::{Dump, ListedDifferences, diff, normal_form};
 
 #[test]
 fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let mut compared = Vec::new();
     let mut skipped = Vec::new();
     for dump in Dump::all("email_analyzer").expect("the dumps read") {

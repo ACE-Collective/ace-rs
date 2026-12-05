@@ -10,9 +10,15 @@ use crate::*;
 
 /// `ACE_X509_ANSWERS` names another answers file (gzipped), such as a larger one-off fuzz run.
 fn answers() -> Vec<Value> {
-    let path = std::env::var("ACE_X509_ANSWERS").unwrap_or_else(|_| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/answers.json.gz").to_owned()
-    });
+    let path = std::env::var_os("ACE_X509_ANSWERS").map_or_else(
+        || {
+            std::path::PathBuf::from(
+                std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+            )
+            .join("tests/data/answers.json.gz")
+        },
+        std::path::PathBuf::from,
+    );
     let gz = std::fs::read(path).unwrap();
     let mut text = String::new();
     flate2::read::GzDecoder::new(&gz[..])

@@ -229,8 +229,7 @@ async fn a_request_without_the_pools_token_is_refused() {
 
 /// The rules ace3's snort reference dumps read (PLAN.md 7.4).
 fn snort_rules() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/ace3/dumps/fixtures/snort/snort.rules")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/snort/snort.rules")
 }
 
 /// A core whose test pool runs the modules with reads and archive, which declares none, and a
@@ -690,7 +689,7 @@ async fn assert_refusals(
 async fn insert_smtplog_fixture(core: &Core) {
     let fixture: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            ace_testkit::manifest_dir()
                 .join("../../tools/ace3/dumps/fixtures/brocess/smtplog.json"),
         )
         .expect("the fixture reads"),
@@ -1038,7 +1037,7 @@ async fn the_nrd_module_reads_the_list_through_the_lease_api() {
 async fn insert_observable_tags_fixture(core: &Core) {
     let fixture: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            ace_testkit::manifest_dir()
                 .join("../../tools/ace3/dumps/fixtures/tag/observable_tags.json"),
         )
         .expect("the fixture reads"),
@@ -1254,7 +1253,7 @@ async fn logger_core() -> Core {
 }
 
 fn logger_fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    ace_testkit::manifest_dir()
         .join("../../tools/ace3/dumps/fixtures/email_logger")
         .join(name)
 }
@@ -1498,7 +1497,7 @@ async fn the_email_logger_s_read_and_writes_replay_ace3_s_thread_dumps() {
     let journaled = "ace3/email/o365_journaled_multi_rcpt.email.rfc822";
     runs.push((
         format!("email_logger/{journaled}"),
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        ace_testkit::manifest_dir()
             .join("../../samples")
             .join(journaled),
     ));
@@ -1722,7 +1721,7 @@ async fn email_thread_domains_refuses_what_isn_t_the_root_s_thread_and_says_when
 #[tokio::test]
 async fn a_task_s_writes_land_with_its_end_or_not_at_all() {
     let core = logger_core().await;
-    let journaled = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let journaled = ace_testkit::manifest_dir()
         .join("../../samples/ace3/email/o365_journaled_multi_rcpt.email.rfc822");
     let smtplog = |source: &str| serde_json::json!({"rows": [{"source": source, "destination": "x@example.org"}]});
     let write = |name: &str, body: serde_json::Value| ace_sdk::writes::WireWrite {
@@ -2547,7 +2546,7 @@ async fn email_thread_says_while_the_root_s_email_is_still_to_be_recorded() {
 // ---- the email archive: archived-email and email-archive (PLAN.md 7.5 batch 9) ----
 
 fn archive_fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    ace_testkit::manifest_dir()
         .join("../../tools/ace3/dumps/fixtures/email_archive")
         .join(name)
 }
@@ -2999,7 +2998,7 @@ async fn the_archiver_s_write_lands_ace3_s_rows() {
             .expect("the module"),
         ),
     );
-    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let samples = ace_testkit::manifest_dir().join("../../samples");
     let mut archived = 0;
     for dump in ace_testkit::reference::Dump::all("email_archiver").expect("the dumps read") {
         if dump.analysis("EmailArchiveResults").is_none() || dump.short_name().starts_with("local/")
@@ -3090,7 +3089,7 @@ async fn the_archiver_s_write_lands_ace3_s_rows() {
 /// end writes nothing.
 #[tokio::test]
 async fn the_archive_write_is_refused_unless_it_s_the_task_s_own_email() {
-    let journaled = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let journaled = ace_testkit::manifest_dir()
         .join("../../samples/ace3/email/o365_journaled_multi_rcpt.email.rfc822");
     let write = |body: serde_json::Value| ace_sdk::writes::WireWrite {
         write: "email-archive".to_owned(),
@@ -3311,8 +3310,7 @@ async fn pcap_files_adds_what_pcap_analyzer_stored() {
                 .expect("the module"),
             ),
     );
-    let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../samples/ace3/pcap/http_tls.pcapng");
+    let sample = ace_testkit::manifest_dir().join("../../samples/ace3/pcap/http_tls.pcapng");
     let root = file_root(&core, &sample, "http_tls.pcapng", "pcap_analyzer").await;
     let run = |module: &'static str| {
         let (client, modules) = (&client, &modules);
@@ -3586,7 +3584,7 @@ async fn a_scan_runs_between_a_tasks_two_runs() {
         .download(&input.download, &fetched)
         .await
         .expect("downloads");
-    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/ace-rs/js/dropper.js");
+    let sample = ace_testkit::manifest_dir().join("../../samples/ace-rs/js/dropper.js");
     assert_eq!(
         std::fs::read(&fetched).expect("reads"),
         std::fs::read(&sample).expect("reads")
@@ -3808,7 +3806,7 @@ async fn root_with_two_js(core: &Core) -> uuid::Uuid {
     let mut tx = db.begin().await.expect("begins");
     tree::create_root(&mut tx, &root).await.expect("creates");
     tx.commit().await.expect("commits");
-    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/ace-rs/js");
+    let samples = ace_testkit::manifest_dir().join("../../samples/ace-rs/js");
     let mut files = Vec::new();
     for name in ["dropper.js", "blob_redirect.js"] {
         let put = core
@@ -4220,10 +4218,9 @@ async fn root_with_js_files(core: &Core, names: &[&str]) -> uuid::Uuid {
     let mut tx = db.begin().await.expect("begins");
     tree::create_root(&mut tx, &root).await.expect("creates");
     tx.commit().await.expect("commits");
-    let dropper = std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/ace-rs/js/dropper.js"),
-    )
-    .expect("reads the dropper");
+    let dropper =
+        std::fs::read(ace_testkit::manifest_dir().join("../../samples/ace-rs/js/dropper.js"))
+            .expect("reads the dropper");
     let mut tx = db.begin().await.expect("begins");
     for name in names {
         let bytes = [dropper.as_slice(), format!("\n// {name}\n").as_bytes()].concat();

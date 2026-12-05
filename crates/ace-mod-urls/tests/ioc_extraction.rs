@@ -10,7 +10,7 @@ use ace_testkit::{Harness, HarnessError};
 use serde_json::json;
 
 fn report() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures/iocs/report.txt")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/iocs/report.txt")
 }
 
 /// A run on report.txt with these settings, from module init to result, and the bytes it read.

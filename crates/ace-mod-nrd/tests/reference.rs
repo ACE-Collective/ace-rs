@@ -7,7 +7,6 @@
 //! which the test writes back as the recorded one. Every difference is listed in
 //! differences.md, next to this file.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use ace_mod_nrd::NrdAnalyzer;
@@ -47,8 +46,7 @@ async fn rdap_replay() -> HttpReplay {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("binds");
-    let fixtures =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures/nrd/rdap");
+    let fixtures = ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/nrd/rdap");
     let recorded = dumps_dir().join("rdap_analyzer/fqdn_example.com.http");
     HttpReplay::serve(
         &[
@@ -64,10 +62,8 @@ async fn rdap_replay() -> HttpReplay {
 
 #[tokio::test]
 async fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let domains = listed_domains();
     let mut compared = Vec::new();
     let dumps = Dump::all("nrd_analyzer").expect("the dumps read");

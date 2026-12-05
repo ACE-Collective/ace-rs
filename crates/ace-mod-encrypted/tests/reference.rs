@@ -14,7 +14,7 @@ use ace_testkit::reference::{Difference, Dump, ListedDifferences, diff, normal_f
 use serde_json::Value;
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures/encrypted")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/encrypted")
 }
 
 /// The file a dump analyzed: a fixture, labelled `fixtures/encrypted/<folder>/<name>...`, or a
@@ -136,10 +136,8 @@ fn compare<M: Parser>(
 
 #[test]
 fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let mut skipped = Vec::new();
     let mut compared = compare::<ZipEncryptionAnalyzer>(
         "zip_encryption_analyzer",

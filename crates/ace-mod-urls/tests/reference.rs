@@ -8,7 +8,6 @@
 //! URLs of the domains with the fewest URLs first, images last.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use ace_mod_urls::{IocExtraction, UrlExtraction};
 use ace_results::types::file_type::FileTypeAnalysis;
@@ -18,7 +17,7 @@ use ace_testkit::{Harness, HarnessError};
 use serde_json::Value;
 
 fn fixtures() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures")
 }
 
 /// The file a dump analyzed, with its directives and meta tags, and the mime type ace3's
@@ -229,10 +228,8 @@ fn compare_all(file_type: FileType) -> Vec<(String, Vec<ace_testkit::reference::
 
 #[test]
 fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     if let Err(report) = listed.check(&compare_all(FileType::Ace3s), &[]) {
         panic!("{report}");
     }
@@ -242,10 +239,8 @@ fn matches_the_reference_dumps_or_lists_each_difference() {
 /// dumps are compared again with that: the same list holds.
 #[test]
 fn matches_the_reference_dumps_with_the_type_steps_file_type() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     if let Err(report) = listed.check(&compare_all(FileType::TypeSteps), &[]) {
         panic!("{report}");
     }

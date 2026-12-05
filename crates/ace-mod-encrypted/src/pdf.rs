@@ -352,7 +352,7 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        ace_testkit::manifest_dir()
             .join("../../tools/ace3/dumps/fixtures/encrypted/pdf")
             .join(name)
     }

@@ -2,8 +2,6 @@
 //! tools/ace3/dumps/fake_dns.py replayed from the recording beside each dump. Nothing reaches a
 //! real resolver. Every difference is listed and explained in differences.md, next to this file.
 
-use std::path::Path;
-
 use ace_mod_dns::FqdnAnalyzer;
 use ace_results::ObservableKind;
 use ace_testkit::Harness;
@@ -13,10 +11,8 @@ use serde_json::json;
 
 #[tokio::test]
 async fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let mut compared = Vec::new();
     let dumps = Dump::all("fqdn_analyzer").expect("the dumps read");
     assert_eq!(dumps.len(), 7, "one dump of each outcome");

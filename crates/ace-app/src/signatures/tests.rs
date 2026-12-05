@@ -19,7 +19,7 @@ use clap::Parser;
 use super::*;
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    ace_testkit::manifest_dir()
         .join("tests/fixtures/signatures")
         .join(name)
 }

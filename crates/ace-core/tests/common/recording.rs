@@ -130,7 +130,7 @@ impl Recording {
     /// Compares what was recorded with `tests/<dir>/<name>.txt`, or writes it there when `write`
     /// is set in the environment. `from` names the commit the fixtures are of.
     pub fn check(&self, dir: &str, name: &str, write: &str, from: &str) {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = ace_testkit::manifest_dir()
             .join("tests")
             .join(dir)
             .join(format!("{name}.txt"));

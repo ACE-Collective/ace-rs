@@ -478,7 +478,7 @@ const EXAMPLE_SPLUNKD: &str = "https://splunk.example.com:8089";
 /// The hand-written recordings in `tests/recordings/`, made up in the shape of splunkd's answers.
 async fn example(name: &str) -> HttpReplay {
     HttpReplay::start(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/recordings/{name}.http")),
+        &ace_testkit::manifest_dir().join(format!("tests/recordings/{name}.http")),
         &[],
     )
     .await
@@ -534,8 +534,7 @@ fn job_search(replay: &HttpReplay) -> String {
 /// The line the recording says the module should have sent, under its `NNN.request`.
 fn recorded_search(name: &str, request: &str) -> String {
     let text = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("tests/recordings/{name}.http/{request}")),
+        ace_testkit::manifest_dir().join(format!("tests/recordings/{name}.http/{request}")),
     )
     .expect("the request reads");
     let lines: Vec<&str> = text.lines().collect();

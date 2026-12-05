@@ -184,7 +184,10 @@ fn files_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 /// copy of its bytes did, python-magic's settings and all.
 #[test]
 fn the_mapped_database_describes_as_a_copy_of_it_did() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = std::path::PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+    )
+    .join("../..");
     let mut files = Vec::new();
     for dir in [
         "samples/ace3",

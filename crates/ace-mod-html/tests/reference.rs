@@ -9,7 +9,7 @@
 //! normal form.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ace_mod_html::{HarExtractor, HtmlDataUrlAnalyzer, HtmlJavaScriptExtractor, MhtmlAnalyzer};
 use ace_results::types::html::DomSnapshotFile;
@@ -20,7 +20,7 @@ use ace_testkit::reference::{Difference, Dump, ListedDifferences, diff, normal_f
 use serde_json::{Value, json};
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures/html")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/html")
 }
 
 /// The file a dump analyzed: a fixture, labelled `fixtures/html/<name>...`, or a sample.
@@ -159,10 +159,8 @@ fn compare<M: Parser>(
 
 #[test]
 fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let mut compared = compare::<HtmlDataUrlAnalyzer>(
         "html_data_url_extraction",
         "HTMLDataURLAnalysis",

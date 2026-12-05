@@ -348,7 +348,7 @@ mod oracle {
 
     /// The sources where ace-rs and node disagree, with node's answer.
     fn disagreements() -> (usize, Vec<(String, bool)>) {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/js_cases.json");
+        let path = ace_testkit::manifest_dir().join("tests/data/js_cases.json");
         let cases: Value =
             serde_json::from_slice(&std::fs::read(path).expect("cases")).expect("json");
         let cases = cases["cases"].as_array().expect("cases");

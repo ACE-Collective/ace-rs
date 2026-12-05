@@ -7,7 +7,7 @@
 //! bucket, and checks them against the same dumps. Every difference is listed in differences.md,
 //! next to this file.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ace_mod_email::EmailAnalyzer;
@@ -23,10 +23,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 fn listed_for(module: &str) -> ListedDifferences {
-    let mut listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let mut listed =
+        ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+            .expect("differences.md reads");
     listed
         .rows
         .retain(|row| row.section.as_deref() == Some(module));
@@ -34,7 +33,7 @@ fn listed_for(module: &str) -> ListedDifferences {
 }
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures/email_archive")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/email_archive")
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

@@ -392,7 +392,7 @@ mod tests {
             harness.run_parser(text).expect("runs"),
             Outcome::Skipped(why) if why == "not a zip file"
         ));
-        let zip = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let zip = ace_testkit::manifest_dir()
             .join("../../tools/ace3/dumps/fixtures/encrypted/zip/zipcrypto.zip");
         let zip = harness.file("zipcrypto.zip", &zip, &[]).expect("a file");
         assert!(!matches!(
@@ -402,7 +402,7 @@ mod tests {
     }
 
     fn fixture(name: &str) -> zip::ZipArchive<BufReader<File>> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = ace_testkit::manifest_dir()
             .join("../../tools/ace3/dumps/fixtures/encrypted/zip")
             .join(name);
         encrypted_zip(&path).expect("an encrypted zip")
@@ -524,7 +524,7 @@ mod tests {
     fn the_deadline_reached_is_logged_and_the_result_has_no_password() {
         let (harness, _dir) = crate::testing::emailed::<ZipEncryptionAnalyzer>("Secr3tPw\n");
         let harness = harness.timeout(Duration::ZERO);
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = ace_testkit::manifest_dir()
             .join("../../tools/ace3/dumps/fixtures/encrypted/zip/zipcrypto.zip");
         let file = harness.file("invoice.zip", &path, &[]).expect("a file");
         let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(file));
@@ -555,7 +555,7 @@ mod tests {
     #[test]
     fn a_list_tried_to_its_end_logs_no_warning() {
         let (harness, _dir) = crate::testing::emailed::<ZipEncryptionAnalyzer>("Wr0ngOne\n");
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = ace_testkit::manifest_dir()
             .join("../../tools/ace3/dumps/fixtures/encrypted/zip/zipcrypto.zip");
         let file = harness.file("invoice.zip", &path, &[]).expect("a file");
         let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(file));
@@ -579,7 +579,7 @@ mod tests {
         let file = harness
             .file(
                 "invoice.zip",
-                Path::new(env!("CARGO_MANIFEST_DIR"))
+                ace_testkit::manifest_dir()
                     .join("../../tools/ace3/dumps/fixtures/encrypted/zip/zipcrypto.zip"),
                 &[],
             )

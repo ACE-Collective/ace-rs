@@ -2,8 +2,6 @@
 //! with the HTTP exchanges ace3 made replayed from the recording beside each dump. Nothing reaches
 //! the internet. Every difference is listed and explained in differences.md, next to this file.
 
-use std::path::Path;
-
 use ace_mod_rdap::RdapAnalyzer;
 use ace_results::ObservableKind;
 use ace_testkit::Harness;
@@ -22,10 +20,8 @@ fn parse_raw_json(form: &mut Value) {
 
 #[tokio::test]
 async fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let mut compared = Vec::new();
     let dumps = Dump::all("rdap_analyzer").expect("the dumps read");
     assert_eq!(dumps.len(), 2, "a domain and an IP address");

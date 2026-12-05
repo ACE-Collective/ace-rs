@@ -68,7 +68,7 @@ mod tests {
     /// every committed sample and fixture.
     #[test]
     fn the_mapped_database_answers_as_a_copy_of_it_did() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = ace_testkit::manifest_dir().join("../..");
         let mut files = Vec::new();
         for dir in [
             "samples/ace3",

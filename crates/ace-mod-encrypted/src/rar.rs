@@ -820,7 +820,7 @@ mod tests {
     use crate::testing::{later, words};
 
     fn fixture(name: &str) -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        ace_testkit::manifest_dir()
             .join("../../tools/ace3/dumps/fixtures/encrypted/rar")
             .join(name)
     }

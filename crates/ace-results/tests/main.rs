@@ -12,7 +12,10 @@ mod validation;
 /// name would never run.
 #[test]
 fn every_test_file_is_declared() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+    )
+    .join("tests");
     let declared = include_str!("main.rs");
     for entry in std::fs::read_dir(&dir).expect("the tests directory reads") {
         let path = entry.expect("a directory entry").path();

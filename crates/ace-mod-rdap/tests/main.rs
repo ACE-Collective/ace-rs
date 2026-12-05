@@ -11,7 +11,7 @@ mod reference;
 /// name would never run.
 #[test]
 fn every_test_file_is_declared() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let dir = ace_testkit::manifest_dir().join("tests");
     let declared = include_str!("main.rs");
     for entry in std::fs::read_dir(&dir).expect("the tests directory reads") {
         let path = entry.expect("a directory entry").path();

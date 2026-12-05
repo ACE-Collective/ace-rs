@@ -5,7 +5,6 @@
 //! dumps, in ace-pool's lease_api test. Every difference is listed in differences.md, next to this
 //! file.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use ace_mod_brocess::EmailConversationFrequencyAnalyzer;
@@ -18,10 +17,9 @@ use serde_json::{Value, json};
 
 /// The rows of differences.md under `module`'s heading.
 fn listed_for(module: &str) -> ListedDifferences {
-    let mut listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let mut listed =
+        ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+            .expect("differences.md reads");
     listed
         .rows
         .retain(|row| row.section.as_deref() == Some(module));
@@ -32,7 +30,7 @@ fn listed_for(module: &str) -> ListedDifferences {
 fn fixture_rows() -> Value {
     let fixture: Value = serde_json::from_str(
         &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
+            ace_testkit::manifest_dir()
                 .join("../../tools/ace3/dumps/fixtures/brocess/smtplog.json"),
         )
         .expect("the fixture reads"),
@@ -335,8 +333,7 @@ async fn the_email_logger_matches_the_reference_dumps_or_lists_each_difference()
             "file_type",
             ace_testkit::file_type_details("RFC 822 mail, ASCII text", "message/rfc822"),
         );
-    let fixtures =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures/email_logger");
+    let fixtures = ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/email_logger");
     let mut compared = Vec::new();
     let mut skipped = Vec::new();
     let dumps = Dump::all("email_logger").expect("the dumps read");
@@ -1036,10 +1033,8 @@ async fn the_attachment_and_link_modules_match_the_reference_dumps_or_lists_each
             ),
         ));
     }
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let mut listed = listed;
     listed.rows.retain(|row| {
         matches!(

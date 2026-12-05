@@ -512,10 +512,9 @@ mod tests {
             has_macros(b"plain text", &["XLM_Macrosheet_NonBin".to_owned()], &names)
                 .expect("scans")
         );
-        let data = std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../samples/ace-rs/office/xlm_biff8.xls"
-        ))
+        let data = std::fs::read(
+            ace_testkit::manifest_dir().join("../../samples/ace-rs/office/xlm_biff8.xls"),
+        )
         .expect("a sample");
         assert!(has_macros(&data, &[], &names).expect("scans"));
         assert!(matches!(

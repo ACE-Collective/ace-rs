@@ -604,8 +604,7 @@ async fn the_sandbox_modules_run_opencv_contained() {
         ace_sdk::Manifest::parser::<ace_mod_sandbox::OcrAnalyzer>(),
     ];
     let core = Core::start(manifests, &["qrcode", "ocr"], Duration::from_secs(30)).await;
-    let images = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/ace3/dumps/fixtures/images");
+    let images = ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/images");
     let blank = std::fs::read(images.join("blank.png")).expect("the fixture");
     let text = std::fs::read(images.join("text_small.png")).expect("the fixture");
     let (qr_root, qr_sha) = root_with_bytes(&core, "event", &blank, "blank.png").await;
@@ -666,7 +665,7 @@ async fn the_executable_modules_run_their_tools_as_the_task_user() {
     ];
     let modules: Vec<&str> = runs.iter().map(|(module, _)| *module).collect();
     let core = Core::start(manifests, &modules, Duration::from_secs(30)).await;
-    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let samples = ace_testkit::manifest_dir().join("../../samples");
     let mut roots = Vec::new();
     for (module, sample) in runs {
         let bytes = std::fs::read(samples.join(sample)).expect("the sample");
@@ -715,7 +714,7 @@ async fn the_macos_image_modules_run_their_tools_as_the_task_user() {
     ];
     let modules = ["dmg_analyzer", "cve_2021_30657_analyzer"];
     let core = Core::start(manifests, &modules, Duration::from_secs(30)).await;
-    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let samples = ace_testkit::manifest_dir().join("../../samples");
     let bytes = std::fs::read(samples.join("ace-rs/macos/script_app.dmg")).expect("the sample");
     let (root, sha256) = root_with_bytes(&core, "event", &bytes, "script_app.dmg").await;
     enqueue(&core, root, &sha256.to_hex(), "dmg_analyzer").await;
@@ -795,7 +794,7 @@ async fn the_pcap_modules_run_tshark_as_the_task_user() {
     ];
     let modules = ["pcap_analyzer", "pcap_files", "pcap_tls"];
     let core = Core::start(manifests, &modules, Duration::from_secs(30)).await;
-    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let samples = ace_testkit::manifest_dir().join("../../samples");
     let bytes = std::fs::read(samples.join("ace3/pcap/http_tls.pcapng")).expect("the sample");
     let (root, sha256) = root_with_bytes(&core, "event", &bytes, "http_tls.pcapng").await;
     enqueue(&core, root, &sha256.to_hex(), "pcap_analyzer").await;

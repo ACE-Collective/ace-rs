@@ -4,7 +4,6 @@
 //! the core answers for each subject (`ace_core::reads`'s tests and ace-pool's lease_api test call
 //! the core itself). Every difference is listed in differences.md, next to this file.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use ace_mod_snort::SnortSignatureAnalyzer;
@@ -19,8 +18,7 @@ use serde_json::json;
 /// with the last `sid:N;` and `rev:N;` in it.
 fn rule_in_fixture(sid: &str, rev: &str) -> Option<String> {
     let rules = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/ace3/dumps/fixtures/snort/snort.rules"),
+        ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/snort/snort.rules"),
     )
     .expect("the fixture reads");
     rules
@@ -34,10 +32,8 @@ fn rule_in_fixture(sid: &str, rev: &str) -> Option<String> {
 
 #[tokio::test]
 async fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let mut compared = Vec::new();
     let dumps = Dump::all("snort_signature_analysis_v1").expect("the dumps read");
     assert_eq!(dumps.len(), 5);

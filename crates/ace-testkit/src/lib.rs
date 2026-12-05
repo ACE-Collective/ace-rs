@@ -657,7 +657,8 @@ macro_rules! assert_outcome_snapshot {
     };
 }
 
-/// Checks that `crates/ace-gui/tests/fixtures/<name>.json` is this outcome's result, as JSON, so the
+/// Checks that `crates/ace-gui/tests/fixtures/<name>.json`, in the running test's workspace, is this
+/// outcome's result, as JSON, so the
 /// GUI's analysis views are drawn from what the module writes (PLAN.md 5.8 and 5.9). With
 /// `ACE_RS_WRITE_FIXTURES=1` it writes the fixture first. Panics unless the outcome is a result and
 /// the fixture matches it.
@@ -665,8 +666,8 @@ pub fn check_view_fixture<D: AnalysisType>(name: &str, outcome: &Outcome<D>) {
     let Outcome::Done(result) = outcome else {
         panic!("the view fixture {name} needs a result");
     };
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../ace-gui/tests/fixtures")
+    let path = workspace_dir()
+        .join("crates/ace-gui/tests/fixtures")
         .join(format!("{name}.json"));
     let written = serde_json::to_string_pretty(&result.to_raw().expect("serializes"))
         .expect("serializes")
@@ -705,9 +706,42 @@ pub fn bytes_read_by<T>(f: impl FnOnce() -> T) -> (T, u64) {
     (value, rchar() - before)
 }
 
-/// The repository's `samples/` directory.
+/// The directory of the crate whose test is running, read from `CARGO_MANIFEST_DIR` when the test
+/// runs, for finding its fixtures and the workspace's samples. `env!` would fix the path when the
+/// test compiled, and Cargo doesn't rebuild a test whose sources are older than its binary when
+/// only that path changed: a second checkout built into a target directory a first one used would
+/// read the first one's fixtures (#56). Cargo, nextest and llvm-cov set it for every test they run,
+/// so a test run another way fails here rather than read a stale path.
+pub fn manifest_dir() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .expect("CARGO_MANIFEST_DIR is set: run the test through cargo or nextest")
+}
+
+/// The root of the running test's workspace: the nearest directory at or above `manifest_dir()`
+/// whose `Cargo.toml` has a `[workspace]` table. Panics when there is none.
+pub fn workspace_dir() -> PathBuf {
+    let dir = manifest_dir();
+    workspace_of(&dir).unwrap_or_else(|| {
+        panic!(
+            "no Cargo.toml with [workspace] at or above {}",
+            dir.display()
+        )
+    })
+}
+
+fn workspace_of(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|dir| {
+            fs::read_to_string(dir.join("Cargo.toml"))
+                .is_ok_and(|toml| toml.lines().any(|line| line.trim() == "[workspace]"))
+        })
+        .map(Path::to_path_buf)
+}
+
+/// The `samples/` directory of the running test's workspace.
 pub fn samples_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples")
+    workspace_dir().join("samples")
 }
 
 /// Times `test` and the type step with and without it, printing each input's median and range over
@@ -816,12 +850,13 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Every file of the sample set, `samples/` with its git-ignored `local/` where this clone has it,
-/// and of the reference dumps' fixtures (`tools/ace3/dumps/fixtures`): what a test that a type test
+/// and of the reference dumps' fixtures (`tools/ace3/dumps/fixtures`), both in the running test's
+/// workspace: what a test that a type test
 /// is a superset of its module's own check walks.
 pub fn sample_and_fixture_files() -> Vec<PathBuf> {
     let mut files = files_under(&samples_dir());
     files.extend(files_under(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures"),
+        &workspace_dir().join("tools/ace3/dumps/fixtures"),
     ));
     files
 }
@@ -860,4 +895,70 @@ fn sample_entry(path: &str) -> Result<SampleEntry, HarnessError> {
 
 fn sha256_of(bytes: &[u8]) -> Sha256 {
     Sha256(sha2::Sha256::digest(bytes).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    /// No source in the workspace finds a file through `CARGO_MANIFEST_DIR` read with `env!` or
+    /// `option_env!`, which fix it when the crate compiles. Cargo doesn't rebuild a test when only
+    /// that path changed, so a second checkout sharing a target directory would read the first
+    /// one's fixtures (#56). A test reads it with `manifest_dir()`, or `std::env::var_os` in a
+    /// crate without ace-testkit. #42's test covers the build scripts.
+    #[test]
+    fn tests_find_their_files_when_they_run() {
+        let root = super::workspace_dir();
+        let files: Vec<PathBuf> = ["crates", "vendor", "tools"]
+            .iter()
+            .flat_map(|dir| super::files_under(&root.join(dir)))
+            .filter(|file| file.extension().is_some_and(|ext| ext == "rs"))
+            .collect();
+        assert!(
+            files.iter().any(|f| f.ends_with("ace-testkit/src/lib.rs")),
+            "found no sources under {}",
+            root.display()
+        );
+        // split, so this file doesn't match itself
+        let needle = concat!("env", "!(\"CARGO_MANIFEST_DIR\")");
+        let mut offending = Vec::new();
+        for file in &files {
+            let source = std::fs::read_to_string(file).expect("reading a source file");
+            for (at, _) in source.match_indices(needle) {
+                let line_start = source[..at].rfind('\n').map_or(0, |i| i + 1);
+                let line = source[..at].matches('\n').count() + 1;
+                if source[line_start..at].trim_start().starts_with("//") {
+                    continue;
+                }
+                offending.push(format!("{}:{line}", file.display()));
+            }
+        }
+        assert!(
+            offending.is_empty(),
+            "these read CARGO_MANIFEST_DIR as compiled, not as the test runs; use \
+             ace_testkit::manifest_dir():\n{}",
+            offending.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_workspace_is_found_from_a_crate_and_below_it() {
+        let crate_dir = super::manifest_dir();
+        let root = crate_dir
+            .parent()
+            .and_then(Path::parent)
+            .expect("crates/ace-testkit has a grandparent");
+        assert_eq!(super::workspace_dir(), root);
+        assert_eq!(
+            super::workspace_of(&crate_dir.join("src")).as_deref(),
+            Some(root)
+        );
+        assert!(root.join("samples/manifest.json").is_file());
+    }
+
+    #[test]
+    fn a_directory_outside_any_workspace_has_none() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        assert_eq!(super::workspace_of(dir.path()), None);
+    }
 }

@@ -8,7 +8,7 @@ use ace_sdk::Outcome;
 use ace_testkit::{Harness, file_type_details};
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures")
 }
 
 fn urls(outcome: &Outcome<ace_results::types::url_extraction::UrlExtractionAnalysis>) -> &[String] {

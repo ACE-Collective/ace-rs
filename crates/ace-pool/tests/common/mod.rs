@@ -3,7 +3,6 @@
 
 #![allow(dead_code)]
 
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -231,7 +230,7 @@ impl Core {
         let mut tx = db.begin().await.expect("begins");
         tree::create_root(&mut tx, &root).await.expect("creates");
         tx.commit().await.expect("commits");
-        let local = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let local = ace_testkit::manifest_dir()
             .join("../../samples")
             .join(sample);
         let put = self

@@ -33,7 +33,7 @@ use serde_json::{Value as Json, json};
 use super::*;
 
 fn tools() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/hunts")
+    ace_testkit::manifest_dir().join("../../tools/ace3/hunts")
 }
 
 /// The cases' hunts, copied with `$QUERIES` pointing at their query files, as ace3's run did.

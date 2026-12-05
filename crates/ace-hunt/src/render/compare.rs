@@ -424,13 +424,16 @@ pub fn signature_hunt(
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use super::*;
     use crate::normal::{classify, diff, parse_rows};
 
     fn hunts_dir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/hunts")
+        std::path::PathBuf::from(
+            std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+        )
+        .join("../../tools/ace3/hunts")
     }
 
     /// The Done check's half that runs anywhere: the templates written for the comparison, each

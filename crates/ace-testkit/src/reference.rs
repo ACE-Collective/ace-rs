@@ -50,9 +50,9 @@ pub use ace_results::differences::{
     Difference, Listed, ListedDifferences, diff, glob, path_matches,
 };
 
-/// `tools/ace3/dumps/reference`.
+/// `tools/ace3/dumps/reference` in the running test's workspace.
 pub fn dumps_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/reference")
+    crate::workspace_dir().join("tools/ace3/dumps/reference")
 }
 
 /// One reference dump.

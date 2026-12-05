@@ -815,8 +815,8 @@ mod runner {
     #[tokio::test]
     async fn tesseract_and_zbarimg_run_their_threads_under_the_runner() {
         let dirs = Dirs::new();
-        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../samples/ace3/pdf/sample_pdf_with_qr_code.pdf");
+        let sample =
+            ace_testkit::manifest_dir().join("../../samples/ace3/pdf/sample_pdf_with_qr_code.pdf");
         fs::copy(&sample, dirs.task().join("input.pdf")).unwrap();
         let input = dirs.task().join("input.pdf");
         let render = exec(
@@ -900,7 +900,7 @@ mod runner {
     /// the same under the runner as plain, but for the copy's own times.
     #[tokio::test]
     async fn exiftool_reads_what_it_reads_plain() {
-        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+        let samples = ace_testkit::manifest_dir().join("../../samples");
         for sample in [
             "ace3/office/doc.docx",
             "ace3/office/demo.odt",
@@ -935,13 +935,13 @@ mod runner {
     // ---- PLAN.md 7.5 batch 11: the executable tools ----
 
     fn samples() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples")
+        ace_testkit::manifest_dir().join("../../samples")
     }
 
     /// ace3's .NET sample, an Obfuscar-protected assembly, which ace3's tests keep hex-encoded as
     /// tools/ace3/dumps/fixtures/executables does, written into the task's directory.
     fn dotnet_sample(dirs: &Dirs) -> PathBuf {
-        let hex = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        let hex = fs::read_to_string(ace_testkit::manifest_dir().join(
             "../../tools/ace3/dumps/fixtures/executables/6346eea9dff4eac53113fc2ba3b8a497.hex",
         ))
         .unwrap();

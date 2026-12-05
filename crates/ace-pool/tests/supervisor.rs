@@ -630,7 +630,9 @@ async fn xlm_and_pcode_finish_in_contained_task_processes() {
         ("ace-rs/office/xlm_xlsb.xlsb", "xlmdeobfuscator", 2),
         ("ace3/office/receipt_687790.doc", "pcodedmp", 1),
     ] {
-        let path = format!("{}/../../samples/{sample}", env!("CARGO_MANIFEST_DIR"));
+        let path = ace_testkit::manifest_dir()
+            .join("../../samples")
+            .join(sample);
         let bytes = std::fs::read(path).expect("a sample");
         let name = sample.rsplit('/').next().expect("a name");
         let (root, _) = root_with_bytes(&core, "file", &bytes, name).await;
@@ -1520,13 +1522,10 @@ async fn url_extraction_runs_contained() {
         Duration::from_secs(120),
     )
     .await;
-    let fixtures = format!(
-        "{}/../../tools/ace3/dumps/fixtures/urls",
-        env!("CARGO_MANIFEST_DIR")
-    );
+    let fixtures = ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/urls");
     let mut pool = supervisor(&core, &[]);
     for (name, urls) in [("page.html", 10), ("chat_log.txt", 6)] {
-        let bytes = std::fs::read(format!("{fixtures}/{name}")).expect("a fixture");
+        let bytes = std::fs::read(fixtures.join(name)).expect("a fixture");
         let (root, _) = root_with_file(&core, "file", &bytes, name, &["extract_urls"]).await;
         let (state, error, seconds) = last_task_state(&core, root, "url_extraction").await;
         assert_eq!(state, "done", "{name}: {error:?}");
@@ -1616,10 +1615,8 @@ async fn measure_file_identity() {
         _ => {}
     }
     let directives: &[&str] = if module == "dhash" { &["dhash"] } else { &[] };
-    let settings = serde_json::json!({"dhash": {"source_dir": format!(
-        "{}/../../tools/ace3/dumps/fixtures/dhash/analyst_data/dhash",
-        env!("CARGO_MANIFEST_DIR")
-    )}})
+    let settings = serde_json::json!({"dhash": {"source_dir": ace_testkit::manifest_dir()
+        .join("../../tools/ace3/dumps/fixtures/dhash/analyst_data/dhash")}})
     .to_string();
     let names: Vec<&str> = manifests.iter().map(|m| m.name).collect();
     let core = Core::start(manifests.clone(), &names, Duration::from_secs(600)).await;
@@ -1673,7 +1670,9 @@ async fn html_modules_finish_in_contained_task_processes() {
         ("ace-rs/web/scripts.html", "html_js_extraction"),
         ("ace-rs/web/session.har", "har_extraction"),
     ] {
-        let path = format!("{}/../../samples/{sample}", env!("CARGO_MANIFEST_DIR"));
+        let path = ace_testkit::manifest_dir()
+            .join("../../samples")
+            .join(sample);
         let bytes = std::fs::read(path).expect("a sample");
         let name = sample.rsplit('/').next().expect("a name");
         let (root, _) = root_with_bytes(&core, "file", &bytes, name).await;

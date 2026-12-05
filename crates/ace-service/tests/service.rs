@@ -1520,10 +1520,7 @@ fn write_functions() -> BTreeSet<String> {
         regex::Regex::new(r"\bfn\s+(\w+)|\bgate\s*\.\s*write(?:_own)?\s*\(\s*&?\w+\s*,\s*([^,]*),")
             .expect("a valid pattern");
     let mut files = Vec::new();
-    rust_files(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
+    rust_files(&ace_testkit::manifest_dir().join("src"), &mut files);
     let mut functions = BTreeSet::new();
     for file in files {
         let source = std::fs::read_to_string(&file).expect("reads the source");
@@ -7416,7 +7413,7 @@ async fn logout_records_its_row(db: &Db) -> String {
 #[test]
 fn only_a_person_s_own_writes_skip_the_permission_check() {
     let source = |file: &str| {
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file))
+        std::fs::read_to_string(ace_testkit::manifest_dir().join("src").join(file))
             .expect("reads the source")
     };
     let calls = regex::Regex::new(r#"\.write_own\(\s*&?\w+\s*,\s*"(\w+)""#).expect("a pattern");
@@ -8285,9 +8282,8 @@ async fn a_profile_is_checked() {
 /// The catalog lists every permission this crate checks, so a router that brings one has to add it.
 #[test]
 fn the_catalog_lists_every_permission_checked() {
-    let source =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/permission.rs"))
-            .expect("reads the source");
+    let source = std::fs::read_to_string(ace_testkit::manifest_dir().join("src/permission.rs"))
+        .expect("reads the source");
     let known =
         regex::Regex::new(r#"PermissionName::known\("(\w+)", "(\w+)"\)"#).expect("a pattern");
     let checked: BTreeSet<String> = known
@@ -8297,7 +8293,7 @@ fn the_catalog_lists_every_permission_checked() {
     let listed: BTreeSet<String> = CATALOG.iter().map(|entry| entry.name.to_string()).collect();
     assert_eq!(listed.len(), CATALOG.len(), "each once");
     assert_eq!(listed, checked);
-    let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut directories = vec![ace_testkit::manifest_dir().join("src")];
     while let Some(directory) = directories.pop() {
         for entry in std::fs::read_dir(&directory).expect("reads the source") {
             let path = entry.expect("reads the source").path();
@@ -13677,7 +13673,7 @@ async fn sqlx_count(db: &Db, query: &'static str) -> i64 {
 /// Their tests go in their test binaries.
 #[test]
 fn no_library_test_module_hides_where_library_tests_are_off() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let crates = ace_testkit::manifest_dir().join("..");
     for name in ["ace-service", "ace-api", "ace-gui"] {
         let manifest = std::fs::read_to_string(crates.join(name).join("Cargo.toml"))
             .expect("reads the manifest");

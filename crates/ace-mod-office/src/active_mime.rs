@@ -212,7 +212,7 @@ mod tests {
     /// `ActiveMime`; a file with no type, after a failed type step, gets the module's own test.
     #[test]
     fn only_an_active_mime_file_is_taken() {
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let fixture = ace_testkit::manifest_dir()
             .join("../../tools/ace3/dumps/fixtures/office/activemime/ole.mso");
         let doc = std::fs::read(fixture).unwrap();
         let typed = ace_testkit::Harness::<ActiveMimeAnalyzer>::new()

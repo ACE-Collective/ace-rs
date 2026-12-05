@@ -2442,7 +2442,7 @@ async fn feed_server(tls: bool) -> (String, Arc<std::sync::Mutex<Feeds>>, Option
 
 fn nrd_fixture(name: &str) -> Vec<u8> {
     std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        ace_testkit::manifest_dir()
             .join("../../tools/ace3/dumps/fixtures/nrd/lists")
             .join(name),
     )

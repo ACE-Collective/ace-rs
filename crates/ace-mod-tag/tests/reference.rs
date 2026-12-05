@@ -6,7 +6,6 @@
 //! `observable_detection` list's entries, and the CSV is the site tagger's setting. Every difference
 //! is listed in differences.md, next to this file.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use ace_mod_tag::detection::DETECTION_LIST;
@@ -23,14 +22,14 @@ use serde_json::{Value, json};
 const TAG_FILE: &str = "ace3/pcap/sslkeylog.txt";
 
 fn fixture(name: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = ace_testkit::manifest_dir()
         .join("../../tools/ace3/dumps/fixtures/tag")
         .join(name);
     serde_json::from_str(&std::fs::read_to_string(&path).expect("the fixture reads")).expect("JSON")
 }
 
 fn listed() -> ListedDifferences {
-    ListedDifferences::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"))
+    ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
         .expect("differences.md reads")
 }
 
@@ -214,8 +213,7 @@ async fn a_core_that_can_t_answer_fails_user_defined_tagging_as_unavailable() {
 #[test]
 fn site_tagger_matches_the_reference_dumps_or_lists_each_difference() {
     let csv = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/ace3/dumps/fixtures/tag/site_tags.csv"),
+        ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/tag/site_tags.csv"),
     )
     .expect("the CSV reads");
     let mut compared = Vec::new();

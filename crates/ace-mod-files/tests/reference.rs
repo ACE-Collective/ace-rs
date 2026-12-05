@@ -2,7 +2,7 @@
 //! `tools/ace3/dumps/fixtures/files`. Every difference is listed and explained in
 //! differences.md, next to this file.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ace_mod_files::file_type::as_ace3;
 use ace_mod_files::{
@@ -14,7 +14,7 @@ use ace_testkit::Harness;
 use ace_testkit::reference::{Difference, Dump, ListedDifferences, diff, normal_form};
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures/files")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/files")
 }
 
 /// The file a dump analyzed and its alert path: a fixture, labelled
@@ -140,10 +140,8 @@ fn compare_with<M: Parser>(
 
 #[test]
 fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let mut compared = compare_file_type();
     compared.extend(compare::<FileHashAnalyzer>(
         "file_hash_analyzer",

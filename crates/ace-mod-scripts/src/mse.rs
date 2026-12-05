@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn twice_encoded_output_is_decoded_again() {
         let twice = std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            ace_testkit::manifest_dir()
                 .join("../../tools/ace3/dumps/fixtures/scripts/mse/twice.vbe"),
         )
         .expect("the fixture");

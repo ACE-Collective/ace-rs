@@ -56,7 +56,6 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ace_core::eligibility::Catalog;
@@ -921,10 +920,9 @@ fn datastar_name() -> String {
 /// Datastar's bytes are the release `vendor/README.md` records, by its hash.
 #[tokio::test]
 async fn assets_are_embedded_hashed_and_cached() {
-    let readme = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/README.md"),
-    )
-    .expect("reads the README");
+    let readme =
+        std::fs::read_to_string(ace_testkit::manifest_dir().join("../../vendor/README.md"))
+            .expect("reads the README");
     let section = readme
         .split("## datastar")
         .nth(1)
@@ -1067,7 +1065,7 @@ fn inline_free(html: &str) -> bool {
 /// test, which is where that's decided.
 #[test]
 fn every_template_escapes_html() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = ace_testkit::manifest_dir();
     assert!(!root.join("askama.toml").exists());
     assert!(!root.join("../../askama.toml").exists());
     let mut templates = Vec::new();
@@ -2470,8 +2468,7 @@ async fn splunk_alert(stack: &Stack) -> (uuid::Uuid, ace_core::tree::ObservableI
         .expect("an alert");
     let fixture: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/splunk_proxy_domain_lookup.json"),
+            ace_testkit::manifest_dir().join("tests/fixtures/splunk_proxy_domain_lookup.json"),
         )
         .expect("the fixture reads"),
     )
@@ -2524,7 +2521,7 @@ async fn the_alert_page_draws_the_tree_from_postgres_with_ace3_s_display_types()
 
     // Every IP observable ace3's dump labels, labelled the same, and none of them without.
     let dump: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        &std::fs::read_to_string(ace_testkit::manifest_dir().join(
             "../../tools/ace3/dumps/reference/proxy_domain_lookup/fqdn_www.example.com.json",
         ))
         .expect("ace3's dump reads"),
@@ -3295,7 +3292,7 @@ async fn a_section_pin_sets_how_it_starts() {
 
 /// A module's result, as its own test wrote it (`ace_testkit::check_view_fixture`).
 fn view_fixture(name: &str) -> ace_results::ResultEnvelope<serde_json::Value> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{name}.json"));
+    let path = ace_testkit::manifest_dir().join(format!("tests/fixtures/{name}.json"));
     let text =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{} reads: {e}", path.display()));
     serde_json::from_str(&text).expect("a result envelope")
@@ -4360,10 +4357,9 @@ async fn the_graph_page_loads_vis_and_its_script_with_the_nonce() {
     );
 
     // vis.js is the release the README records, served as the other assets are.
-    let readme = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/README.md"),
-    )
-    .expect("reads the README");
+    let readme =
+        std::fs::read_to_string(ace_testkit::manifest_dir().join("../../vendor/README.md"))
+            .expect("reads the README");
     let recorded = readme
         .split("## vis")
         .nth(1)
@@ -18880,9 +18876,7 @@ fn guide_references(set: &GuideSet, slug: &str) -> GuideReferences {
 /// A name that starts with a dot isn't a guide or an image: macOS's Finder leaves a `.DS_Store` in a
 /// directory someone opened, which git ignores.
 fn help_files(path: &str) -> BTreeSet<String> {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("help")
-        .join(path);
+    let directory = ace_testkit::manifest_dir().join("help").join(path);
     let entries = match std::fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return BTreeSet::new(),

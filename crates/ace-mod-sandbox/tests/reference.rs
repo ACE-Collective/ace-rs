@@ -8,7 +8,7 @@
 //! plain processes (`ace_sdk::tools::LocalRunner`), the dev image's, which are the sandbox image's at
 //! ace3's versions. Every difference is listed and explained in differences.md, next to this file.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ace_mod_pdf::PdfLinkTextAnalyzer;
 use ace_mod_sandbox::qrcode::QRCODE_FILTER;
@@ -23,7 +23,7 @@ use ace_testkit::Harness;
 use ace_testkit::reference::{Difference, Dump, ListedDifferences, diff, normal_form};
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures")
 }
 
 /// The file a dump analyzed: a fixture, labelled `fixtures/images/<name>...`, or a sample.
@@ -186,10 +186,8 @@ fn pdf_link_text_settings(dump: &Dump) -> serde_json::Value {
 
 #[test]
 fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let qr = "ace3/pdf/sample_pdf_with_qr_code.pdf";
     let mut compared = compare::<PdfTextAnalyzer>(
         "pdftotext",

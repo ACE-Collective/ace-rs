@@ -4,8 +4,6 @@
 //! The HTTP endpoint, its key and who is recorded are `ace-api`'s and `ace-service`'s tests. The
 //! lease API's server answers the stack's healthcheck (2.29).
 
-use std::path::Path;
-
 use ace_core::api::{Api, ApiConfig, PoolAccess};
 use ace_core::bucket::{ALERT_FILES, Bucket, BucketSettings};
 use ace_core::db::Isolation;
@@ -109,7 +107,7 @@ async fn roots(stack: &Stack) -> i64 {
 
 fn sample(name: &str) -> Vec<u8> {
     std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        ace_testkit::manifest_dir()
             .join("../../samples/ace3")
             .join(name),
     )

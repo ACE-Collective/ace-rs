@@ -353,7 +353,10 @@ mod tests {
 
     /// tools/ace3/hunts, beside this crate.
     fn hunts_dir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/hunts")
+        std::path::PathBuf::from(
+            std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+        )
+        .join("../../tools/ace3/hunts")
     }
 
     /// The Done check's half that runs anywhere: the hunts written for the comparison, each of

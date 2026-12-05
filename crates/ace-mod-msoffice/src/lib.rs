@@ -526,7 +526,7 @@ mod tests {
     #[test]
     fn only_an_ole_file_is_taken() {
         let harness = harness().with_typer(typed);
-        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+        let samples = ace_testkit::manifest_dir().join("../../samples");
         // a plain OOXML zip is never encrypted
         let docx = harness
             .file("doc.docx", samples.join("ace3/office/doc.docx"), &[])

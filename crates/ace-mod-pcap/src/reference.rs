@@ -11,7 +11,6 @@
 //! pcap_analyzer stored, as the core gives them.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use ace_results::types::pcap::PcapAnalysis;
 use ace_results::{AnalysisType, ObservableKind};
@@ -237,10 +236,8 @@ fn compare_keylog() -> Vec<(String, Vec<Difference>)> {
 
 #[test]
 fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let mut compared = compare_analyzer();
     compared.extend(compare_category::<PcapDns>(Some((
         "ace3/pcap/network.pcap",

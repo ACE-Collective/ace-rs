@@ -288,8 +288,7 @@ mod tests {
     /// an HTML page, an email's HTML body, and the combined file the email module wrote.
     #[test]
     fn the_test_holds_on_every_file_with_a_result() {
-        let trees = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/ace3/trees/reference");
+        let trees = ace_testkit::manifest_dir().join("../../tools/ace3/trees/reference");
         let mut wanted = std::collections::BTreeMap::new();
         for tree in ace_testkit::files_under(&trees)
             .into_iter()

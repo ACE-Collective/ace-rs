@@ -26,16 +26,12 @@ use serde_json::{Value, json};
 const FIXED_JOB: &str = "00000000-0000-4000-8000-000000000000";
 
 fn listed(name: &str) -> ListedDifferences {
-    ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join(name),
-    )
-    .expect("the differences read")
+    ListedDifferences::load(&ace_testkit::manifest_dir().join("tests").join(name))
+        .expect("the differences read")
 }
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures/scanners")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/scanners")
 }
 
 /// The files the managers write beside the scanner's: what the scanner pool brings back instead as

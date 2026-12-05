@@ -18,10 +18,8 @@ use common::{SPLUNKD, proxy_domain_lookup, run_through_delays};
 
 #[tokio::test]
 async fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let mut compared = Vec::new();
     let dumps = Dump::all("proxy_domain_lookup").expect("the dumps read");
     assert_eq!(
@@ -88,7 +86,7 @@ async fn matches_the_reference_dumps_or_lists_each_difference() {
 fn clicker_settings(base_url: &str) -> serde_json::Value {
     json!({
         "splunk": common::instance(base_url),
-        "config_path": Path::new(env!("CARGO_MANIFEST_DIR"))
+        "config_path": ace_testkit::manifest_dir()
             .join("../../tools/ace3/dumps/fixtures/clicker/clicker_detection.yaml"),
     })
 }
@@ -123,10 +121,9 @@ fn clicker_anchor(http: &Path) -> chrono::DateTime<chrono::Utc> {
 #[tokio::test]
 async fn the_clicker_module_matches_the_reference_dumps_or_lists_each_difference() {
     use ace_mod_splunk::ClickerDetection;
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clicker_differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed =
+        ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/clicker_differences.md"))
+            .expect("differences.md reads");
     let mut compared = Vec::new();
     let dumps = Dump::all("clicker_detection_splunk").expect("the dumps read");
     assert_eq!(dumps.len(), 7);

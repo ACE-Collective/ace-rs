@@ -635,13 +635,15 @@ fn set_order(keys: &[(u32, u32)]) -> Vec<(u32, u32)> {
 mod tests {
     use super::*;
 
-    const SAMPLE: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../samples/ace-rs/office/xlm_biff8.xls"
-    );
+    fn sample() -> std::path::PathBuf {
+        std::path::PathBuf::from(
+            std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+        )
+        .join("../../samples/ace-rs/office/xlm_biff8.xls")
+    }
 
     fn open_sample() -> Book {
-        let data = std::fs::read(SAMPLE).expect("sample");
+        let data = std::fs::read(sample()).expect("sample");
         let mut log = String::new();
         Book::open(&data, &mut log, &|| false).expect("opens")
     }
@@ -684,7 +686,7 @@ mod tests {
 
     #[test]
     fn expired_stops_with_pass_timeout() {
-        let data = std::fs::read(SAMPLE).expect("sample");
+        let data = std::fs::read(sample()).expect("sample");
         let mut log = String::new();
         let e = Book::open(&data, &mut log, &|| true)
             .err()

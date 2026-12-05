@@ -23,7 +23,7 @@ use ace_testkit::reference::{Difference, Dump, ListedDifferences, diff, normal_f
 use serde_json::{Value, json};
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures/values")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/values")
 }
 
 /// The dump's observable, with its directives and relationships.
@@ -172,10 +172,8 @@ async fn compare_protected() -> Compared {
 
 #[tokio::test]
 async fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let none = |_: &Dump| Value::Null;
     let mut compared = compare::<CommandLineAnalyzer>(
         "command_line_analyzer",

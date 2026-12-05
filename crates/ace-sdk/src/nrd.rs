@@ -322,8 +322,8 @@ mod tests {
     use serde_json::Value;
 
     fn reference() -> Value {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/ace3/dumps/reference/nrd/reference.json");
+        let path =
+            ace_testkit::manifest_dir().join("../../tools/ace3/dumps/reference/nrd/reference.json");
         serde_json::from_str(&std::fs::read_to_string(path).expect("the reference reads"))
             .expect("JSON")
     }

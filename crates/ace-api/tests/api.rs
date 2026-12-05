@@ -6126,7 +6126,10 @@ async fn every_documented_status_is_tested() {
 /// `openapi.json` is what utoipa derives. `ACE_RS_WRITE_OPENAPI=1 cargo test -p ace-api` writes it.
 #[tokio::test]
 async fn the_committed_document_is_current() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("openapi.json");
+    let path = std::path::PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+    )
+    .join("openapi.json");
     let derived = ace_api::openapi_json();
     if std::env::var_os("ACE_RS_WRITE_OPENAPI").is_some() {
         std::fs::write(&path, &derived).expect("writes the document");
@@ -6139,7 +6142,10 @@ async fn the_committed_document_is_current() {
     );
 
     // the AI investigation API's listener has a document of its own (PLAN.md 7.15)
-    let ai_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("openapi-ai.json");
+    let ai_path = std::path::PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+    )
+    .join("openapi-ai.json");
     let ai_derived = ace_api::ai_openapi_json();
     if std::env::var_os("ACE_RS_WRITE_OPENAPI").is_some() {
         std::fs::write(&ai_path, &ai_derived).expect("writes the document");

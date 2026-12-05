@@ -3,7 +3,7 @@
 //! `tools/samples/make-office-containers` writes, and the samples the modules take. Every
 //! difference is listed and explained in differences.md, next to this file.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ace_mod_office::{
     ActiveMimeAnalyzer, ExtractedOleAnalyzer, HiddenMimeAnalyzer, OfficeParserAnalyzer,
@@ -16,7 +16,7 @@ use ace_testkit::reference::{Difference, Dump, ListedDifferences, diff, normal_f
 use serde_json::{Value, json};
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures/office")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/office")
 }
 
 /// The file a dump analyzed: a fixture, labelled `fixtures/office/<folder>/<name>...`, or a sample.
@@ -112,10 +112,8 @@ fn compare<M: Parser>(
 
 #[test]
 fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let mut compared = compare::<OneNoteAnalyzer>(
         "onenote_extraction",
         "OneNoteFileAnalysis",

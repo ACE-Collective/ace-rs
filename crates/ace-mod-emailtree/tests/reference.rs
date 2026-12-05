@@ -4,8 +4,6 @@
 //! the email, which ace-rs's email module makes from the same file, as the core sends a module that
 //! depends on it. Every difference is listed and explained in differences.md, next to this file.
 
-use std::path::Path;
-
 use ace_mod_email::EmailAnalyzer;
 use ace_mod_emailtree::{LureUrlAnalyzer, MailboxEmailAnalyzer};
 use ace_results::AnalysisType;
@@ -16,7 +14,7 @@ use ace_testkit::reference::{Difference, Dump, ListedDifferences, diff};
 use serde_json::{Value, json};
 
 fn listed() -> ListedDifferences {
-    ListedDifferences::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"))
+    ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
         .expect("differences.md reads")
 }
 

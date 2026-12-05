@@ -5,7 +5,7 @@
 //! ones ace3 made, and every difference in the results is listed in differences.md, next to this
 //! file. The TLS tests follow.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ace_mod_user::UserAnalyzer;
 use ace_results::ObservableKind;
@@ -16,8 +16,7 @@ use ace_testkit::{Harness, HarnessError};
 use serde_json::{Value, json};
 
 fn directory() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/ace3/dumps/fixtures/ldap/directory.json")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/ldap/directory.json")
 }
 
 fn settings(server: &str) -> Value {
@@ -42,10 +41,8 @@ fn user_searches(searches: &[Value]) -> Vec<Value> {
 
 #[tokio::test]
 async fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let mut compared = Vec::new();
     let dumps: Vec<Dump> = Dump::all("user_analyzer")
         .expect("the dumps read")

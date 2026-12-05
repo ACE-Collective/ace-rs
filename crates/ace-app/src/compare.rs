@@ -1860,8 +1860,7 @@ mod tests {
 
     #[test]
     fn the_real_list_reads() {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/trees/differences.md");
+        let path = ace_testkit::manifest_dir().join("../../tools/ace3/trees/differences.md");
         let rows =
             Rows::new(ListedDifferences::load(&path).expect("reads")).expect("its conditions read");
         // since 7.5 batch 10 no module ace3's trees run is missing here, so nothing is unported

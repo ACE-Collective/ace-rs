@@ -578,7 +578,7 @@ mod tests {
     fn the_config_hash_is_ace3_s() {
         let reference: Value = serde_json::from_str(
             &std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                ace_testkit::manifest_dir()
                     .join("../../tools/ace3/dumps/reference/nrd/reference.json"),
             )
             .expect("reads"),

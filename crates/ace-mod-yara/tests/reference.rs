@@ -3,7 +3,7 @@
 //! untagged, and tagged type=email.headers. Every difference is listed and explained in
 //! differences.md, next to this file.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ace_mod_yara::YaraScanner;
 use ace_sdk::Outcome;
@@ -12,7 +12,7 @@ use ace_testkit::{Harness, samples_dir};
 use serde_json::json;
 
 fn rules() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ace3/dumps/fixtures/yara")
+    ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/yara")
 }
 
 fn harness() -> Harness<YaraScanner> {
@@ -62,10 +62,8 @@ fn the_fixture_rule_matches_only_with_the_right_meta_tag() {
 
 #[test]
 fn matches_the_reference_dumps_or_lists_each_difference() {
-    let listed = ListedDifferences::load(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differences.md"),
-    )
-    .expect("differences.md reads");
+    let listed = ListedDifferences::load(&ace_testkit::manifest_dir().join("tests/differences.md"))
+        .expect("differences.md reads");
     let harness = harness();
     let mut compared = Vec::new();
     let dumps = Dump::all("yara_scanner_v3_4").expect("the dumps read");
