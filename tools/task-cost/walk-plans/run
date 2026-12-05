@@ -1,0 +1,80 @@
+#!/bin/sh
+# The recursive walks' plans, a base commit's SQL and the working tree's (issue #36,
+# docs/measurements/task-cost.md, *The recursive walks fenced (#36)*), on the dev stack's PostgreSQL.
+#
+#   make e2e PREBUILT=1 ARGS="--only compare --keep"       the e2e stack's roots to copy
+#   tools/task-cost/walk-plans/run --bases v0.7.8-g94      build the bases from it, then measure
+#   tools/task-cost/walk-plans/run v0.7.8-g94              measure again on the bases kept
+#
+# --bases makes two databases. walk_plans_base is the tests' newest migrated template with the e2e
+# stack's analysis and queue rows copied in, autovacuum off on the four walked tables, then analyzed.
+# walk_plans_base90 is a copy cut to 90 roots (the three source roots and the first 87 others by id)
+# and analyzed, so the statistics list every root.
+#
+# Each build then copies a base into walk_plans_run, and measure.sql adds the copies and measures
+# there: *one*, the largest root copied once, and *ten*, copied ten times into one tree, on each base.
+# BUILDS (3) builds of each, RUNS (5) runs after a warm-up in each cell. The results, one row a run, go
+# to target/task-cost/walk-plans/results.txt, each scenario's first-run plans beside it, and table.py
+# prints the tables. Drop the three databases afterwards; nothing else is changed.
+set -e
+cd "$(dirname "$0")/../../.."
+H=tools/task-cost/walk-plans
+OUT=target/task-cost/walk-plans
+psql() { docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$@"' psql "$@"; }
+
+if [ "$1" = --bases ]; then bases=1; shift; fi
+[ $# -eq 1 ] || { echo "usage: $0 [--bases] <base rev>" >&2; exit 2; }
+rev=$1
+git rev-parse --verify -q "$rev^{commit}" >/dev/null || { echo "no commit $rev" >&2; exit 2; }
+
+if [ -n "$bases" ]; then
+  T=$(psql -d postgres -X -At -c "SELECT datname FROM pg_database WHERE datname LIKE 'ace_rs_template_%' ORDER BY datname DESC LIMIT 1")
+  [ -n "$T" ] || { echo "no migrated test template: run the ace-core tests once" >&2; exit 1; }
+  psql -d postgres -X -q -c "DROP DATABASE IF EXISTS walk_plans_base" -c "CREATE DATABASE walk_plans_base TEMPLATE $T"
+  { echo "SET session_replication_role = replica;"
+    docker compose -p ace-rs-e2e -f compose.yaml --profile e2e exec -T postgres \
+      sh -c 'pg_dump -U "$POSTGRES_USER" --data-only -n analysis -n queue "$POSTGRES_DB"' |
+      grep -v '^SET session_replication_role'
+  } | psql -d walk_plans_base -X -q -v ON_ERROR_STOP=1 >/dev/null
+  for t in analysis.observables analysis.results analysis.result_additions queue.tasks; do
+    psql -d walk_plans_base -X -q -c "ALTER TABLE $t SET (autovacuum_enabled = false)"
+  done
+  psql -d walk_plans_base -X -q -c "VACUUM ANALYZE"
+fi
+
+# the source roots: the largest, the largest with an email result, the largest with a YARA result
+largest() {
+  psql -d walk_plans_base -X -At -c "SELECT root_id FROM analysis.observables
+    WHERE $1 GROUP BY root_id ORDER BY count(*) DESC, root_id LIMIT 1"
+}
+SRC=$(largest true)
+ESRC=$(largest "root_id IN (SELECT root_id FROM analysis.results WHERE analysis_type = 'email_analysis')")
+YRSRC=$(largest "root_id IN (SELECT root_id FROM analysis.results WHERE analysis_type = 'yara_scan_results')")
+[ -n "$SRC" ] && [ -n "$ESRC" ] && [ -n "$YRSRC" ] || { echo "walk_plans_base lacks a source root" >&2; exit 1; }
+
+if [ -n "$bases" ]; then
+  psql -d postgres -X -q -c "DROP DATABASE IF EXISTS walk_plans_base90" -c "CREATE DATABASE walk_plans_base90 TEMPLATE walk_plans_base"
+  psql -d walk_plans_base90 -X -q -v ON_ERROR_STOP=1 \
+    -c "DELETE FROM analysis.roots WHERE id NOT IN ('$SRC', '$ESRC', '$YRSRC') AND id NOT IN (
+          SELECT id FROM analysis.roots WHERE id NOT IN ('$SRC', '$ESRC', '$YRSRC') ORDER BY id LIMIT 87)" \
+    -c "VACUUM ANALYZE"
+fi
+
+mkdir -p "$OUT"
+: > "$OUT/results.txt"
+for build in $(seq 1 "${BUILDS:-3}"); do
+  for scenario in one:1:walk_plans_base ten:10:walk_plans_base one90:1:walk_plans_base90 ten90:10:walk_plans_base90; do
+    label=${scenario%%:*}; rest=${scenario#*:}; copies=${rest%%:*}; base=${rest#*:}
+    echo "build $build, $label" >&2
+    psql -d postgres -X -q -c "DROP DATABASE IF EXISTS walk_plans_run" -c "CREATE DATABASE walk_plans_run TEMPLATE $base" >/dev/null
+    { python3 $H/prepare.py "$rev"; cat $H/measure.sql; } |
+      psql -d walk_plans_run -X -q -v src="$SRC" -v esrc="$ESRC" -v yrsrc="$YRSRC" \
+        -v copies="$copies" -v label="$label" -v runs="${RUNS:-5}" -f - > "$OUT/sizes-$label-$build.txt"
+    psql -d walk_plans_run -X -At -F '|' -c "SELECT $build, label, stats, mode, stmt, ver, run, rows_read,
+        buffers, exec_ms, plan_ms, answer FROM m ORDER BY 1, 2, 3, 4, 5, 6, 7" >> "$OUT/results.txt"
+    psql -d walk_plans_run -X -At -c "COPY (SELECT label, stats, mode, stmt, ver, plan FROM m WHERE run = 1)
+        TO STDOUT" > "$OUT/plans-$label-$build.tsv"
+  done
+done
+psql -d postgres -X -q -c "DROP DATABASE walk_plans_run"
+python3 $H/table.py "$OUT/results.txt"

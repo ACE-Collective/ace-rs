@@ -6,6 +6,9 @@
 //! Eligibility's read and the declarations' facts, each one statement under the root's lock now
 //! (issue #32, B1 and B2), are checked here too: they answer as the statements they replaced, and
 //! read the same rows however large the root, under a custom plan and a generic one.
+//!
+//! The recursive walks over a root's results and additions (issue #36) read each step's rows in a
+//! fenced subquery now: they answer as their joins did, and read the same rows however large the root.
 
 use ace_core::testing::TestDb;
 use ace_core::tree::{self, ObservableId};
@@ -71,6 +74,78 @@ const ROOT_TASKS_BEFORE: &str = "SELECT t.id, t.observable_id, t.module, t.state
     FROM queue.tasks t
     JOIN analysis.observables o ON o.root_id = t.root_id AND o.id = t.observable_id
     WHERE t.root_id = $1 AND ($2::bigint[] IS NULL OR t.observable_id = ANY($2))";
+
+/// `tree::yara_rules_below` before issue #36, for the equivalence test.
+const YARA_RULES_BELOW_BEFORE: &str = "WITH RECURSIVE below (observable_id) AS (
+        SELECT $2::bigint
+        UNION
+        SELECT a.observable_id
+        FROM below
+        JOIN analysis.results r ON r.root_id = $1 AND r.observable_id = below.observable_id
+        JOIN analysis.result_additions a ON a.result_id = r.id
+    )
+    SELECT DISTINCT match ->> 'rule'
+    FROM below
+    JOIN analysis.results r ON r.root_id = $1 AND r.observable_id = below.observable_id
+    CROSS JOIN LATERAL jsonb_array_elements(r.details -> 'scan_results') AS match
+    WHERE r.analysis_type = $3 AND match ->> 'rule' IS NOT NULL
+    ORDER BY 1";
+
+/// `tree::observables_below` before issue #36, for the equivalence test.
+const OBSERVABLES_BELOW_BEFORE: &str = "WITH RECURSIVE below (observable_id) AS (
+        SELECT a.observable_id
+        FROM analysis.results r
+        JOIN analysis.result_additions a ON a.result_id = r.id
+        WHERE r.root_id = $1 AND r.observable_id = $2
+        UNION
+        SELECT a.observable_id
+        FROM below
+        JOIN analysis.results r ON r.root_id = $1 AND r.observable_id = below.observable_id
+        JOIN analysis.result_additions a ON a.result_id = r.id
+    )
+    SELECT o.type, o.value
+    FROM below JOIN analysis.observables o ON o.root_id = $1 AND o.id = below.observable_id
+    WHERE o.type = ANY($3)
+    ORDER BY o.id";
+
+/// `tree::carrying_email`'s walk up to the email before issue #36, for the equivalence test.
+const CARRYING_EMAIL_BEFORE: &str = "WITH RECURSIVE ancestors (observable_id) AS (
+        SELECT $2::bigint
+        UNION
+        SELECT r.observable_id
+        FROM ancestors
+        JOIN analysis.result_additions a
+          ON a.root_id = $1 AND a.observable_id = ancestors.observable_id
+        JOIN analysis.results r ON r.id = a.result_id
+    )
+    SELECT r.id
+    FROM ancestors
+    JOIN analysis.result_additions a
+      ON a.root_id = $1 AND a.observable_id = ancestors.observable_id
+    JOIN analysis.results r ON r.id = a.result_id
+    WHERE r.analysis_type = $3 AND jsonb_typeof(r.details -> 'email') = 'object'
+    ORDER BY r.id DESC
+    LIMIT 1";
+
+/// `takes::origins` before issue #36, for the equivalence test.
+const ORIGINS_BEFORE: &str = "WITH RECURSIVE up(id) AS (
+        SELECT id FROM analysis.observables
+        WHERE root_id = $1 AND type = 'file' AND value = ANY($2)
+      UNION
+        SELECT p.id
+        FROM up
+        JOIN analysis.result_additions a ON a.root_id = $1 AND a.observable_id = up.id
+        JOIN analysis.results r ON r.id = a.result_id
+        JOIN analysis.observables p ON p.root_id = $1 AND p.id = r.observable_id
+             AND p.type = 'file'
+    )
+    SELECT o.value, (o.depth = 0), r.module, a.path, p.type, p.value
+    FROM up
+    JOIN analysis.observables o ON o.root_id = $1 AND o.id = up.id
+    LEFT JOIN analysis.result_additions a ON a.root_id = $1 AND a.observable_id = up.id
+    LEFT JOIN analysis.results r ON r.id = a.result_id
+    LEFT JOIN analysis.observables p ON p.root_id = $1 AND p.id = r.observable_id
+    ORDER BY o.value, a.id";
 
 /// Eligibility's read of a root's observables before issue #32 (B1), for the equivalence test.
 const OBSERVABLES_BEFORE: &str = "SELECT id, type AS kind, value, directives, exclude_modules,
@@ -152,11 +227,13 @@ async fn add(
 
 /// Three finished roots, then the statistics, as a running database has them before a new root
 /// arrives: every root in them is among the most common values, so the planner estimates a root
-/// they don't hold at one row.
+/// they don't hold at one row. In each, the first observable's result added the rest, so the
+/// additions have statistics of the same kind.
 async fn analyzed_beside_others(db: &ace_core::db::Db) {
     for _ in 0..3 {
         let root = new_root(db).await;
-        add(db, root, 30, 1, &["mod_a", "mod_b"], "done", true).await;
+        let ids = add(db, root, 30, 1, &["mod_a", "mod_b"], "done", true).await;
+        add_result_adding(db, root, ids[0], "mod_a", &ids[1..]).await;
     }
     sqlx::query("ANALYZE")
         .execute(db.pool())
@@ -188,6 +265,18 @@ async fn reads_planned<F>(test_db: &TestDb, plan: Plan, read: F) -> i64
 where
     F: AsyncFnOnce(&mut ace_core::db::Tx<'_>),
 {
+    reads_by_table(test_db, plan, read).await.values().sum()
+}
+
+/// `reads_planned`'s rows, by table (`schema.table`), for a test that bounds each table on its own.
+async fn reads_by_table<F>(
+    test_db: &TestDb,
+    plan: Plan,
+    read: F,
+) -> std::collections::BTreeMap<String, i64>
+where
+    F: AsyncFnOnce(&mut ace_core::db::Tx<'_>),
+{
     // a connection that has done nothing else: its first run of a statement is planned for the
     // root it's given, as each of a pool's connections plans a statement it runs rarely
     let fresh = ace_core::db::Db::connect(test_db.config())
@@ -206,13 +295,16 @@ where
         sqlx::query(setting).execute(tx.conn()).await.expect("sets");
     }
     read(&mut tx).await;
-    sqlx::query_scalar(
-        "SELECT COALESCE(sum(COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0)), 0)::bigint
-         FROM pg_stat_xact_user_tables",
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT schemaname || '.' || relname,
+                (COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0))::bigint
+         FROM pg_stat_xact_user_tables
+         WHERE COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0) > 0",
     )
-    .fetch_one(tx.conn())
+    .fetch_all(tx.conn())
     .await
-    .expect("reads the counts")
+    .expect("reads the counts");
+    rows.into_iter().collect()
 }
 
 /// The rows `pending_above` reads for a root with 20 queued tasks below the file and `more`
@@ -487,6 +579,279 @@ async fn settling_files_reads_the_unfinished_tasks_once() {
         ten <= one + PLANS,
         "task rows read settling one file and ten: {one}, {ten}"
     );
+}
+
+/// A root the walks read, newer than the statistics: a chain of 20 files, each one's result (a YARA
+/// scan's, matching a rule named for the file) adding the next, and an email's result on the first
+/// adding the second as its body; after `more` files in id order, each with a result of its own and
+/// all added by one address's result, which no walk from the chain reaches; and 20 queued tasks of a
+/// module that runs last, on files elsewhere. The chain's first, tenth and last files, and the last's
+/// value.
+async fn chained_root(db: &ace_core::db::Db, more: i64) -> (Uuid, i64, i64, i64, String) {
+    use ace_results::AnalysisType;
+    let root = new_root(db).await;
+    let top: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, depth)
+         VALUES ($1, 'ipv4', '192.0.2.1', 0) RETURNING id",
+    )
+    .bind(root)
+    .fetch_one(db.pool())
+    .await
+    .expect("adds an address");
+    let extra: Vec<i64> = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, depth)
+         SELECT $1, 'file', 'extra' || i, 1 FROM generate_series(1, $2) i
+         RETURNING id",
+    )
+    .bind(root)
+    .bind(more)
+    .fetch_all(db.pool())
+    .await
+    .expect("adds files");
+    add_result_adding(db, root, top, "mod_a", &extra).await;
+    sqlx::query(
+        "INSERT INTO analysis.results (root_id, observable_id, module, analysis_type,
+                                       schema_version, details)
+         SELECT $1, o, 'mod_a', 't', 1, '{}' FROM unnest($2::bigint[]) o",
+    )
+    .bind(root)
+    .bind(&extra)
+    .execute(db.pool())
+    .await
+    .expect("adds results");
+    let chain: Vec<i64> = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, depth)
+         SELECT $1, 'file', 'chain' || i, i FROM generate_series(1, 20) i
+         RETURNING id",
+    )
+    .bind(root)
+    .fetch_all(db.pool())
+    .await
+    .expect("adds the chain");
+    for pair in chain.windows(2) {
+        let result = add_result_adding(db, root, pair[0], "yara", &[pair[1]]).await;
+        sqlx::query(
+            "UPDATE analysis.results
+             SET analysis_type = $2,
+                 details = jsonb_build_object('scan_results',
+                                              jsonb_build_array(jsonb_build_object('rule', 'r' || $3)))
+             WHERE id = $1",
+        )
+        .bind(result)
+        .bind(ace_results::types::yara::YaraScanResults::NAME)
+        .bind(pair[0])
+        .execute(db.pool())
+        .await
+        .expect("makes it a scan");
+    }
+    let email = add_result_adding(db, root, chain[0], "email", &[]).await;
+    sqlx::query(
+        "WITH r AS (
+             UPDATE analysis.results
+             SET analysis_type = $3,
+                 details = '{\"email\": {}, \"parts\": [{\"path\": \"body\",
+                             \"content_type\": \"text/plain\", \"role\": \"body\"}]}'
+             WHERE id = $1)
+         INSERT INTO analysis.result_additions (root_id, result_id, observable_id, path)
+         VALUES ($2, $1, $4, 'body')",
+    )
+    .bind(email)
+    .bind(root)
+    .bind(ace_results::types::email::EmailAnalysis::NAME)
+    .bind(chain[1])
+    .execute(db.pool())
+    .await
+    .expect("adds an email");
+    let elsewhere: Vec<i64> = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, depth)
+         SELECT $1, 'file', 'elsewhere' || i, 1 FROM generate_series(1, 20) i
+         RETURNING id",
+    )
+    .bind(root)
+    .fetch_all(db.pool())
+    .await
+    .expect("adds files");
+    for id in elsewhere {
+        add_task(db, root, id, "last_mod", "queued").await;
+    }
+    (root, chain[0], chain[9], chain[19], "chain20".to_owned())
+}
+
+/// A recursive walk over a root's results and additions (issue #36).
+#[derive(Debug, Clone, Copy)]
+enum Walk {
+    LastPendingBelow,
+    YaraRulesBelow,
+    ObservablesBelow,
+    CarryingEmail,
+    Origins,
+}
+
+/// The rows `walk` reads on a root made by `chained_root`, from the chain's first file down, its last
+/// one up, or its tenth both ways, planned as `plan` says; and that it gave the chain's answer.
+async fn walk_reads(
+    test_db: &TestDb,
+    (root, first, middle, last, last_value): &(Uuid, i64, i64, i64, String),
+    walk: Walk,
+    plan: Plan,
+) -> std::collections::BTreeMap<String, i64> {
+    let (root, first, middle, last) = (
+        *root,
+        ObservableId(*first),
+        ObservableId(*middle),
+        ObservableId(*last),
+    );
+    reads_by_table(test_db, plan, async |tx| match walk {
+        Walk::LastPendingBelow => {
+            let modules = vec!["last_mod".to_owned()];
+            let pending = tree::last_pending_below(tx.conn(), root, middle, &modules)
+                .await
+                .expect("reads");
+            assert!(!pending, "nothing below the chain's tenth file is queued");
+        }
+        Walk::YaraRulesBelow => {
+            let rules = tree::yara_rules_below(tx.conn(), root, first)
+                .await
+                .expect("reads");
+            assert_eq!(rules.len(), 19, "{rules:?}");
+        }
+        Walk::ObservablesBelow => {
+            let below = tree::observables_below(
+                tx.conn(),
+                root,
+                first,
+                &[ace_results::ObservableKind::File],
+            )
+            .await
+            .expect("reads");
+            assert_eq!(below.len(), 19, "{below:?}");
+        }
+        Walk::CarryingEmail => {
+            let email = tree::carrying_email(tx.conn(), root, last)
+                .await
+                .expect("reads");
+            let paths: Option<Vec<String>> =
+                email.map(|files| files.into_iter().map(|file| file.path).collect());
+            assert_eq!(paths, Some(vec!["body".to_owned()]));
+        }
+        Walk::Origins => {
+            let origins = ace_core::takes::origins(tx, root, std::slice::from_ref(last_value))
+                .await
+                .expect("reads");
+            assert_eq!(origins.files.len(), 20, "{origins:?}");
+        }
+    })
+    .await
+}
+
+/// Each recursive walk reads the same rows of each table however many results and additions the
+/// root has beyond what it walks, under a custom plan and a generic one: each step looks its
+/// observable's rows up by `(root_id, observable_id)`. Before issue #36 a step's join could scan
+/// every result or addition of the root, under a custom plan for a root the statistics don't hold,
+/// and `takes::origins` under a generic plan too (about 20,000 rows more with 1,000 more files).
+/// Under a custom plan the files `origins` starts from may still be found among the root's every
+/// observable, read once (issue #37), so that walk's observables may grow by the larger root's
+/// observables; its results and additions may not.
+#[tokio::test]
+async fn the_walks_read_the_same_rows_however_large_the_root() {
+    const MORE: i64 = 1000;
+    const PLANS: i64 = 10;
+    let small_db = TestDb::new().await;
+    analyzed_beside_others(small_db.db()).await;
+    let small_root = chained_root(small_db.db(), 0).await;
+    let large_db = TestDb::new().await;
+    analyzed_beside_others(large_db.db()).await;
+    let large_root = chained_root(large_db.db(), MORE).await;
+    let large_observables: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM analysis.observables WHERE root_id = $1")
+            .bind(large_root.0)
+            .fetch_one(large_db.db().pool())
+            .await
+            .expect("counts the observables");
+    let mut grew = Vec::new();
+    for walk in [
+        Walk::LastPendingBelow,
+        Walk::YaraRulesBelow,
+        Walk::ObservablesBelow,
+        Walk::CarryingEmail,
+        Walk::Origins,
+    ] {
+        for plan in [Plan::Custom, Plan::Generic] {
+            let small = walk_reads(&small_db, &small_root, walk, plan).await;
+            let large = walk_reads(&large_db, &large_root, walk, plan).await;
+            assert!(
+                small.values().sum::<i64>() > 0,
+                "{walk:?}, {plan:?}: it read something: {small:?}"
+            );
+            for (table, &rows) in &large {
+                let before = small.get(table).copied().unwrap_or(0);
+                let once = match (walk, plan, table.as_str()) {
+                    (Walk::Origins, Plan::Custom, "analysis.observables") => large_observables,
+                    _ => 0,
+                };
+                if rows > before + once + PLANS {
+                    grew.push(format!("{walk:?}, {plan:?}, {table}: {before}, {rows}"));
+                }
+            }
+        }
+    }
+    assert!(
+        grew.is_empty(),
+        "rows read, on the root and with {MORE} more files: {grew:#?}"
+    );
+}
+
+/// The rows `tree::yara_rules_below` reads from the chain's first file of a root made by
+/// `chained_root` with `more` files, whose results are of another type than YARA's, planned as
+/// `plan` says, by table.
+async fn yara_without_scans_reads(
+    more: i64,
+    plan: Plan,
+) -> std::collections::BTreeMap<String, i64> {
+    use ace_results::AnalysisType;
+    let test_db = TestDb::new().await;
+    analyzed_beside_others(test_db.db()).await;
+    let (root, first, ..) = chained_root(test_db.db(), more).await;
+    sqlx::query(
+        "UPDATE analysis.results SET analysis_type = 't' WHERE root_id = $1 AND analysis_type = $2",
+    )
+    .bind(root)
+    .bind(ace_results::types::yara::YaraScanResults::NAME)
+    .execute(test_db.db().pool())
+    .await
+    .expect("leaves the root without YARA results");
+    reads_by_table(&test_db, plan, async |tx| {
+        let rules = tree::yara_rules_below(tx.conn(), root, ObservableId(first))
+            .await
+            .expect("reads");
+        assert!(rules.is_empty(), "{rules:?}");
+    })
+    .await
+}
+
+/// On a root with no YARA result, most roots, `yara_rules_below` doesn't walk the tree: it reads
+/// next to nothing of the root's results and additions however large the tree below the
+/// observable. Without the check the walk read 481 results and 2,140 additions on the smaller root,
+/// whose database is small enough that the planner reads all its additions at each step; on the
+/// larger root it read about two rows a chain file (issue #36's measurement).
+#[tokio::test]
+async fn the_yara_rules_of_a_root_without_scans_are_read_without_a_walk() {
+    const MORE: i64 = 1000;
+    // the existence check's index reads, with room for a heap fetch or two
+    const CHECK: i64 = 5;
+    for plan in [Plan::Custom, Plan::Generic] {
+        for more in [0, MORE] {
+            let read = yara_without_scans_reads(more, plan).await;
+            let walked: i64 = ["analysis.results", "analysis.result_additions"]
+                .iter()
+                .map(|table| read.get(*table).copied().unwrap_or(0))
+                .sum();
+            assert!(
+                walked <= CHECK,
+                "{plan:?}, {more} more files: results and additions read: {read:?}"
+            );
+        }
+    }
 }
 
 /// A small deterministic generator, so a failing tree can be made again from its seed.
@@ -1467,4 +1832,212 @@ async fn the_declarations_facts_are_read_with_a_generic_plan() {
     .await
     .expect("reads the plans");
     assert_eq!(plans, [(3, 0)], "three runs, each with the generic plan");
+}
+
+/// Gives some of a varied root's observables a YARA scan's result, matching a rule of a few names and
+/// holding a match without one, and some an email's result, whose details are an email or not, adding
+/// another observable of the root, before or after it, as its body.
+async fn with_scans_and_emails(db: &ace_core::db::Db, root: Uuid, ids: &[i64], seed: u64) {
+    use ace_results::AnalysisType;
+    let mut rng = Lcg(seed ^ 0xe3a1);
+    for &id in ids {
+        if rng.below(3) == 0 {
+            sqlx::query(
+                "INSERT INTO analysis.results (root_id, observable_id, module, analysis_type,
+                                               schema_version, details)
+                 VALUES ($1, $2, 'yara', $3, 1,
+                         jsonb_build_object('scan_results', jsonb_build_array(
+                             jsonb_build_object('rule', 'r' || $4), jsonb_build_object('meta', 1))))",
+            )
+            .bind(root)
+            .bind(id)
+            .bind(ace_results::types::yara::YaraScanResults::NAME)
+            .bind(rng.below(5) as i64)
+            .execute(db.pool())
+            .await
+            .expect("adds a scan");
+        }
+        if rng.below(3) == 0 {
+            let body = ids[rng.below(ids.len() as u64) as usize];
+            sqlx::query(
+                "WITH r AS (
+                     INSERT INTO analysis.results (root_id, observable_id, module, analysis_type,
+                                                   schema_version, details)
+                     VALUES ($1, $2, 'email', $3, 1, jsonb_build_object(
+                         'email', CASE WHEN $5 THEN '{}'::jsonb END,
+                         'parts', jsonb_build_array(jsonb_build_object(
+                             'path', 'body/' || $2, 'content_type', 'text/plain', 'role', 'body'))))
+                     RETURNING id)
+                 INSERT INTO analysis.result_additions (root_id, result_id, observable_id, path)
+                 SELECT $1, id, $4, 'body/' || $2 FROM r",
+            )
+            .bind(root)
+            .bind(id)
+            .bind(ace_results::types::email::EmailAnalysis::NAME)
+            .bind(body)
+            .bind(rng.below(4) != 0)
+            .execute(db.pool())
+            .await
+            .expect("adds an email");
+        }
+    }
+}
+
+/// `takes::origins` as it was before issue #36, from `ORIGINS_BEFORE`'s rows.
+async fn origins_before(
+    db: &ace_core::db::Db,
+    root: Uuid,
+    files: &[String],
+) -> ace_sdk::takes::FileOrigins {
+    use ace_sdk::takes::{FileOrigins, Origin};
+    type Row = (
+        String,
+        bool,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let mut origins = FileOrigins::default();
+    if files.is_empty() {
+        return origins;
+    }
+    let rows: Vec<Row> = sqlx::query_as(ORIGINS_BEFORE)
+        .bind(root)
+        .bind(files)
+        .fetch_all(db.pool())
+        .await
+        .expect("reads");
+    for (file, at_root, module, path, on_type, on_value) in rows {
+        let entry = origins.files.entry(file).or_default();
+        if at_root && !entry.contains(&Origin::Submission) {
+            entry.push(Origin::Submission);
+        }
+        if let Some(module) = module {
+            entry.push(Origin::Result {
+                module,
+                path,
+                on_file: on_value.filter(|_| on_type.as_deref() == Some("file")),
+            });
+        }
+    }
+    origins
+}
+
+/// Over varied roots, from each observable, the YARA rules below it, the observables of some types
+/// below it and the email that carried it are what the walks' joins found; and how the root's files
+/// came into it, for every file, each one alone and a value the root doesn't hold, is what `origins`'
+/// join found. `last_pending_below`'s walks are compared in `the_lookups_answer_as_the_joins_did`.
+#[tokio::test]
+async fn the_walks_answer_as_the_joins_did() {
+    use ace_results::{AnalysisType, ObservableKind};
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let kinds: [&[ObservableKind]; 4] = [
+        &[ObservableKind::File],
+        &[ObservableKind::Ipv4],
+        &[ObservableKind::File, ObservableKind::Ipv4],
+        &[],
+    ];
+    let (mut rules, mut below, mut carried, mut not_carried, mut origins_found) = (0, 0, 0, 0, 0);
+    for seed in 0..30 {
+        let (root, ids) = varied_root(db, seed).await;
+        with_facts(db, root, &ids, seed).await;
+        with_scans_and_emails(db, root, &ids, seed).await;
+        for &id in &ids {
+            let context = format!("seed {seed}, observable {id}");
+            let before: Vec<String> = sqlx::query_scalar(YARA_RULES_BELOW_BEFORE)
+                .bind(root)
+                .bind(id)
+                .bind(ace_results::types::yara::YaraScanResults::NAME)
+                .fetch_all(db.pool())
+                .await
+                .expect("reads");
+            let now = tree::yara_rules_below(db.pool(), root, ObservableId(id))
+                .await
+                .expect("reads");
+            assert_eq!(now, before, "{context}");
+            rules += now.len();
+            for kinds in kinds {
+                let names: Vec<String> = kinds.iter().map(|k| k.as_str().to_owned()).collect();
+                let before: Vec<(String, String)> = sqlx::query_as(OBSERVABLES_BELOW_BEFORE)
+                    .bind(root)
+                    .bind(id)
+                    .bind(&names)
+                    .fetch_all(db.pool())
+                    .await
+                    .expect("reads");
+                let now: Vec<(String, String)> =
+                    tree::observables_below(db.pool(), root, ObservableId(id), kinds)
+                        .await
+                        .expect("reads")
+                        .into_iter()
+                        .map(|o| (o.kind.as_str().to_owned(), o.value))
+                        .collect();
+                assert_eq!(now, before, "{context}, kinds {names:?}");
+                below += now.len();
+            }
+            // the email's body is the observable its result added at `body/<the email's observable>`
+            let email: Option<i64> = sqlx::query_scalar(CARRYING_EMAIL_BEFORE)
+                .bind(root)
+                .bind(id)
+                .bind(ace_results::types::email::EmailAnalysis::NAME)
+                .fetch_optional(db.pool())
+                .await
+                .expect("reads");
+            let before = match email {
+                Some(email) => {
+                    let on: i64 = sqlx::query_scalar(
+                        "SELECT observable_id FROM analysis.results WHERE id = $1",
+                    )
+                    .bind(email)
+                    .fetch_one(db.pool())
+                    .await
+                    .expect("reads");
+                    Some(vec![format!("body/{on}")])
+                }
+                None => None,
+            };
+            let now: Option<Vec<String>> = tree::carrying_email(db.pool(), root, ObservableId(id))
+                .await
+                .expect("reads")
+                .map(|files| files.into_iter().map(|file| file.path).collect());
+            assert_eq!(now, before, "{context}");
+            if now.is_some() {
+                carried += 1;
+            } else {
+                not_carried += 1;
+            }
+        }
+        let files: Vec<String> = sqlx::query_scalar(
+            "SELECT value FROM analysis.observables WHERE root_id = $1 AND type = 'file'
+             ORDER BY id",
+        )
+        .bind(root)
+        .fetch_all(db.pool())
+        .await
+        .expect("reads");
+        let mut sets: Vec<Vec<String>> = vec![files.clone(), vec!["not in the root".to_owned()]];
+        sets.extend(files.iter().map(|file| vec![file.clone()]));
+        for set in sets {
+            let before = origins_before(db, root, &set).await;
+            let mut tx = db.begin().await.expect("begins");
+            let now = ace_core::takes::origins(&mut tx, root, &set)
+                .await
+                .expect("reads");
+            tx.rollback().await.expect("rolls back");
+            assert_eq!(now, before, "seed {seed}, files {set:?}");
+            origins_found += now.files.values().map(Vec::len).sum::<usize>();
+        }
+    }
+    // the roots gave every answer often enough to compare it
+    for (what, count) in [
+        ("rules", rules),
+        ("observables below", below),
+        ("observables an email carried", carried),
+        ("observables no email carried", not_carried),
+        ("origins", origins_found),
+    ] {
+        assert!(count > 50, "{count} {what}");
+    }
 }

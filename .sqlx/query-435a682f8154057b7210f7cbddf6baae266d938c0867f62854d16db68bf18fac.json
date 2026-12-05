@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH RECURSIVE below (observable_id) AS (\n               SELECT a.observable_id\n               FROM analysis.results r\n               JOIN analysis.result_additions a ON a.result_id = r.id\n               WHERE r.root_id = $1 AND r.observable_id = $2\n               UNION\n               SELECT step.observable_id\n               FROM below, LATERAL (\n                   SELECT a.observable_id\n                   FROM analysis.results r\n                   JOIN analysis.result_additions a ON a.result_id = r.id\n                   WHERE r.root_id = $1 AND r.observable_id = below.observable_id\n                   OFFSET 0) step\n           )\n           SELECT o.type AS \"kind!\", o.value AS \"value!\"\n           FROM below, LATERAL (\n               SELECT o.id, o.type, o.value\n               FROM analysis.observables o\n               WHERE o.root_id = $1 AND o.id = below.observable_id\n               OFFSET 0) o\n           WHERE o.type = ANY($3)\n           ORDER BY o.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "type"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "value!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "value"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "435a682f8154057b7210f7cbddf6baae266d938c0867f62854d16db68bf18fac"
+}

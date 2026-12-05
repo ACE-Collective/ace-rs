@@ -12,7 +12,7 @@ use ace_results::{
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{Acquire, PgExecutor, PgPool, Postgres};
 use uuid::Uuid;
 
 use crate::db::{DbError, Tx};
@@ -1437,6 +1437,13 @@ pub async fn held_back(
 /// than one observable a task (issue #30). As a join, the planner could read every observable of
 /// the root for each task when it estimated the root at one row, as it does for a root newer than
 /// the table's statistics.
+///
+/// Each step of the walks reads its observable's results or additions in a `LATERAL` subquery
+/// fenced by `OFFSET 0` (issue #36), so a step is an index lookup by `(root_id, observable_id)`. As
+/// a join, the planner could scan every result or addition of the root at each step. The walks
+/// below that filter what a step reads do it outside the fence, which keeps the filter from
+/// steering the lookup to an index on the filtered column, such as `observables_one_per_value` by
+/// type.
 pub async fn last_pending_below<'e>(
     executor: impl PgExecutor<'e>,
     root: Uuid,
@@ -1450,21 +1457,26 @@ pub async fn last_pending_below<'e>(
                JOIN analysis.result_additions a ON a.result_id = r.id
                WHERE r.root_id = $1 AND r.observable_id = $2
                UNION
-               SELECT a.observable_id
-               FROM below
-               JOIN analysis.results r ON r.root_id = $1 AND r.observable_id = below.observable_id
-               JOIN analysis.result_additions a ON a.result_id = r.id
+               SELECT step.observable_id
+               FROM below, LATERAL (
+                   SELECT a.observable_id
+                   FROM analysis.results r
+                   JOIN analysis.result_additions a ON a.result_id = r.id
+                   WHERE r.root_id = $1 AND r.observable_id = below.observable_id
+                   OFFSET 0) step
            ), above (observable_id) AS (
                SELECT r.observable_id
                FROM analysis.result_additions a
                JOIN analysis.results r ON r.id = a.result_id
                WHERE a.root_id = $1 AND a.observable_id = $2
                UNION
-               SELECT r.observable_id
-               FROM above
-               JOIN analysis.result_additions a
-                 ON a.root_id = $1 AND a.observable_id = above.observable_id
-               JOIN analysis.results r ON r.id = a.result_id
+               SELECT step.observable_id
+               FROM above, LATERAL (
+                   SELECT r.observable_id
+                   FROM analysis.result_additions a
+                   JOIN analysis.results r ON r.id = a.result_id
+                   WHERE a.root_id = $1 AND a.observable_id = above.observable_id
+                   OFFSET 0) step
            )
            SELECT EXISTS (
                SELECT FROM queue.tasks t
@@ -1504,23 +1516,36 @@ pub async fn others_pending(pool: &PgPool, root: Uuid, except: &[String]) -> Res
 
 /// The names of the YARA rules that matched an observable or anything added below it, as ace3's
 /// `recurse_tree` finds them, sorted. A file that contains its own ancestor ends the walk.
-pub async fn yara_rules_below(
-    pool: &PgPool,
+///
+/// Each observable's results are read in a fenced `LATERAL` subquery, as `last_pending_below`'s
+/// walks are (issue #36). The walk starts only if the root has a YARA result at all: most roots
+/// have none, and a walk can't find one there, so the read stays as small as the join form's plan
+/// made it when it started from the root's YARA results (`docs/measurements/task-cost.md`, #36).
+pub async fn yara_rules_below<'e>(
+    executor: impl PgExecutor<'e>,
     root: Uuid,
     observable: ObservableId,
 ) -> Result<Vec<String>, DbError> {
     Ok(sqlx::query_scalar!(
         r#"WITH RECURSIVE below (observable_id) AS (
                SELECT $2::bigint
+               WHERE EXISTS (SELECT FROM analysis.results y
+                             WHERE y.root_id = $1 AND y.analysis_type = $3)
                UNION
-               SELECT a.observable_id
-               FROM below
-               JOIN analysis.results r ON r.root_id = $1 AND r.observable_id = below.observable_id
-               JOIN analysis.result_additions a ON a.result_id = r.id
+               SELECT step.observable_id
+               FROM below, LATERAL (
+                   SELECT a.observable_id
+                   FROM analysis.results r
+                   JOIN analysis.result_additions a ON a.result_id = r.id
+                   WHERE r.root_id = $1 AND r.observable_id = below.observable_id
+                   OFFSET 0) step
            )
            SELECT DISTINCT match ->> 'rule' AS "rule!"
-           FROM below
-           JOIN analysis.results r ON r.root_id = $1 AND r.observable_id = below.observable_id
+           FROM below, LATERAL (
+               SELECT r.analysis_type, r.details
+               FROM analysis.results r
+               WHERE r.root_id = $1 AND r.observable_id = below.observable_id
+               OFFSET 0) r
            CROSS JOIN LATERAL jsonb_array_elements(r.details -> 'scan_results') AS match
            WHERE r.analysis_type = $3 AND match ->> 'rule' IS NOT NULL
            ORDER BY 1"#,
@@ -1528,7 +1553,7 @@ pub async fn yara_rules_below(
         observable as ObservableId,
         YaraScanResults::NAME,
     )
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await?)
 }
 
@@ -1660,8 +1685,11 @@ pub async fn related_tags(
         .collect()
 }
 
-pub async fn observables_below(
-    pool: &PgPool,
+/// The observables of `kinds` below `observable`, what its results added and theirs in turn, by
+/// id. Each step, and each observable at the end, is read in a fenced `LATERAL` subquery, as
+/// `last_pending_below`'s walks are (issue #36).
+pub async fn observables_below<'e>(
+    executor: impl PgExecutor<'e>,
     root: Uuid,
     observable: ObservableId,
     kinds: &[ObservableKind],
@@ -1674,20 +1702,27 @@ pub async fn observables_below(
                JOIN analysis.result_additions a ON a.result_id = r.id
                WHERE r.root_id = $1 AND r.observable_id = $2
                UNION
-               SELECT a.observable_id
-               FROM below
-               JOIN analysis.results r ON r.root_id = $1 AND r.observable_id = below.observable_id
-               JOIN analysis.result_additions a ON a.result_id = r.id
+               SELECT step.observable_id
+               FROM below, LATERAL (
+                   SELECT a.observable_id
+                   FROM analysis.results r
+                   JOIN analysis.result_additions a ON a.result_id = r.id
+                   WHERE r.root_id = $1 AND r.observable_id = below.observable_id
+                   OFFSET 0) step
            )
-           SELECT o.type AS kind, o.value
-           FROM below JOIN analysis.observables o ON o.root_id = $1 AND o.id = below.observable_id
+           SELECT o.type AS "kind!", o.value AS "value!"
+           FROM below, LATERAL (
+               SELECT o.id, o.type, o.value
+               FROM analysis.observables o
+               WHERE o.root_id = $1 AND o.id = below.observable_id
+               OFFSET 0) o
            WHERE o.type = ANY($3)
            ORDER BY o.id"#,
         root,
         observable as ObservableId,
         &kinds,
     )
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await?;
     rows.into_iter()
         .map(|row| {
@@ -1707,26 +1742,34 @@ pub async fn observables_below(
 /// order they were extracted (ace3's `EmailAnalysis.body_parts`), which an email without a text
 /// part has none of: the parts its result records, or, for a result made before it recorded them,
 /// the files named as body parts.
-pub async fn carrying_email(
-    pool: &PgPool,
+///
+/// Each ancestor's additions are read in a fenced `LATERAL` subquery, as `last_pending_below`'s
+/// walks are (issue #36).
+pub async fn carrying_email<'a>(
+    conn: impl Acquire<'a, Database = Postgres>,
     root: Uuid,
     observable: ObservableId,
 ) -> Result<Option<Vec<EmailBodyFile>>, DbError> {
+    let mut conn = conn.acquire().await?;
     let email = sqlx::query!(
         r#"WITH RECURSIVE ancestors (observable_id) AS (
                SELECT $2::bigint
                UNION
-               SELECT r.observable_id
-               FROM ancestors
-               JOIN analysis.result_additions a
-                 ON a.root_id = $1 AND a.observable_id = ancestors.observable_id
-               JOIN analysis.results r ON r.id = a.result_id
+               SELECT step.observable_id
+               FROM ancestors, LATERAL (
+                   SELECT r.observable_id
+                   FROM analysis.result_additions a
+                   JOIN analysis.results r ON r.id = a.result_id
+                   WHERE a.root_id = $1 AND a.observable_id = ancestors.observable_id
+                   OFFSET 0) step
            )
            SELECT r.id AS "id!: ResultId", r.details -> 'parts' AS parts
-           FROM ancestors
-           JOIN analysis.result_additions a
-             ON a.root_id = $1 AND a.observable_id = ancestors.observable_id
-           JOIN analysis.results r ON r.id = a.result_id
+           FROM ancestors, LATERAL (
+               SELECT r.id, r.analysis_type, r.details
+               FROM analysis.result_additions a
+               JOIN analysis.results r ON r.id = a.result_id
+               WHERE a.root_id = $1 AND a.observable_id = ancestors.observable_id
+               OFFSET 0) r
            WHERE r.analysis_type = $3 AND jsonb_typeof(r.details -> 'email') = 'object'
            ORDER BY r.id DESC
            LIMIT 1"#,
@@ -1734,7 +1777,7 @@ pub async fn carrying_email(
         observable as ObservableId,
         EmailAnalysis::NAME,
     )
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
     let Some(email) = email else {
         return Ok(None);
@@ -1754,7 +1797,7 @@ pub async fn carrying_email(
            ORDER BY a.id"#,
         email as ResultId,
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
     Ok(Some(

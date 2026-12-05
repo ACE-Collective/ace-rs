@@ -315,6 +315,14 @@ pub async fn held(
 /// on, and whether the file came with the submission (as `tree::at_root` reads it). One query,
 /// whose recursion follows results on files only, since nothing above a result on another
 /// observable is read; `UNION` ends a cycle.
+///
+/// Each file's additions, and the observable each one's result is on, are read in `LATERAL`
+/// subqueries fenced by `OFFSET 0` (issue #36), so a step of the walk is an index lookup by
+/// `(root_id, observable_id)` and then `(root_id, id)`, as are each file's row, its additions and
+/// their results' observables at the end. As joins, the planner could scan every addition or
+/// observable of the root at each step, or read the root's additions and observables at the end.
+/// The type is checked outside the fence, so it can't steer the lookup to the root's files by type.
+/// The files the walk starts from are found by `value_hash`, which the root's unique index holds.
 pub async fn origins(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -327,22 +335,39 @@ pub async fn origins(
     let rows = sqlx::query!(
         r#"WITH RECURSIVE up(id) AS (
                SELECT id FROM analysis.observables
-               WHERE root_id = $1 AND type = 'file' AND value = ANY($2)
+               WHERE root_id = $1 AND type = 'file'
+                 AND value_hash = ANY(ARRAY(
+                     SELECT analysis.value_hash(v) FROM unnest($2::text[]) v))
+                 AND value = ANY($2)
              UNION
                SELECT p.id
-               FROM up
-               JOIN analysis.result_additions a ON a.root_id = $1 AND a.observable_id = up.id
-               JOIN analysis.results r ON r.id = a.result_id
-               JOIN analysis.observables p ON p.root_id = $1 AND p.id = r.observable_id
-                    AND p.type = 'file'
+               FROM up, LATERAL (
+                   SELECT r.observable_id
+                   FROM analysis.result_additions a
+                   JOIN analysis.results r ON r.id = a.result_id
+                   WHERE a.root_id = $1 AND a.observable_id = up.id
+                   OFFSET 0) a, LATERAL (
+                   SELECT p.id, p.type FROM analysis.observables p
+                   WHERE p.root_id = $1 AND p.id = a.observable_id
+                   OFFSET 0) p
+               WHERE p.type = 'file'
            )
-           SELECT o.value AS "file!", (o.depth = 0) AS "at_root!", r.module AS "module?",
+           SELECT o.value AS "file!", (o.depth = 0) AS "at_root!", a.module AS "module?",
                   a.path AS "path?", p.type AS "on_type?", p.value AS "on_value?"
-           FROM up
-           JOIN analysis.observables o ON o.root_id = $1 AND o.id = up.id
-           LEFT JOIN analysis.result_additions a ON a.root_id = $1 AND a.observable_id = up.id
-           LEFT JOIN analysis.results r ON r.id = a.result_id
-           LEFT JOIN analysis.observables p ON p.root_id = $1 AND p.id = r.observable_id
+           FROM up, LATERAL (
+               SELECT o.value, o.depth FROM analysis.observables o
+               WHERE o.root_id = $1 AND o.id = up.id
+               OFFSET 0) o
+           LEFT JOIN LATERAL (
+               SELECT a.id, a.path, r.module, r.observable_id
+               FROM analysis.result_additions a
+               JOIN analysis.results r ON r.id = a.result_id
+               WHERE a.root_id = $1 AND a.observable_id = up.id
+               OFFSET 0) a ON true
+           LEFT JOIN LATERAL (
+               SELECT p.type, p.value FROM analysis.observables p
+               WHERE p.root_id = $1 AND p.id = a.observable_id
+               OFFSET 0) p ON true
            ORDER BY o.value, a.id"#,
         root,
         files,
