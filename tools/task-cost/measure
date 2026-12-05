@@ -105,9 +105,9 @@ def e2e():
     return module
 
 
-def cpu_usage(run):
+def cpu_usage(run, services=SERVICES):
     usage = {}
-    for service in SERVICES:
+    for service in services:
         out = run.compose("exec", "-T", service, "cat", "/sys/fs/cgroup/cpu.stat", capture=True)
         match = re.search(r"usage_usec (\d+)", out)
         usage[service] = int(match.group(1)) / 1e6 if match else 0.0
@@ -750,14 +750,14 @@ def analyze_samples(runs):
     for key in keys:
         values = [c.get(key, 0) for c in per_run]
         rows.append((statistics.median(values), values, key))
-    rows.sort(key=lambda r: -r[0])
+    rows.sort(key=lambda r: (-r[0], r[2]))
     interval = statistics.median(intervals) if intervals else 0
     for median, values, (app, state, wait, cls) in rows[:40]:
         print(f"  {median:7.0f} ({min(values)} to {max(values)})  ~{median * interval:7.0f} ms  "
               f"{app:6} {state:20} {wait:26} {cls}")
     print("\n== lock waits seen in pg_stat_activity: one per statement waiting, its longest sampled "
           "wait, ms (a lower bound: a wait shorter than the interval is mostly missed)")
-    for (wevent, cls), waits in sorted(episodes.items(), key=lambda kv: -sum(kv[1])):
+    for (wevent, cls), waits in sorted(episodes.items(), key=lambda kv: (-sum(kv[1]), kv[0])):
         waits.sort()
         print(f"  {wevent:14} {cls:62} n {len(waits):5}  median {statistics.median(waits):7.2f}  "
               f"p90 {waits[int(len(waits) * 0.9)]:7.2f}  max {waits[-1]:7.2f}  sum {sum(waits):8.0f}")
@@ -781,7 +781,7 @@ def analyze_samples(runs):
         per_run.append(counts)
     keys = {k for c in per_run for k in c}
     rows = sorted(((statistics.median([c.get(k, 0) for c in per_run]),
-                    [c.get(k, 0) for c in per_run], k) for k in keys), key=lambda r: -r[0])
+                    [c.get(k, 0) for c in per_run], k) for k in keys), key=lambda r: (-r[0], r[2]))
     for median, values, (locktype, mode, what, cls, blocked_by) in rows[:25]:
         print(f"  {median:6.0f} ({min(values)} to {max(values)})  {locktype:13} {mode:20} {what:24} "
               f"{cls[:60]:60} held by: {blocked_by[:120]}")
@@ -934,7 +934,7 @@ def analyze_pool(runs):
         print(f"    the core's connections ({core}) in {n_every} --backends samples, their mean count "
               f"in each state: in every sample; in the {n_wait} while one waited. Peak client "
               f"backends of every client: {peak}")
-        for k, v in sorted(every.items(), key=lambda kv: -kv[1]):
+        for k, v in sorted(every.items(), key=lambda kv: (-kv[1], kv[0])):
             print(f"      {k:46} {v / max(n_every, 1):6.2f}  {waiting.get(k, 0) / max(n_wait, 1):6.2f}")
 
 
@@ -975,7 +975,7 @@ def core_time(have):
         per_run.append(counts)
     keys = {k for c in per_run for k in c}
     total = statistics.median([c.get("every busy sample", 0) for c in per_run]) or 1
-    for key in sorted(keys, key=lambda k: -statistics.median([c.get(k, 0) for c in per_run])):
+    for key in sorted(keys, key=lambda k: (-statistics.median([c.get(k, 0) for c in per_run]), k)):
         values = [c.get(key, 0) * 5 for c in per_run]
         print(f"  {key:46} {statistics.median(values):8.0f} ({min(values)} to {max(values)})  "
               f"{100 * statistics.median(values) / 5 / total:5.1f}%")
@@ -1015,7 +1015,7 @@ def holders(have):
           f"samples over the runs, {dropped} ({100 * dropped / seen:.0f}%) dropped for a holder "
           f"gone before it was read; shares of the {kept} kept, each about "
           f"+-{100 * (0.25 / max(kept, 1)) ** 0.5:.0f} points (one standard error at 50%)")
-    for key, value in sorted(counts.items(), key=lambda kv: -kv[1]):
+    for key, value in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
         print(f"  {key:46} {value:5}  {100 * value / kept:5.1f}%")
 
 
@@ -1099,7 +1099,7 @@ def analyze_statements(runs):
                      statistics.median([v[3] for v in values]),
                      max(v[4] for v in values),
                      statistics.median(plans) if plans else None, query))
-    rows.sort(key=lambda r: -r[0])
+    rows.sort(key=lambda r: (-r[0], r[8]))
     for total, low, high, calls, mean, dev, top, plan, query in rows[:30]:
         planned = f" plan {plan:6.3f}" if plan is not None else ""
         print(f"  {calls:7.0f} {total:9.1f} ({low:.0f} to {high:.0f}) mean {mean:7.3f}{planned} "
@@ -1153,7 +1153,9 @@ TAIL_STAGES = ["end: under the lock, to COMMIT", "end: the root's lock statement
 
 def nearest_rank(values, share):
     """The nearest-rank percentile: the value at rank ceil(share * n) of n, counted from 1 in
-    ascending order. The 99th of 483 values is the 479th, the fifth largest."""
+    ascending order. The 99th of 483 values is the 479th, the fifth largest. NaN when there are none."""
+    if not values:
+        return float("nan")
     ordered = sorted(values)
     return ordered[max(math.ceil(share * len(ordered)) - 1, 0)]
 
@@ -1257,7 +1259,7 @@ def analyze(args, out):
             for task in tasks.values():
                 if task["state"] == "done" and task["runs"] == 1:
                     by_module.setdefault(task["module"], []).append(task)
-        for module, rows in sorted(by_module.items(), key=lambda kv: -len(kv[1])):
+        for module, rows in sorted(by_module.items(), key=lambda kv: (-len(kv[1]), kv[0])):
             cpus = [r["db_cpu_ms"] for r in rows if r["db_cpu_ms"] is not None]
             print(f"  {module:44} {module_pool.get(module, '?'):8} "
                   f"{statistics.median([r['run_ms'] for r in rows]):8.3f} "

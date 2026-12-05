@@ -1,0 +1,768 @@
+#!/usr/bin/env python3
+"""A production-shaped load on a stack `tests/e2e/run --keep` left up: roots submitted at a steady
+rate, stepped up until the stack stops keeping up.
+
+docs/decisions/0006-analysis-tree-storage.md, experiment 2; docs/measurements/load.md.
+
+It submits small roots from a fixed mix of samples (SMALL) at a steady rate, and a large root
+(LARGE, `many_hosts.pcap`) every --large-every seconds, all in the `analysis` mode, which deletes a
+finished root that never became an alert (PLAN.md decision 56). The stack's core and pools are
+recreated with a copy of the e2e overlay that runs `root_cleanup` every minute with a grace of
+--grace seconds, so the deletes, their dead rows and autovacuum are part of the load. The rates step
+through --rates (small roots a second), each held --hold seconds after a --warm-up at the first.
+
+What it keeps, under target/task-cost/load/LABEL:
+- submissions.tsv: each root, its kind and sample, when it was asked for and when the API answered;
+- done.tsv and queue.tsv: psql samplers each second, the roots whose pass completed (with their task
+  count) and the queue's depth by module and state, WAL position and autovacuum workers;
+- activity.tsv and locks.tsv: `measure --locks`'s samplers (each 5 ms and 50 ms), over the whole run;
+- step-N/: each step's snapshots before and after (cgroup CPU of every service, pg_stat_database,
+  pg_stat_wal, pg_stat_io, the tree's and the queue's tables in pg_stat_user_tables, the scheduler's
+  root_cleanup runs) and its pg_stat_statements, reset at the step's start and saved at its end;
+- warnings.txt: the WARN and ERROR lines the core and the pools logged during the run.
+`calibrate` keeps its table in target/task-cost/load/calibrate/LABEL.tsv.
+
+    tools/task-cost/load calibrate                 each sample once, alone: tasks, alert, seconds
+    tools/task-cost/load run --label ramp --rates 0.2 0.4 0.6 0.8
+    tools/task-cost/load analyze --label ramp
+
+`measure`'s helpers (its samplers, its statement statistics and its --analyze tables for the lock
+waits) are reused; its `analyze_samples` prints the root lock's waits and holders per step.
+"""
+
+import argparse
+import concurrent.futures
+import importlib.machinery
+import importlib.util
+import json
+import math
+import shutil
+import statistics
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+OUT = ROOT / "target" / "task-cost" / "load"
+
+# Small roots that stay small: each makes 200 to 360 tasks and 37 to 75 observables in the `analysis`
+# mode (a mean of about 265 and 50) and raises no alert, so root_cleanup deletes it, as production
+# deletes most of its roots. `calibrate` says what each makes on the stack at hand.
+SMALL = [
+    "ace3/email/extra_message_id.email.rfc822",
+    "ace-rs/web/scripts.html",
+    "ace-rs/web/session.har",
+    "ace3/office/demo.odt",
+    "ace3/email/pdf_attachment.email.rfc822",
+    "ace-rs/email/lure_pdf_quoted_reference.email.rfc822",
+    "ace-rs/web/page.mht",
+    "ace-rs/pcap/truncated.pcap",
+]
+LARGE = "ace-rs/pcap/many_hosts.pcap"
+MODE = "analysis"
+SERVICES = ["ace", "postgres", "parsers", "sandbox", "lookups", "scanners", "bucket"]
+
+
+def load_script(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    return module
+
+
+measure = load_script("task_cost_measure", ROOT / "tools" / "task-cost" / "measure")
+
+# the roots whose pass completed in the last 15 s, each second; a root is listed again each second
+# for 15 s and the reader keeps one line a (root, pass)
+DONE = r"""SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, c.root_id, c.pass,
+       (extract(epoch FROM r.created_at) * 1e6)::bigint, (extract(epoch FROM c.completed_at) * 1e6)::bigint,
+       r.alerted_at IS NOT NULL, r.analysis_mode,
+       (SELECT count(*) FROM queue.tasks t WHERE t.root_id = c.root_id),
+       (SELECT count(*) FROM queue.tasks t WHERE t.root_id = c.root_id AND t.state IN ('queued', 'delayed', 'running')),
+       (SELECT count(*) FROM analysis.observables o WHERE o.root_id = c.root_id),
+       (SELECT json_object_agg(module, json_build_array(n, run, an))::text FROM (
+            SELECT module, count(*) AS n, round(sum(run_seconds)::numeric, 4) AS run,
+                   round(sum(coalesce(analyze_seconds, 0))::numeric, 4) AS an
+            FROM queue.tasks t WHERE t.root_id = c.root_id AND t.state = 'done' AND t.runs = 1
+            GROUP BY module) m)
+FROM queue.root_completions c JOIN analysis.roots r ON r.id = c.root_id
+WHERE c.completed_at > now() - interval '15 seconds'
+\watch i=1
+"""
+# the queue each second: tasks by module and state, the roots there are, the WAL's position and the
+# autovacuum workers at work
+QUEUE = r"""SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, 'q', module, state::text, count(*)::text
+FROM queue.tasks WHERE state IN ('queued', 'delayed', 'running') GROUP BY module, state
+UNION ALL
+SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, 'p', module, split_part(lease_owner, '/', 1), count(*)::text
+FROM queue.tasks WHERE state = 'running' GROUP BY module, split_part(lease_owner, '/', 1)
+UNION ALL
+SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, 'g',
+       (SELECT count(*) FROM analysis.roots)::text,
+       pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint::text,
+       (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'autovacuum worker')::text
+           || '/' || (SELECT count(*) FROM queue.tasks WHERE state = 'failed')::text
+\watch i=1
+"""
+
+SNAPSHOTS = {
+    "database": "SELECT xact_commit, xact_rollback, blks_read, blks_hit, tup_inserted, tup_updated, "
+                "tup_deleted, deadlocks, temp_bytes FROM pg_stat_database WHERE datname = current_database()",
+    "wal": "SELECT wal_records, wal_fpi, wal_bytes, wal_buffers_full FROM pg_stat_wal",
+    "wal_lsn": "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint",
+    "io": "SELECT backend_type, object, context, coalesce(reads, 0), coalesce(writes, 0), "
+          "coalesce(extends, 0), coalesce(fsyncs, 0), coalesce(read_bytes, 0), coalesce(write_bytes, 0) "
+          "FROM pg_stat_io WHERE coalesce(reads, 0) + coalesce(writes, 0) + coalesce(extends, 0) + coalesce(fsyncs, 0) > 0",
+    "checkpointer": "SELECT num_timed, num_requested, buffers_written, write_time, sync_time FROM pg_stat_checkpointer",
+    "tables": "SELECT schemaname || '.' || relname, n_live_tup, n_dead_tup, n_tup_ins, n_tup_upd, "
+              "n_tup_hot_upd, n_tup_del, autovacuum_count, autoanalyze_count, "
+              "coalesce(total_autovacuum_time, 0), pg_total_relation_size(relid) "
+              "FROM pg_stat_user_tables WHERE schemaname IN ('analysis', 'queue', 'store', 'cache', 'search')",
+    "cleanup": "SELECT id, (extract(epoch FROM started_at) * 1e6)::bigint, "
+               "coalesce((extract(epoch FROM ended_at) * 1e6)::bigint, 0), coalesce(outcome, ''), "
+               "coalesce(summary::text, ''), coalesce(error, '') FROM scheduler.runs "
+               "WHERE task = 'root_cleanup' ORDER BY id",
+}
+
+
+def sample_bytes(paths=None):
+    manifest = json.loads((ROOT / "samples" / "manifest.json").read_text())
+    by_path = {s["path"]: s for s in manifest["samples"]}
+    out = {}
+    for path in paths or [*SMALL, LARGE]:
+        entry = by_path[path]
+        out[path] = (entry["alert_path"], entry.get("meta_tags", []),
+                     (ROOT / "samples" / path).read_bytes())
+    return out
+
+
+def submit(run, port, token, alert_path, tags, data):
+    boundary = f"ace-load-{uuid.uuid4().hex}"
+    analysis = json.dumps({"description": "tools/task-cost/load", "analysis_mode": MODE,
+                           "file_yara_meta": {alert_path: list(tags)}})
+    body = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"analysis\"\r\n\r\n{analysis}\r\n"
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{alert_path}\"\r\n"
+        f"Content-Type: application/octet-stream\r\n\r\n"
+    ).encode() + data + f"\r\n--{boundary}--\r\n".encode()
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/analysis/v1/submit", data=body, method="POST",
+        headers={"Authorization": f"Bearer {token}",
+                 "Content-Type": f"multipart/form-data; boundary={boundary}"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.load(response)["id"]
+    except urllib.error.HTTPError as e:
+        # the API's reason is in the body; the status alone doesn't say whether it pushed back
+        body = e.read(2000).decode(errors="replace")
+        retry = e.headers.get("Retry-After")
+        raise RuntimeError(f"HTTP {e.code}: {body}" + (f" (Retry-After {retry})" if retry else "")) from e
+
+
+def snapshot(run, path):
+    out = {name: run.sql(query) for name, query in SNAPSHOTS.items()}
+    out["cpu"] = measure.cpu_usage(run, SERVICES)
+    out["at"] = time.time()
+    path.write_text(json.dumps(out, indent=1))
+
+
+def site_copy(args):
+    """The e2e overlay with root_cleanup every minute and the grace asked for."""
+    site = OUT / "site"
+    shutil.rmtree(site, ignore_errors=True)
+    shutil.copytree(ROOT / "tests" / "e2e" / "site", site)
+    overlay = site / "overlay.yaml"
+    text = overlay.read_text()
+    for key in ("root_cleanup:", "scheduler:"):
+        if f"\n{key}" in text:
+            raise SystemExit(f"load: the e2e overlay has {key} already; merge it by hand")
+    overlay.write_text(text + (
+        "\n# tools/task-cost/load: finished roots that never became alerts deleted each minute\n"
+        f"root_cleanup:\n  grace_seconds: {args.grace}\n"
+        "scheduler:\n  root_cleanup:\n    schedule: \"* * * * *\"\n"))
+    return site
+
+
+def prepare(args):
+    run = measure.e2e()
+    run.ENV[run.PREFIX + "SITE"] = str(site_copy(args))
+    expected = measure.slots_of(args)
+    for setting in args.pool_slots or []:
+        pool, _, slots = setting.partition("=")
+        expected[pool] = int(slots)
+    for service, slots in expected.items():
+        run.ENV[f"{run.PREFIX}{service.upper()}_CONCURRENCY"] = str(slots)
+    for pool in ["parsers", "sandbox"]:
+        run.ENV[f"{run.PREFIX}{pool.upper()}_MEM_LIMIT"] = f"{expected[pool]}g"
+    # the harness's replay server outgrows its 128 MiB under this load and is OOM-killed, which fails
+    # every lookup after it
+    run.ENV[run.PREFIX + "RESPONDER_MEM_LIMIT"] = "1g"
+    measure.load_statements(run)
+    run.compose("up", "-d", "--wait", "--force-recreate", "responder", "ace", *measure.POOLS, "scanners")
+    for service in [*measure.POOLS, "scanners"]:
+        slots = run.compose("exec", "-T", service, "printenv", "ACE_RS_CONCURRENCY",
+                            capture=True).strip()
+        if slots != str(expected[service]):
+            raise SystemExit(f"load: {service} runs {slots} slots, not {expected[service]}")
+    made = run.compose("exec", "-T", "ace", run.ACE_COMMAND, "user", "create-key",
+                       f"load-{int(time.time())}", "--grant", "alert:create", capture=True)
+    token = next(line.split(": ", 1)[1] for line in made.splitlines()
+                 if line.startswith("token (shown once): "))
+    return run, token
+
+
+def calibrate(args):
+    run, token = prepare(args)
+    samples = sample_bytes(args.sample)
+    kept = OUT / "calibrate" / f"{args.label}.tsv"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    table = open(kept, "w")
+    table.write("sample\ttasks\tobservables\talerted\tmode\tseconds\n")
+    for path, (alert_path, tags, data) in samples.items():
+        started = time.time()
+        root = submit(run, run.PORT, token, alert_path, tags, data)
+        while True:
+            got = run.sql(
+                "SELECT r.alerted_at IS NOT NULL, r.analysis_mode, r.completed_pass = r.pass, "
+                "(SELECT count(*) FROM queue.tasks t WHERE t.root_id = r.id), "
+                "(SELECT count(*) FROM queue.tasks t WHERE t.root_id = r.id "
+                " AND t.state IN ('queued', 'delayed', 'running')), "
+                "(SELECT count(*) FROM analysis.observables o WHERE o.root_id = r.id), "
+                "(SELECT extract(epoch FROM max(completed_at) - r.created_at) FROM queue.root_completions c "
+                " WHERE c.root_id = r.id) "
+                f"FROM analysis.roots r WHERE r.id = '{root}'")
+            if got and got[0][2] == "t" and got[0][4] == "0":
+                break
+            if time.time() - started > 300:
+                raise SystemExit(f"load: {path} didn't finish in 300 s")
+            time.sleep(0.5)
+        alerted, mode, _, tasks, _, observables, seconds = got[0]
+        table.write(f"{path}\t{tasks}\t{observables}\t{alerted}\t{mode}\t{seconds}\n")
+        table.flush()
+        print(f"{path:50} tasks {tasks:>5} observables {observables:>4} alerted {alerted} "
+              f"mode {mode:12} {float(seconds):6.2f} s", flush=True)
+    by_owner = run.sql("SELECT DISTINCT split_part(lease_owner, ':', 1) FROM queue.tasks "
+                       "WHERE lease_owner IS NOT NULL")
+    print("lease owners seen:", by_owner)
+    table.close()
+    print(f"calibrate: kept in {kept}")
+
+
+def run_load(args):
+    out = OUT / args.label
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    run, token = prepare(args)
+    samples = sample_bytes()
+    (out / "args.json").write_text(json.dumps(vars(args), indent=1))
+    samplers = [
+        measure.start_sampler(run, "done", DONE, out / "done.tsv"),
+        measure.start_sampler(run, "queue", QUEUE, out / "queue.tsv"),
+    ]
+    if args.locks:
+        samplers += [measure.start_sampler(run, "activity", measure.ACTIVITY, out / "activity.tsv"),
+                     measure.start_sampler(run, "locks", measure.LOCKS, out / "locks.tsv")]
+    log = open(out / "submissions.tsv", "w")
+    lock = threading.Lock()
+    lagging = [0.0]
+
+    def send(kind, path, due):
+        alert_path, tags, data = samples[path]
+        asked = time.time()
+        try:
+            root = submit(run, run.PORT, token, alert_path, tags, data)
+            error = ""
+        except Exception as e:  # noqa: BLE001 - kept in the log, counted in the analysis
+            root, error = "", f"{e}".replace("\t", " ").replace("\n", " ")
+        answered = time.time()
+        with lock:
+            lagging[0] = max(lagging[0], asked - due)
+            log.write(f"{kind}\t{path}\t{due:.6f}\t{asked:.6f}\t{answered:.6f}\t{root}\t{error}\n")
+            log.flush()
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=64)
+    phases = [("warm-up", args.rates[0], args.warm_up)] + \
+             [(f"step-{i + 1}", rate, args.hold) for i, rate in enumerate(args.rates)]
+    steps = []
+    small_i = 0
+    start = time.time()
+    finished = False
+    try:
+        next_small = start
+        next_large = start + 5 if args.large_every else math.inf
+        for name, rate, hold in phases:
+            step_dir = out / name
+            step_dir.mkdir()
+            snapshot(run, step_dir / "before.json")
+            run.sql("SELECT pg_stat_statements_reset()")
+            began = time.time()
+            ends = began + hold
+            lagging[0] = 0.0
+            print(f"{name}: {rate} small roots a second for {hold} s, a large root every "
+                  f"{args.large_every or 'never'} s", flush=True)
+            next_small = max(next_small, began)
+            next_large = max(next_large, began)
+            while True:
+                now = time.time()
+                if now >= ends:
+                    break
+                due = min(next_small, next_large, ends)
+                if due > now:
+                    time.sleep(min(due - now, 0.05))
+                    continue
+                if next_large <= now:
+                    executor.submit(send, "large", LARGE, next_large)
+                    next_large += args.large_every
+                if next_small <= now:
+                    executor.submit(send, "small", SMALL[small_i % len(SMALL)], next_small)
+                    small_i += 1
+                    next_small += 1.0 / rate
+            # the step's window ends here, when its last submission was due and its statements are
+            # saved; the snapshot after it takes seconds more, which the snapshots' own times cover
+            stopped = time.time()
+            measure.save_statistics(run, measure.server_version(run), step_dir)
+            snapshot(run, step_dir / "after.json")
+            backlog = int(run.sql("SELECT count(*) FROM queue.tasks WHERE state IN ('queued', 'delayed')")[0][0])
+            steps.append({"name": name, "rate": rate, "began": began, "stopped": stopped,
+                          "ended": time.time(), "most_late": lagging[0], "backlog": backlog})
+            (out / "steps.json").write_text(json.dumps(steps, indent=1))
+            print(f"{name}: the latest submission was {lagging[0]:.2f} s behind its time; "
+                  f"{backlog} tasks queued at its end", flush=True)
+            # past the step where the queue outgrew --backlog, one more step and no further
+            behind = [s for s in steps if s["name"] != "warm-up" and s["backlog"] > args.backlog]
+            if len(behind) > args.past:
+                print(f"load: {len(behind)} steps ended with more than {args.backlog} tasks queued; "
+                      "stopping", flush=True)
+                break
+        executor.shutdown(wait=True)
+        # the backlog drains, so every root submitted has its end, up to --drain seconds
+        drained = time.time()
+        while time.time() - drained < args.drain:
+            left = run.sql("SELECT count(*) FROM queue.tasks WHERE state IN ('queued', 'delayed', 'running')")
+            if int(left[0][0]) == 0:
+                break
+            time.sleep(2)
+        time.sleep(3)
+        steps.append({"name": "drain", "began": drained, "ended": time.time()})
+        (out / "steps.json").write_text(json.dumps(steps, indent=1))
+        snapshot(run, out / "end.json")
+        finished = True
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+        log.close()
+        # the stack's logs first: a run that failed because the stack fell over needs them most
+        save_warnings(run, start, out / "warnings.txt")
+        try:
+            measure.stop_samplers(run, samplers)
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - the run's own error, if it had one, goes on
+            if finished:
+                raise
+            print(f"load: stopping the samplers failed too: {e}", file=sys.stderr, flush=True)
+    analyze(args)
+
+
+def save_warnings(run, start, path):
+    """The WARN and ERROR lines the core and the pools logged since the run began. The services colour
+    the level, which `--no-color` leaves in, so the codes are stripped before the match."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start - 10))
+    try:
+        logs = run.compose("logs", "--no-color", "--since", since,
+                           "ace", *measure.POOLS, "scanners", "responder", capture=True)
+    except SystemExit as e:
+        path.write_text(f"load: reading the stack's logs failed: {e}\n")
+        print(f"load: reading the stack's logs failed; see {path}", file=sys.stderr, flush=True)
+        return
+    lines = (measure.ANSI.sub("", line) for line in logs.splitlines())
+    path.write_text("\n".join(line for line in lines if " WARN " in line or " ERROR " in line) + "\n")
+
+
+# -------- analysis
+
+
+def read_submissions(out):
+    rows = []
+    for line in (out / "submissions.tsv").read_text().splitlines():
+        kind, path, due, asked, answered, root, error = line.split("\t")
+        rows.append({"kind": kind, "path": path, "due": float(due), "asked": float(asked),
+                     "answered": float(answered), "root": root, "error": error})
+    return rows
+
+
+def read_done(out):
+    """Each root's last completion with nothing active: its creation and end on the database's
+    clock, seconds, and its tasks and observables then."""
+    roots = {}
+    for line in (out / "done.tsv").read_text().splitlines():
+        f = line.split("\t")
+        if len(f) not in (10, 11) or not f[0].isdigit():
+            continue
+        _, root, _pass, created, completed, alerted, mode, tasks, active, observables = f[:10]
+        modules = json.loads(f[10]) if len(f) == 11 and f[10] else {}
+        if active != "0":
+            continue
+        have = roots.get(root)
+        if have is None or int(completed) / 1e6 > have["done"]:
+            roots[root] = {"created": int(created) / 1e6, "done": int(completed) / 1e6,
+                           "alerted": alerted == "t", "mode": mode, "tasks": int(tasks),
+                           "observables": int(observables), "modules": modules}
+    return roots
+
+
+def read_queue(out):
+    samples = {}
+    for line in (out / "queue.tsv").read_text().splitlines():
+        f = line.split("\t")
+        if len(f) != 5 or not f[0].isdigit():
+            continue
+        ts = int(f[0]) / 1e6
+        key = round(ts)  # one sample a second; its rows are stamped microseconds apart
+        s = samples.setdefault(key, {"at": ts, "q": {}, "g": None})
+        if f[1] == "q":
+            s["q"][(f[2], f[3])] = int(f[4])
+        elif f[1] == "p":
+            s.setdefault("p", {})[f[2]] = f[3]
+        else:
+            vacuum, _, failed = f[4].partition("/")
+            s["g"] = (int(f[2]), int(f[3]), int(vacuum), int(failed or 0))
+    return [samples[k] for k in sorted(samples)]
+
+
+def slope(points):
+    """Least squares slope of (x, y) points."""
+    if len(points) < 3:
+        return float("nan")
+    mx = statistics.fmean(p[0] for p in points)
+    my = statistics.fmean(p[1] for p in points)
+    den = sum((p[0] - mx) ** 2 for p in points)
+    return sum((p[0] - mx) * (p[1] - my) for p in points) / den if den else float("nan")
+
+
+def table_delta(before, after):
+    b = {r[0]: r for r in before["tables"]}
+    out = {}
+    for r in after["tables"]:
+        if r[0] not in b:
+            continue
+        o = b[r[0]]
+        out[r[0]] = {"live": int(r[1]), "dead": int(r[2]), "dead_before": int(o[2]),
+                     "ins": int(r[3]) - int(o[3]), "upd": int(r[4]) - int(o[4]),
+                     "hot": int(r[5]) - int(o[5]), "del": int(r[6]) - int(o[6]),
+                     "autovacuum": int(r[7]) - int(o[7]), "autoanalyze": int(r[8]) - int(o[8]),
+                     "autovacuum_ms": float(r[9]) - float(o[9]), "bytes": int(r[10]),
+                     "bytes_before": int(o[10])}
+    return out
+
+
+def pool_of(module, pools):
+    return pools.get(module, "other")
+
+
+# the two statements that end a task: a landing's, and the end of a task with no result to land
+END_STATEMENTS = ("WITH ended AS ( UPDATE queue.tasks", "UPDATE queue.tasks SET state = $3")
+# the root lock statements of those ends, a landing's and the other's; measure.is_root_lock also
+# takes the root's lock statements outside an end, which aren't counted here
+END_ROOT_LOCKS = (measure.ROOT_LOCKS[0], "SELECT pass FROM analysis.roots")
+# a pool's lease request: `claim_up_to`'s statement
+CLAIM = "WITH oldest AS MATERIALIZED"
+
+
+def ends_and_root_locks(step_dir):
+    """From the step's pg_stat_statements: the tasks ended, the lease requests, the ends' root lock
+    statements' calls and total ms, and every statement's total ms (execution and planning)."""
+    ends, claims, locks, lock_ms, all_ms = 0, 0, 0, 0.0, 0.0
+    for calls, total, _, _, query, _, planned in measure.statement_rows(step_dir):
+        all_ms += total + (planned or 0.0)
+        if query.startswith(END_STATEMENTS):
+            ends += calls
+        elif query.startswith(CLAIM):
+            claims += calls
+        elif query.startswith(END_ROOT_LOCKS):
+            locks += calls
+            lock_ms += total + (planned or 0.0)
+    return ends, claims, locks, lock_ms, all_ms
+
+
+def analyze(args):
+    out = OUT / args.label
+    steps = json.loads((out / "steps.json").read_text())
+    ran = json.loads((out / "args.json").read_text())
+    subs = read_submissions(out)
+    done = read_done(out)
+    queue = read_queue(out)
+    pools = {}
+    for path in sorted((ROOT / "target" / "task-cost").glob("*/pools.json")):
+        pools.update(json.loads(path.read_text()))
+    # each module's pool as its running tasks' leases name it, over the pools.json of earlier runs
+    for q in queue:
+        pools.update(q.get("p", {}))
+    by_root = {s["root"]: s for s in subs if s["root"]}
+    # a large root's life, submit to done, on the database's clock
+    large = [(done[s["root"]]["created"], done[s["root"]]["done"]) for s in subs
+             if s["kind"] == "large" and s["root"] in done]
+    unfinished = [s for s in subs if s["root"] and s["root"] not in done]
+    errors = [s for s in subs if s["error"]]
+    print(f"{args.label}: {len(subs)} submissions, {len(errors)} failed, {len(unfinished)} never seen "
+          f"done; {len(done)} roots done; large roots done {len(large)}")
+    if unfinished:
+        print("  never seen done: " + ", ".join(f"{s['kind']} {s['path']}" for s in unfinished[:5]))
+    alerted = [r for r in done.values() if r["alerted"]]
+    print(f"  roots that became alerts: {len(alerted)} "
+          f"({', '.join(sorted({by_root.get(k, {}).get('path', '?') for k, r in done.items() if r['alerted']}))})")
+    sizes = {}
+    for root, r in done.items():
+        s = by_root.get(root)
+        if s:
+            sizes.setdefault(s["path"], []).append(r["tasks"])
+    print("  tasks a root, median (range), by sample: " + "; ".join(
+        f"{Path(p).name} {statistics.median(v):.0f} ({min(v)}-{max(v)})" for p, v in sorted(sizes.items())))
+    smalls = [r["tasks"] for k, r in done.items() if by_root.get(k, {}).get("kind") == "small"]
+    if smalls:
+        print(f"  small roots: tasks median {statistics.median(smalls):.0f}, mean {statistics.fmean(smalls):.0f}")
+
+    for step in steps:
+        if step["name"] == "drain":
+            continue
+        began = step["began"]
+        # the step's window ends when its last submission was due; a collection kept before
+        # "stopped" was recorded ended its loop within 50 ms of its hold
+        held = ran["warm_up"] if step["name"] == "warm-up" else ran["hold"]
+        ended = step.get("stopped", began + held)
+        settle = min(args.settle, (ended - began) / 3)
+        lo, hi = began + settle, ended
+        window = hi - lo
+        step_dir = out / step["name"]
+        before = json.loads((step_dir / "before.json").read_text())
+        after = json.loads((step_dir / "after.json").read_text())
+        span = after["at"] - before["at"]
+        print(f"\n===== {step['name']}: {step.get('rate')} small roots/s, held {ended - began:.0f} s, "
+              f"measured over its last {window:.0f} s; most late submission {step['most_late']:.2f} s")
+        # offered and done in the window, on the database's clock for the ends
+        offered = [s for s in subs if lo <= s["due"] < hi]
+        offered_tasks = sum(statistics.median(sizes.get(s["path"], [0]) or [0]) for s in offered)
+        ended_roots = [r for r in done.values() if lo <= r["done"] < hi]
+        ended_tasks = sum(r["tasks"] for r in ended_roots)
+        print(f"  offered: {len(offered) / window:.2f} roots/s, ~{offered_tasks / window:.0f} tasks/s "
+              f"(each sample's median tasks); done: {len(ended_roots) / window:.2f} roots/s, "
+              f"{ended_tasks / window:.0f} tasks/s (a root's tasks counted at its end)")
+        answered = [s["answered"] - s["asked"] for s in offered if not s["error"]]
+        # ends a second over the whole step, from the statements, which were reset at its start and
+        # saved at its end: right whether or not the step kept up, as the roots' tasks aren't
+        ends, claims, locks, lock_ms, all_ms = ends_and_root_locks(step_dir)
+        print(f"  ends: {ends / (ended - began):.0f}/s (pg_stat_statements over {ended - began:.0f} s); "
+              f"lease requests {claims / (ended - began):.0f}/s; "
+              f"the ends' root lock statements {locks / (ended - began):.0f}/s, mean {lock_ms / max(locks, 1):.2f} ms, "
+              f"{lock_ms / 1e3 / (ended - began):.2f} backend-s a second, {100 * lock_ms / max(all_ms, 1):.0f}% "
+              f"of all statement time")
+        print(f"  the submission's answer: p50 {measure.nearest_rank(answered, .5) * 1e3:.0f} ms, p99 "
+              f"{measure.nearest_rank(answered, .99) * 1e3:.0f} ms, failed {sum(1 for s in offered if s['error'])}")
+        # small roots' latency, created to done, alone or beside a large root
+        lat_alone, lat_beside, lat_large, not_done = [], [], [], 0
+        for s in offered:
+            r = done.get(s["root"])
+            if r is None:
+                not_done += 1
+                continue
+            seconds = r["done"] - r["created"]
+            if s["kind"] == "large":
+                lat_large.append(seconds)
+                continue
+            beside = any(a < r["done"] and r["created"] < b for a, b in large)
+            (lat_beside if beside else lat_alone).append(seconds)
+        both = lat_alone + lat_beside
+        print(f"  small root, created to done, s: all p50 {measure.nearest_rank(both, .5):.2f} p99 {measure.nearest_rank(both, .99):.2f} "
+              f"(n {len(both)}); alone p50 {measure.nearest_rank(lat_alone, .5):.2f} p99 {measure.nearest_rank(lat_alone, .99):.2f} "
+              f"(n {len(lat_alone)}); beside a large root p50 {measure.nearest_rank(lat_beside, .5):.2f} p99 "
+              f"{measure.nearest_rank(lat_beside, .99):.2f} (n {len(lat_beside)}); not done by the end {not_done}")
+        if lat_large:
+            print(f"  large root, created to done, s: " + ", ".join(f"{v:.1f}" for v in lat_large))
+        # the queue: depth over the window, and its trend
+        qs = [q for q in queue if lo <= q["at"] < hi]
+        if qs:
+            def depth(q, pool=None, states=("queued", "delayed")):
+                return sum(n for (m, st), n in q["q"].items() if st in states
+                           and (pool is None or pool_of(m, pools) == pool))
+            total = [(q["at"] - lo, depth(q)) for q in qs]
+            print(f"  queued tasks: median {statistics.median(v for _, v in total):.0f}, max "
+                  f"{max(v for _, v in total)}, trend {slope(total):+.1f} tasks/s")
+            for pool in ["parsers", "sandbox", "lookups", "scanners", "other"]:
+                d = [(q["at"] - lo, depth(q, pool)) for q in qs]
+                run_ = [depth(q, pool, ("running",)) for q in qs]
+                if max(v for _, v in d) or max(run_):
+                    print(f"    {pool:9} queued median {statistics.median(v for _, v in d):6.0f} max "
+                          f"{max(v for _, v in d):6} trend {slope(d):+7.1f}/s; running median "
+                          f"{statistics.median(run_):4.0f} mean {statistics.fmean(run_):5.2f} max {max(run_)}")
+            roots = [(q["at"] - lo, q["g"][0]) for q in qs if q["g"]]
+            if roots:
+                failed = [q["g"][3] for q in qs if q["g"]]
+                print(f"  failed tasks in the database: {failed[0]} to {failed[-1]}")
+                print(f"  roots in the database: {roots[0][1]} to {roots[-1][1]}, trend "
+                      f"{slope(roots):+.2f}/s; autovacuum workers at work, mean "
+                      f"{statistics.fmean(q['g'][2] for q in qs if q['g']):.2f}")
+        # each pool's tasks done a second and their run time (claim to the end's transaction), from
+        # the roots that ended in the window: tasks a second x mean run time is the slots in use
+        per_pool = {}
+        for r in ended_roots:
+            for module, (n, run_s, analyze_s) in r.get("modules", {}).items():
+                acc = per_pool.setdefault(pool_of(module, pools), [0, 0.0, 0.0])
+                acc[0] += n
+                acc[1] += float(run_s)
+                acc[2] += float(analyze_s)
+        if per_pool:
+            print("  by pool, roots ended in the window: tasks/s; mean run_seconds (claim to the end's "
+                  "transaction) and analyze ms; slots busy by Little's law")
+            for pool, (n, run_s, analyze_s) in sorted(per_pool.items(), key=lambda kv: (-kv[1][0], kv[0])):
+                if n:
+                    print(f"    {pool:9} {n / window:7.1f}/s  run {run_s / n * 1e3:7.1f} ms  analyze "
+                          f"{analyze_s / n * 1e3:7.1f} ms  slots {run_s / window:5.2f}")
+        # CPU of each service, cores
+        cpu = {k: (after["cpu"][k] - before["cpu"].get(k, 0)) / span for k in after["cpu"]}
+        print("  CPU, cores: " + ", ".join(f"{k} {v:.2f}" for k, v in cpu.items()))
+        # the snapshots span the step and the seconds after it, and the ends a second are from the
+        # step's statements: the load is steady across the two, so a ratio of rates is a cost an end
+        wal_s = (int(after["wal_lsn"][0][0]) - int(before["wal_lsn"][0][0])) / span
+        commits_s = (int(after["database"][0][0]) - int(before["database"][0][0])) / span
+        rate = ends / (ended - began)
+        if rate:
+            print(f"  Postgres an end: {cpu.get('postgres', 0) / rate * 1e3:.2f} ms of CPU, "
+                  f"{wal_s / rate / 1024:.1f} KiB of WAL, {commits_s / rate:.1f} commits")
+        # Postgres: WAL, transactions, IO
+        wal = int(after["wal_lsn"][0][0]) - int(before["wal_lsn"][0][0])
+        db_b, db_a = before["database"][0], after["database"][0]
+        commits = int(db_a[0]) - int(db_b[0])
+        print(f"  Postgres: WAL {wal / span / 2**20:.2f} MiB/s; commits {commits / span:.0f}/s; "
+              f"rollbacks {(int(db_a[1]) - int(db_b[1])) / span:.1f}/s; blocks read {(int(db_a[2]) - int(db_b[2])) / span:.0f}/s, "
+              f"hit {(int(db_a[3]) - int(db_b[3])) / span:.0f}/s; deadlocks {int(db_a[7]) - int(db_b[7])}")
+        io_b = {tuple(r[:3]): r for r in before["io"]}
+        writes = fsyncs = wbytes = rbytes = 0
+        for r in after["io"]:
+            o = io_b.get(tuple(r[:3]), [0] * 9)
+            writes += int(r[4]) - int(o[4])
+            fsyncs += int(r[6]) - int(o[6])
+            rbytes += int(r[7]) - int(o[7])
+            wbytes += int(r[8]) - int(o[8])
+        cb, ca = before["checkpointer"][0], after["checkpointer"][0]
+        print(f"  IO (pg_stat_io): written {wbytes / span / 2**20:.2f} MiB/s, read "
+              f"{rbytes / span / 2**20:.2f} MiB/s, fsyncs {fsyncs / span:.1f}/s; checkpoints timed "
+              f"{int(ca[0]) - int(cb[0])}, requested {int(ca[1]) - int(cb[1])}")
+        tables = table_delta(before, after)
+        print("  tables (live, dead at the end, dead at the start; deleted; autovacuums; MiB):")
+        for name, t in sorted(tables.items(), key=lambda kv: (-kv[1]["dead"], kv[0]))[:8]:
+            print(f"    {name:34} live {t['live']:8} dead {t['dead']:8} (was {t['dead_before']:7}) "
+                  f"del {t['del']:8} upd {t['upd']:8} autovacuum {t['autovacuum']} "
+                  f"({t['autovacuum_ms'] / 1e3:.1f} s) {t['bytes'] / 2**20:.0f} MiB")
+        runs = [r for r in after["cleanup"] if lo - 60 <= int(r[1]) / 1e6 < hi]
+        if runs:
+            print("  root_cleanup runs: " + "; ".join(
+                f"{(int(r[2]) - int(r[1])) / 1e6:.1f} s {r[3]} {r[4][:80]}" for r in runs))
+        # the core's connections in use, from the activity sampler (each 5 ms)
+        if args.locks and (out / "activity.tsv").exists():
+            core_pool(out, step_dir, lo, hi)
+            measure.analyze_statements([step_dir])
+            measure.analyze_samples([step_dir])
+        else:
+            measure.analyze_statements([step_dir])
+
+
+def core_pool(out, step_dir, lo, hi):
+    """The step's window of the whole run's samples into the step's directory, for measure's
+    analysis; and the share of samples in which the core had its 5 connections all in use."""
+    lo_us, hi_us = int(lo * 1e6), int(hi * 1e6)
+    for name in ("activity.tsv", "locks.tsv"):
+        rows = [line for line in (out / name).read_text().splitlines()
+                if line[:16].isdigit() and lo_us <= int(line.split("\t", 1)[0]) < hi_us]
+        (step_dir / name).write_text("\n".join(rows) + "\n")
+    samples, last = [], None
+    for line in (step_dir / "activity.tsv").read_text().splitlines():
+        f = line.split("\t")
+        if len(f) != 9:
+            continue
+        ts = int(f[0])
+        if last is None or ts - last > 2000:
+            samples.append([])
+        last = ts
+        samples[-1].append(f)
+    busy = []
+    waiting_root = []
+    for rows in samples:
+        core = [f for f in rows if f[2] == "ace" and f[3] != "idle"]
+        busy.append(len(core))
+        waiting_root.append(sum(1 for f in core if f[4] == "Lock" and measure.is_root_lock(f[8])))
+    if busy:
+        full = sum(1 for b in busy if b >= 5)
+        print(f"  the core's connections in use (5 ms samples, {len(busy)}): mean {statistics.fmean(busy):.2f}, "
+              f"all 5 in use in {100 * full / len(busy):.0f}% of samples; waiting on a root's lock, "
+              f"mean {statistics.fmean(waiting_root):.2f}")
+    roots_waited_on(step_dir)
+
+
+def roots_waited_on(step_dir):
+    """How many roots the root lock's waiters wait on at once, from the pg_locks samples (each 50 ms).
+    The first waiter for a locked row waits on its holder's transaction id and the waiters behind it
+    on the row's tuple lock, so the waits on a transaction id count the roots whose lock has a queue.
+    The sampler keeps no row's key, so which roots they are isn't known."""
+    samples, last = [], None
+    for line in (step_dir / "locks.tsv").read_text().splitlines():
+        f = line.split("\t")
+        if len(f) < 10 or not f[0].isdigit():
+            continue
+        ts = int(f[0])
+        if last is None or ts - last > 20_000:
+            samples.append([])
+        last = ts
+        samples[-1].append(f)
+    heads = []
+    for rows in samples:
+        waits = [f for f in rows if measure.is_root_lock(f[9])]
+        if waits:
+            heads.append(sum(1 for f in waits if f[2] == "transactionid"))
+    if heads:
+        n = len(heads)
+        shares = ", ".join(f"{k} {100 * sum(1 for h in heads if h == k) / n:.0f}%"
+                           for k in range(max(heads) + 1))
+        print(f"  roots waited on, pg_locks samples with a root lock wait ({n} of {len(samples)} with "
+              f"any wait): mean {statistics.fmean(heads):.2f}; samples with 0, 1, 2 ... roots: {shares}")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("action", choices=["calibrate", "run", "analyze"])
+    parser.add_argument("--label", default="load")
+    parser.add_argument("--rates", type=float, nargs="+", default=[0.2, 0.4],
+                        help="small roots a second, one step each")
+    parser.add_argument("--hold", type=float, default=300, help="seconds each step lasts")
+    parser.add_argument("--warm-up", type=float, default=60, help="seconds at the first rate, not kept")
+    parser.add_argument("--settle", type=float, default=60,
+                        help="seconds at a step's start left out of its figures")
+    parser.add_argument("--large-every", type=float, default=20,
+                        help="seconds between large roots; 0 for none")
+    parser.add_argument("--drain", type=float, default=600, help="the most to wait at the end")
+    parser.add_argument("--backlog", type=int, default=2000,
+                        help="tasks queued at a step's end that count as falling behind")
+    parser.add_argument("--past", type=int, default=1,
+                        help="steps run after the first that fell behind")
+    parser.add_argument("--grace", type=int, default=120, help="root_cleanup's grace, seconds")
+    parser.add_argument("--slots", type=int, default=8)
+    parser.add_argument("--pool-slots", action="append", metavar="POOL=N",
+                        help="this pool's slots in place of --slots' (parsers, sandbox, lookups, scanners)")
+    parser.add_argument("--sample", action="append", metavar="PATH",
+                        help="calibrate: this sample in place of the mix; repeat for more")
+    parser.add_argument("--locks", action="store_true",
+                        help="measure's activity and lock samplers (5 ms, 50 ms) for the run")
+    args = parser.parse_args(argv)
+    if args.action == "calibrate":
+        calibrate(args)
+    elif args.action == "run":
+        run_load(args)
+    else:
+        analyze(args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -14,7 +14,9 @@ Read these before changing what they cover:
 - `DESIGN.md`: what ace-rs is built on and why.
 - `PLAN.md`: the steps, each with its *Done when*, and the **Decisions** the owner has made. A
   decision there is settled; don't reopen it without being asked.
-- `docs/decisions/`: the larger decisions. `0002-search-index.md` (Qdrant or pgvector) is still open.
+- `docs/decisions/`: the larger decisions. Two are still open: `0002-search-index.md` (Qdrant or
+  pgvector) and `0006-analysis-tree-storage.md` (where the analysis tree lives, and how a root's
+  ends are coordinated).
 - `docs/acceptance.md`: when a port of an ace3 module counts as matching ace3.
 - `docs/modules.md`: every ace3 module and where its port stands.
 - `docs/measurements/`: the numbers behind decisions, each with how it was measured.
