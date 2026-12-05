@@ -849,6 +849,66 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// What `compiled_in_manifest_dirs` read and found.
+#[derive(Debug)]
+pub struct ManifestDirScan {
+    /// Every `.rs` file it read, so a caller can check the scan reached its sources.
+    pub sources: Vec<PathBuf>,
+    /// `path:line` of each use of `CARGO_MANIFEST_DIR` read with `env!` or `option_env!`, outside
+    /// a comment line.
+    pub uses: Vec<String>,
+}
+
+/// The `.rs` files under `root`'s `dirs` that read `CARGO_MANIFEST_DIR` with `env!` or
+/// `option_env!` (the needle matches the end of both), which fix the path when the crate compiles. Cargo doesn't rebuild a test whose sources are older than its
+/// binary when only that path changed, so a second checkout sharing a target directory would read
+/// the first one's fixtures (#56). A test reads it with `manifest_dir()` instead. A site's
+/// workspace runs the same rule over its own directories (#60).
+pub fn compiled_in_manifest_dirs(root: &Path, dirs: &[&str]) -> io::Result<ManifestDirScan> {
+    let sources: Vec<PathBuf> = dirs
+        .iter()
+        .flat_map(|dir| files_under(&root.join(dir)))
+        .filter(|file| file.extension().is_some_and(|ext| ext == "rs"))
+        .collect();
+    // split, so this file doesn't match itself
+    let needle = concat!("env", "!(\"CARGO_MANIFEST_DIR\")");
+    let mut uses = Vec::new();
+    for file in &sources {
+        let source = fs::read_to_string(file)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", file.display())))?;
+        for (at, _) in source.match_indices(needle) {
+            let line_start = source[..at].rfind('\n').map_or(0, |i| i + 1);
+            if source[line_start..at].trim_start().starts_with("//") {
+                continue;
+            }
+            let line = source[..at].matches('\n').count() + 1;
+            uses.push(format!("{}:{line}", file.display()));
+        }
+    }
+    Ok(ManifestDirScan { sources, uses })
+}
+
+/// Fails, naming each use, when a source under `root`'s `dirs` reads `CARGO_MANIFEST_DIR` as
+/// compiled (`compiled_in_manifest_dirs`), or when the scan didn't read `must_read`, a source
+/// relative to `root`, so a wrong root or directory list can't pass on an empty scan.
+#[track_caller]
+pub fn assert_no_compiled_in_manifest_dirs(root: &Path, dirs: &[&str], must_read: &Path) {
+    let scan = compiled_in_manifest_dirs(root, dirs).expect("reading the workspace's sources");
+    let expected = root.join(must_read);
+    assert!(
+        scan.sources.contains(&expected),
+        "the scan of {dirs:?} under {} didn't read {}",
+        root.display(),
+        expected.display()
+    );
+    assert!(
+        scan.uses.is_empty(),
+        "these read CARGO_MANIFEST_DIR as compiled, not as the test runs; use \
+         ace_testkit::manifest_dir():\n{}",
+        scan.uses.join("\n")
+    );
+}
+
 /// Every file of the sample set, `samples/` with its git-ignored `local/` where this clone has it,
 /// and of the reference dumps' fixtures (`tools/ace3/dumps/fixtures`), both in the running test's
 /// workspace: what a test that a type test
@@ -899,45 +959,61 @@ fn sha256_of(bytes: &[u8]) -> Sha256 {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     /// No source in the workspace finds a file through `CARGO_MANIFEST_DIR` read with `env!` or
-    /// `option_env!`, which fix it when the crate compiles. Cargo doesn't rebuild a test when only
-    /// that path changed, so a second checkout sharing a target directory would read the first
-    /// one's fixtures (#56). A test reads it with `manifest_dir()`, or `std::env::var_os` in a
-    /// crate without ace-testkit. #42's test covers the build scripts.
+    /// `option_env!` (`compiled_in_manifest_dirs` says why). A test reads it with
+    /// `manifest_dir()`, or `std::env::var_os` in a crate without ace-testkit. #42's test covers
+    /// the build scripts.
     #[test]
     fn tests_find_their_files_when_they_run() {
-        let root = super::workspace_dir();
-        let files: Vec<PathBuf> = ["crates", "vendor", "tools"]
-            .iter()
-            .flat_map(|dir| super::files_under(&root.join(dir)))
-            .filter(|file| file.extension().is_some_and(|ext| ext == "rs"))
-            .collect();
-        assert!(
-            files.iter().any(|f| f.ends_with("ace-testkit/src/lib.rs")),
-            "found no sources under {}",
-            root.display()
+        super::assert_no_compiled_in_manifest_dirs(
+            &super::workspace_dir(),
+            &["crates", "vendor", "tools"],
+            Path::new("crates/ace-testkit/src/lib.rs"),
         );
-        // split, so this file doesn't match itself
+    }
+
+    #[test]
+    fn the_scan_reports_a_compiled_in_use_and_skips_a_commented_one() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let src = root.path().join("crates/a/src");
+        std::fs::create_dir_all(&src).expect("creating the source directory");
         let needle = concat!("env", "!(\"CARGO_MANIFEST_DIR\")");
-        let mut offending = Vec::new();
-        for file in &files {
-            let source = std::fs::read_to_string(file).expect("reading a source file");
-            for (at, _) in source.match_indices(needle) {
-                let line_start = source[..at].rfind('\n').map_or(0, |i| i + 1);
-                let line = source[..at].matches('\n').count() + 1;
-                if source[line_start..at].trim_start().starts_with("//") {
-                    continue;
-                }
-                offending.push(format!("{}:{line}", file.display()));
-            }
-        }
-        assert!(
-            offending.is_empty(),
-            "these read CARGO_MANIFEST_DIR as compiled, not as the test runs; use \
-             ace_testkit::manifest_dir():\n{}",
-            offending.join("\n")
+        std::fs::write(
+            src.join("used.rs"),
+            format!(
+                "fn a() {{}}\n\nconst DIR: &str = {needle};\nconst AGAIN: &str = {needle};\n\
+                 const MAYBE: Option<&str> = option_{needle};\n"
+            ),
+        )
+        .expect("writing used.rs");
+        std::fs::write(
+            src.join("commented.rs"),
+            format!("    // const DIR: &str = {needle};\n"),
+        )
+        .expect("writing commented.rs");
+        std::fs::write(src.join("notes.txt"), needle).expect("writing notes.txt");
+
+        let scan = super::compiled_in_manifest_dirs(root.path(), &["crates", "tools"])
+            .expect("reading the sources");
+
+        assert_eq!(scan.sources.len(), 2, "{:?}", scan.sources);
+        let used = src.join("used.rs");
+        assert_eq!(
+            scan.uses,
+            [3, 4, 5].map(|line| format!("{}:{line}", used.display()))
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "didn't read")]
+    fn a_scan_that_misses_its_source_fails() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        super::assert_no_compiled_in_manifest_dirs(
+            root.path(),
+            &["crates"],
+            Path::new("crates/a/src/lib.rs"),
         );
     }
 
