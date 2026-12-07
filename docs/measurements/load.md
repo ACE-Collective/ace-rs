@@ -17,11 +17,11 @@ Measured on 2026-12-05 on one machine: Docker (Rancher Desktop) on an arm64 Mac,
 - **The lock's waiters queue on one or two roots at a time.** Over the 50 ms `pg_locks` samples with a root lock wait, the waiters were queued on 1.22 to 1.27 roots on average. Of those samples, one root was counted in 68 to 73%, two in 24 to 28%, three or more in at most 1%, and none in 2 to 4%: samples whose root lock waits were all on a row's tuple lock, none on a holder's transaction id. The mean is over every sample with a root lock wait, those with none counted included.
 - **The queue builds where the tasks are numerous and short.** In every saturated step the backlog was in the parser pool's modules (thousands of tasks, growing 6 to 37 a second), with the sandbox and lookup queues flat.
 
-**So the cap is in the core's end path, and this experiment doesn't show whether the core's pool or the root lock sets it.** A root's ends serialize on its row lock while the holder makes round trips (#27, #31), and the ends waiting for it hold core connections. But all 5 connections were busy in only 28 to 34% of the 5 ms samples, so in most samples an end of another root could have had a connection.
+**So the cap is in the core's end path, and this experiment doesn't show whether the core's pool or the root lock sets it.** Follow-up (a), below, found that the pool isn't the cap and the root lock isn't the main one: a claim order that halved the lock's waits lifted the cap about 6%. A root's ends serialize on its row lock while the holder makes round trips (#27, #31), and the ends waiting for it hold core connections. But all 5 connections were busy in only 28 to 34% of the 5 ms samples, so in most samples an end of another root could have had a connection.
 
 The count of roots above is of the waits on a holder's transaction id. The first waiter for a locked row waits on its holder's transaction and the ones behind it on the row's tuple lock, so each root with a queue has one such wait. `analyze` prints the count. The sampler keeps no row's key, so which roots they were isn't known.
 
-One candidate cause of the bunching, not shown: the pools claim the oldest due tasks first (`claim_up_to`'s `ORDER BY run_after, id` in `crates/ace-core/src/queue.rs`). Once thousands of parser tasks are queued, the slots would run the same few roots' tasks together, and their ends would queue on those roots' locks. That fits both results above: twice the slots doubled each task's run time at about the same ends a second, and without the large roots the cap stayed. If it is the cause, a bigger pool or a second `ace serve` would only lengthen those queues, as *Core pool size after #32* (`task-cost.md`) found on one root. Separating the pool from the lock needs that section's pool-size override build, which changes code for a measurement (*Not measured*).
+Follow-up (a), below, found the cause of the bunching: the pools claim the oldest due tasks first (`claim_up_to`'s `ORDER BY run_after, id` in `crates/ace-core/src/queue.rs`). With thousands of parser tasks queued, the parser pool's busiest root held 78 to 79% of its running tasks, and their ends queued on that root's lock. That fits both results above: twice the slots doubled each task's run time at about the same ends a second, and without the large roots the cap stayed. A bigger core pool or a second `ace serve` mostly lengthened the lock's queues, as *Core pool size after #32* (`task-cost.md`) found on one root, and raised the cap 2.5 to 5%. A claim order that spreads the slots over roots cut the busiest root's share to 24 to 25% and raised the cap about 6%.
 
 **Postgres has room at the cap.** There an end cost Postgres about 3.5 ms of CPU (3.4 to 3.7 in the saturated steps, 3.2 to 3.7 over every step after the warm-ups, the deletes, autovacuum and the samplers included), about 5 KiB of WAL and about 8 commits. If those costs stayed the same at higher rates, production's 1,300 ends a second would need about 4.6 cores, 6.3 MiB/s of WAL and 10,000 commits a second, and its 4,350 about 15 cores, 21 MiB/s and 35,000 commits. That is a straight-line projection from the costs at the cap, not a measurement: nothing here loaded Postgres that far, on tables that held 2 minutes of roots in memory. On those terms it looks within one database server's reach, and it is beyond this laptop's VM. The commit count is the figure most likely to matter first on real hardware.
 
@@ -29,7 +29,7 @@ One candidate cause of the bunching, not shown: the pools claim the oldest due t
 
 **Root cleanup keeps up and vacuum isn't a problem at these rates.** `root_cleanup` ran each minute in 0.1 to 0.9 s and deleted about 270 task rows a second; the roots in the database stayed level wherever the stack kept up. Dead rows in `queue.tasks` reached about as many as live ones (60,578 dead and 46,395 live at the end of base's 1.0 step), and autovacuum cleaned each tree table about once a minute, about 3 s of work in a 5-minute step. Its workers were busy 2 to 5% of the time.
 
-**What it means for 0006.** The storage question doesn't reopen on this evidence: Postgres's CPU, WAL and IO were far from their limits when the stack stopped keeping up. The core's end path set the limit, at a rate production exceeds, and the root lock's waiters took about half of the core's busy connection time. That supports changing how a root's ends are coordinated (option B) and measuring this load again on its prototype. Which of the core's pool and the root lock sets the cap is the next thing to separate (*Not measured*). Whether Postgres keeps up at production's peak is not shown: the stack never loaded it that far.
+**What it means for 0006.** The storage question doesn't reopen on this evidence: Postgres's CPU, WAL and IO were far from their limits when the stack stopped keeping up. The core's end path set the limit, at a rate production exceeds, and the root lock's waiters took about half of the core's busy connection time. Follow-up (a), below, found that the root lock isn't the main cap: halving its waits raised the cap about 6%, and a bigger core pool or a second core 2.5 to 5%. So changing how a root's ends are coordinated (option B) isn't the next step, and 0007 keeps the core deciding under the root's lock. Whether Postgres keeps up at production's peak is not shown: the stack never loaded it that far.
 
 ## The load
 
@@ -125,14 +125,98 @@ The stack used about 5 of the VM's 10 CPUs at the cap, so the laptop's CPU isn't
 - **Postgres's commit latency.** WAL is flushed to the VM's virtual disk on the Mac's SSD; "flushing WAL at commit" was 5% of the core's busy time and 8% of the lock holder's. A server's disk would change that share, and with it a little of each hold.
 - **The round trips.** The core, Postgres and the pools talk over Docker's bridge on one kernel, with every process sharing 10 CPUs with ace3's and a site's idle stacks. A round trip between hosts on a production network is longer, not shorter, so the holds a round trip makes would grow there, not shrink.
 - **Postgres's configuration.** The stack's defaults, 128 MB of shared buffers in a 1 GiB container. At these table sizes everything was in memory (no more than 155 blocks read a second); at production's it might not be.
-- **One core process with 5 connections.** Production could run several `ace serve` replicas, each with its own pool. Whether that raises the cap depends on whether the waits are spread over many roots or bunched on a few. Here they were on one or two roots at a time, so it may not; it isn't measured.
+- **One core process with 5 connections.** Production could run several `ace serve` replicas, each with its own pool. Whether that raises the cap depends on whether the waits are spread over many roots or bunched on a few. Here they were on one or two roots at a time, so it may not; follow-up (a)'s one collection with two cores found it didn't.
 
 So the figure that should carry over is the shape: the cap is set by the core's end path, at a rate well below production's, while Postgres has room. The number itself, about 360 ends a second, is this machine's and this pool's, and shouldn't be scaled to production hardware.
 
+## A module's own work a task
+
+0007's cost estimate (*Cost, roughly*) needs what a module's own work takes, apart from the work around its task. That is a task's `analyze_seconds`, and done.tsv keeps it per root and module, summed, with the count of tasks done on their first run. `tools/task-cost/load work --label <collection>` reads it: each (root, module) gives its mean, weighted by its task count, and the median and p99 are the task-weighted nearest ranks of those means, by pool, over every root the collection saw done, the warm-up's and the steps that kept up included.
+
+| Collection | Parsers, median; p99 | Lookups, median; p99 | Sandbox, median; p99 | Tasks: parsers, lookups, sandbox |
+|---|---|---|---|---|
+| base | 0.12; 4.0 ms | 1.5; 4.8 ms | 0.04 ms; 4.0 s | 156,887; 247,778; 22,347 |
+| nolarge | 0.18; 5.3 ms | 1.6; 5.1 ms | 0.05 ms; 4.1 s | 162,241; 236,885; 25,016 |
+| p16 | 0.15; 4.7 ms | 1.6; 5.5 ms | 0.05 ms; 4.1 s | 203,059; 314,258; 29,367 |
+
+The sandbox pool's tail is qrcode's: in each collection, every sandbox (root, module) mean of 3.9 s or more was qrcode's.
+
+What these figures leave out or blur:
+
+- **The p99 understates the tasks' own.** A root's slowest task of a module is averaged with that module's other tasks in the root, so the tasks' p99 is higher by an amount done.tsv can't give. The median moves less.
+- **Only tasks done on their first run count** (`runs = 1`): a failed task, or one run again, isn't in it.
+- **A lookup's work here waits on the e2e stack's replay server**, on the same machine, not on a vendor across the internet.
+
+## Follow-up (a): the core's pool, the claim order and a second core
+
+0006's follow-up (a) asked whether the core's 5-connection pool or the root lock sets the cap above. It ran on 2026-12-05 on the same machine, stack and load, at `162461c9` with a measurement-only build (*How it was run*). It stopped early, when the owner moved to the AWS design of `docs/decisions/0007-aws-deployment.md`, and the collections that would have tested its best lead never ran.
+
+**The core's pool isn't the cap, and the root lock isn't the main one.** Two and four times the core's connections and a second core process each raised the cap by 2.5 to 5%. A claim order that halved the lock's waits raised it by about 6%, a real lift beyond the baseline's spread, but small. The best lead left is the pools' lease loop, which keeps one lease request in flight per pool process. It is not confirmed.
+
+The variants, over their saturated steps: every step whose queue grew, from 1.25 small roots a second on. Each collection ran one step past the first that ended with more than 2,000 tasks queued, so a collection has two or three saturated steps. A range is over the saturated steps of every collection of the variant, and the median is over those steps' ends a second.
+
+| Variant | Collections | Saturated steps | Ends/s, median (range) | Root lock share of the core's busy connection time | Root lock statement, mean ms | Core connections busy, mean; all busy, share of samples | Parser pool's busiest root, share of its running tasks |
+|---|---|---:|---|---|---|---|---|
+| Baseline, core pool 5 | fa-base-a to fa-base-e | 10 | 362 (354–370) | 46.1–47.1% | 3.73–3.93 | 3.37–3.42 of 5; 29–31% | 78–79% |
+| Core pool 10 | fa-p10-a, fa-p10-b | 5 | 371 (359–377) | 63.7–66.5% | 9.13–10.06 | 6.08–6.32 of 10; 16–18% | 77–80% |
+| Core pool 20 | fa-p20-a, fa-p20-b | 6 | 378.5 (365–389) | 72.8–74.7% | 16.37–17.58 | 9.93–10.31 of 20; 4–5% | 77–80% |
+| Root-fair claim, core pool 5 | fa-fair-a, fa-fair-b | 5 | 385 (381–390) | 23.3–24.2% | 1.51–1.65 | 2.88–2.94 of 5; 17–18% | 24–25% |
+| Two core processes, 5 connections each | fa-c2-a | 3 | 380 (369–384) | 61.9–63.5% | 7.99–8.29 | 5.62–5.69 of 10; 10–11% | 77–79% |
+
+The parser pool at the same steps:
+
+| Variant | Parser tasks running, mean of 8 | A parser task, claim to the end's transaction, ms | Parser tasks queued, median | Lease requests/s, every pool |
+|---|---|---|---|---|
+| Baseline | 5.29–5.77 | 31.9–32.7 | 1,576–5,963 | 137–141 |
+| Core pool 10 | 5.55–5.89 | 29.0–29.2 | 1,279–11,810 | 163–168 |
+| Core pool 20 | 5.61–5.99 | 26.1–27.8 | 906–11,078 | 218–237 |
+| Root-fair claim | 5.12–6.03 | 31.2–33.0 | 1,148–9,544 | 161–172 |
+| Two cores | 5.50–5.74 | 28.4–29.2 | 1,084–10,383 | 169–172 |
+
+**The pool isn't the cap.** With 10 connections the cap was 371 (359 to 377) and with 20 it was 378.5 (365 to 389), against the baseline's 362 (354 to 370): a small rise, 2.5% and 4.6%, that puts five of the six 20-connection steps above the baseline's highest. The extra connections waited longer on the lock instead. Its share of the core's busy connection time rose from 46 to 47% to 64 to 67% with 10 and 73 to 75% with 20, and the lock statement's mean from 3.7 to 3.9 ms to 9.1 to 10.1 ms and 16.4 to 17.6 ms. All of the core's connections were busy in fewer samples as the pool grew (29 to 31%, then 16 to 18%, then 4 to 5%), so the ends had connections to spare. The pool's acquire wait (`pool-instrumentation.patch`) wasn't measured; with all 20 connections busy in 5% of samples or fewer, an end can rarely have waited for one.
+
+**Oldest-first claiming bunches work.** Under the stack's claim, which takes the oldest due tasks first, the parser pool's busiest root held 78 to 79% of its running tasks at the cap, as a mean over the 50 ms samples. `fair-claim.patch` orders a claim's candidates by how many tasks their root already has running, then oldest first, and that cut the busiest root's share to 24 to 25%. It halved the lock's waits: its share of the core's busy time fell to 23 to 24%, its statement's mean to 1.5 to 1.7 ms, and its backend-seconds a second from 1.6 to 0.7. It also about halved a small root's latency beside a large root at 1.0 small roots a second, where every variant kept up: 4.77 and 4.79 s at the median in the two fair collections, against 9.8 to 10.4 s (median 10.3) in the five baseline ones. A small root alone took 3.6 to 3.8 s against 5.1 to 5.6. It lifted the cap only about 6%, to 385 (381 to 390). The fair claim's statement cost 0.70 to 1.10 ms a call at the cap (execution, planning apart), against 0.23 to 0.27 ms for the stack's; the patch was written to test the order, not tuned.
+
+**So the lock isn't the main cap either, though it plays a part.** Halving the ends' wait on it moved the cap by 23 ends a second at the median, more than the spread of 16 between the baseline's own steps: the fair claim's five saturated steps (381 to 390) all ran above the baseline's ten (354 to 370).
+
+**A second core didn't raise the cap** in its one collection: 380 (369 to 384), about what 10 connections in one core gave. The pools reached the two cores through one DNS name, and the ends the cores logged with their task (`request="end"`, about a third of the ends `pg_stat_statements` counts) split 56 to 58% on the first and 42 to 44% on the second in each step. One `root_cleanup` run failed with Postgres's "deadlock detected", in the last step (17:48:09 UTC), and none of the eleven single-core collections had one; it is issue #63. In each step, 28 to 61 tasks were logged as ended on both cores. That count isn't explained. The count of tasks done more than once in a pass without a delay (`runs > 1`) was the same in fa-base-e, with one core, as in fa-c2-a (22, 132 and 252 in the first three windows), so it isn't the second core's doing. A collection with three cores, fa-c3-a, was aborted in its second step at the owner's request and isn't used.
+
+**The best lead, not confirmed: one lease request in flight per pool process.** The backlog was only in the parser pool's modules: in every saturated step of every variant, 906 to 11,810 parser tasks were queued at the median, while the sandbox and lookup queues stayed below 200 at the median and grew by at most 0.6 tasks a second. Yet the parser pool ran only 5.1 to 6.0 of its 8 slots on average, and a parser task took 26 to 33 ms from its claim to its end's transaction whatever the core's pool or claim order. The pool's lease loop (`ace_pool::pool::lease_loop`) asks for the free slots in one request and sends the next only when that one is answered, so a slot freed while a request is out waits for the answer and then a round trip more. That would leave slots idle with thousands of tasks queued, and no change in the core would reach it. Other things could leave the slots idle too: the core's time to answer a lease request, which includes its decision for each claimed task, or the parser pool's own time between a task's end and its slot's next request. Two kinds of collection would have told them apart: `--lease-log`, which times each pool's lease requests and the share of a step its loop spent waiting for one, and `--replicas parsers=N`, which runs N parser processes, each with its own lease loop. Neither ran.
+
+### What else these numbers include
+
+- **The build.** Every collection ran with `core-pool.patch`, which reads the pool's size once at start and logs it; the end path is the stack's. The fair collections ran with `fair-claim.patch` on top, which changes only the claim's statement. The baseline at 5 connections, 362 (354 to 370), sits beside experiment 2's 358 (343 to 379) on the unpatched build.
+- **A sampler more.** Every collection also sampled the running tasks by root and pool each 50 ms (`running.tsv`), inside Postgres, on top of experiment 2's samplers. Its cost on the cap isn't measured.
+- **The order.** The collections ran in turn, each on a new stack: fa-base-a, fa-p10-a, fa-fair-a, fa-base-b, fa-p20-a, fa-p10-b, fa-base-c, fa-fair-b, fa-p20-b, fa-base-d, then fa-c2-a, fa-base-e and fa-c3-a. The five baselines, spread through the day, had their saturated steps within 354 to 370 ends a second, so the machine didn't drift much.
+- **One collection for two cores.** fa-c2-a's cap is one collection's three steps. Its two cores ran on the same VM and shared its CPUs, with 10 connections in all, as fa-p10 had in one process.
+
+### How it was run
+
+The commands of *The load*, with each collection's build and options. `core-pool.patch` goes in every build, since `load --core-pool` refuses a core that didn't log the pool size it took; `fair-claim.patch` goes on top for the fair collections, with its `.sqlx` query data, so the offline build checks its statement.
+
+```sh
+git apply tools/task-cost/core-pool.patch                     # every collection
+git apply tools/task-cost/fair-claim.patch                    # fa-fair-a and fa-fair-b only, on top
+make prebuilt
+docker compose -p ace-rs-e2e -f compose.yaml --profile e2e down -v
+ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep
+tools/task-cost/load run --label fa-base-a --core-pool 5 --rates 0.5 1.0 1.25 1.5 1.75 2.0 2.5 3.0 --hold 300 --locks
+tools/task-cost/load run --label fa-p10-a --core-pool 10 --rates 0.5 1.0 1.25 1.5 1.75 2.0 2.5 3.0 --hold 300 --locks
+tools/task-cost/load run --label fa-p20-a --core-pool 20 --rates 0.5 1.0 1.25 1.5 1.75 2.0 2.5 3.0 --hold 300 --locks
+tools/task-cost/load run --label fa-fair-a --core-pool 5 --rates 0.5 1.0 1.25 1.5 1.75 2.0 2.5 3.0 --hold 300 --locks   # the fair build
+tools/task-cost/load run --label fa-c2-a --core-pool 5 --core-replicas 2 --rates 0.5 1.0 1.25 1.5 1.75 2.0 2.5 3.0 --hold 300 --locks
+tools/task-cost/load analyze --label fa-base-a --locks         # the figures again from the kept data
+git apply -R tools/task-cost/fair-claim.patch tools/task-cost/core-pool.patch   # or core-pool.patch alone
+```
+
+The stack is torn down and brought up again before each collection (the `down -v` and `tests/e2e/run` lines), and rebuilt when the build changes. The collections that would have tested the lease loop add `--lease-log`, or `--replicas parsers=2`, to the baseline's line. The raw data is under `target/task-cost/load/fa-*/`.
+
 ## Not measured
 
-- A bigger core pool, or a second `ace serve`, under this load, with the pool's acquire wait (`pool-instrumentation.patch`) and which root each lock wait is on. That separates the pool's 5 connections from the root lock as the cause; it needs the temporary pool-size override of *Core pool size after #32*. The owner approved it as 0006's follow-up (a).
-- Whether oldest-first claiming causes the bunching measured above: which roots the running tasks and the lock waits are on, sample by sample, and the cap with a claim order that spreads them. A candidate added to follow-up (a), not yet approved.
+- What sets the cap. Follow-up (a) ruled out the core's pool and the root lock as the main cause; its lead, one lease request in flight per pool process, was never tested (`--lease-log`, `--replicas parsers=N`).
+- The core pool's acquire wait (`pool-instrumentation.patch`). Follow-up (a) didn't run it; with all of 20 connections busy in 5% of samples or fewer, it can't have been large.
+- More than one collection with two core processes, and any with three: fa-c3-a was aborted.
+- What the 28 to 61 tasks a step logged as ended on both cores were, in the two-core collection.
 - The load without the samplers.
 - A production-length grace, and tables of production's size.
 - Production's mix of alerts: no root here became an alert, so none was kept or moved to `correlation`.

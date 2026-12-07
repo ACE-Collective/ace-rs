@@ -14,9 +14,10 @@ Read these before changing what they cover:
 - `DESIGN.md`: what ace-rs is built on and why.
 - `PLAN.md`: the steps, each with its *Done when*, and the **Decisions** the owner has made. A
   decision there is settled; don't reopen it without being asked.
-- `docs/decisions/`: the larger decisions. Two are still open: `0002-search-index.md` (Qdrant or
-  pgvector) and `0006-analysis-tree-storage.md` (where the analysis tree lives, and how a root's
-  ends are coordinated).
+- `docs/decisions/`: the larger decisions. Two hold open questions: `0002-search-index.md` (Qdrant
+  or pgvector) and `0007-aws-deployment.md` (ace-rs on AWS Lambda, Fargate and Aurora), accepted but
+  for the items under its *Open*, Q16 (containment on Lambda) among them. 0007 partly supersedes
+  `0006-analysis-tree-storage.md` and keeps its conclusion that the tree stays in Postgres as rows.
 - `docs/acceptance.md`: when a port of an ace3 module counts as matching ace3.
 - `docs/modules.md`: every ace3 module and where its port stands.
 - `docs/measurements/`: the numbers behind decisions, each with how it was measured.

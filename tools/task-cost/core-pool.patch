@@ -1,0 +1,19 @@
+diff --git a/crates/ace-app/src/serve.rs b/crates/ace-app/src/serve.rs
+index 5478a375..491f6bd0 100644
+--- a/crates/ace-app/src/serve.rs
++++ b/crates/ace-app/src/serve.rs
+@@ -78,7 +78,13 @@ pub fn run(app: &App, telemetry: &mut ace_pool::telemetry::Telemetry) -> Result<
+ }
+ 
+ async fn serve(app: &App) -> Result<ExitCode> {
+-    let db = Db::connect(&DbConfig::from_env("ace")?.max_connections(CORE_POOL))
++    // docs/measurements/load.md, follow-up (a): the core's pool's size overridden for a measurement
++    let core_pool = std::env::var("ACE_RS_TASKCOST_POOL_MAX")
++        .ok()
++        .and_then(|v| v.parse().ok())
++        .unwrap_or(CORE_POOL);
++    tracing::info!(core_pool, "taskcost: the core's pool");
++    let db = Db::connect(&DbConfig::from_env("ace")?.max_connections(core_pool))
+         .await
+         .context("connecting to Postgres")?;
+     db.migrate().await.context("migrating")?;

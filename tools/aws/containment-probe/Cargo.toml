@@ -1,0 +1,31 @@
+[package]
+name = "containment-probe"
+version = "0.1.0"
+description = "A Lambda function that reports whether ace-rs's containment works where it runs"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Its own workspace, with its own lockfile, so it never touches ace-rs's.
+[workspace]
+
+[features]
+default = ["ace-pool"]
+# Runs ace-pool's real `contain()` in a child as well. It links ace-pool and what it depends on
+# (ace-sdk's reqwest and rustls among them), which the probe itself doesn't need.
+ace-pool = ["dep:ace-pool"]
+
+[dependencies]
+ace-pool = { path = "../../../crates/ace-pool", optional = true }
+lambda_runtime = "1.5.0"
+# Exactly the version ace-rs's Cargo.lock has for ace-pool, so the probe's own Landlock step and
+# ace-pool's `contain()` run the code the pools ship. This lockfile resolves on its own: move the
+# pin when the root's lock moves landlock.
+landlock = "=0.4.7"
+libc = "0.2.191"
+# preserve_order, so the report lists things in the order the probe did them
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+tokio = { version = "1.54.1", features = ["macros", "rt"] }
+
+[profile.release]
+strip = true

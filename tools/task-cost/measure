@@ -128,15 +128,25 @@ WHERE backend_type = 'client backend'
 \watch i=0.005
 """
 # #27: each lock not granted, each 50 ms (pg_locks takes every lock partition, so not as often): its
-# type and mode, the waiting statement and how long it has run, and what holds it up
-LOCKS = r"""SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, l.pid, l.locktype, l.mode,
+# type and mode, the waiting statement and how long it has run, and what holds it up. Last, the root
+# whose row the wait is for (0006's follow-up (a)): a row lock's first waiter holds the row's tuple
+# lock and waits on its holder's transaction id, and the waiters behind it wait on the tuple lock, so
+# the waiter's tuple lock on `analysis.roots` names the row version, which is read back by its ctid.
+# The version is visible to the sampler until its holder commits; a wait read after that names none.
+LOCKS = r"""WITH l AS MATERIALIZED (SELECT * FROM pg_locks)
+SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, l.pid, l.locktype, l.mode,
        coalesce(l.relation::regclass::text, ''), coalesce(l.classid::text, ''), coalesce(l.objid::text, ''),
        coalesce(a.wait_event, ''), (extract(epoch FROM clock_timestamp() - a.query_start) * 1e6)::bigint,
        regexp_replace(left(a.query, 160), '\s+', ' ', 'g'),
        coalesce((SELECT string_agg(b.state || ' ' || coalesce(b.wait_event, '-') || ' '
                                     || regexp_replace(left(b.query, 80), '\s+', ' ', 'g'), ' | ')
-                 FROM pg_stat_activity b WHERE b.pid = ANY (pg_blocking_pids(l.pid))), '')
-FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+                 FROM pg_stat_activity b WHERE b.pid = ANY (pg_blocking_pids(l.pid))), ''),
+       coalesce((SELECT r.id::text FROM analysis.roots r WHERE r.ctid = (
+                     SELECT format('(%s,%s)', t.page, t.tuple)::tid FROM l t
+                     WHERE t.pid = l.pid AND t.locktype = 'tuple'
+                       AND t.relation = to_regclass('analysis.roots')
+                     ORDER BY t.granted LIMIT 1)), '')
+FROM l JOIN pg_stat_activity a USING (pid)
 WHERE NOT l.granted AND a.application_name NOT LIKE 'taskcost%'
 \watch i=0.05
 """
@@ -768,9 +778,10 @@ def analyze_samples(runs):
         path = run_dir / "locks.tsv"
         for line in path.read_text().splitlines() if path.exists() else []:
             f = line.split("\t")
-            if len(f) != 11:
+            # 12 fields since the root was added, 11 in older collections
+            if len(f) not in (11, 12):
                 continue
-            _, _, locktype, mode, relation, classid, objid, wevent, _, query, blockers = f
+            _, _, locktype, mode, relation, classid, objid, wevent, _, query, blockers = f[:11]
             what = relation or (f"class {classid} object {objid}" if classid else "")
             blocked_by = " | ".join(sorted({query_class(b.split(" ", 2)[-1]) if b.startswith("active")
                                             else b.split(" ", 1)[0] + " in transaction"
@@ -991,7 +1002,7 @@ def holders(have):
         path = run_dir / "locks.tsv"
         for line in path.read_text().splitlines() if path.exists() else []:
             f = line.split("\t")
-            if len(f) != 11 or f[2] != "transactionid" or not is_root_lock(f[9]):
+            if len(f) not in (11, 12) or f[2] != "transactionid" or not is_root_lock(f[9]):
                 continue
             seen += 1
             if not f[10]:

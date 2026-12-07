@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Builds the probe in ace-rs's dev container and runs it there once, as a plain binary, printing
+# its report. Pass --no-default-features to build it without ace-pool.
+#
+#   ./run-local [--refused] [cargo build options]
+#
+# --refused then runs the same binary once more, in a container of the dev image under the seccomp
+# profile refuse-containment.json, which answers EPERM to prctl(PR_SET_NO_NEW_PRIVS) (38), seccomp
+# and the three landlock calls: the refusal Lambda is reported to make. Its report shows how each
+# step reads when containment is refused.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/../../.."
+refused=false
+if [[ ${1:-} == --refused ]]; then
+    refused=true
+    shift
+fi
+binary=/workspace/target/containment-probe/release/containment-probe
+docker compose exec -T -e CARGO_TARGET_DIR=/workspace/target/containment-probe dev \
+    sh -c 'binary=$1; shift; cd tools/aws/containment-probe && cargo build --release --locked --quiet "$@" \
+        && "$binary"' sh "$binary" "$@"
+if $refused; then
+    # under out/, which is git-ignored and inside the home directory Docker's VM shares
+    copy="$here/out/run-local"
+    mkdir -p "$copy"
+    docker compose cp "dev:$binary" "$copy/containment-probe" >/dev/null
+    image=$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q dev)")
+    echo "== the same binary under refuse-containment.json" >&2
+    docker run --rm --network none --security-opt "seccomp=$here/refuse-containment.json" \
+        -v "$copy:/probe:ro" --entrypoint /probe/containment-probe "$image"
+fi

@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Builds the containment probe for Lambda: a zip for the provided.al2023 runtime and a container
+# image, for arm64 and x86_64. Runs on the host with Docker; an architecture that isn't the host's
+# builds under emulation, several times slower. The builds run one after another, never at once.
+#
+#   ./build                 both forms, both architectures
+#   ./build zip arm64       one form, one architecture
+#   ./build image all
+#
+# Writes out/containment-probe-<arch>.zip and loads the images as containment-probe:<arch>.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+forms=${1:-all}
+arches=${2:-all}
+[[ $forms == all ]] && forms="zip image"
+[[ $arches == all ]] && arches="arm64 x86_64"
+
+# One build takes about 2 GB of Docker's disk, the cache mounts included; stop well short of full.
+free_gb=$(docker run --rm alpine:3.24.2 df -k / | awk 'NR == 2 { print int($4 / 1024 / 1024) }')
+if (( free_gb < 10 )); then
+    echo "Docker's disk has ${free_gb} GB free; free some before building" >&2
+    exit 1
+fi
+
+platform() {
+    case $1 in
+        arm64) echo linux/arm64 ;;
+        x86_64) echo linux/amd64 ;;
+        *) echo "unknown architecture $1 (arm64 or x86_64)" >&2; exit 2 ;;
+    esac
+}
+
+mkdir -p "$here/out"
+for arch in $arches; do
+    for form in $forms; do
+        echo "== $form for $arch"
+        case $form in
+            zip)
+                docker buildx build --platform "$(platform "$arch")" --target zip \
+                    --output "type=local,dest=$here/out/zip-$arch" \
+                    -f "$here/Dockerfile" "$root"
+                mv "$here/out/zip-$arch/bootstrap.zip" "$here/out/containment-probe-$arch.zip"
+                rmdir "$here/out/zip-$arch"
+                ls -l "$here/out/containment-probe-$arch.zip"
+                ;;
+            image)
+                # One platform's manifest, without attestations: Lambda takes neither a
+                # multi-platform index nor the attestation manifests buildx adds by default.
+                docker buildx build --platform "$(platform "$arch")" --target image \
+                    --provenance=false --sbom=false --load -t "containment-probe:$arch" \
+                    -f "$here/Dockerfile" "$root"
+                docker image ls "containment-probe:$arch"
+                ;;
+            *) echo "unknown form $form (zip or image)" >&2; exit 2 ;;
+        esac
+    done
+done

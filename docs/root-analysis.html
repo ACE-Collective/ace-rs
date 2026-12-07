@@ -367,7 +367,8 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
 <p><strong>Still unknown:</strong> whether ace-rs's per-task cost and Postgres throughput stay below the limit that ace3's memory per worker sets in production. Every number here comes from one laptop and a one-rule ruleset. Nothing measured so far settles it.</p>
 
 <h2>7. Which model suits AWS Lambda?</h2>
-<p>Lambda runs one function per invocation, for at most 15 minutes. It bills every millisecond of wall-clock time at the configured memory size, and it may freeze an environment between invocations or discard it.</p>
+<p class="note">The deployment the owner chose is in <a href="decisions/0007-aws-deployment.md">decision 0007</a>. It differs from this section: the lookups run on Lambda too, about 10 tasks to an invocation, and the core sends tasks to SQS instead of a dispatcher leasing them.</p>
+<p>Lambda runs one function per invocation, for at most 30 minutes. It bills every millisecond of wall-clock time at the configured memory size, and it may freeze an environment between invocations or discard it.</p>
 
 <div class="answer">
   <p><strong>ace-rs fits much better, but only for some of its work.</strong> Run the parser pool on Lambda, and the sandbox pool for short tools. Keep the core, Postgres and the lookups pool on long-running compute such as ECS or Fargate. ace3's model doesn't fit Lambda.</p>
@@ -377,7 +378,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
   <div class="card">
     <h3>ace3: doesn't fit</h3>
     <ul>
-      <li>A worker holds a root for its whole analysis, which can take many minutes. A root that runs past 15 minutes is killed partway through.</li>
+      <li>A worker holds a root for its whole analysis, which can take many minutes. A root that runs past 30 minutes is killed partway through.</li>
       <li>Network waits are billed at the full memory size.</li>
       <li>A cold start has to load about 230 MB of Python imports before any work starts.</li>
       <li>The lock's heartbeat stops while Lambda has the environment frozen, so the lock can expire with the work half done.</li>
@@ -406,7 +407,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0
     <tr><td>Pull versus push</td><td>ace-rs pools pull tasks: they wake on NOTIFY and lease as many as they have free slots. Lambda is pushed to. That means writing a dispatcher that leases tasks and invokes functions, directly or through SQS. The dispatcher is also where fairness between roots and back-pressure would go.</td></tr>
     <tr><td>Containment</td><td>Firecracker keeps functions apart, but a warm environment runs later invocations of the same function. A hostile file could leave something behind for the next task, so each task still needs containment of its own. Whether Lambda allows Landlock and a custom seccomp filter hasn't been checked.</td></tr>
     <tr><td>Cost at steady load</td><td>Lambda costs more per unit of compute than containers kept busy. It's cheaper only when load is bursty or low on average.</td></tr>
-    <tr><td>Long tasks</td><td>A sandbox tool that can run close to 15 minutes needs a container.</td></tr>
+    <tr><td>Long tasks</td><td>A sandbox tool that can run close to 30 minutes needs a container.</td></tr>
   </tbody>
 </table>
 </div>

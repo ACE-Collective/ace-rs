@@ -1,0 +1,17 @@
+# The build context is the ace-rs checkout's root. Everything is left out but the probe, the
+# workspace manifest ace-pool's inherits from, and the crates the probe links.
+*
+!rust-toolchain.toml
+!Cargo.toml
+!crates/ace-pool/Cargo.toml
+!crates/ace-pool/src
+!crates/ace-sdk/Cargo.toml
+!crates/ace-sdk/src
+!crates/ace-results/Cargo.toml
+!crates/ace-results/src
+!crates/ace-pycompat/Cargo.toml
+!crates/ace-pycompat/build.rs
+!crates/ace-pycompat/src
+!tools/aws/containment-probe/Cargo.toml
+!tools/aws/containment-probe/Cargo.lock
+!tools/aws/containment-probe/src

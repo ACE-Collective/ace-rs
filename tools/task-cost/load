@@ -15,7 +15,9 @@ What it keeps, under target/task-cost/load/LABEL:
 - submissions.tsv: each root, its kind and sample, when it was asked for and when the API answered;
 - done.tsv and queue.tsv: psql samplers each second, the roots whose pass completed (with their task
   count) and the queue's depth by module and state, WAL position and autovacuum workers;
-- activity.tsv and locks.tsv: `measure --locks`'s samplers (each 5 ms and 50 ms), over the whole run;
+- activity.tsv and locks.tsv: `measure --locks`'s samplers (each 5 ms and 50 ms), over the whole run,
+  locks.tsv with the root each root lock wait is on; and running.tsv, the running tasks by root and
+  pool each 50 ms (with --locks);
 - step-N/: each step's snapshots before and after (cgroup CPU of every service, pg_stat_database,
   pg_stat_wal, pg_stat_io, the tree's and the queue's tables in pg_stat_user_tables, the scheduler's
   root_cleanup runs) and its pg_stat_statements, reset at the step's start and saved at its end;
@@ -25,17 +27,34 @@ What it keeps, under target/task-cost/load/LABEL:
     tools/task-cost/load calibrate                 each sample once, alone: tasks, alert, seconds
     tools/task-cost/load run --label ramp --rates 0.2 0.4 0.6 0.8
     tools/task-cost/load analyze --label ramp
+    tools/task-cost/load work --label ramp       each pool's module work a task, median and p99
 
 `measure`'s helpers (its samplers, its statement statistics and its --analyze tables for the lock
 waits) are reused; its `analyze_samples` prints the root lock's waits and holders per step.
+
+--replicas parsers=N runs N processes of a pool, each with its slots (--slots or --pool-slots) and
+its own lease loop. --lease-log has the core and the pools log the lease's timing (`ace_lease` at
+debug), kept in lease.txt and read per step: each pool's lease requests, their round trips and how
+much of the step its lease loop spent in one, and the core's decision of each claimed task.
+
+--core-replicas N runs N core processes: the stack's `ace` and N - 1 copies (ace2, ...), each with
+its own host port, through a Compose override. The copies share the `ace` network alias, so the
+pools' connections to http://ace:8080 spread over the cores by DNS, and the driver submits to each
+core in turn. Each core's ends, from its logs, are counted per step, with any task ended on two.
+
+--core-pool N gives every core ACE_RS_TASKCOST_POOL_MAX=N through a Compose override, for a temporary
+build that reads it (tools/task-cost/core-pool.patch); the core's pool is 5 (`CORE_POOL`) otherwise.
 """
 
 import argparse
+import bisect
+import calendar
 import concurrent.futures
 import importlib.machinery
 import importlib.util
 import json
 import math
+import re
 import shutil
 import statistics
 import sys
@@ -90,7 +109,9 @@ DONE = r"""SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, c.root_
             SELECT module, count(*) AS n, round(sum(run_seconds)::numeric, 4) AS run,
                    round(sum(coalesce(analyze_seconds, 0))::numeric, 4) AS an
             FROM queue.tasks t WHERE t.root_id = c.root_id AND t.state = 'done' AND t.runs = 1
-            GROUP BY module) m)
+            GROUP BY module) m),
+       (SELECT count(*) FROM queue.tasks t WHERE t.root_id = c.root_id AND t.state = 'done'
+            AND t.runs > 1 AND t.delays = 0)
 FROM queue.root_completions c JOIN analysis.roots r ON r.id = c.root_id
 WHERE c.completed_at > now() - interval '15 seconds'
 \watch i=1
@@ -108,7 +129,22 @@ SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, 'g',
        pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint::text,
        (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'autovacuum worker')::text
            || '/' || (SELECT count(*) FROM queue.tasks WHERE state = 'failed')::text
+UNION ALL
+SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, 'c', host(client_addr),
+       count(*) FILTER (WHERE state <> 'idle')::text, count(*)::text
+FROM pg_stat_activity WHERE application_name = 'ace' AND backend_type = 'client backend'
+GROUP BY host(client_addr)
 \watch i=1
+"""
+# the running tasks by root and pool, each 50 ms, as the lock sampler is: which roots the slots are
+# on when the root lock's waits are sampled (0006's follow-up (a)). Each sample has a row with no
+# root, so a sample with nothing running is seen too
+RUNNING = r"""SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, '', '', 0
+UNION ALL
+SELECT (extract(epoch FROM clock_timestamp()) * 1e6)::bigint, root_id::text,
+       split_part(lease_owner, '/', 1), count(*)
+FROM queue.tasks WHERE state = 'running' GROUP BY root_id, split_part(lease_owner, '/', 1)
+\watch i=0.05
 """
 
 SNAPSHOTS = {
@@ -128,6 +164,11 @@ SNAPSHOTS = {
                "coalesce((extract(epoch FROM ended_at) * 1e6)::bigint, 0), coalesce(outcome, ''), "
                "coalesce(summary::text, ''), coalesce(error, '') FROM scheduler.runs "
                "WHERE task = 'root_cleanup' ORDER BY id",
+    # every scheduled run, with the process that ran it: two runs of a task at once would break the
+    # scheduler's one runner, which several cores test
+    "scheduler": "SELECT task, node, (extract(epoch FROM started_at) * 1e6)::bigint, "
+                 "coalesce((extract(epoch FROM ended_at) * 1e6)::bigint, 0), coalesce(outcome, '') "
+                 "FROM scheduler.runs ORDER BY task, started_at",
 }
 
 
@@ -165,9 +206,22 @@ def submit(run, port, token, alert_path, tags, data):
         raise RuntimeError(f"HTTP {e.code}: {body}" + (f" (Retry-After {retry})" if retry else "")) from e
 
 
-def snapshot(run, path):
+def cpu_usage(run, replicas, cores):
+    """Each service's cgroup CPU seconds, summed over its replicas; each core apart."""
+    usage = {}
+    for service in [*cores, *SERVICES[1:]]:
+        usage[service] = 0.0
+        for index in range(1, replicas.get(service, 1) + 1):
+            out = run.compose("exec", "-T", "--index", str(index), service, "cat",
+                              "/sys/fs/cgroup/cpu.stat", capture=True)
+            match = re.search(r"usage_usec (\d+)", out)
+            usage[service] += int(match.group(1)) / 1e6 if match else 0.0
+    return usage
+
+
+def snapshot(run, path, args):
     out = {name: run.sql(query) for name, query in SNAPSHOTS.items()}
-    out["cpu"] = measure.cpu_usage(run, SERVICES)
+    out["cpu"] = cpu_usage(run, replicas_of(args), cores_of(args))
     out["at"] = time.time()
     path.write_text(json.dumps(out, indent=1))
 
@@ -189,9 +243,54 @@ def site_copy(args):
     return site
 
 
+def core_pool_override(run, args):
+    """A Compose override giving every core ACE_RS_TASKCOST_POOL_MAX, after the stack's own file.
+    Each copy is named too: a copy's `extends` reads `ace` from the stack's file alone, so it
+    wouldn't inherit the variable from `ace`'s entry here."""
+    path = OUT / "core-pool.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["services:"]
+    for core in cores_of(args):
+        lines += [f"  {core}:", "    environment:", f"      ACE_RS_TASKCOST_POOL_MAX: \"{args.core_pool}\""]
+    path.write_text("\n".join(lines) + "\n")
+    at = run.COMPOSE.index(str(run.COMPOSE_FILE)) + 1
+    run.COMPOSE[at:at] = ["-f", str(path)]
+
+
+def cores_of(args):
+    """The core services: `ace`, then its copies."""
+    return ["ace"] + [f"ace{k}" for k in range(2, (args.core_replicas or 1) + 1)]
+
+
+def core_replicas_override(run, args):
+    """`ace`'s copies, each extending it with a host port of its own and the `ace` alias."""
+    path = OUT / "core-replicas.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["services:"]
+    for k, name in enumerate(cores_of(args)[1:], 1):
+        lines += [f"  {name}:",
+                  f"    extends: {{file: {run.COMPOSE_FILE}, service: ace}}",
+                  "    ports: !override",
+                  f"      - \"127.0.0.1:{int(run.PORT) + k}:8000\"",
+                  "    depends_on: !override",
+                  "      ace: {condition: service_healthy}",
+                  "    networks:",
+                  "      default:",
+                  "        aliases: [ace]"]
+    path.write_text("\n".join(lines) + "\n")
+    at = run.COMPOSE.index(str(run.COMPOSE_FILE)) + 1
+    run.COMPOSE[at:at] = ["-f", str(path)]
+
+
 def prepare(args):
     run = measure.e2e()
     run.ENV[run.PREFIX + "SITE"] = str(site_copy(args))
+    if args.core_pool:
+        core_pool_override(run, args)
+    if args.lease_log:
+        run.ENV[run.PREFIX + "LOG"] = "info,ace_lease=debug"
+    if (args.core_replicas or 1) > 1:
+        core_replicas_override(run, args)
     expected = measure.slots_of(args)
     for setting in args.pool_slots or []:
         pool, _, slots = setting.partition("=")
@@ -204,17 +303,40 @@ def prepare(args):
     # every lookup after it
     run.ENV[run.PREFIX + "RESPONDER_MEM_LIMIT"] = "1g"
     measure.load_statements(run)
-    run.compose("up", "-d", "--wait", "--force-recreate", "responder", "ace", *measure.POOLS, "scanners")
+    replicas = replicas_of(args)
+    scale = [f"--scale={service}={n}" for service, n in replicas.items()]
+    run.compose("up", "-d", "--wait", "--force-recreate", *scale, "responder", *cores_of(args),
+                *measure.POOLS, "scanners")
     for service in [*measure.POOLS, "scanners"]:
-        slots = run.compose("exec", "-T", service, "printenv", "ACE_RS_CONCURRENCY",
-                            capture=True).strip()
-        if slots != str(expected[service]):
-            raise SystemExit(f"load: {service} runs {slots} slots, not {expected[service]}")
+        for index in range(1, replicas.get(service, 1) + 1):
+            slots = run.compose("exec", "-T", "--index", str(index), service, "printenv",
+                                "ACE_RS_CONCURRENCY", capture=True).strip()
+            if slots != str(expected[service]):
+                raise SystemExit(f"load: {service} {index} runs {slots} slots, not {expected[service]}")
+    for core in cores_of(args) if args.core_pool else []:
+        got = run.compose("exec", "-T", core, "printenv", "ACE_RS_TASKCOST_POOL_MAX",
+                          capture=True).strip()
+        if got != str(args.core_pool):
+            raise SystemExit(f"load: {core} has ACE_RS_TASKCOST_POOL_MAX={got!r}, not {args.core_pool}")
+        logs = run.compose("logs", "--no-color", core, capture=True)
+        took = [measure.ANSI.sub("", line) for line in logs.splitlines() if "taskcost: the core's pool" in line]
+        if not took or f"core_pool={args.core_pool}" not in took[-1]:
+            raise SystemExit(f"load: {core} didn't log the pool size it took; is it a build with "
+                             "tools/task-cost/core-pool.patch?")
+        print(f"load: {core}: {took[-1].strip()}", flush=True)
     made = run.compose("exec", "-T", "ace", run.ACE_COMMAND, "user", "create-key",
                        f"load-{int(time.time())}", "--grant", "alert:create", capture=True)
     token = next(line.split(": ", 1)[1] for line in made.splitlines()
                  if line.startswith("token (shown once): "))
     return run, token
+
+
+def replicas_of(args):
+    out = {}
+    for setting in args.replicas or []:
+        service, _, n = setting.partition("=")
+        out[service] = int(n)
+    return out
 
 
 def calibrate(args):
@@ -267,16 +389,23 @@ def run_load(args):
     ]
     if args.locks:
         samplers += [measure.start_sampler(run, "activity", measure.ACTIVITY, out / "activity.tsv"),
-                     measure.start_sampler(run, "locks", measure.LOCKS, out / "locks.tsv")]
+                     measure.start_sampler(run, "locks", measure.LOCKS, out / "locks.tsv"),
+                     measure.start_sampler(run, "running", RUNNING, out / "running.tsv")]
     log = open(out / "submissions.tsv", "w")
     lock = threading.Lock()
     lagging = [0.0]
 
+    ports = [int(run.PORT) + k for k in range(len(cores_of(args)))]
+    sent = [0]
+
     def send(kind, path, due):
         alert_path, tags, data = samples[path]
+        with lock:
+            port = ports[sent[0] % len(ports)]
+            sent[0] += 1
         asked = time.time()
         try:
-            root = submit(run, run.PORT, token, alert_path, tags, data)
+            root = submit(run, port, token, alert_path, tags, data)
             error = ""
         except Exception as e:  # noqa: BLE001 - kept in the log, counted in the analysis
             root, error = "", f"{e}".replace("\t", " ").replace("\n", " ")
@@ -299,7 +428,7 @@ def run_load(args):
         for name, rate, hold in phases:
             step_dir = out / name
             step_dir.mkdir()
-            snapshot(run, step_dir / "before.json")
+            snapshot(run, step_dir / "before.json", args)
             run.sql("SELECT pg_stat_statements_reset()")
             began = time.time()
             ends = began + hold
@@ -327,7 +456,7 @@ def run_load(args):
             # saved; the snapshot after it takes seconds more, which the snapshots' own times cover
             stopped = time.time()
             measure.save_statistics(run, measure.server_version(run), step_dir)
-            snapshot(run, step_dir / "after.json")
+            snapshot(run, step_dir / "after.json", args)
             backlog = int(run.sql("SELECT count(*) FROM queue.tasks WHERE state IN ('queued', 'delayed')")[0][0])
             steps.append({"name": name, "rate": rate, "began": began, "stopped": stopped,
                           "ended": time.time(), "most_late": lagging[0], "backlog": backlog})
@@ -351,35 +480,71 @@ def run_load(args):
         time.sleep(3)
         steps.append({"name": "drain", "began": drained, "ended": time.time()})
         (out / "steps.json").write_text(json.dumps(steps, indent=1))
-        snapshot(run, out / "end.json")
+        snapshot(run, out / "end.json", args)
         finished = True
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
         log.close()
-        # the stack's logs first: a run that failed because the stack fell over needs them most
-        save_warnings(run, start, out / "warnings.txt")
         try:
-            measure.stop_samplers(run, samplers)
-        except (Exception, SystemExit) as e:  # noqa: BLE001 - the run's own error, if it had one, goes on
-            if finished:
-                raise
-            print(f"load: stopping the samplers failed too: {e}", file=sys.stderr, flush=True)
+            # the stack's logs first: a run that failed because the stack fell over needs them most
+            save_warnings(run, start, out / "warnings.txt", cores_of(args))
+            if args.lease_log:
+                save_lease_log(run, start, out / "lease.txt", cores_of(args))
+            if len(cores_of(args)) > 1:
+                save_core_ends(run, start, out / "core-ends.tsv", cores_of(args))
+        finally:
+            # whatever the log saves did, or a Ctrl-C during one: the samplers don't end on their own
+            try:
+                measure.stop_samplers(run, samplers)
+            except (Exception, SystemExit) as e:  # noqa: BLE001 - the run's own error, if it had one, goes on
+                if finished:
+                    raise
+                print(f"load: stopping the samplers failed too: {e}", file=sys.stderr, flush=True)
     analyze(args)
 
 
-def save_warnings(run, start, path):
-    """The WARN and ERROR lines the core and the pools logged since the run began. The services colour
+def save_warnings(run, start, path, cores):
+    """The WARN and ERROR lines the cores and the pools logged since the run began. The services colour
     the level, which `--no-color` leaves in, so the codes are stripped before the match."""
     since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start - 10))
     try:
         logs = run.compose("logs", "--no-color", "--since", since,
-                           "ace", *measure.POOLS, "scanners", "responder", capture=True)
+                           *cores, *measure.POOLS, "scanners", "responder", capture=True)
     except SystemExit as e:
         path.write_text(f"load: reading the stack's logs failed: {e}\n")
         print(f"load: reading the stack's logs failed; see {path}", file=sys.stderr, flush=True)
         return
     lines = (measure.ANSI.sub("", line) for line in logs.splitlines())
     path.write_text("\n".join(line for line in lines if " WARN " in line or " ERROR " in line) + "\n")
+
+
+def save_core_ends(run, start, path, cores):
+    """Each task end a core logged, as `core<TAB>time<TAB>task`, one line a (core, task, second)."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start - 10))
+    stamp = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d+Z")
+    task = re.compile(r'request="end" task=(\d+)')
+    seen = set()
+    with open(path, "w") as out:
+        for core in cores:
+            logs = run.compose("logs", "--no-color", "--since", since, core, capture=True)
+            for line in logs.splitlines():
+                line = measure.ANSI.sub("", line)
+                m, t = stamp.search(line), task.search(line)
+                if m and t and (core, t.group(1), m.group(1)) not in seen:
+                    seen.add((core, t.group(1), m.group(1)))
+                    out.write(f"{core}\t{m.group(1)}\t{t.group(1)}\n")
+
+
+def save_lease_log(run, start, path, cores):
+    """The lease's timing events since the run began, as `service<TAB>line` without colour."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start - 10))
+    logs = run.compose("logs", "--no-color", "--since", since, *cores, *measure.POOLS, capture=True)
+    with open(path, "w") as out:
+        for line in logs.splitlines():
+            if "a lease request" not in line and "a claimed task" not in line:
+                continue
+            service, _, rest = line.partition("|")
+            out.write(f"{service.strip()}\t{measure.ANSI.sub('', rest).strip()}\n")
 
 
 # -------- analysis
@@ -400,17 +565,19 @@ def read_done(out):
     roots = {}
     for line in (out / "done.tsv").read_text().splitlines():
         f = line.split("\t")
-        if len(f) not in (10, 11) or not f[0].isdigit():
+        # 12 fields since the tasks run twice were added, 10 or 11 in older collections
+        if len(f) not in (10, 11, 12) or not f[0].isdigit():
             continue
         _, root, _pass, created, completed, alerted, mode, tasks, active, observables = f[:10]
-        modules = json.loads(f[10]) if len(f) == 11 and f[10] else {}
+        modules = json.loads(f[10]) if len(f) >= 11 and f[10] else {}
+        twice = int(f[11]) if len(f) == 12 and f[11] else 0
         if active != "0":
             continue
         have = roots.get(root)
         if have is None or int(completed) / 1e6 > have["done"]:
             roots[root] = {"created": int(created) / 1e6, "done": int(completed) / 1e6,
                            "alerted": alerted == "t", "mode": mode, "tasks": int(tasks),
-                           "observables": int(observables), "modules": modules}
+                           "observables": int(observables), "modules": modules, "twice": twice}
     return roots
 
 
@@ -427,6 +594,8 @@ def read_queue(out):
             s["q"][(f[2], f[3])] = int(f[4])
         elif f[1] == "p":
             s.setdefault("p", {})[f[2]] = f[3]
+        elif f[1] == "c":
+            s.setdefault("c", {})[f[2]] = (int(f[3]), int(f[4]))
         else:
             vacuum, _, failed = f[4].partition("/")
             s["g"] = (int(f[2]), int(f[3]), int(vacuum), int(failed or 0))
@@ -463,13 +632,52 @@ def pool_of(module, pools):
     return pools.get(module, "other")
 
 
+def module_pools(queue):
+    """Each module's pool: the pools.json of earlier runs, then as the collection's running tasks'
+    leases name it."""
+    pools = {}
+    for path in sorted((ROOT / "target" / "task-cost").glob("*/pools.json")):
+        pools.update(json.loads(path.read_text()))
+    for q in queue:
+        pools.update(q.get("p", {}))
+    return pools
+
+
+def task_work(args):
+    """Each pool's module work a task (`analyze_seconds`), over every root the collection saw done:
+    done.tsv keeps a root's sum and count per module, so each (root, module) gives its mean, weighted
+    by its task count. The median and p99 are the task-weighted nearest ranks of those means. A mean
+    over a root's tasks of one module hides its slowest, so the p99 understates the tasks' own."""
+    out = OUT / args.label
+    pools = module_pools(read_queue(out))
+    by_pool = {}
+    for r in read_done(out).values():
+        for module, (n, _run_s, analyze_s) in r.get("modules", {}).items():
+            if n:
+                by_pool.setdefault(pool_of(module, pools), []).append((float(analyze_s) / n * 1e3, n))
+    print(f"{args.label}: module work a task, ms, task-weighted over each root's mean per module")
+    for pool, means in sorted(by_pool.items()):
+        means.sort()
+        total = sum(n for _, n in means)
+
+        def rank(share):
+            seen = 0
+            for value, n in means:
+                seen += n
+                if seen >= math.ceil(share * total):
+                    return value
+            return means[-1][0]
+
+        print(f"  {pool:9} tasks {total:7}  median {rank(.5):9.3f}  p99 {rank(.99):9.3f}")
+
+
 # the two statements that end a task: a landing's, and the end of a task with no result to land
 END_STATEMENTS = ("WITH ended AS ( UPDATE queue.tasks", "UPDATE queue.tasks SET state = $3")
 # the root lock statements of those ends, a landing's and the other's; measure.is_root_lock also
 # takes the root's lock statements outside an end, which aren't counted here
 END_ROOT_LOCKS = (measure.ROOT_LOCKS[0], "SELECT pass FROM analysis.roots")
-# a pool's lease request: `claim_up_to`'s statement
-CLAIM = "WITH oldest AS MATERIALIZED"
+# a pool's lease request: `claim_up_to`'s statement, and fair-claim.patch's
+CLAIM = ("WITH oldest AS MATERIALIZED", "WITH running AS MATERIALIZED")
 
 
 def ends_and_root_locks(step_dir):
@@ -495,12 +703,7 @@ def analyze(args):
     subs = read_submissions(out)
     done = read_done(out)
     queue = read_queue(out)
-    pools = {}
-    for path in sorted((ROOT / "target" / "task-cost").glob("*/pools.json")):
-        pools.update(json.loads(path.read_text()))
-    # each module's pool as its running tasks' leases name it, over the pools.json of earlier runs
-    for q in queue:
-        pools.update(q.get("p", {}))
+    pools = module_pools(queue)
     by_root = {s["root"]: s for s in subs if s["root"]}
     # a large root's life, submit to done, on the database's clock
     large = [(done[s["root"]]["created"], done[s["root"]]["done"]) for s in subs
@@ -525,6 +728,8 @@ def analyze(args):
     if smalls:
         print(f"  small roots: tasks median {statistics.median(smalls):.0f}, mean {statistics.fmean(smalls):.0f}")
 
+    if (out / "end.json").exists():
+        scheduler_runs(json.loads((out / "end.json").read_text()))
     for step in steps:
         if step["name"] == "drain":
             continue
@@ -662,18 +867,37 @@ def analyze(args):
                 f"{(int(r[2]) - int(r[1])) / 1e6:.1f} s {r[3]} {r[4][:80]}" for r in runs))
         # the core's connections in use, from the activity sampler (each 5 ms)
         if args.locks and (out / "activity.tsv").exists():
-            core_pool(out, step_dir, lo, hi)
-            measure.analyze_statements([step_dir])
+            core_pool(out, step_dir, lo, hi, (ran.get("core_pool") or 5) * (ran.get("core_replicas") or 1))
+            if (out / "running.tsv").exists():
+                roots_involved(step_dir, by_root, done)
+        if (out / "lease.txt").exists():
+            lease_timing(out / "lease.txt", lo, hi, pools)
+        twice = sum(r.get("twice", 0) for r in ended_roots)
+        print(f"  tasks done twice without a delay (runs > 1), in the roots ended in the window: {twice}")
+        if (out / "core-ends.tsv").exists():
+            core_ends(out / "core-ends.tsv", began, ended)
+        conns = {}
+        for q in qs:
+            for addr, (busy, total) in q.get("c", {}).items():
+                acc = conns.setdefault(addr, [0, 0, 0])
+                acc[0] += busy
+                acc[1] += total
+                acc[2] += 1
+        if len(conns) > 1:
+            print("  the core's connections by client address (1 s samples): mean busy, mean open: " + "; ".join(
+                f"{addr} {b / n:.2f}, {t / n:.2f}" for addr, (b, t, n) in sorted(conns.items())))
+        measure.analyze_statements([step_dir])
+        if args.locks and (out / "activity.tsv").exists():
             measure.analyze_samples([step_dir])
-        else:
-            measure.analyze_statements([step_dir])
 
 
-def core_pool(out, step_dir, lo, hi):
+def core_pool(out, step_dir, lo, hi, size):
     """The step's window of the whole run's samples into the step's directory, for measure's
-    analysis; and the share of samples in which the core had its 5 connections all in use."""
+    analysis; and the share of samples in which the core had every connection of its pool in use."""
     lo_us, hi_us = int(lo * 1e6), int(hi * 1e6)
-    for name in ("activity.tsv", "locks.tsv"):
+    for name in ("activity.tsv", "locks.tsv", "running.tsv"):
+        if not (out / name).exists():
+            continue
         rows = [line for line in (out / name).read_text().splitlines()
                 if line[:16].isdigit() and lo_us <= int(line.split("\t", 1)[0]) < hi_us]
         (step_dir / name).write_text("\n".join(rows) + "\n")
@@ -694,9 +918,9 @@ def core_pool(out, step_dir, lo, hi):
         busy.append(len(core))
         waiting_root.append(sum(1 for f in core if f[4] == "Lock" and measure.is_root_lock(f[8])))
     if busy:
-        full = sum(1 for b in busy if b >= 5)
+        full = sum(1 for b in busy if b >= size)
         print(f"  the core's connections in use (5 ms samples, {len(busy)}): mean {statistics.fmean(busy):.2f}, "
-              f"all 5 in use in {100 * full / len(busy):.0f}% of samples; waiting on a root's lock, "
+              f"all {size} in use in {100 * full / len(busy):.0f}% of samples; waiting on a root's lock, "
               f"mean {statistics.fmean(waiting_root):.2f}")
     roots_waited_on(step_dir)
 
@@ -705,7 +929,7 @@ def roots_waited_on(step_dir):
     """How many roots the root lock's waiters wait on at once, from the pg_locks samples (each 50 ms).
     The first waiter for a locked row waits on its holder's transaction id and the waiters behind it
     on the row's tuple lock, so the waits on a transaction id count the roots whose lock has a queue.
-    The sampler keeps no row's key, so which roots they are isn't known."""
+    Which roots they are is in `roots_involved`, from collections whose sampler kept the root."""
     samples, last = [], None
     for line in (step_dir / "locks.tsv").read_text().splitlines():
         f = line.split("\t")
@@ -729,9 +953,211 @@ def roots_waited_on(step_dir):
               f"any wait): mean {statistics.fmean(heads):.2f}; samples with 0, 1, 2 ... roots: {shares}")
 
 
+def scheduler_runs(end):
+    """Each scheduled task's runs over the collection: how many, by which processes, and any two
+    that overlapped."""
+    runs = {}
+    for task, node, started, ended, outcome in end.get("scheduler", []):
+        runs.setdefault(task, []).append((int(started), int(ended) or None, node, outcome))
+    overlaps = 0
+    for task, rs in sorted(runs.items()):
+        rs.sort()
+        for a, b in zip(rs, rs[1:]):
+            if a[1] is None or b[0] < a[1]:
+                overlaps += 1
+                print(f"  scheduler: {task} ran at once on {a[2]} and {b[2]}")
+        nodes = sorted({r[2].split("-")[0] for r in rs})
+        print(f"  scheduler: {task} {len(rs)} runs, on {len(nodes)} process host(s); outcomes "
+              + ", ".join(sorted({r[3] for r in rs})))
+    print(f"  scheduler: runs of one task that overlapped: {overlaps}")
+
+
+def core_ends(path, lo, hi):
+    """Each core's task ends over the step, from its logs, and the tasks ended on more than one."""
+    by_core, cores_of_task = {}, {}
+    for line in path.read_text().splitlines():
+        core, at, task = line.split("\t")
+        t = calendar.timegm(time.strptime(at, "%Y-%m-%dT%H:%M:%S"))
+        if not lo <= t < hi:
+            continue
+        by_core.setdefault(core, set()).add(task)
+        cores_of_task.setdefault(task, set()).add(core)
+    both = sum(1 for c in cores_of_task.values() if len(c) > 1)
+    total = sum(len(v) for v in by_core.values())
+    print("  ends by core (from its logs): " + "; ".join(
+        f"{core} {len(v) / (hi - lo):.0f}/s ({100 * len(v) / max(total, 1):.0f}%)"
+        for core, v in sorted(by_core.items())) + f"; tasks ended on two cores: {both}")
+
+
+def lease_timing(path, lo, hi, pools):
+    """Each pool process's lease loop over the window: its requests, their round trips, the share of
+    the window it spent waiting for an answer (one request is in flight at a time, so a share near
+    100% is a loop that can't ask faster), and the tasks a request brought; and the core's decision
+    of each claimed task, by pool. A line's time is its answer's; the request began a round trip
+    before it."""
+    stamp = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+)Z")
+    loops, decisions = {}, {}
+    for line in path.read_text().splitlines():
+        service, _, rest = line.partition("\t")
+        m = stamp.match(rest)
+        if not m:
+            continue
+        at = calendar.timegm(time.strptime(m.group(1)[:19], "%Y-%m-%dT%H:%M:%S")) \
+            + float("0" + m.group(1)[19:])
+        if not lo <= at < hi:
+            continue
+        f = dict(measure.FIELD.findall(rest))
+        if "a lease request" in rest:
+            acc = loops.setdefault(service, [0, 0.0, 0, 0])
+            acc[0] += 1
+            acc[1] += int(f.get("round_trip_us", 0)) / 1e6
+            acc[2] += int(f.get("tasks", 0))
+            acc[3] += int(f.get("free", 0))
+        elif "a claimed task" in rest:
+            pool = pools.get(f.get("module", "").strip('"'), "other")
+            decisions.setdefault(pool, []).append(
+                {k: int(f.get(k, 0)) for k in ("total_us", "path_us", "file_us", "last_us", "reads_us",
+                                               "batch")})
+    window = hi - lo
+    if loops:
+        print("  lease loops (a pool process each): requests/s; mean round trip ms; share of the window "
+              "waiting for an answer; tasks and free slots a request")
+        for service, (n, rt, tasks, free) in sorted(loops.items()):
+            print(f"    {service:22} {n / window:6.1f}/s  {rt / max(n, 1) * 1e3:7.2f} ms  "
+                  f"{100 * rt / window:4.0f}%  tasks {tasks / max(n, 1):.2f}  free {free / max(n, 1):.2f}")
+    for pool, ds in sorted(decisions.items()):
+        def mean(k):
+            return statistics.fmean(d[k] for d in ds) / 1e3
+        print(f"    the core's decision of a claimed {pool} task ({len(ds) / window:.0f}/s): mean "
+              f"{mean('total_us'):.2f} ms (path {mean('path_us'):.2f}, file {mean('file_us'):.2f}, "
+              f"last {mean('last_us'):.2f}, reads {mean('reads_us'):.2f}); batch {mean('batch') * 1e3:.2f}")
+
+
+def sampled(path, gap_us):
+    """A sampler's rows grouped into its samples: rows less than `gap_us` apart are one sample."""
+    samples, last = [], None
+    for line in path.read_text().splitlines():
+        f = line.split("\t")
+        if not f[0].isdigit():
+            continue
+        ts = int(f[0])
+        if last is None or ts - last > gap_us:
+            samples.append((ts, []))
+        last = ts
+        samples[-1][1].append(f)
+    return samples
+
+
+def roots_involved(step_dir, by_root, done):
+    """Which roots the root lock's waits are on and which the running tasks are on, sample by sample
+    (0006's follow-up (a)). A root's age is its rank among the roots alive then (created and not yet
+    done, on the database's clock), oldest first: oldest-first claiming would put the running tasks,
+    and the waits, on the oldest few."""
+    locks = sampled(step_dir / "locks.tsv", 20_000)
+    running = sampled(step_dir / "running.tsv", 20_000)
+    if not locks or not running:
+        return
+    alive_order = sorted(done.items(), key=lambda kv: kv[1]["created"])
+    created = [r["created"] for _, r in alive_order]
+
+    def age_ranks(at):
+        """Each root alive at `at` with its rank, 1 for the oldest; roots not seen done are left out."""
+        alive = (key for key, r in alive_order[:bisect.bisect_right(created, at)] if r["done"] >= at)
+        return {key: rank for rank, key in enumerate(alive, 1)}
+
+    def kind(root):
+        return by_root.get(root, {}).get("kind", "?")
+
+    # running tasks, each sample: by root, all pools and the parser pool alone
+    run_at, run_roots = [], []
+    distinct, distinct_parsers, top_share, top_parsers = [], [], [], []
+    run_large_share = []
+    for ts, rows in running:
+        roots, parsers = {}, {}
+        for f in rows:
+            if len(f) != 4 or not f[1]:
+                continue
+            roots[f[1]] = roots.get(f[1], 0) + int(f[3])
+            if f[2].startswith("parsers"):
+                parsers[f[1]] = parsers.get(f[1], 0) + int(f[3])
+        run_at.append(ts)
+        run_roots.append(roots)
+        n = sum(roots.values())
+        if n:
+            distinct.append(len(roots))
+            top_share.append(max(roots.values()) / n)
+            run_large_share.append(sum(v for k, v in roots.items() if kind(k) == "large") / n)
+        if parsers:
+            distinct_parsers.append(len(parsers))
+            top_parsers.append(max(parsers.values()) / sum(parsers.values()))
+    if distinct:
+        print(f"  running tasks' roots ({len(running)} 50 ms samples): distinct roots, mean "
+              f"{statistics.fmean(distinct):.2f}; the top root's share of the tasks, mean "
+              f"{100 * statistics.fmean(top_share):.0f}%; on large roots {100 * statistics.fmean(run_large_share):.0f}%")
+    if distinct_parsers:
+        print(f"    parser pool: distinct roots, mean {statistics.fmean(distinct_parsers):.2f}; the top "
+              f"root's share, mean {100 * statistics.fmean(top_parsers):.0f}%")
+
+    # the root lock's waits, each sample, with the running sample nearest it
+    waits = resolved = 0
+    on_large = 0
+    roots_per = []
+    wait_rank, run_rank = [], []
+    covered, on_top = [], 0
+    with_running = 0
+    for ts, rows in locks:
+        mine = [f for f in rows if len(f) == 12 and measure.is_root_lock(f[9])]
+        if not mine:
+            continue
+        waits += len(mine)
+        named = [f[11] for f in mine if f[11]]
+        resolved += len(named)
+        on_large += sum(1 for r in named if kind(r) == "large")
+        waited = set(named)
+        roots_per.append(len(waited))
+        rank = age_ranks(ts / 1e6)
+        wait_rank += [rank[r] for r in waited if r in rank]
+        i = bisect.bisect_left(run_at, ts)
+        near = [j for j in (i - 1, i) if 0 <= j < len(run_at)]
+        if not near or not waited:
+            continue
+        j = min(near, key=lambda j: abs(run_at[j] - ts))
+        if abs(run_at[j] - ts) > 50_000:
+            continue
+        roots = run_roots[j]
+        n = sum(roots.values())
+        if not n:
+            continue
+        with_running += 1
+        covered.append(sum(v for k, v in roots.items() if k in waited) / n)
+        top = max(roots, key=roots.get)
+        on_top += top in waited
+        run_rank += [rank[r] for r, v in roots.items() if r in rank for _ in range(v)]
+    if not waits:
+        return
+    print(f"  root lock waits by root ({len(roots_per)} pg_locks samples with one, {waits} waits): the root "
+          f"named in {100 * resolved / waits:.0f}%; distinct roots waited on a sample, mean "
+          f"{statistics.fmean(roots_per):.2f}; on a large root {100 * on_large / max(resolved, 1):.0f}% of the named")
+    if covered:
+        print(f"    running tasks on a root waited on, mean share {100 * statistics.fmean(covered):.0f}%; the "
+              f"root with the most running tasks is waited on in {100 * on_top / with_running:.0f}% of samples")
+
+    def ranks(values):
+        n = len(values)
+        return ", ".join(f"{label} {100 * sum(1 for v in values if lo <= v <= hi) / n:.0f}%"
+                         for label, lo, hi in (("1st", 1, 1), ("2nd-3rd", 2, 3), ("4th-10th", 4, 10),
+                                               ("later", 11, 10**9)))
+    if wait_rank:
+        print(f"    age of a root waited on among the roots alive (oldest first): median "
+              f"{statistics.median(wait_rank):.0f}; {ranks(wait_rank)}")
+    if run_rank:
+        print(f"    age of a running task's root, the same: median {statistics.median(run_rank):.0f}; "
+              f"{ranks(run_rank)}")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("action", choices=["calibrate", "run", "analyze"])
+    parser.add_argument("action", choices=["calibrate", "run", "analyze", "work"])
     parser.add_argument("--label", default="load")
     parser.add_argument("--rates", type=float, nargs="+", default=[0.2, 0.4],
                         help="small roots a second, one step each")
@@ -752,6 +1178,14 @@ def main(argv):
                         help="this pool's slots in place of --slots' (parsers, sandbox, lookups, scanners)")
     parser.add_argument("--sample", action="append", metavar="PATH",
                         help="calibrate: this sample in place of the mix; repeat for more")
+    parser.add_argument("--core-pool", type=int,
+                        help="the core's pool, through ACE_RS_TASKCOST_POOL_MAX (core-pool.patch's build)")
+    parser.add_argument("--core-replicas", type=int, default=1,
+                        help="core processes: `ace` and copies of it (ace2, ...)")
+    parser.add_argument("--replicas", action="append", metavar="POOL=N",
+                        help="this many processes of the pool, each with its slots")
+    parser.add_argument("--lease-log", action="store_true",
+                        help="the lease's timing events (ace_lease at debug), read per step")
     parser.add_argument("--locks", action="store_true",
                         help="measure's activity and lock samplers (5 ms, 50 ms) for the run")
     args = parser.parse_args(argv)
@@ -759,6 +1193,8 @@ def main(argv):
         calibrate(args)
     elif args.action == "run":
         run_load(args)
+    elif args.action == "work":
+        task_work(args)
     else:
         analyze(args)
     return 0
