@@ -27,7 +27,7 @@ Every function is arm64, from a container image in ECR.
 
 | Function | What one invocation does |
 |---|---|
-| Parsers | About 10 tasks from SQS, with no batching window, or one (Q33). Each task runs in a fresh child process. |
+| Parsers | About 10 tasks from SQS, with no batching window. Each task runs in a fresh child process. |
 | Lookups | About 10 tasks, run concurrently in the one process. |
 | Sandbox tools | One task. js-deobfuscator becomes a sandbox tool. |
 | Phishkit | One task, in a function of its own. |
@@ -113,6 +113,11 @@ One VPC, with separate subnets:
 SQS and the other AWS services each get an interface endpoint where a subnet with no internet route
 needs them.
 
+A parser's process can read its function's credentials and the files of its batch (*Containment*),
+so the two ways out of a subnet with no internet route are closed too: the S3 gateway endpoint's
+policy allows only ace-rs's buckets, and a Route 53 Resolver DNS Firewall on the parser and
+sandbox subnets answers only the names those functions use.
+
 ## Containment
 
 ace-pool's containment doesn't work on Lambda, and of what a weaker containment could use only
@@ -127,10 +132,16 @@ handler's memory. So a parser function runs with:
 - its input passed in the message, or through a pre-signed URL, instead of read with the role;
 - a short-lived token that can report only its own task;
 - no network route beyond the core's internal API and S3, though the runtime API stays reachable;
-- one task an invocation, if the owner chooses it (Q33), so that nothing of another task is in
-  the handler's memory while a file is parsed;
 - a fresh child process per file, under ace-pool's rlimits with `RLIMIT_NPROC` 0, so it can't
   start a process that outlives it, killed at its deadline, with `/tmp` wiped after it.
+
+**Batches stay at about 10 tasks** (the owner, Q33). A file whose parser it takes over can be
+assumed to read the other tasks of its batch from the handler's memory: their inputs, and their
+report tokens, with which it could report false results for up to nine tasks SQS happened to batch
+with it, until the tokens expire. Taking it over needs code execution in a parser, most plausibly
+through a vendored C or C++ library. One task an invocation would remove this for about $0.18 more
+per million parser tasks in Lambda's request fees, plus SQS's receives; the owner keeps batches
+for now.
 
 Lambda reuses warm environments. `/tmp`, memory and leftover processes persist from one invocation
 to the next, even after a crash. Lambda can't run a task as a different user.
@@ -246,10 +257,6 @@ plus Firehose's charge for the same bytes.
 
 ## Open
 
-- **Q33: a parser's batch.** With about 10 tasks an invocation, a hostile file's process can be
-  assumed to read the other tasks' inputs and report tokens from the handler's memory
-  (*Containment*). One task an invocation removes that, at the cost of about ten times the
-  invocations, and of the per-invocation work batching spreads (*Cost*). For the owner.
 - **Scheduled tasks past 30 minutes**, for the owner and the other developer. Several of ace-rs's
   scheduled tasks have timeouts longer than Lambda's 30 minutes: `bucket_gc` 50 minutes,
   `bucket_orphans` and `bucket_verify` 4 hours, and several others 1 hour. In ace3's production logs (aggregates only),
