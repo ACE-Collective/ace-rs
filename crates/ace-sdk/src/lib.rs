@@ -50,6 +50,7 @@ pub mod module;
 pub mod nrd;
 pub mod observable_rules;
 pub mod overlay;
+pub mod rate_limits;
 pub mod reads;
 pub mod scanners;
 pub mod takes;

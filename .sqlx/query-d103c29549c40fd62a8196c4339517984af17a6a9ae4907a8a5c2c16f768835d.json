@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE queue.rate_limits SET taken = array_append($2::timestamptz[], now())\n                 WHERE name = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "TimestamptzArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d103c29549c40fd62a8196c4339517984af17a6a9ae4907a8a5c2c16f768835d"
+}

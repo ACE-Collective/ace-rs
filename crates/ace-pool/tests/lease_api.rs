@@ -265,7 +265,7 @@ async fn reads_core(rules: std::path::PathBuf) -> Core {
     .await
 }
 
-const OTHER_TOKEN: &str = "ace-rs-test-other-pool-token";
+pub(crate) const OTHER_TOKEN: &str = "ace-rs-test-other-pool-token";
 
 /// A root with a snort_sig observable for each value, and a task of `module` on the first.
 async fn snort_root(core: &Core, values: &[&str], module: &str) -> uuid::Uuid {
@@ -273,7 +273,7 @@ async fn snort_root(core: &Core, values: &[&str], module: &str) -> uuid::Uuid {
 }
 
 /// A root with an observable of `kind` for each value, and a task of `module` on the first.
-async fn root_of(
+pub(crate) async fn root_of(
     core: &Core,
     kind: ace_results::ObservableKind,
     values: &[&str],
@@ -322,7 +322,7 @@ fn ace3_rule(value: &str) -> Option<String> {
         .then(|| details["signature"].as_str().expect("a rule").to_owned())
 }
 
-fn status(result: &Result<serde_json::Value, ace_sdk::reads::ReadError>) -> Option<u16> {
+pub(crate) fn status(result: &Result<serde_json::Value, ace_sdk::reads::ReadError>) -> Option<u16> {
     match result {
         Err(ace_sdk::reads::ReadError::Refused { status, .. }) => Some(*status),
         Err(ace_sdk::reads::ReadError::LeaseLost(_)) => Some(409),
@@ -625,7 +625,7 @@ async fn an_ends_run_cost_is_kept_and_one_that_cant_be_a_time_is_dropped() {
 /// (401), another worker of the pool and another pool (409), a body that isn't the read's (400), a
 /// subject from another root (403), a module that doesn't declare it (403, on `undeclared`), and,
 /// last, since it ends the lease, a lease past its expiry (409). `ok` is a request the read answers.
-async fn assert_refusals(
+pub(crate) async fn assert_refusals(
     core: &Core,
     task: i64,
     read: &'static str,
@@ -2629,7 +2629,7 @@ async fn seed_archive_store(core: &Core) {
 }
 
 /// Leases the next task of `module`, which is on the root just made.
-async fn lease_one(
+pub(crate) async fn lease_one(
     client: &ace_pool::client::LeaseClient,
     module: &str,
 ) -> ace_sdk::wire::LeasedTask {
@@ -3884,7 +3884,7 @@ async fn sessions_waiting(db: &ace_core::db::Db) -> i64 {
 /// Waits until `sessions` sessions in the test's database wait for a lock, `what` being the last
 /// of them, named in the failure if it never does. Each test has a database of its own, so a
 /// waiting session in it is the test's.
-async fn until_sessions_wait(db: &ace_core::db::Db, sessions: i64, what: &str) {
+pub(crate) async fn until_sessions_wait(db: &ace_core::db::Db, sessions: i64, what: &str) {
     let started = std::time::Instant::now();
     while sessions_waiting(db).await < sessions {
         // hang guard: each waiter's first statements reach the lock it waits for; this only stops

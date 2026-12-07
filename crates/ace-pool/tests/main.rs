@@ -10,6 +10,7 @@ mod containment;
 mod hung_tasks;
 mod lease_api;
 mod overlay;
+mod rate_limits;
 mod replay;
 mod result_writes;
 mod secrets;

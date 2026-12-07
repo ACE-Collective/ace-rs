@@ -192,6 +192,11 @@ pub trait Module: Sized + Send + Sync + 'static {
     /// The writes to ACE's own data the module makes (PLAN.md 7.2), with `TaskContext::write`.
     /// They land with the task's end, in its transaction. Only a lookup may declare one.
     const WRITES: &'static [Write] = &[];
+    /// The names of the rate limits shared across every process that the module takes slots of
+    /// and pauses (PLAN.md decision 80), with `TaskContext::take_slot` and
+    /// `TaskContext::pause_rate_limit` (`crate::rate_limits`). The core refuses a name the task's
+    /// module doesn't list. Only a lookup may declare one.
+    const RATE_LIMITS: &'static [&'static str] = &[];
     /// The programs the module runs (PLAN.md 7.3), by the names its pool's image maps to programs
     /// (`crate::tools::ToolSpec`), with `TaskContext::run_tool`. Only a parser may declare one, and
     /// only a pool whose image has each runs it.

@@ -176,7 +176,8 @@ pub async fn answer(
     answer.map_err(|e| ReadFailure::Unavailable(format!("the answer doesn't serialize: {e}")))
 }
 
-fn parse<T: serde::de::DeserializeOwned>(request: Value) -> Result<T, ReadFailure> {
+/// A read's request, or 400.
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(request: Value) -> Result<T, ReadFailure> {
     serde_json::from_value(request).map_err(|e| ReadFailure::BadRequest(e.to_string()))
 }
 

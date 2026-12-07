@@ -20,6 +20,9 @@ use uuid::Uuid;
 use crate::files::{FileOutputError, FileStore, write_file};
 use crate::lists::{List, ListSpec, WireList};
 use crate::module::{Module, ModuleError};
+use crate::rate_limits::{
+    MAX_PAUSE, MIN_PAUSE, PauseRequest, RateLimit, Slot, SlotAnswer, SlotRequest,
+};
 use crate::reads::{Read as DeclaredRead, ReadError, ReadKind, Reader};
 use crate::scanners::{Scan, ScanInput};
 use crate::tools::{TIMEOUT_MARGIN, ToolError, ToolOutput, ToolRun, ToolRunner};
@@ -255,6 +258,7 @@ pub struct TaskContext<S> {
     declared_reads: &'static [DeclaredRead],
     reader: Option<Arc<dyn Reader>>,
     declared_writes: &'static [DeclaredWrite],
+    declared_rate_limits: &'static [&'static str],
     /// What the task wrote so far, sent with its end.
     writes: Mutex<Vec<WireWrite>>,
     /// The results the observable has from the modules this one depends on, by module.
@@ -320,6 +324,7 @@ impl<S> TaskContext<S> {
             declared_reads: M::READS,
             reader: None,
             declared_writes: M::WRITES,
+            declared_rate_limits: M::RATE_LIMITS,
             writes: Mutex::new(Vec::new()),
             dependency_results: BTreeMap::new(),
             dependency_errors: BTreeMap::new(),
@@ -707,6 +712,145 @@ impl<S> TaskContext<S> {
             })?;
         serde_json::from_value(answer)
             .map_err(|e| ModuleError::other(format!("read {name:?}'s answer doesn't read: {e}")))
+    }
+
+    /// The reader and task a take or pause of rate limit `name` goes through, once the module
+    /// declares the limit.
+    fn rate_limit_reader(&self, name: &str) -> Result<(&dyn Reader, i64), ModuleError> {
+        if !self.declared_rate_limits.contains(&name) {
+            return Err(ModuleError::other(format!(
+                "rate limit {name:?} isn't declared in the module's RATE_LIMITS"
+            )));
+        }
+        match (&self.reader, self.task) {
+            (Some(reader), Some(task)) => Ok((reader.as_ref(), task)),
+            _ => Err(ModuleError::other(format!(
+                "rate limit {name:?} needs a task leased through the lease API"
+            ))),
+        }
+    }
+
+    /// Takes one of the `limit.limit` calls `limit.name` allows in any `limit.window`, counted across
+    /// every process by the core (PLAN.md decision 80, `crate::rate_limits`): ace3's `take_slot`. It
+    /// doesn't wait: `Slot::Wait` says how long until a slot frees or the limit's pause ends, and
+    /// the module makes no call then, but delays its task by it (`Slot::Wait` says what a backlog
+    /// costs).
+    /// When the core can't be reached the answer is `limit.fail_open`'s, logged at WARN; a lost
+    /// lease is `Cancelled`, and a refusal (an undeclared limit, a limit that allows no call) an
+    /// error.
+    pub async fn take_slot(&self, limit: &RateLimit) -> Result<Slot, ModuleError> {
+        let name = limit.name;
+        let (reader, task) = self.rate_limit_reader(name)?;
+        let request = serde_json::to_value(SlotRequest::of(limit))
+            .map_err(|e| ModuleError::other(format!("rate limit {name:?}: {e}")))?;
+        match reader
+            .read(task, crate::rate_limits::SLOT_READ, request)
+            .await
+        {
+            Ok(answer) => {
+                let answer: SlotAnswer = serde_json::from_value(answer).map_err(|e| {
+                    ModuleError::other(format!("rate limit {name:?}'s answer doesn't read: {e}"))
+                })?;
+                Ok(answer.slot())
+            }
+            Err(e @ ReadError::Unavailable { .. }) if limit.fail_open => {
+                tracing::warn!(
+                    rate_limit = name,
+                    fail_open = true,
+                    task,
+                    error = &e as &dyn std::error::Error,
+                    "rate limit {name}: the core couldn't be reached, so the call goes ahead without a slot"
+                );
+                Ok(Slot::Taken)
+            }
+            Err(e @ ReadError::Unavailable { .. }) => {
+                tracing::warn!(
+                    rate_limit = name,
+                    fail_open = false,
+                    task,
+                    error = &e as &dyn std::error::Error,
+                    "rate limit {name}: the core couldn't be reached, so the call waits a window"
+                );
+                Ok(Slot::Wait(limit.window))
+            }
+            Err(ReadError::LeaseLost(_)) => Err(ModuleError::Cancelled),
+            Err(other) => {
+                // the module's limit is one the core never takes: every take of it fails the same
+                tracing::error!(
+                    rate_limit = name,
+                    task,
+                    error = &other as &dyn std::error::Error,
+                    "rate limit {name}: the core refused the take"
+                );
+                Err(ModuleError::Other(other.into()))
+            }
+        }
+    }
+
+    /// Holds back every process's slots of rate limit `name` for `pause` from now, by the database's
+    /// clock: ace3's `pause`, for a vendor's 429 and its `Retry-After`, which the module caps first.
+    /// A pause under a millisecond or past `MAX_PAUSE` is taken as that bound, logged at WARN.
+    /// The latest pause holds, a shorter one too. A pause the core didn't record is logged, never
+    /// returned, as ace3's: it means only that the other processes are refused by the vendor too.
+    pub async fn pause_rate_limit(&self, name: &str, pause: Duration) {
+        let (reader, task) = match self.rate_limit_reader(name) {
+            Ok(found) => found,
+            Err(e) => {
+                tracing::error!(rate_limit = name, "rate limit {name}: no pause: {e}");
+                return;
+            }
+        };
+        // A vendor's Retry-After of 0, a date already past, or one far off still pauses everyone,
+        // for as long as the core takes, rather than being refused and pausing no one.
+        let asked = pause;
+        let pause = asked.clamp(MIN_PAUSE, MAX_PAUSE);
+        if pause != asked {
+            tracing::warn!(
+                rate_limit = name,
+                task,
+                asked_seconds = asked.as_secs_f64(),
+                pause_seconds = pause.as_secs_f64(),
+                "rate limit {name}: a pause of {:.3} seconds is out of bounds, so it is {:.3}",
+                asked.as_secs_f64(),
+                pause.as_secs_f64()
+            );
+        }
+        let request = PauseRequest {
+            name: name.to_owned(),
+            pause_seconds: pause.as_secs_f64(),
+        };
+        let request = match serde_json::to_value(&request) {
+            Ok(request) => request,
+            Err(e) => {
+                tracing::error!(rate_limit = name, "rate limit {name}: no pause: {e}");
+                return;
+            }
+        };
+        match reader
+            .read(task, crate::rate_limits::PAUSE_READ, request)
+            .await
+        {
+            Ok(_) => {}
+            // the core logs the pause it recorded, at INFO
+            Err(e @ (ReadError::Unavailable { .. } | ReadError::LeaseLost(_))) => {
+                tracing::warn!(
+                    rate_limit = name,
+                    task,
+                    error = &e as &dyn std::error::Error,
+                    "rate limit {name}: the core didn't record the pause of {:.0} seconds",
+                    pause.as_secs_f64()
+                );
+            }
+            Err(e) => {
+                tracing::error!(
+                    rate_limit = name,
+                    task,
+                    error = &e as &dyn std::error::Error,
+                    "rate limit {name}: the core refused the pause of {:.0} seconds",
+                    pause.as_secs_f64()
+                );
+            }
+        }
     }
 
     /// The lists the core sent with the task. Only those the module declared are kept.

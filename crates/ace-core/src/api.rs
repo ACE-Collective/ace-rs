@@ -2808,7 +2808,7 @@ async fn read(
             .await?
             .filter(|task| task.lease_expires_at > Utc::now())
             .ok_or(Failure::LeaseLost(TaskId(id)))?;
-        api.answer_read(&task, &read, request).await
+        api.answer_read(&task, &read, request, worker.name()).await
     }
     .instrument(span)
     .await
@@ -2826,17 +2826,43 @@ async fn replay_read(
     let task = crate::queue::find(&api.inner.db, TaskId(id))
         .await?
         .ok_or_else(|| Failure::NotFound(format!("no task {id}")))?;
-    api.answer_read(&task, &read, request).await
+    api.answer_read(&task, &read, request, "replay").await
 }
 
 impl Api {
-    /// Answers a read once the caller may make it for `task`: the task's module declares it.
+    /// Answers a read once the caller may make it for `task`: the task's module declares it, or for
+    /// a rate limit's, the limit it names. `worker` is who asked, for the log.
     async fn answer_read(
         &self,
         task: &Task,
         read: &str,
         request: Value,
+        worker: &str,
     ) -> Result<Json<Value>, Failure> {
+        if [
+            ace_sdk::rate_limits::SLOT_READ,
+            ace_sdk::rate_limits::PAUSE_READ,
+        ]
+        .contains(&read)
+        {
+            let declared = self
+                .inner
+                .orchestrator
+                .catalog()
+                .get(&task.module)
+                .map_or(&[][..], |manifest| manifest.rate_limits);
+            return crate::rate_limits::answer(
+                &self.inner.db,
+                declared,
+                task,
+                read,
+                request,
+                worker,
+            )
+            .await
+            .map(Json)
+            .map_err(Failure::from);
+        }
         let declared = self
             .inner
             .orchestrator
@@ -2861,11 +2887,17 @@ impl Api {
         )
         .await
         .map(Json)
-        .map_err(|failure| match failure {
+        .map_err(Failure::from)
+    }
+}
+
+impl From<crate::reads::ReadFailure> for Failure {
+    fn from(failure: crate::reads::ReadFailure) -> Self {
+        match failure {
             crate::reads::ReadFailure::BadRequest(why) => Failure::BadRequest(why),
             crate::reads::ReadFailure::Forbidden(why) => Failure::Forbidden(why),
             crate::reads::ReadFailure::Unavailable(why) => Failure::Unavailable(why),
-        })
+        }
     }
 }
 

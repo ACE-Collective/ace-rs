@@ -37,6 +37,7 @@ pub mod nrd;
 pub mod observable_rules;
 pub mod orchestrator;
 pub mod queue;
+pub mod rate_limits;
 pub mod reads;
 pub mod rulesets;
 pub mod scans;

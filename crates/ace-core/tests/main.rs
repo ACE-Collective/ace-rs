@@ -17,6 +17,7 @@ mod enqueue_batch;
 mod leases;
 mod listeners;
 mod queue;
+mod rate_limits;
 mod root_plans;
 mod rulesets;
 mod scans;

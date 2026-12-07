@@ -7,7 +7,7 @@
 use crate::common;
 
 use std::future::Future;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ace_core::db::Db;
 use ace_core::queue::{self, TaskId};
@@ -17,7 +17,7 @@ use ace_results::ObservableKind;
 use ace_sdk::scanners::ScanRequest;
 use uuid::Uuid;
 
-use common::{root_with, sessions_waiting, worker};
+use common::{root_with, until_sessions_wait, worker};
 
 const MODULE: &str = "test_scanning";
 const SCANNER: &str = "test-scanner";
@@ -56,19 +56,6 @@ async fn waiting_for_its_scan(test_db: &TestDb) -> (Uuid, TaskId) {
     .expect("queues the scan");
     tx.commit().await.expect("commits");
     (root, task)
-}
-
-async fn until_sessions_wait(db: &Db, sessions: i64, what: &str) {
-    let started = Instant::now();
-    while sessions_waiting(db).await < sessions {
-        // hang guard: each waiter's first statements reach the lock it waits for; this only stops
-        // one that never does hanging the run
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "{what} never waited for a lock"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 /// Cancels the root while `scan_side` runs, with the task's row held so that each reaches the rows

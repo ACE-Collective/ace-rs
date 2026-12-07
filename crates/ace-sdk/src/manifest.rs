@@ -137,6 +137,8 @@ pub struct Manifest {
     pub reads: &'static [Read],
     /// The writes to ACE's own data the module makes (`Module::WRITES`).
     pub writes: &'static [Write],
+    /// The rate limits shared across processes the module takes slots of (`Module::RATE_LIMITS`).
+    pub rate_limits: &'static [&'static str],
     /// The module's tasks end with a result when they find something (`Module::STORES_RESULTS`).
     pub stores_results: bool,
     /// The programs the module runs (`Module::TOOLS`).
@@ -164,6 +166,10 @@ impl Manifest {
         assert!(
             M::WRITES.is_empty(),
             "a parser can't declare writes (Module::WRITES)"
+        );
+        assert!(
+            M::RATE_LIMITS.is_empty(),
+            "a parser can't declare rate limits (Module::RATE_LIMITS)"
         );
         assert!(
             M::CONNECTIONS.is_empty(),
@@ -243,6 +249,7 @@ impl Manifest {
             lists: M::LISTS,
             reads: M::READS,
             writes: M::WRITES,
+            rate_limits: M::RATE_LIMITS,
             stores_results: M::STORES_RESULTS,
             tools: M::TOOLS,
             scanners: M::SCANNERS,

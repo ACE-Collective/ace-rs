@@ -351,6 +351,22 @@ pub async fn sessions_waiting(db: &Db) -> i64 {
     .expect("reads pg_locks")
 }
 
+/// Waits until `sessions` sessions in the test's database wait for a lock, `what` being the last
+/// of them, named in the failure if it never does.
+pub async fn until_sessions_wait(db: &Db, sessions: i64, what: &str) {
+    let started = std::time::Instant::now();
+    while sessions_waiting(db).await < sessions {
+        // hang guard: each waiter's first statements reach the lock it waits for; this only stops
+        // one that never does hanging the run
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "{what} never waited for a lock"
+        );
+        // polls pg_locks for the wait, the state this waits for
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 /// The root's tasks as (module, observable value, state) in a stable order.
 pub async fn tasks_of(db: &Db, root: Uuid) -> Vec<(String, String, String)> {
     sqlx::query_as(
