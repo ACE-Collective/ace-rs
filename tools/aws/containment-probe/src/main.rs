@@ -9,10 +9,12 @@
 //!
 //! - `containment-probe`: as a Lambda function when `AWS_LAMBDA_RUNTIME_API` is set, and otherwise
 //!   prints one report and exits.
-//! - `containment-probe child <name>`: one child's steps, as JSON lines on stdout (`children.rs`).
+//! - `containment-probe child <name>`: one child's steps, as JSON lines on stdout (`children.rs`,
+//!   and `remaining.rs` for what's left where Lambda refuses the containment).
 
 mod children;
 mod environment;
+mod remaining;
 mod report;
 mod seccomp;
 
@@ -76,6 +78,13 @@ fn probe(request_id: Option<String>) -> Value {
             "steps": children::spawn("steps"),
             "listener": children::spawn("listener"),
             "contain": children::spawn("contain"),
+        },
+        // what's left where the containment above is refused (remaining.rs)
+        "remaining": {
+            "limits": children::spawn("limits"),
+            "namespaces": children::spawn("namespaces"),
+            "ptrace": children::spawn("ptrace"),
+            "exposure": children::spawn("exposure"),
         },
     })
 }

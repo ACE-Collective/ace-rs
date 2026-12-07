@@ -129,15 +129,15 @@ pub fn run(name: &str) -> i32 {
             );
             0
         }
-        other => {
+        other => crate::remaining::run(other).unwrap_or_else(|| {
             emit("unknown_child", json!({ "ok": false, "error": other }));
             2
-        }
+        }),
     }
 }
 
 /// Writes one step's outcome as a line, flushed, so it survives the child being killed next.
-fn emit(step: &str, outcome: Value) {
+pub(crate) fn emit(step: &str, outcome: Value) {
     let line = json!({ "step": step, "outcome": outcome });
     let mut out = io::stdout().lock();
     // nowhere else to report a failure to write the report
