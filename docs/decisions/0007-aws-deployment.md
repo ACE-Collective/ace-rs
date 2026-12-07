@@ -27,7 +27,7 @@ Every function is arm64, from a container image in ECR.
 
 | Function | What one invocation does |
 |---|---|
-| Parsers | About 10 tasks from SQS, with no batching window. Each task runs in a fresh child process. |
+| Parsers | About 10 tasks from SQS, with no batching window, or one (Q33). Each task runs in a fresh child process. |
 | Lookups | About 10 tasks, run concurrently in the one process. |
 | Sandbox tools | One task. js-deobfuscator becomes a sandbox tool. |
 | Phishkit | One task, in a function of its own. |
@@ -61,12 +61,12 @@ Phishkit falls back to a Fargate task per scan only if its scans prove too long 
   Which search index ace-rs uses, Qdrant or pgvector, is still `0002-search-index.md`'s open
   question. If 0002 picks pgvector, Aurora offers pgvector 0.8.2, the newest it has; ace-rs's stack
   builds 0.8.7 now.
-- **No RDS Proxy.** Only the core and the API connect to Postgres. Lambda functions never hold
-  database credentials: they report through the core's internal API, as the pools do now. RDS Proxy
-  would also pin the connections that `LISTEN` or call `set_config(..., true)`, which removes most
-  of what it offers.
-  <!-- TODO (owner, review round 99 R99-2): which Lambda functions, if any, may hold database
-  credentials. Left as it is until the owner decides. -->
+- **No RDS Proxy.** The core and the API connect to Postgres, and so may the scheduler tick, the
+  collectors and the hunts (the owner, Q31), each with its own credentials from Secrets Manager
+  and a small concurrency cap. Parsers, sandbox tools, scanners and lookups never hold database
+  credentials: they report through the core's internal API, as the pools do now. RDS Proxy would
+  also pin the connections that `LISTEN` or call `set_config(..., true)`, which removes most of what
+  it offers.
 - **File bytes in S3.**
 - **Configuration in a versioned S3 location**: the overlay, the observable types file, the
   settings files and the signatures data. Each component reads them at cold start. A long-running
@@ -115,21 +115,22 @@ needs them.
 
 ## Containment
 
-Open (Q16), until the owner's probe (`tools/aws/containment-probe`) reports.
+ace-pool's containment doesn't work on Lambda, and of what a weaker containment could use only
+rlimits are left (`docs/measurements/lambda-containment.md`). Lambda's kernel is 5.10, without
+Landlock, and its own seccomp filter refuses `prctl` whole, `seccomp`, `unshare`, `chroot` and
+`ptrace`. The owner accepts Lambda's microVM, one per execution environment, as the boundary
+(Q16). Inside it, a hostile file's parser process can read the handler's environment, the function
+role's credentials included, and reach the Lambda runtime API, and should be assumed to read the
+handler's memory. So a parser function runs with:
 
-Two third-party reports say Lambda refuses `PR_SET_NO_NEW_PRIVS`, which Landlock and ace-rs's
-seccomp filter both need: [langwatch/langwatch#10067](https://github.com/langwatch/langwatch/pull/10067)
-and [a thread on Chromium's headless-dev list](https://groups.google.com/a/chromium.org/g/headless-dev/c/qqbZVZ2IwEw).
-AWS documents nothing either way.
-
-- **If the sandbox works on Lambda**, parsers keep today's containment.
-- **If it doesn't**, a parser runs with:
-  - no credentials beyond what logging needs;
-  - its input passed in the message, or through a pre-signed URL, instead of read with the
-    function's role;
-  - a short-lived token that can report only its own task;
-  - no network route;
-  - a fresh child process per file, under rlimits, with `/tmp` wiped between files.
+- a role that can do nothing but write its own logs, since its credentials are readable;
+- its input passed in the message, or through a pre-signed URL, instead of read with the role;
+- a short-lived token that can report only its own task;
+- no network route beyond the core's internal API and S3, though the runtime API stays reachable;
+- one task an invocation, if the owner chooses it (Q33), so that nothing of another task is in
+  the handler's memory while a file is parsed;
+- a fresh child process per file, under ace-pool's rlimits with `RLIMIT_NPROC` 0, so it can't
+  start a process that outlives it, killed at its deadline, with `/tmp` wiped after it.
 
 Lambda reuses warm environments. `/tmp`, memory and leftover processes persist from one invocation
 to the next, even after a crash. Lambda can't run a task as a different user.
@@ -245,8 +246,10 @@ plus Firehose's charge for the same bytes.
 
 ## Open
 
-- **Q16: containment.** Whether Landlock and the seccomp filter work on Lambda, from the owner's
-  probe (*Containment*).
+- **Q33: a parser's batch.** With about 10 tasks an invocation, a hostile file's process can be
+  assumed to read the other tasks' inputs and report tokens from the handler's memory
+  (*Containment*). One task an invocation removes that, at the cost of about ten times the
+  invocations, and of the per-invocation work batching spreads (*Cost*). For the owner.
 - **Scheduled tasks past 30 minutes**, for the owner and the other developer. Several of ace-rs's
   scheduled tasks have timeouts longer than Lambda's 30 minutes: `bucket_gc` 50 minutes,
   `bucket_orphans` and `bucket_verify` 4 hours, and several others 1 hour. In ace3's production logs (aggregates only),

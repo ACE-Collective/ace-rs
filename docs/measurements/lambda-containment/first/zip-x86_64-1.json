@@ -1,0 +1,171 @@
+{
+ "children": {
+  "contain": {
+   "ended": {
+    "exit_code": 0
+   },
+   "millis": 5,
+   "stderr": "",
+   "steps": [
+    {
+     "outcome": {
+      "CapBnd": "0000000000000000",
+      "CapEff": "0000000000000000",
+      "CapPrm": "0000000000000000",
+      "NoNewPrivs": "1",
+      "Seccomp": "2",
+      "Seccomp_filters": "6",
+      "Threads": "1"
+     },
+     "step": "status_before"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "setting no_new_privs: Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "contain"
+    }
+   ],
+   "timed_out": false
+  },
+  "listener": {
+   "ended": {
+    "exit_code": 0
+   },
+   "millis": 5,
+   "stderr": "",
+   "steps": [
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "a.no_new_privs"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "d.seccomp_new_listener"
+    }
+   ],
+   "timed_out": false
+  },
+  "steps": {
+   "ended": {
+    "exit_code": 0
+   },
+   "millis": 5,
+   "stderr": "",
+   "steps": [
+    {
+     "outcome": {
+      "CapBnd": "0000000000000000",
+      "CapEff": "0000000000000000",
+      "CapPrm": "0000000000000000",
+      "NoNewPrivs": "1",
+      "Seccomp": "2",
+      "Seccomp_filters": "6",
+      "Threads": "1"
+     },
+     "step": "status_before"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "a.no_new_privs"
+    },
+    {
+     "outcome": {
+      "errno": null,
+      "errno_name": null,
+      "error": "fully incompatible access-rights: BitFlags<AccessFs>(0b111111111111111, Execute | WriteFile | ReadFile | ReadDir | RemoveDir | RemoveFile | MakeChar | MakeDir | MakeReg | MakeSock | MakeFifo | MakeBlock | MakeSym | Refer | Truncate)",
+      "ok": false
+     },
+     "step": "b.landlock"
+    },
+    {
+     "outcome": {
+      "error": "/proc/self/status opened",
+      "ok": false
+     },
+     "step": "b.landlock_check"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "c.seccomp_tsync_kill_exec"
+    }
+   ],
+   "timed_out": false
+  }
+ },
+ "environment": {
+  "arch": "x86_64",
+  "execution_env": "AWS_Lambda_provided.al2023",
+  "ids": {
+   "egid": 990,
+   "euid": 993,
+   "gid": 990,
+   "uid": 993
+  },
+  "lsm": {
+   "errno": 2,
+   "errno_name": "ENOENT",
+   "error": "No such file or directory (os error 2)",
+   "ok": false
+  },
+  "seccomp_actions_avail": "kill_process kill_thread trap errno user_notif trace log allow",
+  "status": {
+   "CapBnd": "0000000000000000",
+   "CapEff": "0000000000000000",
+   "CapPrm": "0000000000000000",
+   "NoNewPrivs": "1",
+   "Seccomp": "2",
+   "Seccomp_filters": "6",
+   "Threads": "1"
+  },
+  "tmp": {
+   "marker_written": "pid 2 at unix time 1796668485, request 50a4a449-f2b6-431a-9b36-42ab82d259fc",
+   "previous_marker": {
+    "found": false
+   },
+   "writable": true
+  },
+  "uname": {
+   "machine": "x86_64",
+   "release": "5.10.255-273-275.1133.amzn2.x86_64.microvm",
+   "sysname": "Linux",
+   "version": "#1 SMP Wed Nov 11 00:46:29 UTC 2026"
+  }
+ },
+ "landlock_abi": {
+  "errno": 38,
+  "errno_name": "ENOSYS",
+  "error": "Function not implemented (os error 38)",
+  "ok": false
+ },
+ "probe": {
+  "ace_pool_linked": true,
+  "invocations_in_this_process": 1,
+  "pid": 2,
+  "request_id": "50a4a449-f2b6-431a-9b36-42ab82d259fc",
+  "version": "0.1.0"
+ }
+}

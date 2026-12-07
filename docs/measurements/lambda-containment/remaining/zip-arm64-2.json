@@ -1,0 +1,442 @@
+{
+ "children": {
+  "contain": {
+   "ended": {
+    "exit_code": 0
+   },
+   "millis": 5,
+   "stderr": "",
+   "steps": [
+    {
+     "outcome": {
+      "CapBnd": "0000000000000000",
+      "CapEff": "0000000000000000",
+      "CapPrm": "0000000000000000",
+      "NoNewPrivs": "1",
+      "Seccomp": "2",
+      "Seccomp_filters": "6",
+      "Threads": "1"
+     },
+     "step": "status_before"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "setting no_new_privs: Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "contain"
+    }
+   ],
+   "timed_out": false
+  },
+  "listener": {
+   "ended": {
+    "exit_code": 0
+   },
+   "millis": 5,
+   "stderr": "",
+   "steps": [
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "a.no_new_privs"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "d.seccomp_new_listener"
+    }
+   ],
+   "timed_out": false
+  },
+  "steps": {
+   "ended": {
+    "exit_code": 0
+   },
+   "millis": 5,
+   "stderr": "",
+   "steps": [
+    {
+     "outcome": {
+      "CapBnd": "0000000000000000",
+      "CapEff": "0000000000000000",
+      "CapPrm": "0000000000000000",
+      "NoNewPrivs": "1",
+      "Seccomp": "2",
+      "Seccomp_filters": "6",
+      "Threads": "1"
+     },
+     "step": "status_before"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "a.no_new_privs"
+    },
+    {
+     "outcome": {
+      "errno": null,
+      "errno_name": null,
+      "error": "fully incompatible access-rights: BitFlags<AccessFs>(0b111111111111111, Execute | WriteFile | ReadFile | ReadDir | RemoveDir | RemoveFile | MakeChar | MakeDir | MakeReg | MakeSock | MakeFifo | MakeBlock | MakeSym | Refer | Truncate)",
+      "ok": false
+     },
+     "step": "b.landlock"
+    },
+    {
+     "outcome": {
+      "error": "/proc/self/status opened",
+      "ok": false
+     },
+     "step": "b.landlock_check"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "c.seccomp_tsync_kill_exec"
+    }
+   ],
+   "timed_out": false
+  }
+ },
+ "environment": {
+  "arch": "aarch64",
+  "execution_env": "AWS_Lambda_provided.al2023",
+  "ids": {
+   "egid": 990,
+   "euid": 993,
+   "gid": 990,
+   "uid": 993
+  },
+  "lsm": {
+   "errno": 2,
+   "errno_name": "ENOENT",
+   "error": "No such file or directory (os error 2)",
+   "ok": false
+  },
+  "seccomp_actions_avail": "kill_process kill_thread trap errno user_notif trace log allow",
+  "status": {
+   "CapBnd": "0000000000000000",
+   "CapEff": "0000000000000000",
+   "CapPrm": "0000000000000000",
+   "NoNewPrivs": "1",
+   "Seccomp": "2",
+   "Seccomp_filters": "6",
+   "Threads": "1"
+  },
+  "tmp": {
+   "marker_written": "pid 2 at unix time 1796669136, request 52b9e160-5514-4053-8678-b6f7b95e469d",
+   "previous_marker": {
+    "contents": "pid 2 at unix time 1796669136, request 436872ae-c116-4bbd-8230-cb76ccf105ce",
+    "found": true
+   },
+   "writable": true
+  },
+  "uname": {
+   "machine": "aarch64",
+   "release": "5.10.255-273-275.1133.amzn2.aarch64.microvm",
+   "sysname": "Linux",
+   "version": "#1 SMP Wed Nov 11 00:48:17 UTC 2026"
+  }
+ },
+ "landlock_abi": {
+  "errno": 38,
+  "errno_name": "ENOSYS",
+  "error": "Function not implemented (os error 38)",
+  "ok": false
+ },
+ "probe": {
+  "ace_pool_linked": true,
+  "invocations_in_this_process": 2,
+  "pid": 2,
+  "request_id": "52b9e160-5514-4053-8678-b6f7b95e469d",
+  "version": "0.1.0"
+ },
+ "remaining": {
+  "exposure": {
+   "ended": {
+    "exit_code": 0
+   },
+   "millis": 5,
+   "stderr": "",
+   "steps": [
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "h.get_no_new_privs"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "h.get_seccomp"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "h.get_dumpable"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "h.set_pdeathsig"
+    },
+    {
+     "outcome": {
+      "detail": [
+       "AWS_LAMBDA_FUNCTION_VERSION",
+       "AWS_EXECUTION_ENV",
+       "AWS_LAMBDA_METADATA_TOKEN",
+       "AWS_DEFAULT_REGION",
+       "AWS_LAMBDA_LOG_STREAM_NAME",
+       "AWS_REGION",
+       "AWS_SECRET_ACCESS_KEY",
+       "AWS_LAMBDA_LOG_GROUP_NAME",
+       "AWS_LAMBDA_TLS_PROFILE",
+       "AWS_LAMBDA_RUNTIME_API",
+       "AWS_LAMBDA_METADATA_API",
+       "AWS_LAMBDA_FUNCTION_MEMORY_SIZE",
+       "AWS_XRAY_DAEMON_ADDRESS",
+       "AWS_ACCESS_KEY_ID",
+       "AWS_LAMBDA_FUNCTION_NAME",
+       "AWS_LAMBDA_INITIALIZATION_TYPE",
+       "AWS_SESSION_TOKEN",
+       "AWS_XRAY_CONTEXT_MISSING"
+      ],
+      "ok": true
+     },
+     "step": "i.handler_environ"
+    },
+    {
+     "outcome": {
+      "detail": "connected to 169.254.100.1:9001",
+      "ok": true
+     },
+     "step": "i.runtime_api"
+    },
+    {
+     "outcome": {
+      "read_exit_1_if_readable": {
+       "exit_code": 1,
+       "ok": true
+      }
+     },
+     "step": "i.copy_reads_dumpable"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "h.set_dumpable_0"
+    },
+    {
+     "outcome": {
+      "read_exit_1_if_readable": {
+       "exit_code": 1,
+       "ok": true
+      }
+     },
+     "step": "i.copy_reads_undumpable"
+    }
+   ],
+   "timed_out": false
+  },
+  "limits": {
+   "ended": {
+    "exit_code": 0
+   },
+   "millis": 5,
+   "stderr": "",
+   "steps": [
+    {
+     "outcome": {
+      "detail": 1073741824,
+      "ok": true
+     },
+     "step": "e.rlimit_as"
+    },
+    {
+     "outcome": {
+      "detail": 30,
+      "ok": true
+     },
+     "step": "e.rlimit_cpu"
+    },
+    {
+     "outcome": {
+      "detail": 67108864,
+      "ok": true
+     },
+     "step": "e.rlimit_fsize"
+    },
+    {
+     "outcome": {
+      "detail": 64,
+      "ok": true
+     },
+     "step": "e.rlimit_nofile"
+    },
+    {
+     "outcome": {
+      "detail": 0,
+      "ok": true
+     },
+     "step": "e.rlimit_core"
+    },
+    {
+     "outcome": {
+      "detail": 0,
+      "ok": true
+     },
+     "step": "e.rlimit_nproc"
+    },
+    {
+     "outcome": {
+      "fork": {
+       "errno": 11,
+       "errno_name": "EAGAIN",
+       "error": "Resource temporarily unavailable (os error 11)",
+       "ok": false
+      },
+      "ok": true
+     },
+     "step": "e.fork_after_nproc_0"
+    }
+   ],
+   "timed_out": false
+  },
+  "namespaces": {
+   "ended": {
+    "exit_code": 0
+   },
+   "millis": 5,
+   "stderr": "",
+   "steps": [
+    {
+     "outcome": {
+      "detail": "2147483647",
+      "ok": true
+     },
+     "step": "f.max_user_namespaces"
+    },
+    {
+     "outcome": {
+      "errno": 2,
+      "errno_name": "ENOENT",
+      "error": "No such file or directory (os error 2)",
+      "ok": false
+     },
+     "step": "f.unprivileged_userns_clone"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "f.unshare_net_alone"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "f.unshare_user"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "f.unshare_mount"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "f.chroot"
+    }
+   ],
+   "timed_out": false
+  },
+  "ptrace": {
+   "ended": {
+    "exit_code": 0
+   },
+   "millis": 5,
+   "stderr": "",
+   "steps": [
+    {
+     "outcome": {
+      "errno": 2,
+      "errno_name": "ENOENT",
+      "error": "No such file or directory (os error 2)",
+      "ok": false
+     },
+     "step": "g.yama_ptrace_scope"
+    },
+    {
+     "outcome": {
+      "errno": 1,
+      "errno_name": "EPERM",
+      "error": "Operation not permitted (os error 1)",
+      "ok": false
+     },
+     "step": "g.traceme"
+    },
+    {
+     "outcome": {
+      "exited": true,
+      "ok": false,
+      "status": 1280
+     },
+     "step": "g.tracee_stopped"
+    }
+   ],
+   "timed_out": false
+  }
+ }
+}

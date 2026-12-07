@@ -35,6 +35,19 @@ Each invocation returns one JSON report:
     should go through.
   - `contain`: ace-pool's own `contain()`, then the same open and `execve` it should stop.
 
+- `remaining`: four more children (`src/remaining.rs`), for what a weaker containment could use
+  where those steps are refused:
+  - `limits`: (e) `setrlimit` on each resource ace-pool bounds, then whether a fork fails under
+    `RLIMIT_NPROC` 0.
+  - `namespaces`: (f) the user-namespace sysctls, `unshare` of a network namespace without and
+    then within a user namespace, a mount namespace with a tmpfs over `/tmp`, and `chroot`.
+  - `ptrace`: (g) a forked tracee and its tracer, which turns the tracee's `execve` into an
+    invalid call: a filter without seccomp.
+  - `exposure`: (h) other `prctl` calls, and (i) what a task's process reaches of its supervisor:
+    the names of the `AWS_` variables in the handler's environment, through `/proc` (never their
+    values), whether `PR_SET_DUMPABLE` 0 hides a process's environment, and whether a TCP
+    connection to the runtime API opens (nothing is sent on it).
+
   Each step runs even when one before it failed, so the report has every errno. Each child has
   its steps' outcomes in order (`steps`), how it ended (`ended`), its stderr, and whether it was
   killed at the 10-second deadline (`timed_out`).
@@ -182,6 +195,12 @@ What to look for:
 | `listener` | `d.notification_received` and `d.exec_continued` both `ok: true` | `d.seccomp_new_listener` failed: the kernel or Lambda refuses a listener, which ace-pool's tool runner needs. `timed_out: true`: the notification never arrived. `d.notification_answered` with `ok: false`: the answer failed (a successful answer writes no line, since the exec ends the thread). |
 | `contain` | `contain` `ok: true`, then ended `killed_by_sigsys: true` | The error names the step of `contain()` that failed, such as "setting no_new_privs". |
 | `environment.status` | | `Seccomp: 2` with `Seccomp_filters` above 0: Lambda already filters the handler's calls. A child killed by SIGSYS before its `attempting` line was killed by that filter, not the probe's. |
+
+In `remaining`, each step's `ok` says whether the call worked; a refusal reads `EPERM`. The ones a
+containment would want: `e.fork_after_nproc_0` `ok: true` (the fork failed with `EAGAIN`),
+`f.unshare_user` and `f.unshare_net_in_user` `ok: true`, `g.execve_denied` then `g.execve_returned`,
+and `i.copy_reads_undumpable` with `exit_code` 0 (the environment was hidden).
+`docs/measurements/lambda-containment.md` has what Lambda said.
 
 Warm reuse: on the second invocation of a function, `invocations_in_this_process` 2 means the same
 process served both, and `tmp.previous_marker.found: true` means /tmp kept the first one's file.
