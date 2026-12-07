@@ -404,13 +404,7 @@ fn key_refusal(error: &ServiceError) -> Option<String> {
 }
 
 /// A 403 for a user without `user:self`, before a form is read.
-fn needs_user_self(parts: &Parts) -> Failure {
-    Failure::new(
-        StatusCode::FORBIDDEN,
-        "Changing your API keys needs user:self. Ask an administrator.",
-        parts,
-    )
-}
+const NEEDS_USER_SELF: &str = "Changing your API keys needs user:self. Ask an administrator.";
 
 /// The page again, with the new key form as it was sent and why it was refused.
 async fn new_key_refused(
@@ -544,15 +538,15 @@ async fn key_page_with(
 
 /// Whether the viewer may change their keys, or the answer saying they may not.
 async fn may_manage(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
-    match gui
-        .service
-        .allowed(&viewer.actor, &ace_service::USER_SELF)
-        .await
-    {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(needs_user_self(parts)),
-        Err(error) => Err(Failure::from_service(error, parts)),
-    }
+    crate::session::require(
+        gui,
+        &viewer.actor,
+        &ace_service::USER_SELF,
+        "gui:api_keys",
+        NEEDS_USER_SELF,
+        parts,
+    )
+    .await
 }
 
 /// `GET /preferences/keys/{id}`: the form that changes one of the user's keys.

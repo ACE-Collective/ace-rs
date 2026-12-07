@@ -654,22 +654,19 @@ pub(crate) async fn targets(
         )
     } else {
         // the empty form, which needs what reading the targets would
-        match gui
-            .service
-            .allowed(&viewer.actor, &ace_service::REMEDIATION_READ)
-            .await
+        if let Err(failure) = crate::session::require(
+            &gui,
+            &viewer.actor,
+            &ace_service::REMEDIATION_READ,
+            "gui:remediation_targets",
+            "Remediation needs remediation:read. Ask an administrator.",
+            &parts,
+        )
+        .await
         {
-            Ok(true) => None,
-            Ok(false) => {
-                return Failure::new(
-                    StatusCode::FORBIDDEN,
-                    "Remediation needs remediation:read. Ask an administrator.",
-                    &parts,
-                )
-                .into_response();
-            }
-            Err(error) => return Failure::from_service(error, &parts).into_response(),
+            return failure.into_response();
         }
+        None
     };
     let (targets, problem, status) = match looked_up {
         None => (None, None, StatusCode::OK),
@@ -921,21 +918,17 @@ pub(crate) async fn request_form(
     parts: Parts,
     raw: RawQuery,
 ) -> Response {
-    match gui
-        .service
-        .allowed(&viewer.actor, &FILE_COLLECTION_CREATE)
-        .await
+    if let Err(failure) = crate::session::require(
+        &gui,
+        &viewer.actor,
+        &FILE_COLLECTION_CREATE,
+        "gui:file_collection_request",
+        "Requesting a file collection needs file_collection:create. Ask an administrator.",
+        &parts,
+    )
+    .await
     {
-        Ok(true) => {}
-        Ok(false) => {
-            return Failure::new(
-                StatusCode::FORBIDDEN,
-                "Requesting a file collection needs file_collection:create. Ask an administrator.",
-                &parts,
-            )
-            .into_response();
-        }
-        Err(error) => return Failure::from_service(error, &parts).into_response(),
+        return failure.into_response();
     }
     let query: Vec<(String, String)> =
         serde_urlencoded::from_str(raw.0.as_deref().unwrap_or("")).unwrap_or_default();

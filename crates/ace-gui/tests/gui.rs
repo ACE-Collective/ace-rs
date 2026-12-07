@@ -13869,6 +13869,74 @@ async fn the_list_reads_no_remediation_for_a_viewer_without_remediation_read() {
     assert!(warned.is_empty(), "{warned:#?}");
 }
 
+/// A page that refuses a viewer without its permission logs the refusal as the service's gate logs
+/// its own: WARN, the gate's target, the viewer, the permission and the page.
+#[tokio::test]
+async fn a_page_s_refusal_logs_the_gates_warn() {
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let viewer = user(&stack, "no-admin").await;
+    let session = session_of(&stack, "no-admin").await;
+    captured.clear();
+    for path in ["/admin", "/admin/monitoring"] {
+        let refused = stack
+            .get(path)
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    let logs = captured.text();
+    for action in ["gui:admin", "gui:monitoring"] {
+        let lines: Vec<&str> = logs
+            .lines()
+            .filter(|line| {
+                line.contains(&format!("actor={viewer}"))
+                    && line.contains(&format!("action=\"{action}\""))
+            })
+            .collect();
+        assert_eq!(lines.len(), 1, "{action}: {logs}");
+        assert!(
+            lines[0].contains(" WARN ace_service::gate: permission denied ")
+                && lines[0].contains("permission=admin:read"),
+            "{}",
+            lines[0]
+        );
+    }
+}
+
+/// The list and an alert's page offer Assign and draw the remediation panel only for a viewer who may,
+/// and check first: a viewer with `alert:read` alone loads them with no denial logged, where a read
+/// the gate refused would log one on every load and refresh.
+#[tokio::test]
+async fn a_reader_s_pages_log_no_denial() {
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alert = remediated_alert(&stack, "a phish").await;
+    let viewer = user(&stack, "reader-only").await;
+    grant_to(&stack, &viewer, "alert", "read").await;
+    let session = session_of(&stack, "reader-only").await;
+    captured.clear();
+    for path in ["/", "/alerts/list", &format!("/alerts/{alert}")] {
+        let shown = stack
+            .get(path)
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(shown.status(), StatusCode::OK, "{path}");
+        let shown = shown.text().await.expect("a page");
+        assert!(shown.contains(&alert.to_string()), "{path}: {shown}");
+    }
+    let logs = captured.text();
+    let denied: Vec<&str> = logs
+        .lines()
+        .filter(|line| line.contains("permission denied") && line.contains(&viewer.to_string()))
+        .collect();
+    assert!(denied.is_empty(), "{denied:#?}");
+}
+
 /// A coverage read that fails for any other reason leaves the column empty and the list drawn, page
 /// and refresh, and logs it at ERROR with the error's chain. Renaming `queue.action_roots` in this
 /// test's own database breaks the coverage read, and not the list's own query, whose Remediation

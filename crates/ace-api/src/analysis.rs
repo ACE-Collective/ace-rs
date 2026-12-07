@@ -124,13 +124,9 @@ pub(crate) async fn submit(
     form: Result<Multipart, axum::extract::multipart::MultipartRejection>,
 ) -> Result<(StatusCode, Json<SubmittedBody>), ApiError> {
     // before the body is read, so a key that can't submit can't make the node spool it
-    if !web.service.allowed(&actor, &ALERT_CREATE).await? {
-        return Err(ace_service::ServiceError::PermissionDenied {
-            actor: actor.to_string(),
-            permission: ALERT_CREATE,
-        }
-        .into());
-    }
+    web.service
+        .require(&actor, &ALERT_CREATE, "api:submit")
+        .await?;
     let mut form = form.map_err(|e| ApiError::bad_request(e.body_text()))?;
     let too_large = |e: axum::extract::multipart::MultipartError| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {

@@ -15,9 +15,11 @@
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
+use tracing::Instrument;
 
 use ace_core::rulesets::Detection;
 
+use crate::gate;
 use crate::permission::{DETECTION_READ, EXPORT_RECORD};
 use crate::{Actor, Service, ServiceError};
 
@@ -181,14 +183,17 @@ impl Service {
             }
             _ => true,
         };
-        if own && self.gate.allowed(actor, &EXPORT_RECORD).await? {
-            return Ok(());
+        // the refusal's line names the record asked for, which the actor alone doesn't
+        let span = tracing::info_span!("require_record", export = name);
+        if own {
+            self.gate
+                .require(actor, &EXPORT_RECORD, action)
+                .instrument(span)
+                .await
+        } else {
+            let _named = span.entered();
+            Err(gate::denied(actor, &EXPORT_RECORD, action))
         }
-        tracing::warn!(%actor, permission = %EXPORT_RECORD, action, export = name, "permission denied");
-        Err(ServiceError::PermissionDenied {
-            actor: actor.to_string(),
-            permission: EXPORT_RECORD.clone(),
-        })
     }
 }
 

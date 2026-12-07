@@ -750,15 +750,15 @@ pub struct PurgedPage {
 /// Whether the viewer may enter the area, or the answer saying they may not.
 /// The area's check: `signature:read`, else 403.
 pub(crate) async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
-    match gui.service.allowed(&viewer.actor, &SIGNATURE_READ).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Failure::new(
-            StatusCode::FORBIDDEN,
-            "The signatures area needs signature:read. Ask an administrator.",
-            parts,
-        )),
-        Err(error) => Err(Failure::from_service(error, parts)),
-    }
+    crate::session::require(
+        gui,
+        &viewer.actor,
+        &SIGNATURE_READ,
+        "gui:signatures",
+        "The signatures area needs signature:read. Ask an administrator.",
+        parts,
+    )
+    .await
 }
 
 fn bad_request(message: impl Into<String>, parts: &Parts) -> Response {
@@ -1022,11 +1022,11 @@ pub(crate) async fn confirm_purge(
     // Only someone who could purge is asked to confirm one.
     match gui
         .service
-        .allowed(&viewer.actor, &SIGNATURE_QA_PURGE)
+        .require(&viewer.actor, &SIGNATURE_QA_PURGE, "gui:signature_qa_purge")
         .await
     {
-        Ok(true) => {}
-        Ok(false) => {
+        Ok(()) => {}
+        Err(ServiceError::PermissionDenied { .. }) => {
             return Failure::new(
                 StatusCode::FORBIDDEN,
                 "Purging needs signature:qa_purge.",

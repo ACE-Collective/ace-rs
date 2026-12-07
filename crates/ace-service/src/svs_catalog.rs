@@ -652,13 +652,9 @@ impl Service {
         only: Option<&str>,
         force: bool,
     ) -> Result<Vec<RefreshResult>, ServiceError> {
-        if !self.gate.allowed(actor, &SVS_CATALOG_REFRESH).await? {
-            tracing::warn!(%actor, permission = %SVS_CATALOG_REFRESH, "permission denied");
-            return Err(ServiceError::PermissionDenied {
-                actor: actor.to_string(),
-                permission: SVS_CATALOG_REFRESH,
-            });
-        }
+        self.gate
+            .require(actor, &SVS_CATALOG_REFRESH, "refresh_svs_catalog")
+            .await?;
         let config = self.catalog_config();
         let names: Vec<String> = match only {
             Some(name) => vec![name.to_owned()],

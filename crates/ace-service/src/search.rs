@@ -725,17 +725,6 @@ impl Service {
         &self.search_config
     }
 
-    async fn needs(&self, actor: &Actor, action: &'static str) -> Result<(), ServiceError> {
-        if self.gate.allowed(actor, &ALERT_READ).await? {
-            return Ok(());
-        }
-        tracing::warn!(%actor, permission = %ALERT_READ, action, "permission denied");
-        Err(ServiceError::PermissionDenied {
-            actor: actor.to_string(),
-            permission: ALERT_READ.clone(),
-        })
-    }
-
     /// Searches alerts: ace3's `search_alerts`. It needs `alert:read`. A query the language can't honor
     /// comes back with `errors` and nothing searched; a request out of bounds is `InvalidRequest`.
     pub async fn search_alerts(
@@ -743,7 +732,9 @@ impl Service {
         actor: &Actor,
         request: &SearchRequest,
     ) -> Result<SearchResponse, ServiceError> {
-        self.needs(actor, "search_alerts").await?;
+        self.gate
+            .require(actor, &ALERT_READ, "search_alerts")
+            .await?;
         let invalid = |message: String| Err(ServiceError::InvalidRequest(message));
         if request.query.chars().count() > MAX_QUERY_CHARS {
             return invalid(format!("a query has at most {MAX_QUERY_CHARS} characters"));
@@ -859,7 +850,9 @@ impl Service {
         actor: &Actor,
         request: &SimilarRequest,
     ) -> Result<SearchResponse, ServiceError> {
-        self.needs(actor, "similar_alerts").await?;
+        self.gate
+            .require(actor, &ALERT_READ, "similar_alerts")
+            .await?;
         let invalid = |message: String| Err(ServiceError::InvalidRequest(message));
         if request.limit == 0 || request.limit > MAX_SIMILAR_PAGE {
             return invalid(format!(
@@ -1487,13 +1480,7 @@ impl Service {
     /// is due. It needs `search:index`, which ACE's indexer holds (`indexer_actor`); `run_worker` calls
     /// it. A service with no index is `Unconfigured`.
     pub async fn index_due(&self, actor: &Actor) -> Result<Option<Indexed>, ServiceError> {
-        if !self.gate.allowed(actor, &SEARCH_INDEX).await? {
-            tracing::warn!(%actor, permission = %SEARCH_INDEX, action = "index_due", "permission denied");
-            return Err(ServiceError::PermissionDenied {
-                actor: actor.to_string(),
-                permission: SEARCH_INDEX.clone(),
-            });
-        }
+        self.gate.require(actor, &SEARCH_INDEX, "index_due").await?;
         let Some(index) = &self.search else {
             return Err(ServiceError::Unconfigured(
                 "this node has no search index".to_owned(),

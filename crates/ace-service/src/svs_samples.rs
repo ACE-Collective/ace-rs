@@ -58,7 +58,7 @@ use uuid::Uuid;
 use crate::alerts::{RecordedActor, SET_LIST_TIMEOUT, page_limit, timed_out};
 use crate::detection_verdicts::{BatchRules, SkipCause, Verdict, VerdictSource};
 use crate::filters::{FilterEntry, FilterScreen, Resolved, split};
-use crate::gate::{Audited, Change, Recorded, Target, holds};
+use crate::gate::{Audited, Change, Recorded, Target, require};
 use crate::permission::{ALERT_WRITE, SIGNATURE_DOWNLOAD, SIGNATURE_READ, SVS_ADMIN};
 use crate::{Actor, Service, ServiceError};
 
@@ -1089,6 +1089,7 @@ impl Service {
                     self.label_body(
                         tx,
                         actor,
+                        "relabel_svs_sample",
                         sha256,
                         rule_uuid,
                         LabelAction::Relabel(verdict),
@@ -1116,8 +1117,17 @@ impl Service {
         self.gate
             .write(actor, "reset_svs_sample_label", &ALERT_WRITE, &|tx| {
                 Box::pin(async move {
-                    self.label_body(tx, actor, sha256, rule_uuid, LabelAction::Reset, tp, fp)
-                        .await
+                    self.label_body(
+                        tx,
+                        actor,
+                        "reset_svs_sample_label",
+                        sha256,
+                        rule_uuid,
+                        LabelAction::Reset,
+                        tp,
+                        fp,
+                    )
+                    .await
                 })
             })
             .await
@@ -1137,33 +1147,37 @@ impl Service {
         self.gate
             .write(actor, "confirm_svs_sample", &ALERT_WRITE, &|tx| {
                 Box::pin(async move {
-                    self.label_body(tx, actor, sha256, rule_uuid, LabelAction::Confirm, tp, fp)
-                        .await
+                    self.label_body(
+                        tx,
+                        actor,
+                        "confirm_svs_sample",
+                        sha256,
+                        rule_uuid,
+                        LabelAction::Confirm,
+                        tp,
+                        fp,
+                    )
+                    .await
                 })
             })
             .await
     }
 
     /// The body of relabel, reset and confirm, in `Gate::write`'s transaction, which checked `alert:write`.
+    /// `action` is the function's name, as it gave the gate.
     #[allow(clippy::too_many_arguments)]
     async fn label_body(
         &self,
         tx: &mut ace_core::db::Tx<'_>,
         actor: &Actor,
+        action: &'static str,
         sha256: &str,
         rule_uuid: &str,
         what: LabelAction,
         tp: &[String],
         fp: &[String],
     ) -> Result<Audited<LabelChange>, ServiceError> {
-        let action = what.name();
-        if !holds(tx.conn(), actor, &SIGNATURE_READ).await? {
-            tracing::warn!(%actor, permission = %SIGNATURE_READ, action, "permission denied");
-            return Err(ServiceError::PermissionDenied {
-                actor: actor.to_string(),
-                permission: SIGNATURE_READ,
-            });
-        }
+        require(tx.conn(), actor, &SIGNATURE_READ, action).await?;
         if !sample_exists(tx, sha256, rule_uuid).await? {
             return Err(no_sample(sha256, rule_uuid));
         }

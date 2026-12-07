@@ -298,13 +298,17 @@ pub(crate) async fn insert_scope(
     Ok(())
 }
 
-pub(crate) fn as_user(actor: &Actor) -> Result<(UserId, &str), ServiceError> {
+/// The user `actor` is, or the gate's refusal of `user:self` for an API key or a component, which only
+/// a user holds. `action` names the function asking, as the gate's does.
+pub(crate) fn as_user<'a>(
+    actor: &'a Actor,
+    action: &'static str,
+) -> Result<(UserId, &'a str), ServiceError> {
     match actor {
         Actor::User { id, name } => Ok((*id, name)),
-        Actor::ApiKey { .. } | Actor::Internal { .. } => Err(ServiceError::PermissionDenied {
-            actor: actor.to_string(),
-            permission: USER_SELF,
-        }),
+        Actor::ApiKey { .. } | Actor::Internal { .. } => {
+            Err(crate::gate::denied(actor, &USER_SELF, action))
+        }
     }
 }
 
@@ -389,7 +393,7 @@ impl Service {
 
     /// The user's own account. It needs no grant, but only a user has one.
     pub async fn own_account(&self, actor: &Actor) -> Result<User, ServiceError> {
-        let (id, _) = as_user(actor)?;
+        let (id, _) = as_user(actor, "own_account")?;
         self.gate
             .read_own(&|tx| {
                 Box::pin(async move {
@@ -404,7 +408,7 @@ impl Service {
 
     /// The user's own keys. It needs no grant, but only a user has any.
     pub async fn own_api_keys(&self, actor: &Actor) -> Result<Vec<ApiKey>, ServiceError> {
-        let (id, _) = as_user(actor)?;
+        let (id, _) = as_user(actor, "own_api_keys")?;
         self.gate
             .read_own(&|tx| Box::pin(async move { key_rows(tx.conn(), Some(id.0)).await }))
             .await
@@ -417,7 +421,7 @@ impl Service {
         &self,
         actor: &Actor,
     ) -> Result<Vec<&'static CatalogEntry>, ServiceError> {
-        as_user(actor)?;
+        as_user(actor, "own_permissions")?;
         self.gate
             .read_own(&|tx| {
                 Box::pin(async move {
@@ -458,7 +462,7 @@ impl Service {
         actor: &Actor,
         profile: &Profile,
     ) -> Result<bool, ServiceError> {
-        let (user, _) = as_user(actor)?;
+        let (user, _) = as_user(actor, "update_own_profile")?;
         if profile.email.is_some() {
             return Err(ServiceError::InvalidRequest(
                 "a user with user:write changes an email".to_owned(),
@@ -665,7 +669,7 @@ impl Service {
         self.gate
             .write(actor, "create_own_api_key", &USER_SELF, &|tx| {
                 Box::pin(async move {
-                    let (user, _) = as_user(actor)?;
+                    let (user, _) = as_user(actor, "create_own_api_key")?;
                     within_grants(tx.conn(), actor, scope).await?;
                     sqlx::query!(
                         "INSERT INTO service.api_keys (id, name, owner_id, secret_hash, created_by)
@@ -712,7 +716,7 @@ impl Service {
         self.gate
             .write(actor, "set_own_api_key_scope", &USER_SELF, &|tx| {
                 Box::pin(async move {
-                    let (user, _) = as_user(actor)?;
+                    let (user, _) = as_user(actor, "set_own_api_key_scope")?;
                     within_grants(tx.conn(), actor, scope).await?;
                     replace_scope(tx.conn(), actor, key, Some(user), name, scope).await
                 })
@@ -730,7 +734,7 @@ impl Service {
         self.gate
             .write(actor, "revoke_own_api_key", &USER_SELF, &|tx| {
                 Box::pin(async move {
-                    let (user, _) = as_user(actor)?;
+                    let (user, _) = as_user(actor, "revoke_own_api_key")?;
                     let scope = key_allows(tx.conn(), key).await?;
                     let removed = sqlx::query!(
                         "DELETE FROM service.api_keys WHERE id = $1 AND owner_id = $2 RETURNING name",

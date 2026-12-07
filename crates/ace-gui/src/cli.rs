@@ -179,15 +179,15 @@ pub fn console_view(page: &ace_service::CommandPage, later: bool) -> ConsoleView
 }
 
 async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
-    match gui.service.allowed(&viewer.actor, &ADMIN_READ).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Failure::new(
-            StatusCode::FORBIDDEN,
-            "The administration area needs admin:read. Ask an administrator.",
-            parts,
-        )),
-        Err(error) => Err(Failure::from_service(error, parts)),
-    }
+    crate::session::require(
+        gui,
+        &viewer.actor,
+        &ADMIN_READ,
+        "gui:cli",
+        "The administration area needs admin:read. Ask an administrator.",
+        parts,
+    )
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -339,9 +339,13 @@ pub(crate) async fn output(
         tracing::warn!(actor = %viewer.actor, "a run's refresh was refused: too many are running");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match gui.service.allowed(&viewer.actor, &ADMIN_READ).await {
-        Ok(true) => {}
-        Ok(false) => return StatusCode::FORBIDDEN.into_response(),
+    match gui
+        .service
+        .require(&viewer.actor, &ADMIN_READ, "gui:cli_run")
+        .await
+    {
+        Ok(()) => {}
+        Err(ServiceError::PermissionDenied { .. }) => return StatusCode::FORBIDDEN.into_response(),
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     }
     let Ok(Path(id)) = id else {

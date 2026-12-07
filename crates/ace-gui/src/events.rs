@@ -1118,17 +1118,10 @@ async fn may(
     permission: &PermissionName,
     parts: &Parts,
 ) -> Result<(), Failure> {
-    match gui.service.allowed(&viewer.actor, permission).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Failure::from_service(
-            ServiceError::PermissionDenied {
-                actor: viewer.actor.to_string(),
-                permission: permission.clone(),
-            },
-            parts,
-        )),
-        Err(error) => Err(Failure::from_service(error, parts)),
-    }
+    gui.service
+        .require(&viewer.actor, permission, "gui:events")
+        .await
+        .map_err(|error| Failure::from_service(error, parts))
 }
 
 /// Whether the viewer may write events; false when that can't be read, so a page still draws.

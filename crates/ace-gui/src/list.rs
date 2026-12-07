@@ -686,9 +686,12 @@ pub struct OwnerOption {
 /// The users Assign offers, and whether the viewer may assign at all: None for one without
 /// `alert:write`.
 pub(crate) async fn owner_options(gui: &Gui, viewer: &SignedIn) -> Option<Vec<OwnerChoice>> {
+    // checked first: a read the gate refuses logs a denial, which every load and refresh would repeat
+    if !holds(gui, &viewer.actor, &ace_service::ALERT_WRITE).await {
+        return None;
+    }
     match gui.service.alert_owner_choices(&viewer.actor).await {
         Ok(choices) => Some(choices),
-        Err(ServiceError::PermissionDenied { .. }) => None,
         Err(error) => {
             tracing::warn!(actor = %viewer.actor, "reading who an alert can be assigned to failed: {error}");
             None

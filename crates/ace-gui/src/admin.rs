@@ -649,15 +649,15 @@ pub fn group_view(group: &Group, users: &[User], can_write: bool) -> GroupView {
 
 /// Whether the viewer may enter the area, or the answer saying they may not.
 async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
-    match gui.service.allowed(&viewer.actor, &ADMIN_READ).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Failure::new(
-            StatusCode::FORBIDDEN,
-            "The administration area needs admin:read. Ask an administrator.",
-            parts,
-        )),
-        Err(error) => Err(Failure::from_service(error, parts)),
-    }
+    crate::session::require(
+        gui,
+        &viewer.actor,
+        &ADMIN_READ,
+        "gui:admin",
+        "The administration area needs admin:read. Ask an administrator.",
+        parts,
+    )
+    .await
 }
 
 /// The status a refusal of a form draws its page again at, or None for an error that isn't the form's.

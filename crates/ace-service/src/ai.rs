@@ -607,13 +607,7 @@ impl Service {
         action: &'static str,
         permission: &PermissionName,
     ) -> Result<Arc<AiSurface>, ServiceError> {
-        if !self.gate.allowed(actor, permission).await? {
-            tracing::warn!(%actor, %permission, action, "permission denied");
-            return Err(ServiceError::PermissionDenied {
-                actor: actor.to_string(),
-                permission: permission.clone(),
-            });
-        }
+        self.gate.require(actor, permission, action).await?;
         if !matches!(actor, Actor::ApiKey { .. }) {
             return Err(ServiceError::Forbidden(
                 "the AI investigation API takes an API key, not a session".to_owned(),

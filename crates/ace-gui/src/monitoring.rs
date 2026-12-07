@@ -17,7 +17,6 @@ use ace_service::{ADMIN_READ, MonitorRecord, MonitoringState, ScheduledRun, Sche
 use askama::Template;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
@@ -206,17 +205,17 @@ pub(crate) async fn page(
     parts: Parts,
     query: Result<Query<PageQuery>, QueryRejection>,
 ) -> Response {
-    match gui.service.allowed(&viewer.actor, &ADMIN_READ).await {
-        Ok(true) => {}
-        Ok(false) => {
-            return Failure::new(
-                StatusCode::FORBIDDEN,
-                "The administration area needs admin:read. Ask an administrator.",
-                &parts,
-            )
-            .into_response();
-        }
-        Err(error) => return Failure::from_service(error, &parts).into_response(),
+    if let Err(failure) = crate::session::require(
+        &gui,
+        &viewer.actor,
+        &ADMIN_READ,
+        "gui:monitoring",
+        "The administration area needs admin:read. Ask an administrator.",
+        &parts,
+    )
+    .await
+    {
+        return failure.into_response();
     }
     let query = query.map(|Query(q)| q).unwrap_or_default();
     // a name that couldn't be a task's lists every task's runs

@@ -425,15 +425,15 @@ pub struct DeletedPage {
 // ---- the gate and the answers every handler shares ----
 
 async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
-    match gui.service.allowed(&viewer.actor, &SIGNATURE_READ).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Failure::new(
-            StatusCode::FORBIDDEN,
-            "The signatures area needs signature:read. Ask an administrator.",
-            parts,
-        )),
-        Err(error) => Err(Failure::from_service(error, parts)),
-    }
+    crate::session::require(
+        gui,
+        &viewer.actor,
+        &SIGNATURE_READ,
+        "gui:svs_samples",
+        "The signatures area needs signature:read. Ask an administrator.",
+        parts,
+    )
+    .await
 }
 
 fn failed(error: ServiceError, parts: &Parts) -> Response {
@@ -725,9 +725,13 @@ async fn delete_view(
 
 /// The refusal of a viewer who doesn't hold `svs:admin`, or None for one who does.
 async fn refused_admin(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Option<Response> {
-    match gui.service.allowed(&viewer.actor, &SVS_ADMIN).await {
-        Ok(true) => None,
-        Ok(false) => Some(
+    match gui
+        .service
+        .require(&viewer.actor, &SVS_ADMIN, "gui:svs_sample_delete")
+        .await
+    {
+        Ok(()) => None,
+        Err(ServiceError::PermissionDenied { .. }) => Some(
             Failure::new(
                 StatusCode::FORBIDDEN,
                 "Deleting a sample needs svs:admin.",

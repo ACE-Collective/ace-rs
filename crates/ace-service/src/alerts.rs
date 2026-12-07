@@ -719,14 +719,8 @@ impl Service {
                     let (r1, r2, r3, r4) = remediations;
                     // the Remediation filter reads remediations, which need their own permission, as
                     // the event page's coverage badges do (PLAN.md 5.16)
-                    if (r1.is_some() || r3.is_some())
-                        && !crate::gate::holds(tx.conn(), actor, &REMEDIATION_READ).await?
-                    {
-                        tracing::warn!(%actor, permission = %REMEDIATION_READ, "permission denied: the Remediation filter");
-                        return Err(ServiceError::PermissionDenied {
-                            actor: actor.to_string(),
-                            permission: REMEDIATION_READ,
-                        });
+                    if r1.is_some() || r3.is_some() {
+                        crate::gate::require(tx.conn(), actor, &REMEDIATION_READ, "alerts").await?;
                     }
                     sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
                     // Observable Pattern: each pattern's observables first, bounded in number and time

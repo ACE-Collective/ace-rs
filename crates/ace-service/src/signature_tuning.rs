@@ -52,7 +52,7 @@ use uuid::Uuid;
 use crate::actor::Actor;
 use crate::alerts::page_limit;
 use crate::filters::{FilterEntry, FilterScreen, Resolved, split};
-use crate::gate::{Audited, Change, Recorded, Target, holds};
+use crate::gate::{Audited, Change, Recorded, Target, holds, require};
 use crate::observable_comments::normalize_comment;
 use crate::permission::{ALERT_READ, ALERT_WRITE, SIGNATURE_READ, SIGNATURE_TUNE};
 use crate::routing::acting_user;
@@ -955,18 +955,7 @@ impl Service {
         self.gate
             .read(actor, "signature_tuning_requests", &SIGNATURE_READ, &|tx| {
                 Box::pin(async move {
-                    if !holds(tx.conn(), actor, &ALERT_READ).await? {
-                        tracing::warn!(
-                            %actor,
-                            permission = %ALERT_READ,
-                            action = "signature_tuning_requests",
-                            "permission denied"
-                        );
-                        return Err(ServiceError::PermissionDenied {
-                            actor: actor.to_string(),
-                            permission: ALERT_READ,
-                        });
-                    }
+                    require(tx.conn(), actor, &ALERT_READ, "signature_tuning_requests").await?;
                     let state =
                         sqlx::query_scalar!("SELECT state FROM tuning.items WHERE id = $1", item)
                             .fetch_optional(tx.conn())

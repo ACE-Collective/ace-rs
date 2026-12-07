@@ -1217,17 +1217,15 @@ pub struct HostPage {
 
 /// The area's gate, and whether the viewer holds `svs:admin`, which the Test hosts tab needs.
 pub(crate) async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<bool, Failure> {
-    match gui.service.allowed(&viewer.actor, &SVS_RUN_READ).await {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(Failure::new(
-                StatusCode::FORBIDDEN,
-                "The SVS area needs svs:run_read. Ask an administrator.",
-                parts,
-            ));
-        }
-        Err(error) => return Err(Failure::from_service(error, parts)),
-    }
+    crate::session::require(
+        gui,
+        &viewer.actor,
+        &SVS_RUN_READ,
+        "gui:svs",
+        "The SVS area needs svs:run_read. Ask an administrator.",
+        parts,
+    )
+    .await?;
     gui.service
         .allowed(&viewer.actor, &SVS_ADMIN)
         .await
@@ -1237,14 +1235,18 @@ pub(crate) async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result
 /// The Test hosts tab's own gate, on top of the area's.
 async fn enter_hosts(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
     if enter(gui, viewer, parts).await? {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            StatusCode::FORBIDDEN,
-            "The test hosts need svs:admin. Ask an administrator.",
-            parts,
-        ))
+        return Ok(());
     }
+    // checked again only to refuse, so the refusal is logged as the gate logs it
+    crate::session::require(
+        gui,
+        &viewer.actor,
+        &SVS_ADMIN,
+        "gui:svs_test_hosts",
+        "The test hosts need svs:admin. Ask an administrator.",
+        parts,
+    )
+    .await
 }
 
 pub(crate) fn failed(error: ServiceError, parts: &Parts) -> Response {

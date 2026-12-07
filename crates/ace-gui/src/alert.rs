@@ -1834,14 +1834,18 @@ pub(crate) async fn page(
             users: choices.iter().map(crate::list::owner_option).collect(),
         });
     // what remediation did with the alert's targets, and when, for a viewer who may read it;
-    // without it the page has no remediation panel and an email's summary no delivered copies
-    let remediation = match gui.service.remediation_timeline(actor, id).await {
-        Ok(timeline) => Some(timeline),
-        Err(ServiceError::PermissionDenied { .. }) => None,
-        Err(error) => {
-            tracing::warn!(%actor, "reading an alert's remediation timeline failed: {error}");
-            None
+    // without it the page has no remediation panel and an email's summary no delivered copies. It is
+    // checked first: a read the gate refuses logs a denial, which every load would repeat
+    let remediation = if crate::session::holds(&gui, actor, &ace_service::REMEDIATION_READ).await {
+        match gui.service.remediation_timeline(actor, id).await {
+            Ok(timeline) => Some(timeline),
+            Err(error) => {
+                tracing::warn!(%actor, "reading an alert's remediation timeline failed: {error}");
+                None
+            }
         }
+    } else {
+        None
     };
     // `?tree=full` or `?tree=detections`; anything else follows the viewer's pin
     let asked = parts

@@ -342,18 +342,19 @@ pub(crate) async fn page(
             .map(Some),
         None if query.q.is_empty() && query.filters.is_empty() => {
             // nothing asked yet: the box alone, once the viewer may search
-            match gui.service.allowed(actor, &ace_service::ALERT_READ).await {
-                Ok(true) => Ok(None),
-                Ok(false) => {
-                    return Failure::new(
-                        StatusCode::FORBIDDEN,
-                        "Searching alerts needs alert:read. Ask an administrator.",
-                        &parts,
-                    )
-                    .into_response();
-                }
-                Err(error) => Err(error),
+            if let Err(failure) = crate::session::require(
+                &gui,
+                actor,
+                &ace_service::ALERT_READ,
+                "gui:search",
+                "Searching alerts needs alert:read. Ask an administrator.",
+                &parts,
+            )
+            .await
+            {
+                return failure.into_response();
             }
+            Ok(None)
         }
         None => gui
             .service

@@ -23,6 +23,12 @@
 //! such as a download: those go through `Gate::write` with `Change::read`, so they have a row like any
 //! write and the audit tests cover them.
 //!
+//! Every refusal goes through `require`, which logs it at WARN with the actor, the permission and the
+//! action: `read` and `write` call it, and so does a function that needs a second permission in their
+//! transaction, or work in the core's own transactions through `Gate::require`. An adapter refusing
+//! before it reads uses `Service::require`. `Gate::allowed` is for deciding what to offer, and logs
+//! nothing.
+//!
 //! Six writes are a person's own and ask for no permission, because a user with no grants still has
 //! to be able to do them: `login`, `logout`, `change_own_password`, `update_own_profile`,
 //! `set_preference` and `reset_preference`, through `Gate::write_own`. Each still has its audit row, and
@@ -126,14 +132,8 @@ impl Gate {
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-                    if let Some(permission) = permission
-                        && !holds(tx.conn(), actor, permission).await?
-                    {
-                        tracing::warn!(%actor, %permission, action, "permission denied");
-                        return Err(ServiceError::PermissionDenied {
-                            actor: actor.to_string(),
-                            permission: permission.clone(),
-                        });
+                    if let Some(permission) = permission {
+                        require(tx.conn(), actor, permission, action).await?;
                     }
                     let Audited { value, change } = body(tx).await?;
                     let target = match change {
@@ -142,7 +142,7 @@ impl Gate {
                         }
                         None => None,
                     };
-                    Ok((value, target))
+                    Ok::<_, ServiceError>((value, target))
                 })
             })
             .await?;
@@ -175,13 +175,7 @@ impl Gate {
                     sqlx::raw_sql("SET TRANSACTION READ ONLY")
                         .execute(tx.conn())
                         .await?;
-                    if !holds(tx.conn(), actor, permission).await? {
-                        tracing::warn!(%actor, %permission, action, "permission denied");
-                        return Err(ServiceError::PermissionDenied {
-                            actor: actor.to_string(),
-                            permission: permission.clone(),
-                        });
-                    }
+                    require(tx.conn(), actor, permission, action).await?;
                     body(tx).await
                 })
             })
@@ -207,6 +201,8 @@ impl Gate {
             .await
     }
 
+    /// Whether `actor` holds `permission`, for a caller deciding what to offer. A caller refusing
+    /// uses `require`, so the refusal is logged.
     pub(crate) async fn allowed(
         &self,
         actor: &Actor,
@@ -214,6 +210,49 @@ impl Gate {
     ) -> Result<bool, ServiceError> {
         let mut conn = self.db.pool().acquire().await?;
         holds(&mut conn, actor, permission).await
+    }
+
+    /// `require` on a connection of its own, for a check outside `read` and `write`: a second
+    /// permission, or work that runs in the core's own transactions.
+    pub(crate) async fn require(
+        &self,
+        actor: &Actor,
+        permission: &PermissionName,
+        action: &'static str,
+    ) -> Result<(), ServiceError> {
+        // bounded by the pool's acquire timeout (`DbConfig::acquire_timeout`)
+        let mut conn = self.db.pool().acquire().await?;
+        require(&mut conn, actor, permission, action).await
+    }
+}
+
+/// The gate's check: refuses `actor` without `permission` with `ServiceError::PermissionDenied`, and
+/// logs the refusal at WARN with the actor, the permission and `action`, the service function asking.
+/// `Gate::read` and `Gate::write` check through it, and so does a function that needs a second
+/// permission, inside their transaction, so every refusal is the same line.
+pub(crate) async fn require(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    permission: &PermissionName,
+    action: &'static str,
+) -> Result<(), ServiceError> {
+    if holds(conn, actor, permission).await? {
+        return Ok(());
+    }
+    Err(denied(actor, permission, action))
+}
+
+/// The refusal `require` returns, logged: for a check that refuses on more than the grant, such as an
+/// export's component naming another export's record.
+pub(crate) fn denied(
+    actor: &Actor,
+    permission: &PermissionName,
+    action: &'static str,
+) -> ServiceError {
+    tracing::warn!(%actor, %permission, action, "permission denied");
+    ServiceError::PermissionDenied {
+        actor: actor.to_string(),
+        permission: permission.clone(),
     }
 }
 

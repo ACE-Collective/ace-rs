@@ -1248,13 +1248,9 @@ impl Service {
         snapshot_date: Option<NaiveDate>,
         now: DateTime<Utc>,
     ) -> Result<CoverageSnapshot, ServiceError> {
-        if !self.gate.allowed(actor, &SVS_COVERAGE_SNAPSHOT).await? {
-            tracing::warn!(%actor, permission = %SVS_COVERAGE_SNAPSHOT, "permission denied");
-            return Err(ServiceError::PermissionDenied {
-                actor: actor.to_string(),
-                permission: SVS_COVERAGE_SNAPSHOT,
-            });
-        }
+        self.gate
+            .require(actor, &SVS_COVERAGE_SNAPSHOT, "write_svs_coverage_snapshot")
+            .await?;
         self.refresh_svs_coverage(actor, now).await?;
         let day = snapshot_date.unwrap_or_else(|| now.date_naive());
         let snapshot = self

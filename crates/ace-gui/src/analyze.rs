@@ -193,15 +193,15 @@ pub struct AnalyzeRowFragment {
 }
 
 async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
-    match gui.service.allowed(&viewer.actor, &ALERT_CREATE).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Failure::new(
-            StatusCode::FORBIDDEN,
-            "Manual analysis needs alert:create. Ask an administrator.",
-            parts,
-        )),
-        Err(error) => Err(Failure::from_service(error, parts)),
-    }
+    crate::session::require(
+        gui,
+        &viewer.actor,
+        &ALERT_CREATE,
+        "gui:analyze",
+        "Manual analysis needs alert:create. Ask an administrator.",
+        parts,
+    )
+    .await
 }
 
 /// The form as it first shows: now in UTC, ace3's description, the viewer's own queue, Automatic, and

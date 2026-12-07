@@ -285,8 +285,27 @@ pub(crate) fn local_path(next: &str) -> Option<&str> {
     safe.then_some(next)
 }
 
+/// Refuses `actor` without `permission` before a page reads anything: a 403 that says `refusal`, with the
+/// refusal logged by the service as the gate logs its own. `action` names what was refused.
+pub(crate) async fn require(
+    gui: &Gui,
+    actor: &Actor,
+    permission: &PermissionName,
+    action: &'static str,
+    refusal: &str,
+    parts: &Parts,
+) -> Result<(), Failure> {
+    match gui.service.require(actor, permission, action).await {
+        Ok(()) => Ok(()),
+        Err(ServiceError::PermissionDenied { .. }) => {
+            Err(Failure::new(StatusCode::FORBIDDEN, refusal, parts))
+        }
+        Err(error) => Err(Failure::from_service(error, parts)),
+    }
+}
+
 /// Whether `actor` holds a permission, for what a page offers or reads; false when that can't be read,
-/// so the page still draws.
+/// so the page still draws. A page that refuses without it uses `require`, which logs the refusal.
 pub(crate) async fn holds(gui: &Gui, actor: &Actor, permission: &PermissionName) -> bool {
     gui.service
         .allowed(actor, permission)

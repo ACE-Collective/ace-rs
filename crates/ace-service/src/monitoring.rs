@@ -116,13 +116,9 @@ impl Service {
         bucket: &Bucket,
         node: &str,
     ) -> Result<MonitorReport, ServiceError> {
-        if !self.gate.allowed(actor, &MONITORING_REPORT).await? {
-            tracing::warn!(%actor, permission = %MONITORING_REPORT, action = "report_monitor", "permission denied");
-            return Err(ServiceError::PermissionDenied {
-                actor: actor.to_string(),
-                permission: MONITORING_REPORT.clone(),
-            });
-        }
+        self.gate
+            .require(actor, &MONITORING_REPORT, "report_monitor")
+            .await?;
         let db = self.gate.db();
         let found: Found = match check {
             MonitorCheck::Workload => monitoring::workload(db).await?,

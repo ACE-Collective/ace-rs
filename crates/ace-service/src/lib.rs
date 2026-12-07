@@ -767,13 +767,25 @@ impl Service {
     }
 
     /// Whether the actor holds a permission, for an adapter deciding what to show. A write doesn't
-    /// need this: `Gate::write` checks for itself.
+    /// need this: `Gate::write` checks for itself. An adapter refusing uses `require`.
     pub async fn allowed(
         &self,
         actor: &Actor,
         permission: &PermissionName,
     ) -> Result<bool, ServiceError> {
         self.gate.allowed(actor, permission).await
+    }
+
+    /// Refuses an actor without `permission` as the gate refuses any call: `PermissionDenied`, and a
+    /// WARN with the actor, the permission and `action`, which names what was refused. For an adapter
+    /// that refuses before it reads anything, such as a page that needs a permission to be entered.
+    pub async fn require(
+        &self,
+        actor: &Actor,
+        permission: &PermissionName,
+        action: &'static str,
+    ) -> Result<(), ServiceError> {
+        self.gate.require(actor, permission, action).await
     }
 
     /// Records a disposition of an alert and who made it. Its analysis is cancelled and it moves

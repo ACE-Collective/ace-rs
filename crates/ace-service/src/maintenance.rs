@@ -29,7 +29,7 @@ use ace_core::bucket::{Bucket, GcStats, OrphanStats, Retention, VerifyStats};
 
 use crate::permission::{
     ANALYSIS_CACHE_MAINTAIN, ANALYSIS_CLEANUP, BUCKET_GC, BUCKET_VERIFY, EMAIL_ARCHIVE_MAINTAIN,
-    NRD_REFRESH, PermissionName,
+    NRD_REFRESH,
 };
 use crate::{Actor, Service, ServiceError};
 
@@ -62,7 +62,8 @@ impl Service {
         actor: &Actor,
         bucket: &Bucket,
     ) -> Result<PoolGc, ServiceError> {
-        self.require(actor, "collect_bucket_garbage", &BUCKET_GC)
+        self.gate
+            .require(actor, &BUCKET_GC, "collect_bucket_garbage")
             .await?;
         let mut done = PoolGc::new();
         let held: Vec<String> = bucket
@@ -84,7 +85,8 @@ impl Service {
         bucket: &Bucket,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<PoolOrphans, ServiceError> {
-        self.require(actor, "remove_bucket_orphans", &BUCKET_GC)
+        self.gate
+            .require(actor, &BUCKET_GC, "remove_bucket_orphans")
             .await?;
         let mut done = PoolOrphans::new();
         let pools: Vec<String> = bucket.pools().map(|(name, _)| name.to_owned()).collect();
@@ -102,7 +104,9 @@ impl Service {
         actor: &Actor,
         bucket: &Bucket,
     ) -> Result<PoolVerify, ServiceError> {
-        self.require(actor, "verify_bucket", &BUCKET_VERIFY).await?;
+        self.gate
+            .require(actor, &BUCKET_VERIFY, "verify_bucket")
+            .await?;
         let mut done = PoolVerify::new();
         let pools: Vec<String> = bucket.pools().map(|(name, _)| name.to_owned()).collect();
         for pool in pools {
@@ -122,7 +126,8 @@ impl Service {
         config: &ace_core::email_archive::ArchiveConfig,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<ace_core::email_archive::partitions::TableMaintenance>, ServiceError> {
-        self.require(actor, "maintain_email_archive", &EMAIL_ARCHIVE_MAINTAIN)
+        self.gate
+            .require(actor, &EMAIL_ARCHIVE_MAINTAIN, "maintain_email_archive")
             .await?;
         Ok(
             ace_core::email_archive::partitions::maintain(self.gate.db(), config, now, false)
@@ -140,7 +145,8 @@ impl Service {
         settings: &ace_core::cache::CacheSettings,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<ace_core::cache::Maintenance, ServiceError> {
-        self.require(actor, "maintain_analysis_cache", &ANALYSIS_CACHE_MAINTAIN)
+        self.gate
+            .require(actor, &ANALYSIS_CACHE_MAINTAIN, "maintain_analysis_cache")
             .await?;
         Ok(ace_core::cache::maintain(self.gate.db(), settings, now, false).await?)
     }
@@ -158,7 +164,8 @@ impl Service {
         grace: std::time::Duration,
     ) -> Result<RootsCleaned, ServiceError> {
         use ace_core::cleanup;
-        self.require(actor, "clean_up_roots", &ANALYSIS_CLEANUP)
+        self.gate
+            .require(actor, &ANALYSIS_CLEANUP, "clean_up_roots")
             .await?;
         let modes: Vec<String> = self
             .orchestrator
@@ -201,7 +208,7 @@ impl Service {
         &self,
         actor: &Actor,
     ) -> Result<Option<ace_core::nrd::ListState>, ServiceError> {
-        self.require(actor, "nrd_state", &NRD_REFRESH).await?;
+        self.gate.require(actor, &NRD_REFRESH, "nrd_state").await?;
         Ok(ace_core::nrd::state(self.gate.db()).await?)
     }
 
@@ -209,25 +216,9 @@ impl Service {
     /// `nrd:refresh`. No audit row: the list is a feed's copy, ace3 audits its refresh nowhere, and
     /// what each rebuild took is in its state and its run's row.
     pub async fn nrd_rebuild(&self, actor: &Actor) -> Result<ace_core::nrd::Rebuild, ServiceError> {
-        self.require(actor, "nrd_rebuild", &NRD_REFRESH).await?;
+        self.gate
+            .require(actor, &NRD_REFRESH, "nrd_rebuild")
+            .await?;
         Ok(ace_core::nrd::Rebuild::begin(self.gate.db()).await?)
-    }
-
-    /// Refuses an actor without `permission`, as `Gate::write` does, for work that runs in the core's
-    /// own transactions.
-    async fn require(
-        &self,
-        actor: &Actor,
-        action: &'static str,
-        permission: &PermissionName,
-    ) -> Result<(), ServiceError> {
-        if self.gate.allowed(actor, permission).await? {
-            return Ok(());
-        }
-        tracing::warn!(%actor, %permission, action, "permission denied");
-        Err(ServiceError::PermissionDenied {
-            actor: actor.to_string(),
-            permission: permission.clone(),
-        })
     }
 }

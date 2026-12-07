@@ -566,10 +566,11 @@ impl Service {
         new: Password,
     ) -> Result<(), ServiceError> {
         let Actor::User { id: user, .. } = actor else {
-            return Err(ServiceError::PermissionDenied {
-                actor: actor.to_string(),
-                permission: USER_SELF,
-            });
+            return Err(crate::gate::denied(
+                actor,
+                &USER_SELF,
+                "change_own_password",
+            ));
         };
         new.check_strength()?;
         let account = self.gate.account(*user).await?;

@@ -473,7 +473,7 @@ impl Service {
     /// Every key's preference for the caller, defaults filled in, in `PreferenceKey::ALL`'s order. Only a
     /// user has preferences; it needs no grant.
     pub async fn preferences(&self, actor: &Actor) -> Result<Vec<Preference>, ServiceError> {
-        let (user, _) = as_user(actor)?;
+        let (user, _) = as_user(actor, "preferences")?;
         let user = user.0;
         let rows = self
             .gate
@@ -507,7 +507,7 @@ impl Service {
         actor: &Actor,
         key: PreferenceKey,
     ) -> Result<Preference, ServiceError> {
-        let (user, _) = as_user(actor)?;
+        let (user, _) = as_user(actor, "preference")?;
         let user = user.0;
         let row = self
             .gate
@@ -611,7 +611,7 @@ impl Service {
         actor: &Actor,
         value: &PreferenceValue,
     ) -> Result<Preference, ServiceError> {
-        let (user, _) = as_user(actor)?;
+        let (user, _) = as_user(actor, "set_preference")?;
         let (user, key) = (user.0, value.key());
         let json = value.to_json();
         let json = &json;
@@ -682,7 +682,7 @@ impl Service {
         actor: &Actor,
         key: PreferenceKey,
     ) -> Result<Preference, ServiceError> {
-        let (user, _) = as_user(actor)?;
+        let (user, _) = as_user(actor, "reset_preference")?;
         let user = user.0;
         self.gate
             .write_own(actor, "reset_preference", &|tx| {
