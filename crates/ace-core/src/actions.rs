@@ -18,6 +18,12 @@
 //! or another source already confirmed a check's target (`SUPERSEDED`, ace3's
 //! `find_superseding_confirmation`). So the pool needs nothing but the handler.
 //!
+//! A check's try counts only when its vendor answered (ace3 29d57ba6). A transient error adds to the
+//! check's `error_streak` instead, and backs off on its own schedule, so an outage neither moves the check
+//! along its backoff nor spends its tries; `max_attempts` errors in a row end it `ERROR`. A vendor's rate
+//! limit isn't a try at all (ace3 bd7e0c0f): the check goes back to the queue as it was, and its handler is
+//! paused for every pool (`pause_handler`).
+//!
 //! A file collection's file goes in the `alert_files` pool, held by the collection until the scheduler's
 //! `file_collection_prune` lets it go after its retention (ace3's `ace file-collection prune`), and by
 //! each alert the collection is for, as long as that alert keeps its files. ace3 records one alert per
@@ -42,6 +48,10 @@ use uuid::Uuid;
 
 use crate::db::{Db, DbError, Isolation, Tx};
 
+/// The longest a vendor's rate limit pauses its handler: ace3's `MAX_RATE_LIMIT_PAUSE_SECONDS`, so a bad
+/// `Retry-After` can't stop a probe for long. ace3 keeps it under its collector's lock timeout because its
+/// threads hold the row they took while they wait; here no pool holds a lease through a pause.
+pub const MAX_RATE_LIMIT_PAUSE: Duration = Duration::from_secs(240);
 /// The most a message or an error on an action's row holds.
 pub const MAX_MESSAGE_CHARS: usize = 4000;
 /// The longest observable value an action takes.
@@ -285,9 +295,12 @@ pub async fn request_check(
     Ok((id, true))
 }
 
-/// Records a module's own answer to a check as one of its tries, as ace3's module records the probe's
-/// outcome it got itself (`persist_probe_outcome`), with the same rules as a pool's try (`decide`):
-/// the tries before it count, the backoff starts from it, and the last one allowed ends the check.
+/// Records a module's own answer to a check, as ace3's module records the probe's outcome it got itself
+/// (`persist_probe_outcome`), with the same rules as a pool's try (`conclude`): an answer is one of its
+/// tries, the backoff starts from it, and the last one allowed ends the check; a transient error adds to
+/// its errors in a row; a rate limit pauses the probe. On a rate limit ace3's module path only releases
+/// the check, and pauses nothing; ace-rs pauses the probe too, because a vendor's limit covers the probe's
+/// calls from every pool, the module's among them.
 /// False, and nothing written, when the check has ended, or when a pool holds it now: that pool's
 /// try is asking the same question, and its end decides.
 pub async fn record_outcome(
@@ -297,7 +310,7 @@ pub async fn record_outcome(
     outcome: &ProbeOutcome,
 ) -> Result<bool, ActionError> {
     let row = sqlx::query!(
-        r#"SELECT handler, attempts, max_attempts, status,
+        r#"SELECT handler, attempts, error_streak, max_attempts, status,
                   (lease_owner IS NOT NULL AND lease_expires_at > now()) AS "leased!"
            FROM queue.actions WHERE id = $1 AND kind = 'remediation_check' FOR UPDATE"#,
         id,
@@ -308,18 +321,12 @@ pub async fn record_outcome(
     if row.status == COMPLETED || row.leased {
         return Ok(false);
     }
-    let retry = catalog.retry(ActionKind::RemediationCheck, &row.handler);
-    let tried = u32::try_from(row.attempts)
-        .unwrap_or_default()
-        .saturating_add(1);
-    let exhausted = row
-        .max_attempts
-        .is_some_and(|max| i64::from(tried) >= i64::from(max));
+    let kind = ActionKind::RemediationCheck;
+    let before = Tries::of(row.attempts, row.error_streak, row.max_attempts);
     let end = ActionEnd::RemediationCheck {
         outcome: outcome.clone(),
     };
-    let decided = decide(&end, tried, exhausted, &retry)?;
-    record(tx, id, &decided).await?;
+    conclude(tx, catalog, id, kind, &row.handler, before, &end).await?;
     Ok(true)
 }
 
@@ -752,7 +759,9 @@ impl ActionWorker {
     }
 
     /// Claims the action of `handlers` that has waited longest, after ending, without a try, each one it
-    /// finds past its deadline or superseded. None when there's none to claim.
+    /// finds past its deadline or superseded. A handler paused for its vendor's rate limit has none
+    /// claimed but those past their deadline, which end without a try (`pause_handler`). None when
+    /// there's none to claim.
     pub async fn claim(
         &self,
         handlers: &[(ActionKind, String)],
@@ -795,6 +804,10 @@ impl ActionWorker {
                WHERE a.status <> 'COMPLETED' AND a.lease_owner IS NULL AND a.run_after <= now()
                  AND EXISTS (SELECT FROM unnest($1::text[], $2::text[]) h(k, n)
                              WHERE h.k = a.kind::text AND h.n = a.handler)
+                 AND (a.deadline_at <= now()
+                      OR NOT EXISTS (SELECT FROM queue.action_pauses p
+                                     WHERE p.kind = a.kind AND p.handler = a.handler
+                                       AND p.paused_until > now()))
                ORDER BY a.run_after, a.id
                FOR UPDATE SKIP LOCKED
                LIMIT 1"#,
@@ -951,7 +964,7 @@ impl ActionWorker {
         end: &ActionEnd,
     ) -> Result<Vec<Uuid>, ActionError> {
         let row = sqlx::query!(
-            r#"SELECT kind::text AS "kind!", handler, attempts, max_attempts
+            r#"SELECT kind::text AS "kind!", handler, attempts, error_streak, max_attempts
                FROM queue.actions WHERE id = $1 AND lease_owner = $2 FOR UPDATE"#,
             id,
             self.name,
@@ -967,16 +980,9 @@ impl ActionWorker {
                 end.kind()
             )));
         }
-        let retry = self.catalog.retry(kind, &row.handler);
-        let tried = u32::try_from(row.attempts)
-            .unwrap_or_default()
-            .saturating_add(1);
-        let exhausted = row
-            .max_attempts
-            .is_some_and(|max| i64::from(tried) >= i64::from(max));
-        let decided = decide(end, tried, exhausted, &retry)?;
-        record(tx, id, &decided).await?;
-        Ok(if decided.file.is_some() {
+        let before = Tries::of(row.attempts, row.error_streak, row.max_attempts);
+        let decided = conclude(tx, &self.catalog, id, kind, &row.handler, before, end).await?;
+        Ok(if decided.is_some_and(|d| d.file.is_some()) {
             roots_in(tx, id).await?
         } else {
             Vec::new()
@@ -991,6 +997,114 @@ impl ActionWorker {
             })
             .await
     }
+}
+
+/// Ends a try of action `id` inside `tx`, as `decide` says from the tries `before` it. A rate limit isn't
+/// a try: the action goes back to the queue as it was and its handler pauses. The try's record, or None
+/// for a rate limit.
+async fn conclude(
+    tx: &mut Tx<'_>,
+    catalog: &ActionCatalog,
+    id: i64,
+    kind: ActionKind,
+    handler: &str,
+    before: Tries,
+    end: &ActionEnd,
+) -> Result<Option<Decided>, ActionError> {
+    match decide(end, before, &catalog.retry(kind, handler))? {
+        Decision::Tried(decided) => {
+            record(tx, id, &decided).await?;
+            if let ActionEnd::RemediationCheck {
+                outcome: ProbeOutcome::TransientError { error, .. },
+            } = end
+            {
+                // ace3's worker logs each error with its streak at WARN, and the give-up with it. Here the
+                // give-up is an ERROR: a check that ends unconfirmed because its probe kept failing (a
+                // broken credential, say) is what an operator needs to hear about
+                if decided.status == COMPLETED {
+                    tracing::error!(
+                        action = id,
+                        %handler,
+                        error_streak = decided.error_streak,
+                        max_attempts = before.max_attempts,
+                        "the check's probe failed {} times in a row, giving up: the check ends ERROR: {error}",
+                        decided.error_streak
+                    );
+                } else {
+                    tracing::warn!(
+                        action = id,
+                        %handler,
+                        error_streak = decided.error_streak,
+                        max_attempts = before.max_attempts,
+                        "the check's probe failed ({} in a row): {error}",
+                        decided.error_streak
+                    );
+                }
+            }
+            Ok(Some(*decided))
+        }
+        Decision::RateLimited { pause, message } => {
+            let message = message.as_deref().map(bounded);
+            // the lease goes; the tries, the errors, the schedule and the end of the last try stay
+            sqlx::query!(
+                "UPDATE queue.actions
+                 SET lease_owner = NULL, lease_expires_at = NULL, result_message = $2
+                 WHERE id = $1",
+                id,
+                message.as_deref(),
+            )
+            .execute(tx.conn())
+            .await?;
+            pause_handler(tx, id, kind, handler, pause, message.as_deref()).await?;
+            Ok(None)
+        }
+    }
+}
+
+/// Pauses `handler` for `pause`, for its vendor's rate limit, unless it's paused longer already.
+///
+/// ace3 pauses the worker threads of the one probe service that was refused, and a thread that took a row
+/// waits out the pause holding it. Here the pause is the core's, a row of `queue.action_pauses` that the
+/// claim reads, because a vendor's rate limit covers every call its handler makes, and a handler may run in
+/// several pools, each of which would be refused alone. So no pool holds a lease through a pause, there's
+/// no row to give back when a pool stops during one, and an action's deadline is checked by the clock when
+/// the pause is over, at its claim, which ace3 needed 7c5e11b9 for. A handler's actions come due again at
+/// the next lease request after the pause, as any action due later does (`queue.notify_action`).
+async fn pause_handler(
+    tx: &mut Tx<'_>,
+    id: i64,
+    kind: ActionKind,
+    handler: &str,
+    pause: Duration,
+    message: Option<&str>,
+) -> Result<(), ActionError> {
+    let until = sqlx::query_scalar!(
+        "INSERT INTO queue.action_pauses (kind, handler, paused_until)
+         VALUES ($1::text::queue.action_kind, $2, now() + make_interval(secs => $3))
+         ON CONFLICT (kind, handler) DO UPDATE SET paused_until = EXCLUDED.paused_until
+             WHERE queue.action_pauses.paused_until < EXCLUDED.paused_until
+         RETURNING paused_until",
+        kind.as_str(),
+        handler,
+        pause.as_secs_f64(),
+    )
+    .fetch_optional(tx.conn())
+    .await?;
+    // every try in flight when the vendor began refusing is refused too: only one that moves the pause
+    // out says so
+    if let Some(until) = until {
+        tracing::info!(
+            action = id,
+            %kind,
+            %handler,
+            pause_seconds = pause.as_secs_f64(),
+            %until,
+            "pausing {handler}'s tries for {:.0} seconds for its vendor's rate limit: {}",
+            pause.as_secs_f64(),
+            message.unwrap_or("(no message)")
+        );
+    }
+    Ok(())
 }
 
 /// Writes a try's end, as `decide` made it, to the action's row and its history: ace3's
@@ -1009,7 +1123,7 @@ async fn record(tx: &mut Tx<'_>, id: i64, decided: &Decided) -> Result<(), Actio
     sqlx::query!(
         "UPDATE queue.actions
              SET status = $2, result = $3, result_message = $4,
-                 attempts = attempts + 1, updated_at = now(),
+                 attempts = attempts + $12, error_streak = $13, updated_at = now(),
                  run_after = now() + make_interval(secs => $5),
                  lease_owner = NULL, lease_expires_at = NULL,
                  restore_key = CASE WHEN kind = 'remediation' THEN $6 ELSE restore_key END,
@@ -1028,6 +1142,8 @@ async fn record(tx: &mut Tx<'_>, id: i64, decided: &Decided) -> Result<(), Actio
         sha256,
         size,
         name,
+        i32::from(decided.counted),
+        i32::try_from(decided.error_streak).unwrap_or(i32::MAX),
     )
     .execute(tx.conn())
     .await?;
@@ -1083,6 +1199,42 @@ enum Claim {
     Finalized(i64, Finalized),
 }
 
+/// An action's tries before this one, as its row has them.
+#[derive(Debug, Clone, Copy)]
+struct Tries {
+    /// The tries that counted: for a check, those its vendor answered.
+    attempts: u32,
+    /// A check's transient errors since its vendor last answered.
+    error_streak: u32,
+    max_attempts: Option<u32>,
+}
+
+impl Tries {
+    fn of(attempts: i32, error_streak: i32, max_attempts: Option<i32>) -> Tries {
+        Tries {
+            attempts: u32::try_from(attempts).unwrap_or_default(),
+            error_streak: u32::try_from(error_streak).unwrap_or_default(),
+            max_attempts: max_attempts.and_then(|m| u32::try_from(m).ok()),
+        }
+    }
+
+    /// Whether `n` reaches the most allowed.
+    fn reach(&self, n: u32) -> bool {
+        self.max_attempts.is_some_and(|max| n >= max)
+    }
+}
+
+/// What a try's end does.
+#[derive(Debug, PartialEq)]
+enum Decision {
+    Tried(Box<Decided>),
+    /// The vendor's rate limit, which is no try: the action goes back as it was, and its handler pauses.
+    RateLimited {
+        pause: Duration,
+        message: Option<String>,
+    },
+}
+
 /// What a try's end does to its action's row.
 #[derive(Debug, PartialEq)]
 struct Decided {
@@ -1098,16 +1250,17 @@ struct Decided {
     events: Option<Value>,
     last_error: Option<String>,
     file: Option<CollectedFile>,
+    /// Whether the try counts in `attempts`: every try but a check's transient error.
+    counted: bool,
+    /// The check's transient errors in a row after this try.
+    error_streak: u32,
 }
 
 /// ace3's rules for a try's end: `RemediationWorker.remediate`, `persist_probe_outcome` and
-/// `FileCollectionWorker.collect`. `tried` counts this try; `exhausted` says it was the last allowed.
-fn decide(
-    end: &ActionEnd,
-    tried: u32,
-    exhausted: bool,
-    retry: &Retry,
-) -> Result<Decided, ActionError> {
+/// `FileCollectionWorker.collect`, from the tries `before` it.
+fn decide(end: &ActionEnd, before: Tries, retry: &Retry) -> Result<Decision, ActionError> {
+    let tried = before.attempts.saturating_add(1);
+    let exhausted = before.reach(tried);
     let blank = |status: &'static str, result: &str| Decided {
         status,
         result: Some(result.to_owned()),
@@ -1119,8 +1272,10 @@ fn decide(
         events: None,
         last_error: None,
         file: None,
+        counted: true,
+        error_streak: 0,
     };
-    Ok(match end {
+    Ok(Decision::Tried(Box::new(match end {
         ActionEnd::Remediation { result } => {
             // ace3 retries a delayed remediation every delay_time_seconds, however often
             let status = if result.status.in_progress() {
@@ -1178,18 +1333,42 @@ fn decide(
                 last_error: Some(error.clone()),
                 ..blank(COMPLETED, CheckResult::Error.as_str())
             },
-            ProbeOutcome::TransientError { error, message } if exhausted => Decided {
-                message: message.clone(),
-                last_error: Some(error.clone()),
-                ..blank(COMPLETED, CheckResult::Error.as_str())
-            },
-            ProbeOutcome::TransientError { error, message } => Decided {
-                result: None,
-                message: message.clone(),
-                last_error: Some(error.clone()),
-                retry_in: retry.delay(tried),
-                ..blank(NEW, CheckResult::Error.as_str())
-            },
+            // the vendor didn't answer: no try, and the errors in a row back off on their own, from the
+            // initial delay, wherever the check's backoff stood (ace3 29d57ba6, as a41de74b left it)
+            ProbeOutcome::TransientError { error, message } => {
+                let streak = before.error_streak.saturating_add(1);
+                let failed = Decided {
+                    last_error: Some(error.clone()),
+                    counted: false,
+                    error_streak: streak,
+                    ..blank(COMPLETED, CheckResult::Error.as_str())
+                };
+                if before.reach(streak) {
+                    Decided {
+                        message: Some(format!("{streak} transient errors in a row")),
+                        ..failed
+                    }
+                } else {
+                    Decided {
+                        status: NEW,
+                        result: None,
+                        message: message.clone(),
+                        retry_in: retry.delay(before.error_streak),
+                        ..failed
+                    }
+                }
+            }
+            ProbeOutcome::RateLimited { seconds, message } => {
+                if !(seconds.is_finite() && *seconds > 0.0) {
+                    return Err(ActionError::Invalid(format!(
+                        "a rate limit's pause is a number of seconds more than 0, not {seconds}"
+                    )));
+                }
+                return Ok(Decision::RateLimited {
+                    pause: Duration::from_secs_f64(seconds.min(MAX_RATE_LIMIT_PAUSE.as_secs_f64())),
+                    message: message.clone(),
+                });
+            }
         },
         ActionEnd::FileCollection {
             status,
@@ -1220,7 +1399,7 @@ fn decide(
                 )
             }
         }
-    })
+    })))
 }
 
 /// A collected file's name: one plain name, at most 255 bytes.
@@ -1400,8 +1579,8 @@ pub async fn cancel_in(tx: &mut Tx<'_>, id: i64, message: &str) -> Result<bool, 
 
 /// Queues an action again. A remediation is queued as it was, only once it completed, as ace3's
 /// `retry_remediation`; a file collection starts over with no tries counted whatever its state, as ace3's
-/// `retry_file_collection`, and gets its time limit again. False when it's missing, or a remediation that
-/// hasn't completed.
+/// `retry_file_collection`, and gets its time limit again, and so does a check, with no errors in a row.
+/// False when it's missing, or a remediation that hasn't completed.
 pub async fn retry_in(tx: &mut Tx<'_>, catalog: &ActionCatalog, id: i64) -> Result<bool, DbError> {
     let Some(row) = sqlx::query!(
         r#"SELECT kind::text AS "kind!", handler, status FROM queue.actions WHERE id = $1 FOR UPDATE"#,
@@ -1435,7 +1614,7 @@ pub async fn retry_in(tx: &mut Tx<'_>, catalog: &ActionCatalog, id: i64) -> Resu
             sqlx::query!(
                 "UPDATE queue.actions
                  SET status = 'NEW', result = NULL, result_message = NULL, attempts = 0,
-                     updated_at = now(), run_after = now(), lease_owner = NULL, lease_expires_at = NULL,
+                     error_streak = 0, updated_at = now(), run_after = now(), lease_owner = NULL, lease_expires_at = NULL,
                      deadline_at = now() + make_interval(secs => $2)
                  WHERE id = $1",
                 id,
@@ -1560,8 +1739,17 @@ mod tests {
     use super::*;
     use ace_sdk::actions::{RemediationEvent, RemediatorResult};
 
-    fn decided(end: &ActionEnd, tried: u32, exhausted: bool) -> Decided {
-        decide(end, tried, exhausted, &Retry::FILE_COLLECTION).expect("decides")
+    /// The end of a try after `attempts` tries and `error_streak` errors in a row, of at most `max`.
+    fn decided(end: &ActionEnd, attempts: u32, error_streak: u32, max: u32) -> Decided {
+        let before = Tries {
+            attempts,
+            error_streak,
+            max_attempts: Some(max),
+        };
+        match decide(end, before, &Retry::FILE_COLLECTION).expect("decides") {
+            Decision::Tried(decided) => *decided,
+            other => panic!("not a try: {other:?}"),
+        }
     }
 
     #[test]
@@ -1570,8 +1758,9 @@ mod tests {
             &ActionEnd::Remediation {
                 result: RemediatorResult::new(RemediatorStatus::Delayed, "later"),
             },
-            3,
-            false,
+            2,
+            0,
+            10,
         );
         assert_eq!(
             (delayed.status, delayed.result.as_deref()),
@@ -1582,8 +1771,9 @@ mod tests {
             &ActionEnd::Remediation {
                 result: RemediatorResult::new(RemediatorStatus::Error, "boom"),
             },
-            1,
-            false,
+            0,
+            0,
+            10,
         );
         assert_eq!(error.status, COMPLETED);
     }
@@ -1593,11 +1783,11 @@ mod tests {
         let pending = ActionEnd::RemediationCheck {
             outcome: ProbeOutcome::Pending { message: None },
         };
-        let first = decided(&pending, 1, false);
+        let first = decided(&pending, 0, 0, 24);
         assert_eq!((first.status, first.result), (NEW, None));
         assert_eq!(first.attempt_result, "PENDING");
         assert_eq!(first.retry_in, Duration::from_secs(120));
-        let last = decided(&pending, 24, true);
+        let last = decided(&pending, 23, 0, 24);
         assert_eq!(
             (last.status, last.result.as_deref()),
             (COMPLETED, Some("EXPIRED"))
@@ -1612,10 +1802,40 @@ mod tests {
                 message: None,
             },
         };
-        assert_eq!(decided(&transient, 1, false).status, NEW);
+        // ace3 29d57ba6: an error isn't a try, and backs off from the initial delay on its own
+        let error = decided(&transient, 5, 0, 24);
         assert_eq!(
-            decided(&transient, 2, true).result.as_deref(),
-            Some("ERROR")
+            (
+                error.status,
+                error.counted,
+                error.error_streak,
+                error.retry_in
+            ),
+            (NEW, false, 1, Duration::from_secs(60))
+        );
+        let again = decided(&transient, 5, 2, 24);
+        assert_eq!(
+            (again.counted, again.error_streak, again.retry_in),
+            (false, 3, Duration::from_secs(240))
+        );
+        let given_up = decided(&transient, 5, 23, 24);
+        assert_eq!(
+            (
+                given_up.status,
+                given_up.result.as_deref(),
+                given_up.counted
+            ),
+            (COMPLETED, Some("ERROR"), false)
+        );
+        assert_eq!(
+            given_up.message.as_deref(),
+            Some("24 transient errors in a row")
+        );
+        // an answer counts, and ends the streak
+        let answered = decided(&pending, 5, 7, 24);
+        assert_eq!(
+            (answered.counted, answered.error_streak, answered.retry_in),
+            (true, 0, Duration::from_secs(3600))
         );
         let found = ActionEnd::RemediationCheck {
             outcome: ProbeOutcome::FoundEvents {
@@ -1634,7 +1854,7 @@ mod tests {
                 message: None,
             },
         };
-        let confirmed = decided(&found, 1, false);
+        let confirmed = decided(&found, 0, 0, 24);
         assert_eq!(confirmed.result.as_deref(), Some("CONFIRMED"));
         assert!(confirmed.events.is_some());
     }
@@ -1646,13 +1866,13 @@ mod tests {
             message: None,
             file: None,
         };
-        let again = decided(&offline, 1, false);
+        let again = decided(&offline, 0, 0, 10);
         assert_eq!(
             (again.status, again.result.as_deref()),
             (IN_PROGRESS, Some("HOST_OFFLINE"))
         );
         assert_eq!(again.retry_in, Duration::from_secs(120));
-        assert_eq!(decided(&offline, 10, true).status, COMPLETED);
+        assert_eq!(decided(&offline, 9, 0, 10).status, COMPLETED);
         let file = CollectedFile {
             sha256: Sha256([1; 32]),
             size: 3,
@@ -1663,7 +1883,12 @@ mod tests {
             message: None,
             file: Some(file.clone()),
         };
-        assert!(decide(&bad_name, 1, false, &Retry::FILE_COLLECTION).is_err());
+        let first = Tries {
+            attempts: 0,
+            error_streak: 0,
+            max_attempts: Some(10),
+        };
+        assert!(decide(&bad_name, first, &Retry::FILE_COLLECTION).is_err());
         let not_success = ActionEnd::FileCollection {
             status: CollectorStatus::Error,
             message: None,
@@ -1672,7 +1897,46 @@ mod tests {
                 ..file
             }),
         };
-        assert!(decide(&not_success, 1, false, &Retry::FILE_COLLECTION).is_err());
+        assert!(decide(&not_success, first, &Retry::FILE_COLLECTION).is_err());
+    }
+
+    /// ace3 bd7e0c0f: a rate limit is no try, and its pause is at most 240 seconds.
+    #[test]
+    fn a_rate_limit_is_a_pause_of_at_most_240_seconds() {
+        let before = Tries {
+            attempts: 3,
+            error_streak: 1,
+            max_attempts: Some(24),
+        };
+        let limited = |seconds: f64| {
+            decide(
+                &ActionEnd::RemediationCheck {
+                    outcome: ProbeOutcome::RateLimited {
+                        seconds,
+                        message: Some("429".to_owned()),
+                    },
+                },
+                before,
+                &Retry::REMEDIATION_CHECK,
+            )
+        };
+        assert_eq!(
+            limited(30.5).expect("decides"),
+            Decision::RateLimited {
+                pause: Duration::from_secs_f64(30.5),
+                message: Some("429".to_owned())
+            }
+        );
+        assert_eq!(
+            limited(1e12).expect("decides"),
+            Decision::RateLimited {
+                pause: Duration::from_secs(240),
+                message: Some("429".to_owned())
+            }
+        );
+        for refused in [0.0, -1.0, f64::NAN] {
+            assert!(limited(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

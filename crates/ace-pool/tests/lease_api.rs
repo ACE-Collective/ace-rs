@@ -5231,14 +5231,18 @@ impl ace_sdk::actions::FileCollector for FakeCollector {
     }
 }
 
-/// A core whose test pool runs the test remediator, the fake probe and the fake collector.
-async fn actions_core() -> (Core, ace_core::actions::ActionCatalog) {
-    let specs: [&'static ace_sdk::actions::ActionSpec; 3] = [
-        &ace_sdk::actions::TEST_REMEDIATOR,
-        &FAKE_PROBE,
-        &FAKE_COLLECTOR,
-    ];
-    let catalog = ace_core::actions::ActionCatalog::new(&specs).expect("a catalog");
+/// The handlers `action_pool` runs: the test remediator, the fake probe and the fake collector.
+static POOL_HANDLERS: [&ace_sdk::actions::ActionSpec; 3] = [
+    &ace_sdk::actions::TEST_REMEDIATOR,
+    &FAKE_PROBE,
+    &FAKE_COLLECTOR,
+];
+
+/// A core whose test pool lists the handlers of `specs`.
+async fn actions_core(
+    specs: &[&'static ace_sdk::actions::ActionSpec],
+) -> (Core, ace_core::actions::ActionCatalog) {
+    let catalog = ace_core::actions::ActionCatalog::new(specs).expect("a catalog");
     let entries: Vec<String> = specs.iter().map(|s| s.pool_entry()).collect();
     let entries: Vec<&str> = entries.iter().map(String::as_str).collect();
     let configured = catalog.clone();
@@ -5323,7 +5327,7 @@ async fn wait_completed(core: &Core, id: i64) -> (String, Option<String>, i32) {
 /// remediation, and the answer is its own handler's latest remediation of the key, of the same type.
 #[tokio::test]
 async fn a_remediator_asks_what_another_removal_covers_and_names_what_it_acted_on() {
-    let (core, catalog) = actions_core().await;
+    let (core, catalog) = actions_core(&POOL_HANDLERS).await;
     let db = core.test_db.db();
     let analyst = serde_json::json!({"kind": "user", "id": uuid::Uuid::new_v4(), "name": "alice"});
     let remove = |value: &'static str| ace_core::actions::NewRemediation {
@@ -5467,7 +5471,7 @@ async fn a_remediator_asks_what_another_removal_covers_and_names_what_it_acted_o
 /// share one collection, which belongs to each of them (#1101).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remediation_checks_and_file_collections_run_from_the_queue() {
-    let (core, catalog) = actions_core().await;
+    let (core, catalog) = actions_core(&POOL_HANDLERS).await;
     let db = core.test_db.db();
     let (first, second) = (plain_root(&core).await, plain_root(&core).await);
     let analyst = serde_json::json!({"kind": "user", "id": uuid::Uuid::new_v4(), "name": "alice"});
@@ -5711,7 +5715,7 @@ fn hex(bytes: &[u8]) -> String {
 /// its deadline or confirmed by ACE's own removal ends without a try, as ace3's worker finalizes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_queue_retries_cancels_expires_and_supersedes_actions() {
-    let (core, catalog) = actions_core().await;
+    let (core, catalog) = actions_core(&POOL_HANDLERS).await;
     let db = core.test_db.db();
     let root = plain_root(&core).await;
     let analyst = serde_json::json!({"kind": "user", "id": uuid::Uuid::new_v4(), "name": "alice"});
@@ -5945,6 +5949,502 @@ async fn the_queue_retries_cancels_expires_and_supersedes_actions() {
             .expect("leases")
             .map(|a| (a.id, a.attempts)),
         Some((lost, 0))
+    );
+}
+
+// ---- a check's transient errors and a vendor's rate limit (ace3 29d57ba6, bd7e0c0f, 7c5e11b9) ----
+
+/// A probe on ace3's default backoff, 60 s doubling to an hour, allowed 3 tries, whose tries the tests
+/// end by hand.
+static FLAKY_PROBE: ace_sdk::actions::ActionSpec = ace_sdk::actions::ActionSpec::new(
+    ace_sdk::actions::ActionKind::RemediationCheck,
+    "flaky_vendor",
+    "Flaky Vendor",
+    "Ended by the test.",
+    "email_delivery",
+)
+.retry(ace_sdk::actions::Retry {
+    initial_delay_seconds: 60,
+    max_delay_seconds: 3600,
+    max_attempts: Some(3),
+    deadline_seconds: Some(3600),
+})
+.supersede_grace_seconds(0);
+
+async fn queue_check(
+    core: &Core,
+    catalog: &ace_core::actions::ActionCatalog,
+    handler: &str,
+    root: uuid::Uuid,
+    value: &str,
+) -> i64 {
+    let mut tx = core.test_db.db().begin().await.expect("begins");
+    let (id, new) = ace_core::actions::request_check(
+        &mut tx,
+        catalog,
+        &ace_core::actions::NewCheck {
+            handler,
+            observable_type: "email_delivery",
+            observable_value: value,
+            root,
+            context: None,
+        },
+    )
+    .await
+    .expect("queues");
+    assert!(new);
+    tx.commit().await.expect("commits");
+    id
+}
+
+/// Makes an action waiting for its backoff due now.
+async fn make_due(core: &Core, id: i64) {
+    sqlx::query("UPDATE queue.actions SET run_after = now() WHERE id = $1")
+        .bind(id)
+        .execute(core.test_db.db().pool())
+        .await
+        .expect("updates");
+}
+
+/// A check's transient errors in a row, and how long after its last try it's due again.
+async fn streak_and_wait(core: &Core, id: i64) -> (i32, f64) {
+    sqlx::query_as(
+        "SELECT error_streak, extract(epoch FROM run_after - updated_at)::float8
+         FROM queue.actions WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(core.test_db.db().pool())
+    .await
+    .expect("reads")
+}
+
+async fn tries_on_history(core: &Core, id: i64) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM queue.action_attempts WHERE action_id = $1")
+        .bind(id)
+        .fetch_one(core.test_db.db().pool())
+        .await
+        .expect("reads")
+}
+
+fn check_end(outcome: ace_sdk::actions::ProbeOutcome) -> ace_sdk::actions::ActionEnd {
+    ace_sdk::actions::ActionEnd::RemediationCheck { outcome }
+}
+
+fn transient() -> ace_sdk::actions::ProbeOutcome {
+    ace_sdk::actions::ProbeOutcome::TransientError {
+        error: "503 Service Unavailable".to_owned(),
+        message: None,
+    }
+}
+
+fn rate_limited(seconds: f64) -> ace_sdk::actions::ProbeOutcome {
+    ace_sdk::actions::ProbeOutcome::RateLimited {
+        seconds,
+        message: Some("429 Too Many Requests".to_owned()),
+    }
+}
+
+/// ace3 29d57ba6: the vendor didn't answer a try that failed, so it isn't one of the check's tries. It
+/// leaves the check's tries and its place on its backoff as they were and is tried again after the
+/// initial delay, doubling with each error in a row; an answer ends the streak; and `max_attempts`
+/// errors in a row end the check ERROR. A module's own answer follows the same rule, and a retry
+/// starts the check over.
+#[tokio::test]
+async fn a_checks_transient_errors_back_off_on_their_own_and_spend_no_tries() {
+    // the core serves on this test's one thread, so its log is caught here too
+    let logs = ace_testkit::LogCapture::this_thread();
+    let (core, catalog) = actions_core(&[&FLAKY_PROBE, &FAKE_PROBE]).await;
+    let db = core.test_db.db();
+    let root = plain_root(&core).await;
+    let check = queue_check(
+        &core,
+        &catalog,
+        "flaky_vendor",
+        root,
+        "<1@example.com>|bob@example.com",
+    )
+    .await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w").expect("a client");
+    let pending = || ace_sdk::actions::ProbeOutcome::Pending { message: None };
+    // the outcome, then the check's tries, its errors in a row and the wait before it's due again
+    let mut tries_before = 0;
+    for (outcome, tries, streak, wait) in [
+        (transient(), 0, 1, 60.0),
+        (transient(), 0, 2, 120.0),
+        // an answer after two errors: its first try, so its backoff's second step
+        (pending(), 1, 0, 120.0),
+        (transient(), 1, 1, 60.0),
+        (transient(), 1, 2, 120.0),
+    ] {
+        let leased = client
+            .lease_action(Duration::ZERO)
+            .await
+            .expect("leases")
+            .expect("the check");
+        assert_eq!((leased.id, leased.attempts), (check, tries_before));
+        client
+            .end_action(check, &check_end(outcome.clone()))
+            .await
+            .expect("ends");
+        assert_eq!(
+            action_state(&core, check).await,
+            ("NEW".to_owned(), None, i32::try_from(tries).expect("small")),
+            "after {outcome:?}"
+        );
+        assert_eq!(
+            streak_and_wait(&core, check).await,
+            (streak, wait),
+            "after {outcome:?}"
+        );
+        tries_before = tries;
+        make_due(&core, check).await;
+    }
+    // the third error in a row ends it, with one try spent
+    client
+        .lease_action(Duration::ZERO)
+        .await
+        .expect("leases")
+        .expect("the check");
+    client
+        .end_action(check, &check_end(transient()))
+        .await
+        .expect("ends");
+    assert_eq!(
+        action_state(&core, check).await,
+        ("COMPLETED".to_owned(), Some("ERROR".to_owned()), 1)
+    );
+    let (message, last_error): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT result_message, last_error FROM queue.actions WHERE id = $1")
+            .bind(check)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads");
+    assert_eq!(
+        (message.as_deref(), last_error.as_deref()),
+        (
+            Some("3 transient errors in a row"),
+            Some("503 Service Unavailable")
+        )
+    );
+    // each error is logged at WARN with its streak, and the give-up at ERROR
+    let text = logs.text();
+    let failed: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("probe failed") && line.contains(&format!("action={check}")))
+        .collect();
+    assert_eq!(failed.len(), 5, "{text}");
+    assert!(
+        failed
+            .iter()
+            .all(|line| line.contains("handler=flaky_vendor")),
+        "{text}"
+    );
+    assert!(
+        failed[..4]
+            .iter()
+            .all(|line| line.contains("WARN") && line.contains("in a row): 503")),
+        "{text}"
+    );
+    assert!(
+        failed[4].contains(" ERROR ")
+            && failed[4].contains(
+                "failed 3 times in a row, giving up: the check ends ERROR: 503 Service Unavailable"
+            ),
+        "{}",
+        failed[4]
+    );
+    // every try is on its history, answered or not
+    assert_eq!(tries_on_history(&core, check).await, 6);
+    // a retry starts it over, with no tries and no errors
+    let mut tx = db.begin().await.expect("begins");
+    assert!(
+        ace_core::actions::retry_in(&mut tx, &catalog, check)
+            .await
+            .expect("retries")
+    );
+    tx.commit().await.expect("commits");
+    assert_eq!(
+        action_state(&core, check).await,
+        ("NEW".to_owned(), None, 0)
+    );
+    assert_eq!(streak_and_wait(&core, check).await.0, 0);
+
+    // a module's own try that failed is no try either
+    let asked = queue_check(
+        &core,
+        &catalog,
+        "flaky_vendor",
+        root,
+        "<2@example.com>|bob@example.com",
+    )
+    .await;
+    let mut tx = db.begin().await.expect("begins");
+    assert!(
+        ace_core::actions::record_outcome(&mut tx, &catalog, asked, &transient())
+            .await
+            .expect("records")
+    );
+    tx.commit().await.expect("commits");
+    assert_eq!(
+        action_state(&core, asked).await,
+        ("NEW".to_owned(), None, 0)
+    );
+    assert_eq!(streak_and_wait(&core, asked).await, (1, 60.0));
+
+    // a module's own rate limit is no try either, and pauses the probe for every pool, where ace3's
+    // module path only releases the check
+    assert_eq!(paused_until(&core, "flaky_vendor").await, None);
+    let mut tx = db.begin().await.expect("begins");
+    assert!(
+        ace_core::actions::record_outcome(&mut tx, &catalog, asked, &rate_limited(30.0))
+            .await
+            .expect("records")
+    );
+    tx.commit().await.expect("commits");
+    assert_eq!(
+        action_state(&core, asked).await,
+        ("NEW".to_owned(), None, 0)
+    );
+    assert_eq!(streak_and_wait(&core, asked).await, (1, 60.0));
+    assert_eq!(tries_on_history(&core, asked).await, 1);
+    assert!(paused_until(&core, "flaky_vendor").await.is_some());
+    make_due(&core, asked).await;
+    assert!(
+        client
+            .lease_action(Duration::ZERO)
+            .await
+            .expect("leases")
+            .is_none()
+    );
+}
+
+/// The pause a rate limit set on a handler, from the database's clock.
+async fn paused_until(core: &Core, handler: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    sqlx::query_scalar(
+        "SELECT paused_until FROM queue.action_pauses
+         WHERE kind = 'remediation_check' AND handler = $1",
+    )
+    .bind(handler)
+    .fetch_optional(core.test_db.db().pool())
+    .await
+    .expect("reads")
+}
+
+/// ace3 bd7e0c0f and 7c5e11b9: a vendor's rate limit isn't a try. The check goes back to the queue with
+/// its tries, its errors and its schedule as they were, and nothing on its history; no check of that
+/// probe goes to any pool until the pause the vendor asked for ends, at most 240 seconds later, while
+/// another probe's still do; a pause is never shortened; a check whose deadline passes during it ends
+/// EXPIRED without a try; and the pause is logged at INFO with the probe and the check.
+#[tokio::test]
+async fn a_rate_limit_pauses_its_probe_everywhere_without_spending_a_try() {
+    // the core serves on this test's one thread, so its log is caught here too
+    let logs = ace_testkit::LogCapture::this_thread();
+    let (core, catalog) = actions_core(&[&FLAKY_PROBE, &FAKE_PROBE]).await;
+    let db = core.test_db.db();
+    let root = plain_root(&core).await;
+    let first = queue_check(
+        &core,
+        &catalog,
+        "flaky_vendor",
+        root,
+        "<1@example.com>|bob@example.com",
+    )
+    .await;
+    let second = queue_check(
+        &core,
+        &catalog,
+        "flaky_vendor",
+        root,
+        "<2@example.com>|bob@example.com",
+    )
+    .await;
+    let other = queue_check(
+        &core,
+        &catalog,
+        "fake_vendor",
+        root,
+        "<3@example.com>|bob@example.com",
+    )
+    .await;
+    // a check with an error behind it, to show a rate limit leaves its streak and schedule alone
+    sqlx::query("UPDATE queue.actions SET error_streak = 2 WHERE id = $1")
+        .bind(first)
+        .execute(db.pool())
+        .await
+        .expect("updates");
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let other_pool = client.as_worker("w2");
+    let mut leased = Vec::new();
+    for pool in [&client, &other_pool] {
+        leased.push(
+            pool.lease_action(Duration::ZERO)
+                .await
+                .expect("leases")
+                .expect("a check")
+                .id,
+        );
+    }
+    assert_eq!(leased, [first, second]);
+    let run_after: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT run_after FROM queue.actions WHERE id = $1")
+            .bind(first)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads");
+
+    let ending = std::time::Instant::now();
+    client
+        .end_action(first, &check_end(rate_limited(1000.0)))
+        .await
+        .expect("ends");
+    assert_eq!(
+        action_state(&core, first).await,
+        ("NEW".to_owned(), None, 0)
+    );
+    let row: (
+        i32,
+        Option<chrono::DateTime<chrono::Utc>>,
+        chrono::DateTime<chrono::Utc>,
+        Option<String>,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT error_streak, updated_at, run_after, result_message, lease_owner IS NULL
+             FROM queue.actions WHERE id = $1",
+    )
+    .bind(first)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads");
+    assert_eq!(
+        row,
+        (
+            2,
+            None,
+            run_after,
+            Some("429 Too Many Requests".to_owned()),
+            true
+        )
+    );
+    assert_eq!(tries_on_history(&core, first).await, 0);
+    // the vendor's 1000 seconds, capped at 240 from the end, less the time since, which `since`
+    // measures from before it
+    let left: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM paused_until - now())::float8 FROM queue.action_pauses
+         WHERE kind = 'remediation_check' AND handler = 'flaky_vendor'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("a pause");
+    let since = ending.elapsed().as_secs_f64();
+    assert!(
+        left <= 240.0 && left >= 240.0 - since,
+        "{left}, {since} s since the end"
+    );
+    let pause = paused_until(&core, "flaky_vendor").await;
+
+    // another pool's try that was in flight is refused too, and its shorter pause leaves the longer one
+    other_pool
+        .end_action(second, &check_end(rate_limited(5.0)))
+        .await
+        .expect("ends");
+    assert_eq!(paused_until(&core, "flaky_vendor").await, pause);
+    assert_eq!(
+        action_state(&core, second).await,
+        ("NEW".to_owned(), None, 0)
+    );
+
+    // the other probe's check still goes out, and neither of the paused probe's does, to any pool
+    assert_eq!(
+        client
+            .lease_action(Duration::ZERO)
+            .await
+            .expect("leases")
+            .map(|a| a.id),
+        Some(other)
+    );
+    for pool in [&client, &other_pool] {
+        assert!(
+            pool.lease_action(Duration::ZERO)
+                .await
+                .expect("leases")
+                .is_none()
+        );
+    }
+
+    // a check whose deadline passed during the pause ends without a try
+    sqlx::query("UPDATE queue.actions SET deadline_at = now() - interval '1 second' WHERE id = $1")
+        .bind(second)
+        .execute(db.pool())
+        .await
+        .expect("updates");
+    assert!(
+        client
+            .lease_action(Duration::ZERO)
+            .await
+            .expect("leases")
+            .is_none()
+    );
+    assert_eq!(
+        action_state(&core, second).await,
+        ("COMPLETED".to_owned(), Some("EXPIRED".to_owned()), 0)
+    );
+
+    // once the pause is over the check goes out again, its tries as they were
+    sqlx::query("UPDATE queue.action_pauses SET paused_until = now() - interval '1 second'")
+        .execute(db.pool())
+        .await
+        .expect("updates");
+    let again = client
+        .lease_action(Duration::ZERO)
+        .await
+        .expect("leases")
+        .expect("the check");
+    assert_eq!((again.id, again.attempts), (first, 0));
+
+    // a pause that isn't one is refused, and the check stays leased, with the pause where it was
+    let pause = paused_until(&core, "flaky_vendor").await;
+    for seconds in [0.0, -1.0] {
+        assert!(
+            matches!(
+                client
+                    .end_action(first, &check_end(rate_limited(seconds)))
+                    .await,
+                Err(ace_pool::client::ClientError::Api { status: 400, .. })
+            ),
+            "{seconds}"
+        );
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT lease_owner FROM queue.actions WHERE id = $1")
+                .bind(first)
+                .fetch_one(db.pool())
+                .await
+                .expect("reads");
+        // the pool `test`'s worker w1
+        assert_eq!(owner.as_deref(), Some("test/w1"), "{seconds}");
+        assert_eq!(
+            paused_until(&core, "flaky_vendor").await,
+            pause,
+            "{seconds}"
+        );
+    }
+
+    let text = logs.text();
+    let paused = text
+        .lines()
+        .find(|line| line.contains("rate limit") && line.contains(&format!("action={first}")))
+        .unwrap_or_else(|| panic!("no pause logged: {text}"));
+    assert!(
+        paused.contains("INFO") && paused.contains("handler=flaky_vendor"),
+        "{paused}"
+    );
+    // the in-flight try that didn't move the pause doesn't log one
+    assert!(
+        !text
+            .lines()
+            .any(|line| line.contains("rate limit") && line.contains(&format!("action={second}"))),
+        "{text}"
     );
 }
 
@@ -6253,8 +6753,9 @@ async fn a_module_s_answer_leaves_a_check_a_pool_holds() {
 
 /// A `remediation-check` is refused, failing the task with nothing written, from a module that
 /// doesn't declare it (403), with a body that doesn't read (400), naming a probe the core hasn't or a
-/// handler that isn't a probe (403), with a context past its bound (403), asking twice for one probe
-/// (403), or beside a write that can't come with a delay (403).
+/// handler that isn't a probe (403), with a context past its bound (403), with a rate limit that
+/// pauses 0 seconds or less (403), asking twice for one probe (403), or beside a write that can't come
+/// with a delay (403).
 #[tokio::test]
 async fn a_remediation_check_is_refused_as_the_contract_says() {
     let core = check_core().await;
@@ -6305,6 +6806,22 @@ async fn a_remediation_check_is_refused_as_the_contract_says() {
             skip(vec![probe(
                 serde_json::json!({"probe": "fake_vendor", "context": {"big": big}}),
             )]),
+            403,
+        ),
+        (
+            "test_remediation_check",
+            skip(vec![probe(serde_json::json!({
+                "probe": "fake_vendor",
+                "outcome": {"outcome": "rate_limited", "seconds": 0},
+            }))]),
+            403,
+        ),
+        (
+            "test_remediation_check",
+            skip(vec![probe(serde_json::json!({
+                "probe": "fake_vendor",
+                "outcome": {"outcome": "rate_limited", "seconds": -1.5},
+            }))]),
             403,
         ),
         (

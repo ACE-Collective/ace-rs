@@ -492,6 +492,15 @@ fn remediation_check(
             ace_sdk::actions::MAX_EVENTS
         )));
     }
+    // refused here, so the module's task fails with the reason, and not later in the end's transaction,
+    // where the core's own check would fail the end as an internal error and lose the task's writes
+    if let Some(ProbeOutcome::RateLimited { seconds, .. }) = &request.outcome
+        && !(seconds.is_finite() && *seconds > 0.0)
+    {
+        return Err(WriteFailure::Forbidden(format!(
+            "remediation-check's rate limit pauses {seconds} seconds; a pause is more than 0"
+        )));
+    }
     Ok(Checked::RemediationCheck {
         probe: spec.name,
         context,

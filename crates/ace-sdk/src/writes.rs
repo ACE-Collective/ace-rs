@@ -193,8 +193,11 @@ pub struct CheckRequest {
     /// frozen on the check when it's queued (ace3's `context_json`). A pending check keeps its own.
     #[serde(default)]
     pub context: Option<serde_json::Map<String, Value>>,
-    /// The module's own answer, recorded as one try of the check, as ace3's `persist_probe_outcome`
-    /// after the module ran the probe itself. None to queue the check only.
+    /// The module's own answer, recorded by the rules of a pool's try, as ace3's `persist_probe_outcome`
+    /// after the module ran the probe itself: a transient error adds to the check's errors in a row,
+    /// and a rate limit pauses the probe, neither of them a try. On a rate limit ace3's module path only
+    /// releases the check; ace-rs also pauses the probe, because a vendor's limit covers the probe's
+    /// calls from every pool. A rate limit's pause is more than 0 seconds. None to queue the check only.
     #[serde(default)]
     pub outcome: Option<crate::actions::ProbeOutcome>,
 }

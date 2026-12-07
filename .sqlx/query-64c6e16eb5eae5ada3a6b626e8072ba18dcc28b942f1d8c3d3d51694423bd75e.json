@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT kind::text AS \"kind!\", handler, attempts, max_attempts\n               FROM queue.actions WHERE id = $1 AND lease_owner = $2 FOR UPDATE",
+  "query": "SELECT kind::text AS \"kind!\", handler, attempts, error_streak, max_attempts\n               FROM queue.actions WHERE id = $1 AND lease_owner = $2 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -33,6 +33,17 @@
       },
       {
         "ordinal": 3,
+        "name": "error_streak",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "error_streak"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "max_attempts",
         "type_info": "Int4",
         "origin": {
@@ -53,8 +64,9 @@
       null,
       false,
       false,
+      false,
       true
     ]
   },
-  "hash": "8d337d2adf433fc3ce0f8813f45d42c4f740e99130af217dc7b1751ded18103b"
+  "hash": "64c6e16eb5eae5ada3a6b626e8072ba18dcc28b942f1d8c3d3d51694423bd75e"
 }

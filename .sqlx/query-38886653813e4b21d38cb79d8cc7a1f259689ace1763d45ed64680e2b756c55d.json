@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE queue.actions\n                 SET lease_owner = NULL, lease_expires_at = NULL, result_message = $2\n                 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "38886653813e4b21d38cb79d8cc7a1f259689ace1763d45ed64680e2b756c55d"
+}

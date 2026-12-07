@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO queue.action_pauses (kind, handler, paused_until)\n         VALUES ($1::text::queue.action_kind, $2, now() + make_interval(secs => $3))\n         ON CONFLICT (kind, handler) DO UPDATE SET paused_until = EXCLUDED.paused_until\n             WHERE queue.action_pauses.paused_until < EXCLUDED.paused_until\n         RETURNING paused_until",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "paused_until",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "queue.action_pauses",
+            "name": "paused_until"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f40944496582296c15fdb287d0ef21b656b15eb81defa49cc8e7f89ecdbb11fb"
+}

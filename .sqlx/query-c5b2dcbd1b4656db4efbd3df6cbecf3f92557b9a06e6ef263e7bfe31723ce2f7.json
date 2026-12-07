@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT a.id, a.kind::text AS \"kind!\", a.handler, a.observable_type, a.observable_value,\n                      a.attempts, a.max_attempts, a.deadline_at, a.action, a.restore_key, a.context,\n                      (a.deadline_at IS NOT NULL AND a.deadline_at <= now()) AS \"expired!\"\n               FROM queue.actions a\n               WHERE a.status <> 'COMPLETED' AND a.lease_owner IS NULL AND a.run_after <= now()\n                 AND EXISTS (SELECT FROM unnest($1::text[], $2::text[]) h(k, n)\n                             WHERE h.k = a.kind::text AND h.n = a.handler)\n               ORDER BY a.run_after, a.id\n               FOR UPDATE SKIP LOCKED\n               LIMIT 1",
+  "query": "SELECT a.id, a.kind::text AS \"kind!\", a.handler, a.observable_type, a.observable_value,\n                      a.attempts, a.max_attempts, a.deadline_at, a.action, a.restore_key, a.context,\n                      (a.deadline_at IS NOT NULL AND a.deadline_at <= now()) AS \"expired!\"\n               FROM queue.actions a\n               WHERE a.status <> 'COMPLETED' AND a.lease_owner IS NULL AND a.run_after <= now()\n                 AND EXISTS (SELECT FROM unnest($1::text[], $2::text[]) h(k, n)\n                             WHERE h.k = a.kind::text AND h.n = a.handler)\n                 AND (a.deadline_at <= now()\n                      OR NOT EXISTS (SELECT FROM queue.action_pauses p\n                                     WHERE p.kind = a.kind AND p.handler = a.handler\n                                       AND p.paused_until > now()))\n               ORDER BY a.run_after, a.id\n               FOR UPDATE SKIP LOCKED\n               LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -147,5 +147,5 @@
       null
     ]
   },
-  "hash": "6b9e457549b55ec3eb25c79c4d972093bc82c35fd95ee9787e8770f20807264c"
+  "hash": "c5b2dcbd1b4656db4efbd3df6cbecf3f92557b9a06e6ef263e7bfe31723ce2f7"
 }

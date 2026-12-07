@@ -71,13 +71,16 @@ impl std::fmt::Display for ActionKind {
 
 /// How often an action is tried, and for how long. A try that asks to be tried again waits
 /// `min(max_delay, initial_delay * 2^attempts)` (ace3's `calculate_backoff_delay`), counting the
-/// tries before it.
+/// tries before it. A remediation check counts only the tries its vendor answered: a transient error
+/// waits `min(max_delay, initial_delay * 2^(errors in a row - 1))` instead, and `max_attempts` errors
+/// in a row end the check (ace3 29d57ba6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retry {
     pub initial_delay_seconds: u32,
     pub max_delay_seconds: u32,
     /// The most tries, None for no limit, as ace3's remediation, which tries a delayed one again
-    /// every `delay_time_seconds` until it ends.
+    /// every `delay_time_seconds` until it ends. For a check, the most answered tries before it ends
+    /// `EXPIRED`, and the most transient errors in a row before it ends `ERROR`.
     pub max_attempts: Option<u32>,
     /// How long after it's queued an action may still run. Past it, the core ends it without
     /// running it: a remediation check as `EXPIRED`, a file collection as `FAILED`.
@@ -490,7 +493,7 @@ pub struct RemediationEvent {
     pub metadata: serde_json::Map<String, Value>,
 }
 
-/// How one try of a probe went: ace3's `ProbeOutcome`, one of its five shapes.
+/// How one try of a probe went: ace3's `ProbeOutcome`, one of its six shapes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProbeOutcome {
@@ -510,7 +513,10 @@ pub enum ProbeOutcome {
         #[serde(default)]
         message: Option<String>,
     },
-    /// Asking failed in a way that may pass: ask again later, until the tries run out (`ERROR`).
+    /// Asking failed in a way that may pass: ask again later. The vendor didn't answer, so it isn't
+    /// one of the check's tries and doesn't move it along its backoff: it's asked again after the
+    /// initial delay, doubling with each error in a row, and `max_attempts` errors in a row end it
+    /// `ERROR` (ace3's `error_streak`).
     TransientError {
         error: String,
         #[serde(default)]
@@ -519,6 +525,15 @@ pub enum ProbeOutcome {
     /// Asking can't work: the check ends `ERROR` now.
     PermanentError {
         error: String,
+        #[serde(default)]
+        message: Option<String>,
+    },
+    /// The vendor refused the call for its rate limit and asked for `seconds` before the next one (its
+    /// `Retry-After`): ace3's `rate_limited_seconds`. The vendor never looked at the target, so it isn't
+    /// a try: the check goes back to the queue with its tries and backoff as they were, and no check of
+    /// this probe goes to any pool until the pause ends, at most 240 seconds later. More than 0.
+    RateLimited {
+        seconds: f64,
         #[serde(default)]
         message: Option<String>,
     },
@@ -537,7 +552,8 @@ pub struct LeasedAction {
     pub handler: String,
     pub observable_type: String,
     pub observable_value: String,
-    /// The tries before this one.
+    /// The tries before this one. A remediation check's count only those its vendor answered, and
+    /// not its transient errors or rate limits.
     pub attempts: u32,
     pub max_attempts: Option<u32>,
     pub deadline: Option<DateTime<Utc>>,
