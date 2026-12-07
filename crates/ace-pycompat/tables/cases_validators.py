@@ -1,4 +1,5 @@
-# Cases for validators.url (simple_host False and True), validators.email and validators.domain.
+# Cases for validators.url (simple_host False and True), validators.email and validators.domain
+# (as given and with rfc_2782=True).
 # Output: tests/data/validators.json.
 
 import validators
@@ -45,7 +46,10 @@ def random_email():
 
 cases = ["", " ", "http://example.com", "http://example.com\n", "http://a.b/c?d=e#f", "file:///etc/passwd",
          "file://localhost/x", "http://", "http://[::1", "a@b.com", "a@b.com\n", "a@b", "@b.com", "a@", "example.com",
-         "example.com.", "example.com\n", "a.b", "-a.com", "a-.com", "1.com", "a.1", "a.b1", "a.b-"]
+         "example.com.", "example.com\n", "a.b", "-a.com", "a-.com", "1.com", "a.1", "a.b1", "a.b-",
+         "vpn_portal.example.com", "_dmarc.example.com", "selector1._domainkey.example.com", "_ldap._tcp.example.com",
+         "_.example.com", "a_.example.com", "_a_.example.com", "a__b.example.com", "example.c_m", "example._com",
+         "example.com_", "_example.com", "_" + "a" * 62 + ".com", "_" + "a" * 63 + ".com", "b\u00fccher_x.de"]
 HEAD = len(cases)
 while len(cases) < 4000:
     cases.append(random_url())
@@ -61,5 +65,6 @@ while len(cases) < 13000:
 out = []
 for s in cases:
     out.append({"s": s, "url": bool(validators.url(s)), "url_simple": bool(validators.url(s, simple_host=True)),
-                "email": bool(validators.email(s)), "domain": bool(validators.domain(s))})
+                "email": bool(validators.email(s)), "domain": bool(validators.domain(s)),
+                "domain_rfc_2782": bool(validators.domain(s, rfc_2782=True))})
 dump(sample(out, HEAD))

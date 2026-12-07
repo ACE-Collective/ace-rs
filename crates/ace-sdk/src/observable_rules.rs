@@ -41,8 +41,9 @@ pub fn new(kind: ObservableKind, value: &str) -> Option<NewObservable> {
 pub fn class_value(kind: ObservableKind, value: &str) -> Result<Cow<'_, str>, &'static str> {
     let stripped = || Cow::Borrowed(pystr::strip(value));
     match kind.as_str() {
-        // FQDNObservable: validators.domain on the value as given, then stripped
-        "fqdn" => ace_pycompat::validators::domain(value)
+        // FQDNObservable: validators.domain(rfc_2782=True) on the value as given, then stripped.
+        // ace3 allows underscores for names like _dmarc.example.com and vpn_portal.example.com.
+        "fqdn" => ace_pycompat::validators::domain_rfc_2782(value)
             .then(stripped)
             .ok_or("not a valid fqdn"),
         // IPObservable and its subclass EmailFirstHopIPObservable
@@ -266,6 +267,29 @@ mod tests {
         ("fqdn", "@x.com", None),
         ("fqdn", "example.com\n", None),
         ("fqdn", "xn--mnchen-3ya.de", Some("xn--mnchen-3ya.de")),
+        // ace3's test_fqdn_observable: an underscore is allowed in every label but the TLD
+        (
+            "fqdn",
+            "vpn_portal.example.com",
+            Some("vpn_portal.example.com"),
+        ),
+        ("fqdn", "_dmarc.example.com", Some("_dmarc.example.com")),
+        (
+            "fqdn",
+            "selector1._domainkey.example.com",
+            Some("selector1._domainkey.example.com"),
+        ),
+        (
+            "fqdn",
+            "_ldap._tcp.example.com",
+            Some("_ldap._tcp.example.com"),
+        ),
+        ("fqdn", "example.c_m", None),
+        ("fqdn", "not a domain", None),
+        ("fqdn", "localhost", None),
+        ("fqdn", "https://example.com", None),
+        ("fqdn", "", None),
+        ("fqdn", "a__b.example.com", None),
         ("ip", "10.0.0.1 ", Some("10.0.0.1")),
         ("ip", "10.0.0", None),
         ("ip", " ::1 ", Some("::1")),

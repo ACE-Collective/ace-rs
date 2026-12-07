@@ -313,6 +313,33 @@ fn a_command_line_writes_at_most_500_payload_files() {
     );
 }
 
+/// ace3's test_underscore_in_hostname: a URL whose host has an underscore adds its fqdn.
+#[test]
+fn a_url_with_an_underscore_in_its_host_adds_the_fqdn() {
+    let harness = Harness::<ParseUrlAnalyzer>::new().expect("harness");
+    let outcome = harness
+        .run_parser(harness.observable(ObservableKind::Url, "https://vpn_portal.example.com/login"))
+        .expect("runs");
+    let Outcome::Done(result) = outcome else {
+        panic!("a result");
+    };
+    assert_eq!(result.details.scheme.as_deref(), Some("https"));
+    assert_eq!(
+        result.details.netloc.as_deref(),
+        Some("vpn_portal.example.com")
+    );
+    let fqdns: Vec<_> = result
+        .observables
+        .iter()
+        .filter(|o| o.kind == ObservableKind::Fqdn)
+        .collect();
+    assert_eq!(
+        fqdns.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(),
+        ["vpn_portal.example.com"]
+    );
+    assert_eq!(fqdns[0].tags, ["domain_in_url"]);
+}
+
 /// Only a Proofpoint URL has urlfinderlib describe text, so only its task loads libmagic, and
 /// then over the database's mapping: no task reads the database, and with it missing a Proofpoint
 /// URL fails, naming it, where any other URL is analyzed.

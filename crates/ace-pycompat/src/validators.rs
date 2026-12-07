@@ -140,6 +140,16 @@ pub fn ipv6(value: &str) -> bool {
 
 /// `validators.domain(value)`.
 pub fn domain(value: &str) -> bool {
+    domain_with(value, false)
+}
+
+/// `validators.domain(value, rfc_2782=True)`: an underscore may also begin, end or be inside every
+/// label but the TLD, as in a service record's `_ldap._tcp.example.com`. Two in a row still fail.
+pub fn domain_rfc_2782(value: &str) -> bool {
+    domain_with(value, true)
+}
+
+fn domain_with(value: &str, rfc_2782: bool) -> bool {
     if value.is_empty() {
         return false;
     }
@@ -152,14 +162,16 @@ pub fn domain(value: &str) -> bool {
     if value.contains(is_space) || value.contains("__") {
         return false;
     }
-    domain_regex(&encoded)
+    domain_regex(&encoded, rfc_2782)
 }
 
-/// `^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z]$` with
-/// re.IGNORECASE, on the ASCII the idna codec gives.
-fn domain_regex(encoded: &str) -> bool {
+/// `^(?:[a-z0-9_](?:[a-z0-9-_]{0,61}[a-z0-9_])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z]$` with
+/// re.IGNORECASE, on the ASCII the idna codec gives; the underscores only with `rfc_2782`.
+fn domain_regex(encoded: &str, rfc_2782: bool) -> bool {
     let alnum = |b: u8| b.is_ascii_alphanumeric();
     let hyphen = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+    let label_end = |b: u8| alnum(b) || (rfc_2782 && b == b'_');
+    let label_inner = |b: u8| hyphen(b) || (rfc_2782 && b == b'_');
     ends(encoded).any(|body| {
         let labels: Vec<&[u8]> = body.as_bytes().split(|&b| b == b'.').collect();
         let Some((last, rest)) = labels.split_last() else {
@@ -168,9 +180,9 @@ fn domain_regex(encoded: &str) -> bool {
         !rest.is_empty()
             && rest.iter().all(|l| {
                 (1..=63).contains(&l.len())
-                    && alnum(l[0])
-                    && alnum(l[l.len() - 1])
-                    && l.iter().all(|&b| hyphen(b))
+                    && label_end(l[0])
+                    && label_end(l[l.len() - 1])
+                    && l.iter().all(|&b| label_inner(b))
             })
             && (2..=63).contains(&last.len())
             && alnum(last[0])
@@ -320,6 +332,7 @@ mod tests {
                 "url_simple": url(x, true),
                 "email": email(x),
                 "domain": domain(x),
+                "domain_rfc_2782": domain_rfc_2782(x),
             });
             m.check(x, &got, case);
         }
