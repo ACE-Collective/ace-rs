@@ -1060,6 +1060,28 @@ impl Coverage {
         self.state() != CoverageState::None
     }
 
+    /// ACE is still removing one of the targets, which splits `Pending` into remediating and watching.
+    fn removal_in_flight(&self) -> bool {
+        self.counted().any(|t| t.remediating)
+    }
+
+    /// The alert's value of the alert list's Remediation filter (PLAN.md 5.16), one of
+    /// `filters::REMEDIATION_STATES`: ace3's `RemediationCoverage.filter_value`. The filter reads it from
+    /// `analysis.remediation_states`, the same rule in SQL (migration 0100), and a test holds the two to
+    /// agree on every case.
+    pub fn filter_value(&self) -> &'static str {
+        match self.state() {
+            CoverageState::None => "none",
+            CoverageState::Failed => "failed",
+            CoverageState::NotFound => "not_in_mailbox",
+            CoverageState::Remediated => "remediated",
+            CoverageState::Partial => "partial",
+            CoverageState::Pending if self.removal_in_flight() => "remediating",
+            CoverageState::Pending => "watching",
+            CoverageState::Unremediated => "not_remediated",
+        }
+    }
+
     /// ace3's `status_label`: the state and the counts, such as `remediated 3/3`.
     pub fn status_label(&self) -> String {
         let state = self.state();
@@ -1069,7 +1091,7 @@ impl Coverage {
         let prefix = match state {
             CoverageState::Remediated | CoverageState::Partial => "remediated",
             CoverageState::Failed => "remediation failed",
-            CoverageState::Pending if self.counted().any(|t| t.remediating) => "remediating",
+            CoverageState::Pending if self.removal_in_flight() => "remediating",
             CoverageState::Pending => "watching",
             CoverageState::Unremediated => "not remediated",
             CoverageState::NotFound | CoverageState::None => "",
@@ -1223,12 +1245,17 @@ pub(crate) async fn coverage_in(
 
 /// ace3's `assemble_coverage` for one alert: its `email_delivery` values, ACE's remediations of each target
 /// oldest first, the alert's checks, and the journal's reason for each target its delivery tag names.
+///
+/// A target only a check names, a value the alert has no observable for, never takes ACE's rows: ace3's
+/// filter's rule (PLAN.md 5.16). ace3's column gives it the rows of whichever alert on the same page has
+/// the value, so its state would hang on what else the page lists.
 pub fn assemble_coverage(
     values: BTreeSet<String>,
     ace_rows: &BTreeMap<String, Vec<CoverageRemediation>>,
     checks: &[CoverageCheck],
     undelivered: BTreeMap<String, DeliveryReason>,
 ) -> Coverage {
+    let mapped = values.clone();
     let mut targets: BTreeMap<String, TargetCoverage> = values
         .into_iter()
         .map(|value| {
@@ -1252,7 +1279,10 @@ pub fn assemble_coverage(
         apply_check(target, check);
     }
     for (value, target) in &mut targets {
-        let latest = ace_rows.get(value).and_then(|rows| rows.last());
+        let latest = ace_rows
+            .get(value)
+            .filter(|_| mapped.contains(value))
+            .and_then(|rows| rows.last());
         if let Some(latest) = latest {
             apply_ace_row(target, latest);
         }

@@ -818,7 +818,7 @@ pub(crate) struct DispositionedBody {
         (status = 200, description = "A page of alerts", body = AlertPageBody),
         (status = 400, description = "A filter, order, timezone or limit that isn't one, a cursor of another order or that names no alert, or filters that took too long", body = ErrorBody),
         (status = 401, description = "No credential, or one that isn't valid", body = ErrorBody),
-        (status = 403, description = "The actor doesn't hold alert:read", body = ErrorBody),
+        (status = 403, description = "The actor doesn't hold alert:read, or filters by Remediation without remediation:read", body = ErrorBody),
     )
 )]
 pub(crate) async fn list(
@@ -889,7 +889,7 @@ async fn export_alerts(
         (status = 200, description = "The alerts", content_type = "text/csv", body = String),
         (status = 400, description = "A filter, order or timezone that isn't one, or filters that took too long", body = ErrorBody),
         (status = 401, description = "No credential, or one that isn't valid", body = ErrorBody),
-        (status = 403, description = "The actor doesn't hold alert:read", body = ErrorBody),
+        (status = 403, description = "The actor doesn't hold alert:read, or filters by Remediation without remediation:read", body = ErrorBody),
         (status = 413, description = "More alerts than an export holds", body = ErrorBody),
     )
 )]
@@ -912,7 +912,7 @@ pub(crate) async fn export_csv(
         (status = 200, description = "The alerts", content_type = "application/x-ndjson", body = String),
         (status = 400, description = "A filter, order or timezone that isn't one, or filters that took too long", body = ErrorBody),
         (status = 401, description = "No credential, or one that isn't valid", body = ErrorBody),
-        (status = 403, description = "The actor doesn't hold alert:read", body = ErrorBody),
+        (status = 403, description = "The actor doesn't hold alert:read, or filters by Remediation without remediation:read", body = ErrorBody),
         (status = 413, description = "More alerts than an export holds", body = ErrorBody),
     )
 )]

@@ -595,7 +595,7 @@
             }
           },
           "403": {
-            "description": "The key doesn't hold ai:search",
+            "description": "The key doesn't hold ai:search, or the search filters by Remediation, which this API can't read",
             "content": {
               "application/json": {
                 "schema": {
@@ -706,7 +706,7 @@
             }
           },
           "403": {
-            "description": "The key doesn't hold ai:search",
+            "description": "The key doesn't hold ai:search, or the search filters by Remediation, which this API can't read",
             "content": {
               "application/json": {
                 "schema": {

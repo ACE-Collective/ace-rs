@@ -73,6 +73,25 @@ pub const USER: &str = "$USER";
 /// The observable filter's type that matches any type.
 pub const ANY_TYPE: &str = "Any";
 
+/// The Remediation filter's source that counts every remediator and probe, as the alert list's
+/// Remediation column does (PLAN.md 5.16): ace3's `REMEDIATION_SOURCE_ANY`. Any other source is one
+/// remediator's or probe's name, and the state is then read from its rows alone.
+pub const ANY_SOURCE: &str = "Any";
+
+/// The Remediation filter's states, the ones the Remediation column shows
+/// (`ace_service::Coverage::filter_value`): ace3's `ALERT_REMEDIATION_FILTER_OPTIONS`. Saved filters
+/// and share links hold them, so a state is never renamed.
+pub const REMEDIATION_STATES: &[&str] = &[
+    "remediated",
+    "partial",
+    "failed",
+    "remediating",
+    "watching",
+    "not_remediated",
+    "not_in_mailbox",
+    "none",
+];
+
 /// A screen whose list has filters, saved filters and share links: ace3's `FilterScreen`, all eleven.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FilterScreen {
@@ -263,6 +282,15 @@ const ALERT_FILTERS: &[FilterSpec] = &[
         FilterKind::Multi,
         &[],
         "a queue, or $USER_QUEUE for yours",
+    ),
+    // PLAN.md 5.16: ace3's since b8b921e7, a [source, state] pair (`remediation_pair`)
+    spec(
+        "Remediation",
+        "remediation",
+        FilterKind::Pair,
+        REMEDIATION_STATES,
+        "a source, Any or a remediator's or probe's name, and a state: remediated, partial, failed, \
+         remediating, watching, not_remediated, not_in_mailbox or none",
     ),
     spec(
         "Tag",
@@ -1249,12 +1277,15 @@ fn canonical(
     let name = spec.name;
     let text = match (spec.kind, value) {
         (FilterKind::Pair, FilterValue::Pair(kind, value)) => {
-            let pair = if spec.slug == "observable_pattern" {
-                pattern_pair(kind, value)
-            } else {
-                observable_pair(kind, value)
+            let pair = match spec.slug {
+                "observable_pattern" => pattern_pair(kind, value),
+                "remediation" => remediation_pair(kind, value),
+                _ => observable_pair(kind, value),
             };
             return pair.map(|(kind, value)| FilterValue::Pair(kind, value));
+        }
+        (FilterKind::Pair, FilterValue::Text(_)) if spec.slug == "remediation" => {
+            return Err(invalid(format!("a {name} value is a [source, state] pair")));
         }
         (FilterKind::Pair, FilterValue::Text(_)) => {
             return Err(invalid(format!("an {name} value is a [type, value] pair")));
@@ -1559,6 +1590,34 @@ fn pattern_pair(kind: &str, pattern: &str) -> Result<(String, String), ServiceEr
     Ok((kind.to_owned(), pattern))
 }
 
+/// A Remediation filter's pair, ace3's `normalize_alert_remediation_value`: a source, trimmed, with `Any`
+/// in any case as `Any`, and a state, lowercased, one of `REMEDIATION_STATES`. Any other source is kept
+/// as it is, as in ace3, so one no longer configured still finds its old rows.
+fn remediation_pair(source: &str, state: &str) -> Result<(String, String), ServiceError> {
+    let source = source.trim();
+    if source.is_empty() {
+        return Err(invalid(format!(
+            "a Remediation value names a source: {ANY_SOURCE} for every remediator and probe"
+        )));
+    }
+    let lowered = state.trim().to_lowercase();
+    let state = REMEDIATION_STATES
+        .iter()
+        .find(|known| **known == lowered)
+        .ok_or_else(|| {
+            invalid(format!(
+                "Remediation: {state:?} isn't one of {}",
+                REMEDIATION_STATES.join(", ")
+            ))
+        })?;
+    let source = if source.eq_ignore_ascii_case(ANY_SOURCE) {
+        ANY_SOURCE
+    } else {
+        source
+    };
+    Ok((source.to_owned(), (*state).to_owned()))
+}
+
 /// The three characters that are structural inside a share link's value are percent-encoded, as Python's
 /// `quote(safe="")` does: everything but ASCII letters, digits and `-._~`.
 fn quote(text: &str) -> String {
@@ -1836,6 +1895,19 @@ impl Resolved {
                     FilterValue::Text(_) => None,
                 })
                 .collect()
+        })
+    }
+
+    /// The Remediation filter's (source, state) pairs.
+    pub(crate) fn remediations(&self, inverted: bool) -> Pairs {
+        self.values("remediation", inverted).map(|values| {
+            values
+                .iter()
+                .filter_map(|value| match value {
+                    FilterValue::Pair(source, state) => Some((source.clone(), state.clone())),
+                    FilterValue::Text(_) => None,
+                })
+                .unzip()
         })
     }
 

@@ -377,7 +377,7 @@ impl From<SearchResponse> for AlertSearchBody {
         (status = 200, description = "A page of the alerts found, or the query's errors with nothing searched", body = AlertSearchBody),
         (status = 400, description = "Neither a query nor a filter, a filter, lane, timezone, limit or offset that isn't one, a body that isn't one, or filters that took too long", body = ErrorBody),
         (status = 401, description = "No credential, or one that isn't valid", body = ErrorBody),
-        (status = 403, description = "The actor doesn't hold alert:read, or a session's request came from another site", body = ErrorBody),
+        (status = 403, description = "The actor doesn't hold alert:read, filters by Remediation without remediation:read, or a session's request came from another site", body = ErrorBody),
         (status = 413, description = "The body is too large", body = ErrorBody),
     )
 )]
@@ -405,7 +405,7 @@ pub(crate) async fn alerts(
         (status = 200, description = "A page of the alerts most like it, itself left out", body = AlertSearchBody),
         (status = 400, description = "A filter, timezone or limit that isn't one, a body that isn't one, or filters that took too long", body = ErrorBody),
         (status = 401, description = "No credential, or one that isn't valid", body = ErrorBody),
-        (status = 403, description = "The actor doesn't hold alert:read, or a session's request came from another site", body = ErrorBody),
+        (status = 403, description = "The actor doesn't hold alert:read, filters by Remediation without remediation:read, or a session's request came from another site", body = ErrorBody),
         (status = 404, description = "No alert with that id", body = ErrorBody),
         (status = 413, description = "The body is too large", body = ErrorBody),
     )

@@ -8,6 +8,8 @@
 //! ipv4:10.20.30.40                 an observable, by its type
 //! observable:url:https://evil.com  the explicit form, for a value with colons in it
 //! observable_pattern:fqdn:*.evil.com  a value with * at its start or end (any: for any type)
+//! remediation:failed               the Remediation column's state (remediation:<source>:<state> for one
+//!                                  remediator or probe)
 //! uuid:1f2e3d4c-…                  an alert's id, or its first eight characters or more
 //! queue:default                    a narrowing filter
 //! disposition:DELIVERY,IGNORE      one term, values ORed
@@ -359,10 +361,27 @@ pub fn parse(query: &str) -> ParsedQuery {
                         }
                         Some(pairs)
                     }
+                    // `remediation:<state>` for every source, or `remediation:<source>:<state>` for
+                    // one, split at the last colon, since a state has none: ace3's `_remediation_term`
+                    Field::Filter(spec) if spec.slug == "remediation" => Some(
+                        values
+                            .iter()
+                            .map(|value| match value.rsplit_once(':') {
+                                Some((source, state)) => {
+                                    FilterValue::Pair(source.to_owned(), state.to_owned())
+                                }
+                                None => {
+                                    FilterValue::Pair(filters::ANY_SOURCE.to_owned(), value.clone())
+                                }
+                            })
+                            .collect(),
+                    ),
                     _ => None,
                 };
                 let (name, values) = match (&field, pairs) {
-                    (Field::Filter(spec), Some(pairs)) if spec.slug == "observable_pattern" => {
+                    (Field::Filter(spec), Some(pairs))
+                        if matches!(spec.slug, "observable_pattern" | "remediation") =>
+                    {
                         (spec.name, pairs)
                     }
                     (_, Some(pairs)) => ("Observable", pairs),

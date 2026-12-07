@@ -248,10 +248,9 @@ pub struct ManageColumn {
     pub required: bool,
 }
 
-/// The alert list's columns in their default order: ace3's, but `remediation`, which comes with what it
-/// shows. `queue` and `owner` are where ace3 has them, after the alert and before the disposition (PLAN.md
-/// 7.13 and 7.17). `status` is the analysis state, as ace3's shows whether an alert is still being
-/// analyzed.
+/// The alert list's columns in their default order, ace3's. `remediation` (PLAN.md 5.16), `queue` and
+/// `owner` are where ace3 has them, after the alert and before the disposition (PLAN.md 7.13 and 7.17).
+/// `status` is the analysis state, as ace3's shows whether an alert is still being analyzed.
 pub const MANAGE_COLUMNS: &[ManageColumn] = &[
     ManageColumn {
         id: "date",
@@ -264,6 +263,14 @@ pub const MANAGE_COLUMNS: &[ManageColumn] = &[
         label: "Alert",
         sort: Some(crate::AlertSort::Description),
         required: true,
+    },
+    // the alert's email remediation coverage, ace3's: read for the page by the GUI, which needs
+    // `remediation:read` for it
+    ManageColumn {
+        id: "remediation",
+        label: "Remediation",
+        sort: None,
+        required: false,
     },
     ManageColumn {
         id: "queue",

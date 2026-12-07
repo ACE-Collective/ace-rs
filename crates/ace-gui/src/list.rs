@@ -118,8 +118,15 @@
 //! draw it above the table.
 //!
 //! ace3's search box is the form above the filters, which asks `crate::search`'s page with the list's
-//! filters (PLAN.md 7.11). What ace3's page has that this leaves out: the remediation column and the
-//! queue-mix warning, the tag badges and comments under a title, and the favicon dot.
+//! filters (PLAN.md 7.11). What ace3's page has that this leaves out: the queue-mix warning and the
+//! favicon dot.
+//!
+//! The Remediation column and filter are ace3's (PLAN.md 5.16). The column is each alert's email
+//! remediation coverage, `Coverage::status_label` with a line per email in its title, read for the
+//! whole page at once by `Service::remediation_coverage` and drawn by the page and its refresh in the
+//! event page's badges (`with_remediation`); like those badges it needs `remediation:read`, and a viewer
+//! without it sees the column empty. The filter is a [source, state] pair, which the editor takes as
+//! the type (the source, `Any` when left empty) and the value (the state, which it suggests).
 
 use std::collections::HashMap;
 
@@ -141,7 +148,7 @@ use chrono_tz::Tz;
 use uuid::Uuid;
 
 use crate::Gui;
-use crate::session::{Failure, SignedIn, local_path, render, see_other};
+use crate::session::{Failure, SignedIn, holds, local_path, render, see_other};
 use crate::templates::Layout;
 
 /// A page's alerts when the URL doesn't say, ace3's `page_size`.
@@ -487,7 +494,7 @@ pub struct Mark {
     pub text: String,
     /// `svs-status` or `tag`: its look.
     pub class: &'static str,
-    pub title: Option<&'static str>,
+    pub title: Option<String>,
     /// Where it leads: the test run an SVS status names.
     pub href: Option<String>,
 }
@@ -500,7 +507,7 @@ fn marks(alert: &AlertSummary) -> Vec<Mark> {
         marks.push(Mark {
             text: svs.status.as_str().to_owned(),
             class: "svs-status",
-            title: Some(crate::svs_alert::status_meaning(svs.status)),
+            title: Some(crate::svs_alert::status_meaning(svs.status).to_owned()),
             href: svs.runs.first().map(|run| crate::svs::run_href(*run)),
         });
     }
@@ -653,6 +660,8 @@ pub struct ListView {
     pub dispositions: Vec<String>,
     /// The filter editor's suggested dispositions: every one the site has, in order.
     pub filter_dispositions: Vec<String>,
+    /// The Remediation filter's states, which the editor suggests too (PLAN.md 5.16).
+    pub remediation_states: &'static [&'static str],
     /// Who Assign offers (PLAN.md 7.17): the enabled users, for a viewer with `alert:write`.
     pub owners: Vec<OwnerOption>,
     /// Whether the viewer may take and assign alerts: `alert:write`.
@@ -803,6 +812,17 @@ fn row(
                 comments: Vec::new(),
                 more_comments: Vec::new(),
             },
+            // filled for the page by `with_remediation`, for a viewer who reads remediations
+            "remediation" => Cell {
+                id: "remediation",
+                text: String::new(),
+                badge: None,
+                title: None,
+                href: None,
+                marks: Vec::new(),
+                comments: Vec::new(),
+                more_comments: Vec::new(),
+            },
             _ => Cell {
                 id: "status",
                 text: status(alert.analysis).to_owned(),
@@ -878,6 +898,62 @@ pub fn alert_list(
         ids: serde_json::to_string(&ids).expect("ids are JSON"),
         refused: None,
         panel: None,
+    }
+}
+
+/// The Remediation cells of a list (PLAN.md 5.16): each alert's coverage as ace3's column shows it, its
+/// state and counts (`Coverage::status_label`), with a line per email in its title, in the badge of
+/// its state that the event page's alerts have. An alert with none has an empty cell.
+pub fn with_remediation(
+    list: &mut AlertList,
+    coverage: &std::collections::BTreeMap<Uuid, ace_service::Coverage>,
+) {
+    for row in &mut list.rows {
+        let Some(badge) = coverage
+            .get(&row.id)
+            .and_then(crate::remediation::coverage_badge)
+        else {
+            continue;
+        };
+        if let Some(cell) = row.cells.iter_mut().find(|cell| cell.id == "remediation") {
+            cell.marks.push(Mark {
+                text: coverage[&row.id].status_label(),
+                class: badge.class,
+                title: Some(badge.tooltip),
+                href: None,
+            });
+        }
+    }
+}
+
+/// Reads the page's coverage, every alert's at once (`Service::remediation_coverage`, a few queries
+/// for the page, never one per row), and draws the Remediation cells, when the column is shown. A
+/// viewer without `remediation:read` gets empty cells, as the event page leaves out its badges. A read
+/// that fails leaves them empty too, logged at ERROR, and the list is drawn without them.
+async fn remediation_column(
+    gui: &Gui,
+    actor: &ace_service::Actor,
+    page: &AlertPage,
+    columns: &ManageColumnsPreference,
+    list: &mut AlertList,
+) {
+    if page.alerts.is_empty() || !columns.visible().iter().any(|c| c.id == "remediation") {
+        return;
+    }
+    // checked first: a read the gate refuses logs a denial, which every load and refresh would repeat
+    if !holds(gui, actor, &ace_service::REMEDIATION_READ).await {
+        return;
+    }
+    let alerts: Vec<Uuid> = page.alerts.iter().map(|alert| alert.id).collect();
+    match gui.service.remediation_coverage(actor, &alerts).await {
+        Ok(coverage) => with_remediation(list, &coverage),
+        Err(error) => {
+            tracing::error!(
+                %actor,
+                error = &error as &dyn std::error::Error,
+                "reading the list's remediation coverage failed, so its Remediation column is empty"
+            );
+        }
     }
 }
 
@@ -1031,6 +1107,7 @@ pub fn list_view(
             .collect(),
         dispositions: dispositions.selectable(),
         filter_dispositions: dispositions.names(),
+        remediation_states: filters::REMEDIATION_STATES,
         owners: owners
             .unwrap_or_default()
             .iter()
@@ -1329,6 +1406,7 @@ pub(crate) async fn page(
         owners.as_deref(),
     );
     view.list.refused = refused;
+    remediation_column(&gui, actor, &page, &columns, &mut view.list).await;
     if query.commonalities {
         crate::commonalities::compare(&gui, actor, &page, &query, &mut view.list).await;
     }
@@ -1374,6 +1452,7 @@ pub(crate) async fn refresh(
     let columns = gui.service.manage_columns(actor).await.unwrap_or_default();
     let mut list = alert_list(&page, &query, &columns, tz, gui.service.dispositions());
     list.refused = refused;
+    remediation_column(&gui, actor, &page, &columns, &mut list).await;
     if query.commonalities {
         crate::commonalities::compare(&gui, actor, &page, &query, &mut list).await;
     }

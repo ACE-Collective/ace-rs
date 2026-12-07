@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use crate::filters::{FilterEntry, FilterScreen, Resolved, split};
 use crate::gate::{Audited, Change, Recorded, Target};
-use crate::permission::ALERT_READ;
+use crate::permission::{ALERT_READ, REMEDIATION_READ};
 use crate::{Service, ServiceError};
 
 /// The most alerts one page holds, as ace3's listing.
@@ -674,6 +674,8 @@ impl Service {
         );
         let (tp, fp) = self.disposition_classes().lists();
         let verdicts = (&unconfirmed, &not_unconfirmed, &tp, &fp);
+        let ((r1, r2), (r3, r4)) = (split(f.remediations(false)), split(f.remediations(true)));
+        let remediations = (&r1, &r2, &r3, &r4);
         let sort = query.sort;
         let descending = query.descending;
         let after_id = after.map(|cursor| cursor.id);
@@ -714,6 +716,18 @@ impl Service {
                     let (queued, not_queued, viewer) = queues;
                     let (owned, owned_none, not_owned, not_owned_none) = owners;
                     let (patterned, not_patterned, refusals) = patterns;
+                    let (r1, r2, r3, r4) = remediations;
+                    // the Remediation filter reads remediations, which need their own permission, as
+                    // the event page's coverage badges do (PLAN.md 5.16)
+                    if (r1.is_some() || r3.is_some())
+                        && !crate::gate::holds(tx.conn(), actor, &REMEDIATION_READ).await?
+                    {
+                        tracing::warn!(%actor, permission = %REMEDIATION_READ, "permission denied: the Remediation filter");
+                        return Err(ServiceError::PermissionDenied {
+                            actor: actor.to_string(),
+                            permission: REMEDIATION_READ,
+                        });
+                    }
                     sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
                     // Observable Pattern: each pattern's observables first, bounded in number and time
                     let mut matched = [None, None];
@@ -742,7 +756,13 @@ impl Service {
                         }
                     }
                     let rows = sqlx::query!(
-                        r#"WITH matched AS (
+                        r#"WITH remediation_in AS MATERIALIZED (
+                             SELECT * FROM analysis.remediation_matches($58::text[], $59::text[])
+                           ),
+                           remediation_out AS MATERIALIZED (
+                             SELECT * FROM analysis.remediation_matches($60::text[], $61::text[])
+                           ),
+                           matched AS (
                              SELECT r.id, r.alerted_at,
                                     (CASE $1::text WHEN 'description' THEN r.description
                                                    WHEN 'disposition' THEN COALESCE(r.disposition, 'OPEN')
@@ -920,6 +940,16 @@ impl Service {
                                                      WHERE x.root_id = d.root_id
                                                        AND x.signature_uuid IS DISTINCT FROM d.signature_uuid), svs.unreviewed_run(d.root_id))
                                            = 'inherited_multi'))))
+                               -- Remediation: the state the Remediation column shows, by source
+                               -- (5.16); an alert with no rows from the sources is 'none'
+                               AND ($58::text[] IS NULL
+                                    OR r.id IN (SELECT x.root_id FROM remediation_in x WHERE x.matched)
+                                    OR ('none' = ANY ($59::text[])
+                                        AND r.id NOT IN (SELECT x.root_id FROM remediation_in x)))
+                               AND ($60::text[] IS NULL
+                                    OR NOT (r.id IN (SELECT x.root_id FROM remediation_out x WHERE x.matched)
+                                            OR ('none' = ANY ($61::text[])
+                                                AND r.id NOT IN (SELECT x.root_id FROM remediation_out x))))
                            )
                            SELECT r.id, r.description, r.analysis_mode, r.event_time,
                                   r.event_time_source::text AS "event_time_source!",
@@ -1007,6 +1037,10 @@ impl Service {
                         m2.as_deref(),
                         m3.as_deref(),
                         m4.as_deref(),
+                        r1.as_deref(),
+                        r2.as_deref(),
+                        r3.as_deref(),
+                        r4.as_deref(),
                     )
                     .fetch_all(tx.conn())
                     .await

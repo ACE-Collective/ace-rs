@@ -532,7 +532,8 @@ pub fn mark_related(list: &mut AlertList, found: &Commonalities) {
                 text: format!("potentially related to {}", plural(*related, "alert")),
                 class,
                 title: Some(
-                    "alerts on this page that share observables with it: see Commonalities",
+                    "alerts on this page that share observables with it: see Commonalities"
+                        .to_owned(),
                 ),
                 href: Some(format!("#commonality-group-{g}")),
             });

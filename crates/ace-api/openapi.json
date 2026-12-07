@@ -112,7 +112,7 @@
             }
           },
           "403": {
-            "description": "The actor doesn't hold alert:read",
+            "description": "The actor doesn't hold alert:read, or filters by Remediation without remediation:read",
             "content": {
               "application/json": {
                 "schema": {
@@ -206,7 +206,7 @@
             }
           },
           "403": {
-            "description": "The actor doesn't hold alert:read",
+            "description": "The actor doesn't hold alert:read, or filters by Remediation without remediation:read",
             "content": {
               "application/json": {
                 "schema": {
@@ -310,7 +310,7 @@
             }
           },
           "403": {
-            "description": "The actor doesn't hold alert:read",
+            "description": "The actor doesn't hold alert:read, or filters by Remediation without remediation:read",
             "content": {
               "application/json": {
                 "schema": {
@@ -8066,7 +8066,7 @@
             }
           },
           "403": {
-            "description": "The actor doesn't hold alert:read, or a session's request came from another site",
+            "description": "The actor doesn't hold alert:read, filters by Remediation without remediation:read, or a session's request came from another site",
             "content": {
               "application/json": {
                 "schema": {
@@ -8137,7 +8137,7 @@
             }
           },
           "403": {
-            "description": "The actor doesn't hold alert:read, or a session's request came from another site",
+            "description": "The actor doesn't hold alert:read, filters by Remediation without remediation:read, or a session's request came from another site",
             "content": {
               "application/json": {
                 "schema": {

@@ -5160,8 +5160,15 @@ fn the_list_view_draws_a_page_of_alerts() {
     let ids: Vec<&str> = view.list.headers.iter().map(|header| header.id).collect();
     assert_eq!(
         ids,
-        ["disposition", "description", "date", "queue", "owner"],
-        "the viewer's order, status hidden, and the queue and the owner, which the stored order predates, last"
+        [
+            "disposition",
+            "description",
+            "date",
+            "remediation",
+            "queue",
+            "owner"
+        ],
+        "the viewer's order, status hidden, and the columns the stored order predates last, in ace3's order"
     );
     // the Queue column (PLAN.md 7.13): its header sorts by it, ascending first, and a row's queue is a
     // link that narrows the list to it, keeping the other filters, as a click on a disposition does
@@ -5886,9 +5893,10 @@ async fn saved_filters_and_columns_are_forms() {
             .is_empty()
     );
 
-    // the columns: move the disposition first, past the owner (7.17), the queue, the alert and the
-    // date, hide the date, and reset
+    // the columns: move the disposition first, past the owner (7.17), the queue, the remediation
+    // (5.16), the alert and the date, hide the date, and reset
     for (column, action) in [
+        ("disposition", "up"),
         ("disposition", "up"),
         ("disposition", "up"),
         ("disposition", "up"),
@@ -5909,6 +5917,7 @@ async fn saved_filters_and_columns_are_forms() {
             "disposition",
             "date",
             "description",
+            "remediation",
             "queue",
             "owner",
             "status"
@@ -5931,11 +5940,17 @@ async fn saved_filters_and_columns_are_forms() {
         .collect();
     assert_eq!(
         headers,
-        ["disposition", "description", "queue", "owner", "status"]
+        [
+            "disposition",
+            "description",
+            "remediation",
+            "queue",
+            "owner",
+            "status"
+        ]
     );
     for bad in [
-        // ace3's remediation column isn't here
-        vec![("column", "remediation"), ("action", "up")],
+        vec![("column", "nope"), ("action", "up")],
         vec![("column", "date"), ("action", "drag")],
     ] {
         assert_eq!(
@@ -6067,6 +6082,7 @@ async fn the_queue_is_on_the_list_and_the_alert_and_new_people_get_ace3_s_quick_
         [
             "date",
             "description",
+            "remediation",
             "queue",
             "owner",
             "disposition",
@@ -13665,6 +13681,262 @@ async fn the_alert_page_shows_its_timeline_to_whoever_reads_remediations() {
     assert!(!none.contains(r#"id="remediation""#), "{none}");
 }
 
+// PLAN.md 5.16: the alert list's Remediation column and filter.
+
+/// The column is ace3's: each alert's coverage as its state and counts, with a line per email in its
+/// title, read for the page at once and drawn by the page and its refresh, to whoever reads
+/// remediations; the filter lists the alerts in a state, and the editor suggests the states.
+#[tokio::test]
+async fn the_list_shows_each_alert_s_remediation_to_whoever_reads_remediations() {
+    let stack = stack().await;
+    let phish = list_alert(&stack, "a phish", "2026-11-01T10:00:00Z", None).await;
+    let quiet = list_alert(&stack, "nothing removed", "2026-11-01T11:00:00Z", None).await;
+    let db = stack.test_db.db();
+    let mut tx = db.begin().await.expect("begins");
+    for value in ["<m@x>|alice@example.com", "<m@x>|bob@example.com"] {
+        ace_core::tree::upsert_observable(
+            &mut tx,
+            phish,
+            &ace_results::NewObservable::new(ace_results::ObservableKind::EmailDelivery, value),
+        )
+        .await
+        .expect("adds");
+    }
+    tx.commit().await.expect("commits");
+    sqlx::query(
+        "INSERT INTO queue.actions (kind, handler, observable_type, observable_value, action, status, result)
+         VALUES ('remediation', 'test', 'email_delivery', '<m@x>|alice@example.com', 'remove', 'COMPLETED', 'SUCCESS')",
+    )
+    .execute(db.pool())
+    .await
+    .expect("a removal");
+    let check: i64 = sqlx::query_scalar(
+        "INSERT INTO queue.actions (kind, handler, observable_type, observable_value)
+         VALUES ('remediation_check', 'vendor', 'email_delivery', '<m@x>|bob@example.com') RETURNING id",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("a check");
+    sqlx::query("INSERT INTO queue.action_roots (action_id, root_id) VALUES ($1, $2)")
+        .bind(check)
+        .bind(phish)
+        .execute(db.pool())
+        .await
+        .expect("attaches");
+
+    let reader = user(&stack, "reader").await;
+    grant_to(&stack, &reader, "alert", "read").await;
+    grant_to(&stack, &reader, "remediation", "read").await;
+    let viewer = user(&stack, "viewer").await;
+    grant_to(&stack, &viewer, "alert", "read").await;
+    let (rd, vw) = (
+        session_of(&stack, "reader").await,
+        session_of(&stack, "viewer").await,
+    );
+    let get = |session: &str, path: &str| stack.get(path).header("cookie", cookie(session)).send();
+    let cell = "<td data-col-id=\"remediation\"> <span class=\"badge coverage-partial\" \
+                title=\"alice@example.com: ACE\nbob@example.com: watching\">remediated 1/2</span></td>";
+    let empty = r#"<td data-col-id="remediation"></td>"#;
+    for path in ["/", "/alerts/list"] {
+        let shown = get(&rd, path).await.expect("answered");
+        assert_eq!(shown.status(), StatusCode::OK);
+        let shown = shown.text().await.expect("a page");
+        let rows: Vec<&str> = shown.split("<tr id=\"alert-row-").skip(1).collect();
+        assert_eq!(rows.len(), 2, "{shown}");
+        assert!(
+            rows[0].starts_with(&quiet.to_string()) && rows[0].contains(empty),
+            "{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].starts_with(&phish.to_string()) && rows[1].contains(cell),
+            "{}",
+            rows[1]
+        );
+    }
+    let headers = get(&rd, "/")
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("a page");
+    assert!(
+        headers.contains(r#"<th data-col-id="description"><a href="/?sort=description&#38;dir=asc">Alert (2)</a></th>
+        <th data-col-id="remediation">Remediation</th>"#),
+        "after the alert, as ace3 has it: {headers}"
+    );
+    // the editor suggests the states, and the filter keeps the alerts in one
+    assert!(
+        headers.contains(r#"<option value="not_in_mailbox">"#),
+        "{headers}"
+    );
+    let filtered = get(&rd, "/?f=remediation:Any:partial")
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("a page");
+    assert!(
+        filtered.contains(&format!("alert-row-{phish}")),
+        "{filtered}"
+    );
+    assert!(
+        !filtered.contains(&format!("alert-row-{quiet}")),
+        "{filtered}"
+    );
+
+    // without remediation:read the column is empty and the filter refused
+    let hidden = get(&vw, "/")
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("a page");
+    assert!(
+        hidden.contains(r#"<th data-col-id="remediation">Remediation</th>"#),
+        "{hidden}"
+    );
+    assert!(!hidden.contains("coverage-"), "{hidden}");
+    let refused = get(&vw, "/?f=remediation:Any:partial")
+        .await
+        .expect("answered");
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+}
+
+/// An alert whose email ACE removed, so its Remediation cell has a badge for whoever reads it.
+async fn remediated_alert(stack: &Stack, title: &str) -> uuid::Uuid {
+    let alert = list_alert(stack, title, "2026-11-01T10:00:00Z", None).await;
+    let db = stack.test_db.db();
+    let value = format!("<{alert}@x>|alice@example.com");
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::tree::upsert_observable(
+        &mut tx,
+        alert,
+        &ace_results::NewObservable::new(ace_results::ObservableKind::EmailDelivery, &value),
+    )
+    .await
+    .expect("adds");
+    tx.commit().await.expect("commits");
+    sqlx::query(
+        "INSERT INTO queue.actions (kind, handler, observable_type, observable_value, action, status, result)
+         VALUES ('remediation', 'test', 'email_delivery', $1, 'remove', 'COMPLETED', 'SUCCESS')",
+    )
+    .bind(&value)
+    .execute(db.pool())
+    .await
+    .expect("a removal");
+    alert
+}
+
+/// The list checks `remediation:read` before it reads coverage, as the event page does, so a viewer
+/// without it gets an empty column and the gate logs no denial on each load and refresh.
+#[tokio::test]
+async fn the_list_reads_no_remediation_for_a_viewer_without_remediation_read() {
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alert = remediated_alert(&stack, "a phish").await;
+    let viewer = user(&stack, "viewer").await;
+    grant_to(&stack, &viewer, "alert", "read").await;
+    let session = session_of(&stack, "viewer").await;
+    captured.clear();
+    for path in ["/", "/alerts/list"] {
+        let shown = stack
+            .get(path)
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(shown.status(), StatusCode::OK, "{path}");
+        let shown = shown.text().await.expect("a page");
+        let row = shown
+            .split(&format!("<tr id=\"alert-row-{alert}"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("{path} lists the alert: {shown}"));
+        assert!(
+            row.contains(r#"<td data-col-id="remediation"></td>"#),
+            "{path}: {row}"
+        );
+    }
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(" WARN ")
+                && line.contains(&viewer.to_string())
+                && line.contains("remediation")
+        })
+        .collect();
+    assert!(warned.is_empty(), "{warned:#?}");
+}
+
+/// A coverage read that fails for any other reason leaves the column empty and the list drawn, page
+/// and refresh, and logs it at ERROR with the error's chain. Renaming `queue.action_roots` in this
+/// test's own database breaks the coverage read, and not the list's own query, whose Remediation
+/// filter reads it only when there is one.
+#[tokio::test]
+async fn a_failed_remediation_read_leaves_the_list_drawn_with_an_empty_column() {
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alert = remediated_alert(&stack, "a phish").await;
+    let reader = user(&stack, "reader").await;
+    grant_to(&stack, &reader, "alert", "read").await;
+    grant_to(&stack, &reader, "remediation", "read").await;
+    let session = session_of(&stack, "reader").await;
+    let row_of = |shown: &str| -> String {
+        shown
+            .split(&format!("<tr id=\"alert-row-{alert}"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("the alert is listed: {shown}"))
+            .to_owned()
+    };
+    // the badge is there while the read works
+    let get = |path: &'static str| stack.get(path).header("cookie", cookie(&session)).send();
+    let before = get("/")
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("a page");
+    assert!(row_of(&before).contains("coverage-"), "{before}");
+
+    sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames");
+    captured.clear();
+    for path in ["/", "/alerts/list"] {
+        let shown = get(path).await.expect("answered");
+        assert_eq!(shown.status(), StatusCode::OK, "{path}");
+        let shown = shown.text().await.expect("a page");
+        let row = row_of(&shown);
+        assert!(
+            row.contains(r#"<td data-col-id="remediation"></td>"#),
+            "{path}: {row}"
+        );
+    }
+    let logs = captured.text();
+    let failed: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(" ERROR ")
+                && line.contains(&reader.to_string())
+                && line.contains("remediation coverage failed")
+        })
+        .collect();
+    assert_eq!(
+        failed.len(),
+        2,
+        "one for the page, one for the refresh: {logs}"
+    );
+    for line in failed {
+        assert!(
+            line.contains(r#"relation "queue.action_roots" does not exist"#),
+            "the error is in the line: {line}"
+        );
+        assert!(line.contains("error.sources="), "with its chain: {line}");
+    }
+}
+
 // PLAN.md 7.14: an alert's detection verdicts on its page.
 
 use ace_gui::verdicts::VerdictsView;
@@ -19431,13 +19703,14 @@ fn the_ownership_views_draw_owners_as_text() {
         [
             "date",
             "description",
+            "remediation",
             "queue",
             "owner",
             "disposition",
             "status"
         ]
     );
-    let header = &view.list.headers[3];
+    let header = &view.list.headers[4];
     assert_eq!(header.label, "Owner");
     assert!(
         header

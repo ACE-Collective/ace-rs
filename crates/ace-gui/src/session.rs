@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use ace_service::{Actor, RequestParts, ServiceError, Theme};
+use ace_service::{Actor, PermissionName, RequestParts, ServiceError, Theme};
 use askama::Template;
 use axum::extract::{ConnectInfo, FromRequestParts, Request};
 use axum::http::request::Parts;
@@ -283,6 +283,18 @@ pub(crate) fn local_path(next: &str) -> Option<&str> {
         && next.bytes().all(|byte| byte.is_ascii_graphic())
         && !next.contains('\\');
     safe.then_some(next)
+}
+
+/// Whether `actor` holds a permission, for what a page offers or reads; false when that can't be read,
+/// so the page still draws.
+pub(crate) async fn holds(gui: &Gui, actor: &Actor, permission: &PermissionName) -> bool {
+    gui.service
+        .allowed(actor, permission)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%actor, "checking {permission} failed: {error}");
+            false
+        })
 }
 
 /// A page, as HTML, or a 500 if it can't be drawn.

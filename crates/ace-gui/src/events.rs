@@ -131,7 +131,7 @@ use uuid::Uuid;
 
 use crate::Gui;
 use crate::list::{MAX_BULK, MAX_BULK_FORM_BYTES, all, one, pairs};
-use crate::session::{Failure, SignedIn, local_path, render, see_other};
+use crate::session::{Failure, SignedIn, holds, local_path, render, see_other};
 use crate::templates::Layout;
 
 /// The largest add form: `MAX_BULK` ids, and a comment of `MAX_EVENT_COMMENT_CHARS` characters of up to
@@ -1133,18 +1133,7 @@ async fn may(
 
 /// Whether the viewer may write events; false when that can't be read, so a page still draws.
 async fn can_write(gui: &Gui, viewer: &SignedIn) -> bool {
-    holds(gui, viewer, &EVENT_WRITE).await
-}
-
-/// Whether the viewer holds a permission, for what a page offers; false when that can't be read.
-async fn holds(gui: &Gui, viewer: &SignedIn, permission: &PermissionName) -> bool {
-    gui.service
-        .allowed(&viewer.actor, permission)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(actor = %viewer.actor, "checking {permission} failed: {error}");
-            false
-        })
+    holds(gui, &viewer.actor, &EVENT_WRITE).await
 }
 
 /// `GET /events`: the event list.
@@ -1273,7 +1262,7 @@ pub(crate) async fn event_page(
     };
     let may = EventMay {
         write: can_write(&gui, &viewer).await,
-        disposition: holds(&gui, &viewer, &ALERT_WRITE).await,
+        disposition: holds(&gui, &viewer.actor, &ALERT_WRITE).await,
     };
     let mut view = event_view(&event, may, gui.service.dispositions());
     // ace3 reads the alerts' comments with the page; a failure to read them leaves them out, since the
@@ -1291,7 +1280,7 @@ pub(crate) async fn event_page(
         }
     }
     // ace3 shows the badges to whoever sees the event; here they read remediations, which need their own
-    if holds(&gui, &viewer, &ace_service::REMEDIATION_READ).await {
+    if holds(&gui, &viewer.actor, &ace_service::REMEDIATION_READ).await {
         let alerts: Vec<Uuid> = view
             .alerts
             .iter()

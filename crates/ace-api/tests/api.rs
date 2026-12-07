@@ -5867,7 +5867,7 @@ async fn preferences(client: &mut Client<'_>) {
             {"key": "alert_sections", "value": {"sections": {}}, "updated_at": null, "is_default": true},
             {
                 "key": "manage_columns",
-                "value": {"order": ["date", "description", "queue", "owner", "disposition", "status"], "hidden": []},
+                "value": {"order": ["date", "description", "remediation", "queue", "owner", "disposition", "status"], "hidden": []},
                 "updated_at": null,
                 "is_default": true,
             },
@@ -6448,6 +6448,79 @@ async fn a_session_reads_and_another_site_can_t_write_with_it() {
             .await
             .expect("the root");
     assert_eq!(by, json!({"kind": "user", "id": user.0, "name": "analyst"}));
+}
+
+/// PLAN.md 5.16: the Remediation filter in a link, as ace3's API takes it (its test_list.py's
+/// `test_remediation`), refused to a caller who can't read remediations.
+#[tokio::test]
+async fn the_list_filters_by_remediation_state() {
+    let stack = stack().await;
+    let mut client = Client::new(&stack);
+    let reader = key(&stack, &["alert:read", "remediation:read"]).await;
+    let value = "<m@x>|alice@example.com";
+    let failed = alert(&stack, "failed", &[(ObservableKind::EmailDelivery, value)]).await;
+    let no_email = alert(&stack, "no email", &[]).await;
+    sqlx::query(
+        "INSERT INTO queue.actions (kind, handler, observable_type, observable_value, action, status, result)
+         VALUES ('remediation', 'email_remediator', 'email_delivery', $1, 'remove', 'COMPLETED', 'FAILED')",
+    )
+    .bind(value)
+    .execute(stack.test_db.db().pool())
+    .await
+    .expect("a remediation");
+    let mut list = async |filter: &str, status: StatusCode| {
+        client
+            .json(
+                Method::GET,
+                LIST,
+                &format!("{LIST}?f={filter}&sort=description&dir=asc"),
+                Some(&reader),
+                Send::Nothing,
+                status,
+            )
+            .await
+    };
+    let ids = |page: &Value| -> Vec<String> {
+        page["alerts"]
+            .as_array()
+            .expect("alerts")
+            .iter()
+            .map(|a| a["id"].as_str().expect("an id").to_owned())
+            .collect()
+    };
+    let (failed, no_email) = (failed.to_string(), no_email.to_string());
+    let page = list("remediation:any:Failed", StatusCode::OK).await;
+    assert_eq!(ids(&page), std::slice::from_ref(&failed));
+    let page = list("!remediation:Any:failed", StatusCode::OK).await;
+    assert_eq!(ids(&page), std::slice::from_ref(&no_email));
+    let page = list("remediation:email_remediator:failed", StatusCode::OK).await;
+    assert_eq!(ids(&page), std::slice::from_ref(&failed));
+    // a source with no rows sees no remediation of either
+    let page = list("remediation:some_probe:none", StatusCode::OK).await;
+    assert_eq!(ids(&page), [failed.clone(), no_email.clone()]);
+    let page = list("remediation:Any:failed,Any:none", StatusCode::OK).await;
+    assert_eq!(page["total"], 2);
+    for bad in ["remediation:Any:gone", "remediation:failed"] {
+        list(bad, StatusCode::BAD_REQUEST).await;
+    }
+
+    let alerts_only = key(&stack, &["alert:read"]).await;
+    let refused = client
+        .json(
+            Method::GET,
+            LIST,
+            &format!("{LIST}?f=!remediation:Any:failed"),
+            Some(&alerts_only),
+            Send::Nothing,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("remediation:read")),
+        "{refused}"
+    );
 }
 
 impl Client<'_> {
@@ -19910,6 +19983,19 @@ async fn ai_searches(client: &mut Client<'_>) {
             .json(M::POST, route, route, k, Send::Json(body), S::BAD_REQUEST)
             .await;
     }
+    // the Remediation filter reads the queue, which neither the API's component nor its database
+    // role may read (PLAN.md 5.16)
+    let refused = client
+        .json(
+            M::POST,
+            AI_SEARCH,
+            AI_SEARCH,
+            k,
+            Send::Json(json!({"query": "remediation:failed"})),
+            S::FORBIDDEN,
+        )
+        .await;
+    assert_eq!(refused["error"], "this needs remediation:read");
     let before = ai_audit(stack).await.len();
     client
         .json(

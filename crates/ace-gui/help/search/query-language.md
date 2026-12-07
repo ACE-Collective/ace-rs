@@ -41,6 +41,7 @@ The alert list's filters are terms too, by the names their share links use. They
 | `detection_point:<signature uuid>` | alerts with a detection from that signature |
 | `analysis:<module>` | alerts a module wrote a result for |
 | `observable_pattern:fqdn:*.evil.com` | alerts with an observable of that type whose value matches the pattern, `any` for any type |
+| `remediation:failed` | alerts whose email remediation is in that state, the one the list's Remediation column shows; `remediation:<source>:<state>` for one remediator's or probe's rows |
 
 Also `event_date:`, `disposition_date:`, `disposition_by:` and `unconfirmed_detections:`.
 
@@ -56,6 +57,28 @@ Also `event_date:`, `disposition_date:`, `disposition_by:` and `unconfirmed_dete
   observables, or takes longer than a second to look up, is reported and nothing is searched: make its
   text longer or name a type. A `*` in `observable:` or a type's own term is a literal character, so
   `email_subject:"***SPAM***"` finds that subject.
+
+`remediation:` needs permission to read remediations. Its source is `Any`, every remediator and probe,
+as the column counts them, or one remediator's or probe's name, whose rows alone it then reads. A
+probe's SUPERSEDED rows aren't its own: another probe or ACE confirmed the email first. The state is one
+of:
+
+| State | The column shows |
+|---|---|
+| `remediated` | remediated: every email removed or not in the mailbox |
+| `partial` | remediated, with some emails still outstanding |
+| `failed` | a removal failed and nothing else removed that email |
+| `remediating` | ACE is still removing an email |
+| `watching` | a probe is still polling for a vendor's removal |
+| `not_remediated` | every attempt finished without confirming a removal |
+| `not_in_mailbox` | ACE found nothing to remove, and nothing was removed |
+| `none` | nothing: the alert has no email, or the source made no attempt on it |
+
+Inverted, it is the exact complement, so `-remediation:remediated` keeps the alerts with no email at
+all. The alerts whose remediation started and fell short or is still going are
+`remediation:failed,partial,not_remediated,watching,remediating`. Two states it leaves out can still
+have copies in mailboxes: `not_in_mailbox`, which doesn't tell "every copy gone" from "one gone, the
+rest outstanding", and `none`, where nothing was tried.
 
 A name that is neither a filter nor an observable type isn't a term, so `https://evil.example` and
 `C:\windows\system32` stay text as you typed them.
