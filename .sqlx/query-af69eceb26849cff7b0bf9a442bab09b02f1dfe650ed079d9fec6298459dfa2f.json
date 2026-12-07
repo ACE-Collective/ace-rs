@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tuning.items\n                             SET state = 'declined', closed_at = now(), closed_by_user_id = $2,\n                                 resolution_comment = $3\n                             WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "af69eceb26849cff7b0bf9a442bab09b02f1dfe650ed079d9fec6298459dfa2f"
+}

@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.id, i.signature_uuid, i.state, i.opened_at, i.closed_at, i.resolution_comment\n           FROM tuning.items i\n           JOIN (SELECT max(id) AS id FROM tuning.items WHERE signature_uuid = ANY ($1)\n                 GROUP BY signature_uuid) n ON n.id = i.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "signature_uuid",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "signature_uuid"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "opened_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "opened_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "closed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "closed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "resolution_comment",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "resolution_comment"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "313e621b3f08399cda6d05514c33bb194c862561161ca377f9a088b96da37252"
+}

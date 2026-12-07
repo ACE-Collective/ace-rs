@@ -195,6 +195,30 @@ impl Target {
         }
     }
 
+    /// A signature tuning item, by its id (PLAN.md 5.17).
+    pub(crate) fn tuning_item(id: i64) -> Self {
+        Target {
+            kind: "tuning_item",
+            id: id.to_string(),
+        }
+    }
+
+    /// The signature tuning items one request write added to, by their ids in signature order.
+    pub(crate) fn tuning_items(ids: &[i64]) -> Self {
+        Target {
+            kind: "tuning_items",
+            id: ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
+        }
+    }
+
+    /// A signature tuning request, by its id (PLAN.md 5.17).
+    pub(crate) fn tuning_request(id: i64) -> Self {
+        Target {
+            kind: "tuning_request",
+            id: id.to_string(),
+        }
+    }
+
     /// An SVS test host, by its id (PLAN.md 7.10).
     pub(crate) fn test_host(id: i64) -> Self {
         Target {

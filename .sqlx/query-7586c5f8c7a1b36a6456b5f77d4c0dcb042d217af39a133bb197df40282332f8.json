@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tuning.items (signature_uuid, signature_family, state)\n                           SELECT s.signature_uuid, s.family, 'open'\n                           FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS s (signature_uuid, family, at)\n                           ORDER BY s.at\n                           ON CONFLICT (signature_uuid) WHERE state IN ('open', 'in_progress')\n                           DO UPDATE SET signature_uuid = EXCLUDED.signature_uuid\n                           RETURNING id, signature_uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "signature_uuid",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "signature_uuid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "7586c5f8c7a1b36a6456b5f77d4c0dcb042d217af39a133bb197df40282332f8"
+}

@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT root_id, signature_uuid, signature_version, user_id, requested_at, comment\n                         FROM tuning.requests WHERE id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "root_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tuning.requests",
+            "name": "root_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "signature_uuid",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.requests",
+            "name": "signature_uuid"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "signature_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.requests",
+            "name": "signature_version"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tuning.requests",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "requested_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tuning.requests",
+            "name": "requested_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "comment",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.requests",
+            "name": "comment"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "c352d97b052dd99c2d9961488befbc7d71a8a6e9c4ccb685205631c497eadb30"
+}

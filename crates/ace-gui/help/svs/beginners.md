@@ -207,8 +207,9 @@ a detection engineer can keep or remove each one. The [User's guide](users.md) c
 
 ### Signatures
 
-[Signatures](/signatures) is the hub for YARA-related screens: *Samples*, *Validations* and *Yara QA
-Results*. Opening it needs `signature:read`.
+[Signatures](/signatures) is the hub for the signature screens. *Samples*, *Validations* and *Yara QA
+Results* are about YARA rules. *Tuning* covers every kind of signature. Opening the hub needs
+`signature:read`.
 
 ![The Signatures hub](images/signatures-hub.png)
 
@@ -228,6 +229,10 @@ and compile errors. A *failed* validation is one ACE couldn't run, for example b
 read one of the commits CI named. Detection engineers open a report from here.
 
 ![The Validations list](images/validations-list.png)
+
+[Tuning](/signatures/tuning) lists the signatures analysts asked to have tuned after they
+dispositioned an alert as a false positive, and what became of each request. Select a signature to
+see the requests behind it.
 
 ## Day-to-day triage
 

@@ -11,7 +11,8 @@
 //! Here the server draws each page, every control is a link or a form, and ace3's script's parts are
 //! these:
 //! - `signatures.signatures_hub` (`hub.html`): `GET /signatures`, a tile for each page the viewer may
-//!   open: Samples (`svs_samples`, 7.10 batch 2), YARA QA and Validations (`svs_validations`, batch 3).
+//!   open: Samples (`svs_samples`, 7.10 batch 2), YARA QA, Validations (`svs_validations`, batch 3) and
+//!   Tuning (`signature_tuning`, 5.17).
 //! - `signatures.yara_qa` (`yara_qa.html`): `GET /signatures/yara-qa`, the rules in QA mode and the rules
 //!   with matches kept (`Service::qa_rules`), with ace3's filters as a `GET` form, its search, status,
 //!   matches, sort, descending and page size, and its pages as Previous and Next links. ace3's status
@@ -80,7 +81,8 @@ pub const MAX_REASON: usize = ace_service::MAX_PURGE_REASON;
 /// percent-encoded.
 pub const MAX_PURGE_FORM_BYTES: usize = 128 << 10;
 
-/// ace3's `SIGNATURE_MODULES`: the samples (7.10 batch 2), YARA QA and the validations (batch 3).
+/// ace3's `SIGNATURE_MODULES`: the samples (7.10 batch 2), YARA QA, the validations (batch 3) and the
+/// tuning queue (5.17).
 const SAMPLES: Module = Module {
     href: "/signatures/samples",
     title: "Samples",
@@ -91,6 +93,12 @@ const VALIDATIONS: Module = Module {
     href: "/signatures/validations",
     title: "Validations",
     description: "Reports on YARA rule changes, replayed against every graded sample: regressions, new false positives and what else a change does.",
+};
+
+const TUNING: Module = Module {
+    href: "/signatures/tuning",
+    title: "Tuning",
+    description: "Signatures analysts asked to have tuned after dispositioning alerts as false positives, and what became of each request.",
 };
 
 const YARA_QA: Module = Module {
@@ -740,7 +748,8 @@ pub struct PurgedPage {
 // ---- the gate and the answers every handler shares ----
 
 /// Whether the viewer may enter the area, or the answer saying they may not.
-async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
+/// The area's check: `signature:read`, else 403.
+pub(crate) async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
     match gui.service.allowed(&viewer.actor, &SIGNATURE_READ).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(Failure::new(
@@ -785,7 +794,7 @@ pub(crate) async fn hub(State(gui): State<Gui>, viewer: SignedIn, parts: Parts) 
     render(&HubPage {
         layout: viewer.layout,
         // every page here needs only the area's signature:read
-        modules: vec![SAMPLES, YARA_QA, VALIDATIONS],
+        modules: vec![SAMPLES, YARA_QA, VALIDATIONS, TUNING],
     })
 }
 

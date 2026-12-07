@@ -1,0 +1,143 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.id, i.signature_uuid, i.signature_family, i.state, i.opened_at,\n                  i.last_requested_at, i.updated_at, i.closed_at, u.username::text AS \"closed_by?\",\n                  i.resolution_version, i.resolution_comment\n           FROM tuning.items i LEFT JOIN service.users u ON u.id = i.closed_by_user_id\n           WHERE i.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "signature_uuid",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "signature_uuid"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "signature_family",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "signature_family"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "opened_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "opened_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "last_requested_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "last_requested_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "closed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "closed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "closed_by?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "resolution_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "resolution_version"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "resolution_comment",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "resolution_comment"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "b24d7842f009b53cbbf627ea2698fd0fd8ecf9cc6f210be1b4a4bd680d2b4733"
+}

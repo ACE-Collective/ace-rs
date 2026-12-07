@@ -157,6 +157,8 @@
         <button type="submit" formaction="/alerts/comment">Add Comment</button>
         <span class="muted">Set Disposition adds it too.</span>
       </details>
+      {#- ace3's Request signature tuning on the manage page (PLAN.md 5.17): every signature on each alert -#}
+      <label class="bulk-group" title="Queues every signature that fired on the alert for tuning, with your comment. Only a false-positive disposition queues them."><input type="checkbox" name="request_signature_tuning" value="1" autocomplete="off"> Request signature tuning</label>
       {%- if view.can_own %}
       {#- ace3's Take Ownership and Assign Ownership of the ticked alerts (PLAN.md 7.17) -#}
       <span class="bulk-group">

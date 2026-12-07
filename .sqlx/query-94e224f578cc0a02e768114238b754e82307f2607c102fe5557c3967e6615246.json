@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tuning.items SET last_requested_at = clock_timestamp()\n                             WHERE id = ANY ($1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "94e224f578cc0a02e768114238b754e82307f2607c102fe5557c3967e6615246"
+}

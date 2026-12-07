@@ -32,12 +32,12 @@
 //! (5.10) and isn't here.
 //!
 //! The other screens that draw ace3's quick filters (file collections, remediations, SVS's runs, tests,
-//! coverage and worklist, the signatures' samples and validations) show theirs as links above their filter
-//! form (`quick_filters`, the owner's decision of 2026-11-15): each page seeds ace3's defaults for its
-//! screen the first time a person opens it (`Service::seed_saved_filters`), then lists the person's pinned
-//! filters, each a link to the screen with its filters in `f`.
+//! coverage and worklist, the signatures' samples, validations and tuning queue) show theirs as links
+//! above their filter form (`quick_filters`, the owner's decision of 2026-11-15): each page seeds ace3's
+//! defaults for its screen the first time a person opens it (`Service::seed_saved_filters`), then lists
+//! the person's pinned filters, each a link to the screen with its filters in `f`.
 //!
-//! Those eight screens manage their saved filters with the same pages (the owner's decision of
+//! Those nine screens manage their saved filters with the same pages (the owner's decision of
 //! 2026-11-15), as ace3's filter bar and dialogs serve every screen that has them:
 //! - Each screen's page has a Saved filters section under its quick filters (`QuickBar`,
 //!   `quick_filters.html`): a form that saves the page's filter, `POST /filters/saved` with the screen's
@@ -82,7 +82,7 @@ use crate::templates::Layout;
 const MANAGE: &str = "/filters/saved";
 
 /// Where a screen with saved filters pages is, and what its page is called: the alert list and the
-/// eight screens ace3 seeds. None for a screen with no page that shows quick filters.
+/// nine screens ace3 seeds. None for a screen with no page that shows quick filters.
 pub fn screen_place(screen: FilterScreen) -> Option<(&'static str, &'static str)> {
     match screen {
         FilterScreen::Alerts => Some(("/", "the alert list")),
@@ -94,6 +94,7 @@ pub fn screen_place(screen: FilterScreen) -> Option<(&'static str, &'static str)
         FilterScreen::SvsRuns => Some(("/svs/runs", "SVS Runs")),
         FilterScreen::SvsCoverage => Some(("/svs/coverage", "SVS Coverage")),
         FilterScreen::SvsWorklist => Some(("/svs/worklist", "the SVS Worklist")),
+        FilterScreen::SignatureTuning => Some(("/signatures/tuning", "the signature tuning queue")),
         FilterScreen::DetectionPoints | FilterScreen::SvsCoverageHistory => None,
     }
 }

@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT q.item_id, count(*) AS \"total!\",\n                  count(*) FILTER (WHERE r.disposition = ANY ($2)) AS \"live!\",\n                  COALESCE(array_agg(DISTINCT q.signature_version ORDER BY q.signature_version)\n                               FILTER (WHERE q.signature_version IS NOT NULL), '{}') AS \"versions!\"\n           FROM tuning.requests q JOIN analysis.roots r ON r.id = q.root_id\n           WHERE q.item_id = ANY ($1)\n           GROUP BY q.item_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tuning.requests",
+            "name": "item_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "live!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "versions!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f7154537ed1f63cc138824960a808548eba07b86d0f7535df792740a4b41a83c"
+}

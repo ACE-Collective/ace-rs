@@ -1,0 +1,46 @@
+{#- ace3's signatures/tuning.html (PLAN.md 5.17): the tuning queue, with the tuning screen's filters folded
+    into `f`, its pages and the exports (src/signature_tuning.rs). -#}
+{% extends "base.html" %}
+{% block title %}Tuning · Signatures · ACE{% endblock %}
+{% block content %}
+<section class="signatures tuning">
+  <p><a href="/signatures">Signatures</a> / Tuning</p>
+  <h1>Tuning</h1>
+  <p class="muted">Signatures analysts asked to have tuned after dispositioning alerts as false positives, and what became of each request. With no filters, the list is the queue: the open and in-progress signatures that still have a live request, one whose alert is still a false positive. Select a signature to see its requests.</p>
+  {%- include "quick_filters.html" %}
+  <form method="get" action="/signatures/tuning" class="detection-filters filter-form">
+    {%- include "filter_fields.html" %}
+    <div class="filter-actions">
+    <button type="submit" class="primary">Apply</button>
+    <a href="/signatures/tuning">Reset</a>
+    </div>
+  </form>
+  <p class="muted">Export as <a href="{{ view.csv }}">CSV</a> or <a href="{{ view.ndjson }}">NDJSON</a></p>
+  <div class="table-wrap"><table class="keys">
+    <thead><tr><th>Signature</th><th>Family</th><th>State</th><th>Live</th><th>Requests</th><th>Last requested</th><th>Closed</th><th>Version</th><th>Comment</th></tr></thead>
+    <tbody>
+      {%- for row in view.rows %}
+      <tr>
+        <td><a href="{{ row.href }}"><code>{{ row.signature }}</code></a></td>
+        <td>{{ row.family }}</td>
+        <td><span class="badge disposition-{{ row.state_class }}">{{ row.state }}</span></td>
+        <td>{{ row.live }}</td>
+        <td>{{ row.total }}</td>
+        <td class="nowrap">{{ row.last_requested }}</td>
+        <td class="nowrap">{{ row.closed }}</td>
+        <td class="qa-text">{{ row.version }}</td>
+        <td class="qa-text">{{ row.comment }}</td>
+      </tr>
+      {%- else %}
+      <tr><td colspan="9" class="muted">No signatures.</td></tr>
+      {%- endfor %}
+    </tbody>
+  </table></div>
+  {%- if view.first.is_some() || view.next.is_some() %}
+  <nav class="pager" aria-label="Pages">
+    {%- if let Some(first) = view.first %} <a href="{{ first }}">First</a>{% endif %}
+    {%- if let Some(next) = view.next %} <a href="{{ next }}" rel="next">Next</a>{% endif %}
+  </nav>
+  {%- endif %}
+</section>
+{% endblock %}

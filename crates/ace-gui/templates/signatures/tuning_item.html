@@ -1,0 +1,61 @@
+{#- ace3's tuning requests modal (PLAN.md 5.17), a page here: one signature's item in the tuning queue, what
+    became of it, and its requests, each with Withdraw where the viewer may withdraw it
+    (src/signature_tuning.rs). -#}
+{% extends "base.html" %}
+{% block title %}Tuning requests · Signatures · ACE{% endblock %}
+{% block content %}
+<section class="signatures tuning-item">
+  <p><a href="/signatures">Signatures</a> / <a href="/signatures/tuning">Tuning</a> / {{ view.signature }}</p>
+  <h1>Tuning requests for <code>{{ view.signature }}</code></h1>
+  <dl class="meta">
+    <div><dt>Family</dt><dd>{{ view.family }}</dd></div>
+    <div><dt>State</dt><dd><span class="badge disposition-{{ view.state_class }}">{{ view.state }}</span></dd></div>
+    <div><dt>Requests</dt><dd>{{ view.requests }}</dd></div>
+    <div><dt>Versions requested</dt><dd>{{ view.versions }}</dd></div>
+    <div><dt>Opened</dt><dd>{{ view.opened }}</dd></div>
+    <div><dt>Last requested</dt><dd>{{ view.last_requested }}</dd></div>
+    {%- if let Some(closed) = view.closed %}
+    <div><dt>Closed</dt><dd>{{ closed }}</dd></div>
+    {%- endif %}
+    {%- if let Some(version) = view.version %}
+    <div><dt>Tuned at version</dt><dd class="qa-text">{{ version }}</dd></div>
+    {%- endif %}
+    {%- if let Some(comment) = view.comment %}
+    <div><dt>Comment</dt><dd class="qa-text">{{ comment }}</dd></div>
+    {%- endif %}
+  </dl>
+  {%- if let Some(rows) = view.rows %}
+  <div class="table-wrap"><table class="keys tuning-requests">
+    <thead><tr><th>Alert</th><th>Version</th><th>Requested by</th><th>Requested</th><th>Comment</th><th>Live</th><th></th></tr></thead>
+    <tbody>
+      {%- for row in rows %}
+      <tr>
+        <td><a href="{{ row.alert_href }}"><code>{{ row.alert }}</code></a></td>
+        <td class="qa-text">{{ row.version }}</td>
+        <td class="qa-text">{{ row.requested_by }}</td>
+        <td class="nowrap">{{ row.requested_at }}</td>
+        <td class="qa-text">{{ row.comment }}</td>
+        <td>{% if row.live %}live{% else %}not live{% endif %}</td>
+        <td>{%- if let Some(action) = row.withdraw %}
+          <form method="post" action="{{ action }}" class="inline">
+            <input type="hidden" name="next" value="{{ view.href }}">
+            <button type="submit">Withdraw</button>
+          </form>
+        {%- endif %}</td>
+      </tr>
+      {%- else %}
+      <tr><td colspan="7" class="muted">No requests.</td></tr>
+      {%- endfor %}
+    </tbody>
+  </table></div>
+  {%- if view.first.is_some() || view.next.is_some() %}
+  <nav class="pager" aria-label="Pages">
+    {%- if let Some(first) = view.first %} <a href="{{ first }}">First</a>{% endif %}
+    {%- if let Some(next) = view.next %} <a href="{{ next }}" rel="next">Next</a>{% endif %}
+  </nav>
+  {%- endif %}
+  {%- else %}
+  <p class="muted">Listing a signature's requests needs the alert:read permission, which you do not have.</p>
+  {%- endif %}
+</section>
+{% endblock %}

@@ -92,7 +92,7 @@ pub const REMEDIATION_STATES: &[&str] = &[
     "none",
 ];
 
-/// A screen whose list has filters, saved filters and share links: ace3's `FilterScreen`, all eleven.
+/// A screen whose list has filters, saved filters and share links: ace3's `FilterScreen`, all twelve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FilterScreen {
     /// The alert list.
@@ -118,6 +118,8 @@ pub enum FilterScreen {
     SvsCoverageHistory,
     /// SVS's declared-vs-measured worklist, ace3's `SVS_WORKLIST_SCREEN`.
     SvsWorklist,
+    /// The signature tuning queue (PLAN.md 5.17), ace3's `SIGNATURE_TUNING_SCREEN`.
+    SignatureTuning,
 }
 
 /// How an editor edits one filter.
@@ -1023,6 +1025,45 @@ const SVS_WORKLIST_FILTERS: &[FilterSpec] = &[
     ),
 ];
 
+/// A signature tuning item's states, in ace3's order (`TUNING_STATES`).
+pub const TUNING_STATES: &[&str] = &["open", "in_progress", "tuned", "declined"];
+
+/// The signature tuning queue's filters (`SignatureTuning`), ace3's `SIGNATURE_TUNING_SCREEN`'s. Has Live
+/// Requests is a Multi of `BOOLEANS`, as every true/false filter here is, where ace3's editor has a kind of
+/// its own for it.
+const SIGNATURE_TUNING_FILTERS: &[FilterSpec] = &[
+    spec(
+        "Signature",
+        "signature",
+        FilterKind::Text,
+        &[],
+        "a signature's uuid",
+    ),
+    spec(
+        "Family",
+        "family",
+        FilterKind::Multi,
+        SIGNATURE_FAMILIES,
+        "yara",
+    ),
+    spec("State", "state", FilterKind::Multi, TUNING_STATES, "open"),
+    spec(
+        "Has Live Requests",
+        "has_live_requests",
+        FilterKind::Multi,
+        BOOLEANS,
+        "true",
+    ),
+    spec(
+        "Last Requested",
+        "last_requested",
+        FilterKind::DateRange,
+        &[],
+        CREATED_HINT,
+    ),
+    spec("Closed", "closed", FilterKind::DateRange, &[], CREATED_HINT),
+];
+
 impl FilterScreen {
     pub const ALL: &'static [FilterScreen] = &[
         FilterScreen::Alerts,
@@ -1036,6 +1077,7 @@ impl FilterScreen {
         FilterScreen::SvsCoverage,
         FilterScreen::SvsCoverageHistory,
         FilterScreen::SvsWorklist,
+        FilterScreen::SignatureTuning,
     ];
 
     /// Its name, ace3's `saved_filters.screen`.
@@ -1052,6 +1094,7 @@ impl FilterScreen {
             FilterScreen::SvsCoverage => "svs_coverage",
             FilterScreen::SvsCoverageHistory => "svs_coverage_history",
             FilterScreen::SvsWorklist => "svs_worklist",
+            FilterScreen::SignatureTuning => "signature_tuning",
         }
     }
 
@@ -1069,7 +1112,9 @@ impl FilterScreen {
             FilterScreen::Alerts | FilterScreen::DetectionPoints => ALERT_READ,
             FilterScreen::Remediations => REMEDIATION_READ,
             FilterScreen::FileCollections => FILE_COLLECTION_READ,
-            FilterScreen::SvsSamples | FilterScreen::SvsValidations => SIGNATURE_READ,
+            FilterScreen::SvsSamples
+            | FilterScreen::SvsValidations
+            | FilterScreen::SignatureTuning => SIGNATURE_READ,
             FilterScreen::SvsTests
             | FilterScreen::SvsRuns
             | FilterScreen::SvsCoverage
@@ -1091,6 +1136,7 @@ impl FilterScreen {
             FilterScreen::SvsCoverage => SVS_COVERAGE_FILTERS,
             FilterScreen::SvsCoverageHistory => SVS_COVERAGE_HISTORY_FILTERS,
             FilterScreen::SvsWorklist => SVS_WORKLIST_FILTERS,
+            FilterScreen::SignatureTuning => SIGNATURE_TUNING_FILTERS,
         }
     }
 
@@ -1107,7 +1153,8 @@ impl FilterScreen {
             | FilterScreen::SvsRuns
             | FilterScreen::SvsCoverage
             | FilterScreen::SvsCoverageHistory
-            | FilterScreen::SvsWorklist => &[],
+            | FilterScreen::SvsWorklist
+            | FilterScreen::SignatureTuning => &[],
         }
     }
 
@@ -1299,16 +1346,20 @@ fn canonical(
         // ace3: an empty text value would match everything
         return Err(invalid(format!("a {name} value can't be empty")));
     }
+    if screen == FilterScreen::SignatureTuning && spec.slug == "signature" {
+        // ace3's tuning filter strips the value, then checks it as the samples screen does
+        let text = text.trim();
+        if !signature_uuid_shaped(text) {
+            return Err(invalid(format!(
+                "{name}: {text:?} isn't a signature's uuid, which is up to 36 of A-Z, a-z, 0-9, _ and -"
+            )));
+        }
+        return Ok(FilterValue::Text(text.to_owned()));
+    }
     if screen == FilterScreen::SvsSamples {
         match spec.slug {
-            // ace3's SIGNATURE_UUID_PATTERN: a rule's uuid meta, which needn't be a uuid
             "signature" => {
-                let shaped = text.len() <= 36
-                    && text.starts_with(|c: char| c.is_ascii_alphanumeric())
-                    && text
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-                if !shaped {
+                if !signature_uuid_shaped(text) {
                     return Err(invalid(format!(
                         "{name}: {text:?} isn't a rule's uuid, which is up to 36 of A-Z, a-z, 0-9, _ and -"
                     )));
@@ -1530,6 +1581,15 @@ fn canonical(
         _ => text.clone(),
     };
     Ok(FilterValue::Text(text))
+}
+
+/// ace3's SIGNATURE_UUID_PATTERN: a rule's uuid meta or a signature's uuid, which needn't be a uuid.
+fn signature_uuid_shaped(text: &str) -> bool {
+    text.len() <= 36
+        && text.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 fn is_module_name(text: &str) -> bool {

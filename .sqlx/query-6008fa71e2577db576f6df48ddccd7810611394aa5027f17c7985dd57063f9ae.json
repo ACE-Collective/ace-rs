@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tuning.requests\n                               (item_id, root_id, signature_uuid, signature_version, user_id, comment)\n                           SELECT r.item_id, r.root_id, r.signature_uuid, r.version, $5, $6\n                           FROM unnest($1::bigint[], $2::uuid[], $3::text[], $4::text[])\n                                WITH ORDINALITY AS r (item_id, root_id, signature_uuid, version, at)\n                           ORDER BY r.at\n                           ON CONFLICT (item_id, root_id, signature_uuid) DO NOTHING\n                           RETURNING item_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tuning.requests",
+            "name": "item_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "UuidArray",
+        "TextArray",
+        "TextArray",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6008fa71e2577db576f6df48ddccd7810611394aa5027f17c7985dd57063f9ae"
+}

@@ -19891,6 +19891,8 @@ fn the_ownership_views_draw_owners_as_text() {
         left_alone: Some(left.clone()),
         next: "/?f=disposition:OPEN".to_owned(),
         save_to_event: false,
+        tuning: None,
+        tuning_fields: Vec::new(),
     });
     assert!(
         bulk.contains(&format!(
@@ -19916,6 +19918,8 @@ fn the_ownership_views_draw_owners_as_text() {
         left_alone: None,
         next: "/".to_owned(),
         save_to_event: false,
+        tuning: None,
+        tuning_fields: Vec::new(),
     });
     assert!(
         plain.contains("1 alert dispositioned.") && !plain.contains("take_owned"),
@@ -20795,7 +20799,8 @@ fn another_screen_s_saved_filter_views_draw_as_text() {
             "/svs/tests",
             "/svs/runs",
             "/svs/coverage",
-            "/svs/worklist"
+            "/svs/worklist",
+            "/signatures/tuning"
         ]
     );
     assert!(screen_place(FilterScreen::DetectionPoints).is_none());
@@ -24587,4 +24592,1158 @@ async fn the_commonalities_panel_is_kept_across_visits() {
     let page = get(&alices, &next).await;
     assert!(page.contains("commonality-panel"), "{page}");
     assert!(stored().await.is_default());
+}
+
+// ---- the signature tuning queue (PLAN.md 5.17) ----
+
+use ace_service::TuningState;
+
+/// ace3 `6f0db92e`'s GUI cases, and where each is here:
+///
+/// - `tests/app/analysis/views/test_tuning_dialog.py`: `test_each_signature_on_the_alert_is_a_checked_row`
+///   and `test_an_alert_without_detections_lists_nothing` are `the_alert_page_lists_its_signatures_to_tune`;
+///   `test_the_statuses_render_for_an_analyst_without_signature_read` and
+///   `test_a_single_live_request_and_an_item_in_progress` are
+///   `the_alert_page_says_where_each_signature_stands`; `test_withdraw_is_offered_to_whoever_may_withdraw_the_request`
+///   is `withdraw_is_offered_to_whoever_may_withdraw_the_request`; `test_the_manage_page_lists_nothing` is
+///   `the_list_s_bulk_form_asks_for_every_signature`.
+/// - `tests/app/analysis/views/edit/test_disposition.py`'s tuning cases are
+///   `set_disposition_requests_tuning_of_the_checked_signatures`, and its failure case
+///   `a_failed_tuning_request_leaves_the_disposition_set`; `test_the_box_renders_unchecked_on_the_manage_page`
+///   and `..._on_the_alert_page` are in the two page tests, whose box has no script to follow the disposition
+///   chosen, so the `data-disposition-class` they check has no counterpart.
+/// - `tests/app/signatures/test_signatures_smoke.py`'s `TestTuningPage` and
+///   `tests/app/signatures/test_tuning_page_script.py`'s cases, which test the page's script, are
+///   `the_tuning_pages_need_signature_read` and `an_item_page_lists_its_requests_and_withdraws_one`, over
+///   pages the server draws. `test_the_card_follows_its_own_permission` has none: each tile here is
+///   `signature:read`'s, the area's gate. The script's paging (`more`), its failed load and its
+///   refresh after a withdrawal are the item page's First and Next links, an error page, and the redirect.
+mod tuning_fixtures {
+    use super::*;
+
+    pub const SIG_A: &str = "aaaaaaaa-1212-4121-8121-aaaaaaaaaaaa";
+    pub const SIG_B: &str = "bbbbbbbb-3434-4343-8343-bbbbbbbbbbbb";
+    pub const SIG_C: &str = "cccccccc-5656-4565-8565-cccccccccccc";
+
+    /// An alert with a detection of each (signature, description, family).
+    pub async fn alert_with(
+        stack: &Stack,
+        disposition: Option<&str>,
+        detections: &[(&str, &str, Option<&str>)],
+    ) -> uuid::Uuid {
+        let root = list_alert(stack, "tuned", "2026-01-01T10:00:00Z", disposition).await;
+        for (signature, description, family) in detections {
+            sqlx::query(
+                "INSERT INTO analysis.detections (root_id, description, signature_uuid, signature_version,
+                                                  signature_family)
+                 VALUES ($1, $2, $3, 'v1', $4)",
+            )
+            .bind(root)
+            .bind(description)
+            .bind(signature)
+            .bind(family)
+            .execute(stack.test_db.db().pool())
+            .await
+            .expect("detects");
+        }
+        root
+    }
+
+    /// An FP alert with one detection of each signature.
+    pub async fn fp_alert(stack: &Stack, signatures: &[&str]) -> uuid::Uuid {
+        let detections: Vec<(&str, &str, Option<&str>)> = signatures
+            .iter()
+            .map(|signature| (*signature, "a rule", None))
+            .collect();
+        alert_with(stack, Some("FALSE_POSITIVE"), &detections).await
+    }
+
+    /// A user with a session, holding alert:read and alert:write and `more`.
+    pub async fn analyst(stack: &Stack, name: &str, more: &[(&str, &str)]) -> (Actor, String) {
+        let actor = user(stack, name).await;
+        grant_to(stack, &actor, "alert", "read").await;
+        grant_to(stack, &actor, "alert", "write").await;
+        for (major, minor) in more {
+            grant_to(stack, &actor, major, minor).await;
+        }
+        let session = session_of(stack, name).await;
+        (actor, session)
+    }
+
+    pub async fn page(stack: &Stack, session: &str, path: &str) -> String {
+        let response = stack
+            .get(path)
+            .header("cookie", cookie(session))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        response.text().await.expect("a page")
+    }
+
+    /// The form's row of one signature.
+    pub fn row<'a>(html: &'a str, signature: &str) -> &'a str {
+        let marker = format!(r#"<tr data-tuning-signature="{signature}""#);
+        let start = html
+            .find(&marker)
+            .unwrap_or_else(|| panic!("a row for {signature}: {html}"));
+        let end = html[start..].find("</tr>").expect("the row ends") + start;
+        &html[start..end]
+    }
+
+    pub async fn item_of(stack: &Stack, signature: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT id FROM tuning.items WHERE signature_uuid = $1 ORDER BY id DESC LIMIT 1",
+        )
+        .bind(signature)
+        .fetch_one(stack.test_db.db().pool())
+        .await
+        .expect("an item")
+    }
+
+    pub async fn request_of(stack: &Stack, root: uuid::Uuid, signature: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT id FROM tuning.requests WHERE root_id = $1 AND signature_uuid = $2",
+        )
+        .bind(root)
+        .bind(signature)
+        .fetch_one(stack.test_db.db().pool())
+        .await
+        .expect("a request")
+    }
+
+    /// Every request as (alert, signature, comment), sorted.
+    pub async fn requests(stack: &Stack) -> Vec<(uuid::Uuid, String, Option<String>)> {
+        sqlx::query_as(
+            "SELECT root_id, signature_uuid, comment FROM tuning.requests
+             ORDER BY root_id, signature_uuid",
+        )
+        .fetch_all(stack.test_db.db().pool())
+        .await
+        .expect("reads")
+    }
+
+    pub async fn request(stack: &Stack, actor: &Actor, alerts: &[uuid::Uuid], signatures: &[&str]) {
+        let signatures: Vec<String> = signatures.iter().map(|s| (*s).to_owned()).collect();
+        stack
+            .service
+            .request_signature_tuning(actor, alerts, None, Some(&signatures))
+            .await
+            .expect("requests");
+    }
+
+    pub async fn set_state(
+        stack: &Stack,
+        tuner: &Actor,
+        item: i64,
+        state: TuningState,
+        comment: Option<&str>,
+    ) {
+        stack
+            .service
+            .set_signature_tuning_state(tuner, item, state, comment, None)
+            .await
+            .expect("changes the state");
+    }
+
+    /// An engineer who holds `signature:tune`.
+    pub async fn tuner(stack: &Stack) -> Actor {
+        let tuner = user(stack, "tuning-fixture-tuner").await;
+        grant_to(stack, &tuner, "signature", "tune").await;
+        tuner
+    }
+
+    /// A form post to `path` with `session`.
+    pub async fn post(
+        stack: &Stack,
+        session: &str,
+        path: &str,
+        form: &[(&str, String)],
+    ) -> reqwest::Response {
+        stack
+            .http
+            .post(format!("{}{path}", stack.url))
+            .header("origin", &stack.url)
+            .header("cookie", cookie(session))
+            .form(form)
+            .send()
+            .await
+            .expect("answered")
+    }
+
+    pub fn when(time: chrono::DateTime<chrono::Utc>) -> String {
+        time.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+    }
+
+    pub async fn times(
+        stack: &Stack,
+        item: i64,
+    ) -> (
+        chrono::DateTime<chrono::Utc>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) {
+        sqlx::query_as("SELECT opened_at, closed_at FROM tuning.items WHERE id = $1")
+            .bind(item)
+            .fetch_one(stack.test_db.db().pool())
+            .await
+            .expect("reads")
+    }
+}
+
+/// An alert's page lists each signature on it once, checked, described by one of its detections, with
+/// its family, under the help that says the checked ones are requested; one with no signature lists
+/// nothing and asks for every one. The box is unchecked.
+#[tokio::test]
+async fn the_alert_page_lists_its_signatures_to_tune() {
+    use tuning_fixtures::*;
+    let stack = stack().await;
+    let (_, session) = analyst(&stack, "tuning-lister", &[]).await;
+    let alert = alert_with(
+        &stack,
+        None,
+        &[
+            (SIG_A, "generic logo rule", Some("yara")),
+            (SIG_A, "generic logo rule, on the host", Some("yara")),
+            (SIG_B, "phish kit", None),
+        ],
+    )
+    .await;
+
+    let html = page(&stack, &session, &format!("/alerts/{alert}")).await;
+
+    assert_eq!(html.matches(r#"name="tune_listed""#).count(), 1, "{html}");
+    assert_eq!(html.matches("data-tuning-signature=").count(), 2, "{html}");
+    let a = row(&html, SIG_A);
+    assert!(
+        a.contains(&format!(
+            r#"<input type="checkbox" name="tune_signature" value="{SIG_A}" id="tune-signature-1" autocomplete="off" checked>"#
+        )),
+        "{a}"
+    );
+    assert!(
+        a.contains(r#"<label for="tune-signature-1">generic logo rule</label>"#),
+        "{a}"
+    );
+    assert!(a.contains(r#"<td class="muted">yara</td>"#), "{a}");
+    assert!(
+        a.contains(r#"<td class="tuning-status"></td>"#),
+        "never queued: {a}"
+    );
+    assert!(row(&html, SIG_B).contains(">phish kit</label>"));
+    assert!(html.contains(tuning_help::CHECKED), "{html}");
+    assert!(!html.contains(tuning_help::EVERY), "{html}");
+    assert!(
+        html.contains(r#"<input type="checkbox" name="request_signature_tuning" value="1" autocomplete="off"> Request signature tuning"#),
+        "unchecked: {html}"
+    );
+    assert!(inline_free(&html));
+
+    let bare = alert_with(&stack, None, &[]).await;
+    let html = page(&stack, &session, &format!("/alerts/{bare}")).await;
+    assert!(
+        !html.contains(r#"name="tune_listed""#) && !html.contains("data-tuning-signature"),
+        "{html}"
+    );
+    assert!(html.contains(tuning_help::EVERY), "{html}");
+
+    // a viewer who can't change the alert has no form, so no list
+    let reader = user(&stack, "tuning-reader").await;
+    grant_to(&stack, &reader, "alert", "read").await;
+    let reading = session_of(&stack, "tuning-reader").await;
+    let html = page(&stack, &reading, &format!("/alerts/{alert}")).await;
+    assert!(!html.contains("request_signature_tuning"), "{html}");
+}
+
+mod tuning_help {
+    pub const CHECKED: &str = "Queues the signatures checked below for tuning, with your comment.";
+    pub const EVERY: &str =
+        "Queues every signature that fired on the alert for tuning, with your comment.";
+}
+
+/// Each row says where its signature stands, for an analyst who holds nothing on signatures: an open item
+/// with its live requests, one in progress with one, a tuned one with when, and its comment as the row's
+/// tooltip, escaped.
+#[tokio::test]
+async fn the_alert_page_says_where_each_signature_stands() {
+    use tuning_fixtures::*;
+    let stack = stack().await;
+    let (me, session) = analyst(&stack, "tuning-triager", &[]).await;
+    let (alert, other) = (
+        fp_alert(&stack, &[SIG_A, SIG_B, SIG_C]).await,
+        fp_alert(&stack, &[SIG_A]).await,
+    );
+    request(&stack, &me, &[alert, other], &[SIG_A]).await;
+    request(&stack, &me, &[alert], &[SIG_B]).await;
+    let tuned = item_of(&stack, SIG_B).await;
+    let engineer = tuner(&stack).await;
+    set_state(
+        &stack,
+        &engineer,
+        tuned,
+        TuningState::Tuned,
+        Some(r#"narrowed the <"strings">"#),
+    )
+    .await;
+
+    let html = page(&stack, &session, &format!("/alerts/{alert}")).await;
+
+    let (opened, _) = times(&stack, item_of(&stack, SIG_A).await).await;
+    let a = row(&html, SIG_A);
+    assert!(
+        a.contains(&format!(
+            r#"<td class="tuning-status">open · 2 live requests · opened {}</td>"#,
+            when(opened)
+        )),
+        "{a}"
+    );
+    assert!(!a.contains("title="), "{a}");
+    let (_, closed) = times(&stack, tuned).await;
+    let b = row(&html, SIG_B);
+    assert!(
+        b.contains(&format!(
+            r#"<td class="tuning-status">tuned {}</td>"#,
+            when(closed.expect("closed"))
+        )),
+        "{b}"
+    );
+    assert!(
+        b.starts_with(&format!(
+            r#"<tr data-tuning-signature="{SIG_B}" title="narrowed the &#60;&#34;strings&#34;&#62;">"#
+        )),
+        "{b}"
+    );
+    assert!(row(&html, SIG_C).contains(r#"<td class="tuning-status"></td>"#));
+
+    let single = fp_alert(&stack, &[SIG_C]).await;
+    request(&stack, &me, &[single], &[SIG_C]).await;
+    let item = item_of(&stack, SIG_C).await;
+    set_state(&stack, &engineer, item, TuningState::InProgress, None).await;
+    let (opened, _) = times(&stack, item).await;
+    let html = page(&stack, &session, &format!("/alerts/{single}")).await;
+    assert!(
+        row(&html, SIG_C).contains(&format!(
+            "in progress · 1 live request · opened {}</td>",
+            when(opened)
+        )),
+        "{html}"
+    );
+}
+
+/// Withdraw is on the row for the requester, and for a holder of `signature:tune` on anyone's, but not on
+/// a colleague's for someone without it, nor on a closed item's, whose requests are its history.
+#[tokio::test]
+async fn withdraw_is_offered_to_whoever_may_withdraw_the_request() {
+    use tuning_fixtures::*;
+    for (case, (requester_is_viewer, tune, closed, offered)) in [
+        (true, false, false, true),
+        (false, false, false, false),
+        (false, true, false, true),
+        (true, true, true, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let stack = stack().await;
+        let more: &[(&str, &str)] = if tune { &[("signature", "tune")] } else { &[] };
+        let (me, session) = analyst(&stack, "tuning-viewer", more).await;
+        let (colleague, _) = analyst(&stack, "tuning-colleague", &[]).await;
+        let alert = fp_alert(&stack, &[SIG_A]).await;
+        let requester = if requester_is_viewer { &me } else { &colleague };
+        request(&stack, requester, &[alert], &[SIG_A]).await;
+        let id = request_of(&stack, alert, SIG_A).await;
+        if closed {
+            set_state(
+                &stack,
+                &tuner(&stack).await,
+                item_of(&stack, SIG_A).await,
+                TuningState::Declined,
+                None,
+            )
+            .await;
+        }
+
+        let html = page(&stack, &session, &format!("/alerts/{alert}")).await;
+
+        let button = format!(
+            r#"<button type="submit" formaction="/signatures/tuning/requests/{id}/withdraw" name="from_alert" value="1">Withdraw</button>"#
+        );
+        assert_eq!(
+            row(&html, SIG_A).contains(&button),
+            offered,
+            "case {case}: {html}"
+        );
+    }
+}
+
+/// Withdraw from the alert page posts the disposition form to the request's path, which withdraws it and
+/// comes back with that row unchecked, so Set Disposition doesn't ask for it again; the last request
+/// withdrawn declines the item. A refusal says "Not withdrawn:" and why, and changes nothing.
+#[tokio::test]
+async fn a_withdrawal_from_the_alert_page_comes_back_with_the_row_unchecked() {
+    use tuning_fixtures::*;
+    let stack = stack().await;
+    let (me, session) = analyst(&stack, "tuning-withdrawer", &[]).await;
+    let (colleague, _) = analyst(&stack, "tuning-colleague", &[]).await;
+    let alert = fp_alert(&stack, &[SIG_A, SIG_B]).await;
+    request(&stack, &me, &[alert], &[SIG_A]).await;
+    request(&stack, &colleague, &[alert], &[SIG_B]).await;
+    let (mine, theirs) = (
+        request_of(&stack, alert, SIG_A).await,
+        request_of(&stack, alert, SIG_B).await,
+    );
+    let form = |from_alert: bool| {
+        let mut form = vec![
+            ("alert", alert.to_string()),
+            ("next", format!("/alerts/{alert}")),
+            ("disposition", "FALSE_POSITIVE".to_owned()),
+            ("tune_listed", "1".to_owned()),
+            ("tune_signature", SIG_A.to_owned()),
+            ("tune_signature", SIG_B.to_owned()),
+        ];
+        if from_alert {
+            form.push(("from_alert", "1".to_owned()));
+        }
+        form
+    };
+    let audit = stack.audit_count().await;
+
+    let refused = post(
+        &stack,
+        &session,
+        &format!("/signatures/tuning/requests/{theirs}/withdraw"),
+        &form(true),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let text = refused.text().await.expect("a page");
+    assert!(text.contains("Not withdrawn: "), "{text}");
+    assert!(text.contains("another analyst"), "{text}");
+    assert_eq!(stack.audit_count().await, audit, "a refusal writes nothing");
+
+    let done = post(
+        &stack,
+        &session,
+        &format!("/signatures/tuning/requests/{mine}/withdraw"),
+        &form(true),
+    )
+    .await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
+    let back = location(&done).to_owned();
+    assert_eq!(back, format!("/alerts/{alert}?untune={SIG_A}"));
+    assert_eq!(stack.audit_count().await, audit + 1);
+    let html = page(&stack, &session, &back).await;
+    let a = row(&html, SIG_A);
+    assert!(
+        a.contains(&format!(
+            r#"value="{SIG_A}" id="tune-signature-1" autocomplete="off">"#
+        )) && !a.contains("Withdraw"),
+        "unchecked, and nothing to withdraw: {a}"
+    );
+    assert!(a.contains(r#"<td class="tuning-status">declined "#), "{a}");
+    assert!(
+        a.contains(r#"title="all requests withdrawn""#),
+        "the declined item's comment: {a}"
+    );
+    assert!(row(&html, SIG_B).contains(" checked>"), "{html}");
+
+    // a request already gone, and one that isn't a number
+    let gone = post(
+        &stack,
+        &session,
+        &format!("/signatures/tuning/requests/{mine}/withdraw"),
+        &form(true),
+    )
+    .await;
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+    let bad = post(
+        &stack,
+        &session,
+        "/signatures/tuning/requests/x/withdraw",
+        &form(true),
+    )
+    .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+/// A second withdrawal from the alert page keeps the first row unchecked: the page carries each row it
+/// drew unchecked as a hidden `untune`, and Withdraw comes back with those and its own, so Set Disposition
+/// asks for neither again.
+#[tokio::test]
+async fn a_second_withdrawal_keeps_the_first_row_unchecked() {
+    use tuning_fixtures::*;
+    let stack = stack().await;
+    let (me, session) = analyst(&stack, "tuning-twice", &[]).await;
+    let alert = fp_alert(&stack, &[SIG_A, SIG_B, SIG_C]).await;
+    request(&stack, &me, &[alert], &[SIG_A, SIG_B]).await;
+    let (first, second) = (
+        request_of(&stack, alert, SIG_A).await,
+        request_of(&stack, alert, SIG_B).await,
+    );
+    let hidden =
+        |signature: &str| format!(r#"<input type="hidden" name="untune" value="{signature}">"#);
+    // what the page's form posts: its fields, the rows' checkboxes left checked, and its hidden untunes
+    let form = |html: &str| {
+        let mut form = vec![
+            ("alert", alert.to_string()),
+            ("next", format!("/alerts/{alert}")),
+            ("disposition", "FALSE_POSITIVE".to_owned()),
+            ("tune_listed", "1".to_owned()),
+            ("from_alert", "1".to_owned()),
+        ];
+        for signature in [SIG_A, SIG_B, SIG_C] {
+            let row = row(html, signature);
+            if row.contains(" checked>") {
+                form.push(("tune_signature", signature.to_owned()));
+            }
+            if row.contains(&hidden(signature)) {
+                form.push(("untune", signature.to_owned()));
+            }
+        }
+        form
+    };
+
+    let html = page(&stack, &session, &format!("/alerts/{alert}")).await;
+    assert!(
+        !html.contains(r#"name="untune""#),
+        "nothing unchecked yet: {html}"
+    );
+    let done = post(
+        &stack,
+        &session,
+        &format!("/signatures/tuning/requests/{first}/withdraw"),
+        &form(&html),
+    )
+    .await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
+    let back = location(&done).to_owned();
+    assert_eq!(back, format!("/alerts/{alert}?untune={SIG_A}"));
+    let html = page(&stack, &session, &back).await;
+    assert!(row(&html, SIG_A).contains(&hidden(SIG_A)), "{html}");
+
+    let done = post(
+        &stack,
+        &session,
+        &format!("/signatures/tuning/requests/{second}/withdraw"),
+        &form(&html),
+    )
+    .await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
+    let back = location(&done).to_owned();
+    assert_eq!(
+        back,
+        format!("/alerts/{alert}?untune={SIG_A}&untune={SIG_B}")
+    );
+    let html = page(&stack, &session, &back).await;
+    for signature in [SIG_A, SIG_B] {
+        let row = row(&html, signature);
+        assert!(
+            !row.contains(" checked>") && row.contains(&hidden(signature)),
+            "{signature} unchecked: {row}"
+        );
+    }
+    assert!(row(&html, SIG_C).contains(" checked>"), "{html}");
+    assert_eq!(
+        form(&html)
+            .iter()
+            .filter(|(name, _)| *name == "tune_signature")
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>(),
+        [SIG_C],
+        "Set Disposition asks for the one left checked"
+    );
+}
+
+/// When the alert's signatures can't be read, the alert page still draws, its form asking for every
+/// signature as on an alert with none, and the failure is logged at ERROR with the alert and the error's
+/// sources. Renaming the items table in this test's own database breaks the read.
+#[tokio::test]
+async fn the_alert_page_draws_when_its_signatures_to_tune_can_t_be_read() {
+    use tuning_fixtures::*;
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let (_, session) = analyst(&stack, "tuning-unread", &[]).await;
+    let alert = fp_alert(&stack, &[SIG_A]).await;
+    sqlx::query("ALTER TABLE tuning.items RENAME TO items_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("breaks it");
+    captured.clear();
+
+    let html = page(&stack, &session, &format!("/alerts/{alert}")).await;
+
+    assert!(
+        html.contains(r#"name="request_signature_tuning""#),
+        "the box: {html}"
+    );
+    assert!(html.contains(tuning_help::EVERY), "{html}");
+    assert!(!html.contains("data-tuning-signature"), "{html}");
+    let logs = captured.text();
+    let line = logs
+        .lines()
+        .find(|line| line.contains("reading an alert's signatures to tune failed"))
+        .unwrap_or_else(|| panic!("no line in {logs}"));
+    assert!(line.contains(" ERROR "), "{line}");
+    assert!(line.contains(&format!("alert={alert}")), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "tuning.items" does not exist"#),
+        "{line}"
+    );
+}
+
+/// The list's and an item's pages link their first page once past it, and their next while there's
+/// more, each with the list's filters; an item's page has neither when its requests are hidden.
+#[test]
+fn the_tuning_pages_link_their_first_and_next_pages() {
+    use ace_gui::signature_tuning::{tuning_item_view, tuning_list_view};
+    use ace_service::{FilterEntry, FilterValue, TuningItem, TuningQuery, TuningState};
+    let at = chrono::DateTime::parse_from_rfc3339("2026-11-05T12:00:00Z")
+        .expect("a time")
+        .to_utc();
+    let item = TuningItem {
+        id: 7,
+        signature_uuid: "aaaaaaaa-1212-4121-8121-aaaaaaaaaaaa".to_owned(),
+        signature_family: None,
+        state: TuningState::Tuned,
+        opened_at: at,
+        last_requested_at: at,
+        updated_at: at,
+        closed_at: Some(at),
+        closed_by: None,
+        live_requests: 0,
+        total_requests: 0,
+        versions: Vec::new(),
+        resolution_version: None,
+        resolution_comment: None,
+    };
+    let query = TuningQuery {
+        filters: vec![FilterEntry::new(
+            "State",
+            false,
+            vec![FilterValue::Text("tuned".to_owned())],
+        )],
+        ..TuningQuery::default()
+    };
+    let filters = vec!["state:tuned".to_owned()];
+    let list = |cursor: Option<&str>, next: Option<&str>| {
+        let view = tuning_list_view(
+            &query,
+            filters.clone(),
+            std::slice::from_ref(&item),
+            cursor,
+            next,
+        );
+        (view.first, view.next)
+    };
+
+    // the first page, with more to come
+    assert_eq!(
+        list(None, Some("c2")),
+        (
+            None,
+            Some("/signatures/tuning?f=state%3Atuned&cursor=c2".to_owned())
+        )
+    );
+    // a middle page
+    assert_eq!(
+        list(Some("c2"), Some("c3")),
+        (
+            Some("/signatures/tuning?f=state%3Atuned".to_owned()),
+            Some("/signatures/tuning?f=state%3Atuned&cursor=c3".to_owned())
+        )
+    );
+    // the last page
+    assert_eq!(
+        list(Some("c3"), None),
+        (Some("/signatures/tuning?f=state%3Atuned".to_owned()), None)
+    );
+    // the only page
+    assert_eq!(list(None, None), (None, None));
+
+    let requests: &[ace_service::TuningRequest] = &[];
+    let item_page = |requests: Option<&[ace_service::TuningRequest]>,
+                     cursor: Option<&str>,
+                     next: Option<&str>| {
+        let view = tuning_item_view(&item, requests, cursor, next);
+        (view.first, view.next)
+    };
+    assert_eq!(
+        item_page(Some(requests), None, Some("r2")),
+        (None, Some("/signatures/tuning/7?cursor=r2".to_owned()))
+    );
+    assert_eq!(
+        item_page(Some(requests), Some("r2"), Some("r3")),
+        (
+            Some("/signatures/tuning/7".to_owned()),
+            Some("/signatures/tuning/7?cursor=r3".to_owned())
+        )
+    );
+    assert_eq!(
+        item_page(Some(requests), Some("r3"), None),
+        (Some("/signatures/tuning/7".to_owned()), None)
+    );
+    // without alert:read the requests are hidden, and so are their pages
+    assert_eq!(item_page(None, Some("r2"), Some("r3")), (None, None));
+}
+
+/// Set Disposition with the box: an FP disposition from the alert page requests only the checked
+/// signatures, with the comment; without the list, every signature on each alert dispositioned, and an
+/// alert with none is named; with every one unchecked, none; a TP disposition, or the box left unchecked,
+/// nothing. The answer says what it did in ace3's words, and the form that takes the alerts left alone
+/// asks again.
+#[tokio::test]
+async fn set_disposition_requests_tuning_of_the_checked_signatures() {
+    use tuning_fixtures::*;
+    let stack = stack().await;
+    let (_, session) = analyst(&stack, "tuning-dispositioner", &[]).await;
+    let (owner, _) = analyst(&stack, "tuning-owner", &[]).await;
+    let dispose = |form: Vec<(&'static str, String)>| {
+        let session = session.clone();
+        let stack = &stack;
+        async move { post(stack, &session, "/alerts/disposition", &form).await }
+    };
+    let on_page = |alert: uuid::Uuid, disposition: &str| {
+        vec![
+            ("alert", alert.to_string()),
+            ("next", format!("/alerts/{alert}")),
+            ("disposition", disposition.to_owned()),
+            ("comment", "benign updater".to_owned()),
+            ("request_signature_tuning", "1".to_owned()),
+        ]
+    };
+
+    // the checked ones
+    let alert = alert_with(&stack, None, &[(SIG_A, "a", None), (SIG_B, "b", None)]).await;
+    let mut form = on_page(alert, "FALSE_POSITIVE");
+    form.extend([
+        ("tune_listed", "1".to_owned()),
+        ("tune_signature", SIG_B.to_owned()),
+        ("tune_signature", SIG_C.to_owned()),
+    ]);
+    let answer = dispose(form).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    let text = answer.text().await.expect("a page");
+    assert!(
+        text.contains(r#"<p class="tuning-result">queued 1 signatures for tuning</p>"#),
+        "{text}"
+    );
+    assert_eq!(
+        requests(&stack).await,
+        [(alert, SIG_B.to_owned(), Some("benign updater".to_owned()))]
+    );
+
+    // none checked
+    let unchecked = alert_with(&stack, None, &[(SIG_A, "a", None)]).await;
+    let mut form = on_page(unchecked, "FALSE_POSITIVE");
+    form.push(("tune_listed", "1".to_owned()));
+    let text = dispose(form).await.text().await.expect("a page");
+    assert!(
+        text.contains("no signatures were checked, so none were queued for tuning"),
+        "{text}"
+    );
+    assert_eq!(requests(&stack).await.len(), 1);
+
+    // a TP disposition, or the box unchecked
+    for (disposition, boxed) in [("DELIVERY", true), ("FALSE_POSITIVE", false)] {
+        let quiet = alert_with(&stack, None, &[(SIG_C, "c", None)]).await;
+        let mut form = on_page(quiet, disposition);
+        if !boxed {
+            form.retain(|(name, _)| *name != "request_signature_tuning");
+        }
+        let text = dispose(form).await.text().await.expect("a page");
+        assert!(!text.contains("tuning-result"), "{disposition}: {text}");
+    }
+    assert_eq!(requests(&stack).await.len(), 1);
+
+    // the list's form: every signature on each alert dispositioned, an alert with none named, and one
+    // another analyst owns left alone, whose take-it form asks again
+    let (first, second) = (
+        alert_with(&stack, None, &[(SIG_A, "a", None), (SIG_B, "b", None)]).await,
+        alert_with(&stack, None, &[(SIG_B, "b", None)]).await,
+    );
+    let bare = alert_with(&stack, None, &[]).await;
+    let owned = alert_with(&stack, None, &[(SIG_C, "c", None)]).await;
+    let Actor::User { id: owner_id, .. } = &owner else {
+        panic!("a user")
+    };
+    sqlx::query("UPDATE analysis.roots SET owner_id = $2 WHERE id = $1")
+        .bind(owned)
+        .bind(owner_id.0)
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("owns it");
+    let answer = dispose(vec![
+        ("alert", first.to_string()),
+        ("alert", second.to_string()),
+        ("alert", bare.to_string()),
+        ("alert", owned.to_string()),
+        ("next", "/".to_owned()),
+        ("disposition", "FALSE_POSITIVE".to_owned()),
+        ("request_signature_tuning", "1".to_owned()),
+    ])
+    .await;
+    let text = answer.text().await.expect("a page");
+    assert!(
+        text.contains(&format!(
+            r#"<p class="tuning-result">queued 2 signatures for tuning; no signatures to tune on {bare}</p>"#
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"<input type="hidden" name="request_signature_tuning" value="1">"#),
+        "the take-it form asks again: {text}"
+    );
+    let mut expected = vec![
+        (alert, SIG_B.to_owned(), Some("benign updater".to_owned())),
+        (first, SIG_A.to_owned(), None),
+        (first, SIG_B.to_owned(), None),
+        (second, SIG_B.to_owned(), None),
+    ];
+    expected.sort();
+    assert_eq!(
+        requests(&stack).await,
+        expected,
+        "none for the alert left alone"
+    );
+}
+
+/// A tuning request that fails after the disposition leaves the disposition set, says so in ace3's words,
+/// and logs it at ERROR with the alerts. A check that no row passes breaks the requests' insert in this
+/// test's own database.
+#[tokio::test]
+async fn a_failed_tuning_request_leaves_the_disposition_set() {
+    use tuning_fixtures::*;
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let (_, session) = analyst(&stack, "tuning-unlucky", &[]).await;
+    let alert = alert_with(&stack, None, &[(SIG_A, "a", None)]).await;
+    sqlx::query("ALTER TABLE tuning.requests ADD CONSTRAINT broken CHECK (false) NOT VALID")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("breaks it");
+    captured.clear();
+
+    let answer = post(
+        &stack,
+        &session,
+        "/alerts/disposition",
+        &[
+            ("alert", alert.to_string()),
+            ("disposition", "FALSE_POSITIVE".to_owned()),
+            ("request_signature_tuning", "1".to_owned()),
+        ],
+    )
+    .await;
+
+    assert_eq!(answer.status(), StatusCode::OK);
+    let text = answer.text().await.expect("a page");
+    assert!(
+        text.contains(
+            "the disposition was set, but the signature tuning request was not saved (review error logs)"
+        ),
+        "{text}"
+    );
+    let disposition: Option<String> =
+        sqlx::query_scalar("SELECT disposition FROM analysis.roots WHERE id = $1")
+            .bind(alert)
+            .fetch_one(stack.test_db.db().pool())
+            .await
+            .expect("reads");
+    assert_eq!(disposition.as_deref(), Some("FALSE_POSITIVE"));
+    assert!(requests(&stack).await.is_empty());
+    let logs = captured.text();
+    let logged: Vec<&str> = logs
+        .lines()
+        .filter(|line| line.contains("ERROR") && line.contains("signature tuning"))
+        .collect();
+    let line = logged
+        .iter()
+        .find(|line| line.contains(&format!("alert_uuids={alert}")))
+        .unwrap_or_else(|| panic!("{logs}"));
+    // the error with its sources, which name the broken check
+    assert!(
+        line.contains(
+            r#"error.sources=[new row for relation "requests" violates check constraint "broken""#
+        ),
+        "{line}"
+    );
+}
+
+/// The list's bulk form has the box, unchecked, which asks for every signature, and no list of them.
+#[tokio::test]
+async fn the_list_s_bulk_form_asks_for_every_signature() {
+    use tuning_fixtures::*;
+    let stack = stack().await;
+    let (_, session) = analyst(&stack, "tuning-manager", &[]).await;
+    fp_alert(&stack, &[SIG_A]).await;
+
+    let html = page(&stack, &session, "/").await;
+
+    assert!(
+        html.contains(r#"<input type="checkbox" name="request_signature_tuning" value="1" autocomplete="off"> Request signature tuning</label>"#),
+        "{html}"
+    );
+    assert!(html.contains(tuning_help::EVERY), "{html}");
+    assert!(
+        !html.contains(r#"name="tune_listed""#) && !html.contains(r#"name="tune_signature""#),
+        "{html}"
+    );
+}
+
+/// The tuning pages: signed out goes to the login, and without `signature:read` each is 403; with it the
+/// hub's tile, and the list, which is the queue with no filter, gets the screen's filters folded into a
+/// share link, and seeds ace3's quick filters once; each row says what became of its item, escaped.
+#[tokio::test]
+async fn the_tuning_pages_need_signature_read() {
+    use tuning_fixtures::*;
+    let stack = stack().await;
+    let (me, _) = analyst(&stack, "tuning-requester", &[]).await;
+    let reader = user(&stack, "tuning-signature-reader").await;
+    let (first, second) = (
+        fp_alert(&stack, &[SIG_A]).await,
+        fp_alert(&stack, &[SIG_B]).await,
+    );
+    request(&stack, &me, &[first], &[SIG_A]).await;
+    request(&stack, &me, &[second], &[SIG_B]).await;
+    let (open, closed) = (item_of(&stack, SIG_A).await, item_of(&stack, SIG_B).await);
+    set_state(
+        &stack,
+        &tuner(&stack).await,
+        closed,
+        TuningState::Declined,
+        Some(HOSTILE),
+    )
+    .await;
+    let paths = [
+        "/signatures/tuning".to_owned(),
+        format!("/signatures/tuning/{open}"),
+    ];
+
+    for path in &paths {
+        let response = stack.get(path).send().await.expect("answered");
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{path}");
+        assert!(location(&response).starts_with("/login?next="), "{path}");
+    }
+    let session = session_of(&stack, "tuning-signature-reader").await;
+    for path in &paths {
+        let response = stack
+            .get(path)
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+
+    grant_to(&stack, &reader, "signature", "read").await;
+    let hub = page(&stack, &session, "/signatures").await;
+    assert!(
+        hub.contains(
+            r#"<li><a href="/signatures/tuning"><b>Tuning</b><span class="muted">Signatures analysts asked to have tuned after dispositioning alerts as false positives, and what became of each request.</span></a></li>"#
+        ),
+        "{hub}"
+    );
+    let names = |stack: &Stack| {
+        let pool = stack.test_db.db().pool().clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT name FROM service.saved_filters WHERE screen = 'signature_tuning' ORDER BY name",
+            )
+            .fetch_all(&pool)
+            .await
+            .expect("reads")
+        }
+    };
+    assert!(names(&stack).await.is_empty());
+    let queue = page(&stack, &session, "/signatures/tuning").await;
+    assert_eq!(names(&stack).await, ["All", "Closed"]);
+    page(&stack, &session, "/signatures/tuning").await;
+    assert_eq!(names(&stack).await, ["All", "Closed"], "seeded once");
+    assert!(
+        queue.contains(&format!(
+            r#"<td><a href="/signatures/tuning/{open}"><code>{SIG_A}</code></a></td>"#
+        )),
+        "{queue}"
+    );
+    assert!(
+        !queue.contains(SIG_B),
+        "the queue has no closed item: {queue}"
+    );
+    assert!(
+        queue.contains(">Closed</a>") && queue.contains(">All</a>"),
+        "{queue}"
+    );
+    assert!(
+        queue.contains(r#"<a href="/api/signature-tuning/v1/items/export/csv">CSV</a>"#),
+        "{queue}"
+    );
+    assert!(inline_free(&queue));
+
+    let folded = stack
+        .get("/signatures/tuning?state=declined")
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(folded.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&folded), "/signatures/tuning?f=state%3Adeclined");
+    let declined = page(&stack, &session, "/signatures/tuning?f=state%3Adeclined").await;
+    assert!(
+        declined.contains(SIG_B) && !declined.contains(SIG_A),
+        "{declined}"
+    );
+    assert!(declined.contains(HOSTILE_ESCAPED), "{declined}");
+    assert!(!declined.contains("<script>alert"), "{declined}");
+    let refused = stack
+        .get("/signatures/tuning?f=state%3Aclosed")
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+}
+
+/// An item's page: its counts and what became of it; its requests, for a viewer with `alert:read`, each
+/// with Withdraw where they may, which comes back to the page; a note instead without it; and 404 and 400
+/// for an item that isn't one.
+#[tokio::test]
+async fn an_item_page_lists_its_requests_and_withdraws_one() {
+    use tuning_fixtures::*;
+    let stack = stack().await;
+    let (me, session) = analyst(&stack, "tuning-item-viewer", &[("signature", "read")]).await;
+    let (colleague, _) = analyst(&stack, "tuning-item-colleague", &[]).await;
+    let (mine, theirs) = (
+        fp_alert(&stack, &[SIG_A]).await,
+        fp_alert(&stack, &[SIG_A]).await,
+    );
+    stack
+        .service
+        .request_signature_tuning(&me, &[mine], Some(HOSTILE), None)
+        .await
+        .expect("requests");
+    request(&stack, &colleague, &[theirs], &[SIG_A]).await;
+    let item = item_of(&stack, SIG_A).await;
+    let href = format!("/signatures/tuning/{item}");
+
+    let html = page(&stack, &session, &href).await;
+
+    assert!(
+        html.contains(&format!(
+            "<h1>Tuning requests for <code>{SIG_A}</code></h1>"
+        )),
+        "{html}"
+    );
+    assert!(
+        html.contains("<dt>Requests</dt><dd>2 live of 2</dd>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<dt>Versions requested</dt><dd>v1</dd>"),
+        "{html}"
+    );
+    assert!(
+        html.contains(HOSTILE_ESCAPED) && !html.contains("<script>alert"),
+        "{html}"
+    );
+    let mine_id = request_of(&stack, mine, SIG_A).await;
+    assert_eq!(
+        html.matches(r#"/withdraw" class="inline">"#).count(),
+        1,
+        "only the viewer's own: {html}"
+    );
+    assert!(
+        html.contains(&format!(
+            r#"<form method="post" action="/signatures/tuning/requests/{mine_id}/withdraw" class="inline">"#
+        )),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(r#"<a href="/alerts/{theirs}">"#)),
+        "{html}"
+    );
+
+    let done = post(
+        &stack,
+        &session,
+        &format!("/signatures/tuning/requests/{mine_id}/withdraw"),
+        &[("next", href.clone())],
+    )
+    .await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&done), href);
+    let html = page(&stack, &session, &href).await;
+    assert!(
+        html.contains("<dt>Requests</dt><dd>1 live of 1</dd>"),
+        "{html}"
+    );
+    assert!(
+        !html.contains(&format!(r#"<a href="/alerts/{mine}">"#)),
+        "{html}"
+    );
+
+    // closed: when and by whom, the version and the comment
+    stack
+        .service
+        .set_signature_tuning_state(
+            &me_tuner(&stack).await,
+            item,
+            TuningState::Tuned,
+            Some("narrowed"),
+            Some("4f2a9c1"),
+        )
+        .await
+        .expect("tunes");
+    let html = page(&stack, &session, &href).await;
+    let (_, closed) = times(&stack, item).await;
+    assert!(
+        html.contains(&format!(
+            "<dt>Closed</dt><dd>{} by tuning-item-tuner</dd>",
+            when(closed.expect("closed"))
+        )),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<dt>Tuned at version</dt><dd class="qa-text">4f2a9c1</dd>"#),
+        "{html}"
+    );
+    assert!(
+        !html.contains("/withdraw"),
+        "a closed item's requests are its history: {html}"
+    );
+
+    // without alert:read, the counts and a note
+    let reader = user(&stack, "tuning-item-reader").await;
+    grant_to(&stack, &reader, "signature", "read").await;
+    let reading = session_of(&stack, "tuning-item-reader").await;
+    let html = page(&stack, &reading, &href).await;
+    assert!(
+        html.contains("<dt>Requests</dt><dd>1 live of 1</dd>"),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "Listing a signature's requests needs the alert:read permission, which you do not have."
+        ),
+        "{html}"
+    );
+    assert!(!html.contains("tuning-requests"), "{html}");
+
+    for (path, status) in [
+        ("/signatures/tuning/987654", StatusCode::NOT_FOUND),
+        ("/signatures/tuning/x", StatusCode::BAD_REQUEST),
+    ] {
+        let response = stack
+            .get(path)
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(response.status(), status, "{path}");
+    }
+}
+
+/// A user holding signature:tune, who closes items in the item page's test.
+async fn me_tuner(stack: &Stack) -> Actor {
+    let tuner = user(stack, "tuning-item-tuner").await;
+    grant_to(stack, &tuner, "signature", "tune").await;
+    tuner
 }

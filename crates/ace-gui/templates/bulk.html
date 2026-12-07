@@ -2,13 +2,17 @@
     some may have been refused. ace3 flashes a count on the list instead. A disposition with
     show_save_to_event offers Save to Event for the alerts dispositioned, ace3's modal's button. An alert
     another analyst owns was left alone (PLAN.md 7.17), in ace3's words, with the form that dispositions
-    those too and takes them: ace3's selection guard. -#}
+    those too and takes them: ace3's selection guard, with the Request signature tuning the first post
+    asked for. What that did is ace3's flash (PLAN.md 5.17). -#}
 {% extends "base.html" %}
 {% block title %}Set Disposition · ACE{% endblock %}
 {% block content %}
 <section class="bulk-result">
   <h1>Set Disposition: {{ disposition }}</h1>
   <p>{{ done.len() }} alert{% if done.len() != 1 %}s{% endif %} dispositioned{% if !failed.is_empty() %}, {{ failed.len() }} not{% endif %}{% if let Some(left) = left_alone %}; {{ left.summary }}{% endif %}.</p>
+  {%- if let Some(tuning) = tuning %}
+  <p class="tuning-result">{{ tuning }}</p>
+  {%- endif %}
   {%- if !done.is_empty() %}
   <ul class="done">
     {%- for id in done %}
@@ -39,6 +43,9 @@
     {%- if !comment.is_empty() %}
     <input type="hidden" name="comment" value="{{ comment }}">
     {%- endif %}
+    {%- for field in tuning_fields %}
+    <input type="hidden" name="{{ field.0 }}" value="{{ field.1 }}">
+    {%- endfor %}
     <input type="hidden" name="take_owned" value="{{ left.take_owned }}">
     <input type="hidden" name="next" value="{{ next }}">
     <button type="submit" title="Each becomes yours. One that changed hands since this page was drawn is left alone again.">Take them and set {{ disposition }}</button>

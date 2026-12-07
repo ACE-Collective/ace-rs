@@ -62,6 +62,10 @@
 //!   `validations.html`, `_validations_page.html` and `validation_detail.html`: the validations with their
 //!   filters, and a validation's report with its rows by category and the download of their files, over
 //!   the `svs_validations` service.
+//! - `signature_tuning`: the signatures area's tuning pages (PLAN.md 5.17), ace3's `tuning.html` and its
+//!   requests modal: the queue with its filters, an item with its requests, and Withdraw, which the alert
+//!   page's disposition form also offers beside its Request signature tuning box and the alert's
+//!   signatures, over the `signature_tuning` service.
 //! - `svs`: the SVS area under `svs:run_read` (PLAN.md 7.10 batch 5), ace3's `app/svs`: the Runs tab (the
 //!   runs and their batches, with the runs screen's filters), the run page (its result with the decisions
 //!   as forms, its history, comments and event log) and, for `svs:admin`, the Test hosts tab, over the
@@ -134,6 +138,7 @@ pub mod remediation;
 pub mod saved_filters;
 pub mod search;
 mod session;
+pub mod signature_tuning;
 pub mod signatures;
 pub mod svs;
 pub mod svs_alert;
@@ -500,6 +505,12 @@ impl Gui {
             )
             .route("/signatures/samples", get(svs_samples::samples))
             .route("/signatures/validations", get(svs_validations::validations))
+            .route("/signatures/tuning", get(signature_tuning::tuning))
+            .route("/signatures/tuning/{id}", get(signature_tuning::item))
+            .route(
+                "/signatures/tuning/requests/{id}/withdraw",
+                post(signature_tuning::withdraw),
+            )
             .route(
                 "/signatures/validations/{uuid}",
                 get(svs_validations::validation),

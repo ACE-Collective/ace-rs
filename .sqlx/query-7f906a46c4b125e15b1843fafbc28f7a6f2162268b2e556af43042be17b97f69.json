@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.signature_uuid AS \"signature_uuid!\", s.signature_family,\n                                  s.description AS \"description!\"\n                           FROM (SELECT DISTINCT ON (d.signature_uuid) d.signature_uuid,\n                                        d.signature_family, d.description, d.id\n                                 -- what a request write takes: no uuid empty or over ace3's 36 characters\n                                 FROM analysis.detections d\n                                 WHERE d.root_id = $1 AND length(d.signature_uuid) BETWEEN 1 AND 36\n                                 ORDER BY d.signature_uuid, d.id) s\n                           ORDER BY s.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "signature_uuid!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.detections",
+            "name": "signature_uuid"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "signature_family",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.detections",
+            "name": "signature_family"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "description!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.detections",
+            "name": "description"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "7f906a46c4b125e15b1843fafbc28f7a6f2162268b2e556af43042be17b97f69"
+}

@@ -29,9 +29,9 @@
 //! get them back. A user who already has saved filters when the list is first drawn is marked and given
 //! none, as ace3 gives none to a user with rows. One audit row records a screen's filters.
 //!
-//! ace3 seeds eight more screens (`DEFAULT_SAVED_FILTERS`), and so does this, with the same names,
+//! ace3 seeds nine more screens (`DEFAULT_SAVED_FILTERS`), and so does this, with the same names,
 //! descriptions and filters (the owner's decision of 2026-11-15): SVS's samples, validations, runs, tests,
-//! coverage and worklist, the remediations and the file collections. Each screen's page seeds its own
+//! coverage and worklist, the remediations, the file collections and the signature tuning queue (5.17). Each screen's page seeds its own
 //! when it's drawn (`ace_gui::saved_filters::quick_filters`). The record is per user and screen, so a
 //! user seeded for the alert list before these came still gets each of the others once. ace3 has no
 //! defaults for the detection points and the coverage history, and neither has this.
@@ -309,6 +309,22 @@ fn default_filters(screen: FilterScreen) -> Vec<(&'static str, &'static str, Vec
                 &["undeclared"],
             ),
         ],
+        // DEFAULT_SIGNATURE_TUNING_SAVED_FILTERS: with no filter the screen lists the queue, so these are
+        // the two lists it leaves out, what became of the answered requests and every signature ever queued
+        FilterScreen::SignatureTuning => vec![
+            one(
+                "Closed",
+                "Signatures that were tuned or declined",
+                "State",
+                &["tuned", "declined"],
+            ),
+            one(
+                "All",
+                "Every signature ever queued, in any state, with or without a live request",
+                "State",
+                filters::TUNING_STATES,
+            ),
+        ],
         // ace3 seeds nothing on these two
         FilterScreen::DetectionPoints | FilterScreen::SvsCoverageHistory => Vec::new(),
     }
@@ -541,7 +557,7 @@ impl Service {
 
     /// Gives the caller the screen's default quick filters the first time, ace3's
     /// `ensure_default_saved_filters` (the module's docs): the alert list's `Last 24h` and `Last 7d`, and
-    /// ace3's defaults on eight more screens. It
+    /// ace3's defaults on nine more screens. It
     /// answers the filters it added, none on every later call, for a caller who had saved filters already,
     /// and on a screen with no defaults. It needs the screen's permission, and the caller is a person.
     pub async fn seed_saved_filters(

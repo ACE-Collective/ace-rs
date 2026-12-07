@@ -1285,6 +1285,9 @@ pub struct AlertPage {
     /// The dispositions the page's form offers a viewer with `alert:write`: the site's an analyst may
     /// choose, in order. The form posts to the list's `/alerts/disposition` with this one alert.
     pub dispositions: Vec<String>,
+    /// The alert's signatures under the disposition form's Request signature tuning box (PLAN.md 5.17,
+    /// `crate::signature_tuning`); none on an alert with no signature, whose box asks for every one.
+    pub tuning: Vec<crate::signature_tuning::TuningSignatureRow>,
     pub remediation: Option<RemediationPanel>,
     /// The analysis still to run and how long it took (PLAN.md 7.19), `#alert-work`.
     pub work: WorkPanel,
@@ -1624,6 +1627,7 @@ impl AlertPage {
             svs: None,
             ownership: None,
             dispositions: Vec::new(),
+            tuning: Vec::new(),
             remediation: options
                 .remediation
                 .and_then(|timeline| RemediationPanel::of(summary.id, timeline)),
@@ -1675,6 +1679,12 @@ impl AlertPage {
     /// The page with its disposition form's choices.
     pub fn with_dispositions(mut self, dispositions: Vec<String>) -> Self {
         self.dispositions = dispositions;
+        self
+    }
+
+    /// The page with the alert's signatures to tune.
+    pub fn with_tuning(mut self, tuning: Vec<crate::signature_tuning::TuningSignatureRow>) -> Self {
+        self.tuning = tuning;
         self
     }
 
@@ -1871,6 +1881,27 @@ pub(crate) async fn page(
     } else {
         Vec::new()
     };
+    // the signatures the disposition form may ask to have tuned, each with where it stands; a failure
+    // leaves the box asking for every one, as on an alert with none, since the rest of the page is right
+    let tuning = if dispositions.is_empty() {
+        Vec::new()
+    } else {
+        match gui.service.alert_signature_tuning(actor, id).await {
+            Ok(signatures) => crate::signature_tuning::tuning_rows(
+                &signatures,
+                &crate::signature_tuning::untuned(parts.uri.query()),
+            ),
+            Err(error) => {
+                tracing::error!(
+                    %actor,
+                    alert = %id,
+                    error = &error as &dyn std::error::Error,
+                    "reading an alert's signatures to tune failed, so the form lists none"
+                );
+                Vec::new()
+            }
+        }
+    };
     match AlertPage::with(
         viewer.layout,
         &tree,
@@ -1885,6 +1916,7 @@ pub(crate) async fn page(
                 .with_svs(svs)
                 .with_ownership(ownership)
                 .with_dispositions(dispositions)
+                .with_tuning(tuning)
                 .with_comments(
                     tree.alert.summary.comments.as_deref().unwrap_or_default(),
                     actor,

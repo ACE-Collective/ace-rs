@@ -182,7 +182,7 @@ audit row.
 | `crates/ace-api/src/svs_*.rs` | The API's routes, one file per resource, with the request and response types. `lib.rs` mounts them and `export.rs` streams the exports. |
 | `crates/ace-gui/src/svs.rs` | The SVS area's Runs tab, the run page, the bulk actions and the Test hosts tab. |
 | `crates/ace-gui/src/svs_coverage.rs` | The Tests, Coverage and Worklist tabs. |
-| `crates/ace-gui/src/svs_samples.rs`, `svs_validations.rs` | The Signatures area's Samples and Validations pages. |
+| `crates/ace-gui/src/svs_samples.rs`, `svs_validations.rs`, `signature_tuning.rs` | The Signatures area's Samples, Validations and Tuning pages. |
 | `crates/ace-gui/src/svs_alert.rs` | The alert page's SVS banner and the form that gives an alert back. |
 | `crates/ace-gui/src/help.rs`, `crates/ace-gui/help/` | The Documentation area that serves these guides. |
 | `crates/ace-gui/templates/svs/`, `templates/signatures/`, `templates/alert_svs.html` | The askama templates. |

@@ -1,0 +1,51 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT q.item_id, count(*) FILTER (WHERE r.disposition = ANY ($3)) AS \"live!\",\n                      max(q.id) FILTER (WHERE q.root_id = $2) AS request,\n                      (array_agg(q.user_id) FILTER (WHERE q.root_id = $2))[1] AS \"user_id?: Uuid\"\n               FROM tuning.requests q JOIN analysis.roots r ON r.id = q.root_id\n               WHERE q.item_id = ANY ($1)\n               GROUP BY q.item_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tuning.requests",
+            "name": "item_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "live!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "request",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "user_id?: Uuid",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f8748a13ed447e0e319ed076533f8c50af098d90a0241cf0a6f16bb342d5ad2b"
+}

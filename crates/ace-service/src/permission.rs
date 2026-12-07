@@ -279,12 +279,16 @@ pub const OBSERVABLE_WRITE: PermissionName = PermissionName::known("observable",
 pub const CLI_EXECUTE: PermissionName = PermissionName::known("cli", "execute");
 /// List failed tasks and download them with their inputs: ace3's `crash:read`.
 pub const CRASH_READ: PermissionName = PermissionName::known("crash", "read");
-/// See the rules in QA mode, their matches and the matches' records: ace3's `signature:read`.
+/// See the rules in QA mode, their matches and the matches' records, and the signature tuning queue:
+/// ace3's `signature:read`.
 pub const SIGNATURE_READ: PermissionName = PermissionName::known("signature", "read");
 /// Download the files rules in QA mode matched: ace3's `signature:download`.
 pub const SIGNATURE_DOWNLOAD: PermissionName = PermissionName::known("signature", "download");
 /// Purge the matches of rules in QA mode: ace3's `signature:qa_purge`.
 pub const SIGNATURE_QA_PURGE: PermissionName = PermissionName::known("signature", "qa_purge");
+/// Move a signature tuning item through its states, and withdraw anyone's request on one: ace3's
+/// `signature:tune`.
+pub const SIGNATURE_TUNE: PermissionName = PermissionName::known("signature", "tune");
 /// Change SVS's test hosts, and later batches of 7.10 its other settings, global ignores and samples:
 /// ace3's `svs:admin`.
 pub const SVS_ADMIN: PermissionName = PermissionName::known("svs", "admin");
@@ -535,7 +539,12 @@ pub static CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         name: SIGNATURE_READ,
         description: "Read the YARA rules in QA mode, their match counts, their matches and the matches' \
-                      records.",
+                      records, and the signature tuning queue.",
+    },
+    CatalogEntry {
+        name: SIGNATURE_TUNE,
+        description: "Mark a signature tuning item in progress, tuned or declined, and withdraw anyone's \
+                      request on an open one (audited).",
     },
     CatalogEntry {
         name: SVS_ADMIN,

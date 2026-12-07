@@ -8169,6 +8169,624 @@
         }
       }
     },
+    "/api/signature-tuning/v1/items": {
+      "get": {
+        "tags": [
+          "signature_tuning"
+        ],
+        "summary": "The queue's items by id, or with `changed_since` by (updated_at, id), a page at a time. Follow `next`\nwith the same parameters until it's null.",
+        "operationId": "items",
+        "parameters": [
+          {
+            "name": "f",
+            "in": "query",
+            "description": "A filter in the share-link encoding (`[!]slug:v1,v2`) with the tuning screen's slugs: signature,\nfamily, state, has_live_requests, last_requested, closed. Repeat it for more; filters are ANDed,\nthe values of one ORed. With none, the queue: open and in-progress items with a live request.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "changed_since",
+            "in": "query",
+            "description": "Only items changed at or after this time, paged by (updated_at, id); a change shows once it has\nsettled for a few seconds.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many, 1 to 1000; 100 when left out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `next` of the previous page, from the same order: a cursor of a `changed_since` pull is\nrefused without one, and the other way around.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of items",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TuningItemPageBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter, time, limit or cursor that isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/signature-tuning/v1/items/export/csv": {
+      "get": {
+        "tags": [
+          "signature_tuning"
+        ],
+        "summary": "Every item the list's parameters match, in the list's order, as CSV, its versions joined with `,`. A\nfailure part-way ends the file there.",
+        "operationId": "export_csv",
+        "parameters": [
+          {
+            "name": "f",
+            "in": "query",
+            "description": "A filter, as the list takes it; repeat it for more.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "changed_since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The items",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter or time that isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "More items than an export holds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/signature-tuning/v1/items/export/ndjson": {
+      "get": {
+        "tags": [
+          "signature_tuning"
+        ],
+        "summary": "Every item the list's parameters match, in the list's order, as NDJSON: one as the list gives it on\neach line. A failure part-way ends it with an `{\"error\": ...}` line.",
+        "operationId": "export_ndjson",
+        "parameters": [
+          {
+            "name": "f",
+            "in": "query",
+            "description": "A filter, as the list takes it; repeat it for more.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "changed_since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The items",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A filter or time that isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "More items than an export holds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/signature-tuning/v1/items/{id}": {
+      "get": {
+        "tags": [
+          "signature_tuning"
+        ],
+        "summary": "One item.",
+        "operationId": "item",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The item's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TuningItemBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An id that isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/signature-tuning/v1/items/{id}/requests": {
+      "get": {
+        "tags": [
+          "signature_tuning"
+        ],
+        "summary": "An item's requests by id, a page at a time, each with whether it's live and whether the caller may\nwithdraw it: they hold alert:write, the item is open or in progress, and they made it or hold\nsignature:tune.",
+        "operationId": "requests",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The item's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many, 1 to 1000; 100 when left out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `next` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TuningRequestPageBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An id, limit or cursor that isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read and alert:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/signature-tuning/v1/items/{id}/state": {
+      "post": {
+        "tags": [
+          "signature_tuning"
+        ],
+        "summary": "Moves an item to a state, audited. Closing it (tuned or declined) records when, by whom, the version\nand the comment.",
+        "operationId": "set_state",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The item's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The item as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TuningItemBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown state, a comment or version the state doesn't record, one too long, or a body that isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:tune, or a session's request came from another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The item's state doesn't allow the change: tuned and declined are final",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/signature-tuning/v1/requests/{id}": {
+      "delete": {
+        "tags": [
+          "signature_tuning"
+        ],
+        "summary": "Withdraws a request, audited, and answers its item as it is after. The requester may withdraw their\nown, a holder of signature:tune anyone's. The last request withdrawn declines its item, \"all requests\nwithdrawn\".",
+        "operationId": "withdraw",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The request's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request's item as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TuningItemBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An id that isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold alert:write, the request is another analyst's and they don't hold signature:tune, or a session's request came from another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request's item is tuned or declined: its requests are its history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/svs/v1/catalog/repositories": {
       "get": {
         "tags": [
@@ -30658,6 +31276,34 @@
           }
         }
       },
+      "StateChangeRequest": {
+        "type": "object",
+        "description": "A state change.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it was tuned or declined; only with tuned or declined. At most 65535 characters."
+          },
+          "state": {
+            "type": "string",
+            "description": "open, in_progress, tuned or declined. Tuned and declined are final; open and in_progress may\nbecome each other or either final state."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version the signature was tuned at (for a git-backed signature, the commit); only with tuned.\nAt most 64 characters."
+          }
+        },
+        "additionalProperties": false
+      },
       "StatusRequest": {
         "type": "object",
         "required": [
@@ -31534,6 +32180,196 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ThreatBody"
+            }
+          }
+        }
+      },
+      "TuningItemBody": {
+        "type": "object",
+        "description": "One signature in the queue, with the requests that arrived while it was open or in progress. Times\nare UTC.",
+        "required": [
+          "id",
+          "signature_uuid",
+          "state",
+          "opened_at",
+          "last_requested_at",
+          "updated_at",
+          "live_requests",
+          "total_requests",
+          "versions"
+        ],
+        "properties": {
+          "closed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "closed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The username of whoever closed it."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_requested_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the last request joined it."
+          },
+          "live_requests": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its requests whose alert's disposition is still in the FP class."
+          },
+          "opened_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resolution_comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolution_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version it was tuned at."
+          },
+          "signature_family": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "yara, hunt, observable_modifier or builtin, from the detection that opened it."
+          },
+          "signature_uuid": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "open, in_progress, tuned or declined."
+          },
+          "total_requests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it last changed: the `changed_since` key. A request going dead because its alert was\ndispositioned again doesn't move it."
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The distinct signature versions requested."
+          }
+        }
+      },
+      "TuningItemPageBody": {
+        "type": "object",
+        "description": "A page of items.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TuningItemBody"
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `cursor`, with the same filters and `changed_since`, for the next page; null on the last."
+          }
+        }
+      },
+      "TuningRequestBody": {
+        "type": "object",
+        "description": "One analyst's request that the item's signature be tuned because of one alert.",
+        "required": [
+          "id",
+          "alert_uuid",
+          "requested_at",
+          "live",
+          "can_withdraw"
+        ],
+        "properties": {
+          "alert_uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "can_withdraw": {
+            "type": "boolean",
+            "description": "Whether the caller may withdraw it now."
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The disposition comment, if there was one."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "live": {
+            "type": "boolean",
+            "description": "The alert's disposition is still in the FP class."
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "requested_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The requester's username; null once that user is deleted."
+          },
+          "signature_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version that fired on the alert."
+          }
+        }
+      },
+      "TuningRequestPageBody": {
+        "type": "object",
+        "description": "A page of an item's requests.",
+        "required": [
+          "requests"
+        ],
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `cursor` for the next page; null on the last."
+          },
+          "requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TuningRequestBody"
             }
           }
         }
@@ -32456,6 +33292,10 @@
     {
       "name": "yara_qa",
       "description": "YARA rules in QA mode, the files they matched, and purges"
+    },
+    {
+      "name": "signature_tuning",
+      "description": "The signature tuning queue: signatures analysts asked to have tuned after dispositioning alerts as false positives, and what became of each request"
     },
     {
       "name": "svs",

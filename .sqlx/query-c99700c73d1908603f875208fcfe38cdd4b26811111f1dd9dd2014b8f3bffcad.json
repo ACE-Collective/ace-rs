@@ -1,0 +1,165 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH matched AS (\n               SELECT i.*, EXISTS (\n                          SELECT FROM tuning.requests q JOIN analysis.roots r ON r.id = q.root_id\n                          WHERE q.item_id = i.id AND r.disposition = ANY ($1)) AS live\n               FROM tuning.items i\n           )\n           SELECT i.id AS \"id!\", i.signature_uuid AS \"signature_uuid!\", i.signature_family,\n                  i.state AS \"state!\", i.opened_at AS \"opened_at!\",\n                  i.last_requested_at AS \"last_requested_at!\", i.updated_at AS \"updated_at!\",\n                  i.closed_at, u.username::text AS \"closed_by?\", i.resolution_version,\n                  i.resolution_comment\n           FROM matched i LEFT JOIN service.users u ON u.id = i.closed_by_user_id\n           -- no filter: the queue, the active items with a live request\n           WHERE (NOT $2::boolean OR (i.state IN ('open', 'in_progress') AND i.live))\n             AND ($3::text[] IS NULL OR i.signature_uuid = ANY ($3))\n             AND ($4::text[] IS NULL OR NOT i.signature_uuid = ANY ($4))\n             -- an inverted Family finds an item with none too\n             AND ($5::text[] IS NULL OR i.signature_family = ANY ($5))\n             AND ($6::text[] IS NULL OR NOT COALESCE(i.signature_family = ANY ($6), false))\n             AND ($7::text[] IS NULL OR i.state = ANY ($7))\n             AND ($8::text[] IS NULL OR NOT i.state = ANY ($8))\n             -- Has Live Requests: true, false or both\n             AND ($9::text[] IS NULL OR i.live::text = ANY ($9))\n             AND ($10::text[] IS NULL OR NOT i.live::text = ANY ($10))\n             AND ($11::timestamptz[] IS NULL OR EXISTS (\n                   SELECT FROM unnest($11::timestamptz[], $12::timestamptz[]) w(b, e)\n                   WHERE i.last_requested_at BETWEEN w.b AND w.e))\n             AND ($13::timestamptz[] IS NULL OR NOT EXISTS (\n                   SELECT FROM unnest($13::timestamptz[], $14::timestamptz[]) w(b, e)\n                   WHERE i.last_requested_at BETWEEN w.b AND w.e))\n             -- an inverted Closed finds an open item too\n             AND ($15::timestamptz[] IS NULL OR EXISTS (\n                   SELECT FROM unnest($15::timestamptz[], $16::timestamptz[]) w(b, e)\n                   WHERE i.closed_at BETWEEN w.b AND w.e))\n             AND ($17::timestamptz[] IS NULL OR NOT EXISTS (\n                   SELECT FROM unnest($17::timestamptz[], $18::timestamptz[]) w(b, e)\n                   WHERE i.closed_at BETWEEN w.b AND w.e))\n             -- changed since, and settled: a change shows once it's $19 seconds old, so a pull resumed\n             -- from its last time never misses one whose transaction committed late\n             AND ($20::timestamptz IS NULL\n                  OR (i.updated_at >= $20 AND i.updated_at < now() - make_interval(secs => $19)))\n             AND ($21::bigint IS NULL\n                  OR CASE WHEN $20::timestamptz IS NULL THEN i.id > $21\n                          ELSE (i.updated_at, i.id) > ($22::timestamptz, $21) END)\n           ORDER BY CASE WHEN $20::timestamptz IS NULL THEN NULL ELSE i.updated_at END, i.id\n           LIMIT $23",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "signature_uuid!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "signature_uuid"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "signature_family",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "signature_family"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "state!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "opened_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "opened_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "last_requested_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "last_requested_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "updated_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "closed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "closed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "closed_by?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "resolution_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "resolution_version"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "resolution_comment",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "resolution_comment"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Bool",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TimestamptzArray",
+        "TimestamptzArray",
+        "TimestamptzArray",
+        "TimestamptzArray",
+        "TimestamptzArray",
+        "TimestamptzArray",
+        "TimestamptzArray",
+        "TimestamptzArray",
+        "Float8",
+        "Timestamptz",
+        "Int8",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "c99700c73d1908603f875208fcfe38cdd4b26811111f1dd9dd2014b8f3bffcad"
+}

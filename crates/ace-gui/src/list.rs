@@ -1205,6 +1205,10 @@ pub struct BulkPage {
     /// Whether to offer Save to Event for `done`: the disposition's `show_save_to_event`, to a viewer with
     /// `event:write`.
     pub save_to_event: bool,
+    /// What Request signature tuning did, in ace3's words, when it was asked for (PLAN.md 5.17).
+    pub tuning: Option<String>,
+    /// The fields that asked for it, which the form taking the alerts left alone sends again.
+    pub tuning_fields: Vec<(&'static str, String)>,
 }
 
 /// What a change of owner left alone (PLAN.md 7.17): shown only when something was.
@@ -1541,6 +1545,10 @@ pub(crate) async fn bulk_disposition(
             }
         }
     }
+    // ace3's Request signature tuning, for the alerts dispositioned (PLAN.md 5.17)
+    let tuning =
+        crate::signature_tuning::request_tuning(&gui, &viewer, &disposition, &done, comment, &form)
+            .await;
     let save_to_event = !done.is_empty()
         && gui.service.dispositions().show_save_to_event(&disposition)
         && gui
@@ -1562,6 +1570,8 @@ pub(crate) async fn bulk_disposition(
         left_alone: LeftAlone::of(&skipped),
         next,
         save_to_event,
+        tuning,
+        tuning_fields: crate::signature_tuning::tuning_fields(&form),
     });
     *response.status_mut() = status;
     response

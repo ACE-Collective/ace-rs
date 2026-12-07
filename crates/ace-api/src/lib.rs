@@ -205,6 +205,23 @@
 //!   listed or served here. Deleting the rows is the scheduler's (6.7).
 //! - `ace yara-qa list` and the GUI page come with 5.11's signatures area.
 //!
+//! ace3's `signature_tuning` router (PLAN.md 5.17), the signature tuning queue, under ace3's
+//! `signature:read`, `alert:read` for an item's requests, `signature:tune` for a state and `alert:write`
+//! for a withdrawal (`ace_service`'s `signature_tuning` docs, and this crate's `signature_tuning`):
+//!
+//! | ace3 `/api/v2/signatures/tuning` | here, under `/api/signature-tuning/v1` |
+//! |---|---|
+//! | `GET /items?f=&changed_since=&cursor=&limit=`, and `GET /items/` | `GET /items`, the same filters, keyset paging and settle window |
+//! | `GET /items/export/ndjson`, `GET /items/export/csv` | `GET /items/export/ndjson`, `.../export/csv` |
+//! | `GET /items/{id}` | `GET /items/{id}` |
+//! | `GET /items/{id}/requests?cursor=&limit=` | `GET /items/{id}/requests` |
+//! | `POST /items/{id}/state` | `POST /items/{id}/state`, the same body, audited |
+//! | `DELETE /requests/{id}` | `DELETE /requests/{id}`, audited |
+//!
+//! What differs: a page is `{items, next}` and `{requests, next}`; a bad request is 400 where ace3's is
+//! 422; the trailing slash has no route of its own; requests aren't scoped to a node's alerts, since
+//! ace-rs has one database.
+//!
 //! ace3's `svs` routers' samples (PLAN.md 7.10 batch 2), under ace3's `signature:read`, `signature:download`,
 //! `alert:write` with `signature:read` for the label actions, and `svs:admin` (`ace_service`'s
 //! `svs_samples` docs). A sample is named by its file's sha256 and its rule's uuid meta:
@@ -580,6 +597,7 @@ mod observables;
 mod params;
 mod remediation;
 mod search;
+mod signature_tuning;
 mod svs_association;
 mod svs_catalog;
 mod svs_coverage;
@@ -920,6 +938,34 @@ impl Web {
             .route(
                 "/api/yara-qa/v1/matches/{id}/download",
                 get(yara_qa::download_match),
+            )
+            .route(
+                "/api/signature-tuning/v1/items",
+                get(signature_tuning::items),
+            )
+            .route(
+                "/api/signature-tuning/v1/items/export/csv",
+                get(signature_tuning::export_csv),
+            )
+            .route(
+                "/api/signature-tuning/v1/items/export/ndjson",
+                get(signature_tuning::export_ndjson),
+            )
+            .route(
+                "/api/signature-tuning/v1/items/{id}",
+                get(signature_tuning::item),
+            )
+            .route(
+                "/api/signature-tuning/v1/items/{id}/requests",
+                get(signature_tuning::requests),
+            )
+            .route(
+                "/api/signature-tuning/v1/items/{id}/state",
+                post(signature_tuning::set_state).layer(json_limit),
+            )
+            .route(
+                "/api/signature-tuning/v1/requests/{id}",
+                delete(signature_tuning::withdraw),
             )
             .route("/api/svs/v1/samples", get(svs_samples::list))
             .route(
@@ -1525,6 +1571,13 @@ impl Web {
         yara_qa::one_match,
         yara_qa::record,
         yara_qa::download_match,
+        signature_tuning::items,
+        signature_tuning::export_csv,
+        signature_tuning::export_ndjson,
+        signature_tuning::item,
+        signature_tuning::requests,
+        signature_tuning::set_state,
+        signature_tuning::withdraw,
         svs_samples::list,
         svs_samples::export_csv,
         svs_samples::export_ndjson,
@@ -1671,6 +1724,7 @@ impl Web {
         (name = "email", description = "The email archive's emails, decrypted, by Message-ID"),
         (name = "cli", description = "ace commands run from the GUI, contained on a pool until their deadline"),
         (name = "yara_qa", description = "YARA rules in QA mode, the files they matched, and purges"),
+        (name = "signature_tuning", description = "The signature tuning queue: signatures analysts asked to have tuned after dispositioning alerts as false positives, and what became of each request"),
         (name = "svs", description = "SVS's samples: the files YARA rules matched on alerts graded TP or FP, their labels, retirements and deletions; and YARA validations, a rule change replayed over them"),
         (name = "events", description = "Events, the alerts in them, threat types and malware's threats"),
         (name = "filters", description = "A list screen's filters, their share links, and the caller's saved filters"),

@@ -2580,3 +2580,12 @@ a.pivot img {
     flex: none;
   }
 }
+
+/* The disposition form's Request signature tuning (PLAN.md 5.17): a row of its own once opened. */
+.signature-tuning[open] {
+  flex-basis: 100%;
+}
+
+.signature-tuning .table-wrap {
+  margin: var(--space-1) 0;
+}

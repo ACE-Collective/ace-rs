@@ -51,6 +51,10 @@
 //! for 5.6's `observable_comments` router, and reads an alert's for 5.8's alert view. `alert_comments`
 //! keeps their comments on an alert itself (PLAN.md 5.15), which the alert's reads carry.
 //!
+//! `signature_tuning` keeps the signature tuning queue (PLAN.md 5.17): the requests an FP disposition
+//! makes that the signatures on its alerts be tuned, and the items a holder of `signature:tune` works
+//! through.
+//!
 //! `events` reads events, adds alerts to them, sets their status, edits them, takes alerts out and tags
 //! them, and keeps the threat types and malware's threats, for 5.11's events area and ace3's `events`,
 //! `threat_types` and `threats` routers.
@@ -151,6 +155,7 @@ mod remediation_timeline;
 pub mod routing;
 mod saved_filters;
 pub mod search;
+mod signature_tuning;
 mod source;
 mod submit;
 mod svs;
@@ -312,9 +317,9 @@ pub use permission::{
     FILE_COLLECTION_WRITE, HUNT_READ, HUNT_WRITE, InvalidPermission, LIST_READ, LIST_WRITE,
     MONITORING_READ, MONITORING_REPORT, NRD_REFRESH, OBSERVABLE_READ, OBSERVABLE_WRITE,
     PermissionName, PermissionPattern, REMEDIATION_READ, REMEDIATION_WRITE, SEARCH_INDEX,
-    SIGNATURE_DOWNLOAD, SIGNATURE_QA_PURGE, SIGNATURE_READ, SVS_ADMIN, SVS_COVERAGE_REFRESH,
-    SVS_COVERAGE_SNAPSHOT, SVS_RUN_MANAGE, SVS_RUN_READ, SVS_RUN_REGISTER, SVS_RUN_TIMERS,
-    SVS_VALIDATE, SVS_VALIDATION_PRUNE, USER_READ, USER_SELF, USER_WRITE,
+    SIGNATURE_DOWNLOAD, SIGNATURE_QA_PURGE, SIGNATURE_READ, SIGNATURE_TUNE, SVS_ADMIN,
+    SVS_COVERAGE_REFRESH, SVS_COVERAGE_SNAPSHOT, SVS_RUN_MANAGE, SVS_RUN_READ, SVS_RUN_REGISTER,
+    SVS_RUN_TIMERS, SVS_VALIDATE, SVS_VALIDATION_PRUNE, USER_READ, USER_SELF, USER_WRITE,
 };
 pub use preferences::{
     AlertSectionsPreference, CommonalitiesPreference, MANAGE_COLUMNS, MAX_ALERT_SECTIONS,
@@ -339,6 +344,11 @@ pub use saved_filters::{
 pub use search::{
     IndexError, Indexed, LaneResult, Scoped, SearchConfig, SearchHit, SearchIndex, SearchLane,
     SearchRequest, SearchResponse, SearchResult, SimilarRequest, Tier,
+};
+pub use signature_tuning::{
+    ALL_REQUESTS_WITHDRAWN, AlertSignature, AlertTuningStatus, MAX_TUNING_ALERTS,
+    MAX_TUNING_ITEMS_PAGE, MAX_TUNING_REQUESTS_PAGE, TuningItem, TuningItemPage, TuningQuery,
+    TuningRequest, TuningRequestPage, TuningRequested, TuningState, Withdrawal,
 };
 pub use source::with_source_ip;
 pub use submit::{ManualAlert, ManualAlerts, ManualObservable, ManualValue};

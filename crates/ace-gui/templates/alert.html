@@ -51,6 +51,32 @@
       <label for="alert-disposition-comment">Comment, added to the alert with the disposition</label>
       <textarea id="alert-disposition-comment" name="comment" rows="2" maxlength="16384"></textarea>
     </details>
+    {#- ace3's Request signature tuning (PLAN.md 5.17, src/signature_tuning.rs): unchecked each time, and the
+        alert's signatures each checked, so Set Disposition asks for the ones left checked. Withdraw posts
+        this form to the request's own path, which comes back with that row unchecked, and with the rows
+        unchecked before, whose hidden untune fields it carries. -#}
+    <details class="signature-tuning">
+      <summary>Signature tuning</summary>
+      <label><input type="checkbox" name="request_signature_tuning" value="1" autocomplete="off"> Request signature tuning</label>
+      <span class="muted">{% if tuning.is_empty() %}Queues every signature that fired on the alert for tuning, with your comment.{% else %}Queues the signatures checked below for tuning, with your comment.{% endif %} Only a false-positive disposition queues them.</span>
+      {%- if !tuning.is_empty() %}
+      <input type="hidden" name="tune_listed" value="1">
+      <div class="table-wrap"><table class="keys">
+        <thead><tr><th>Tune</th><th>Signature</th><th>Family</th><th>Tuning status</th><th></th></tr></thead>
+        <tbody>
+          {%- for row in tuning %}
+          <tr data-tuning-signature="{{ row.uuid }}"{% if let Some(title) = row.title %} title="{{ title }}"{% endif %}>
+            <td><input type="checkbox" name="tune_signature" value="{{ row.uuid }}" id="tune-signature-{{ loop.index }}" autocomplete="off"{% if row.checked %} checked{% endif %}>{% if !row.checked %}<input type="hidden" name="untune" value="{{ row.uuid }}">{% endif %}</td>
+            <td><label for="tune-signature-{{ loop.index }}">{{ row.description }}</label></td>
+            <td class="muted">{{ row.family }}</td>
+            <td class="tuning-status">{{ row.status }}</td>
+            <td>{% if let Some(action) = row.withdraw %}<button type="submit" formaction="{{ action }}" name="from_alert" value="1">Withdraw</button>{% endif %}</td>
+          </tr>
+          {%- endfor %}
+        </tbody>
+      </table></div>
+      {%- endif %}
+    </details>
     <button type="submit" class="primary">Set Disposition</button>
   </form>
   {%- endif %}
