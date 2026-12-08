@@ -25,6 +25,8 @@ ace-store = { path = "../ace-store" }
 ace-yara = { path = "../ace-yara" }
 # The email archive's AES-256-GCM, as ace3's `saq.crypto` (email_archive.rs).
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
+# SQS task, action and command delivery beside the lease API (PLAN.md 8.6, 0007 *How work moves*).
+aws-sdk-sqs = { version = "1.123.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 axum = "0.8.9"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # The archive gzips an email before it encrypts it, as ace3's does.

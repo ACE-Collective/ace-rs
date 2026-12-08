@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM queue.commands\n                 WHERE state = 'queued'\n                   AND (sqs_sent_at IS NULL OR sqs_sent_at < now() - make_interval(secs => $1))\n                 ORDER BY id\n                 LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "queue.commands",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3c9cd20ce5d8a77d5e5d9e1c6ae0f90c707112c2d9b1d5ab2b6d08f706b765b0"
+}

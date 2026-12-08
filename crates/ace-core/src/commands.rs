@@ -217,6 +217,33 @@ impl CommandWorker {
         }))
     }
 
+    /// Claims a specific command by id when it is queued, returning `Ok(None)` when already
+    /// claimed or finished (PLAN.md 8.6, guarding against SQS duplicate delivery).
+    pub async fn claim_by_id(&self, id: i64) -> Result<Option<ClaimedCommand>, QueueError> {
+        let row = sqlx::query!(
+            r#"UPDATE queue.commands c
+               SET state = 'running', lease_owner = $2,
+                   lease_expires_at = now() + make_interval(secs => $3),
+                   started_at = now(), deadline_at = now() + make_interval(secs => c.timeout_seconds)
+               WHERE c.id = (SELECT id FROM queue.commands WHERE id = $1 AND state = 'queued'
+                             FOR UPDATE SKIP LOCKED)
+               RETURNING c.id, c.argv, c.timeout_seconds, c.deadline_at AS "deadline_at!",
+                         extract(epoch FROM c.deadline_at - now())::float8 AS "deadline_in!""#,
+            id,
+            self.name,
+            self.lease.as_secs_f64(),
+        )
+        .fetch_optional(self.db.pool())
+        .await?;
+        Ok(row.map(|row| ClaimedCommand {
+            id: row.id,
+            argv: row.argv,
+            timeout_seconds: u32::try_from(row.timeout_seconds).unwrap_or_default(),
+            deadline_at: row.deadline_at,
+            deadline_in: Duration::try_from_secs_f64(row.deadline_in).unwrap_or_default(),
+        }))
+    }
+
     /// Stores what a command the worker holds has written so far and renews its lease. True when
     /// someone asked it to stop.
     pub async fn report(&self, id: i64, output: &str, truncated: bool) -> Result<bool, QueueError> {

@@ -1,0 +1,58 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, kind::text AS \"kind!\", handler,\n                          extract(epoch FROM run_after - now())::float8 AS \"remaining_secs!\"\n                   FROM queue.actions\n                   WHERE status <> 'COMPLETED'\n                     AND lease_owner IS NULL\n                     AND ($1::bool OR ('@' || kind::text || '/' || handler) = ANY($2))\n                     AND (\n                         (sqs_sent_at IS NULL AND run_after <= now() + make_interval(secs => $3))\n                         OR (sqs_sent_at < now() - make_interval(secs => $4)\n                             AND run_after < now() - make_interval(secs => $4))\n                     )\n                   ORDER BY run_after, id\n                   LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "handler",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "handler"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "remaining_secs!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "TextArray",
+        "Float8",
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "93a3c30db40158af08d43d6bdf312f770125bdd627048431e0b9ecbfd1682b60"
+}

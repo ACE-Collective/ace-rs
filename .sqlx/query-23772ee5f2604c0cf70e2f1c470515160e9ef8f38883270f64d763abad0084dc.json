@@ -1,0 +1,152 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id, a.kind::text AS \"kind!\", a.handler, a.observable_type, a.observable_value,\n                      a.attempts, a.max_attempts, a.deadline_at, a.action, a.restore_key, a.context,\n                      (a.deadline_at IS NOT NULL AND a.deadline_at <= now()) AS \"expired!\"\n               FROM queue.actions a\n               WHERE a.id = $1 AND a.status <> 'COMPLETED' AND a.lease_owner IS NULL\n                 AND a.run_after <= now()\n                 AND EXISTS (SELECT FROM unnest($2::text[], $3::text[]) h(k, n)\n                             WHERE h.k = a.kind::text AND h.n = a.handler)\n                 AND (a.deadline_at <= now()\n                      OR NOT EXISTS (SELECT FROM queue.action_pauses p\n                                     WHERE p.kind = a.kind AND p.handler = a.handler\n                                       AND p.paused_until > now()))\n               FOR UPDATE SKIP LOCKED",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "handler",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "handler"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "observable_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "observable_type"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "observable_value",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "observable_value"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "max_attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "max_attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "deadline_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "deadline_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "action",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "action"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "restore_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "restore_key"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "context",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "context"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "expired!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "23772ee5f2604c0cf70e2f1c470515160e9ef8f38883270f64d763abad0084dc"
+}

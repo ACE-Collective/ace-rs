@@ -42,6 +42,7 @@ pub mod reads;
 pub mod rulesets;
 pub mod scans;
 pub mod scheduler;
+pub mod sqs;
 pub mod submit;
 pub mod svs;
 pub mod takes;

@@ -22,6 +22,7 @@ mod rate_limits;
 mod root_plans;
 mod rulesets;
 mod scans;
+mod sqs;
 mod submissions;
 mod test_db;
 mod transactions;

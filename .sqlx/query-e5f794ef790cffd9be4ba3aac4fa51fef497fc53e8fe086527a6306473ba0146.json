@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE queue.actions SET sqs_sent_at = now()\n                     WHERE id = ANY($1) AND status <> 'COMPLETED' AND lease_owner IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e5f794ef790cffd9be4ba3aac4fa51fef497fc53e8fe086527a6306473ba0146"
+}

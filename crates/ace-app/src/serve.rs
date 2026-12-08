@@ -548,6 +548,19 @@ async fn serve_with(
         None
     };
 
+    let sqs_dispatcher = match api_config.as_ref() {
+        Some(config) => match ace_core::sqs::SqsSettings::from_env_for_pools(&config.pools)
+            .context("SQS delivery configuration")?
+        {
+            Some(settings) => Some(
+                ace_core::sqs::SqsDispatcher::new(db.clone(), &settings)
+                    .await
+                    .context("building SQS dispatcher")?,
+            ),
+            None => None,
+        },
+        None => None,
+    };
     let api = match api_config {
         Some(config) => Some(Api::new(db.clone(), bucket.clone(), orchestrator, config).await?),
         None => None,
@@ -555,6 +568,8 @@ async fn serve_with(
     let stopping_api = api.clone();
 
     // a file's type step whose lease runs out on its last attempt ends as any other end of it does
+    let sqs_task = sqs_dispatcher
+        .map(|dispatcher| tokio::spawn(dispatcher.run(Duration::from_secs(5), stop.clone())));
     let reaper = api.as_ref().map(|api| {
         tokio::spawn(run_reaper(
             db.clone(),
@@ -709,6 +724,13 @@ async fn serve_with(
                 tracing::warn!("JSON API requests were still open 5 seconds after the deadline")
             }
         }
+    }
+    if let Some(sqs_task) = sqs_task
+        && tokio::time::timeout(Duration::from_secs(5), sqs_task)
+            .await
+            .is_err()
+    {
+        tracing::warn!("the SQS dispatcher didn't stop within 5 seconds");
     }
     if let Some(reaper) = reaper
         && tokio::time::timeout(Duration::from_secs(5), reaper)

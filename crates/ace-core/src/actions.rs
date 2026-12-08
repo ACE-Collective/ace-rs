@@ -871,6 +871,121 @@ impl ActionWorker {
         })))
     }
 
+    /// Claims a specific action by id when it is unleased, due, not completed, and hosted by one
+    /// of `handlers` (PLAN.md 8.6). Returns `Ok(None)` when already claimed, completed, expired,
+    /// superseded, paused, or not yet due, guarding against SQS duplicate delivery.
+    pub async fn claim_by_id(
+        &self,
+        id: i64,
+        handlers: &[(ActionKind, String)],
+    ) -> Result<Option<LeasedAction>, ActionError> {
+        let kinds: Vec<String> = handlers
+            .iter()
+            .map(|(k, _)| k.as_str().to_owned())
+            .collect();
+        let names: Vec<String> = handlers.iter().map(|(_, n)| n.clone()).collect();
+        if kinds.is_empty() {
+            return Ok(None);
+        }
+        let (kinds, names) = (&kinds, &names);
+        let outcome = self
+            .db
+            .transaction(Isolation::ReadCommitted, |tx| {
+                Box::pin(async move { self.claim_one_by_id(tx, id, kinds, names).await })
+            })
+            .await?;
+        match outcome {
+            Claim::None => Ok(None),
+            Claim::Leased(action) => Ok(Some(*action)),
+            Claim::Finalized(id, why) => {
+                tracing::info!(action = id, ?why, "ended an action without a try");
+                Ok(None)
+            }
+        }
+    }
+
+    async fn claim_one_by_id(
+        &self,
+        tx: &mut Tx<'_>,
+        id: i64,
+        kinds: &[String],
+        names: &[String],
+    ) -> Result<Claim, ActionError> {
+        let row = sqlx::query!(
+            r#"SELECT a.id, a.kind::text AS "kind!", a.handler, a.observable_type, a.observable_value,
+                      a.attempts, a.max_attempts, a.deadline_at, a.action, a.restore_key, a.context,
+                      (a.deadline_at IS NOT NULL AND a.deadline_at <= now()) AS "expired!"
+               FROM queue.actions a
+               WHERE a.id = $1 AND a.status <> 'COMPLETED' AND a.lease_owner IS NULL
+                 AND a.run_after <= now()
+                 AND EXISTS (SELECT FROM unnest($2::text[], $3::text[]) h(k, n)
+                             WHERE h.k = a.kind::text AND h.n = a.handler)
+                 AND (a.deadline_at <= now()
+                      OR NOT EXISTS (SELECT FROM queue.action_pauses p
+                                     WHERE p.kind = a.kind AND p.handler = a.handler
+                                       AND p.paused_until > now()))
+               FOR UPDATE SKIP LOCKED"#,
+            id,
+            kinds,
+            names,
+        )
+        .fetch_optional(tx.conn())
+        .await?;
+        let Some(row) = row else {
+            return Ok(Claim::None);
+        };
+        let kind = ActionKind::parse(&row.kind)
+            .ok_or_else(|| DbError::Decode(format!("action {}: kind {}", row.id, row.kind)))?;
+        if row.expired {
+            expire(tx, row.id, kind).await?;
+            return Ok(Claim::Finalized(row.id, Finalized::Expired));
+        }
+        if kind == ActionKind::RemediationCheck {
+            let grace = self
+                .catalog
+                .get(kind, &row.handler)
+                .map_or(43_200, |spec| spec.supersede_grace_seconds);
+            if let Some(reason) = superseding_confirmation(
+                tx,
+                &row.observable_type,
+                &row.observable_value,
+                &row.handler,
+                Duration::from_secs(u64::from(grace)),
+            )
+            .await?
+            {
+                finish(tx, row.id, CheckResult::Superseded.as_str(), &reason).await?;
+                return Ok(Claim::Finalized(row.id, Finalized::Superseded));
+            }
+        }
+        sqlx::query!(
+            "UPDATE queue.actions
+             SET lease_owner = $2, lease_expires_at = now() + make_interval(secs => $3)
+             WHERE id = $1",
+            row.id,
+            self.name,
+            self.lease.as_secs_f64(),
+        )
+        .execute(tx.conn())
+        .await?;
+        let roots = roots_in(tx, row.id).await?;
+        Ok(Claim::Leased(Box::new(LeasedAction {
+            id: row.id,
+            kind,
+            handler: row.handler,
+            observable_type: row.observable_type,
+            observable_value: row.observable_value,
+            attempts: u32::try_from(row.attempts).unwrap_or_default(),
+            max_attempts: row.max_attempts.and_then(|m| u32::try_from(m).ok()),
+            deadline: row.deadline_at,
+            action: row.action.as_deref().and_then(RemediationAction::parse),
+            restore_key: row.restore_key,
+            context: row.context,
+            roots,
+            lease_seconds: self.lease.as_secs_f64(),
+        })))
+    }
+
     /// Renews the lease on an action the worker holds. True when someone cancelled it meanwhile, so the
     /// pool should stop and send no end.
     pub async fn renew(&self, id: i64) -> Result<bool, ActionError> {

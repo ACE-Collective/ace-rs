@@ -847,6 +847,82 @@ impl Worker {
             .collect()
     }
 
+    /// Claims a specific task by id when it is claimable (`queued` or `delayed`, `run_after <= now()`),
+    /// belongs to one of this worker's modules, and is not already leased (PLAN.md 8.6). Returns
+    /// `Ok(None)` when another worker already claimed it, it already ended, or its `run_after` is
+    /// still in the future, guarding against SQS's at-least-once duplicate delivery.
+    pub async fn claim_by_id(&self, id: TaskId) -> Result<Option<Task>, QueueError> {
+        if self.modules.is_empty() {
+            return Ok(None);
+        }
+        let row = self
+            .db
+            .transaction(Isolation::ReadCommitted, |tx| {
+                Box::pin(async move {
+                    Ok::<_, QueueError>(
+                        sqlx::query!(
+                            r#"WITH target AS (
+                                   SELECT id FROM queue.tasks
+                                   WHERE id = $1
+                                     AND state IN ('queued', 'delayed')
+                                     AND run_after <= now()
+                                     AND module = ANY($4)
+                                   FOR UPDATE SKIP LOCKED
+                               )
+                               UPDATE queue.tasks t
+                               SET state = 'running', lease_owner = $2,
+                                   lease_expires_at = now() + make_interval(secs => $3),
+                                   attempts = t.attempts + 1, claimed_at = now(), updated_at = now(),
+                                   seen_changes = o.changes
+                               FROM target, analysis.observables o
+                               WHERE t.id = target.id AND o.id = t.observable_id
+                               RETURNING t.id AS "id: TaskId", t.root_id, t.module, t.attempts,
+                                         t.input_hashes, t.lease_expires_at AS "lease_expires_at!",
+                                         t.delay_state, t.first_delayed_at, t.delays,
+                                         t.held_back_by, t.held_back_step,
+                                         o.id AS "observable_id: ObservableId", o.type AS kind,
+                                         o.value, o.time, o.directives"#,
+                            id as TaskId,
+                            self.name,
+                            self.lease.as_secs_f64(),
+                            &self.modules,
+                        )
+                        .fetch_optional(tx.conn())
+                        .await?,
+                    )
+                })
+            })
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let kind = row
+            .kind
+            .parse()
+            .map_err(|e| DbError::Decode(format!("{}: {e}", row.id)))?;
+        Ok(Some(Task {
+            id: row.id,
+            root: row.root_id,
+            observable: TaskObservable {
+                id: row.observable_id,
+                kind,
+                value: row.value,
+                time: row.time,
+                directives: row.directives,
+            },
+            module: row.module,
+            attempts: row.attempts,
+            input_hashes: row.input_hashes,
+            lease_expires_at: row.lease_expires_at,
+            delayed: row.first_delayed_at.map(|first_delayed_at| DelayedRun {
+                state: row.delay_state.unwrap_or_default(),
+                first_delayed_at,
+                delays: u32::try_from(row.delays).unwrap_or_default(),
+            }),
+            held_back: HeldBackWait::of_row(row.held_back_by, row.held_back_step),
+        }))
+    }
+
     /// The modules the worker runs.
     pub fn modules(&self) -> &[String] {
         &self.modules
