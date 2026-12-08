@@ -1308,7 +1308,7 @@ def undeclared_tests(changed: list[tuple[str, str, str]], head_text) -> list[dic
         if not m or m.group(2) == "main":
             continue
         main = head_text(f"{m.group(1) or ''}tests/main.rs")
-        if main is not None and not re.search(r"(?m)^\s*(?:#\[[^\]]*\]\s*)*mod\s+" + m.group(2) + r"\s*;", main):
+        if main is not None and not re.search(r"(?m)^(?:pub )?mod " + m.group(2) + r"[ \t]*;[ \t]*$", main):
             leads.append({"check": "undeclared-test-file", "dimension": "tests", "file": path, "line": 1,
                           "text": f"tests/main.rs has no `mod {m.group(2)};`"})
     return leads

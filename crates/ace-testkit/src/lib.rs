@@ -909,6 +909,57 @@ pub fn assert_no_compiled_in_manifest_dirs(root: &Path, dirs: &[&str], must_read
     );
 }
 
+/// Fails, naming each one, when a test file of the crate at `manifest_dir` isn't declared in its
+/// `tests/main.rs`. A crate that sets `autotests = false` builds `tests/main.rs` alone (AGENTS.md,
+/// *Testing*), so a file it doesn't declare is never built and its tests never run. A test file
+/// is a `tests/<name>.rs` or a `tests/<name>/mod.rs`; it is declared by a line that starts
+/// `mod <name>;` or `pub mod <name>;`, so a declaration in a comment or a nested module doesn't
+/// count. A crate's test program calls it as
+/// `ace_testkit::assert_test_files_declared(&ace_testkit::manifest_dir())`.
+#[track_caller]
+pub fn assert_test_files_declared(manifest_dir: &Path) {
+    let tests = manifest_dir.join("tests");
+    let main = fs::read_to_string(tests.join("main.rs"))
+        .unwrap_or_else(|e| panic!("reading {}: {e}", tests.join("main.rs").display()));
+    let declared: Vec<&str> = main
+        .lines()
+        .filter_map(|line| {
+            let line = line.strip_prefix("pub ").unwrap_or(line);
+            line.strip_prefix("mod ")?.trim_end().strip_suffix(';')
+        })
+        .map(str::trim)
+        .collect();
+    let mut entries: Vec<PathBuf> = fs::read_dir(&tests)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", tests.display()))
+        .map(|entry| entry.expect("a directory entry of tests/").path())
+        .collect();
+    entries.sort();
+    let mut undeclared = Vec::new();
+    for path in entries {
+        let (name, file) = if path.extension().is_some_and(|ext| ext == "rs") {
+            (path.file_stem(), path.file_name().map(PathBuf::from))
+        } else if path.join("mod.rs").is_file() {
+            (
+                path.file_name(),
+                path.file_name().map(|dir| Path::new(dir).join("mod.rs")),
+            )
+        } else {
+            continue;
+        };
+        let name = name
+            .and_then(|n| n.to_str())
+            .expect("a UTF-8 test file name");
+        let file = file.expect("a file name");
+        if name != "main" && !declared.contains(&name) {
+            undeclared.push(format!(
+                "tests/main.rs doesn't declare tests/{}",
+                file.display()
+            ));
+        }
+    }
+    assert!(undeclared.is_empty(), "{}", undeclared.join("\n"));
+}
+
 /// Every file of the sample set, `samples/` with its git-ignored `local/` where this clone has it,
 /// and of the reference dumps' fixtures (`tools/ace3/dumps/fixtures`), both in the running test's
 /// workspace: what a test that a type test
@@ -1036,5 +1087,77 @@ mod tests {
     fn a_directory_outside_any_workspace_has_none() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         assert_eq!(super::workspace_of(dir.path()), None);
+    }
+
+    /// A crate directory whose `tests/` holds `main.rs` with `main` and each of `files`, written
+    /// empty, with the directories their paths name.
+    fn crate_with_tests(main: &str, files: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let tests = dir.path().join("tests");
+        std::fs::create_dir_all(&tests).expect("creating tests/");
+        std::fs::write(tests.join("main.rs"), main).expect("writing tests/main.rs");
+        for file in files {
+            let path = tests.join(file);
+            std::fs::create_dir_all(path.parent().expect("a parent"))
+                .expect("creating its directory");
+            std::fs::write(&path, "").expect("writing a test file");
+        }
+        dir
+    }
+
+    #[test]
+    fn test_files_pass_when_main_declares_each() {
+        let dir = crate_with_tests(
+            "//! The tests.\n\nmod a;\npub mod b;\n#[cfg(unix)]\nmod c;\n",
+            &[
+                "a.rs",
+                "b.rs",
+                "c/mod.rs",
+                "c/inner.rs",
+                "fixtures/data.json",
+            ],
+        );
+        super::assert_test_files_declared(dir.path());
+    }
+
+    #[test]
+    #[should_panic(expected = "tests/main.rs doesn't declare tests/b.rs")]
+    fn a_test_file_main_doesnt_declare_fails_naming_it() {
+        let dir = crate_with_tests("mod a;\n", &["a.rs", "b.rs"]);
+        super::assert_test_files_declared(dir.path());
+    }
+
+    #[test]
+    #[should_panic(expected = "tests/main.rs doesn't declare tests/c/mod.rs")]
+    fn a_directory_with_mod_rs_counts_as_a_test_file() {
+        let dir = crate_with_tests("mod a;\n", &["a.rs", "c/mod.rs"]);
+        super::assert_test_files_declared(dir.path());
+    }
+
+    /// Only a declaration at the start of a line declares the file: one in a comment, a string or
+    /// a nested module isn't the test program's.
+    #[test]
+    #[should_panic(expected = "tests/main.rs doesn't declare tests/b.rs")]
+    fn a_declaration_not_at_the_start_of_a_line_doesnt_count() {
+        let dir = crate_with_tests(
+            "mod a;\n// mod b;\nmod nested {\n    mod b;\n}\n",
+            &["a.rs", "b.rs"],
+        );
+        super::assert_test_files_declared(dir.path());
+    }
+
+    /// The message names every undeclared file, not only the first one found.
+    #[test]
+    #[should_panic(expected = "tests/b.rs\ntests/main.rs doesn't declare tests/c.rs")]
+    fn every_undeclared_test_file_is_named() {
+        let dir = crate_with_tests("mod a;\n", &["a.rs", "c.rs", "b.rs"]);
+        super::assert_test_files_declared(dir.path());
+    }
+
+    #[test]
+    #[should_panic(expected = "tests/main.rs")]
+    fn a_crate_without_tests_main_fails() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        super::assert_test_files_declared(dir.path());
     }
 }

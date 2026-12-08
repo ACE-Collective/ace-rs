@@ -902,6 +902,7 @@ dependencies = [
 name = "ace-results"
 version = "0.1.0"
 dependencies = [
+ "ace-testkit",
  "base64 0.23.1",
  "chrono",
  "insta",

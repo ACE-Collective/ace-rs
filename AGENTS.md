@@ -123,7 +123,8 @@ docker compose exec -T -e CI=true dev cargo nextest run --locked -p ace-core --t
 - **One test program per crate.** In the crates whose `tests/` has several files, `tests/main.rs`
   declares them as modules and `Cargo.toml` sets `autotests = false`, so the target is
   `--test integration` and a test's name starts with its file's module. A new file there is built
-  only once `main.rs` declares it, and `every_test_file_is_declared` fails until it does.
+  only once `main.rs` declares it, and its `every_test_file_is_declared` test, a call to
+  `ace_testkit::assert_test_files_declared`, fails until it does.
 - **A process per test, or not.** nextest runs each test in a process of its own; `cargo test`, the
   doctests and `make coverage` run a program's tests as threads of one process. A test that needs
   process-wide state (a tracing subscriber, installed observable types) sets it up itself, or it

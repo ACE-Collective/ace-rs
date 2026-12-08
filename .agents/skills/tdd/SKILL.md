@@ -94,7 +94,9 @@ calls, because then the test only proves the fake.
 ## Traps
 
 - **An undeclared test file.** In a crate whose `tests/main.rs` declares its files, a new file isn't
-  built until it's declared; `every_test_file_is_declared` fails until then.
+  built until it's declared (`mod <name>;` at the start of a line); `every_test_file_is_declared`,
+  which calls `ace_testkit::assert_test_files_declared`, fails until then. A new crate with a
+  `tests/main.rs` gets that test as a call to the helper, not a copy of the check.
 - **A panic in a spawned task.** `tokio::spawn`'s task panicking doesn't fail the test unless the test
   awaits its `JoinHandle` and checks it. Return the task's result to the test, and bound the await.
 - **State the process shares.** nextest runs each test alone, but `cargo test`, the doctests and
