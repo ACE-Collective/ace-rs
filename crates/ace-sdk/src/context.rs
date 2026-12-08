@@ -238,6 +238,9 @@ pub struct EmailBodyPart {
 /// cancellation token, its deadline, and the state of a delayed run.
 pub struct TaskContext<S> {
     root: Uuid,
+    /// The component the task runs as, which its monitor records carry: the module's name, or a
+    /// named instance's (`with_component`).
+    component: String,
     observable: Observable,
     settings: Arc<S>,
     secrets: Secrets,
@@ -303,6 +306,7 @@ impl<S> TaskContext<S> {
     ) -> Self {
         TaskContext {
             root,
+            component: M::NAME.to_owned(),
             observable,
             settings,
             secrets: Secrets::new(),
@@ -939,6 +943,18 @@ impl<S> TaskContext<S> {
         self.contained
     }
 
+    /// The component the task runs as, when it isn't the module itself: a named instance of it
+    /// from the site overlay (PLAN.md 2.23), whose name its monitor records then carry.
+    pub fn with_component(mut self, component: impl Into<String>) -> Self {
+        self.component = component.into();
+        self
+    }
+
+    /// The component the task runs as: the module's name, or its named instance's.
+    pub fn component(&self) -> &str {
+        &self.component
+    }
+
     /// The task's id in the queue, which its span carries (PLAN.md 2.22).
     pub fn with_task_id(mut self, task: i64) -> Self {
         self.task = Some(task);
@@ -966,6 +982,25 @@ impl<S> TaskContext<S> {
 
     pub fn observable(&self) -> &Observable {
         &self.observable
+    }
+
+    /// Writes a monitor record (`crate::monitor`): ace3's `emit_monitor(path, value)`, for what an
+    /// operator watches rather than reads in one task's log, such as a lookup that gave up after
+    /// its delays or a vendor's rate limit that paused every process. The record carries the task's
+    /// root, task id, component (the module's name, or its named instance's) as `module`, and
+    /// observable. `path` names what is monitored, ace3's dotted `category.name`, and `value` is
+    /// what it is now, written as JSON on one line.
+    pub fn monitor(&self, path: &str, value: serde_json::Value) {
+        crate::monitor::write_task_record(
+            path,
+            &value,
+            crate::monitor::TaskIds {
+                root: Some(&self.root),
+                task: self.task,
+                module: Some(&self.component),
+                observable: Some(&self.observable),
+            },
+        );
     }
 
     /// The input file, or an error when the observable isn't a file.

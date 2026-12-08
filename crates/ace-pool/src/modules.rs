@@ -208,6 +208,7 @@ impl<M: ace_sdk::Module> Entry<M> {
         .with_file_store(run.outputs.clone())
         .with_contained(run.contained)
         .with_task_id(run.task.id)
+        .with_component(&self.key)
         .with_yara_rules_below(run.task.yara_rules_below.clone())
         .with_carrying_email(run.carrying_email())
         .with_lists(run.task.lists.clone())
@@ -895,6 +896,64 @@ mod tests {
             TaskEnd::Failed {
                 error: "a bug".to_owned()
             }
+        );
+    }
+
+    /// A named instance's task runs with the instance's name as its component, so a monitor record
+    /// its module writes names the instance, as the task and its result do.
+    #[test]
+    fn an_instance_s_monitor_record_names_the_instance() {
+        use ace_sdk::example::Resolver;
+        let secrets = Secrets::new().with("resolver_token", ace_sdk::Secret::new("t"));
+        let settings = serde_json::json!({
+            "hosts": {"example.com": ["192.0.2.1"]},
+            "monitor": "example.answered",
+        });
+        let entry = Entry::<Resolver>::build(
+            Manifest::lookup::<Resolver>(),
+            "eu_resolver",
+            Some(&settings),
+            &secrets,
+        )
+        .expect("the instance builds");
+        let mut leased = task(None, false);
+        leased.module = "eu_resolver".to_owned();
+        leased.observable.kind = ObservableKind::Fqdn;
+        leased.observable.value = "example.com".to_owned();
+        let dir = tempfile::tempdir().expect("a directory");
+        let run = Run {
+            task: &leased,
+            input: None,
+            email_parts: &[],
+            tree_files: None,
+            outputs: Arc::new(LocalFileStore::new(dir.path().join("o")).expect("a store")),
+            cancel: CancellationToken::new(),
+            contained: false,
+            reader: None,
+            tools: None,
+            scan_output: None,
+            task_dir: None,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let capture = ace_testkit::LogCapture::this_thread();
+        let timed = runtime.block_on(PoolLookup::run(&entry, run));
+        assert!(matches!(timed.end, TaskEnd::Done { .. }), "{:?}", timed.end);
+        let log = capture.text();
+        let records: Vec<&str> = log
+            .lines()
+            .filter_map(|line| line.find("ace_monitor: ").map(|at| &line[at..]))
+            .collect();
+        assert_eq!(
+            records,
+            [
+                "ace_monitor: MONITOR (example.answered): {\"addresses\":1} \
+                 path=\"example.answered\" value={\"addresses\":1} \
+                 root=00000000-0000-0000-0000-000000000000 task=1 module=eu_resolver \
+                 observable=fqdn:example.com"
+            ],
+            "{log}"
         );
     }
 }

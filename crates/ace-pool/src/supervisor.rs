@@ -483,6 +483,7 @@ async fn run_process(
     let mut stdout = tokio::process::ChildStdout::from_std(stdout)?;
     let mut stderr = tokio::process::ChildStderr::from_std(stderr)?;
     let id = request.task.id;
+    let identity = crate::task_log::TaskIdentity::of(&request.task, request.input.as_deref());
     let bytes = serde_json::to_vec(request).map_err(std::io::Error::other)?;
     let writer = tokio::spawn(async move {
         stdin.write_all(&bytes).await?;
@@ -496,7 +497,7 @@ async fn run_process(
     // task's span, and what's kept of them is bounded (`crate::task_log`)
     let errors = tokio::spawn(
         async move {
-            let mut lines = StderrLines::new(id);
+            let mut lines = StderrLines::new(identity);
             let mut chunk = vec![0; 8192];
             loop {
                 let read = stderr.read(&mut chunk).await?;

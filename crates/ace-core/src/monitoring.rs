@@ -6,9 +6,10 @@
 //! its records, which the scheduler (6.7) runs as a task of its own (`ace_app::scheduler`). ace3's
 //! records go to fluent-bit, and optionally to its log, stdout or an in-memory cache. ace-rs has no
 //! fluent-bit: a record is a log line (`emit`, under the target `ace_monitor`, so `ACE_RS_LOG` can
-//! filter them), which is where ace-rs's logs are shipped from, and a row of `monitoring.records`,
-//! where a check's run replaces its last run's rows (`replace`), so the administration area shows
-//! each check's state as of its last run.
+//! filter them, in the shape `ace_sdk::monitor` gives every monitor record, a module's too), which
+//! is where ace-rs's logs are shipped from, and a row of `monitoring.records`, where a check's run
+//! replaces its last run's rows (`replace`), so the administration area shows each check's state as
+//! of its last run.
 //!
 //! | ace3 monitor | path | here |
 //! |---|---|---|
@@ -505,29 +506,20 @@ pub async fn scheduled_tasks(db: &Db) -> Result<Found, DbError> {
     Ok(Found::all(records))
 }
 
-/// A record's line, as ace3's emitter writes it to its log and to stdout (`_format_message`).
-pub fn format_message(record: &Record) -> String {
-    match &record.identifier {
-        Some(identifier) => format!(
-            "MONITOR ({}) <{identifier}> : {}",
-            record.path, record.value
-        ),
-        None => format!("MONITOR ({}): {}", record.path, record.value),
-    }
-}
-
-/// Writes each record to the log, under the target `ace_monitor`: ace3's `emit_monitor`, whose
-/// records go to fluent-bit. The value is JSON on one line.
-pub fn emit(task: &str, records: &[Record]) {
+/// Writes each record of check `check` (its scheduled task's name) to the log, under the target
+/// `ace_monitor`, in the shape of every monitor record (`ace_sdk::monitor`): ace3's `emit_monitor`,
+/// whose records go to fluent-bit. The value is JSON on one line. The check's name is the field
+/// `check`, since a module's records have `task`, the queue's id of the task that wrote them.
+pub fn emit(check: &str, records: &[Record]) {
     for record in records {
         tracing::info!(
-            target: "ace_monitor",
-            task,
+            target: ace_sdk::monitor::TARGET,
+            check,
             path = record.path,
             identifier = record.identifier.as_deref(),
             value = %record.value,
             "{}",
-            format_message(record)
+            ace_sdk::monitor::message(record.path, record.identifier.as_deref(), &record.value)
         );
     }
 }
@@ -588,23 +580,32 @@ pub async fn stored<'c>(
 mod tests {
     use super::*;
 
-    /// ace3's `test_emit_monitor_logging_with_identifier`, `test_emit_monitor_stdout` and
-    /// `test_emit_monitor_stderr`: a record's line, with and without what it's about.
+    /// A check's record is a log line under `ace_monitor` with ace3's message, the check's name as
+    /// `check`, and its path, what it's about and its value as fields of their own.
     #[test]
-    fn a_record_s_line_is_ace3_s() {
-        let with = Record::new(
-            CAS_POOL,
-            Some("alerts".to_owned()),
-            json!({"objects_present": 3}),
-        );
+    fn a_check_s_record_is_a_log_line_under_ace_monitor() {
+        let records = [
+            Record::new(
+                CAS_POOL,
+                Some("alerts".to_owned()),
+                json!({"objects_present": 3}),
+            ),
+            Record::new(WORKLOAD_DISTRIBUTED, None, json!({"workload": []})),
+        ];
+        let ((), log) = ace_testkit::capture_logs(|| emit("monitor-cas-pools", &records));
+        let lines: Vec<&str> = log
+            .lines()
+            .map(|line| line.find("INFO ").map_or(line, |at| &line[at..]))
+            .collect();
         assert_eq!(
-            format_message(&with),
-            "MONITOR (cas.pool) <alerts> : {\"objects_present\":3}"
-        );
-        let without = Record::new(WORKLOAD_DISTRIBUTED, None, json!({"workload": []}));
-        assert_eq!(
-            format_message(&without),
-            "MONITOR (workload.distributed): {\"workload\":[]}"
+            lines,
+            [
+                "INFO ace_monitor: MONITOR (cas.pool) <alerts> : {\"objects_present\":3} \
+                 check=\"monitor-cas-pools\" path=\"cas.pool\" identifier=\"alerts\" \
+                 value={\"objects_present\":3}",
+                "INFO ace_monitor: MONITOR (workload.distributed): {\"workload\":[]} \
+                 check=\"monitor-cas-pools\" path=\"workload.distributed\" value={\"workload\":[]}",
+            ]
         );
     }
 

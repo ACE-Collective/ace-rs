@@ -423,13 +423,13 @@ impl From<crate::files::FileOutputError> for ModuleError {
 }
 
 /// The span a task runs in. Every log line inside it carries the root's uuid, the observable,
-/// the module and, when the task came from the queue, its id.
-pub fn task_span<S>(module: &'static str, ctx: &TaskContext<S>) -> tracing::Span {
+/// the module (its named instance, for an instance) and, when the task came from the queue, its id.
+pub fn task_span<S>(ctx: &TaskContext<S>) -> tracing::Span {
     tracing::info_span!(
         "task",
         root = %ctx.root(),
         observable = %ctx.observable(),
-        module = %module,
+        module = %ctx.component(),
         task = ctx.task_id(),
     )
 }
@@ -468,7 +468,7 @@ pub fn run_parser<M: Parser>(
     module: &M,
     ctx: &TaskContext<M::Settings>,
 ) -> Result<Outcome<M::Output>, ModuleError> {
-    let span = task_span(M::NAME, ctx);
+    let span = task_span(ctx);
     let _entered = span.enter();
     ctx.check_cancelled()?;
     if let Some(directive) = skipping_directive::<M, _>(ctx) {
@@ -502,7 +502,7 @@ pub async fn run_lookup<M: Lookup>(
         };
         check_delay(ctx, outcome)
     }
-    .instrument(task_span(M::NAME, ctx))
+    .instrument(task_span(ctx))
     .await
 }
 

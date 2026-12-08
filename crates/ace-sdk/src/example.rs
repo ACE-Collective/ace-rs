@@ -141,6 +141,8 @@ pub struct ResolverSettings {
     pub delay_timeout_seconds: u64,
     /// Never answer, to test cancellation.
     pub hang: bool,
+    /// Write a monitor record under this path when it answers, with how many addresses it found.
+    pub monitor: Option<String>,
 }
 
 /// What the resolver keeps between delayed runs.
@@ -201,6 +203,9 @@ impl Lookup for Resolver {
 
         let addresses = settings.hosts.get(&fqdn).cloned().unwrap_or_default();
         tracing::info!(addresses = addresses.len(), "resolved");
+        if let Some(path) = &settings.monitor {
+            ctx.monitor(path, serde_json::json!({"addresses": addresses.len()}));
+        }
         let mut result = ResultEnvelope::new(ResolvedAddresses {
             fqdn: fqdn.clone(),
             addresses: addresses.clone(),
@@ -341,6 +346,7 @@ mod tests {
             delay_seconds: 30,
             delay_timeout_seconds: 300,
             hang: false,
+            monitor: None,
         }
     }
 

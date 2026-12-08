@@ -6,6 +6,7 @@
 
 mod file_output;
 mod http_client;
+mod monitor;
 mod spans;
 
 #[test]

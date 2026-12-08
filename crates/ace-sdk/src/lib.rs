@@ -19,6 +19,10 @@
 //! `analyze` doesn't repeat them. `takes`' docs say how to write one and how to check it with the
 //! core's audit setting before relying on it.
 //!
+//! A module writes a monitor record, for what an operator watches rather than reads in one task's
+//! log (a lookup that gave up, a vendor's rate limit that paused everyone), with
+//! `TaskContext::monitor`; `monitor` says what shape the record has and where it goes.
+//!
 //! `directives` lists the directives an analyst may add to an observable, those of ace3's
 //! `GUI_DIRECTIVES` an ace-rs module reads, to which a site adds its own (PLAN.md decision 31).
 //!
@@ -47,6 +51,7 @@ pub mod layer2;
 pub mod lists;
 pub mod manifest;
 pub mod module;
+pub mod monitor;
 pub mod nrd;
 pub mod observable_rules;
 pub mod overlay;
