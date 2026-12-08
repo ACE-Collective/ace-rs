@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Helpers for integration tests that put and version test objects in S3 / AWS Emulator.
+testing = []
+
 [dependencies]
 ace-results = { path = "../ace-results" }
 # The AWS credential and region chains only (`aws::Access`), at the release that needs no newer
@@ -23,6 +27,7 @@ tokio = { version = "1.54.1", features = ["fs", "io-util", "rt", "sync"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
+ace-store = { path = ".", features = ["testing"] }
 tokio = { version = "1.54.1", features = ["macros", "net", "process", "rt-multi-thread", "time"] }
 uuid = { version = "1.29.0", features = ["v4"] }
 

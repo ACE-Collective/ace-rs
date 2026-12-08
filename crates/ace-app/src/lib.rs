@@ -57,6 +57,7 @@ pub mod hunter;
 pub mod nrd;
 mod pools;
 mod root;
+pub mod s3_config;
 pub mod scheduler;
 mod schema;
 mod serve;

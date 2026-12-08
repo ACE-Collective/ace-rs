@@ -107,7 +107,47 @@ async fn serve(app: &App) -> Result<ExitCode> {
         archive_config.clone(),
     );
     let signatures = SignatureRepo::from_env();
-    let overlay = crate::cli::overlay(app)?;
+    let s3_signatures = match crate::s3_config::signatures_s3_from_env() {
+        Some(uri) => {
+            let settings = ace_store::s3_config::S3ConfigSettings::from_env()
+                .context("S3 signatures configuration")?;
+            let prefix =
+                ace_store::s3_config::S3Uri::parse_prefix(&uri).context("ACE_RS_SIGNATURES_S3")?;
+            let dest = crate::s3_config::mirror_dir().join("signatures");
+            let client = ace_store::s3_config::S3ConfigClient::new(&settings)
+                .await
+                .context("building S3 signatures client")?;
+            let mut state = ace_store::s3_config::SyncState::default();
+            let report = client
+                .sync_prefix(
+                    &prefix,
+                    &dest,
+                    &mut state,
+                    ace_store::s3_config::SyncLimits::default(),
+                )
+                .await
+                .with_context(|| format!("syncing signatures from {prefix}"))?;
+            tracing::info!(
+                uri = %prefix,
+                dest = %dest.display(),
+                downloaded = report.downloaded,
+                removed = report.removed,
+                unchanged = report.unchanged,
+                "synced signatures data from S3"
+            );
+            Some((prefix, dest, state, settings))
+        }
+        None => None,
+    };
+    let (overlay, mirrored_files) = crate::cli::overlay_with_s3_files(app)?;
+    let s3_files_settings = if mirrored_files.is_empty() {
+        None
+    } else {
+        Some(
+            ace_store::s3_config::S3ConfigSettings::from_env()
+                .context("S3 config settings for mirrored files")?,
+        )
+    };
     let components = crate::cli::components(&app.registry(), &overlay)?;
     let scheduled = crate::scheduler::configure(&app.scheduled_tasks(), &overlay.scheduler)
         .map_err(anyhow::Error::msg)
@@ -397,6 +437,24 @@ async fn serve(app: &App) -> Result<ExitCode> {
         Duration::from_secs(5),
         stop.clone(),
     ));
+    let s3_files_watcher = s3_files_settings.map(|settings| {
+        tokio::spawn(crate::s3_config::watch_mirrored_files(
+            mirrored_files,
+            settings,
+            crate::s3_config::poll_interval(),
+            stop.clone(),
+        ))
+    });
+    let s3_signatures_watcher = s3_signatures.map(|(prefix, dest, state, settings)| {
+        tokio::spawn(crate::s3_config::watch_signatures_s3(
+            prefix,
+            dest,
+            state,
+            settings,
+            crate::s3_config::poll_interval(),
+            stop.clone(),
+        ))
+    });
     // the observable modifier's rules file, read again when it changes, as ace3 watches it
     let rules_watcher = rules_file.map(|rules| {
         tokio::spawn(ace_core::hooks::watch_rules(
@@ -508,6 +566,20 @@ async fn serve(app: &App) -> Result<ExitCode> {
         .is_err()
     {
         tracing::warn!("the QA recorder didn't stop within 5 seconds");
+    }
+    if let Some(watcher) = s3_files_watcher
+        && tokio::time::timeout(Duration::from_secs(5), watcher)
+            .await
+            .is_err()
+    {
+        tracing::warn!("the S3 config files' watcher didn't stop within 5 seconds");
+    }
+    if let Some(watcher) = s3_signatures_watcher
+        && tokio::time::timeout(Duration::from_secs(5), watcher)
+            .await
+            .is_err()
+    {
+        tracing::warn!("the S3 signatures watcher didn't stop within 5 seconds");
     }
     if let Some(watcher) = rules_watcher
         && tokio::time::timeout(Duration::from_secs(5), watcher)

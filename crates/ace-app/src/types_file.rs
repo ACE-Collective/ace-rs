@@ -22,8 +22,21 @@ pub const POLL: Duration = Duration::from_secs(60);
 /// The most bytes the file may hold.
 pub const MAX_BYTES: u64 = 4 << 20;
 
+/// What `read` remembers between polls: local files compare bytes; S3 URIs compare `VersionId` /
+/// `ETag` first (`HeadObject`) and fetch bytes only when the version changes.
+#[derive(Debug, Clone)]
+enum Seen {
+    Local(Option<Vec<u8>>),
+    S3 {
+        uri: ace_store::s3_config::S3Uri,
+        settings: ace_store::s3_config::S3ConfigSettings,
+        version: Option<ace_store::s3_config::ObjectVersion>,
+        bytes: Option<Vec<u8>>,
+    },
+}
+
 /// The file's bytes, at most `MAX_BYTES`.
-fn read(path: &str) -> Result<Vec<u8>, String> {
+fn read_local(path: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| format!("can't be read: {e}"))?;
     let mut bytes = Vec::new();
@@ -55,12 +68,12 @@ pub fn merge(path: &str, bytes: &[u8]) -> Result<ace_results::FileTypesMerged, S
     Ok(merged)
 }
 
-/// The file's path and the bytes last merged from it, which `watch` compares the file with.
-static SEEN: std::sync::Mutex<Option<(String, Option<Vec<u8>>)>> = std::sync::Mutex::new(None);
+/// The file's path and last-merged state, which `watch` compares against on each poll.
+static SEEN: std::sync::Mutex<Option<(String, Seen)>> = std::sync::Mutex::new(None);
 
-/// Reads the types file `ACE_RS_OBSERVABLE_TYPES` names, if any, once. A process that isn't to be
-/// contained then calls `watch`; one that is calls it after its containment, which needs a
-/// single-threaded process.
+/// Reads the types file `ACE_RS_OBSERVABLE_TYPES` names (local path or `s3://` URI), if any, once.
+/// A process that isn't to be contained then calls `watch`; one that is calls it after its
+/// containment, which needs a single-threaded process.
 pub fn start() {
     let Some(path) = std::env::var(TYPES_FILE)
         .ok()
@@ -68,25 +81,84 @@ pub fn start() {
     else {
         return;
     };
-    // the process's logging isn't set up yet: this first read reports on stderr
-    let seen = match read(&path).and_then(|bytes| merge(&path, &bytes).map(|m| (bytes, m))) {
-        Ok((bytes, merged)) => {
-            eprintln!(
-                "observable types from {path}: {} added, {} left out",
-                merged.added.len(),
-                merged.refused.len()
-            );
-            for (name, why) in &merged.refused {
-                eprintln!("observable type {name} of {path} is left out: {why}");
+    let seen = if ace_store::s3_config::is_s3_uri(&path) {
+        let initial = ace_store::s3_config::S3Uri::parse_object(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|uri| {
+                let settings = ace_store::s3_config::S3ConfigSettings::from_env()
+                    .map_err(|e| e.to_string())?;
+                Ok((uri, settings))
+            });
+        match initial {
+            Ok((uri, settings)) => {
+                match ace_store::s3_config::fetch_object_blocking(
+                    settings.clone(),
+                    uri.clone(),
+                    MAX_BYTES,
+                )
+                .map_err(|e| e.to_string())
+                .and_then(|fetched| merge(&path, &fetched.bytes).map(|m| (fetched, m)))
+                {
+                    Ok((fetched, merged)) => {
+                        eprintln!(
+                            "observable types from {path}: {} added, {} left out",
+                            merged.added.len(),
+                            merged.refused.len()
+                        );
+                        for (name, why) in &merged.refused {
+                            eprintln!("observable type {name} of {path} is left out: {why}");
+                        }
+                        Seen::S3 {
+                            uri,
+                            settings,
+                            version: Some(fetched.version),
+                            bytes: Some(fetched.bytes),
+                        }
+                    }
+                    Err(why) => {
+                        eprintln!(
+                            "the observable types file {path} {why}; this process has the binary's types"
+                        );
+                        Seen::S3 {
+                            uri,
+                            settings,
+                            version: None,
+                            bytes: None,
+                        }
+                    }
+                }
             }
-            Some(bytes)
+            Err(why) => {
+                eprintln!(
+                    "the observable types file {path} {why}; this process has the binary's types"
+                );
+                return;
+            }
         }
-        Err(why) => {
-            eprintln!(
-                "the observable types file {path} {why}; this process has the binary's types"
-            );
-            None
-        }
+    } else {
+        // the process's logging isn't set up yet: this first read reports on stderr
+        let bytes = match read_local(&path)
+            .and_then(|bytes| merge(&path, &bytes).map(|m| (bytes, m)))
+        {
+            Ok((bytes, merged)) => {
+                eprintln!(
+                    "observable types from {path}: {} added, {} left out",
+                    merged.added.len(),
+                    merged.refused.len()
+                );
+                for (name, why) in &merged.refused {
+                    eprintln!("observable type {name} of {path} is left out: {why}");
+                }
+                Some(bytes)
+            }
+            Err(why) => {
+                eprintln!(
+                    "the observable types file {path} {why}; this process has the binary's types"
+                );
+                None
+            }
+        };
+        Seen::Local(bytes)
     };
     *SEEN
         .lock()
@@ -95,19 +167,30 @@ pub fn start() {
 
 /// The directory of the file `start` read, which a process that contains itself must still read
 /// to watch the file: a directory, as for a settings file, since Landlock holds to a file's inode
-/// and a checkout replaces a file it updates.
+/// and a checkout replaces a file it updates. Returns `None` for an `s3://` URI.
 pub fn dir() -> Option<std::path::PathBuf> {
     let seen = SEEN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (path, _) = seen.as_ref()?;
-    std::path::Path::new(path)
-        .parent()
-        .map(std::path::Path::to_path_buf)
+    let (path, state) = seen.as_ref()?;
+    match state {
+        Seen::Local(_) => std::path::Path::new(path)
+            .parent()
+            .map(std::path::Path::to_path_buf),
+        Seen::S3 { .. } => None,
+    }
+}
+
+/// Whether `ACE_RS_OBSERVABLE_TYPES` is backed by S3.
+pub fn is_s3() -> bool {
+    let seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    matches!(seen.as_ref(), Some((_, Seen::S3 { .. })))
 }
 
 /// Reads the file `start` read again every `POLL`, on a thread of its own for as long as the
-/// process runs, taking a change when its contents changed (`poll`).
+/// process runs, taking a change when its contents or S3 version changed (`poll`).
 pub fn watch() {
     let Some((path, mut seen)) = SEEN
         .lock()
@@ -116,6 +199,10 @@ pub fn watch() {
     else {
         return;
     };
+    let interval = match &seen {
+        Seen::S3 { .. } => crate::s3_config::poll_interval(),
+        Seen::Local(_) => POLL,
+    };
     let spawned = std::thread::Builder::new()
         .name("observable-types".to_owned())
         .spawn({
@@ -123,7 +210,7 @@ pub fn watch() {
             move || {
                 let mut failing = None;
                 loop {
-                    std::thread::sleep(POLL);
+                    std::thread::sleep(interval);
                     poll(&path, &mut seen, &mut failing);
                 }
             }
@@ -133,33 +220,90 @@ pub fn watch() {
     }
 }
 
-/// One of `watch`'s reads: merges the file when its contents aren't `seen`, the bytes last merged,
+/// One of `watch`'s reads: merges the file when its contents or S3 version moved past `seen`,
 /// and keeps them there. A file that can't be read or doesn't parse keeps the types the process
 /// has, logged at ERROR when it first fails for a reason (`failing`), not at every poll it stays
 /// so, and at INFO when it reads and merges again.
-fn poll(path: &str, seen: &mut Option<Vec<u8>>, failing: &mut Option<String>) {
-    let outcome = read(path).and_then(|bytes| {
-        if seen.as_ref() != Some(&bytes) {
-            merge(path, &bytes)?;
-            *seen = Some(bytes);
-        }
-        Ok(())
-    });
+fn poll(path: &str, seen: &mut Seen, failing: &mut Option<String>) {
+    // `(dedup_key, full_detail)` so S3 request IDs/timestamps don't defeat deduplication while
+    // keeping the full AWS error chain on the first ERROR log.
+    let outcome: Result<(), (String, String)> = match seen {
+        Seen::Local(prev) => read_local(path)
+            .and_then(|bytes| {
+                if prev.as_ref() != Some(&bytes) {
+                    merge(path, &bytes)?;
+                    *prev = Some(bytes);
+                }
+                Ok(())
+            })
+            .map_err(|why| (why.clone(), why)),
+        Seen::S3 {
+            uri,
+            settings,
+            version,
+            bytes,
+        } => ace_store::s3_config::fetch_if_changed_blocking(
+            settings.clone(),
+            uri.clone(),
+            version.clone(),
+            MAX_BYTES,
+        )
+        .map_err(|e| (e.stable_reason(), e.to_string()))
+        .and_then(|changed| {
+            if let Some(fetched) = changed {
+                if bytes.as_ref() != Some(&fetched.bytes) {
+                    merge(path, &fetched.bytes).map_err(|why| (why.clone(), why))?;
+                    *bytes = Some(fetched.bytes);
+                }
+                *version = Some(fetched.version);
+            }
+            Ok(())
+        }),
+    };
     match outcome {
         Ok(()) => {
             if let Some(was) = failing.take() {
                 tracing::info!(path, was, "the observable types file reads again");
             }
         }
-        Err(why) => {
-            if failing.as_ref() != Some(&why) {
+        Err((key, detail)) => {
+            if failing.as_ref() != Some(&key) {
                 tracing::error!(
                     path,
-                    "the observable types file {why}; the types this process has stay"
+                    "the observable types file {detail}; the types this process has stay"
                 );
-                *failing = Some(why);
+                *failing = Some(key);
             }
         }
+    }
+}
+
+/// Polls an S3 observable types URI once against explicit [`ace_store::s3_config::S3ConfigSettings`],
+/// for tests.
+#[cfg(test)]
+pub(crate) fn poll_s3_once(
+    uri: &ace_store::s3_config::S3Uri,
+    settings: &ace_store::s3_config::S3ConfigSettings,
+    version: &mut Option<ace_store::s3_config::ObjectVersion>,
+    bytes: &mut Option<Vec<u8>>,
+    failing: &mut Option<String>,
+) {
+    let path = uri.to_string();
+    let mut seen = Seen::S3 {
+        uri: uri.clone(),
+        settings: settings.clone(),
+        version: version.clone(),
+        bytes: bytes.clone(),
+    };
+    poll(&path, &mut seen, failing);
+    if let Seen::S3 {
+        version: next_v,
+        bytes: next_b,
+        ..
+    } = seen
+    {
+        *version = next_v;
+        *bytes = next_b;
     }
 }
 
@@ -173,14 +317,14 @@ pub(crate) mod testing {
 
     /// The process as if `start` had read `path`, until the guard drops.
     pub(crate) struct ReadFrom {
-        before: Option<(String, Option<Vec<u8>>)>,
+        before: Option<(String, super::Seen)>,
         _held: MutexGuard<'static, ()>,
     }
 
     pub(crate) fn read_from(path: &Path) -> ReadFrom {
         let held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
         let mut seen = super::SEEN.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = seen.replace((path.display().to_string(), None));
+        let before = seen.replace((path.display().to_string(), super::Seen::Local(None)));
         ReadFrom {
             before,
             _held: held,
@@ -221,7 +365,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a directory");
         let file = dir.path().join("observable_types.yaml");
         let path = file.display().to_string();
-        let (mut seen, mut failing) = (None, None);
+        let (mut seen, mut failing) = (Seen::Local(None), None);
         let mut poll_logs = || capture_logs_of(|| poll(&path, &mut seen, &mut failing));
 
         let logs = poll_logs();

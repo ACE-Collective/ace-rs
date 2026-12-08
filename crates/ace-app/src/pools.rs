@@ -66,10 +66,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{LookupPool, ParserPool, Rulesets, ScannerPool};
 
-/// The overlay at `path`, or none.
+/// The overlay at `path`, or none (supports both local paths and `s3://` URIs).
 fn overlay(path: Option<&Path>) -> Result<Overlay, String> {
     match path {
-        Some(path) => Overlay::read(path).map_err(|e| e.to_string()),
+        Some(path) => match path.to_str() {
+            Some(uri) if ace_store::s3_config::is_s3_uri(uri) => {
+                crate::s3_config::read_overlay(uri)
+            }
+            _ => Overlay::read(path).map_err(|e| e.to_string()),
+        },
         None => Ok(Overlay::default()),
     }
 }
@@ -218,6 +223,27 @@ fn lookup_profile(
         profile = profile.allow_read_if_exists(path);
     }
     Ok(profile)
+}
+
+/// Adds S3 config endpoint egress and mirrored-file write permissions to a lookup pool's sandbox
+/// profile when S3-backed `settings_file`s or `ACE_RS_OBSERVABLE_TYPES` are active (PLAN.md 8.4).
+fn with_s3_config_sandbox(
+    mut profile: ace_pool::containment::SandboxProfile,
+    mirrored_files: &[crate::s3_config::MirroredFile],
+    types_is_s3: bool,
+    endpoint_port: u16,
+) -> ace_pool::containment::SandboxProfile {
+    if !mirrored_files.is_empty() || types_is_s3 {
+        profile = profile.allow_port(endpoint_port);
+    }
+    for file in mirrored_files {
+        if let Some(dir) = file.local_path.parent()
+            && dir.exists()
+        {
+            profile = profile.allow_write(dir);
+        }
+    }
+    profile
 }
 
 /// `POOL_READ_PATHS`' paths: each absolute one, in order; a relative one is ignored, logged.
@@ -474,13 +500,28 @@ fn supervisor(pool: &ParserPool) -> ExitCode {
         None => None,
     };
     let with_rulesets = rulesets.as_ref().map(|(r, dir)| (*r, dir.as_path()));
-    let loaded = match overlay(overlay_at.as_deref()) {
-        Ok(overlay) => overlay,
-        Err(e) => {
-            eprintln!("setup failed: {e}");
-            return ExitCode::from(2);
-        }
-    };
+    let (loaded, mirrored_files, s3_settings) =
+        match overlay(overlay_at.as_deref()).and_then(|mut overlay| {
+            let mirrored = crate::s3_config::materialize_overlay_s3_files_from_env(
+                &mut overlay,
+                &crate::s3_config::mirror_dir(),
+            )?;
+            let s3_settings = if mirrored.is_empty() {
+                None
+            } else {
+                Some(
+                    ace_store::s3_config::S3ConfigSettings::from_env()
+                        .map_err(|e| e.to_string())?,
+                )
+            };
+            Ok((overlay, mirrored, s3_settings))
+        }) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                eprintln!("setup failed: {e}");
+                return ExitCode::from(2);
+            }
+        };
     let build = || {
         parser_modules(
             pool,
@@ -520,9 +561,12 @@ fn supervisor(pool: &ParserPool) -> ExitCode {
         }
     };
     // a task process gets its module's settings with its task; the overlay's path is for the
-    // secrets of a module that declares some
+    // secrets of a module that declares some (skipped for s3:// overlays since task processes have
+    // no network access)
     let mut task_args = vec!["task".to_owned()];
-    if let Some(path) = &overlay_at {
+    if let Some(path) = &overlay_at
+        && !path.to_str().is_some_and(ace_store::s3_config::is_s3_uri)
+    {
         task_args.extend(["--overlay".to_owned(), path.display().to_string()]);
     }
     let client = match LeaseClient::from_env(&worker_name()) {
@@ -564,6 +608,17 @@ fn supervisor(pool: &ParserPool) -> ExitCode {
             "heartbeat",
             tokio::spawn(heartbeat(health_file(), stop.clone())),
         )];
+        if let Some(settings) = s3_settings {
+            handles.push((
+                "S3 config watcher",
+                tokio::spawn(crate::s3_config::watch_mirrored_files(
+                    mirrored_files,
+                    settings,
+                    crate::s3_config::poll_interval(),
+                    stop.clone(),
+                )),
+            ));
+        }
         if let Some(watcher) = watcher {
             tracing::info!("waiting for the core's first YARA ruleset before leasing");
             if watcher.first(&stop).await.is_none() {
@@ -675,7 +730,16 @@ pub fn lookup_main(pool: &LookupPool) -> ExitCode {
     let mut telemetry = ace_pool::telemetry::init(&format!("ace-rs-{}", pool.name), "info");
     // the modules, their secrets and the client before any thread starts, so containment can
     // follow
-    let built = overlay(overlay_path().as_deref()).and_then(|overlay| {
+    let built = overlay(overlay_path().as_deref()).and_then(|mut overlay| {
+        let mirrored_files = crate::s3_config::materialize_overlay_s3_files_from_env(
+            &mut overlay,
+            &crate::s3_config::mirror_dir(),
+        )?;
+        let s3_settings = if mirrored_files.is_empty() {
+            None
+        } else {
+            Some(ace_store::s3_config::S3ConfigSettings::from_env().map_err(|e| e.to_string())?)
+        };
         let components = components(&pool.registry, &overlay, None).map_err(|e| e.to_string())?;
         // resolved once, before containment: a rebuild after a settings file changed reuses them
         let secrets = ace_pool::secrets::resolve_components(
@@ -690,21 +754,32 @@ pub fn lookup_main(pool: &LookupPool) -> ExitCode {
             .map_err(|e| e.to_string())?;
         let handlers = handlers(pool, &overlay, &ace_pool::secrets::process_env)?;
         let ports = connection_ports(pool, &overlay)?;
-        Ok((modules, handlers, ports, overlay, secrets))
-    });
-    let (modules, handlers, connection_ports, loaded, secrets) = match built {
-        Ok((modules, handlers, ports, overlay, secrets)) => (
-            Arc::new(modules),
-            Arc::new(handlers),
+        Ok((
+            modules,
+            handlers,
             ports,
             overlay,
             secrets,
-        ),
-        Err(e) => {
-            eprintln!("setup failed: {e}");
-            return ExitCode::from(2);
-        }
-    };
+            mirrored_files,
+            s3_settings,
+        ))
+    });
+    let (modules, handlers, connection_ports, loaded, secrets, mirrored_files, s3_settings) =
+        match built {
+            Ok((modules, handlers, ports, overlay, secrets, mirrored_files, s3_settings)) => (
+                Arc::new(modules),
+                Arc::new(handlers),
+                ports,
+                overlay,
+                secrets,
+                mirrored_files,
+                s3_settings,
+            ),
+            Err(e) => {
+                eprintln!("setup failed: {e}");
+                return ExitCode::from(2);
+            }
+        };
     let client = match LeaseClient::from_env(&worker_name()) {
         Ok(client) => client,
         Err(e) => {
@@ -724,7 +799,12 @@ pub fn lookup_main(pool: &LookupPool) -> ExitCode {
         &connection_ports,
         &settings_files,
     ) {
-        Ok(profile) => profile,
+        Ok(profile) => with_s3_config_sandbox(
+            profile,
+            &mirrored_files,
+            crate::types_file::is_s3(),
+            crate::s3_config::config_endpoint_port(),
+        ),
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(2);
@@ -767,6 +847,17 @@ pub fn lookup_main(pool: &LookupPool) -> ExitCode {
             "heartbeat",
             tokio::spawn(heartbeat(health_file(), stop.clone())),
         )];
+        if let Some(settings) = s3_settings {
+            handles.push((
+                "S3 config watcher",
+                tokio::spawn(crate::s3_config::watch_mirrored_files(
+                    mirrored_files,
+                    settings,
+                    crate::s3_config::poll_interval(),
+                    stop.clone(),
+                )),
+            ));
+        }
         if !handlers.is_empty() {
             let actions = ace_pool::actions::ActionPool::new(
                 client.as_worker(&format!("{}-actions", client.worker())),
@@ -893,6 +984,32 @@ mod tests {
             !profile.read_paths.contains(&file),
             "the directory, not the file"
         );
+    }
+
+    /// PLAN.md 8.4: a lookup pool adds the S3 config endpoint port and mirrored-file write
+    /// directory to its sandbox profile only when S3 config or S3 observable types are active.
+    #[test]
+    fn with_s3_config_sandbox_adds_port_and_mirror_write_dir_only_when_s3_is_used() {
+        let base = ace_pool::containment::SandboxProfile::default();
+        let none = with_s3_config_sandbox(base.clone(), &[], false, 9297);
+        assert!(none.tcp_ports.is_empty());
+        assert!(none.write_paths.is_empty());
+
+        let types_only = with_s3_config_sandbox(base.clone(), &[], true, 9297);
+        assert_eq!(types_only.tcp_ports, [9297]);
+        assert!(types_only.write_paths.is_empty());
+
+        let dir = tempfile::tempdir().expect("mirror dir");
+        let mirrored = vec![crate::s3_config::MirroredFile {
+            uri: ace_store::s3_config::S3Uri::parse_object("s3://cfg/settings.yaml").unwrap(),
+            local_path: dir.path().join("settings.yaml"),
+            max_bytes: 1024,
+            seen: None,
+            failing: None,
+        }];
+        let with_files = with_s3_config_sandbox(base, &mirrored, false, 443);
+        assert_eq!(with_files.tcp_ports, [443]);
+        assert_eq!(with_files.write_paths, [dir.path().to_path_buf()]);
     }
 
     /// PLAN.md decision 65: a change to a settings file's contents is seen once at the next read,

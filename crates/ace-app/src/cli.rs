@@ -214,15 +214,35 @@ pub fn main(app: &App) -> ExitCode {
     }
 }
 
-/// The overlay at `ACE_RS_OVERLAY`, or none, checked against the binary (`App::check_overlay`). With
+/// The overlay at `ACE_RS_OVERLAY` (local path or `s3://<bucket>/<key>`), or none, checked
+/// against the binary (`App::check_overlay`). Any `s3://` `settings_file` or modifier `rules_file`
+/// it names is materialized to a local mirror directory so every caller reads local files. With
 /// none, every module runs as itself on its defaults.
 pub fn overlay(app: &App) -> anyhow::Result<ace_sdk::Overlay> {
-    let overlay = match std::env::var_os("ACE_RS_OVERLAY").filter(|path| !path.is_empty()) {
-        Some(path) => ace_sdk::Overlay::read(path.as_ref())?,
+    overlay_with_s3_files(app).map(|(overlay, _)| overlay)
+}
+
+/// [`overlay`], also returning any S3-backed `settings_file` or `rules_file` mirrored to disk so a
+/// long-running process can poll S3 for new versions (PLAN.md 8.4).
+pub(crate) fn overlay_with_s3_files(
+    app: &App,
+) -> anyhow::Result<(ace_sdk::Overlay, Vec<crate::s3_config::MirroredFile>)> {
+    let mut overlay = match std::env::var_os("ACE_RS_OVERLAY").filter(|path| !path.is_empty()) {
+        Some(path) => match path.to_str() {
+            Some(uri) if ace_store::s3_config::is_s3_uri(uri) => {
+                crate::s3_config::read_overlay(uri).map_err(anyhow::Error::msg)?
+            }
+            _ => ace_sdk::Overlay::read(path.as_ref())?,
+        },
         None => ace_sdk::Overlay::default(),
     };
     app.check_overlay(&overlay).map_err(anyhow::Error::msg)?;
-    Ok(overlay)
+    let mirrored = crate::s3_config::materialize_overlay_s3_files_from_env(
+        &mut overlay,
+        &crate::s3_config::mirror_dir(),
+    )
+    .map_err(anyhow::Error::msg)?;
+    Ok((overlay, mirrored))
 }
 
 /// The components the overlay makes of the binary's modules.

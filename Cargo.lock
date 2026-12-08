@@ -1045,6 +1045,7 @@ name = "ace-store"
 version = "0.1.0"
 dependencies = [
  "ace-results",
+ "ace-store",
  "aws-config",
  "aws-credential-types",
  "aws-sdk-s3",

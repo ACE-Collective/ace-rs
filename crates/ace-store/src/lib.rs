@@ -19,6 +19,7 @@
 pub mod aws;
 mod cache;
 mod config;
+pub mod s3_config;
 mod spool;
 
 use std::path::Path;

@@ -57,16 +57,28 @@ pub fn run(app: &App, telemetry: &mut ace_pool::telemetry::Telemetry) -> Result<
     code
 }
 
-/// The overlay's text and what it parses to: the file `ACE_RS_OVERLAY` names, or none.
+/// The overlay's text and what it parses to: the local file or `s3://` object `ACE_RS_OVERLAY`
+/// names, or none.
 fn overlay(app: &App) -> Result<(String, Overlay)> {
     let Some(path) = std::env::var_os("ACE_RS_OVERLAY").filter(|path| !path.is_empty()) else {
         return Ok((String::new(), Overlay::default()));
     };
-    let path = std::path::PathBuf::from(path);
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading the overlay {}", path.display()))?;
-    let overlay =
-        Overlay::from_yaml(&text).with_context(|| format!("the overlay {}", path.display()))?;
+    let (label, text) = match path.to_str() {
+        Some(uri) if ace_store::s3_config::is_s3_uri(uri) => (
+            uri.to_owned(),
+            crate::s3_config::read_overlay_text(uri)
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("reading the overlay {uri}"))?,
+        ),
+        _ => {
+            let path = std::path::PathBuf::from(path);
+            let label = path.display().to_string();
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading the overlay {label}"))?;
+            (label, text)
+        }
+    };
+    let overlay = Overlay::from_yaml(&text).with_context(|| format!("the overlay {label}"))?;
     app.check_overlay(&overlay).map_err(anyhow::Error::msg)?;
     Ok((text, overlay))
 }

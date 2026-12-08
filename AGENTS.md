@@ -227,6 +227,10 @@ startup with its path.
 - `ACE_RS_OBSERVABLE_TYPES` names a site's types file, in ace3's `observable_types.yaml` format, which
   every process reads and a long-running one reads again (PLAN.md decision 66). A parser pool's task
   process, whose environment is cleared, gets its supervisor's types with its task instead.
+- `ACE_RS_OVERLAY`, `ACE_RS_OBSERVABLE_TYPES`, `ACE_RS_HUNTER`, `settings_file:`, modifier
+  `rules_file:` and `ACE_RS_SIGNATURES_S3` may also name a versioned S3 location (`s3://bucket/key`
+  or `s3://bucket/prefix`), read at cold start and polled every `ACE_RS_CONFIG_POLL_SECONDS` (60)
+  in long-running processes (`ace-store::s3_config`, `ace-app::s3_config`).
 - The stack's variables all start with `ACE_RS_`; `compose.yaml` says what each is for.
 
 ## Architecture

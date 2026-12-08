@@ -1254,23 +1254,75 @@ pub fn unknown_types<'c>(app: &App, config: &'c HunterConfig) -> Vec<&'c str> {
         .collect()
 }
 
+/// State for background polling of S3-backed signatures data and overlay files in `ace hunter`.
+struct HunterS3Watch {
+    signatures: Option<(
+        ace_store::s3_config::S3Uri,
+        PathBuf,
+        ace_store::s3_config::SyncState,
+        ace_store::s3_config::S3ConfigSettings,
+    )>,
+    mirrored_files: Option<(
+        Vec<crate::s3_config::MirroredFile>,
+        ace_store::s3_config::S3ConfigSettings,
+    )>,
+}
+
 /// The hunter's configuration (`ACE_RS_HUNTER`), the overlay, and the hunter built from them with
 /// the secrets of the connections it takes and no others: what `ace hunter` and `ace hunt execute`
 /// both start from.
 pub(crate) fn prepare(app: &App) -> Result<(HunterConfig, ace_sdk::Overlay, Hunter)> {
+    prepare_with_s3(app).map(|(config, overlay, hunter, _)| (config, overlay, hunter))
+}
+
+fn prepare_with_s3(app: &App) -> Result<(HunterConfig, ace_sdk::Overlay, Hunter, HunterS3Watch)> {
     let path =
         std::env::var_os("ACE_RS_HUNTER").context("ACE_RS_HUNTER names no hunter configuration")?;
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("{}", Path::new(&path).display()))?;
-    let config: HunterConfig =
+    let text = match path.to_str() {
+        Some(uri) if ace_store::s3_config::is_s3_uri(uri) => {
+            crate::s3_config::read_text(uri, crate::s3_config::MAX_OVERLAY_BYTES)
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("reading {uri}"))?
+        }
+        _ => std::fs::read_to_string(&path)
+            .with_context(|| format!("{}", Path::new(&path).display()))?,
+    };
+    let mut config: HunterConfig =
         serde_json::from_str(&text).context("reading the hunter's configuration")?;
+    let s3_signatures_uri = crate::s3_config::signatures_s3_from_env().or_else(|| {
+        config
+            .signatures
+            .to_str()
+            .filter(|s| ace_store::s3_config::is_s3_uri(s))
+            .map(str::to_owned)
+    });
+    let signatures_watch = match s3_signatures_uri {
+        Some(uri) => {
+            let settings = ace_store::s3_config::S3ConfigSettings::from_env()
+                .context("S3 signatures configuration")?;
+            let dest = crate::s3_config::mirror_dir().join("signatures");
+            let (prefix, state) =
+                crate::s3_config::sync_signatures_s3(&uri, &dest, settings.clone())
+                    .map_err(anyhow::Error::msg)?;
+            config.signatures = dest.clone();
+            Some((prefix, dest, state, settings))
+        }
+        None => None,
+    };
     for kind in unknown_types(app, &config) {
         tracing::warn!(
             hunt_type = kind,
             "rule_dirs names a hunt type this binary doesn't have, so none of its hunts load"
         );
     }
-    let overlay = crate::cli::overlay(app)?;
+    let (overlay, mirrored) = crate::cli::overlay_with_s3_files(app)?;
+    let mirrored_files = if mirrored.is_empty() {
+        None
+    } else {
+        let settings = ace_store::s3_config::S3ConfigSettings::from_env()
+            .context("S3 config settings for mirrored files")?;
+        Some((mirrored, settings))
+    };
     // the secrets of the connections the command types, the hunt types' searches and the query
     // sources take, which run here, Splunk's instances among them, and no others
     let names = app.hunter_secret_names(&overlay);
@@ -1282,7 +1334,15 @@ pub(crate) fn prepare(app: &App) -> Result<(HunterConfig, ace_sdk::Overlay, Hunt
         &ace_pool::secrets::process_env,
     );
     let hunter = Hunter::prepared(config.clone(), &secrets, app, &overlay)?;
-    Ok((config, overlay, hunter))
+    Ok((
+        config,
+        overlay,
+        hunter,
+        HunterS3Watch {
+            signatures: signatures_watch,
+            mirrored_files,
+        },
+    ))
 }
 
 impl Hunter {
@@ -1312,7 +1372,7 @@ impl Hunter {
 async fn hunt(app: &App) -> Result<ExitCode> {
     use ace_core::db::{Db, DbConfig};
 
-    let (config, overlay, hunter) = prepare(app)?;
+    let (config, overlay, hunter, s3_watch) = prepare_with_s3(app)?;
     let hunter = Arc::new(hunter);
 
     let db = Db::connect(&DbConfig::from_env("ace-hunter")?)
@@ -1328,6 +1388,24 @@ async fn hunt(app: &App) -> Result<ExitCode> {
     tokio::spawn(async move {
         crate::serve::wait_for_stop().await;
         stopping.cancel();
+    });
+    let s3_signatures_watcher = s3_watch.signatures.map(|(prefix, dest, state, settings)| {
+        tokio::spawn(crate::s3_config::watch_signatures_s3(
+            prefix,
+            dest,
+            state,
+            settings,
+            crate::s3_config::poll_interval(),
+            stop.clone(),
+        ))
+    });
+    let s3_files_watcher = s3_watch.mirrored_files.map(|(files, settings)| {
+        tokio::spawn(crate::s3_config::watch_mirrored_files(
+            files,
+            settings,
+            crate::s3_config::poll_interval(),
+            stop.clone(),
+        ))
     });
 
     let mut hunts: Vec<(Hunt, String)> = Vec::new();
@@ -1383,6 +1461,20 @@ async fn hunt(app: &App) -> Result<ExitCode> {
             () = tokio::time::sleep(Duration::from_secs(config.tick_seconds)) => {}
             () = stop.cancelled() => {}
         }
+    }
+    if let Some(watcher) = s3_signatures_watcher
+        && tokio::time::timeout(Duration::from_secs(5), watcher)
+            .await
+            .is_err()
+    {
+        tracing::warn!("the S3 signatures watcher didn't stop within 5 seconds");
+    }
+    if let Some(watcher) = s3_files_watcher
+        && tokio::time::timeout(Duration::from_secs(5), watcher)
+            .await
+            .is_err()
+    {
+        tracing::warn!("the S3 config files' watcher didn't stop within 5 seconds");
     }
     Ok(ExitCode::SUCCESS)
 }
