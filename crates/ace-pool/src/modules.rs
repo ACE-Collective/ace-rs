@@ -685,6 +685,7 @@ mod tests {
             gate: Default::default(),
             at_root: false,
             event_time: None,
+            report_token: None,
         }
     }
 

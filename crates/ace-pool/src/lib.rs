@@ -34,5 +34,6 @@ pub mod testing;
 pub mod tools;
 
 pub use containment::{
-    Contained, ContainmentError, SandboxProfile, ToolProfile, contain, contain_pool, contain_tool,
+    Contained, ContainmentError, ContainmentMode, SandboxProfile, ToolProfile, contain,
+    contain_lambda, contain_pool, contain_tool,
 };

@@ -168,6 +168,7 @@ async fn sqs_delivery_claims_once_sweeps_missing_and_splits_delays_at_15_minutes
         access: static_access(),
         queues: SqsQueues {
             modules: BTreeMap::from([("file_type".to_owned(), parsers_q.clone())]),
+            module_pools: BTreeMap::new(),
             actions: BTreeMap::new(),
             default_actions_queue: Some(actions_q.clone()),
             commands_queue: Some(commands_q.clone()),
@@ -247,6 +248,8 @@ async fn sqs_delivery_claims_once_sweeps_missing_and_splits_delays_at_15_minutes
             id: task_id.0,
             root_id: root,
             module: "file_type".to_owned(),
+            report_token: None,
+            input: None,
         }
     );
     let action_msg: DeliveryMessage =
@@ -384,6 +387,8 @@ async fn sqs_delivery_claims_once_sweeps_missing_and_splits_delays_at_15_minutes
                 id: short_task.0,
                 root_id: root2,
                 module: "file_type".to_owned(),
+                report_token: None,
+                input: None,
             }
         );
         let allowance = before_5m.elapsed().as_secs() as i32 + 2;
@@ -474,6 +479,8 @@ async fn sqs_delivery_claims_once_sweeps_missing_and_splits_delays_at_15_minutes
                 id: miss_task.0,
                 root_id: root3,
                 module: "file_type".to_owned(),
+                report_token: None,
+                input: None,
             }
         );
     }
@@ -558,6 +565,8 @@ async fn sqs_dispatcher_run_wakes_on_commit_notify_and_stops_cleanly() {
             id: task_id.0,
             root_id: root,
             module: "file_type".to_owned(),
+            report_token: None,
+            input: None,
         }
     );
 
@@ -631,6 +640,8 @@ async fn sqs_delivery_against_aws_emulator() {
             id: task_id.0,
             root_id: root,
             module: "file_type".to_owned(),
+            report_token: None,
+            input: None,
         }
     );
     if let Some(handle) = &msgs[0].1 {
@@ -726,6 +737,8 @@ async fn sqs_delivery_against_aws_emulator() {
             id: lost_task.0,
             root_id: root2,
             module: "file_type".to_owned(),
+            report_token: None,
+            input: None,
         }
     );
     if let Some(handle) = &resent_msgs[0].1 {
@@ -825,6 +838,8 @@ async fn sqs_delivery_against_aws_emulator() {
             id: delay20.0,
             root_id: root3,
             module: "file_type".to_owned(),
+            report_token: None,
+            input: None,
         }
     );
 

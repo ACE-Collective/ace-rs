@@ -14,21 +14,27 @@
 //! - Consumers claim by id (`Worker::claim_by_id`, `ActionWorker::claim_by_id`,
 //!   `CommandWorker::claim_by_id`), so SQS's at-least-once duplicate delivery claims each item once.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
+use ace_results::Sha256;
+use ace_sdk::wire::Presigned;
+pub use ace_sdk::wire::{DeliveryInput, DeliveryMessage};
 use ace_store::aws::Access;
 use aws_sdk_sqs::config::BehaviorVersion;
 use aws_sdk_sqs::config::timeout::TimeoutConfig;
 use aws_sdk_sqs::error::DisplayErrorContext;
 use aws_sdk_sqs::types::{MessageAttributeValue, SendMessageBatchRequestEntry};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use opentelemetry::propagation::Injector;
 use tokio_util::sync::CancellationToken;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
-use uuid::Uuid;
 
 use crate::api::PoolAccess;
+use crate::bucket::{ALERT_FILES, Bucket};
 use crate::db::{Db, DbError};
+use crate::task_token::TaskTokenKey;
 
 /// Optional SQS endpoint URL override (falls back to `AWS_ENDPOINT_URL`).
 pub const SQS_ENDPOINT_VAR: &str = "ACE_RS_SQS_ENDPOINT";
@@ -59,6 +65,12 @@ const SQS_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 const DELIVERY_BATCH: i64 = 100;
 const SQS_SEND_BATCH_LIMIT: usize = 10;
 const MAX_DRAIN_PASSES: usize = 10;
+/// Largest file sent inline in an SQS delivery message (64 KiB raw, ~87 KiB base64). Larger
+/// files are delivered via a presigned S3 GET URL (PLAN.md 8.7).
+pub const INLINE_INPUT_MAX_BYTES: u64 = 64 * 1024;
+/// Combined message-body budget per SQS `SendMessageBatch` call (leaving headroom under SQS's
+/// 256 KiB batch limit for message attributes and JSON framing).
+const MAX_SQS_BATCH_BYTES: usize = 220 * 1024;
 
 /// Notification channel for newly committed short-delayed rows (`0 < delay <= 15m`).
 pub const SQS_DELAYED_CHANNEL: &str = "ace_rs_sqs";
@@ -77,30 +89,13 @@ pub fn delay_seconds(remaining_secs: f64) -> Option<i32> {
     Some(rounded.clamp(1, MAX_SQS_DELAY_SECS))
 }
 
-/// JSON body sent to SQS for each deliverable task, action or command.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum DeliveryMessage {
-    Task {
-        id: i64,
-        root_id: Uuid,
-        module: String,
-    },
-    Action {
-        id: i64,
-        action_kind: String,
-        handler: String,
-    },
-    Command {
-        id: i64,
-    },
-}
-
 /// Target SQS queue URLs for modules, actions and commands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SqsQueues {
     /// Module key (name or overlay instance) -> SQS queue URL.
     pub modules: BTreeMap<String, String>,
+    /// Module key -> pool name that owns it (for minting per-task tokens, PLAN.md 8.7).
+    pub module_pools: BTreeMap<String, String>,
     /// `@<kind>/<handler>` -> SQS queue URL.
     pub actions: BTreeMap<String, String>,
     /// Fallback SQS queue URL for actions not listed in `actions`.
@@ -135,6 +130,9 @@ impl SqsQueues {
             };
             for module in &pool.modules {
                 queues.modules.insert(module.clone(), url.clone());
+                queues
+                    .module_pools
+                    .insert(module.clone(), pool.name.clone());
             }
             for (kind, handler) in &pool.actions {
                 queues
@@ -261,6 +259,24 @@ impl DeliveryReport {
     }
 }
 
+/// Bucket and inline-delivery settings for parser file inputs carried on SQS messages (PLAN.md 8.7).
+#[derive(Clone)]
+struct InputDelivery {
+    bucket: Bucket,
+    url_expiry: Duration,
+    inline_max_bytes: u64,
+    /// When `Some`, attach `DeliveryInput` only for modules in this set (parsers and lookups with
+    /// `reads_input_file`). When `None`, attach for every file task.
+    modules: Option<HashSet<String>>,
+}
+
+/// Signing key and TTL for per-task dispatch tokens carried on SQS messages (PLAN.md 8.7).
+#[derive(Clone)]
+struct TokenDelivery {
+    key: TaskTokenKey,
+    ttl: Duration,
+}
+
 /// Delivers committed Postgres queue rows to standard SQS queues and resends missing messages.
 #[derive(Clone)]
 pub struct SqsDispatcher {
@@ -268,6 +284,8 @@ pub struct SqsDispatcher {
     sqs: aws_sdk_sqs::Client,
     queues: SqsQueues,
     resend_after: Duration,
+    inputs: Option<InputDelivery>,
+    tokens: Option<TokenDelivery>,
 }
 
 struct PendingEntry {
@@ -307,7 +325,136 @@ impl SqsDispatcher {
             sqs: aws_sdk_sqs::Client::from_conf(builder.build()),
             queues: settings.queues.clone(),
             resend_after: settings.resend_after,
+            inputs: None,
+            tokens: None,
         })
+    }
+
+    /// Attaches per-task dispatch tokens to every SQS `DeliveryMessage::Task` (PLAN.md 8.7).
+    pub fn with_task_tokens(mut self, key: TaskTokenKey, ttl: Duration) -> Self {
+        self.tokens = Some(TokenDelivery { key, ttl });
+        self
+    }
+
+    /// Attaches file task inputs inline (up to [`INLINE_INPUT_MAX_BYTES`]) or via a presigned S3
+    /// GET URL (for larger files) so Lambda parsers need no S3 IAM permissions (PLAN.md 8.7).
+    pub fn with_bucket(mut self, bucket: Bucket, url_expiry: Duration) -> Self {
+        self.inputs = Some(InputDelivery {
+            bucket,
+            url_expiry,
+            inline_max_bytes: INLINE_INPUT_MAX_BYTES,
+            modules: None,
+        });
+        self
+    }
+
+    /// Overrides the raw-byte cutoff between inline and presigned S3 delivery (for tests).
+    pub fn with_inline_max_bytes(mut self, max_bytes: u64) -> Self {
+        if let Some(inputs) = &mut self.inputs {
+            inputs.inline_max_bytes = max_bytes;
+        }
+        self
+    }
+
+    /// Restricts `DeliveryInput` attachment to `modules` (parsers and file-reading lookups).
+    pub fn with_input_modules(mut self, modules: HashSet<String>) -> Self {
+        if let Some(inputs) = &mut self.inputs {
+            inputs.modules = Some(modules);
+        }
+        self
+    }
+
+    /// Builds `DeliveryInput::Inline` or `DeliveryInput::Presigned` for a file task, returning
+    /// `Ok(None)` when the task does not need file bytes or `Err` when presigning failed.
+    async fn build_task_input(
+        &self,
+        task_id: i64,
+        module: &str,
+        observable_type: &str,
+        observable_value: &str,
+        object_size: Option<i64>,
+        delay_seconds: i32,
+    ) -> Result<Option<DeliveryInput>, ()> {
+        let Some(inputs) = &self.inputs else {
+            return Ok(None);
+        };
+        if observable_type != "file" {
+            return Ok(None);
+        }
+        if let Some(allowed) = &inputs.modules
+            && !allowed.contains(module)
+        {
+            return Ok(None);
+        }
+        let Some(size) = object_size.and_then(|s| u64::try_from(s).ok()) else {
+            return Ok(None);
+        };
+        let Ok(sha256) = observable_value.parse::<Sha256>() else {
+            return Ok(None);
+        };
+
+        if size <= inputs.inline_max_bytes {
+            match inputs.bucket.store().get(ALERT_FILES, &sha256).await {
+                Ok(cached) => match tokio::fs::read(&cached.path).await {
+                    Ok(bytes) if bytes.len() as u64 == size => {
+                        return Ok(Some(DeliveryInput::Inline {
+                            sha256,
+                            size,
+                            data_base64: BASE64_STANDARD.encode(&bytes),
+                        }));
+                    }
+                    Ok(bytes) => {
+                        tracing::warn!(
+                            task = task_id,
+                            %sha256,
+                            expected = size,
+                            actual = bytes.len(),
+                            "cached file size differed from index; falling back to presigned URL"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            task = task_id,
+                            %sha256,
+                            "reading cached file for inline SQS delivery failed; falling back to presigned URL: {e}"
+                        );
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!(
+                        task = task_id,
+                        %sha256,
+                        "fetching file for inline SQS delivery failed; falling back to presigned URL: {e}"
+                    );
+                }
+            }
+        }
+
+        let expiry = Duration::from_secs(u64::try_from(delay_seconds).unwrap_or(0))
+            .saturating_add(inputs.url_expiry);
+        match inputs
+            .bucket
+            .store()
+            .presign_get(ALERT_FILES, &sha256, expiry)
+            .await
+        {
+            Ok(download) => Ok(Some(DeliveryInput::Presigned {
+                sha256,
+                size,
+                download: Presigned {
+                    url: download.url,
+                    headers: download.headers,
+                },
+            })),
+            Err(e) => {
+                tracing::error!(
+                    task = task_id,
+                    %sha256,
+                    "presigning S3 input URL for SQS delivery failed; sweep will retry: {e}"
+                );
+                Err(())
+            }
+        }
     }
 
     /// Runs one delivery and missing-message sweep pass over `queue.tasks`, `queue.actions` and
@@ -319,17 +466,26 @@ impl SqsDispatcher {
         if !self.queues.modules.is_empty() {
             let mapped_modules: Vec<String> = self.queues.modules.keys().cloned().collect();
             let rows = sqlx::query!(
-                r#"SELECT id, root_id, module,
-                          extract(epoch FROM run_after - now())::float8 AS "remaining_secs!"
-                   FROM queue.tasks
-                   WHERE state IN ('queued', 'delayed')
-                     AND module = ANY($1)
+                r#"SELECT t.id, t.root_id, t.module,
+                          extract(epoch FROM t.run_after - now())::float8 AS "remaining_secs!",
+                          o.type AS "observable_type!",
+                          o.value AS "observable_value!",
+                          obj.size AS "object_size?"
+                   FROM queue.tasks t
+                   JOIN analysis.observables o ON o.id = t.observable_id
+                   LEFT JOIN store.objects obj
+                     ON o.type = 'file'
+                    AND obj.pool = 'alert_files'
+                    AND obj.sha256 = o.value
+                    AND obj.state = 'present'
+                   WHERE t.state IN ('queued', 'delayed')
+                     AND t.module = ANY($1)
                      AND (
-                         (sqs_sent_at IS NULL AND run_after <= now() + make_interval(secs => $2))
-                         OR (sqs_sent_at < now() - make_interval(secs => $3)
-                             AND run_after < now() - make_interval(secs => $3))
+                         (t.sqs_sent_at IS NULL AND t.run_after <= now() + make_interval(secs => $2))
+                         OR (t.sqs_sent_at < now() - make_interval(secs => $3)
+                             AND t.run_after < now() - make_interval(secs => $3))
                      )
-                   ORDER BY run_after, id
+                   ORDER BY t.run_after, t.id
                    LIMIT $4"#,
                 &mapped_modules,
                 f64::from(MAX_SQS_DELAY_SECS),
@@ -347,10 +503,35 @@ impl SqsDispatcher {
                 let Some(delay) = delay_seconds(row.remaining_secs) else {
                     continue;
                 };
+                let input = match self
+                    .build_task_input(
+                        row.id,
+                        &row.module,
+                        &row.observable_type,
+                        &row.observable_value,
+                        row.object_size,
+                        delay,
+                    )
+                    .await
+                {
+                    Ok(input) => input,
+                    Err(()) => {
+                        report.failed += 1;
+                        continue;
+                    }
+                };
+                let report_token = self.tokens.as_ref().and_then(|tokens| {
+                    let pool = self.queues.module_pools.get(&row.module)?;
+                    let ttl = Duration::from_secs(u64::try_from(delay).unwrap_or(0))
+                        .saturating_add(tokens.ttl);
+                    Some(tokens.key.issue_dispatch(row.id, pool, ttl))
+                });
                 let msg = DeliveryMessage::Task {
                     id: row.id,
                     root_id: row.root_id,
                     module: row.module,
+                    report_token,
+                    input,
                 };
                 if let Ok(body) = serde_json::to_string(&msg) {
                     entries.push(PendingEntry {
@@ -502,7 +683,9 @@ impl SqsDispatcher {
         let mut failed = 0;
 
         for (queue_url, queue_entries) in by_queue {
-            for chunk in queue_entries.chunks(SQS_SEND_BATCH_LIMIT) {
+            for chunk in
+                chunk_entries_by_size(&queue_entries, SQS_SEND_BATCH_LIMIT, MAX_SQS_BATCH_BYTES)
+            {
                 let mut id_map: HashMap<String, i64> = HashMap::with_capacity(chunk.len());
                 let mut batch = Vec::with_capacity(chunk.len());
                 for (idx, item) in chunk.iter().enumerate() {
@@ -812,6 +995,34 @@ pub mod testing {
     }
 }
 
+/// Splits `entries` into slices that obey both SQS's per-batch entry count limit (`max_entries`)
+/// and combined body byte limit (`max_bytes`). A single entry larger than `max_bytes` is sent in
+/// its own 1-element slice rather than dropped.
+fn chunk_entries_by_size(
+    entries: &[PendingEntry],
+    max_entries: usize,
+    max_bytes: usize,
+) -> Vec<&[PendingEntry]> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut bytes = 0usize;
+    for (idx, entry) in entries.iter().enumerate() {
+        let len = entry.body.len();
+        let count = idx - start;
+        if count > 0 && (count >= max_entries || bytes.saturating_add(len) > max_bytes) {
+            chunks.push(&entries[start..idx]);
+            start = idx;
+            bytes = len;
+        } else {
+            bytes = bytes.saturating_add(len);
+        }
+    }
+    if start < entries.len() {
+        chunks.push(&entries[start..]);
+    }
+    chunks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -875,6 +1086,37 @@ mod tests {
             queues.commands_queue.as_deref(),
             Some("https://sqs.example/parsers")
         );
+        assert_eq!(
+            queues.module_pools.get("file_type").map(String::as_str),
+            Some("parsers")
+        );
+    }
+
+    #[test]
+    fn batch_chunking_respects_count_and_byte_limits() {
+        let entry = |id: i64, size: usize| PendingEntry {
+            id,
+            queue_url: "https://sqs.example/q".to_owned(),
+            delay_seconds: 0,
+            body: "x".repeat(size),
+            kind: "task",
+        };
+        let entries = vec![
+            entry(1, 90_000),
+            entry(2, 90_000),
+            entry(3, 90_000),
+            entry(4, 10_000),
+        ];
+        let chunks = chunk_entries_by_size(&entries, 10, 220_000);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].len(), 2);
+        assert_eq!(chunks[1].len(), 2);
+
+        let many: Vec<PendingEntry> = (0..12).map(|i| entry(i, 100)).collect();
+        let by_count = chunk_entries_by_size(&many, 10, 220_000);
+        assert_eq!(by_count.len(), 2);
+        assert_eq!(by_count[0].len(), 10);
+        assert_eq!(by_count[1].len(), 2);
     }
 
     #[test]

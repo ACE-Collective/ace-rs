@@ -46,6 +46,7 @@ pub mod sqs;
 pub mod submit;
 pub mod svs;
 pub mod takes;
+pub mod task_token;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tree;

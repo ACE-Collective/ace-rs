@@ -400,18 +400,52 @@ async fn serve_with(
         .action_catalog_for(&overlay)
         .map_err(anyhow::Error::msg)
         .context("the action handlers")?;
-    let api_config = mode.runs_core().then(|| {
+    let api_config = if mode.runs_core() {
+        let task_token_key = match ace_core::task_token::TaskTokenKey::from_env()
+            .map_err(anyhow::Error::msg)
+            .context(ace_core::task_token::TASK_TOKEN_KEY_VAR)?
+        {
+            Some(key) => key,
+            None => {
+                tracing::warn!(
+                    "{} isn't set: generated an ephemeral per-process task token key (set it identically on all core replicas in multi-core deployments)",
+                    ace_core::task_token::TASK_TOKEN_KEY_VAR
+                );
+                ace_core::task_token::TaskTokenKey::random()
+            }
+        };
+        let task_token_ttl = match std::env::var(ace_core::task_token::TASK_TOKEN_TTL_SECONDS_VAR) {
+            Ok(raw) if !raw.trim().is_empty() => {
+                let secs: u64 = raw.trim().parse().with_context(|| {
+                    format!(
+                        "{} must be a positive integer (got {raw:?})",
+                        ace_core::task_token::TASK_TOKEN_TTL_SECONDS_VAR
+                    )
+                })?;
+                anyhow::ensure!(
+                    secs > 0,
+                    "{} must be > 0",
+                    ace_core::task_token::TASK_TOKEN_TTL_SECONDS_VAR
+                );
+                Duration::from_secs(secs)
+            }
+            _ => ace_core::task_token::DEFAULT_TASK_TOKEN_TTL,
+        };
         let config = ApiConfig::from_env(&app.pool_list())
             .with_instances(&orchestrator.catalog())
             .archive(archive_config.clone())
             .actions(actions.clone())
             // what SVS's capture reads as graded (PLAN.md 7.10)
-            .classified(tp.iter().chain(&fp).cloned());
+            .classified(tp.iter().chain(&fp).cloned())
+            .task_token_key(task_token_key)
+            .task_token_ttl(task_token_ttl);
         for pool in &config.pools {
             tracing::info!(pool = %pool.name, modules = ?pool.modules, "serving a pool");
         }
-        config
-    });
+        Some(config)
+    } else {
+        None
+    };
     // the alert automation rules (PLAN.md 7.22): a rule that fails its checks is logged and doesn't run
     let automation =
         ace_service::AlertAutomation::load(&overlay.alert_automation, &dispositions, &actions)
@@ -552,11 +586,28 @@ async fn serve_with(
         Some(config) => match ace_core::sqs::SqsSettings::from_env_for_pools(&config.pools)
             .context("SQS delivery configuration")?
         {
-            Some(settings) => Some(
-                ace_core::sqs::SqsDispatcher::new(db.clone(), &settings)
-                    .await
-                    .context("building SQS dispatcher")?,
-            ),
+            Some(settings) => {
+                let input_modules = orchestrator
+                    .catalog()
+                    .iter()
+                    .filter(|c| {
+                        c.manifest.kind == ace_sdk::ModuleKind::Parser
+                            || c.manifest.reads_input_file
+                    })
+                    .map(|c| c.key.clone())
+                    .collect();
+                Some(
+                    ace_core::sqs::SqsDispatcher::new(db.clone(), &settings)
+                        .await
+                        .context("building SQS dispatcher")?
+                        .with_bucket(bucket.clone(), config.url_expiry)
+                        .with_input_modules(input_modules)
+                        .with_task_tokens(
+                            config.task_token_key_ref().clone(),
+                            config.task_token_ttl,
+                        ),
+                )
+            }
             None => None,
         },
         None => None,

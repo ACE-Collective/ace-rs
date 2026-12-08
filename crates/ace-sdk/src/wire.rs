@@ -246,6 +246,10 @@ pub struct LeasedTask {
     /// `get_root().event_time`, with where it came from. None for any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_time: Option<RootEventTime>,
+    /// Short-lived token scoped strictly to reporting this task id (`renew`, `uploads`, `end`,
+    /// `release`), so a Lambda parser function never holds a pool-wide bearer token (PLAN.md 8.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_token: Option<String>,
 }
 
 /// What a declaration reads that `analyze` may not see (`LeasedTask::gate`): each part is sent only
@@ -533,6 +537,50 @@ pub struct CommandEnd {
     pub outcome: CommandOutcome,
     pub output: String,
     pub output_truncated: bool,
+}
+
+/// How a file task's input bytes travel in an SQS delivery message so a Lambda parser function's
+/// IAM role needs no S3 permissions (PLAN.md 8.7, 0007 *Containment*).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeliveryInput {
+    /// Small file bytes carried directly in the SQS message, base64-encoded.
+    Inline {
+        sha256: Sha256,
+        size: u64,
+        data_base64: String,
+    },
+    /// Larger file bytes fetched over a presigned S3 GET URL without IAM credentials.
+    Presigned {
+        sha256: Sha256,
+        size: u64,
+        download: Presigned,
+    },
+}
+
+/// JSON body sent to SQS for each deliverable task, action or command (PLAN.md 8.6, 8.7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeliveryMessage {
+    Task {
+        id: i64,
+        root_id: Uuid,
+        module: String,
+        /// Short-lived token scoped strictly to claiming and reporting this task id (PLAN.md 8.7).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report_token: Option<String>,
+        /// File input carried inline or via a presigned S3 URL (PLAN.md 8.7).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<DeliveryInput>,
+    },
+    Action {
+        id: i64,
+        action_kind: String,
+        handler: String,
+    },
+    Command {
+        id: i64,
+    },
 }
 
 fn keep_by_default() -> bool {

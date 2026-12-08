@@ -28,6 +28,8 @@ aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "al
 # SQS task, action and command delivery beside the lease API (PLAN.md 8.6, 0007 *How work moves*).
 aws-sdk-sqs = { version = "1.123.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 axum = "0.8.9"
+# Per-task report tokens and inline SQS task inputs (PLAN.md 8.7).
+base64 = "0.22.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # The archive gzips an email before it encrypts it, as ace3's does.
 flate2 = "1.1.10"
@@ -35,6 +37,8 @@ getrandom = "0.4.3"
 # SVS validation kills a git command's process group at its timeout, and locks its mirror (PLAN.md 7.10).
 libc = "0.2.191"
 hex = "0.4.3"
+# HMAC-SHA256 signing for per-task report tokens (PLAN.md 8.7).
+hmac = "0.13.0"
 # The lease API's spans join their callers' traces (PLAN.md 2.22).
 opentelemetry = "0.33.1"
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace"] }

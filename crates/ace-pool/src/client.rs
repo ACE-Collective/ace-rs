@@ -107,6 +107,15 @@ impl LeaseClient {
         }
     }
 
+    /// The same API and worker, authenticated with a different bearer token (such as a per-task
+    /// report token from `LeasedTask::report_token` or an SQS delivery message, PLAN.md 8.7).
+    pub fn with_token(&self, token: &str) -> LeaseClient {
+        LeaseClient {
+            token: token.to_owned(),
+            ..self.clone()
+        }
+    }
+
     /// A call to the API, carrying the current span's context so the API's spans join its
     /// trace (PLAN.md 2.22).
     fn post(&self, path: &str) -> reqwest::RequestBuilder {
@@ -154,6 +163,17 @@ impl LeaseClient {
             return Ok(Vec::new());
         }
         answer(response, 0).await
+    }
+
+    /// Claims one specific queued task by id (PLAN.md 8.7): returns `Ok(None)` when the task was
+    /// already claimed, completed, delayed or does not belong to this pool (SQS duplicate guard).
+    pub async fn claim_task(&self, task: i64) -> Result<Option<LeasedTask>, ClientError> {
+        let request = self.post(&paths::task(task, "claim"));
+        let response = self.http.send(request).await?;
+        if response.status() == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        answer(response, task).await.map(Some)
     }
 
     /// Leases a GUI command (PLAN.md 5.12), waiting up to `wait` for one.

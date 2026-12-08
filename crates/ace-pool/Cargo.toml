@@ -41,6 +41,8 @@ ace-sdk = { path = "../ace-sdk" }
 ace-store = { path = "../ace-store" }
 # AWS Secrets Manager for `aws-secret:<name>` overlay sources (PLAN.md 8.3).
 aws-sdk-secretsmanager = { version = "1.130.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
+# Inline parser task inputs delivered via SQS (PLAN.md 8.7).
+base64 = "0.22.1"
 # The scanner pool's Docker client (PLAN.md 7.7): HTTP/1.1 over the daemon's Unix socket.
 bytes = "1.12.1"
 http-body-util = "0.1.5"
@@ -72,7 +74,6 @@ tracing-opentelemetry = { version = "0.34.0", default-features = false }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "json", "registry"] }
 
 [dev-dependencies]
-base64 = "0.22.1"
 ace-core = { path = "../ace-core", features = ["testing"] }
 # PLAN.md 5.12's Done check starts a GUI command from the GUI's page and closes its session.
 ace-gui = { path = "../ace-gui" }

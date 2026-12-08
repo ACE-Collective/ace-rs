@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ace_sdk::wire::{LeasedTask, TaskEnd};
+use ace_sdk::wire::{DeliveryInput, LeasedTask, TaskEnd};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use sha2::Digest;
 
 use ace_sdk::{EmailBodyPart, LocalFileStore};
 use tokio::task::JoinHandle;
@@ -128,6 +131,57 @@ pub async fn fetch_input(
     let path = dir.input();
     client.download(download, &path).await?;
     Ok(Some(path))
+}
+
+/// Materializes a file task's input bytes into `dir`: writes `DeliveryInput::Inline` directly
+/// (verifying size and sha256 with no S3 call), downloads `DeliveryInput::Presigned` without AWS
+/// credentials, or falls back to `fetch_input` when no SQS `DeliveryInput` was supplied
+/// (PLAN.md 8.7).
+pub async fn materialize_input(
+    client: &LeaseClient,
+    task: &LeasedTask,
+    delivery_input: Option<&DeliveryInput>,
+    dir: &TaskDir,
+) -> Result<Option<PathBuf>, ClientError> {
+    match delivery_input {
+        Some(DeliveryInput::Inline {
+            sha256,
+            size,
+            data_base64,
+        }) => {
+            let bytes = BASE64_STANDARD.decode(data_base64).map_err(|e| {
+                ClientError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("decoding inline task input base64: {e}"),
+                ))
+            })?;
+            if bytes.len() as u64 != *size {
+                return Err(ClientError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "inline task input size mismatch: expected {size}, got {}",
+                        bytes.len()
+                    ),
+                )));
+            }
+            let actual = ace_results::Sha256(sha2::Sha256::digest(&bytes).into());
+            if actual != *sha256 {
+                return Err(ClientError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("inline task input sha256 mismatch: expected {sha256}, got {actual}"),
+                )));
+            }
+            let path = dir.input();
+            tokio::fs::write(&path, &bytes).await?;
+            Ok(Some(path))
+        }
+        Some(DeliveryInput::Presigned { download, .. }) => {
+            let path = dir.input();
+            client.download(download, &path).await?;
+            Ok(Some(path))
+        }
+        None => fetch_input(client, task, dir).await,
+    }
 }
 
 /// Downloads the body parts of the email that carried the task's file, for the task's user to read,
@@ -399,5 +453,112 @@ pub fn panic_message(error: tokio::task::JoinError) -> String {
             .or_else(|| payload.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "a panic with no message".to_owned()),
         Err(e) => e.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ace_results::{ObservableKind, Sha256};
+    use ace_sdk::wire::TaskObservable;
+
+    fn dummy_task() -> LeasedTask {
+        LeasedTask {
+            id: 1,
+            root: uuid::Uuid::nil(),
+            module: "m".to_owned(),
+            attempts: 1,
+            lease_expires_at: chrono::Utc::now(),
+            lease_seconds: 10.0,
+            observable: TaskObservable {
+                kind: ObservableKind::File,
+                value: String::new(),
+                time: None,
+                directives: Vec::new(),
+                file: None,
+                redirection: None,
+                relationships: Vec::new(),
+            },
+            delayed: None,
+            input_hashes: Vec::new(),
+            carrying_email: None,
+            emails_pending: false,
+            yara_rules_below: Vec::new(),
+            lists: Vec::new(),
+            dependency_results: Default::default(),
+            dependency_errors: Default::default(),
+            observables_below: Vec::new(),
+            added_by: Vec::new(),
+            related_tags: Vec::new(),
+            tree: None,
+            scan: None,
+            gate: Default::default(),
+            at_root: false,
+            event_time: None,
+            report_token: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn materialize_inline_input_checks_base64_size_and_sha256() {
+        let client = LeaseClient::new("http://127.0.0.1:1", "tok", "w").expect("client");
+        let task = dummy_task();
+        let dir = TaskDir::new().expect("dir");
+        let data = b"hello inline";
+        let sha256 = Sha256(sha2::Sha256::digest(data).into());
+
+        let ok = materialize_input(
+            &client,
+            &task,
+            Some(&DeliveryInput::Inline {
+                sha256,
+                size: data.len() as u64,
+                data_base64: BASE64_STANDARD.encode(data),
+            }),
+            &dir,
+        )
+        .await
+        .expect("valid inline")
+        .expect("path");
+        assert_eq!(std::fs::read(ok).expect("read"), data);
+
+        let bad_b64 = materialize_input(
+            &client,
+            &task,
+            Some(&DeliveryInput::Inline {
+                sha256,
+                size: data.len() as u64,
+                data_base64: "!!!not-base64!!!".to_owned(),
+            }),
+            &dir,
+        )
+        .await;
+        assert!(bad_b64.is_err());
+
+        let bad_size = materialize_input(
+            &client,
+            &task,
+            Some(&DeliveryInput::Inline {
+                sha256,
+                size: 999,
+                data_base64: BASE64_STANDARD.encode(data),
+            }),
+            &dir,
+        )
+        .await;
+        assert!(bad_size.is_err());
+
+        let bad_sha = materialize_input(
+            &client,
+            &task,
+            Some(&DeliveryInput::Inline {
+                sha256: Sha256([0x00; 32]),
+                size: data.len() as u64,
+                data_base64: BASE64_STANDARD.encode(data),
+            }),
+            &dir,
+        )
+        .await;
+        assert!(bad_sha.is_err());
     }
 }

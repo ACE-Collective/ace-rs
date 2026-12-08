@@ -8,6 +8,7 @@ mod async_pool;
 mod common;
 mod containment;
 mod hung_tasks;
+mod lambda_containment;
 mod lease_api;
 mod overlay;
 mod rate_limits;

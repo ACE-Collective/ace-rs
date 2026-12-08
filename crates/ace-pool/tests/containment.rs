@@ -1489,3 +1489,81 @@ mod runner {
         }
     }
 }
+
+/// PLAN.md 8.7 (`docs/measurements/lambda-containment.md`): Lambda containment applies rlimits
+/// including `RLIMIT_NPROC = 0` without calling Landlock, `prctl` or `seccomp`. Under an
+/// unprivileged user (without `CAP_SYS_RESOURCE`, matching Lambda's execution environment), fork,
+/// spawn and thread creation all fail with `EAGAIN` (os error 11) rather than SIGSYS, and
+/// `RLIMIT_AS` still aborts over-allocation.
+#[test]
+fn lambda_containment_blocks_fork_without_landlock_prctl_or_seccomp() {
+    use std::os::unix::process::CommandExt;
+
+    let user = ace_pool::supervisor::user_ids("ace-rs-task")
+        .expect("dev container provides unprivileged ace-rs-task user");
+    let run_as_task_user = |args: &[&str]| -> Run {
+        let mut cmd = Command::new(TASK);
+        cmd.args(args)
+            .uid(user.0)
+            .gid(user.1)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().expect("starting containment-test-task");
+        drop(child.stdin.take());
+        let started = Instant::now();
+        while child.try_wait().expect("polling").is_none() {
+            if started.elapsed() > DEADLINE {
+                child.kill().expect("killing");
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let output = child.wait_with_output().expect("output");
+        Run {
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            status: output.status,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    };
+
+    // Without --lambda, fork works as ace-rs-task.
+    run_as_task_user(&["--uncontained", "fork"]).assert_done();
+
+    // --lambda does not call prctl(PR_SET_NO_NEW_PRIVS) or install a seccomp filter: its
+    // NoNewPrivs, Seccomp and Seccomp_filters counts match the uncontained baseline.
+    let baseline = run_as_task_user(&["--uncontained", "status"]);
+    baseline.assert_done();
+    let status = run_as_task_user(&["--lambda", "status"]);
+    status.assert_done();
+    let status_line = status
+        .stdout
+        .lines()
+        .last()
+        .expect("status output line")
+        .trim();
+    assert_eq!(
+        status_line,
+        baseline.stdout.trim(),
+        "contain_lambda must not alter NoNewPrivs or Seccomp filters"
+    );
+
+    // Under RLIMIT_NPROC = 0, fork, spawn and thread creation fail with EAGAIN (os error 11).
+    for action in ["fork", "spawn", "thread"] {
+        let ran = run_as_task_user(&["--lambda", action]);
+        assert_eq!(
+            ran.status.code(),
+            Some(4),
+            "expected EAGAIN exit 4 (not SIGSYS) for --lambda {action}: {ran}"
+        );
+        assert!(
+            ran.stderr.contains("os error 11"),
+            "expected EAGAIN (os error 11) for --lambda {action}: {ran}"
+        );
+    }
+
+    // RLIMIT_AS still aborts over-allocation under --lambda.
+    run_as_task_user(&["--lambda", "--memory-mb", "128", "allocate", "256"])
+        .assert_killed_by(libc::SIGABRT);
+}

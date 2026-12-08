@@ -1584,6 +1584,7 @@ fn task_request(
         tools: None,
         scan_output: None,
         observable_types: Default::default(),
+        containment: ace_pool::ContainmentMode::Full,
     }
 }
 

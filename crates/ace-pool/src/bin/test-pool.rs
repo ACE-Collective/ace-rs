@@ -59,6 +59,8 @@ struct Args {
     commands: bool,
     tools: Vec<ace_sdk::tools::ToolSpec>,
     types: Option<std::path::PathBuf>,
+    lambda: bool,
+    tmp_dir: Option<std::path::PathBuf>,
 }
 
 fn parse() -> Result<Args, String> {
@@ -81,6 +83,8 @@ fn parse() -> Result<Args, String> {
         // the dev image's, which are the sandbox image's
         tools: ace_sdk::tools::SANDBOX_TOOLS.to_vec(),
         types: None,
+        lambda: false,
+        tmp_dir: None,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -89,6 +93,10 @@ fn parse() -> Result<Args, String> {
                 parsed.settings = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             }
             "--contained" => parsed.contained = true,
+            "--lambda" => parsed.lambda = true,
+            "--tmp-dir" => {
+                parsed.tmp_dir = Some(args.next().ok_or("--tmp-dir takes a directory")?.into())
+            }
             "--commands" => parsed.commands = true,
             "--tool" => {
                 let spec = args.next().ok_or("--tool takes NAME=PATH")?;
@@ -278,6 +286,12 @@ fn main() -> ExitCode {
                 },
                 tool_args: Vec::new(),
                 cache_probes: Arc::new(ace_pool::cache::probe_modules(&modules, &args.tools)),
+                containment: if args.lambda {
+                    ace_pool::ContainmentMode::Lambda
+                } else {
+                    ace_pool::ContainmentMode::Full
+                },
+                tmp_dir: args.tmp_dir,
             };
             let watcher = args.rulesets.map(|dir| {
                 RulesetWatcher::new(client.clone(), dir, Arc::new(ace_mod_yara::check_ruleset))

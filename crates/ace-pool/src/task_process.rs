@@ -30,7 +30,7 @@ use ace_sdk::wire::TaskEnd;
 use ace_sdk::{Component, LocalFileStore, Manifest, Secrets};
 use tokio_util::sync::CancellationToken;
 
-use crate::containment::contain;
+use crate::containment::{ContainmentMode, contain, contain_lambda};
 use crate::modules::{Registry, Run};
 use crate::supervisor::{EXIT_MODULE, EXIT_SETUP, TaskRequest};
 use crate::tools::SocketRunner;
@@ -116,9 +116,16 @@ pub fn main(registry: &Registry, secrets: TaskSecrets<'_>) -> ExitCode {
         },
         None => None,
     };
-    match contain(&request.profile) {
-        Ok(contained) => eprintln!("contained: {contained:?}"),
-        Err(e) => return setup_failed(format!("containment: {e}")),
+    // Plain stderr lines relayed by the supervisor (`crate::task_log`), not module log events.
+    match request.containment {
+        ContainmentMode::Full => match contain(&request.profile) {
+            Ok(contained) => eprintln!("contained: {contained:?}"),
+            Err(e) => return setup_failed(format!("containment: {e}")),
+        },
+        ContainmentMode::Lambda => match contain_lambda(&request.profile) {
+            Ok(()) => eprintln!("contained: lambda"),
+            Err(e) => return setup_failed(format!("containment: {e}")),
+        },
     }
     let timed = parser.run(Run {
         task: &request.task,

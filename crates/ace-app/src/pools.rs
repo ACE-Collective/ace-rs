@@ -589,6 +589,8 @@ fn supervisor(pool: &ParserPool) -> ExitCode {
         tools,
         tool_args: Vec::new(),
         cache_probes,
+        containment: ace_pool::ContainmentMode::Full,
+        tmp_dir: None,
     };
     let poll = Duration::from_secs(number("ACE_RS_RULESET_POLL_SECONDS", 30) as u64);
     let watcher = rulesets.clone().map(|(rulesets, dir)| {

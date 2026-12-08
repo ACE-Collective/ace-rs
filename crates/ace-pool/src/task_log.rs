@@ -579,6 +579,7 @@ mod tests {
             gate: Default::default(),
             at_root: false,
             event_time: None,
+            report_token: None,
         };
         let input = std::path::Path::new("/tmp/task/input");
         assert_eq!(TaskIdentity::of(&task, Some(input)), identity(41));

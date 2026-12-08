@@ -109,6 +109,7 @@ use crate::notify::{Notice, Subscription};
 use crate::orchestrator::{Ending, Orchestrator, OrchestratorError, Rejected};
 use crate::queue::{HeldBackWait, QueueError, TASKS_CHANNEL, Task, TaskId, Worker};
 use crate::scans::{EndedScan, ScanRowState, ScanWorker};
+use crate::task_token::{DEFAULT_TASK_TOKEN_TTL, TaskTokenError, TaskTokenKey, is_task_token};
 use crate::tree::{self, PATH_HOLD_LIMIT};
 
 /// What a pool's list in `ACE_RS_POOLS` names a scanner it runs with (`ace_sdk::scanners::pool_entry`).
@@ -283,6 +284,10 @@ pub struct ApiConfig {
     /// The dispositions the site classifies `tp` or `fp`, which the `svs-capture-state` read answers
     /// with (PLAN.md 7.10). ace3's by default; `ace serve` sets the overlay's.
     pub classified: std::collections::BTreeSet<String>,
+    /// HMAC-SHA256 signing key for per-task report and dispatch tokens (PLAN.md 8.7).
+    task_token_key: TaskTokenKey,
+    /// Lifetime of newly issued per-task tokens (PLAN.md 8.7).
+    pub task_token_ttl: Duration,
 }
 
 impl ApiConfig {
@@ -301,7 +306,26 @@ impl ApiConfig {
                 .iter()
                 .map(|(name, _)| (*name).to_owned())
                 .collect(),
+            task_token_key: TaskTokenKey::random(),
+            task_token_ttl: DEFAULT_TASK_TOKEN_TTL,
         }
+    }
+
+    /// Sets the signing key for per-task tokens (shared across core replicas in AWS).
+    pub fn task_token_key(mut self, key: TaskTokenKey) -> Self {
+        self.task_token_key = key;
+        self
+    }
+
+    /// Sets the lifetime of newly issued per-task tokens.
+    pub fn task_token_ttl(mut self, ttl: Duration) -> Self {
+        self.task_token_ttl = ttl;
+        self
+    }
+
+    /// The signing key used to issue and verify per-task tokens.
+    pub fn task_token_key_ref(&self) -> &TaskTokenKey {
+        &self.task_token_key
     }
 
     /// The dispositions the site classifies `tp` or `fp` (`ace_service`'s `Dispositions`).
@@ -457,6 +481,11 @@ impl Api {
         &self.inner.db
     }
 
+    /// The signing key this API uses for per-task tokens (PLAN.md 8.7).
+    pub fn task_token_key(&self) -> &TaskTokenKey {
+        &self.inner.config.task_token_key
+    }
+
     /// Ends every waiting lease request with no task, as at shutdown, so the server's
     /// graceful stop doesn't wait out their waits.
     pub fn shut_down(&self) {
@@ -466,6 +495,7 @@ impl Api {
     pub fn router(&self) -> Router {
         Router::new()
             .route(paths::LEASE, post(lease))
+            .route("/api/worker/v1/tasks/{id}/claim", post(claim_task))
             .route("/api/worker/v1/tasks/{id}/renew", post(renew))
             .route("/api/worker/v1/tasks/{id}/uploads", post(uploads))
             .route(
@@ -516,6 +546,80 @@ impl Api {
             .iter()
             .find(|pool| pool.token_sha256 == hash)
             .ok_or(Failure::Unauthorized)
+    }
+
+    /// The worker a task-scoped request comes from, owning tasks as `<pool>/<worker>`.
+    /// Accepts either a pool token or a short-lived per-task token scoped to `task_id`
+    /// (PLAN.md 8.7). When `require_claim` is true, a per-task token must carry `can_claim: true`.
+    fn task_worker(
+        &self,
+        headers: &HeaderMap,
+        task_id: TaskId,
+        require_claim: bool,
+    ) -> Result<Worker, Failure> {
+        let token = bearer(headers).ok_or(Failure::Unauthorized)?;
+        if !is_task_token(token) {
+            return self.worker(headers);
+        }
+        let claims = match self.inner.config.task_token_key.verify(token, Utc::now()) {
+            Ok(claims) => claims,
+            Err(TaskTokenError::Expired {
+                task_id: token_task,
+            }) => {
+                tracing::warn!(task = task_id.0, token_task, "refused expired task token");
+                return Err(Failure::Unauthorized);
+            }
+            Err(e) => {
+                tracing::warn!(task = task_id.0, "refused invalid task token: {e}");
+                return Err(Failure::Unauthorized);
+            }
+        };
+        if claims.task_id != task_id.0 {
+            tracing::warn!(
+                task = task_id.0,
+                token_task = claims.task_id,
+                "refused task token used for another task"
+            );
+            return Err(Failure::Forbidden(format!(
+                "task token is scoped to task {}, not {}",
+                claims.task_id, task_id.0
+            )));
+        }
+        if require_claim && !claims.can_claim {
+            tracing::warn!(
+                task = task_id.0,
+                "refused report-only task token on claim endpoint"
+            );
+            return Err(Failure::Forbidden(
+                "report-only task token cannot claim tasks".to_owned(),
+            ));
+        }
+        let pool = self
+            .inner
+            .config
+            .pools
+            .iter()
+            .find(|pool| pool.name == claims.pool)
+            .ok_or(Failure::Unauthorized)?;
+        let name = headers
+            .get(WORKER_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| Failure::BadRequest(format!("no {WORKER_HEADER} header")))?;
+        if let Some(pinned) = &claims.worker
+            && pinned != name
+        {
+            tracing::warn!(
+                task = task_id.0,
+                expected_worker = %pinned,
+                got_worker = %name,
+                "refused task token used by another worker"
+            );
+            return Err(Failure::Forbidden(
+                "task token is scoped to another worker".to_owned(),
+            ));
+        }
+        Ok(self.pool_worker(pool, name, pool.modules.clone()))
     }
 
     /// The worker a task-scoped request comes from, owning tasks as `<pool>/<worker>`.
@@ -1202,6 +1306,14 @@ impl Api {
         (leased.dependency_results, leased.dependency_errors) = by_module(dependencies);
         leased.observables_below = observables_below;
         leased.scan = scan;
+        if let Some((pool_name, worker_name)) = worker.name().split_once('/') {
+            leased.report_token = Some(self.inner.config.task_token_key.issue_report(
+                leased.id,
+                pool_name,
+                worker_name,
+                self.inner.config.task_token_ttl,
+            ));
+        }
         times.reads = lap(&mut clock);
         Ok(Some(leased))
     }
@@ -1427,6 +1539,7 @@ impl Api {
             gate: ace_sdk::wire::Gate::default(),
             at_root: false,
             event_time: None,
+            report_token: None,
         }
     }
 
@@ -1992,7 +2105,7 @@ impl Api {
     /// with a reason, like a result that fails its check. Nothing of it can be read, so it can't
     /// say which uploads it made, and those stay in the bucket.
     async fn end_too_large(&self, id: i64, headers: &HeaderMap) -> Result<StatusCode, Failure> {
-        let worker = self.worker(headers)?;
+        let worker = self.task_worker(headers, TaskId(id), false)?;
         let error = format!(
             "the task's end is over the {} byte limit, so its result was not read",
             self.inner.config.max_end_bytes
@@ -2468,15 +2581,48 @@ impl From<ActionError> for Failure {
     }
 }
 
+/// Claims one specific queued task by id (PLAN.md 8.7): used by SQS-driven Lambda workers to
+/// enforce the lease check on at-least-once deliveries. Answers 204 when the task is already
+/// claimed, completed, delayed or not in the pool's modules.
+async fn claim_task(
+    State(api): State<Api>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let span = request_span("claim", Some(id), &headers);
+    async move {
+        let worker = api.task_worker(&headers, TaskId(id), true)?;
+        let mut clock = std::time::Instant::now();
+        let Some(task) = worker.claim_by_id(TaskId(id)).await? else {
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        };
+        let since = clock;
+        let claim = lap(&mut clock);
+        let mut leased = api.leased_each(&worker, vec![task], since, claim).await?;
+        match leased.pop() {
+            Some(task) => Ok(Json(task).into_response()),
+            None => Ok(StatusCode::NO_CONTENT.into_response()),
+        }
+    }
+    .instrument(span)
+    .await
+}
+
 async fn renew(
     State(api): State<Api>,
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<Json<Renewal>, Failure> {
     let span = request_span("renew", Some(id), &headers);
-    let lease = async { Ok::<_, Failure>(api.worker(&headers)?.renew(TaskId(id)).await?) }
-        .instrument(span)
-        .await?;
+    let lease = async {
+        Ok::<_, Failure>(
+            api.task_worker(&headers, TaskId(id), false)?
+                .renew(TaskId(id))
+                .await?,
+        )
+    }
+    .instrument(span)
+    .await?;
     Ok(Json(Renewal {
         expires_at: lease.expires_at,
         cancel_requested: lease.cancel_requested,
@@ -2490,7 +2636,9 @@ async fn release(
     Path(id): Path<i64>,
     headers: HeaderMap,
 ) -> Result<StatusCode, Failure> {
-    api.worker(&headers)?.release(TaskId(id)).await?;
+    api.task_worker(&headers, TaskId(id), false)?
+        .release(TaskId(id))
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2500,7 +2648,7 @@ async fn uploads(
     headers: HeaderMap,
     Json(request): Json<UploadRequest>,
 ) -> Result<Json<Presigned>, Failure> {
-    let worker = api.worker(&headers)?;
+    let worker = api.task_worker(&headers, TaskId(id), false)?;
     let Some(owned) = worker.owned(TaskId(id)).await? else {
         return Err(Failure::LeaseLost(TaskId(id)));
     };
@@ -2550,7 +2698,9 @@ async fn end_in(
     end: TaskEnd,
 ) -> Result<StatusCode, Failure> {
     let task = TaskId(id);
-    let worker = api.worker(&headers)?.with_cost(sent_cost(task, &headers));
+    let worker = api
+        .task_worker(&headers, task, false)?
+        .with_cost(sent_cost(task, &headers));
     match end {
         TaskEnd::Done {
             result,

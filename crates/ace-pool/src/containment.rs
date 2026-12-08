@@ -169,6 +169,20 @@ impl SandboxProfile {
     }
 }
 
+/// How a parser task process contains itself before touching its input.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainmentMode {
+    /// Full Linux containment: rlimits, `no_new_privs`, Landlock and seccomp
+    /// (Compose / VM pools, PLAN.md 2.18).
+    #[default]
+    Full,
+    /// Lambda microVM containment (PLAN.md 8.7, 0007 *Containment*,
+    /// `docs/measurements/lambda-containment.md`): rlimits including `RLIMIT_NPROC = 0`,
+    /// without calling Landlock, `prctl` or `seccomp`.
+    Lambda,
+}
+
 /// What `contain` enforced, for the task's log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Contained {
@@ -214,6 +228,20 @@ pub fn contain(profile: &SandboxProfile) -> Result<Contained, ContainmentError> 
     let contained = restrict_files_and_ports(profile)?;
     seccomp::install().map_err(ContainmentError::Seccomp)?;
     Ok(contained)
+}
+
+/// Contains a parser child process on AWS Lambda (PLAN.md 8.7,
+/// `docs/measurements/lambda-containment.md`): checks single-threaded and applies ace-pool's
+/// rlimits (`RLIMIT_AS`, `RLIMIT_CPU`, `RLIMIT_CORE = 0`) plus `RLIMIT_NPROC = 0` so the child
+/// cannot fork or spawn a process that outlives it, without calling Landlock, `prctl` or
+/// `seccomp` (all of which Lambda's platform filter refuses with `EPERM`/`ENOSYS`).
+pub fn contain_lambda(profile: &SandboxProfile) -> Result<(), ContainmentError> {
+    let threads = count_threads().map_err(ContainmentError::CountThreads)?;
+    if threads != 1 {
+        return Err(ContainmentError::Threads(threads));
+    }
+    set_rlimits(profile)?;
+    set_rlimit(libc::RLIMIT_NPROC, "RLIMIT_NPROC", 0, 0)
 }
 
 /// Contains an async pool's process for the rest of its life: the single-thread check, the

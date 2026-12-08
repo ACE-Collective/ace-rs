@@ -23,15 +23,22 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::thread;
 
-use ace_pool::{SandboxProfile, contain};
+use ace_pool::{SandboxProfile, contain, contain_lambda};
 use ace_sdk::{Resources, Sandbox};
 
-const USAGE: &str = "usage: containment-test-task [--uncontained] [--thread-before] \
+const USAGE: &str = "usage: containment-test-task [--uncontained|--lambda] [--thread-before] \
     [--read PATH]... [--write PATH]... [--port PORT]... [--memory-mb MB] \
     [--cpu-seconds SECONDS] ACTION [ARGUMENT]";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Full,
+    Lambda,
+    Uncontained,
+}
+
 struct Args {
-    contained: bool,
+    mode: Mode,
     thread_before: bool,
     profile: SandboxProfile,
     action: String,
@@ -57,16 +64,29 @@ fn main() -> ExitCode {
             }
         });
     }
-    if args.contained {
-        match contain(&args.profile) {
-            Ok(contained) => println!("contained: {contained:?}"),
-            Err(error) => {
-                eprintln!("containment failed: {error}");
-                return ExitCode::from(3);
+    match args.mode {
+        Mode::Full => {
+            match contain(&args.profile) {
+                Ok(contained) => println!("contained: {contained:?}"),
+                Err(error) => {
+                    eprintln!("containment failed: {error}");
+                    return ExitCode::from(3);
+                }
             }
+            // the tests wait for this line before they look at the process
+            io::stdout().flush().expect("flushing stdout");
         }
-        // the tests wait for this line before they look at the process
-        io::stdout().flush().expect("flushing stdout");
+        Mode::Lambda => {
+            match contain_lambda(&args.profile) {
+                Ok(()) => println!("contained: lambda"),
+                Err(error) => {
+                    eprintln!("containment failed: {error}");
+                    return ExitCode::from(3);
+                }
+            }
+            io::stdout().flush().expect("flushing stdout");
+        }
+        Mode::Uncontained => {}
     }
     match act(&args.action, args.argument.as_deref()) {
         Ok(done) => {
@@ -82,7 +102,7 @@ fn main() -> ExitCode {
 
 fn parse(mut raw: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args {
-        contained: true,
+        mode: Mode::Full,
         thread_before: false,
         profile: SandboxProfile::new(Resources::DEFAULT, Sandbox::Contained),
         action: String::new(),
@@ -95,7 +115,8 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Args, String> {
     };
     while let Some(arg) = raw.next() {
         match arg.as_str() {
-            "--uncontained" => args.contained = false,
+            "--uncontained" => args.mode = Mode::Uncontained,
+            "--lambda" => args.mode = Mode::Lambda,
             "--thread-before" => args.thread_before = true,
             "--read" => args.profile.read_paths.push(path(&arg, raw.next())?),
             "--write" => args.profile.write_paths.push(path(&arg, raw.next())?),
@@ -134,6 +155,18 @@ fn act(action: &str, argument: Option<&str>) -> io::Result<String> {
     let port = || -> io::Result<u16> { argument()?.parse().map_err(io::Error::other) };
     match action {
         "nothing" => Ok("did nothing".into()),
+        "status" => {
+            let status = fs::read_to_string("/proc/self/status")?;
+            let lines: Vec<&str> = status
+                .lines()
+                .filter(|l| {
+                    l.starts_with("NoNewPrivs:")
+                        || l.starts_with("Seccomp:")
+                        || l.starts_with("Seccomp_filters:")
+                })
+                .collect();
+            Ok(lines.join("; "))
+        }
         "fork" => fork(),
         "exec" => exec(),
         "thread" => {

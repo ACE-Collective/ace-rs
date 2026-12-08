@@ -33,13 +33,13 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
 use ace_sdk::LocalFileStore;
-use ace_sdk::wire::{LeasedTask, TaskEnd};
+use ace_sdk::wire::{DeliveryInput, LeasedTask, TaskEnd};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
@@ -47,13 +47,13 @@ use tracing::Instrument;
 
 use crate::client::{ClientError, LeaseClient};
 use crate::commands::{CommandConfig, run_commands};
-use crate::containment::SandboxProfile;
+use crate::containment::{ContainmentMode, SandboxProfile};
 use crate::modules::{Modules, ModulesHandle, TimedEnd};
 use crate::pool::{PoolStats, RELEASE_TIMEOUT, Runner, SHUTDOWN_GRACE, lease_loop};
 use crate::reap::{CpuTally, OwnedChild};
 use crate::run::{
-    LeaseKeeper, TaskDir, fetch_email_parts, fetch_input, fetch_scan_output, fetch_tree_files,
-    finish,
+    LeaseKeeper, TaskDir, fetch_email_parts, fetch_scan_output, fetch_tree_files, finish,
+    materialize_input,
 };
 use crate::task_log::StderrLines;
 use crate::tools::{ToolDirs, ToolHost, ToolTable};
@@ -108,6 +108,9 @@ pub struct TaskRequest {
     /// environment is cleared and its user may not open it (PLAN.md decision 66).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub observable_types: BTreeMap<String, ace_results::FileType>,
+    /// How the task process contains itself (`Full` by default, `Lambda` on AWS Lambda, PLAN.md 8.7).
+    #[serde(default)]
+    pub containment: ContainmentMode,
 }
 
 /// How a supervisor starts task processes.
@@ -132,6 +135,12 @@ pub struct SupervisorConfig {
     /// What each cacheable module's results depend on in this image, read when the pool started
     /// (`crate::cache`), sent with each of its results.
     pub cache_probes: Arc<crate::cache::Probes>,
+    /// Containment mode applied in each task child process (`Full` for Compose/VM pools, `Lambda`
+    /// for AWS Lambda microVMs, PLAN.md 8.7).
+    pub containment: ContainmentMode,
+    /// Scratch/temp directory for task directories and (in `ContainmentMode::Lambda`) wiped
+    /// unconditionally after every task. Defaults to `/tmp` in `Lambda` mode when `None`.
+    pub tmp_dir: Option<PathBuf>,
 }
 
 /// The uid and gid of a user, by name.
@@ -250,6 +259,47 @@ impl Supervisor {
     }
 }
 
+/// Removes every file, symlink and subdirectory inside `dir`, leaving `dir` itself intact
+/// (PLAN.md 8.7: Lambda reuses warm `/tmp` between files and invocations).
+///
+/// Makes read-only directories writable before descending so a hostile parser cannot leave files
+/// behind by `chmod 0500`. Never follows symlinks.
+pub fn wipe_dir_contents(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() || !file_type.is_dir() {
+            if let Err(e) = std::fs::remove_file(&path) {
+                // If the parent was made read-only by a hostile parser, restore write permission
+                // before retrying removal.
+                if let Some(parent) = path.parent()
+                    && let Err(chmod_err) =
+                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+                {
+                    tracing::debug!(
+                        path = %parent.display(),
+                        "restoring write permission before removing file failed: {chmod_err}"
+                    );
+                }
+                std::fs::remove_file(&path).map_err(|_| e)?;
+            }
+        } else {
+            if let Err(chmod_err) =
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            {
+                tracing::debug!(
+                    path = %path.display(),
+                    "restoring directory permissions before wipe failed: {chmod_err}"
+                );
+            }
+            wipe_dir_contents(&path)?;
+            std::fs::remove_dir(&path)?;
+        }
+    }
+    Ok(())
+}
+
 /// Runs one leased task in a task process and sends its end. `shutdown` kills the process, and
 /// the task then goes back to the queue.
 pub async fn run_task_process(
@@ -257,6 +307,80 @@ pub async fn run_task_process(
     modules: &Modules,
     config: &SupervisorConfig,
     task: LeasedTask,
+    shutdown: &CancellationToken,
+) -> Result<TaskEnd, ClientError> {
+    run_task_process_with_input(client, modules, config, task, None, shutdown).await
+}
+
+/// Runs one leased task in a task process using optional pre-delivered SQS file input
+/// (`DeliveryInput::Inline` or `DeliveryInput::Presigned`, PLAN.md 8.7).
+///
+/// When `task.report_token` is present, all lease renewals, upload URL requests and task end
+/// reporting authenticate with that per-task token rather than a pool token. In
+/// [`ContainmentMode::Lambda`], the configured `tmp_dir` (default `/tmp`) is wiped unconditionally
+/// after every task finishes, fails, panics, cancels or times out.
+pub async fn run_task_process_with_input(
+    client: &LeaseClient,
+    modules: &Modules,
+    config: &SupervisorConfig,
+    task: LeasedTask,
+    delivery_input: Option<&DeliveryInput>,
+    shutdown: &CancellationToken,
+) -> Result<TaskEnd, ClientError> {
+    let report_client = match task.report_token.as_deref() {
+        Some(token) => client.with_token(token),
+        None => client.clone(),
+    };
+    let wipe_root = if config.containment == ContainmentMode::Lambda {
+        Some(
+            config
+                .tmp_dir
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("/tmp")),
+        )
+    } else {
+        None
+    };
+    let dir = match wipe_root.as_deref().or(config.tmp_dir.as_deref()) {
+        Some(parent) => TaskDir::new_in(parent)?,
+        None => TaskDir::new()?,
+    };
+    let task_id = task.id;
+    let outcome = run_task_in_dir(
+        &report_client,
+        modules,
+        config,
+        task,
+        delivery_input,
+        dir,
+        wipe_root.as_deref(),
+        shutdown,
+    )
+    .await;
+    if let Some(root) = wipe_root
+        && let Err(e) = wipe_dir_contents(&root)
+    {
+        tracing::error!(
+            task = task_id,
+            path = %root.display(),
+            "wiping Lambda scratch directory failed: {e}"
+        );
+        if outcome.is_ok() {
+            return Err(ClientError::Io(e));
+        }
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_task_in_dir(
+    client: &LeaseClient,
+    modules: &Modules,
+    config: &SupervisorConfig,
+    task: LeasedTask,
+    delivery_input: Option<&DeliveryInput>,
+    dir: TaskDir,
+    child_tmp_dir: Option<&Path>,
     shutdown: &CancellationToken,
 ) -> Result<TaskEnd, ClientError> {
     let Some(parser) = modules.parser(&task.module) else {
@@ -268,8 +392,7 @@ pub async fn run_task_process(
     };
     let manifest = parser.manifest();
     let keeper = LeaseKeeper::start(client, &task, shutdown);
-    let dir = TaskDir::new()?;
-    let input = fetch_input(client, &task, &dir).await?;
+    let input = materialize_input(client, &task, delivery_input, &dir).await?;
     open_to_task_user(&dir, input.as_deref(), config.user)?;
     let email_parts = fetch_email_parts(client, &task, dir.path()).await?;
     let tree_files = fetch_tree_files(client, &task, dir.path()).await?;
@@ -310,6 +433,7 @@ pub async fn run_task_process(
         tools: tool_dirs.as_ref().map(|dirs| dirs.scratch.clone()),
         scan_output,
         observable_types: ace_results::file_types(),
+        containment: config.containment,
     };
     let deadline = manifest.resources.timeout;
     let tool_cpu = CpuTally::default();
@@ -337,7 +461,15 @@ pub async fn run_task_process(
         Some((serving, socket)) => (Some(serving), Some(socket)),
         None => (None, None),
     };
-    let ran = run_process(config, &request, keeper.token(), deadline, socket).await;
+    let ran = run_process(
+        config,
+        &request,
+        keeper.token(),
+        deadline,
+        socket,
+        child_tmp_dir,
+    )
+    .await;
     if let Some(serving) = serving {
         // the task process is gone, so its socket is closed; a run still going is killed, and
         // the abort has dropped it once the await returns, so the tally knows it was cut off
@@ -444,6 +576,7 @@ async fn run_process(
     cancel: &CancellationToken,
     deadline: Duration,
     tools: Option<std::os::unix::net::UnixStream>,
+    tmp_dir: Option<&Path>,
 ) -> std::io::Result<Finished> {
     // std's, which this reaps itself (`crate::reap`): tokio's would reap it without its rusage
     let mut command = std::process::Command::new(&config.program);
@@ -458,6 +591,9 @@ async fn run_process(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(tmp) = tmp_dir {
+        command.env("TMPDIR", tmp).env("TEMP", tmp).env("TMP", tmp);
+    }
     if let Some((uid, gid)) = config.user {
         // std drops the supplementary groups when it sets the uid as root
         std::os::unix::process::CommandExt::uid(&mut command, uid);
@@ -665,6 +801,7 @@ mod tests {
             gate: Default::default(),
             at_root: false,
             event_time: None,
+            report_token: None,
         }
     }
 
@@ -757,6 +894,34 @@ mod tests {
         assert!(
             matches!(panicked.end, TaskEnd::Failed { .. }),
             "{panicked:?}"
+        );
+    }
+
+    #[test]
+    fn wipe_dir_contents_removes_readonly_dirs_and_does_not_follow_symlinks() {
+        let outside = tempfile::tempdir().expect("outside");
+        let outside_file = outside.path().join("keep.txt");
+        std::fs::write(&outside_file, b"keep").expect("write outside");
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir(&locked).expect("mkdir");
+        std::fs::write(locked.join("inner.txt"), b"x").expect("write inner");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+        std::os::unix::fs::symlink(outside.path(), tmp.path().join("link-outside"))
+            .expect("symlink");
+
+        wipe_dir_contents(tmp.path()).expect("wipe");
+        assert!(
+            std::fs::read_dir(tmp.path())
+                .expect("read_dir")
+                .next()
+                .is_none(),
+            "tmp dir should be empty"
+        );
+        assert!(
+            outside_file.exists(),
+            "symlink target outside tmp must not be touched"
         );
     }
 }

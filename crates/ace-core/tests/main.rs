@@ -24,6 +24,7 @@ mod rulesets;
 mod scans;
 mod sqs;
 mod submissions;
+mod task_tokens;
 mod test_db;
 mod transactions;
 mod tree;

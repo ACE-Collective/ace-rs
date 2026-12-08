@@ -76,6 +76,7 @@ pub fn registry() -> Registry {
         .parser::<Spin>()
         .parser::<Stuck>()
         .parser::<WritesFiles>()
+        .parser::<LambdaProbe>()
         .lookup::<Hung>()
         .parser::<RunsTool>()
         .parser::<ace_mod_sandbox::QrCodeAnalyzer>()
@@ -164,6 +165,7 @@ pub fn test_manifests() -> Vec<ace_sdk::Manifest> {
         ace_sdk::Manifest::lookup::<FileRecord>(),
         ace_sdk::Manifest::lookup::<UsesTaskDir>(),
         ace_sdk::Manifest::parser::<Capabilities>(),
+        ace_sdk::Manifest::parser::<LambdaProbe>(),
         ace_sdk::Manifest::parser::<PanickingParser>(),
         ace_sdk::Manifest::parser::<Logs>(),
         ace_sdk::Manifest::parser::<Kind>(),
@@ -217,6 +219,11 @@ note_type!(
     CapabilitiesNote,
     "test_capabilities_note",
     "test_capabilities"
+);
+note_type!(
+    LambdaProbeNote,
+    "test_lambda_probe_note",
+    "test_lambda_probe"
 );
 note_type!(
     PanickingNote,
@@ -946,5 +953,78 @@ impl ace_sdk::Parser for RunsTool {
             Err(e) => format!("error: {e}"),
         };
         Ok(Outcome::Done(ResultEnvelope::new(RunsToolNote { note })))
+    }
+}
+
+/// A parser for Lambda containment tests (PLAN.md 8.7): writes scratch files (including a read-only
+/// subdirectory) into `std::env::temp_dir()`, tries `libc::fork()` and reports the errno, optionally
+/// reads its file input, and hangs past its 2-second deadline when the observable or file starts
+/// with `"hang"`.
+pub struct LambdaProbe;
+
+impl Module for LambdaProbe {
+    const NAME: &'static str = "test_lambda_probe";
+    const INPUTS: &'static [ObservableKind] = ObservableKind::BUILTIN;
+    const RESOURCES: ace_sdk::Resources = ace_sdk::Resources {
+        timeout: Duration::from_secs(2),
+        memory_mb: 512,
+        cpu_seconds: 30,
+    };
+    type Output = LambdaProbeNote;
+    type Settings = ();
+
+    fn init(_: &()) -> Result<Self, ModuleError> {
+        Ok(LambdaProbe)
+    }
+}
+
+impl ace_sdk::Parser for LambdaProbe {
+    fn analyze(&self, ctx: &TaskContext<()>) -> Result<Outcome<LambdaProbeNote>, ModuleError> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = std::env::temp_dir();
+        let junk_file = tmp.join("lambda-probe-leftover.txt");
+        std::fs::write(&junk_file, b"leftover from parser")?;
+        let locked_dir = tmp.join("lambda-probe-locked");
+        std::fs::create_dir_all(&locked_dir)?;
+        std::fs::write(locked_dir.join("inner.txt"), b"inside locked dir")?;
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o500))?;
+
+        let input_summary = if ctx.observable().kind == ObservableKind::File {
+            let file = ctx.input_file()?;
+            let bytes = std::fs::read(&file.local_path)?;
+            if bytes.starts_with(b"hang") {
+                loop {
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+            }
+            format!("file_bytes={}", bytes.len())
+        } else {
+            if ctx.observable().value.starts_with("hang:") {
+                loop {
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+            }
+            format!("value={}", ctx.observable().value)
+        };
+
+        // SAFETY: fork() with immediate _exit(0) in the child if it unexpectedly succeeds.
+        let pid = unsafe { libc::fork() };
+        let fork_note = if pid == 0 {
+            // SAFETY: async-signal-safe immediate exit in forked child.
+            unsafe { libc::_exit(0) };
+        } else if pid < 0 {
+            let err = std::io::Error::last_os_error();
+            format!("fork_errno={}", err.raw_os_error().unwrap_or(-1))
+        } else {
+            let mut status = 0;
+            // SAFETY: reap the child we just forked.
+            unsafe { libc::waitpid(pid, &mut status, 0) };
+            format!("fork_succeeded_pid={pid}")
+        };
+
+        Ok(Outcome::Done(ResultEnvelope::new(LambdaProbeNote {
+            note: format!("{fork_note}; {input_summary}"),
+        })))
     }
 }
