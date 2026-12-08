@@ -688,6 +688,8 @@ fn input_archive(spec: &ScannerSpec, inputs: &[(&str, PathBuf)]) -> Result<Vec<u
                 let mut header = tar::Header::new_gnu();
                 header.set_entry_type(tar::EntryType::Directory);
                 header.set_mode(mode);
+                header.set_uid(0);
+                header.set_gid(0);
                 header.set_size(0);
                 header.set_mtime(0);
                 builder.append_data(&mut header, format!("{path}/"), std::io::empty())?;
@@ -708,6 +710,8 @@ fn input_archive(spec: &ScannerSpec, inputs: &[(&str, PathBuf)]) -> Result<Vec<u
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(tar::EntryType::Regular);
         header.set_mode(0o644);
+        header.set_uid(0);
+        header.set_gid(0);
         header.set_size(file.metadata()?.len());
         header.set_mtime(0);
         builder.append_data(&mut header, &full, file)?;
@@ -724,6 +728,8 @@ fn pack(dest: &Path, files: &[(&str, &PathBuf)]) -> std::io::Result<ScanOutputRe
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(tar::EntryType::Regular);
         header.set_mode(0o644);
+        header.set_uid(0);
+        header.set_gid(0);
         header.set_size(file.metadata()?.len());
         header.set_mtime(0);
         builder.append_data(&mut header, name, file)?;
@@ -892,6 +898,8 @@ mod tests {
             .expect("entries")
             .map(|e| {
                 let e = e.expect("an entry");
+                assert_eq!(e.header().uid().expect("a uid"), 0);
+                assert_eq!(e.header().gid().expect("a gid"), 0);
                 (
                     e.path().expect("a path").display().to_string(),
                     e.header().mode().expect("a mode"),
@@ -930,6 +938,8 @@ mod tests {
             .expect("entries")
         {
             let mut entry = entry.expect("an entry");
+            assert_eq!(entry.header().uid().expect("a uid"), 0);
+            assert_eq!(entry.header().gid().expect("a gid"), 0);
             let mut bytes = Vec::new();
             std::io::Read::read_to_end(&mut entry, &mut bytes).expect("read");
             names.push((entry.path().expect("a path").display().to_string(), bytes));
