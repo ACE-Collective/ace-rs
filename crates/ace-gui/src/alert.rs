@@ -133,7 +133,7 @@ use askama::Template;
 use axum::extract::{Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::sse::{Event, Sse};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::stream;
 use sha2::{Digest, Sha256};
@@ -214,10 +214,16 @@ impl Default for LiveLimits {
     }
 }
 
+/// Default interval for transport-level SSE keepalive comment bytes (`: \n\n`), well under an
+/// AWS ALB's 60 s default idle timeout (0007 *Fargate*, PLAN.md 8.5; HTTP/2 PING doesn't count as
+/// ALB activity).
+pub const DEFAULT_SSE_KEEPALIVE: Duration = Duration::from_secs(15);
+
 /// The open streams, counted.
 #[derive(Debug)]
 pub(crate) struct Live {
     limits: LiveLimits,
+    keepalive: Duration,
     places: Places,
 }
 
@@ -225,8 +231,21 @@ impl Live {
     pub(crate) fn new(limits: LiveLimits) -> Self {
         Live {
             limits,
+            keepalive: DEFAULT_SSE_KEEPALIVE,
             places: Places::new(limits.streams, limits.per_user),
         }
+    }
+
+    pub(crate) fn with_keepalive(limits: LiveLimits, keepalive: Duration) -> Self {
+        Live {
+            limits,
+            keepalive,
+            places: Places::new(limits.streams, limits.per_user),
+        }
+    }
+
+    pub(crate) fn limits(&self) -> LiveLimits {
+        self.limits
     }
 
     /// A place for one more stream of this actor's, or None past a limit.
@@ -2474,6 +2493,7 @@ pub(crate) async fn live(
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // the first tick is now; the first heartbeat is one period on
     heartbeat.reset();
+    let keepalive = gui.live.keepalive;
     let state = Streaming {
         credentials: Credentials::from(&parts.headers, gui.transport),
         gui,
@@ -2490,5 +2510,12 @@ pub(crate) async fn live(
         heartbeat,
         _admitted: admitted,
     };
-    Sse::new(stream::unfold(state, Streaming::next)).into_response()
+    let mut response = Sse::new(stream::unfold(state, Streaming::next))
+        .keep_alive(KeepAlive::new().interval(keepalive).text(""))
+        .into_response();
+    response.headers_mut().insert(
+        "x-accel-buffering",
+        axum::http::HeaderValue::from_static("no"),
+    );
+    response
 }

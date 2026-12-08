@@ -6,6 +6,7 @@
 
 mod bucket;
 mod cancellation;
+mod cleanup;
 mod common;
 mod completion;
 mod db;

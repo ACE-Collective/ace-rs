@@ -310,10 +310,17 @@ pub async fn create(
             tree::add_detection(tx, root.id, id, None, detection).await?;
         }
     }
-    for file in files {
+    // Put and lock bucket objects in ascending sha256 order so multi-file submissions cannot
+    // deadlock with concurrent landings or root cleanup on store.objects (issue #63).
+    let mut by_sha: Vec<&SubmittedFile> = files.iter().collect();
+    by_sha.sort_unstable_by_key(|a| a.spooled.sha256);
+    by_sha.dedup_by(|a, b| a.spooled.sha256 == b.spooled.sha256);
+    for file in by_sha {
         bucket
             .put_in(tx, ALERT_FILES, &file.spooled, Some(&hold))
             .await?;
+    }
+    for file in files {
         let new = NewObservable::new(ObservableKind::File, file.spooled.sha256.to_hex());
         let id = added
             .observable(tree::upsert_observable(tx, root.id, &new).await?)

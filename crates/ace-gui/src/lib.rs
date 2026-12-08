@@ -214,6 +214,14 @@ impl Gui {
         }
     }
 
+    /// The GUI sending transport-level SSE keepalive comment bytes (`: \n\n`) on live streams at
+    /// this interval so an ALB idle timeout doesn't drop quiet connections (PLAN.md 8.5).
+    pub fn with_sse_keepalive(mut self, interval: std::time::Duration) -> Self {
+        let limits = self.live.limits();
+        self.live = std::sync::Arc::new(alert::Live::with_keepalive(limits, interval));
+        self
+    }
+
     /// The GUI reading the navigation's count of runs that need attention again once it is this old,
     /// rather than `session`'s default.
     pub fn with_svs_attention_fresh(mut self, fresh: std::time::Duration) -> Self {

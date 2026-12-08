@@ -234,6 +234,12 @@ impl From<sqlx::Error> for BucketError {
     }
 }
 
+impl crate::db::Retryable for BucketError {
+    fn is_retryable(&self) -> bool {
+        matches!(self, BucketError::Db(error) if error.is_retryable())
+    }
+}
+
 /// The bucket, its index and this node's cache.
 #[derive(Debug, Clone)]
 pub struct Bucket {
@@ -874,6 +880,18 @@ pub async fn release_holders_in(
     released.sort_unstable();
     released.dedup();
     if !released.is_empty() {
+        // Lock rows strictly in ascending sha256 order before updating so a sequential or bitmap
+        // heap scan cannot invert row-lock order against concurrent bucket puts or cleanups (#63).
+        sqlx::query!(
+            "SELECT sha256 FROM store.objects
+             WHERE pool = $1 AND sha256 = ANY($2)
+             ORDER BY sha256
+             FOR NO KEY UPDATE",
+            pool,
+            &released,
+        )
+        .fetch_all(tx.conn())
+        .await?;
         sqlx::query!(
             "UPDATE store.objects SET last_held_at = now() WHERE pool = $1 AND sha256 = ANY($2)",
             pool,

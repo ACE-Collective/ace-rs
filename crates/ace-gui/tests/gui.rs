@@ -25815,3 +25815,67 @@ async fn me_tuner(stack: &Stack) -> Actor {
     grant_to(stack, &tuner, "signature", "tune").await;
     tuner
 }
+
+/// PLAN.md 8.5 / 0007 *Fargate*: quiet live SSE streams emit transport-level keepalive comment
+/// bytes (`:\n\n`) on their keepalive interval independently of the session heartbeat, and set
+/// `x-accel-buffering: no`, so an ALB idle timeout doesn't drop quiet connections.
+#[tokio::test]
+async fn live_alert_stream_sends_sse_keepalive_comments_on_quiet_connections() {
+    let stack = stack_from(|service| {
+        Gui::with_limits(
+            service,
+            Transport::Plain,
+            LiveLimits {
+                // Keep session heartbeat far away so only the SSE keepalive layer fires.
+                heartbeat: std::time::Duration::from_secs(60),
+                ..LiveLimits::default()
+            },
+        )
+        .with_sse_keepalive(std::time::Duration::from_millis(100))
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let (root, _) = splunk_alert(&stack).await;
+    let session = session_of(&stack, "alice").await;
+    let version = stack.page_version(root, &session).await;
+    let work = stack.page_work(root, &session).await;
+    let live = format!("/alerts/{root}/live?v={version}&w={work}&o=");
+
+    let mut stream = stack.open_stream(&live, &session).await;
+    assert_eq!(stream.status(), StatusCode::OK);
+    assert_eq!(
+        stream
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/event-stream")
+    );
+    assert_eq!(
+        stream
+            .headers()
+            .get("x-accel-buffering")
+            .and_then(|v| v.to_str().ok()),
+        Some("no")
+    );
+
+    // Count two transport-level SSE keepalive comment frames (`: \n\n`) on a quiet alert stream.
+    // hang guard: two 100 ms keepalives arrive well within 15 s; the timeout only prevents a hang
+    let (body, ended) = read_stream(&mut stream, std::time::Duration::from_secs(15), |text| {
+        text.matches(": \n\n").count() >= 2
+    })
+    .await;
+    assert!(!ended, "quiet stream must remain open: {body:?}");
+    assert!(
+        body.matches(": \n\n").count() >= 2,
+        "expected at least 2 SSE keepalive comments, got: {body:?}"
+    );
+    assert!(
+        !body.contains(": heartbeat\n"),
+        "keepalives must come from the SSE transport layer, not the 60 s heartbeat: {body:?}"
+    );
+    assert!(
+        !body.contains("datastar-patch-elements"),
+        "no tree patches expected on a quiet alert: {body:?}"
+    );
+}

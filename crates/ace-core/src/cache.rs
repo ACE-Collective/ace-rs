@@ -424,12 +424,12 @@ pub async fn keep(tx: &mut Tx<'_>, keep: &Keep<'_>) -> Result<i64, DbError> {
     )
     .fetch_one(tx.conn())
     .await?;
-    let mut held = Vec::new();
-    for sha256 in &files {
-        if held.contains(sha256) {
-            continue;
-        }
-        held.push(sha256.clone());
+    // Lock and update store.objects in ascending sha256 order so concurrent cache writes,
+    // landings and root cleanup never deadlock (issue #63).
+    let mut ordered_files = files;
+    ordered_files.sort_unstable();
+    ordered_files.dedup();
+    for sha256 in &ordered_files {
         sqlx::query!(
             "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
              VALUES ($1, $2, 'cache', $3, $4)
@@ -458,8 +458,11 @@ pub async fn keep(tx: &mut Tx<'_>, keep: &Keep<'_>) -> Result<i64, DbError> {
 /// object's row another transaction holds, so it is for a caller that holds no root's lock (a
 /// lease's lookup, `Api::land_kept`); under the lock, `hold_files_under_root`.
 pub async fn hold_files(tx: &mut Tx<'_>, root: uuid::Uuid, kept: &Kept) -> Result<bool, DbError> {
+    let mut files = kept.files.clone();
+    files.sort_unstable();
+    files.dedup();
     let holder = root.to_string();
-    for sha256 in &kept.files {
+    for sha256 in &files {
         let present = sqlx::query_scalar!(
             r#"SELECT state = 'present' AS "present!" FROM store.objects
                WHERE pool = $1 AND sha256 = $2 FOR UPDATE"#,

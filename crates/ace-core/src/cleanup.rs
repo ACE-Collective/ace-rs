@@ -34,7 +34,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::bucket::{self, BucketError};
-use crate::db::{Db, Tx};
+use crate::db::{Db, Isolation, Tx};
 
 /// How long a finished root waits before it's deleted, when the overlay doesn't say.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(3600);
@@ -66,10 +66,15 @@ pub async fn delete_batch(
     if modes.is_empty() || limit <= 0 {
         return Ok(Deleted::default());
     }
-    let mut tx = db.begin().await?;
-    let deleted = delete_in(&mut tx, modes, grace, limit, pools).await?;
-    tx.commit().await?;
-    Ok(deleted)
+    // Canonical pool order so concurrent cleanup callers never lock pools in opposite orders (#63).
+    let mut ordered_pools = pools.to_vec();
+    ordered_pools.sort_unstable();
+    ordered_pools.dedup();
+    let pools = &ordered_pools;
+    db.transaction(Isolation::ReadCommitted, |tx| {
+        Box::pin(async move { delete_in(tx, modes, grace, limit, pools).await })
+    })
+    .await
 }
 
 async fn delete_in(

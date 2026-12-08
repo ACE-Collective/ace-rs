@@ -861,6 +861,9 @@ impl Api {
                 bucket.fetch_upload(task.0, &input.sha256).await?,
             ));
         }
+        // Lock bucket objects in ascending sha256 order so concurrent landings, submissions and
+        // root cleanup never take store.objects locks in opposite orders (issue #63).
+        files.sort_unstable_by_key(|(a, _)| *a);
         let hold = Hold::root(owned.root);
         let (files, hold) = (&files, &hold);
         let queued = self
@@ -1638,6 +1641,10 @@ impl Api {
                 Err(e) => return Err(e.into()),
             }
         }
+        // Lock bucket objects in ascending sha256 order so concurrent landings, submissions and
+        // root cleanup never take store.objects locks in opposite orders (issue #63).
+        files.sort_unstable_by_key(|a| a.sha256);
+        files.dedup_by(|a, b| a.sha256 == b.sha256);
         let hold = Hold::root(task.root);
         let stores = self.write_stores();
         let (task, files, hold) = (&task, &files, &hold);

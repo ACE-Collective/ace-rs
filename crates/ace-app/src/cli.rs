@@ -29,9 +29,13 @@ enum Command {
     /// catalog, ATT&CK coverage and the ATT&CK release it's computed against.
     #[command(subcommand)]
     Svs(crate::svs::SvsCommand),
-    /// Serve the lease API to workers and the JSON API to people, and take back tasks whose lease
-    /// expired.
-    Serve,
+    /// Serve the lease API and background workers (`core`), the JSON API and GUI (`web`), or both
+    /// (`all`, the default; also `ACE_RS_SERVE_MODE`).
+    Serve {
+        /// Which surfaces to run (`all`, `core`, or `web`). Overrides `ACE_RS_SERVE_MODE`.
+        #[arg(long, value_enum)]
+        mode: Option<crate::serve::ServeMode>,
+    },
     /// Serve the AI investigation API on a listener of its own, as a process that holds no key, token
     /// or database privilege the API doesn't need, and refuses to start if it is handed one.
     ServeAi,
@@ -134,7 +138,7 @@ fn refusal(command: &Command) -> (&'static str, &'static str) {
             "it reads Postgres, the bucket and files on the node, and a GUI command holds no credentials \
              for the first two and can open none of the last",
         ),
-        Command::Serve => ("serve", "it's the service itself, not a command"),
+        Command::Serve { .. } => ("serve", "it's the service itself, not a command"),
         Command::ServeAi => ("serve-ai", "it's a service of its own, not a command"),
         Command::Hunter => ("hunter", "it's a service of its own, not a command"),
         Command::Hunt(_) => (
@@ -191,7 +195,10 @@ pub fn main(app: &App) -> ExitCode {
         Command::Yara(command) => crate::yara::run(command),
         Command::Signatures(command) => crate::signatures::run(app, command),
         Command::Svs(command) => crate::svs::run(app, command),
-        Command::Serve => crate::serve::run(app, &mut telemetry),
+        Command::Serve { mode } => mode
+            .map(Ok)
+            .unwrap_or_else(|| crate::serve::ServeMode::from_env().map_err(anyhow::Error::msg))
+            .and_then(|mode| crate::serve::run(app, mode, &mut telemetry)),
         Command::ServeAi => crate::serve_ai::run(app, &mut telemetry),
         Command::Hunter => crate::hunter::run(app, &mut telemetry),
         Command::Hunt(command) => crate::hunt::run(app, command),
@@ -362,6 +369,36 @@ mod tests {
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn cli_parses_serve_mode_flag_and_default() {
+        let default = Cli::try_parse_from(["ace", "serve"]).expect("default serve");
+        assert!(matches!(default.command, Command::Serve { mode: None }));
+
+        let core = Cli::try_parse_from(["ace", "serve", "--mode", "core"]).expect("core serve");
+        assert!(matches!(
+            core.command,
+            Command::Serve {
+                mode: Some(crate::serve::ServeMode::Core)
+            }
+        ));
+
+        let web = Cli::try_parse_from(["ace", "serve", "--mode", "web"]).expect("web serve");
+        assert!(matches!(
+            web.command,
+            Command::Serve {
+                mode: Some(crate::serve::ServeMode::Web)
+            }
+        ));
+
+        let all = Cli::try_parse_from(["ace", "serve", "--mode", "all"]).expect("all serve");
+        assert!(matches!(
+            all.command,
+            Command::Serve {
+                mode: Some(crate::serve::ServeMode::All)
+            }
+        ));
     }
 
     /// `ace --help` says what `ace svs` does now: it named YARA validation alone after the catalog,

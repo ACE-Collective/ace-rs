@@ -65,23 +65,89 @@ const RULES_FILE_POLL: Duration = Duration::from_secs(10);
 /// size after #32*).
 const CORE_POOL: u32 = 5;
 
-pub fn run(app: &App, telemetry: &mut ace_pool::telemetry::Telemetry) -> Result<ExitCode> {
+/// Environment variable selecting which surfaces `ace serve` runs (`all`, `core`, or `web`).
+pub const SERVE_MODE_VAR: &str = "ACE_RS_SERVE_MODE";
+/// Environment variable overriding the GUI's SSE keepalive interval in seconds (default 15 s).
+pub const SSE_KEEPALIVE_VAR: &str = "ACE_RS_SSE_KEEPALIVE_SECONDS";
+
+/// Which surfaces `ace serve` runs from the one `ace` image (PLAN.md 8.5, 0007 *Fargate*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum ServeMode {
+    /// Both the internal core (lease API and background workers) and the public JSON API / GUI.
+    #[default]
+    All,
+    /// Internal core only: migrations, lease API (`ACE_RS_API_LISTEN`), reaper, QA recorder, hooks
+    /// worker, alert router, search indexer, scheduler, SVS validation workers and YARA ruleset
+    /// builder. Does not bind `ACE_RS_WEB_LISTEN` or serve the JSON API or GUI.
+    Core,
+    /// Public API and GUI only (`ACE_RS_WEB_LISTEN`): JSON API, GUI (with SSE keepalives) and live
+    /// config watchers for its orchestrator catalog and modifier rules. Does not bind
+    /// `ACE_RS_API_LISTEN` or run migrations, the lease API, or background workers.
+    Web,
+}
+
+impl ServeMode {
+    pub fn from_env() -> Result<Self, String> {
+        Self::from_str_opt(std::env::var(SERVE_MODE_VAR).ok().as_deref())
+    }
+
+    pub(crate) fn from_str_opt(raw: Option<&str>) -> Result<Self, String> {
+        let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(ServeMode::All);
+        };
+        match raw.to_ascii_lowercase().as_str() {
+            "all" => Ok(ServeMode::All),
+            "core" => Ok(ServeMode::Core),
+            "web" => Ok(ServeMode::Web),
+            other => Err(format!(
+                "{SERVE_MODE_VAR} must be one of `all`, `core`, or `web` (got {other:?})"
+            )),
+        }
+    }
+
+    pub fn runs_core(self) -> bool {
+        matches!(self, ServeMode::All | ServeMode::Core)
+    }
+
+    pub fn runs_web(self) -> bool {
+        matches!(self, ServeMode::All | ServeMode::Web)
+    }
+}
+
+fn sse_keepalive() -> Duration {
+    std::env::var(SSE_KEEPALIVE_VAR)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&secs| secs > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(ace_gui::alert::DEFAULT_SSE_KEEPALIVE)
+}
+
+pub fn run(
+    app: &App,
+    mode: ServeMode,
+    telemetry: &mut ace_pool::telemetry::Telemetry,
+) -> Result<ExitCode> {
     telemetry.start_export().context("starting span export")?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("starting the runtime")?;
-    let code = runtime.block_on(serve(app));
+    let code = runtime.block_on(serve(app, mode));
     // a ruleset compile still running on a blocking thread doesn't hold the exit up
     runtime.shutdown_timeout(Duration::from_secs(5));
     code
 }
 
-async fn serve(app: &App) -> Result<ExitCode> {
-    let db = Db::connect(&DbConfig::from_env("ace")?.max_connections(CORE_POOL))
+async fn serve(app: &App, mode: ServeMode) -> Result<ExitCode> {
+    let db_app = match mode {
+        ServeMode::All => "ace",
+        ServeMode::Core => "ace-core",
+        ServeMode::Web => "ace-web",
+    };
+    let db = Db::connect(&DbConfig::from_env(db_app)?.max_connections(CORE_POOL))
         .await
         .context("connecting to Postgres")?;
-    db.migrate().await.context("migrating")?;
     let cache_dir = std::env::var("ACE_RS_CACHE_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir().join("ace-rs-cache"));
@@ -92,6 +158,63 @@ async fn serve(app: &App) -> Result<ExitCode> {
     )
     .await;
     let bucket = Bucket::new(db.clone(), store, BucketSettings::default());
+    let api_listener = if mode.runs_core() {
+        let listen =
+            std::env::var("ACE_RS_API_LISTEN").unwrap_or_else(|_| "0.0.0.0:8080".to_owned());
+        let listener = tokio::net::TcpListener::bind(&listen)
+            .await
+            .with_context(|| format!("binding {listen}"))?;
+        eprintln!("ace: the lease API listens on {listen}");
+        Some(listener)
+    } else {
+        None
+    };
+    let web_listener = if mode.runs_web() {
+        let web_listen =
+            std::env::var("ACE_RS_WEB_LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".to_owned());
+        let listener = tokio::net::TcpListener::bind(&web_listen)
+            .await
+            .with_context(|| format!("binding {web_listen}"))?;
+        eprintln!("ace: the JSON API and the GUI listen on {web_listen}");
+        Some(listener)
+    } else {
+        None
+    };
+    let stop = CancellationToken::new();
+    let stopping = stop.clone();
+    // Compose and Docker stop a container with SIGTERM, a terminal with SIGINT
+    tokio::spawn(async move {
+        wait_for_stop().await;
+        stopping.cancel();
+    });
+    serve_with(app, mode, db, bucket, api_listener, web_listener, stop).await
+}
+
+async fn serve_with(
+    app: &App,
+    mode: ServeMode,
+    db: Db,
+    bucket: Bucket,
+    api_listener: Option<tokio::net::TcpListener>,
+    web_listener: Option<tokio::net::TcpListener>,
+    stop: CancellationToken,
+) -> Result<ExitCode> {
+    if mode.runs_core() {
+        db.migrate().await.context("migrating")?;
+    } else {
+        // Web mode runs no DDL; verify core has migrated Postgres to this binary's version.
+        let expected = ace_core::db::latest_migration();
+        let found = ace_service::ai::role::schema_version(&db)
+            .await
+            .context("reading the database's migration")?;
+        if found != Some(expected) {
+            anyhow::bail!(
+                "the database is at migration {}, and this binary was built for {expected}: run \
+                 `ace serve --mode core` (or `ace serve`) to migrate it before starting web mode",
+                found.map_or_else(|| "none".to_owned(), |version| version.to_string())
+            );
+        }
+    }
     // the email archive's key stays in this process: workers ask the core to seal and open
     let archive_config = ace_core::email_archive::ArchiveConfig::from_env()
         .map_err(anyhow::Error::msg)
@@ -106,38 +229,42 @@ async fn serve(app: &App) -> Result<ExitCode> {
         bucket.clone(),
         archive_config.clone(),
     );
-    let signatures = SignatureRepo::from_env();
-    let s3_signatures = match crate::s3_config::signatures_s3_from_env() {
-        Some(uri) => {
-            let settings = ace_store::s3_config::S3ConfigSettings::from_env()
-                .context("S3 signatures configuration")?;
-            let prefix =
-                ace_store::s3_config::S3Uri::parse_prefix(&uri).context("ACE_RS_SIGNATURES_S3")?;
-            let dest = crate::s3_config::mirror_dir().join("signatures");
-            let client = ace_store::s3_config::S3ConfigClient::new(&settings)
-                .await
-                .context("building S3 signatures client")?;
-            let mut state = ace_store::s3_config::SyncState::default();
-            let report = client
-                .sync_prefix(
-                    &prefix,
-                    &dest,
-                    &mut state,
-                    ace_store::s3_config::SyncLimits::default(),
-                )
-                .await
-                .with_context(|| format!("syncing signatures from {prefix}"))?;
-            tracing::info!(
-                uri = %prefix,
-                dest = %dest.display(),
-                downloaded = report.downloaded,
-                removed = report.removed,
-                unchanged = report.unchanged,
-                "synced signatures data from S3"
-            );
-            Some((prefix, dest, state, settings))
+    let signatures = mode.runs_core().then(SignatureRepo::from_env).flatten();
+    let s3_signatures = if mode.runs_core() {
+        match crate::s3_config::signatures_s3_from_env() {
+            Some(uri) => {
+                let settings = ace_store::s3_config::S3ConfigSettings::from_env()
+                    .context("S3 signatures configuration")?;
+                let prefix = ace_store::s3_config::S3Uri::parse_prefix(&uri)
+                    .context("ACE_RS_SIGNATURES_S3")?;
+                let dest = crate::s3_config::mirror_dir().join("signatures");
+                let client = ace_store::s3_config::S3ConfigClient::new(&settings)
+                    .await
+                    .context("building S3 signatures client")?;
+                let mut state = ace_store::s3_config::SyncState::default();
+                let report = client
+                    .sync_prefix(
+                        &prefix,
+                        &dest,
+                        &mut state,
+                        ace_store::s3_config::SyncLimits::default(),
+                    )
+                    .await
+                    .with_context(|| format!("syncing signatures from {prefix}"))?;
+                tracing::info!(
+                    uri = %prefix,
+                    dest = %dest.display(),
+                    downloaded = report.downloaded,
+                    removed = report.removed,
+                    unchanged = report.unchanged,
+                    "synced signatures data from S3"
+                );
+                Some((prefix, dest, state, settings))
+            }
+            None => None,
         }
-        None => None,
+    } else {
+        None
     };
     let (overlay, mirrored_files) = crate::cli::overlay_with_s3_files(app)?;
     let s3_files_settings = if mirrored_files.is_empty() {
@@ -273,15 +400,18 @@ async fn serve(app: &App) -> Result<ExitCode> {
         .action_catalog_for(&overlay)
         .map_err(anyhow::Error::msg)
         .context("the action handlers")?;
-    let config = ApiConfig::from_env(&app.pool_list())
-        .with_instances(&orchestrator.catalog())
-        .archive(archive_config.clone())
-        .actions(actions.clone())
-        // what SVS's capture reads as graded (PLAN.md 7.10)
-        .classified(tp.iter().chain(&fp).cloned());
-    for pool in &config.pools {
-        tracing::info!(pool = %pool.name, modules = ?pool.modules, "serving a pool");
-    }
+    let api_config = mode.runs_core().then(|| {
+        let config = ApiConfig::from_env(&app.pool_list())
+            .with_instances(&orchestrator.catalog())
+            .archive(archive_config.clone())
+            .actions(actions.clone())
+            // what SVS's capture reads as graded (PLAN.md 7.10)
+            .classified(tp.iter().chain(&fp).cloned());
+        for pool in &config.pools {
+            tracing::info!(pool = %pool.name, modules = ?pool.modules, "serving a pool");
+        }
+        config
+    });
     // the alert automation rules (PLAN.md 7.22): a rule that fails its checks is logged and doesn't run
     let automation =
         ace_service::AlertAutomation::load(&overlay.alert_automation, &dispositions, &actions)
@@ -348,7 +478,7 @@ async fn serve(app: &App) -> Result<ExitCode> {
         }
     };
     // each scan runs in this binary again, contained (`ace yara replay --contained`)
-    let validators = (!validation.repositories.is_empty())
+    let validators = (mode.runs_core() && !validation.repositories.is_empty())
         .then(|| -> Result<ace_core::svs::validations::Workers> {
             let replayer = ace_core::svs::yara::replay::Replayer {
                 db: db.clone(),
@@ -370,73 +500,77 @@ async fn serve(app: &App) -> Result<ExitCode> {
             })
         })
         .transpose()?;
-    let scheduler =
+    let scheduler = mode.runs_core().then(|| {
         crate::scheduler::Scheduler::new(db.clone(), service.clone(), bucket.clone(), scheduled)
             .with_overlay(overlay.clone())
-            .with_archive(archive_config);
-    let web_config = ace_api::WebConfig::from_env().map_err(anyhow::Error::msg)?;
-    for (module, name, version) in app.modules_without_a_view() {
-        tracing::warn!(
-            module,
-            name,
-            version,
-            "a module's results have no analysis view, so they draw as JSON"
-        );
-    }
+            .with_archive(archive_config)
+    });
     let routing_service = service.clone();
     let indexing_service = service.clone();
-    let gui = ace_gui::Gui::new(service.clone(), web_config.transport)
-        .with_views(app.views().clone())
-        .with_actions(app.actions().clone())
-        .with_alert_actions(alert_actions)
-        .with_summaries(app.alert_summaries().clone())
-        .with_icons(app.pivot_link_icons().clone())
-        .with_submission_limits(ace_gui::analyze::SubmissionLimits {
-            max_bytes: web_config.max_submission_bytes,
-            max_files: web_config.max_submitted_files,
-        });
-    let web = ace_api::Web::new(service, bucket.clone(), web_config)
-        .with_email_archive(archive)
-        .with_hunts(ace_api::HuntSupport {
-            types: app.hunt_types().to_vec(),
-            valid_type: |t| t.parse::<ace_results::ObservableKind>().is_ok(),
-            // with their connections' settings and none of their secrets, which only `ace hunter`
-            // holds (PLAN.md 2.24)
-            command_types: std::sync::Arc::new(
-                app.command_types_for(&overlay, &ace_sdk::Secrets::new()),
-            ),
-            // the same for the query sources, which refuse to run a query here (decision 40)
-            sources: std::sync::Arc::new(crate::hunter::validation_sources(app, &overlay)),
-        });
     let hooks_orchestrator = orchestrator.clone();
-    let api = Api::new(db.clone(), bucket.clone(), orchestrator, config).await?;
-    let stopping_api = api.clone();
-    let listen = std::env::var("ACE_RS_API_LISTEN").unwrap_or_else(|_| "0.0.0.0:8080".to_owned());
-    let listener = tokio::net::TcpListener::bind(&listen)
-        .await
-        .with_context(|| format!("binding {listen}"))?;
-    eprintln!("ace: the lease API listens on {listen}");
-    let web_listen =
-        std::env::var("ACE_RS_WEB_LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".to_owned());
-    let web_listener = tokio::net::TcpListener::bind(&web_listen)
-        .await
-        .with_context(|| format!("binding {web_listen}"))?;
-    eprintln!("ace: the JSON API and the GUI listen on {web_listen}");
 
-    let stop = CancellationToken::new();
+    let web_router = if mode.runs_web() {
+        let web_config = ace_api::WebConfig::from_env().map_err(anyhow::Error::msg)?;
+        for (module, name, version) in app.modules_without_a_view() {
+            tracing::warn!(
+                module,
+                name,
+                version,
+                "a module's results have no analysis view, so they draw as JSON"
+            );
+        }
+        let gui = ace_gui::Gui::new(service.clone(), web_config.transport)
+            .with_sse_keepalive(sse_keepalive())
+            .with_views(app.views().clone())
+            .with_actions(app.actions().clone())
+            .with_alert_actions(alert_actions)
+            .with_summaries(app.alert_summaries().clone())
+            .with_icons(app.pivot_link_icons().clone())
+            .with_submission_limits(ace_gui::analyze::SubmissionLimits {
+                max_bytes: web_config.max_submission_bytes,
+                max_files: web_config.max_submitted_files,
+            });
+        let web = ace_api::Web::new(service, bucket.clone(), web_config)
+            .with_email_archive(archive)
+            .with_hunts(ace_api::HuntSupport {
+                types: app.hunt_types().to_vec(),
+                valid_type: |t| t.parse::<ace_results::ObservableKind>().is_ok(),
+                // with their connections' settings and none of their secrets, which only `ace hunter`
+                // holds (PLAN.md 2.24)
+                command_types: std::sync::Arc::new(
+                    app.command_types_for(&overlay, &ace_sdk::Secrets::new()),
+                ),
+                // the same for the query sources, which refuse to run a query here (decision 40)
+                sources: std::sync::Arc::new(crate::hunter::validation_sources(app, &overlay)),
+            });
+        Some(web.router().merge(gui.router()))
+    } else {
+        None
+    };
+
+    let api = match api_config {
+        Some(config) => Some(Api::new(db.clone(), bucket.clone(), orchestrator, config).await?),
+        None => None,
+    };
+    let stopping_api = api.clone();
+
     // a file's type step whose lease runs out on its last attempt ends as any other end of it does
-    let reaper = tokio::spawn(run_reaper(
-        db.clone(),
-        Duration::from_secs(5),
-        stop.clone(),
-        Some(api.task_ended()),
-    ));
-    let recorder = tokio::spawn(ace_core::yara_qa::run_recorder(
-        ace_core::yara_qa::recorder_worker(db.clone()),
-        bucket.clone(),
-        Duration::from_secs(5),
-        stop.clone(),
-    ));
+    let reaper = api.as_ref().map(|api| {
+        tokio::spawn(run_reaper(
+            db.clone(),
+            Duration::from_secs(5),
+            stop.clone(),
+            Some(api.task_ended()),
+        ))
+    });
+    let recorder = mode.runs_core().then(|| {
+        tokio::spawn(ace_core::yara_qa::run_recorder(
+            ace_core::yara_qa::recorder_worker(db.clone()),
+            bucket.clone(),
+            Duration::from_secs(5),
+            stop.clone(),
+        ))
+    });
     let s3_files_watcher = s3_files_settings.map(|settings| {
         tokio::spawn(crate::s3_config::watch_mirrored_files(
             mirrored_files,
@@ -491,25 +625,29 @@ async fn serve(app: &App) -> Result<ExitCode> {
             .await
         })
     };
-    let hook_runner = tokio::spawn(ace_core::hooks::run_worker(
-        hooks_orchestrator,
-        ace_core::hooks::hooks_worker(db.clone()),
-        Duration::from_secs(5),
-        stop.clone(),
-    ));
-    let router = tokio::spawn(ace_service::routing::run_worker(
-        routing_service,
-        Duration::from_secs(5),
-        stop.clone(),
-    ));
-    let indexer = indexing.then(|| {
+    let hook_runner = mode.runs_core().then(|| {
+        tokio::spawn(ace_core::hooks::run_worker(
+            hooks_orchestrator,
+            ace_core::hooks::hooks_worker(db.clone()),
+            Duration::from_secs(5),
+            stop.clone(),
+        ))
+    });
+    let router = mode.runs_core().then(|| {
+        tokio::spawn(ace_service::routing::run_worker(
+            routing_service,
+            Duration::from_secs(5),
+            stop.clone(),
+        ))
+    });
+    let indexer = (mode.runs_core() && indexing).then(|| {
         tokio::spawn(ace_service::search::run_worker(
             indexing_service,
             Duration::from_secs(5),
             stop.clone(),
         ))
     });
-    let scheduler = tokio::spawn(scheduler.run(stop.clone()));
+    let scheduler = scheduler.map(|scheduler| tokio::spawn(scheduler.run(stop.clone())));
     let validators = validators.map(|workers| tokio::spawn(workers.run(stop.clone())));
     let builder = signatures.map(|repo| {
         let every = std::env::var("ACE_RS_RULESET_POLL_SECONDS")
@@ -526,44 +664,63 @@ async fn serve(app: &App) -> Result<ExitCode> {
             stop.clone(),
         ))
     });
-    let stopping = stop.clone();
-    let server = tokio::spawn(ace_core::api::serve(listener, api, async move {
-        stopping.cancelled().await;
-    }));
-    let stopping = stop.clone();
-    let web_server = tokio::spawn(ace_api::serve(
-        web_listener,
-        web.router().merge(gui.router()),
-        async move {
-            stopping.cancelled().await;
-        },
-    ));
-    // Compose and Docker stop a container with SIGTERM, a terminal with SIGINT
-    wait_for_stop().await;
-    stopping_api.shut_down();
-    stop.cancel();
+    let server = match (api_listener, api) {
+        (Some(listener), Some(api)) => {
+            let stopping = stop.clone();
+            Some(tokio::spawn(ace_core::api::serve(
+                listener,
+                api,
+                async move {
+                    stopping.cancelled().await;
+                },
+            )))
+        }
+        _ => None,
+    };
+    let web_server = match (web_listener, web_router) {
+        (Some(listener), Some(router)) => {
+            let stopping = stop.clone();
+            Some(tokio::spawn(ace_api::serve(listener, router, async move {
+                stopping.cancelled().await;
+            })))
+        }
+        _ => None,
+    };
+
+    stop.cancelled().await;
+    if let Some(stopping_api) = stopping_api {
+        stopping_api.shut_down();
+    }
     // a lease request may wait up to its limit for a task; shutdown waits no longer than this
-    match tokio::time::timeout(SHUTDOWN_DEADLINE, server).await {
-        Ok(Ok(Ok(()))) => {}
-        Ok(Ok(Err(e))) => tracing::error!("serving failed: {e}"),
-        Ok(Err(e)) => tracing::error!("the server's task failed: {e}"),
-        Err(_) => tracing::warn!("requests were still open at the shutdown deadline"),
+    if let Some(server) = server {
+        match tokio::time::timeout(SHUTDOWN_DEADLINE, server).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(e))) => tracing::error!("serving failed: {e:#}"),
+            Ok(Err(e)) => tracing::error!("the server's task failed: {e:#}"),
+            Err(_) => tracing::warn!("requests were still open at the shutdown deadline"),
+        }
     }
-    match tokio::time::timeout(Duration::from_secs(5), web_server).await {
-        Ok(Ok(Ok(()))) => {}
-        Ok(Ok(Err(e))) => tracing::error!("serving the JSON API failed: {e}"),
-        Ok(Err(e)) => tracing::error!("the JSON API's task failed: {e}"),
-        Err(_) => tracing::warn!("JSON API requests were still open 5 seconds after the deadline"),
+    if let Some(web_server) = web_server {
+        match tokio::time::timeout(Duration::from_secs(5), web_server).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(e))) => tracing::error!("serving the JSON API failed: {e:#}"),
+            Ok(Err(e)) => tracing::error!("the JSON API's task failed: {e:#}"),
+            Err(_) => {
+                tracing::warn!("JSON API requests were still open 5 seconds after the deadline")
+            }
+        }
     }
-    if tokio::time::timeout(Duration::from_secs(5), reaper)
-        .await
-        .is_err()
+    if let Some(reaper) = reaper
+        && tokio::time::timeout(Duration::from_secs(5), reaper)
+            .await
+            .is_err()
     {
         tracing::warn!("the reaper didn't stop within 5 seconds");
     }
-    if tokio::time::timeout(Duration::from_secs(5), recorder)
-        .await
-        .is_err()
+    if let Some(recorder) = recorder
+        && tokio::time::timeout(Duration::from_secs(5), recorder)
+            .await
+            .is_err()
     {
         tracing::warn!("the QA recorder didn't stop within 5 seconds");
     }
@@ -594,15 +751,17 @@ async fn serve(app: &App) -> Result<ExitCode> {
     {
         tracing::warn!("the settings files' watcher didn't stop within 5 seconds");
     }
-    if tokio::time::timeout(Duration::from_secs(5), hook_runner)
-        .await
-        .is_err()
+    if let Some(hook_runner) = hook_runner
+        && tokio::time::timeout(Duration::from_secs(5), hook_runner)
+            .await
+            .is_err()
     {
         tracing::warn!("the hooks worker didn't stop within 5 seconds");
     }
-    if tokio::time::timeout(Duration::from_secs(5), router)
-        .await
-        .is_err()
+    if let Some(router) = router
+        && tokio::time::timeout(Duration::from_secs(5), router)
+            .await
+            .is_err()
     {
         tracing::warn!("the routing worker didn't stop within 5 seconds");
     }
@@ -615,12 +774,13 @@ async fn serve(app: &App) -> Result<ExitCode> {
         tracing::warn!("the search indexer didn't stop within 5 seconds");
     }
     // the scheduler stops its running tasks and waits STOP_WAIT for their ends to be recorded
-    if tokio::time::timeout(
-        crate::scheduler::STOP_WAIT + Duration::from_secs(5),
-        scheduler,
-    )
-    .await
-    .is_err()
+    if let Some(scheduler) = scheduler
+        && tokio::time::timeout(
+            crate::scheduler::STOP_WAIT + Duration::from_secs(5),
+            scheduler,
+        )
+        .await
+        .is_err()
     {
         tracing::warn!("the scheduler didn't stop in time");
     }
@@ -660,4 +820,193 @@ pub(crate) async fn wait_for_stop() {
         }
     }
     tracing::info!("stopping");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn test_bucket(db: &Db) -> (Bucket, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("cache dir");
+        let store = Store::new(
+            &BucketConfig::from_env().expect("ACE_RS_BUCKET_*"),
+            NodeCache::new(dir.path(), 1 << 28).expect("cache"),
+        )
+        .await;
+        (
+            Bucket::new(db.clone(), store, BucketSettings::default()),
+            dir,
+        )
+    }
+
+    #[test]
+    fn serve_mode_parses_env_values_and_rejects_unknown() {
+        assert_eq!(ServeMode::from_str_opt(None).unwrap(), ServeMode::All);
+        assert_eq!(ServeMode::from_str_opt(Some("")).unwrap(), ServeMode::All);
+        assert_eq!(
+            ServeMode::from_str_opt(Some("all")).unwrap(),
+            ServeMode::All
+        );
+        assert_eq!(
+            ServeMode::from_str_opt(Some("CORE")).unwrap(),
+            ServeMode::Core
+        );
+        assert_eq!(
+            ServeMode::from_str_opt(Some(" web ")).unwrap(),
+            ServeMode::Web
+        );
+        assert!(ServeMode::from_str_opt(Some("worker")).is_err());
+
+        assert!(ServeMode::All.runs_core() && ServeMode::All.runs_web());
+        assert!(ServeMode::Core.runs_core() && !ServeMode::Core.runs_web());
+        assert!(!ServeMode::Web.runs_core() && ServeMode::Web.runs_web());
+    }
+
+    /// PLAN.md 8.5 / 0007 *Fargate*: `ServeMode::Core` serves only the internal lease API and
+    /// background workers, never the JSON API or GUI.
+    #[tokio::test]
+    async fn serve_mode_core_serves_only_internal_api_and_workers() {
+        ace_results::install_types(&[]).expect("types");
+        let test_db = ace_core::testing::TestDb::new().await;
+        let db = test_db.db().clone();
+        let (bucket, _cache) = test_bucket(&db).await;
+
+        let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind api");
+        let addr = api_listener.local_addr().expect("addr");
+        let stop = CancellationToken::new();
+        let stopping = stop.clone();
+
+        let task = tokio::spawn(async move {
+            let app = App::new();
+            serve_with(
+                &app,
+                ServeMode::Core,
+                db,
+                bucket,
+                Some(api_listener),
+                None,
+                stopping,
+            )
+            .await
+        });
+
+        let http = reqwest::Client::new();
+        // Wait for the lease API listener to answer /healthz.
+        let started = std::time::Instant::now();
+        loop {
+            if let Ok(resp) = http.get(format!("http://{addr}/healthz")).send().await {
+                assert_eq!(resp.status(), reqwest::StatusCode::OK);
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(15),
+                "core lease API did not become ready"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        // JSON API and GUI routes are not served in core mode.
+        let ping = http
+            .get(format!("http://{addr}/api/health/v1/ping"))
+            .send()
+            .await
+            .expect("ping");
+        assert_eq!(ping.status(), reqwest::StatusCode::NOT_FOUND);
+        let login = http
+            .get(format!("http://{addr}/login"))
+            .send()
+            .await
+            .expect("login");
+        assert_eq!(login.status(), reqwest::StatusCode::NOT_FOUND);
+
+        stop.cancel();
+        let code = tokio::time::timeout(Duration::from_secs(15), task)
+            .await
+            .expect("core mode stopped cleanly")
+            .expect("core task did not panic")
+            .expect("core returned Ok");
+        assert_eq!(code, ExitCode::SUCCESS);
+    }
+
+    /// PLAN.md 8.5 / 0007 *Fargate*: `ServeMode::Web` serves only the public JSON API and GUI,
+    /// without binding or serving the internal lease API or running background core workers.
+    #[tokio::test]
+    async fn serve_mode_web_serves_only_json_api_and_gui_without_lease_api() {
+        ace_results::install_types(&[]).expect("types");
+        let test_db = ace_core::testing::TestDb::new().await;
+        let db = test_db.db().clone();
+        let (bucket, _cache) = test_bucket(&db).await;
+
+        let web_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind web");
+        let addr = web_listener.local_addr().expect("addr");
+        let stop = CancellationToken::new();
+        let stopping = stop.clone();
+
+        let task = tokio::spawn(async move {
+            let app = App::new();
+            serve_with(
+                &app,
+                ServeMode::Web,
+                db,
+                bucket,
+                None,
+                Some(web_listener),
+                stopping,
+            )
+            .await
+        });
+
+        let http = reqwest::Client::new();
+        // Wait for the web listener to answer /api/health/v1/ping.
+        let started = std::time::Instant::now();
+        loop {
+            if let Ok(resp) = http
+                .get(format!("http://{addr}/api/health/v1/ping"))
+                .send()
+                .await
+            {
+                assert_eq!(resp.status(), reqwest::StatusCode::OK);
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(15),
+                "web listener did not become ready"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        // GUI is served on the web listener.
+        let login = http
+            .get(format!("http://{addr}/login"))
+            .send()
+            .await
+            .expect("login");
+        assert_eq!(login.status(), reqwest::StatusCode::OK);
+
+        // Internal lease API routes are not mounted in web mode.
+        let healthz = http
+            .get(format!("http://{addr}/healthz"))
+            .send()
+            .await
+            .expect("healthz");
+        assert_eq!(healthz.status(), reqwest::StatusCode::NOT_FOUND);
+        let lease = http
+            .post(format!("http://{addr}/api/worker/v1/lease"))
+            .send()
+            .await
+            .expect("lease");
+        assert_eq!(lease.status(), reqwest::StatusCode::NOT_FOUND);
+
+        stop.cancel();
+        let code = tokio::time::timeout(Duration::from_secs(15), task)
+            .await
+            .expect("web mode stopped cleanly")
+            .expect("web task did not panic")
+            .expect("web returned Ok");
+        assert_eq!(code, ExitCode::SUCCESS);
+    }
 }
