@@ -2346,6 +2346,134 @@ async fn a_site_s_hunt_type_runs_its_hunts_through_its_own_search() {
     );
 }
 
+/// A site's allowlist script: it prints `allowlisted` for a host on its list whose entry hasn't
+/// expired by the script's `today`, and nothing otherwise.
+struct Allowlist {
+    host: &'static str,
+    expires: chrono::NaiveDate,
+}
+
+impl ace_hunt::correlate::script::Script for Allowlist {
+    fn run(
+        &self,
+        call: &ace_hunt::correlate::script::ScriptCall<'_>,
+    ) -> Result<String, ace_hunt::correlate::script::ScriptExit> {
+        let listed = call.argv.first().map(String::as_str) == Some(self.host);
+        Ok(if listed && call.today <= self.expires {
+            "allowlisted".to_owned()
+        } else {
+            String::new()
+        })
+    }
+}
+
+/// A correlation is at its hunt run's time, not the wall clock's: a script's `today` is the date of
+/// the run's `now`. A replay of a run recorded while an allowlist entry held keeps it filtering
+/// after the entry expires on the clock, as a site's test that replays a recorded hunt needs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hunt_s_correlation_is_at_the_run_s_time_not_the_clock_s() {
+    use chrono::{DateTime, NaiveDate, Utc};
+
+    // the run is long before its entry expires, which is long before this test can run
+    let now = DateTime::parse_from_rfc3339("2025-03-01T12:00:00Z")
+        .expect("a time")
+        .with_timezone(&Utc);
+    let expires = NaiveDate::from_ymd_opt(2025, 6, 30).expect("a date");
+    assert!(Utc::now().date_naive() > expires);
+
+    let work = tempfile::tempdir().expect("a directory");
+    let hunts = work.path().join("hunts");
+    std::fs::create_dir_all(hunts.join("scripts")).expect("a directory");
+    let script = hunts.join("scripts/allowlist.py");
+    std::fs::write(&script, "").expect("writes the script");
+    let hunt_text = format!(
+        "{TICKET_HUNT}  correlate:
+    logic:
+      - transform:
+          property_name: allowlisted
+          command:
+            type: executable
+            path: {}
+            args: ['{{{{ _event.host }}}}']
+      - when: '{{{{ _event.allowlisted }}}}'
+        execute:
+          - action: filter
+",
+        script.display()
+    );
+    std::fs::write(hunts.join("tickets.yaml"), hunt_text).expect("writes the hunt");
+
+    let original = "https://tickets.site.example";
+    let (from, to) = (
+        (now - chrono::TimeDelta::minutes(10)).timestamp_millis(),
+        now.timestamp_millis(),
+    );
+    let answers = work.path().join("http");
+    std::fs::create_dir_all(&answers).expect("a directory");
+    ticket_recording(
+        &answers,
+        &format!(
+            "{original}/api/tickets/search?q=priority%3Ahigh%0Astate%3Aopen&queue=soc&from={from}&to={to}"
+        ),
+        r#"{"tickets": [
+            {"id": "T-1", "host": "ws-001", "opened": "2025-03-01T11:55:00Z"},
+            {"id": "T-2", "host": "ws-002", "opened": "2025-03-01T11:56:00Z"}
+        ]}"#,
+    );
+    let replay = ace_testkit::replay::HttpReplay::start(&answers, &[])
+        .await
+        .expect("the replay");
+    let app = ace_site_example::app().hunt_script(
+        "hunts/scripts/allowlist.py",
+        "allowlist",
+        move |_, _| {
+            Ok(std::sync::Arc::new(Allowlist {
+                host: "ws-001",
+                expires,
+            }))
+        },
+    );
+    let overlay = ticket_hunt_overlay(&replay.local_url(original));
+    let secrets =
+        ace_sdk::Secrets::new().with("ticket_token", ace_sdk::Secret::new("t0ken".to_owned()));
+    let hunter = ace_app::hunter::Hunter::prepared(hunter_config(&hunts), &secrets, &app, &overlay)
+        .expect("a hunter");
+    let kind = app
+        .hunt_types()
+        .iter()
+        .find(|k| k.name() == "example_tickets")
+        .expect("the site's hunt type");
+    let loaded = hunter.load(kind.as_ref());
+    assert_eq!(loaded.len(), 1);
+    let hunt = loaded[0].result.clone().expect("the hunt loads");
+
+    let tick = hunter
+        .execute(
+            &hunt,
+            None,
+            None,
+            "unknown",
+            now,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(
+        (tick.skipped.as_deref(), tick.error.as_deref()),
+        (None, None)
+    );
+    assert!(replay.unmatched().is_empty(), "{:?}", replay.unmatched());
+    // ws-001's entry held on the run's day, so only ws-002's ticket alerts
+    let hosts: Vec<&str> = tick
+        .processed
+        .submissions
+        .iter()
+        .flat_map(|s| s.observables.iter())
+        .filter(|o| o.kind == "hostname")
+        .map(|o| o.value.as_str())
+        .collect();
+    assert_eq!(hosts, ["ws-002"]);
+}
+
 /// A hunt's own `timestamp_field` times its rows (PLAN.md decisions 42 and 43), as a site's
 /// hunts may name theirs: the type reads a ticket's time from the field the hunt names, `opened`
 /// when it names none, and a ticket without it has none, so its submission takes the query's.

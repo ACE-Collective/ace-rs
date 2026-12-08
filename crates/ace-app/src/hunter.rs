@@ -536,14 +536,15 @@ impl Hunter {
     }
 
     /// Runs a hunt's correlation over its rows (ace3's `CorrelationEngine.execute` in
-    /// `process_query_results`), anchored to the window it searched, on this thread: the run
-    /// blocks it while a query waits, so the runtime moves its other tasks off it. The run's log
-    /// lines go to the hunter's log.
+    /// `process_query_results`), anchored to the window it searched and at the run's `now`, on
+    /// this thread: the run blocks it while a query waits, so the runtime moves its other tasks
+    /// off it. The run's log lines go to the hunter's log.
     pub fn correlate(
         &self,
         hunt: &Hunt,
         rows: &[JsonMap<String, Json>],
         window: &Window,
+        now: DateTime<Utc>,
         stop: &CancellationToken,
     ) -> Result<Correlated, EngineError> {
         let config = &hunt.config;
@@ -579,6 +580,7 @@ impl Hunter {
             name: Some(config.name.clone()),
             uuid: Some(config.uuid.clone()),
             replay: Vec::new(),
+            now,
         };
         let result = tokio::task::block_in_place(|| {
             Engine::new(&rt, correlate, &hunt.commands, run).execute(events)
@@ -810,7 +812,7 @@ impl Hunter {
         };
         let correlated = match &config.correlate {
             None => None,
-            Some(_) => match self.correlate(hunt, &rows, &window, stop) {
+            Some(_) => match self.correlate(hunt, &rows, &window, now, stop) {
                 Ok(correlated) => Some(correlated),
                 Err(e) => return self.failed(tick, config, Some(window), e.to_string(), now),
             },

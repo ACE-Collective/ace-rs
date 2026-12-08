@@ -812,3 +812,35 @@ fn the_example_script_type_runs_for_its_path() {
         Ok("{\"field\": \"user\", \"count\": 1, \"values\": [\"admin\"]}\n")
     );
 }
+
+/// Prints the `today` it is handed.
+struct Today;
+
+impl crate::correlate::script::Script for Today {
+    fn run(
+        &self,
+        call: &crate::correlate::script::ScriptCall<'_>,
+    ) -> Result<String, crate::correlate::script::ScriptExit> {
+        Ok(call.today.to_string())
+    }
+}
+
+/// A script's `today` is its hunt run's date, not the runtime clock's, which only times the run:
+/// a run given a fixed time sees that day, whatever the clock says.
+#[test]
+fn a_script_s_today_is_its_hunt_run_s_date() {
+    let dir = std::path::Path::new(&echo_path())
+        .parent()
+        .expect("the scripts directory")
+        .to_owned();
+    let path = dir.join("today.py");
+    std::fs::write(&path, "").expect("written");
+    let mut f = Fixture::default();
+    f.types
+        .register_script("hunts/scripts/today.py", "today", Arc::new(Today));
+    // the clock is days past the run, which `exec` makes at 2024-06-01T12:00:00
+    *f.now.lock().expect("clock") = utc("2024-06-09T03:00:00+00:00");
+    let cmd = command(json!({"type": "executable", "path": path.to_string_lossy()}));
+    let result = exec(&f, &cmd, json!({}), "event", &[]);
+    assert_eq!(result.as_deref(), Ok("2024-06-01"));
+}

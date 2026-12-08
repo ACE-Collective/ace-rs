@@ -49,7 +49,7 @@ pub struct ScriptCall<'a> {
     pub files: &'a Staged,
     /// When the command's `timeout` runs out.
     pub deadline: Instant,
-    /// `datetime.date.today()`, from the run's clock.
+    /// `datetime.date.today()`: the hunt run's date ([`super::engine::HuntRun::now`]).
     pub today: NaiveDate,
 }
 
@@ -412,7 +412,7 @@ impl Engine<'_> {
         let budget = timeout.to_std().unwrap_or(Duration::ZERO);
         let started = Instant::now();
         let deadline = started.checked_add(budget).unwrap_or(started);
-        let today = (self.rt.clock)().date_naive();
+        let today = self.hunt_now.date_naive();
         let result = script.run(&ScriptCall {
             argv: &argv,
             stdin: stdin.as_deref(),

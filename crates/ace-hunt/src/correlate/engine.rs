@@ -77,6 +77,8 @@ impl Default for Limits {
 
 /// What a run uses that isn't the hunt's: where its queries go, the custom command types, the
 /// cache, the secrets to scrub from its output and trace, its clock and whether it's to stop.
+/// The clock only times the run against its timeout; the run's own time, the day its scripts
+/// see, is [`HuntRun::now`].
 pub struct Runtime<'a> {
     pub renderer: &'a Renderer,
     pub sources: &'a Sources,
@@ -103,9 +105,15 @@ pub struct HuntRun {
     pub uuid: Option<String>,
     /// Saved query results to replay, the validator's `correlate_results` queries.
     pub replay: Vec<Json>,
+    /// The hunt run's time, which a script sees as today, where the runtime clock only times the
+    /// run: a caller that passes a fixed time, such as a test replaying a recorded run through
+    /// `Hunter::execute`, fixes the day. The validator's `correlate_results` replay passes its
+    /// request's time, so it sees the day it runs on.
+    pub now: DateTime<Utc>,
 }
 
 impl HuntRun {
+    /// A run at `start`, over a zero-width window there.
     pub fn at(start: DateTime<Utc>) -> HuntRun {
         HuntRun {
             start: Time::from(start),
@@ -114,6 +122,7 @@ impl HuntRun {
             name: None,
             uuid: None,
             replay: Vec::new(),
+            now: start,
         }
     }
 }
@@ -161,6 +170,8 @@ pub struct Engine<'a> {
     pub(crate) current_source: Option<String>,
     pub(crate) hunt_name: Option<String>,
     pub(crate) hunt_uuid: Option<String>,
+    /// [`HuntRun::now`].
+    pub(crate) hunt_now: DateTime<Utc>,
     /// The correlate timeout.
     pub timeout: TimeDelta,
     pub(crate) stream_cache: HashMap<String, String>,
@@ -242,6 +253,7 @@ impl<'a> Engine<'a> {
             hunt_source_type: hunt.source_type,
             hunt_name: hunt.name,
             hunt_uuid: hunt.uuid,
+            hunt_now: hunt.now,
             timeout: timespec(&config.timeout).unwrap_or(TimeDelta::minutes(15)),
             stream_cache: HashMap::new(),
             recorder: Recorder::new(&hunt.replay),
