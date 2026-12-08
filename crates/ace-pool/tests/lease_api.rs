@@ -3428,30 +3428,126 @@ async fn pcap_files_adds_what_pcap_analyzer_stored() {
 
 // ---- PLAN.md 7.7: scans ----
 
-/// A core whose test pool runs the JavaScript deobfuscator and its scanner.
+/// Test parser module exercising the two-run `queue.scans` protocol (`Delay::with_scan` ->
+/// `TaskContext::scan`) for the scanner pool and lease API tests below, now that
+/// `JavaScriptDeobfuscationAnalyzer` itself runs through the sandbox tool runner (PLAN.md 8.8).
+struct TestJsScanModule;
+
+impl ace_sdk::Module for TestJsScanModule {
+    const NAME: &'static str = "javascript_deobfuscation";
+    const INPUTS: &'static [ace_results::ObservableKind] = &[ace_results::ObservableKind::File];
+    const SCANNERS: &'static [&'static str] = &[ace_sdk::scanners::JS_DEOBFUSCATOR.name];
+    type Output = ace_results::types::scanners::JavaScriptDeobfuscationAnalysis;
+    type Settings = ace_mod_scanners::js::JsSettings;
+
+    fn init(_: &Self::Settings) -> Result<Self, ace_sdk::ModuleError> {
+        Ok(TestJsScanModule)
+    }
+}
+
+impl ace_sdk::Parser for TestJsScanModule {
+    fn analyze(
+        &self,
+        ctx: &ace_sdk::TaskContext<Self::Settings>,
+    ) -> Result<
+        ace_sdk::Outcome<ace_results::types::scanners::JavaScriptDeobfuscationAnalysis>,
+        ace_sdk::ModuleError,
+    > {
+        use ace_results::types::scanners::JavaScriptDeobfuscationAnalysis;
+        use ace_sdk::scanners::{JS_DEOBFUSCATOR, ScanInput, ScanRequest, ScanState};
+        let file = ctx.input_file()?;
+        let Some(scan) = ctx.scan() else {
+            let input = format!("job/{}", file.name());
+            let req = ScanRequest::new(
+                JS_DEOBFUSCATOR.name,
+                Duration::from_secs(u64::from(ctx.settings().scanner_timeout)),
+            )
+            .arg(format!("{}/{input}", JS_DEOBFUSCATOR.input_dir))
+            .arg(format!("{}/deobfuscated.js", JS_DEOBFUSCATOR.output_dir))
+            .input(ScanInput {
+                name: input,
+                sha256: file.sha256,
+                size: file.size,
+            });
+            let wait = Duration::from_secs(u64::from(ctx.settings().celery_timeout));
+            let delay = ace_sdk::Delay::new(wait, wait + Duration::from_secs(1))
+                .with_state(&serde_json::json!({"waiting": true}))?
+                .with_scan(req);
+            return Ok(ace_sdk::Outcome::Delay(delay));
+        };
+        let mut result =
+            ace_results::ResultEnvelope::new(JavaScriptDeobfuscationAnalysis::default());
+        result.analyzed.add_tag("js");
+        if scan.state == ScanState::TimedOut {
+            let msg = format!(
+                "scanner container timed out after {}s",
+                ctx.settings().scanner_timeout
+            );
+            result.details.exit_code = Some(-1);
+            result.details.stderr = Some(msg.clone());
+            result.error = Some(msg);
+            return Ok(ace_sdk::Outcome::Done(result));
+        }
+        if scan.state != ScanState::Completed {
+            result.error = Some(format!(
+                "js deobfuscator call failed: {}",
+                scan.error.as_deref().unwrap_or(scan.state.as_str())
+            ));
+            return Ok(ace_sdk::Outcome::Done(result));
+        }
+        if let Some(archive) = &scan.output {
+            let out = ace_mod_scanners::read_output(ctx, archive, &|_| false)?;
+            let stdout = ace_mod_scanners::text(&out.stdout);
+            result.details.stdout = Some(stdout.clone());
+            result.details.stderr = Some(ace_mod_scanners::text(&out.stderr));
+            result.details.exit_code = scan.exit_code.map(i64::from);
+            if let Ok(report) = serde_json::from_str::<serde_json::Value>(&stdout) {
+                result.details.event_count = report["event_count"].as_i64().unwrap_or(0);
+                if let Some(trace) = out.at("deobfuscated.js") {
+                    let name = format!("deobfuscated-{}", file.name());
+                    let mut f = trace.file.clone();
+                    f.path =
+                        ace_results::AlertPath::new(&name).map_err(ace_sdk::ModuleError::other)?;
+                    result.details.extracted_files.push(name);
+                    result.files.push(f);
+                }
+                for blob in report["blob_files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                {
+                    if let Some(found) = out.files.iter().rev().find(|f| f.name() == blob) {
+                        let name = format!("{}.{blob}", file.name());
+                        let mut f = found.file.clone();
+                        f.path = ace_results::AlertPath::new(&name)
+                            .map_err(ace_sdk::ModuleError::other)?;
+                        result.details.extracted_files.push(name);
+                        result.files.push(f);
+                    }
+                }
+            }
+        }
+        Ok(ace_sdk::Outcome::Done(result))
+    }
+}
+
+/// A core whose test pool runs the test scanner module and its scanner.
 async fn scans_core(lease: Duration) -> Core {
     Core::start(
-        vec![ace_sdk::Manifest::parser::<
-            ace_mod_scanners::JavaScriptDeobfuscationAnalyzer,
-        >()],
+        vec![ace_sdk::Manifest::parser::<TestJsScanModule>()],
         &["javascript_deobfuscation", "@scan/js-deobfuscator"],
         lease,
     )
     .await
 }
 
-/// The deobfuscator, as a pool runs it.
+/// The test scanner module, as a pool runs it.
 fn js_modules() -> std::sync::Arc<ace_pool::modules::Modules> {
     use ace_pool::modules::{Entry, Modules};
-    std::sync::Arc::new(
-        Modules::new().with_parser(
-            Entry::<ace_mod_scanners::JavaScriptDeobfuscationAnalyzer>::parser(
-                None,
-                &ace_sdk::Secrets::new(),
-            )
-            .expect("builds"),
-        ),
-    )
+    std::sync::Arc::new(Modules::new().with_parser(
+        Entry::<TestJsScanModule>::parser(None, &ace_sdk::Secrets::new()).expect("builds"),
+    ))
 }
 
 /// Leases the root's deobfuscator task and runs it in this process, as a pool would.
@@ -4951,11 +5047,8 @@ async fn queue_js_scan(core: &Core, settings: serde_json::Value) {
         .expect("a task");
     let modules = std::sync::Arc::new(
         Modules::new().with_parser(
-            Entry::<ace_mod_scanners::JavaScriptDeobfuscationAnalyzer>::parser(
-                Some(&settings),
-                &ace_sdk::Secrets::new(),
-            )
-            .expect("builds"),
+            Entry::<TestJsScanModule>::parser(Some(&settings), &ace_sdk::Secrets::new())
+                .expect("builds"),
         ),
     );
     let end = ace_pool::run::run_in_process(

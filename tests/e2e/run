@@ -75,12 +75,13 @@ enabled for detection in tools/ace3/trees/detections.json, added through the det
 holding detection:write, and the tags of tools/ace3/trees/observable_tags.json, with SQL; the site
 tagger's rows are in the overlay.
 
-Then the scanners (PLAN.md 7.7): it builds ace-rs-js-deobfuscator and ace-rs-phishkit from ace3's checkout
-with docker/scanners/build when this host hasn't them, and the stack's scanner pool runs them, phishkit's
-on the e2e profile's internal network, `scanned`. It submits samples/ace-rs/web/phishkit_page.html as an
-email's attachment named phishkit_page.htm, the one extension tests/e2e/site/overlay.yaml lets phishkit render, in correlation mode, and phishkit_analyzer has to render it and javascript_deobfuscation
-run the script html_js_extraction writes out of it, each through a scan the queue held while its task
-waited. Then it submits the page again and dispositions the root while its phishkit scan runs, and the
+Then the scanners (PLAN.md 7.7, 8.8): it builds ace-rs-phishkit from ace3's checkout
+with docker/scanners/build when this host hasn't it, and the stack's scanner pool runs it on the e2e
+profile's internal network, `scanned`, while javascript_deobfuscation runs as a sandbox tool on the
+sandbox pool. It submits samples/ace-rs/web/phishkit_page.html as an email's attachment named
+phishkit_page.htm, the one extension tests/e2e/site/overlay.yaml lets phishkit render, in correlation
+mode, and phishkit_analyzer has to render it through a scan the queue held while javascript_deobfuscation
+runs the script html_js_extraction writes out of it through the sandbox tool runner. Then it submits the page again and dispositions the root while its phishkit scan runs, and the
 pool has to kill the scanner and remove its container; and again, and kills the pool with SIGKILL while
 the scanner runs, and the pool has to remove the container it left when it starts again, while the core
 ends the scan abandoned once its lease runs out and the module says so. ace3's scanner managers, and any
@@ -278,7 +279,7 @@ COMPOSE = ["docker", "compose", "-f", str(COMPOSE_FILE), "--profile", "e2e"]
 SERVICES = ["postgres", "bucket", "ace", "ai", "parsers", "sandbox", "lookups", "scanners", "responder"]
 # PLAN.md 7.7: the page the scanner checks render, and its inline script the deobfuscator runs
 SCANNER_PAGE = ROOT / "samples" / "ace-rs" / "web" / "phishkit_page.html"
-SCANNER_IMAGES = ["ace-rs-js-deobfuscator:latest", "ace-rs-phishkit:latest"]
+SCANNER_IMAGES = ["ace-rs-phishkit:latest"]
 # The analyst the browser test logs in as, and the GUI as the browser reaches it on the stack's network.
 ANALYST = "e2e-analyst"
 ANALYST_PASSWORD = "e2e analyst password, not a secret"
@@ -511,15 +512,15 @@ def check_scanners(failures):
             WHERE r.root_id = '{root}' AND r.module = 'javascript_deobfuscation'"""
     )
     expect(any(row[2] == "0" and row[1] not in ("0", None) for row in deobfuscated),
-           f"javascript_deobfuscation ran the page's script in its scanner: {deobfuscated}")
+           f"javascript_deobfuscation ran the page's script in the sandbox pool: {deobfuscated}")
     trace = sql(
         f"""SELECT f.path FROM analysis.files f WHERE f.root_id = '{root}'
             AND f.path LIKE '%deobfuscated-%'"""
     )
     expect(bool(trace), f"the deobfuscator's trace is a file in the alert: {trace}")
     scans = sql(f"SELECT scanner, state::text FROM queue.scans WHERE root_id = '{root}' ORDER BY id")
-    expect(sorted(scans) == [["js-deobfuscator", "completed"], ["phishkit", "completed"]],
-           f"the root's two scans ran through the queue and completed: {scans}")
+    expect(scans == [["phishkit", "completed"]],
+           f"the root's phishkit scan ran through the queue and completed: {scans}")
     left = scanner_containers(f"ace-rs.scanner.stack={PROJECT}")
     expect(not left, f"no scanner container is left: {left}")
 

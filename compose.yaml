@@ -493,15 +493,16 @@ services:
       start_period: 10s
       retries: 3
 
-  # The scanner pool (PLAN.md 7.7): it runs ace3's phishkit and js-deobfuscator scanner images, which
-  # docker/scanners/build builds as ace-rs-phishkit and ace-rs-js-deobfuscator, for the scans the parser
-  # pool's javascript_deobfuscation and phishkit_analyzer modules ask for. It holds the Docker socket,
-  # which is root on the host, so it parses nothing a scanner writes: it copies inputs in and the output
-  # directory and logs out, as bytes, and the module's next run reads them, contained. Each scanner's
-  # container is a sibling on the host's daemon, labelled ace-rs.scanner.stack=$ACE_RS_STACK, named
-  # <stack>-scan-<id>-<n>, and removed at its end; ace3's reapers select phishkit.* labels and never
-  # see them. js-deobfuscator's has no network; phishkit's is on Docker's default bridge, or the
-  # network ACE_RS_PHISHKIT_NETWORK names, and reaches what that network reaches, the internet included.
+  # The scanner pool (PLAN.md 7.7, 8.8): it runs ace3's phishkit scanner image, which
+  # docker/scanners/build builds as ace-rs-phishkit, for the scans the parser pool's
+  # phishkit_analyzer module asks for (`javascript_deobfuscation` moved into the sandbox pool's
+  # tools in 8.8). It holds the Docker socket, which is root on the host, so it parses nothing a
+  # scanner writes: it copies inputs in and the output directory and logs out, as bytes, and the
+  # module's next run reads them, contained. Each scanner's container is a sibling on the host's
+  # daemon, labelled ace-rs.scanner.stack=$ACE_RS_STACK, named <stack>-scan-<id>-<n>, and removed
+  # at its end; ace3's reapers select phishkit.* labels and never see them. phishkit's container is
+  # on Docker's default bridge, or the network ACE_RS_PHISHKIT_NETWORK names, and reaches what that
+  # network reaches, the internet included.
   scanners:
     build:
       context: .
@@ -520,7 +521,6 @@ services:
       ACE_RS_STACK: ${ACE_RS_STACK:-ace-rs}
       ACE_RS_CONCURRENCY: ${ACE_RS_SCANNERS_CONCURRENCY:-4}
       ACE_RS_PHISHKIT_IMAGE: ${ACE_RS_PHISHKIT_IMAGE:-ace-rs-phishkit:latest}
-      ACE_RS_JS_DEOBFUSCATOR_IMAGE: ${ACE_RS_JS_DEOBFUSCATOR_IMAGE:-ace-rs-js-deobfuscator:latest}
       ACE_RS_PHISHKIT_NETWORK: ${ACE_RS_PHISHKIT_NETWORK:-}
       # the proxy phishkit_analyzer's `proxy: true` sends scans through, as the scanner's --proxy
       # (host:port, user:pass@host:port or a scheme's URL; PLAN.md decision 64); none when unset

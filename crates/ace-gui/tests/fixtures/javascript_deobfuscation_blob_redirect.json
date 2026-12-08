@@ -29,8 +29,8 @@
   "files": [
     {
       "path": "deobfuscated-blob_redirect.js",
-      "sha256": "002e04f4c9fed9deb92d0797d2abc220b7bbbce7d9d09a6e8998f213a83b300e",
-      "size": 719,
+      "sha256": "034cbca90adb587ba22a9e163284598cc997e0aad621f7ae0aaab5fb7d6e5e9a",
+      "size": 659,
       "role": "script.javascript",
       "yara_meta": [
         "type=script.javascript"

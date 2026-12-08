@@ -1,12 +1,9 @@
-//! PLAN.md 7.7: the two scanner modules against ace3's reference dumps
-//! (`tools/ace3/dumps/make-dumps javascript_deobfuscation phishkit_analyzer`). ace3's modules were
-//! answered, in place of their Celery managers, with the output directories in
-//! `tools/ace3/dumps/fixtures/scanners/`, which `tools/ace3/dumps/scanner-fixtures` made by running the
-//! scanner images as the managers run them. Here each module's first run asks for its scan, which is
-//! checked against what ace3's asked its manager for, and its second run reads the same directory, as
-//! the scanner pool would bring it back: Docker's tar of the output directory and the two log
-//! streams, with the exit code beside them. Every difference is listed in differences.md, next to
-//! this file.
+//! PLAN.md 7.7 and 8.8: the two scanner modules against ace3's reference dumps
+//! (`tools/ace3/dumps/make-dumps javascript_deobfuscation phishkit_analyzer`).
+//! `javascript_deobfuscation` runs `node /opt/js-deobfuscator/harness.js` directly through the
+//! sandbox tool runner (8.8), and `phishkit_analyzer` asks the scanner pool for a scan and reads
+//! the output archive on its next run (answered here with `tools/ace3/dumps/fixtures/scanners/`).
+//! Every difference is listed in `differences.md` and `phishkit_differences.md`, next to this file.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -15,9 +12,9 @@ use std::time::Duration;
 use ace_mod_scanners::{JavaScriptDeobfuscationAnalyzer, PhishkitAnalyzer};
 use ace_results::ObservableKind;
 use ace_results::types::file_type::TypeFacts;
+use ace_sdk::Outcome;
 use ace_sdk::scanners::{Scan, ScanState};
 use ace_sdk::tree::{TreeObservable, TreePath, TreeView};
-use ace_sdk::{Delay, Outcome};
 use ace_testkit::Harness;
 use ace_testkit::reference::{Dump, ListedDifferences, diff, normal_form};
 use serde_json::{Value, json};
@@ -134,20 +131,6 @@ fn phishkit_case(dump: &Dump) -> &'static str {
 
 // ---- javascript_deobfuscation ----
 
-/// The fixture each JS dump's scan answered with, and the state the scan ended in.
-fn js_case(dump: &Dump) -> (Option<&'static str>, ScanState) {
-    match dump.short_name().rsplit('/').next().unwrap_or_default() {
-        "dropper.js" | "dropper.js.tagged" => (Some("dropper"), ScanState::Completed),
-        "broken.js" => (Some("broken"), ScanState::Completed),
-        "blob_redirect.js" => (Some("blob_redirect"), ScanState::Completed),
-        "runtime_error.js" => (Some("runtime_error"), ScanState::Completed),
-        "scripts.html.inline_0" => (Some("scripts_inline"), ScanState::Completed),
-        // Celery's `result.get` ran out of time: here the task's delay ran out with the scan pending
-        "dropper.js.celery_timeout" => (None, ScanState::Pending),
-        _ => (None, ScanState::Completed),
-    }
-}
-
 /// The script a JS dump analyzed, as the harness makes it.
 fn js_input(
     harness: &Harness<JavaScriptDeobfuscationAnalyzer>,
@@ -231,10 +214,16 @@ fn js_tree(dump: &Dump, path: &str) -> Option<TreeView> {
 #[test]
 fn javascript_deobfuscation_matches_the_reference_dumps_or_lists_each_difference() {
     let mut compared = Vec::new();
+    let mut skipped = Vec::new();
     let dumps = Dump::all("javascript_deobfuscation").expect("the dumps read");
     assert_eq!(dumps.len(), 9);
     for dump in dumps {
-        let work = tempfile::tempdir().expect("a directory");
+        // PLAN.md 8.8: js-deobfuscator now runs synchronously through the sandbox tool runner, so
+        // there is no Celery manager or Celery timeout; tool timeout is tested directly below.
+        if dump.short_name().ends_with("dropper.js.celery_timeout") {
+            skipped.push(dump.short_name().to_owned());
+            continue;
+        }
         let path = dump.value["input"]["observable"]["file_path"]
             .as_str()
             .expect("a path")
@@ -244,42 +233,8 @@ fn javascript_deobfuscation_matches_the_reference_dumps_or_lists_each_difference
             harness = harness.tree(tree);
         }
         let observable = js_input(&harness, &dump);
-        let first = harness
-            .run_parser(observable.clone())
-            .unwrap_or_else(|e| panic!("{}: {e}", dump.name));
-        let request = &dump.value["scanner_request"];
-        let Outcome::Delay(delay) = &first else {
-            // ace3's module turned it away before it asked for anything
-            assert!(request.is_null(), "{}: {first:?}", dump.name);
-            compared.push((
-                dump.short_name().to_owned(),
-                diff(
-                    &dump.normal_form("JavaScriptDeobfuscationAnalysis"),
-                    &normal_form(&first),
-                ),
-            ));
-            continue;
-        };
-        check_js_request(&harness, &dump, delay, request);
-        let (case, state) = js_case(&dump);
-        let scan = match case {
-            Some(case) => scan_of(&fixtures().join("js").join(case), "", state, work.path()),
-            None => Scan {
-                id: 1,
-                scanner: "js-deobfuscator".to_owned(),
-                state,
-                exit_code: None,
-                error: None,
-                output: None,
-                proxied: None,
-            },
-        };
-        let harness = harness.scan(scan);
         let outcome = harness
-            .rerun_parser(
-                observable,
-                harness.after_delay(delay, 1, Duration::from_secs(5)),
-            )
+            .run_parser(observable)
             .unwrap_or_else(|e| panic!("{}: {e}", dump.name));
         match dump.short_name().rsplit('/').next().unwrap_or_default() {
             "blob_redirect.js" => {
@@ -307,51 +262,38 @@ fn javascript_deobfuscation_matches_the_reference_dumps_or_lists_each_difference
             ),
         ));
     }
-    if let Err(report) = listed("differences.md").check(&compared, &[]) {
+    if let Err(report) = listed("differences.md").check(&compared, &skipped) {
         panic!("{report}");
     }
 }
 
-/// The scan the first run asked for is what ace3's asked its manager for: the script under its own
-/// name, its DOM snapshot beside it when it has one, and the scanner's timeout.
-fn check_js_request(
-    harness: &Harness<JavaScriptDeobfuscationAnalyzer>,
-    dump: &Dump,
-    delay: &Delay,
-    request: &Value,
-) {
-    let scan = delay.scan.as_ref().expect("a scan");
-    assert_eq!(scan.scanner, "js-deobfuscator");
-    assert_eq!(
-        u64::from(scan.timeout_seconds),
-        request["scanner_timeout"].as_u64().expect("a timeout")
+#[test]
+fn javascript_deobfuscation_reports_tool_timeout() {
+    let harness =
+        Harness::<JavaScriptDeobfuscationAnalyzer>::with_settings(json!({"scanner_timeout": 1}))
+            .expect("harness");
+    let observable = harness
+        .file_bytes("spin.js", b"for(;;) {}", &[])
+        .expect("spin.js");
+    let Outcome::Done(result) = harness.run_parser(observable).expect("runs") else {
+        panic!("expected Done result on timeout");
+    };
+    assert_eq!(result.details.exit_code, Some(-1));
+    assert!(
+        result
+            .details
+            .stderr
+            .as_deref()
+            .unwrap_or("")
+            .contains("timed out"),
+        "{:?}",
+        result.details.stderr
     );
-    assert_eq!(
-        delay.run_after.as_secs(),
-        request["timeout"].as_u64().expect("a timeout")
+    assert!(
+        result.error.as_deref().unwrap_or("").contains("timed out"),
+        "{:?}",
+        result.error
     );
-    let file_name = request["file_name"].as_str().expect("a name");
-    let script = &scan.inputs[0];
-    assert_eq!(
-        script.name.rsplit_once('/').map(|(_, n)| n),
-        Some(file_name)
-    );
-    assert_eq!(
-        scan.args[0],
-        format!("/js-deobfuscator/input/{}", script.name),
-        "{}",
-        dump.name
-    );
-    match &request["dom_snapshot"] {
-        Value::Null => assert_eq!(scan.inputs.len(), 1, "{}", dump.name),
-        snapshot => {
-            let sidecar = &scan.inputs[1];
-            assert_eq!(sidecar.name, format!("{}.dom.json", script.name));
-            let bytes = std::fs::read(harness.stored(&sidecar.sha256)).expect("the snapshot");
-            let written: Value = serde_json::from_slice(&bytes).expect("JSON");
-            assert_eq!(&written, snapshot, "{}", dump.name);
-        }
-    }
 }
 
 // ---- phishkit_analyzer ----
@@ -722,10 +664,20 @@ fn a_script_only_file_type_tags_is_deobfuscated_under_any_name() {
     let observable = harness
         .file_bytes(path, script, &["type=script.javascript"])
         .expect("the script");
-    let first = harness.run_parser(observable).expect("runs");
+    let outcome = harness.run_parser(observable).expect("runs");
+    let Outcome::Done(result) = outcome else {
+        panic!("it deobfuscates the script: {outcome:?}");
+    };
+    assert_eq!(result.details.exit_code, Some(0));
+    assert_eq!(result.files.len(), 1);
+    assert_eq!(
+        result.files[0].path.as_str(),
+        "sandbox/1/extracted_scripts/deobfuscated-0123456789abcdef0123456789abcdef01234567.bin"
+    );
+    let trace = harness.read_output(&result.files[0]).expect("the trace");
     assert!(
-        matches!(first, Outcome::Delay(_)),
-        "it asks for a scan of the script: {first:?}"
+        String::from_utf8_lossy(&trace)
+            .contains("window.location = \"https://evil.example.com/x\";")
     );
 
     // a file no module tagged and that isn't named .js is still left alone

@@ -108,6 +108,12 @@ It's GPL-3 (`unautoit/LICENSE`). Nothing in ace-rs links it: `docker/ace-rs/Dock
 
 To update: copy ace3's `third_party/unautoit` over `unautoit/` again (from git, `git show`, so line endings are as stored), change the commit above, and rebuild both images; `crates/ace-pool/tests/containment.rs`'s `unautoit_lists_and_extracts_under_the_runner` and `crates/ace-mod-sandbox/tests/reference.rs` check it still runs as ace3's.
 
+## js-deobfuscator
+
+`js-deobfuscator/` is ace3's `js_deobfuscator/harness.js` and `js_deobfuscator/package.json` at ace3 `6f0db92e`, byte for byte as git stores them (SHA-256 `0ae39391769342321bf59ef7b88c61b56d69fc77efc4c22b8dc314a844df9741` and `4f69017b2c9a6b27f69c6d18cb782f565973561a547c1af344f73a50364ff973`). In PLAN.md 8.8 (0007, *Where things run*), `js-deobfuscator` moved from a Docker scanner container to a sandbox pool tool so it runs with no network and no Docker socket. Both `docker/dev/Dockerfile` and `docker/ace-rs/Dockerfile` install Node 26 and `webcrack` (`npm install --ignore-scripts --omit=dev`, matching ace3's `Dockerfile.js_deobfuscator`) into `/opt/js-deobfuscator`. Its licence is Apache-2.0 (ace3's own).
+
+To update: copy `js_deobfuscator/harness.js` and `js_deobfuscator/package.json` from ace3 via `git show`, update the commit and hashes above, rebuild the dev and sandbox images, and run `crates/ace-mod-scanners/tests/reference.rs` and `crates/ace-pool/tests/containment.rs`.
+
 ## The search index's embedding model (not in this repository)
 
 `sentence-transformers/all-MiniLM-L6-v2` is the model ace3's alert search embeds with (`search.embedding_model`), and ace-rs's does too (PLAN.md 7.11, `crates/ace-search/src/model.rs`), so the two are compared on the same vectors. Its weights are 91 MB, so they aren't in git. The images fetch three files when they are built, from the model's own repository on Hugging Face at commit `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, each with `ADD --checksum` (the `search-model` stage of `docker/ace-rs/Dockerfile` and `docker/dev/Dockerfile`):

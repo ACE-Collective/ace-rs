@@ -225,7 +225,24 @@ pub const SANDBOX_TOOLS: &[ToolSpec] = &[
         file_size_bytes: WIRESHARK_FILE_SIZE_LIMIT,
         ..ToolSpec::new("capinfos", "/usr/bin/capinfos")
     },
+    // PLAN.md 8.8 (0007 *Where things run*): ace3's js-deobfuscator (Node 26 + webcrack +
+    // harness.js) run as a sandbox tool with no network rather than a Docker scanner container.
+    // `OPENSSL_CONF=/dev/null` keeps Node's bundled OpenSSL from failing on a Landlock-refused
+    // `/etc/ssl/openssl.cnf` open at startup.
+    ToolSpec {
+        args: &[JS_DEOBFUSCATOR_HARNESS],
+        reads: &[
+            "/opt/js-deobfuscator",
+            "/sys/devices/system/cpu",
+            "/proc/self",
+        ],
+        env: &[("OPENSSL_CONF", "/dev/null")],
+        ..ToolSpec::new("js-deobfuscator", "/usr/local/bin/node")
+    },
 ];
+
+/// Where the sandbox image keeps ace3's js-deobfuscator harness (PLAN.md 8.8).
+pub const JS_DEOBFUSCATOR_HARNESS: &str = "/opt/js-deobfuscator/harness.js";
 
 /// Where tshark and capinfos look for a home and personal configuration: nowhere that exists.
 pub const NO_HOME: &str = "/nonexistent/ace-rs-tool-home";

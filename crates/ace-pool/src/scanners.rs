@@ -22,17 +22,24 @@
 //! than `SWEEP_GRACE` ago, which a pool whose container was recreated, with a new host name, leaves.
 //! The core ends the scans such a pool held as abandoned when their leases expire (`ace_core::scans`).
 
+#[cfg(feature = "docker-scanners")]
 pub mod docker;
+pub mod local;
 
+use std::future::Future;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(feature = "docker-scanners")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ace_sdk::scanners::{
     LeasedScan, OUTPUT_ARCHIVE, STDERR, STDOUT, ScanEnd, ScanOutcome, ScanOutputRecord,
     ScannerNetwork, ScannerSpec,
 };
+#[cfg(feature = "docker-scanners")]
 use serde_json::json;
 use sha2::Digest;
 use tokio::sync::Semaphore;
@@ -41,7 +48,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::client::{ClientError, LeaseClient};
+#[cfg(feature = "docker-scanners")]
 use docker::{Docker, DockerError};
+pub use local::LocalProcessBackend;
 
 /// The labels a scan's container carries.
 pub const LABEL_STACK: &str = "ace-rs.scanner.stack";
@@ -152,24 +161,99 @@ impl ScannerPoolConfig {
         ace_sdk::scanners::find(&self.specs, name)
     }
 
+    #[cfg(feature = "docker-scanners")]
     fn image(&self, name: &str) -> &str {
         lookup(&self.images, name)
     }
 
+    #[cfg(feature = "docker-scanners")]
     fn network(&self, name: &str) -> &str {
         lookup(&self.networks, name)
     }
 
     /// The labels that select this stack's containers, and this host's.
+    #[cfg(feature = "docker-scanners")]
     fn stack_label(&self) -> String {
         format!("{LABEL_STACK}={}", self.stack)
     }
 
+    #[cfg(feature = "docker-scanners")]
     fn host_label(&self) -> String {
         format!("{LABEL_HOST}={}", self.host)
     }
 }
 
+/// Errors produced by a [`ScanBackend`] execution.
+#[derive(Debug, thiserror::Error)]
+pub enum BackendError {
+    #[cfg(feature = "docker-scanners")]
+    #[error(transparent)]
+    Docker(#[from] DockerError),
+    #[error("{what} is past {limit} bytes")]
+    TooLarge { what: String, limit: u64 },
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Refused(String),
+}
+
+/// The output of one [`ScanBackend::execute`] run.
+#[derive(Debug, Clone)]
+pub struct ScanExecution {
+    pub outcome: ScanOutcome,
+    /// Tar of the scanner's output directory (rooted at `output/`), when output should be uploaded.
+    pub output_tar: Option<PathBuf>,
+    /// Docker-framed stdout log file, paired with `output_tar`.
+    pub stdout: Option<PathBuf>,
+    /// Docker-framed stderr log file, paired with `output_tar`.
+    pub stderr: Option<PathBuf>,
+    /// Image or version identifier for `Cache::scanners`.
+    pub image_id: Option<String>,
+}
+
+/// Pluggable execution backend for running a leased scan (PLAN.md 8.8, 0007 *Where things run*).
+///
+/// - [`DockerBackend`] (feature `docker-scanners`, default for Compose until 8.11): runs each scan
+///   in a fresh sibling container over the host Docker socket.
+/// - [`LocalProcessBackend`] (always available, zero Docker dependency): runs the scanner directly
+///   as a child process inside a single-task Lambda microVM or Fargate task.
+/// - Open for a future Fargate task-per-scan backend (`ecs:RunTask`) if staging measurements show
+///   phishkit scans exceeding Lambda's 30-minute limit.
+pub trait ScanBackend: Send + Sync {
+    /// Optional parent directory for per-scan working directories (e.g. `/tmp` on Lambda).
+    fn work_parent(&self) -> Option<&Path> {
+        None
+    }
+
+    /// Runs once when a long-running [`ScannerPool`] starts (e.g. reaping orphaned containers).
+    fn on_start<'a>(&'a self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
+
+    /// Runs periodically every [`SWEEP`] in a long-running [`ScannerPool`].
+    fn on_sweep<'a>(&'a self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
+
+    /// Called unconditionally after a scan's temporary `work` directory has been dropped.
+    fn after_scan_work_dropped(&self, _scan_id: i64) {}
+
+    /// Executes `scan` using inputs already downloaded to `fetched`, writing any output tar and
+    /// log files into `work`.
+    #[allow(clippy::too_many_arguments)]
+    fn execute<'a>(
+        &'a self,
+        spec: &'a ScannerSpec,
+        scan: &'a LeasedScan,
+        fetched: &'a [(&'a str, PathBuf)],
+        proxy_arg: Option<(&'static str, &'a str)>,
+        work: &'a Path,
+        cancelled: &'a CancellationToken,
+        stop: &'a CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<ScanExecution, BackendError>> + Send + 'a>>;
+}
+
+#[cfg(feature = "docker-scanners")]
 fn lookup<'a>(pairs: &'a [(String, String)], name: &str) -> &'a str {
     pairs
         .iter()
@@ -184,64 +268,166 @@ pub struct ScannerStats {
     pub errors: u64,
 }
 
-/// A scanner pool: its lease client, Docker and its config.
-pub struct ScannerPool {
-    client: LeaseClient,
+/// Docker-socket [`ScanBackend`] used by the Compose stack until PLAN.md 8.11 retires it.
+#[cfg(feature = "docker-scanners")]
+#[derive(Clone)]
+pub struct DockerBackend {
     docker: Docker,
     config: Arc<ScannerPoolConfig>,
 }
 
+#[cfg(feature = "docker-scanners")]
+impl DockerBackend {
+    pub fn new(config: Arc<ScannerPoolConfig>) -> Self {
+        Self {
+            docker: Docker::new(&config.socket),
+            config,
+        }
+    }
+
+    pub fn docker(&self) -> &Docker {
+        &self.docker
+    }
+}
+
+#[cfg(feature = "docker-scanners")]
+impl ScanBackend for DockerBackend {
+    fn on_start<'a>(&'a self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            match reap_own(&self.docker, &self.config).await {
+                Ok(0) => {}
+                Ok(n) => tracing::warn!(removed = n, "removed scanner containers left by a crash"),
+                Err(e) => tracing::error!("couldn't look for containers a crash left: {e}"),
+            }
+            for spec in &self.config.specs {
+                let image = self.config.image(spec.name);
+                match self.docker.image_id(image).await {
+                    Ok(Some(id)) => tracing::info!(scanner = spec.name, image, id, "scanner image"),
+                    Ok(None) => tracing::error!(
+                        scanner = spec.name,
+                        image,
+                        "the daemon doesn't have the scanner's image; its scans will fail"
+                    ),
+                    Err(e) => tracing::error!(scanner = spec.name, "inspecting the image: {e}"),
+                }
+            }
+        })
+    }
+
+    fn on_sweep<'a>(&'a self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            if let Err(e) = sweep(&self.docker, &self.config).await {
+                tracing::warn!("the sweep failed: {e}");
+            }
+        })
+    }
+
+    fn execute<'a>(
+        &'a self,
+        spec: &'a ScannerSpec,
+        scan: &'a LeasedScan,
+        fetched: &'a [(&'a str, PathBuf)],
+        _proxy_arg: Option<(&'static str, &'a str)>,
+        work: &'a Path,
+        cancelled: &'a CancellationToken,
+        stop: &'a CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<ScanExecution, BackendError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut container: Option<String> = None;
+            let result = run_docker_container(
+                &self.docker,
+                &self.config,
+                spec,
+                scan,
+                fetched,
+                work,
+                cancelled,
+                stop,
+                &mut container,
+            )
+            .await;
+            if let Some(id) = &container
+                && let Err(e) = self.docker.remove(id).await
+            {
+                tracing::error!(container = %id, "removing the scan's container failed: {e}");
+            }
+            result
+        })
+    }
+}
+
+/// A scanner pool: its lease client, execution backend and config.
+pub struct ScannerPool {
+    client: LeaseClient,
+    backend: Arc<dyn ScanBackend>,
+    #[cfg(feature = "docker-scanners")]
+    docker: Option<Docker>,
+    config: Arc<ScannerPoolConfig>,
+}
+
 impl ScannerPool {
+    /// Creates a scanner pool backed by the Compose stack's Docker socket (`DockerBackend`).
+    #[cfg(feature = "docker-scanners")]
     pub fn new(client: LeaseClient, config: ScannerPoolConfig) -> Self {
+        let config = Arc::new(config);
+        let backend = DockerBackend::new(config.clone());
+        let docker = backend.docker().clone();
         ScannerPool {
             client,
-            docker: Docker::new(&config.socket),
+            backend: Arc::new(backend),
+            docker: Some(docker),
+            config,
+        }
+    }
+
+    /// Creates a scanner pool with a custom [`ScanBackend`] (such as [`LocalProcessBackend`] in
+    /// AWS builds or a future Fargate task-per-scan backend, PLAN.md 8.8).
+    pub fn with_backend(
+        client: LeaseClient,
+        config: ScannerPoolConfig,
+        backend: Arc<dyn ScanBackend>,
+    ) -> Self {
+        ScannerPool {
+            client,
+            backend,
+            #[cfg(feature = "docker-scanners")]
+            docker: None,
             config: Arc::new(config),
         }
     }
 
     /// Removes every container this host left (`reap_own`).
+    #[cfg(feature = "docker-scanners")]
     pub async fn reap_own(&self) -> Result<usize, DockerError> {
-        reap_own(&self.docker, &self.config).await
+        match &self.docker {
+            Some(docker) => reap_own(docker, &self.config).await,
+            None => Ok(0),
+        }
     }
 
     /// Removes this stack's containers past their deadline (`sweep`).
+    #[cfg(feature = "docker-scanners")]
     pub async fn sweep(&self) -> Result<usize, DockerError> {
-        sweep(&self.docker, &self.config).await
+        match &self.docker {
+            Some(docker) => sweep(docker, &self.config).await,
+            None => Ok(0),
+        }
     }
 
     /// Leases and runs scans, `concurrency` at once, until `stop` fires. Each scan that's running
-    /// then is killed and ended as failed, and its container removed.
+    /// then is killed and ended as failed.
     pub async fn run(self, stop: CancellationToken) -> ScannerStats {
         let mut stats = ScannerStats::default();
-        match self.reap_own().await {
-            Ok(0) => {}
-            Ok(n) => tracing::warn!(removed = n, "removed scanner containers left by a crash"),
-            Err(e) => tracing::error!("couldn't look for containers a crash left: {e}"),
-        }
-        for spec in &self.config.specs {
-            let image = self.config.image(spec.name);
-            match self.docker.image_id(image).await {
-                Ok(Some(id)) => tracing::info!(scanner = spec.name, image, id, "scanner image"),
-                Ok(None) => tracing::error!(
-                    scanner = spec.name,
-                    image,
-                    "the daemon doesn't have the scanner's image; its scans will fail"
-                ),
-                Err(e) => tracing::error!(scanner = spec.name, "inspecting the image: {e}"),
-            }
-        }
+        self.backend.on_start().await;
         let sweeper = {
-            let (docker, config, stop) = (self.docker.clone(), self.config.clone(), stop.clone());
+            let (backend, stop) = (self.backend.clone(), stop.clone());
             tokio::spawn(async move {
                 loop {
                     tokio::select! {
                         () = stop.cancelled() => return,
                         () = tokio::time::sleep(SWEEP) => {}
                     }
-                    if let Err(e) = sweep(&docker, &config).await {
-                        tracing::warn!("the sweep failed: {e}");
-                    }
+                    backend.on_sweep().await;
                 }
             })
         };
@@ -264,16 +450,17 @@ impl ScannerPool {
             }
             match leased {
                 Ok(Some(scan)) => {
-                    let (client, docker, config, stop) = (
+                    let (client, backend, config, stop) = (
                         self.client.clone(),
-                        self.docker.clone(),
+                        self.backend.clone(),
                         self.config.clone(),
                         stop.clone(),
                     );
                     let span = tracing::info_span!("scan", scan = scan.id, scanner = %scan.scanner);
                     running.spawn(
                         async move {
-                            let ended = run_scan(&client, &docker, &config, scan, &stop).await;
+                            let ended =
+                                run_one_scan(&client, backend.as_ref(), &config, scan, &stop).await;
                             drop(permit);
                             ended
                         }
@@ -300,6 +487,7 @@ impl ScannerPool {
 
 /// Removes every container `config`'s host left in its stack, as a crash of the pool leaves them:
 /// none of this host's scans can be running, since the pool has only just started.
+#[cfg(feature = "docker-scanners")]
 pub async fn reap_own(docker: &Docker, config: &ScannerPoolConfig) -> Result<usize, DockerError> {
     let labels = [config.stack_label(), config.host_label()];
     let left = docker.list(&labels).await?;
@@ -316,6 +504,7 @@ pub async fn reap_own(docker: &Docker, config: &ScannerPoolConfig) -> Result<usi
 
 /// Removes the stack's containers whose deadline passed more than `SWEEP_GRACE` and their stop's
 /// grace ago, whichever pool started them.
+#[cfg(feature = "docker-scanners")]
 pub async fn sweep(docker: &Docker, config: &ScannerPoolConfig) -> Result<usize, DockerError> {
     let now = epoch_seconds(SystemTime::now());
     let mut removed = 0;
@@ -355,6 +544,7 @@ fn count(stats: &mut ScannerStats, done: Result<Result<(), ClientError>, tokio::
     }
 }
 
+#[cfg(feature = "docker-scanners")]
 fn epoch_seconds(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -362,6 +552,7 @@ fn epoch_seconds(time: SystemTime) -> u64 {
 }
 
 /// Why a scan's container stopped running.
+#[cfg(feature = "docker-scanners")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stopped {
     Exited(i64),
@@ -412,10 +603,12 @@ impl Drop for ScanLease {
     }
 }
 
-/// Runs one leased scan and ends it, removing its container whatever happens.
-async fn run_scan(
+/// Runs one leased scan through `backend`, packs and uploads its output archive, ends the scan,
+/// and cleans up its temporary directory (used by both [`ScannerPool`] and single-task Lambda
+/// invocations, PLAN.md 8.8).
+pub async fn run_one_scan(
     client: &LeaseClient,
-    docker: &Docker,
+    backend: &dyn ScanBackend,
     config: &ScannerPoolConfig,
     scan: LeasedScan,
     stop: &CancellationToken,
@@ -425,25 +618,30 @@ async fn run_scan(
         let end = failed(format!("this pool has no scanner {:?}", scan.scanner));
         return client.end_scan(scan.id, &end).await;
     };
-    let work = tempfile::Builder::new().prefix("ace-rs-scan-").tempdir()?;
-    let mut container: Option<String> = None;
-    let ended = run_container(
+    let work = match backend.work_parent() {
+        Some(parent) => {
+            std::fs::create_dir_all(parent)?;
+            tempfile::Builder::new()
+                .prefix("ace-rs-scan-")
+                .tempdir_in(parent)?
+        }
+        None => tempfile::Builder::new().prefix("ace-rs-scan-").tempdir()?,
+    };
+    let scan_id = scan.id;
+    let ended = run_via_backend(
         client,
-        docker,
+        backend,
         config,
         &spec,
         &scan,
         work.path(),
         &lease.token,
         stop,
-        &mut container,
     )
     .await;
-    if let Some(id) = &container
-        && let Err(e) = docker.remove(id).await
-    {
-        tracing::error!(container = %id, "removing the scan's container failed: {e}");
-    }
+    drop(work);
+    backend.after_scan_work_dropped(scan_id);
+
     let end = match ended {
         Ok(end) => end,
         Err(e) => failed(e),
@@ -469,7 +667,7 @@ fn failed(error: impl std::fmt::Display) -> ScanEnd {
         },
         output: None,
         image_id: None,
-        // a scan that failed before its container ran went nowhere
+        // a scan that failed before its scanner ran went nowhere
         proxied: None,
     }
 }
@@ -478,7 +676,7 @@ fn failed(error: impl std::fmt::Display) -> ScanEnd {
 #[derive(Debug, thiserror::Error)]
 enum RunError {
     #[error(transparent)]
-    Docker(#[from] DockerError),
+    Backend(#[from] BackendError),
     #[error(transparent)]
     Client(#[from] ClientError),
     #[error(transparent)]
@@ -487,19 +685,16 @@ enum RunError {
     Refused(String),
 }
 
-/// Creates, fills, starts and waits for the scan's container, and brings back its output. The
-/// container's id goes in `container` as soon as there is one, for the caller to remove.
 #[allow(clippy::too_many_arguments)]
-async fn run_container(
+async fn run_via_backend(
     client: &LeaseClient,
-    docker: &Docker,
+    backend: &dyn ScanBackend,
     config: &ScannerPoolConfig,
     spec: &ScannerSpec,
     scan: &LeasedScan,
     work: &Path,
     cancelled: &CancellationToken,
     stop: &CancellationToken,
-    container: &mut Option<String>,
 ) -> Result<ScanEnd, RunError> {
     let total: u64 = scan.inputs.iter().map(|i| i.size).sum();
     if total > MAX_INPUT_BYTES {
@@ -515,7 +710,55 @@ async fn run_container(
         client.download(&input.download, &path).await?;
         fetched.push((input.name.as_str(), path));
     }
-    let archive = input_archive(spec, &fetched)?;
+    let proxy_arg = scan.proxy.then(|| config.proxy(spec)).flatten();
+    let execution = backend
+        .execute(spec, scan, &fetched, proxy_arg, work, cancelled, stop)
+        .await?;
+
+    let output = match (execution.output_tar, execution.stdout, execution.stderr) {
+        (Some(output_tar), Some(stdout), Some(stderr)) => {
+            let packed = work.join("scan.tar");
+            let record = pack(
+                &packed,
+                &[
+                    (OUTPUT_ARCHIVE, &output_tar),
+                    (STDOUT, &stdout),
+                    (STDERR, &stderr),
+                ],
+            )?;
+            let url = client
+                .scan_upload_url(scan.id, &record.sha256, record.size)
+                .await?;
+            client.upload(&url, &packed).await?;
+            Some(record)
+        }
+        _ => None,
+    };
+
+    Ok(ScanEnd {
+        outcome: execution.outcome,
+        output,
+        image_id: execution.image_id,
+        proxied: config.proxied(spec, scan),
+    })
+}
+
+/// Creates, fills, starts and waits for the scan's Docker container, and brings back its output.
+/// The container's id goes in `container` as soon as there is one, for the caller to remove.
+#[cfg(feature = "docker-scanners")]
+#[allow(clippy::too_many_arguments)]
+async fn run_docker_container(
+    docker: &Docker,
+    config: &ScannerPoolConfig,
+    spec: &ScannerSpec,
+    scan: &LeasedScan,
+    fetched: &[(&str, PathBuf)],
+    work: &Path,
+    cancelled: &CancellationToken,
+    stop: &CancellationToken,
+    container: &mut Option<String>,
+) -> Result<ScanExecution, BackendError> {
+    let archive = input_archive(spec, fetched)?;
 
     let deadline_at = SystemTime::now() + Duration::from_secs_f64(scan.deadline_seconds.max(0.0));
     let body = create_body(config, spec, scan, epoch_seconds(deadline_at));
@@ -552,16 +795,17 @@ async fn run_container(
     let outcome = match stopped {
         Stopped::Cancelled => {
             docker.kill(&id).await?;
-            return Ok(ScanEnd {
+            return Ok(ScanExecution {
                 outcome: ScanOutcome::Cancelled,
-                output: None,
+                output_tar: None,
+                stdout: None,
+                stderr: None,
                 image_id,
-                proxied: config.proxied(spec, scan),
             });
         }
         Stopped::Shutdown => {
             docker.kill(&id).await?;
-            return Err(RunError::Refused(
+            return Err(BackendError::Refused(
                 "the scanner pool stopped while it ran".to_owned(),
             ));
         }
@@ -588,28 +832,17 @@ async fn run_container(
         .logs(&id, "stderr", &stderr, limit.saturating_sub(used))
         .await?;
     tracing::info!(bytes = used, "copied the scan's output out");
-    let packed = work.join("scan.tar");
-    let record = pack(
-        &packed,
-        &[
-            (OUTPUT_ARCHIVE, &output),
-            (STDOUT, &stdout),
-            (STDERR, &stderr),
-        ],
-    )?;
-    let url = client
-        .scan_upload_url(scan.id, &record.sha256, record.size)
-        .await?;
-    client.upload(&url, &packed).await?;
-    Ok(ScanEnd {
+    Ok(ScanExecution {
         outcome,
-        output: Some(record),
+        output_tar: Some(output),
+        stdout: Some(stdout),
+        stderr: Some(stderr),
         image_id,
-        proxied: config.proxied(spec, scan),
     })
 }
 
 /// A number for the container's name that two pools of one stack won't both pick for one scan.
+#[cfg(feature = "docker-scanners")]
 fn rand_suffix(scan: i64) -> u32 {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -621,6 +854,7 @@ fn rand_suffix(scan: i64) -> u32 {
 /// The container's definition: the spec's image, command and limits, the request's arguments, and
 /// the labels a reaper selects by. Nothing in it comes from a file: the arguments are the module's,
 /// which the core checked, and go to the scanner as argv, not through a shell.
+#[cfg(feature = "docker-scanners")]
 fn create_body(
     config: &ScannerPoolConfig,
     spec: &ScannerSpec,
@@ -670,7 +904,8 @@ fn create_body(
 
 /// The tar copied in at `/`: the spec's input and output directories, each input under the input
 /// directory at its checked name, and the output directory empty and writable by any user.
-fn input_archive(spec: &ScannerSpec, inputs: &[(&str, PathBuf)]) -> Result<Vec<u8>, RunError> {
+#[cfg(feature = "docker-scanners")]
+fn input_archive(spec: &ScannerSpec, inputs: &[(&str, PathBuf)]) -> Result<Vec<u8>, BackendError> {
     let mut builder = tar::Builder::new(Vec::new());
     let mut dirs: Vec<String> = Vec::new();
     let mut add_dir =
@@ -700,7 +935,7 @@ fn input_archive(spec: &ScannerSpec, inputs: &[(&str, PathBuf)]) -> Result<Vec<u
     add_dir(&mut builder, spec.output_dir, 0o777)?;
     for (name, path) in inputs {
         if !ace_sdk::scanners::is_input_name(name) {
-            return Err(RunError::Refused(format!("the input name {name:?}")));
+            return Err(BackendError::Refused(format!("the input name {name:?}")));
         }
         let full = format!("{}/{name}", spec.input_dir.trim_matches('/'));
         if let Some((parent, _)) = full.rsplit_once('/') {
@@ -790,6 +1025,7 @@ mod tests {
 
     /// PLAN.md decision 64: the pool adds its proxy as phishkit's `--proxy` only for a scan that asks
     /// for it, and reports it without its credentials; a scanner with no proxy setting never gets one.
+    #[cfg(feature = "docker-scanners")]
     #[test]
     fn a_scan_that_asks_goes_through_the_pool_s_proxy() {
         let config = ScannerPoolConfig::new(
@@ -832,6 +1068,7 @@ mod tests {
 
     /// PLAN.md 7.7: js-deobfuscator's container has no network, phishkit's has the memory and CPU
     /// limits ace3 gives it and the default network, and each is labelled as this stack's and host's.
+    #[cfg(feature = "docker-scanners")]
     #[test]
     fn containers_get_their_specs_limits_and_labels() {
         let specs = [JS_DEOBFUSCATOR, PHISHKIT];
@@ -887,6 +1124,7 @@ mod tests {
         assert_eq!(js["HostConfig"]["NetworkMode"], "none");
     }
 
+    #[cfg(feature = "docker-scanners")]
     #[test]
     fn inputs_go_under_the_input_directory_and_the_output_directory_is_made() {
         let dir = tempfile::tempdir().expect("a directory");

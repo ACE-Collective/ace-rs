@@ -5,6 +5,7 @@
 //! checks.
 
 mod async_pool;
+mod aws_scanners;
 mod common;
 mod containment;
 mod hung_tasks;

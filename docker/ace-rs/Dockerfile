@@ -91,6 +91,19 @@ RUN dotnet tool install --tool-path /opt/dotnet ilspycmd --version 11.0.0.9375 \
     && chmod +x /opt/de4dotEx/de4dot \
     && rm -rf /usr/src/de4dotEx /root/.nuget
 
+# js-deobfuscator (PLAN.md 8.8): Node 26 with webcrack and ace3's harness.js, run as a sandbox pool
+# tool with no network rather than a Docker scanner container. --ignore-scripts skips isolated-vm's
+# native build; harness.js supplies node:vm instead, matching ace3's Dockerfile.js_deobfuscator.
+# docker/dev/Dockerfile and docker/ace-rs/Dockerfile have this same stage.
+FROM node:26-trixie-slim AS js-deobfuscator
+RUN mkdir -p /opt/js-deobfuscator
+COPY vendor/js-deobfuscator/package.json /opt/js-deobfuscator/package.json
+RUN cd /opt/js-deobfuscator \
+    && npm install --ignore-scripts --omit=dev \
+    && npm cache clean --force
+COPY vendor/js-deobfuscator/harness.js /opt/js-deobfuscator/harness.js
+RUN chmod -R a+rX /opt/js-deobfuscator
+
 # The search index's embedding model (PLAN.md 7.11): sentence-transformers/all-MiniLM-L6-v2, the model
 # ace3's search uses, from its repository on Hugging Face at one commit, each file pinned by hash
 # (vendor/README.md says what it is and its licence). `ace_search::model` checks the same hashes when
@@ -266,6 +279,9 @@ RUN echo "wireshark-common wireshark-common/install-setuid boolean false" | debc
         tshark=4.4.19-0+deb13u1 wireshark-common=4.4.19-0+deb13u1 libwireshark18=4.4.19-0+deb13u1 \
         libwiretap15=4.4.19-0+deb13u1 libwsutil16=4.4.19-0+deb13u1 libwireshark-data=4.4.19-0+deb13u1 \
     && rm -rf /var/lib/apt/lists/*
+# PLAN.md 8.8: Node 26 and js-deobfuscator in the sandbox pool's tools.
+COPY --from=js-deobfuscator /usr/local/bin/node /usr/local/bin/node
+COPY --from=js-deobfuscator /opt/js-deobfuscator /opt/js-deobfuscator
 COPY --from=binaries /out/ace-sandbox /usr/local/bin/ace-sandbox
 CMD ["ace-sandbox"]
 

@@ -914,16 +914,47 @@ pub fn scanner_main(pool: &ScannerPool) -> ExitCode {
     );
     config.socket = PathBuf::from(var("ACE_RS_DOCKER_SOCKET", "/var/run/docker.sock"));
     config.concurrency = number("ACE_RS_CONCURRENCY", 4);
+    let scanner_pool = build_scanner_pool(client, config);
     with_runtime(async move {
         let stop = stop_on_signal();
         let beating = tokio::spawn(heartbeat(health_file(), stop.clone()));
-        let stats = ace_pool::scanners::ScannerPool::new(client, config)
-            .run(stop)
-            .await;
+        let stats = scanner_pool.run(stop).await;
         tracing::info!(scans = stats.scans, errors = stats.errors, "stopped");
         join_all(vec![("heartbeat", beating)]).await;
         ExitCode::SUCCESS
     })
+}
+
+/// Builds a [`ace_pool::scanners::ScannerPool`] using the Docker backend in Compose builds
+/// (unless `ACE_RS_SCANNER_BACKEND=local`), or [`ace_pool::scanners::LocalProcessBackend`] in
+/// Docker-free AWS builds (PLAN.md 8.8).
+fn build_scanner_pool(
+    client: LeaseClient,
+    config: ace_pool::scanners::ScannerPoolConfig,
+) -> ace_pool::scanners::ScannerPool {
+    #[cfg(feature = "docker-scanners")]
+    {
+        if std::env::var("ACE_RS_SCANNER_BACKEND")
+            .ok()
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("local"))
+        {
+            return ace_pool::scanners::ScannerPool::with_backend(
+                client,
+                config,
+                Arc::new(ace_pool::scanners::LocalProcessBackend::from_env()),
+            );
+        }
+        ace_pool::scanners::ScannerPool::new(client, config)
+    }
+    #[cfg(not(feature = "docker-scanners"))]
+    {
+        ace_pool::scanners::ScannerPool::with_backend(
+            client,
+            config,
+            Arc::new(ace_pool::scanners::LocalProcessBackend::from_env()),
+        )
+    }
 }
 
 #[cfg(test)]

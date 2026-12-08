@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+# Compose stack's Docker-socket scanner runner (PLAN.md 8.8); disabled in AWS builds.
+default = ["docker-scanners"]
+docker-scanners = ["ace-app/docker-scanners"]
 # The SVS build: `ace yara replay` also reports the slowest rules (ace-app's svs feature).
 # `cargo tree -e features -i yara-x -p ace --features svs` shows rules-profiling.
 svs = ["ace-app/svs"]
@@ -36,7 +39,7 @@ name = "ace-scanners"
 path = "src/bin/ace-scanners.rs"
 
 [dependencies]
-ace-app = { path = "../ace-app" }
+ace-app = { path = "../ace-app", default-features = false }
 ace-hunt = { path = "../ace-hunt" }
 ace-mod-archive = { path = "../ace-mod-archive" }
 ace-mod-brocess = { path = "../ace-mod-brocess" }

@@ -1447,6 +1447,133 @@ mod runner {
         );
     }
 
+    // ---- PLAN.md 8.8: js-deobfuscator as a sandbox tool ----
+
+    /// Node 26 running ace3's vendored `js-deobfuscator` harness under the sandbox runner:
+    /// webcrack + VM trace + blob extraction + `.dom.json` sidecar all work under Landlock and
+    /// seccomp (with zero network) as both root and unprivileged `nobody`, matching an uncontained
+    /// run.
+    #[tokio::test]
+    async fn js_deobfuscator_runs_under_the_runner() {
+        let dirs = Dirs::new();
+        let script = dirs.task().join("blob_redirect.js");
+        fs::copy(samples().join("ace-rs/js/blob_redirect.js"), &script).unwrap();
+        let input = script.to_str().unwrap();
+        let js_exec = exec(
+            &dirs,
+            "js-deobfuscator",
+            &[input, "deobfuscated.js"],
+            &["blob_redirect.js"],
+        );
+        let ran = run(&js_exec, LONG, Some((&Keep::Tree, &dirs.kept()))).await;
+        assert_eq!(ran.status, ToolStatus::Exited(0));
+        let (plain_ran, plain_dir) = plain("js-deobfuscator", &[input, "deobfuscated.js"]);
+        assert!(
+            plain_ran.status.success(),
+            "plain stderr: {}",
+            String::from_utf8_lossy(&plain_ran.stderr)
+        );
+        assert_eq!(ran.stdout, plain_ran.stdout);
+        let kept = ran.kept.expect("kept files");
+        for name in ["deobfuscated.js", "blob_0.html"] {
+            assert_eq!(
+                fs::read(&kept[name]).unwrap(),
+                fs::read(plain_dir.path().join(name)).unwrap(),
+                "{name}"
+            );
+        }
+
+        // Script with a `.dom.json` sidecar staged beside it, run as unprivileged `nobody`.
+        let dirs = Dirs::new();
+        let script = dirs.task().join("inline.js");
+        fs::write(
+            &script,
+            "var el = document.getElementById('cfg'); window.location = el.getAttribute('data-u');\n",
+        )
+        .unwrap();
+        fs::write(
+            dirs.task().join("inline.js.dom.json"),
+            r##"{"elements":[{"tag":"div","id":"cfg","attrs":{"data-u":"https://evil.example/a"}}]}"##,
+        )
+        .unwrap();
+        let dom_exec = exec(
+            &dirs,
+            "js-deobfuscator",
+            &[script.to_str().unwrap(), "deobfuscated.js"],
+            &["inline.js", "inline.js.dom.json"],
+        );
+        let ran = run_as_nobody(&dirs, &dom_exec).await;
+        assert_eq!(ran.status, ToolStatus::Exited(0));
+        let report: serde_json::Value = serde_json::from_slice(&ran.stdout).expect("json report");
+        assert_eq!(report["status"], "ok", "{report}");
+        assert_eq!(report["dom_snapshot"], true, "{report}");
+    }
+
+    /// PLAN.md 8.8: `execute_keeping_lambda` runs `js-deobfuscator` without Landlock, `prctl` or
+    /// `seccomp` (matching AWS Lambda's sandbox function), collects its outputs identically, and
+    /// stops an infinite-loop script at its timeout.
+    #[tokio::test]
+    async fn js_deobfuscator_runs_under_lambda_tool_runner() {
+        let dirs = Dirs::new();
+        let script = dirs.task().join("blob_redirect.js");
+        fs::copy(samples().join("ace-rs/js/blob_redirect.js"), &script).unwrap();
+        let input = script.to_str().unwrap();
+        let js_exec = exec(
+            &dirs,
+            "js-deobfuscator",
+            &[input, "deobfuscated.js"],
+            &["blob_redirect.js"],
+        );
+        let keeping = Keeping {
+            keep: &Keep::Tree,
+            staged: &[],
+            into: &dirs.kept(),
+            when_stopped: false,
+        };
+        let ran = ace_pool::tools::execute_keeping_lambda(
+            None,
+            &js_exec,
+            LONG,
+            Some(keeping),
+            &CpuTally::default(),
+        )
+        .await
+        .expect("lambda tool runner executes");
+        assert_eq!(ran.status, ToolStatus::Exited(0));
+        let (plain_ran, plain_dir) = plain("js-deobfuscator", &[input, "deobfuscated.js"]);
+        assert!(plain_ran.status.success());
+        assert_eq!(ran.stdout, plain_ran.stdout);
+        let kept = ran.kept.expect("kept files");
+        for name in ["deobfuscated.js", "blob_0.html"] {
+            assert_eq!(
+                fs::read(&kept[name]).unwrap(),
+                fs::read(plain_dir.path().join(name)).unwrap(),
+                "{name}"
+            );
+        }
+
+        // Timeout stops an infinite-loop script and reaps its process group.
+        let dirs = Dirs::new();
+        let spin = dirs.task().join("spin.js");
+        fs::write(&spin, "for(;;) {}\n").unwrap();
+        let spin_exec = exec(
+            &dirs,
+            "js-deobfuscator",
+            &[spin.to_str().unwrap(), "deobfuscated.js"],
+            &["spin.js"],
+        );
+        let ran = ace_pool::tools::execute_keeping_lambda(
+            None,
+            &spin_exec,
+            Duration::from_secs(1),
+            None,
+            &CpuTally::default(),
+        )
+        .await
+        .expect("lambda tool runner times out cleanly");
+        assert_eq!(ran.status, ToolStatus::Stopped(ToolStop::Timeout));
+    }
+
     /// docs/measurements/sandbox-runner.md: what the runner adds to a tool's run, the test task doing
     /// nothing, contained through the runner and plain, 21 runs each.
     #[tokio::test]

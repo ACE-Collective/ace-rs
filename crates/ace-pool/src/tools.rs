@@ -90,7 +90,7 @@ use ace_sdk::tools::{
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::containment::{ToolProfile, contain_tool};
+use crate::containment::{ContainmentMode, ToolProfile, contain_tool};
 use crate::reap::{CpuTally, OwnedChild};
 
 /// The task process's descriptor for its supervisor's tools, and a `tool` process's for its
@@ -677,6 +677,8 @@ pub struct ToolHost {
     pub deadline: Instant,
     /// The CPU of the task's runs, added up for its end (PLAN.md 3.6).
     pub cpu: CpuTally,
+    /// Landlock + seccomp on Compose hosts, or rlimits + process-group kill on Lambda (PLAN.md 8.8).
+    pub containment: ContainmentMode,
 }
 
 impl ToolHost {
@@ -824,16 +826,23 @@ impl ToolHost {
             into: &outputs,
             when_stopped: run.keep_stopped,
         };
-        let ran = execute_keeping(
-            &self.program,
-            &self.args,
-            self.user,
-            &exec,
-            timeout,
-            Some(keeping),
-            &self.cpu,
-        )
-        .await;
+        let ran = match self.containment {
+            ContainmentMode::Full => {
+                execute_keeping(
+                    &self.program,
+                    &self.args,
+                    self.user,
+                    &exec,
+                    timeout,
+                    Some(keeping),
+                    &self.cpu,
+                )
+                .await
+            }
+            ContainmentMode::Lambda => {
+                execute_keeping_lambda(self.user, &exec, timeout, Some(keeping), &self.cpu).await
+            }
+        };
         if let Err(e) = fs::remove_dir_all(&workdir) {
             tracing::warn!("removing a tool's working directory: {e}");
         }
@@ -1063,6 +1072,177 @@ pub async fn execute_keeping(
         kept,
         memory_used: memory_used.filter(|_| status == ToolStatus::Stopped(ToolStop::Memory)),
     })
+}
+
+/// Runs `exec`'s tool directly without Landlock, `prctl` or `seccomp` for AWS Lambda's sandbox
+/// function (PLAN.md 8.8, 0007 *Containment*): isolates the tool in its own process group
+/// (`setpgid(0, 0)`), applies `RLIMIT_CPU`, `RLIMIT_FSIZE`, `RLIMIT_NOFILE` and `RLIMIT_CORE = 0`,
+/// enforces the same timeout, output and memory caps, and SIGKILLs the whole process group when
+/// stopped.
+pub async fn execute_keeping_lambda(
+    user: Option<(u32, u32)>,
+    exec: &ToolExec,
+    timeout: Duration,
+    keep: Option<Keeping<'_>>,
+    cpu: &CpuTally,
+) -> Result<Ran, String> {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = std::process::Command::new(&exec.program);
+    command
+        .args(exec.argv.iter().skip(1))
+        .env_clear()
+        .envs(exec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .current_dir(&exec.workdir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some((uid, gid)) = user {
+        command.uid(uid);
+        command.gid(gid);
+    }
+    let cpu_seconds = exec.cpu_seconds;
+    let file_size_bytes = exec.file_size_bytes;
+    let open_files = exec.open_files;
+    // SAFETY: setpgid and setrlimit are async-signal-safe and touch no Rust heap state.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            for (resource, cur, max) in [
+                (libc::RLIMIT_CPU, cpu_seconds, cpu_seconds.saturating_add(1)),
+                (libc::RLIMIT_FSIZE, file_size_bytes, file_size_bytes),
+                (libc::RLIMIT_NOFILE, open_files, open_files),
+                (libc::RLIMIT_CORE, 0, 0),
+            ] {
+                let limit = libc::rlimit {
+                    rlim_cur: cur,
+                    rlim_max: max,
+                };
+                if libc::setrlimit(resource, &limit) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let mut spawned = command
+        .spawn()
+        .map_err(|e| format!("starting {}: {e}", exec.program.display()))?;
+    let mut child = OwnedChild::new(&spawned)
+        .map_err(|e| e.to_string())?
+        .counted_in(cpu);
+    let pid = child.pid();
+    let (Some(stdout), Some(stderr)) = (spawned.stdout.take(), spawned.stderr.take()) else {
+        return Err("the tool process has no pipes".to_owned());
+    };
+    let pipe = |e: io::Error| format!("the tool's pipes: {e}");
+    let stdout = tokio::process::ChildStdout::from_std(stdout).map_err(pipe)?;
+    let stderr = tokio::process::ChildStderr::from_std(stderr).map_err(pipe)?;
+
+    let over = Arc::new(AtomicBool::new(false));
+    let out = tokio::spawn(read_capped(stdout, over.clone()));
+    let err = tokio::spawn(read_capped(stderr, over.clone()));
+    let killed_for_output = {
+        let over = over.clone();
+        async move {
+            while !over.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    let over_memory = async move {
+        let mut poll = tokio::time::interval(MEMORY_POLL);
+        loop {
+            poll.tick().await;
+            match memory_used(pid) {
+                Ok(used) if used > exec.memory_bytes => return used,
+                Ok(_) => {}
+                Err(e) => tracing::debug!("reading a tool's memory: {e}"),
+            }
+        }
+    };
+    enum Ended {
+        Exited(std::process::ExitStatus),
+        Timeout,
+        Output,
+        Memory(u64),
+    }
+    let ended = tokio::select! {
+        reaped = child.wait() => Ended::Exited(reaped.map_err(|e| e.to_string())?.status),
+        () = tokio::time::sleep(timeout) => {
+            kill_group_and_reap(pid, &mut child).await?;
+            Ended::Timeout
+        }
+        () = killed_for_output => {
+            kill_group_and_reap(pid, &mut child).await?;
+            Ended::Output
+        }
+        used = over_memory => {
+            kill_group_and_reap(pid, &mut child).await?;
+            Ended::Memory(used)
+        }
+    };
+    // Ensure any lingering helper processes in the tool's process group are terminated even if
+    // the leader exited normally before its children finished.
+    kill_process_group(pid);
+    let stdout = out.await.map_err(|e| e.to_string())?;
+    let stderr = err.await.map_err(|e| e.to_string())?;
+    let memory_used = match ended {
+        Ended::Memory(used) => {
+            tracing::warn!(
+                tool = %exec.program.display(), memory_used = used, memory_limit = exec.memory_bytes,
+                "stopped {}: it used {used} bytes of memory, more than its limit of {} bytes",
+                exec.program.display(), exec.memory_bytes
+            );
+            Some(used)
+        }
+        _ => None,
+    };
+    let status = match ended {
+        Ended::Timeout => ToolStatus::Stopped(ToolStop::Timeout),
+        Ended::Output => ToolStatus::Stopped(ToolStop::Output),
+        Ended::Memory(_) => ToolStatus::Stopped(ToolStop::Memory),
+        Ended::Exited(_) if over.load(Ordering::Relaxed) => ToolStatus::Stopped(ToolStop::Output),
+        Ended::Exited(status) => match (status.code(), status.signal()) {
+            (Some(code), _) => ToolStatus::Exited(code),
+            (None, Some(libc::SIGXFSZ)) => ToolStatus::Stopped(ToolStop::FileSize),
+            (None, Some(signal)) => ToolStatus::Signaled(signal),
+            (None, None) => ToolStatus::Exited(-1),
+        },
+    };
+    let kept = match keep {
+        None => None,
+        Some(keeping) if matches!(status, ToolStatus::Stopped(_)) && !keeping.when_stopped => None,
+        Some(keeping) => Some(
+            collect_outputs(&exec.workdir, keeping.keep, keeping.staged, keeping.into)
+                .map_err(|e| format!("keeping its outputs: {e}"))?,
+        ),
+    };
+    Ok(Ran {
+        status,
+        stdout,
+        stderr,
+        kept,
+        memory_used: memory_used.filter(|_| status == ToolStatus::Stopped(ToolStop::Memory)),
+    })
+}
+
+fn kill_process_group(pid: libc::pid_t) {
+    // SAFETY: kill(-pid, SIGKILL) targets the process group created via setpgid(0, 0).
+    let rc = unsafe { libc::kill(-pid, libc::SIGKILL) };
+    if rc != 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::ESRCH) {
+            tracing::debug!(pid, "killing tool process group: {err}");
+        }
+    }
+}
+
+async fn kill_group_and_reap(pid: libc::pid_t, child: &mut OwnedChild) -> Result<(), String> {
+    kill_process_group(pid);
+    kill_and_reap(child).await
 }
 
 /// The bytes of memory process `pid` uses: its resident anonymous and shared memory and its
@@ -1605,6 +1785,7 @@ mod tests {
             args: Vec::new(),
             deadline: Instant::now(),
             cpu: CpuTally::default(),
+            containment: ContainmentMode::Full,
         };
         assert_eq!(
             host.task_path(Path::new("/tmp/task/input")).unwrap(),

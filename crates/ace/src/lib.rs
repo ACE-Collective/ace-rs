@@ -70,7 +70,6 @@ pub fn parser_pool() -> ParserPool {
         .module::<ace_mod_pcap::PcapFiles>()
         .module::<ace_mod_pcap::TlsKeylogAnalyzer>()
         .module::<ace_mod_tag::SiteTagger>()
-        .module::<ace_mod_scanners::JavaScriptDeobfuscationAnalyzer>()
         .module::<ace_mod_scanners::PhishkitAnalyzer>()
         .yara_rulesets::<ace_mod_yara::YaraScanner>(
             ace_mod_yara::check_ruleset,
@@ -104,14 +103,13 @@ pub fn sandbox_pool() -> ParserPool {
         .module::<ace_mod_sandbox::Cve202130657Analyzer>()
         .module::<ace_mod_pcap::PcapAnalyzer>()
         .module::<ace_mod_pcap::PcapTlsDecryptor>()
+        .module::<ace_mod_scanners::JavaScriptDeobfuscationAnalyzer>()
 }
 
-/// The scanner pool (PLAN.md 7.7): ace3's js-deobfuscator and phishkit images, which the parser pool's
-/// javascript_deobfuscation and phishkit_analyzer modules send their scans to.
+/// The scanner pool (PLAN.md 7.7, 8.8): ace3's phishkit scanner, which the parser pool's
+/// phishkit_analyzer module sends its scans to (`js-deobfuscator` moved to the sandbox pool in 8.8).
 pub fn scanner_pool() -> ScannerPool {
-    ScannerPool::new("scanners")
-        .scanner(ace_sdk::scanners::JS_DEOBFUSCATOR)
-        .scanner(ace_sdk::scanners::PHISHKIT)
+    ScannerPool::new("scanners").scanner(ace_sdk::scanners::PHISHKIT)
 }
 
 /// The network pool: the RDAP, DNS, snort signature, conversation frequency, email logger, email

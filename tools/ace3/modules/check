@@ -493,9 +493,12 @@ def check_tools(doc, rows, found, failures):
     for name in sorted(set(found) - set(listed)):
         failures.append(f"7.3: {name} starts a process and has no row: {found[name]['process']}")
     for name in sorted(set(listed) - set(found)):
-        if not listed[name] <= {"scanner", "none"}:
+        # A module whose ace3 side talks to a remote scanner service (e.g. javascript_deobfuscation
+        # via Celery) runs no subprocess in ace3 itself, yet runs in the sandbox runner or scanner
+        # pool in ace-rs.
+        if not listed[name] <= {"scanner", "runner", "none"}:
             failures.append(f"7.3: {name} has a row, the scan finds no process, and its decision "
-                            "isn't scanner or none")
+                            "isn't scanner, runner or none")
     for name in sorted(set(by_tool) - set(listed)):
         failures.append(f"7.3: a Tools row names {name}, which has no row")
     for name in sorted(set(rows) - set(listed)):

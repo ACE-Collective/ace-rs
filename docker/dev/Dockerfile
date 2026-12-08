@@ -107,6 +107,19 @@ RUN mkdir /model && cd /model \
        | sha256sum --check --strict - \
     && chmod 755 /model && chmod 644 /model/*
 
+# js-deobfuscator (PLAN.md 8.8): Node 26 with webcrack and ace3's harness.js, run as a sandbox pool
+# tool with no network rather than a Docker scanner container. --ignore-scripts skips isolated-vm's
+# native build; harness.js supplies node:vm instead, matching ace3's Dockerfile.js_deobfuscator.
+# docker/dev/Dockerfile and docker/ace-rs/Dockerfile have this same stage.
+FROM node:26-trixie-slim AS js-deobfuscator
+RUN mkdir -p /opt/js-deobfuscator
+COPY --from=vendor js-deobfuscator/package.json /opt/js-deobfuscator/package.json
+RUN cd /opt/js-deobfuscator \
+    && npm install --ignore-scripts --omit=dev \
+    && npm cache clean --force
+COPY --from=vendor js-deobfuscator/harness.js /opt/js-deobfuscator/harness.js
+RUN chmod -R a+rX /opt/js-deobfuscator
+
 FROM rust:1.99.1-trixie AS dev-common
 
 # clang drives the link so it can hand it to mold.
@@ -233,6 +246,9 @@ ENV ACE_RS_SEARCH_MODEL=/usr/local/share/ace-rs/search-model/all-MiniLM-L6-v2
 RUN rustup component add llvm-tools \
     && cargo install --locked cargo-llvm-cov@0.6.16 cargo-nextest@0.9.85 \
     && rm -rf /usr/local/cargo/registry /usr/local/cargo/git
+# PLAN.md 8.8: Node 26 and js-deobfuscator in the sandbox tools, at the end so earlier layers stay cached.
+COPY --from=js-deobfuscator /usr/local/bin/node /usr/local/bin/node
+COPY --from=js-deobfuscator /opt/js-deobfuscator /opt/js-deobfuscator
 
 # OpenCV's hardware layer differs by architecture, as the wheel's does: KleidiCV and carotene
 # (tegra_hal) on arm64, Intel's IPP on amd64. So OPENCV_LINK_LIBS, which names every static library

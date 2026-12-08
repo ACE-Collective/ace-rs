@@ -10,6 +10,10 @@ publish.workspace = true
 autotests = false
 
 [features]
+# Compose stack's Docker-socket scanner runner (retired in PLAN.md 8.11). AWS Lambda builds disable
+# default features so no Docker socket or hyper client is compiled in (PLAN.md 8.8).
+default = ["docker-scanners"]
+docker-scanners = ["dep:bytes", "dep:http-body-util", "dep:hyper", "dep:hyper-util"]
 # The test pool binary and its modules, for this crate's tests.
 test-pools = ["dep:ace-mod-archive", "dep:ace-mod-brocess", "dep:ace-mod-email", "dep:ace-mod-emailtree", "dep:ace-mod-encrypted", "dep:ace-mod-files", "dep:ace-mod-html", "dep:ace-mod-msoffice", "dep:ace-mod-office", "dep:ace-mod-oletools", "dep:ace-mod-pcap", "dep:ace-mod-pdf", "dep:ace-mod-sandbox", "dep:ace-mod-scripts", "dep:ace-mod-urls", "dep:ace-mod-values", "dep:ace-mod-xlm", "dep:ace-mod-yara", "dep:schemars"]
 
@@ -43,11 +47,12 @@ ace-store = { path = "../ace-store" }
 aws-sdk-secretsmanager = { version = "1.130.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 # Inline parser task inputs delivered via SQS (PLAN.md 8.7).
 base64 = "0.22.1"
-# The scanner pool's Docker client (PLAN.md 7.7): HTTP/1.1 over the daemon's Unix socket.
-bytes = "1.12.1"
-http-body-util = "0.1.5"
-hyper = { version = "1.12.0", features = ["client", "http1"] }
-hyper-util = { version = "0.1.21", features = ["tokio"] }
+# The scanner pool's Docker client (PLAN.md 7.7, optional for AWS builds in 8.8): HTTP/1.1 over
+# the daemon's Unix socket.
+bytes = { version = "1.12.1", optional = true }
+http-body-util = { version = "0.1.5", optional = true }
+hyper = { version = "1.12.0", features = ["client", "http1"], optional = true }
+hyper-util = { version = "0.1.21", features = ["tokio"], optional = true }
 # A scan's input and output archives (PLAN.md 7.7).
 tar = { version = "0.4", default-features = false }
 # The Landlock maintainers' own bindings.

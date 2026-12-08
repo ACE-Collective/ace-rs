@@ -450,6 +450,7 @@ async fn run_task_in_dir(
                 args: config.tool_args.clone(),
                 deadline: std::time::Instant::now() + deadline,
                 cpu: tool_cpu.clone(),
+                containment: config.containment,
             };
             let socket = tokio::net::UnixStream::from_std(ours)?;
             let serving = tokio::spawn(async move { host.serve(socket).await });

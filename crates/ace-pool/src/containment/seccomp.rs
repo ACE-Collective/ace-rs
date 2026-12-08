@@ -38,11 +38,11 @@ struct Arch {
 struct ToolCalls {
     clone: u32,
     clone3: u32,
+    io_uring_setup: u32,
     execve: u32,
     execveat: u32,
     socket: u32,
-    /// The calls that start a process, which kill it: `fork` and `vfork` where they exist, and
-    /// `io_uring_setup`, whose worker threads would make calls the filter doesn't see.
+    /// The calls that start a process, which kill it: `fork` and `vfork` where they exist.
     process: &'static [(&'static str, u32)],
 }
 
@@ -63,10 +63,11 @@ const X86_64: Arch = Arch {
     tool: ToolCalls {
         clone: 56,
         clone3: 435,
+        io_uring_setup: 425,
         execve: 59,
         execveat: 322,
         socket: 41,
-        process: &[("fork", 57), ("vfork", 58), ("io_uring_setup", 425)],
+        process: &[("fork", 57), ("vfork", 58)],
     },
 };
 
@@ -86,10 +87,11 @@ const AARCH64: Arch = Arch {
     tool: ToolCalls {
         clone: 220,
         clone3: 435,
+        io_uring_setup: 425,
         execve: 221,
         execveat: 281,
         socket: 198,
-        process: &[("io_uring_setup", 425)],
+        process: &[],
     },
 };
 
@@ -167,7 +169,9 @@ const THREAD_FLAGS: u32 = (libc::CLONE_THREAD | libc::CLONE_VM) as u32;
 ///   architectures, and the kernel ignores the high ones.
 /// - `clone3` fails with ENOSYS: its flags are in memory seccomp can't read. glibc then falls back to
 ///   `clone`, for a thread and for a process.
-/// - `fork`, `vfork` and `io_uring_setup` kill it.
+/// - `io_uring_setup` fails with ENOSYS: no ring can be created (so its worker threads can't bypass
+///   the filter), and runtimes that probe it at startup (Node 26's libuv) fall back to epoll.
+/// - `fork` and `vfork` kill it.
 /// - `execve` and `execveat` go to the supervisor, which lets the first through (the runner's own
 ///   exec of the tool) and kills the tool at any other.
 /// - `socket` fails with EACCES for every family but `AF_UNIX`: a tool has no network, and Landlock
@@ -184,6 +188,7 @@ fn tool_program(arch: &Arch) -> Vec<sock_filter> {
     }
     code.jump_if(calls.clone, "clone");
     code.jump_if(calls.clone3, "enosys");
+    code.jump_if(calls.io_uring_setup, "enosys");
     code.jump_if(calls.execve, "notify");
     code.jump_if(calls.execveat, "notify");
     code.jump_if(calls.socket, "socket");
@@ -474,6 +479,10 @@ mod tests {
             run(calls.clone3, 0),
             SECCOMP_RET_ERRNO | libc::ENOSYS as u32
         );
+        assert_eq!(
+            run(calls.io_uring_setup, 0),
+            SECCOMP_RET_ERRNO | libc::ENOSYS as u32
+        );
         for number in [calls.execve, calls.execveat] {
             assert_eq!(run(number, 0), SECCOMP_RET_USER_NOTIF);
         }
@@ -522,6 +531,7 @@ mod tests {
         let calls = &NATIVE.tool;
         assert_eq!(i64::from(calls.clone), libc::SYS_clone);
         assert_eq!(i64::from(calls.clone3), libc::SYS_clone3);
+        assert_eq!(i64::from(calls.io_uring_setup), libc::SYS_io_uring_setup);
         assert_eq!(i64::from(calls.execve), libc::SYS_execve);
         assert_eq!(i64::from(calls.execveat), libc::SYS_execveat);
         assert_eq!(i64::from(calls.socket), libc::SYS_socket);

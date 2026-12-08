@@ -1,21 +1,19 @@
-//! PLAN.md 7.7's modules: ports of ace3's clients of its two scanner services, which send a file or a
-//! URL through a scanner image and add what comes back. `javascript_deobfuscation` runs a script in
-//! js-deobfuscator's node sandbox with no network, and `phishkit_analyzer` loads a URL or renders a
-//! file in phishkit's Chrome.
+//! PLAN.md 7.7 and 8.8: ports of ace3's two scanner modules.
 //!
-//! The services keep their code: the images are ace3's (`docker/scanners/build`). What changes is how
-//! a module reaches them. ace3's modules send a Celery task to a manager container, which runs the
-//! scanner through the host's Docker socket and parses some of its output; here the module's first run
-//! delays its task with a scan (`ace_sdk::scanners`), the scanner pool runs it, and the module's next
-//! run reads the output archive, contained, which ace3's managers did with the Docker socket in hand.
-//! What the managers added to the output (`std.out`, `std.err`, `exit.code`, the deobfuscator's
-//! `report.json` and phishkit's `proxy.json`) the modules make here from the scan, as the managers
-//! did.
+//! `javascript_deobfuscation` runs ace3's vendored `js-deobfuscator` harness in Node through the
+//! sandbox pool's tool runner (`ace_sdk::tools::SANDBOX_TOOLS`) with no network and no Docker
+//! socket, completing in a single task run (PLAN.md 8.8).
 //!
-//! Both run on the parser pool, and both read the root's tree: the deobfuscator for the DOM snapshot
-//! of the document a script ran in, which `html_js_extraction` and `har_extraction` keep in their
-//! results, and phishkit for the root's analysis mode, since it renders files only in correlation
-//! mode.
+//! `phishkit_analyzer` loads a URL or renders a file in phishkit's Chrome. Its first run delays
+//! its task with a scan (`ace_sdk::scanners`), the scanner pool runs it (either via Docker in the
+//! Compose stack or as a local child process inside a dedicated Lambda function in the AWS build),
+//! and the module's next run reads the output archive, contained. What ace3's manager added to the
+//! output (`std.out`, `std.err`, `exit.code`, `proxy.json`) the module makes here from the scan.
+//!
+//! `javascript_deobfuscation` runs on the sandbox pool and `phishkit_analyzer` runs on the parser
+//! pool. Both read the root's tree: the deobfuscator for the DOM snapshot of the document a script
+//! ran in, which `html_js_extraction` and `har_extraction` keep in their results, and phishkit for
+//! the root's analysis mode, since it renders files only in correlation mode.
 
 pub mod js;
 pub mod mimetypes;
