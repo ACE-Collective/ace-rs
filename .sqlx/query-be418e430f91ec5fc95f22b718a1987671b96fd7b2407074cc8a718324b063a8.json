@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT module FROM queue.tasks\n           WHERE state = 'delayed'\n             AND sqs_sent_at IS NULL\n             AND run_after > now()\n             AND run_after <= now() + make_interval(secs => $1)\n           ORDER BY run_after, id\n           LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "module",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "module"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "be418e430f91ec5fc95f22b718a1987671b96fd7b2407074cc8a718324b063a8"
+}

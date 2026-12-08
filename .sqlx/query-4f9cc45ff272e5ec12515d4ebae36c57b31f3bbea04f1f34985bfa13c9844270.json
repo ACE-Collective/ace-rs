@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO collection.collector_state (collector, key, state, updated_at)\n             VALUES ($1, $2, $3, now())\n             ON CONFLICT (collector, key)\n             DO UPDATE SET state = EXCLUDED.state, updated_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4f9cc45ff272e5ec12515d4ebae36c57b31f3bbea04f1f34985bfa13c9844270"
+}

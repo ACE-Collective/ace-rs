@@ -688,6 +688,15 @@ pub fn configure(
     Ok(configured)
 }
 
+/// Summary of one [`Scheduler::tick_once`] invocation (PLAN.md 8.10).
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TickReport {
+    pub claimed: Vec<String>,
+    pub finished: Vec<String>,
+    pub delays: scheduler::ReleasedDelays,
+    pub errors: Vec<String>,
+}
+
 /// The loop every `ace serve` replica runs.
 pub struct Scheduler {
     pub db: Db,
@@ -733,6 +742,119 @@ impl Scheduler {
     pub fn with_overlay(mut self, overlay: ace_sdk::Overlay) -> Scheduler {
         self.overlay = Arc::new(overlay);
         self
+    }
+
+    /// Runs one scheduler tick (PLAN.md 8.10, EventBridge once-a-minute Lambda): releases
+    /// expired `run_after` delays in `queue.tasks` and `queue.actions`, ensures and claims every
+    /// due enabled task in `scheduler.tasks` (`FOR UPDATE SKIP LOCKED`), waits for the claimed
+    /// runs to finish (bounded by each task's timeout and `stop` + `stop_wait`), and returns a
+    /// structured summary.
+    pub async fn tick_once(&self, stop: CancellationToken) -> TickReport {
+        let mut report = TickReport::default();
+        match scheduler::release_due_delays(&self.db, scheduler::DEFAULT_RELEASE_DELAYS_BATCH).await
+        {
+            Ok(delays) => {
+                if delays.tasks_released > 0
+                    || delays.tasks_notified_soon > 0
+                    || delays.actions_notified > 0
+                {
+                    tracing::info!(
+                        tasks_released = delays.tasks_released,
+                        tasks_notified_soon = delays.tasks_notified_soon,
+                        actions_notified = delays.actions_notified,
+                        "released due run_after delays"
+                    );
+                }
+                report.delays = delays;
+            }
+            Err(e) => {
+                tracing::error!("releasing due run_after delays failed: {e}");
+                report.errors.push(format!("release_due_delays: {e}"));
+            }
+        }
+
+        let enabled: Vec<Configured> = self.tasks.iter().filter(|t| t.enabled).cloned().collect();
+        let mut runs: JoinSet<String> = JoinSet::new();
+        let stopping = stop.child_token();
+        for task in &enabled {
+            if stopping.is_cancelled() {
+                break;
+            }
+            let name = &task.task.name;
+            if let Err(e) =
+                scheduler::ensure(&self.db, name, &task.schedule, &|now| task.next(now)).await
+            {
+                tracing::error!(task = %name, "the scheduler can't record the task: {e}");
+                report.errors.push(format!("ensure {name}: {e}"));
+                continue;
+            }
+            let lease = task.timeout + LEASE_MARGIN;
+            match scheduler::claim(&self.db, name, &self.node, lease, &|now| task.next(now)).await {
+                Ok(Some(claimed)) => {
+                    tracing::info!(
+                        task = %name,
+                        run = claimed.run,
+                        scheduled_for = %claimed.scheduled_for,
+                        next_due = %claimed.next_due,
+                        "running a scheduled task"
+                    );
+                    report.claimed.push(name.clone());
+                    let context = TaskContext {
+                        service: self.service.clone(),
+                        bucket: self.bucket.clone(),
+                        actor: task.actor.clone(),
+                        overlay: self.overlay.clone(),
+                        archive: self.archive.clone(),
+                        node: self.node.clone(),
+                        started_at: claimed.started_at,
+                    };
+                    runs.spawn(run_one(
+                        self.db.clone(),
+                        task.clone(),
+                        claimed.run,
+                        context,
+                        stopping.clone(),
+                        self.record_timeout,
+                    ));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::error!(task = %name, "claiming a scheduled task failed: {e}");
+                    report.errors.push(format!("claim {name}: {e}"));
+                }
+            }
+        }
+
+        loop {
+            let next = if stopping.is_cancelled() {
+                match tokio::time::timeout(self.stop_wait, runs.join_next()).await {
+                    Ok(item) => item,
+                    Err(_) => {
+                        tracing::warn!(
+                            remaining = runs.len(),
+                            "scheduled runs were still recording their ends at the tick stop deadline"
+                        );
+                        runs.abort_all();
+                        break;
+                    }
+                }
+            } else {
+                tokio::select! {
+                    // Bounded by each `run_one`'s `task.timeout + record_timeout` and by `stopping`
+                    // (which enters the `self.stop_wait` branch above).
+                    item = runs.join_next() => item,
+                    () = stopping.cancelled() => continue,
+                }
+            };
+            let Some(ended) = next else {
+                break;
+            };
+            match ended {
+                Ok(name) => report.finished.push(name),
+                Err(e) => tracing::error!("a scheduled run's task failed: {e}"),
+            }
+        }
+        report
     }
 
     /// Runs the due tasks until `stop` fires, then stops the running ones and waits at most

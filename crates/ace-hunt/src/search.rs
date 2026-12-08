@@ -35,7 +35,7 @@ pub type Stop = BoxFuture<'static, ()>;
 pub struct SearchLimits {
     /// Between two reads of a search job's status, the hunter's `poll_seconds`.
     pub poll: Duration,
-    /// The hunt's `query_timeout`, 30 minutes when it has none.
+    /// The hunt's `query_timeout`, 25 minutes when it has none (`crate::model::DEFAULT_QUERY_TIMEOUT`).
     pub query_timeout: Duration,
 }
 

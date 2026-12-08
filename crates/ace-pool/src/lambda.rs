@@ -346,7 +346,34 @@ pub trait SqsBatchHandler: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = SqsBatchResponse> + Send + 'a>>;
 }
 
-/// Statistics for one [`run_sqs_loop`] run.
+/// Invocation error reported to Lambda's `/invocation/{id}/error` endpoint by [`LambdaHandler`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LambdaHandlerError {
+    pub error_type: String,
+    pub message: String,
+}
+
+impl LambdaHandlerError {
+    pub fn new(error_type: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            error_type: error_type.into(),
+            message: message.into(),
+        }
+    }
+}
+
+/// Handler for one generic AWS Lambda invocation (EventBridge schedule, SQS event, or custom JSON
+/// payload), returning a JSON value for `/invocation/{id}/response` or an error for
+/// `/invocation/{id}/error` (PLAN.md 8.10).
+pub trait LambdaHandler: Send + Sync {
+    fn handle<'a>(
+        &'a self,
+        invocation: &'a Invocation,
+        shutdown: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, LambdaHandlerError>> + Send + 'a>>;
+}
+
+/// Statistics for one [`run_sqs_loop`] or [`run_lambda_loop`] run.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LambdaLoopStats {
     pub invocations: u64,
@@ -355,8 +382,139 @@ pub struct LambdaLoopStats {
     pub runtime_errors: u64,
 }
 
-/// Runs the AWS Lambda Runtime API loop until `stop` fires (or `max_invocations` is reached, when
-/// set for tests).
+async fn next_or_stop(
+    runtime: &LambdaRuntimeClient,
+    stop: &CancellationToken,
+    stats: &mut LambdaLoopStats,
+) -> Option<Invocation> {
+    loop {
+        let next = tokio::select! {
+            biased;
+            () = stop.cancelled() => return None,
+            next = runtime.next_invocation() => next,
+        };
+        match next {
+            Ok(inv) => return Some(inv),
+            Err(e) => {
+                if stop.is_cancelled() {
+                    return None;
+                }
+                stats.runtime_errors += 1;
+                tracing::error!("fetching next Lambda invocation failed: {e}");
+                tokio::select! {
+                    () = stop.cancelled() => return None,
+                    () = tokio::time::sleep(NEXT_RETRY_BACKOFF) => {}
+                }
+            }
+        }
+    }
+}
+
+fn invocation_span(invocation: &Invocation) -> tracing::Span {
+    let inv_span = tracing::info_span!(
+        "lambda.invocation",
+        request_id = %invocation.request_id,
+    );
+    if let Some(trace_id) = invocation.trace_id.as_deref() {
+        let mut meta = BTreeMap::new();
+        meta.insert("x-amzn-trace-id".to_owned(), trace_id.to_owned());
+        crate::telemetry::set_parent_from_metadata(&inv_span, &meta);
+    }
+    inv_span
+}
+
+fn spawn_deadline_guard(
+    invocation: &Invocation,
+    cancel: &CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
+    invocation.work_budget().map(|budget| {
+        let cancel = cancel.clone();
+        let req_id = invocation.request_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(budget).await;
+            tracing::warn!(
+                request_id = %req_id,
+                "Lambda invocation approaching deadline; cancelling remaining work"
+            );
+            cancel.cancel();
+        })
+    })
+}
+
+/// Runs the AWS Lambda Runtime API loop for a generic JSON handler (collectors, hunts, scheduler
+/// tick; PLAN.md 8.10) until `stop` fires or `max_invocations` is reached.
+pub async fn run_lambda_loop(
+    runtime: &LambdaRuntimeClient,
+    handler: &dyn LambdaHandler,
+    stop: CancellationToken,
+    max_invocations: Option<u64>,
+) -> LambdaLoopStats {
+    let mut stats = LambdaLoopStats::default();
+    loop {
+        if let Some(limit) = max_invocations
+            && stats.invocations >= limit
+        {
+            return stats;
+        }
+        let Some(invocation) = next_or_stop(runtime, &stop, &mut stats).await else {
+            return stats;
+        };
+
+        stats.invocations += 1;
+        let request_id = invocation.request_id.clone();
+        let inv_span = invocation_span(&invocation);
+
+        async {
+            let invocation_stop = stop.child_token();
+            let deadline_guard = spawn_deadline_guard(&invocation, &invocation_stop);
+            let result = handler.handle(&invocation, invocation_stop).await;
+            if let Some(guard) = deadline_guard {
+                guard.abort();
+            }
+
+            match result {
+                Ok(response) => {
+                    if let Some(failures) =
+                        response.get("batchItemFailures").and_then(|v| v.as_array())
+                    {
+                        stats.failures += failures.len() as u64;
+                    }
+                    if let Err(e) = runtime.post_response(&request_id, &response).await {
+                        stats.runtime_errors += 1;
+                        tracing::error!(
+                            request_id = %request_id,
+                            "posting Lambda invocation response failed: {e}"
+                        );
+                    }
+                }
+                Err(err) => {
+                    stats.failures += 1;
+                    tracing::error!(
+                        request_id = %request_id,
+                        error_type = %err.error_type,
+                        "Lambda invocation failed: {}",
+                        err.message
+                    );
+                    if let Err(post_err) = runtime
+                        .post_error(&request_id, &err.error_type, &err.message)
+                        .await
+                    {
+                        stats.runtime_errors += 1;
+                        tracing::error!(
+                            request_id = %request_id,
+                            "posting Lambda invocation error failed: {post_err}"
+                        );
+                    }
+                }
+            }
+        }
+        .instrument(inv_span)
+        .await;
+    }
+}
+
+/// Runs the AWS Lambda Runtime API loop for SQS partial-batch handlers until `stop` fires (or
+/// `max_invocations` is reached, when set for tests).
 pub async fn run_sqs_loop(
     runtime: &LambdaRuntimeClient,
     handler: &dyn SqsBatchHandler,
@@ -370,36 +528,13 @@ pub async fn run_sqs_loop(
         {
             return stats;
         }
-        let invocation = tokio::select! {
-            biased;
-            () = stop.cancelled() => return stats,
-            next = runtime.next_invocation() => match next {
-                Ok(inv) => inv,
-                Err(e) => {
-                    if stop.is_cancelled() {
-                        return stats;
-                    }
-                    stats.runtime_errors += 1;
-                    tracing::error!("fetching next Lambda invocation failed: {e}");
-                    tokio::select! {
-                        () = stop.cancelled() => return stats,
-                        () = tokio::time::sleep(NEXT_RETRY_BACKOFF) => continue,
-                    }
-                }
-            }
+        let Some(invocation) = next_or_stop(runtime, &stop, &mut stats).await else {
+            return stats;
         };
 
         stats.invocations += 1;
         let request_id = invocation.request_id.clone();
-        let inv_span = tracing::info_span!(
-            "lambda.invocation",
-            request_id = %request_id,
-        );
-        if let Some(trace_id) = invocation.trace_id.as_deref() {
-            let mut meta = BTreeMap::new();
-            meta.insert("x-amzn-trace-id".to_owned(), trace_id.to_owned());
-            crate::telemetry::set_parent_from_metadata(&inv_span, &meta);
-        }
+        let inv_span = invocation_span(&invocation);
 
         async {
             let event: SqsEvent = match serde_json::from_slice(&invocation.payload) {
@@ -421,18 +556,7 @@ pub async fn run_sqs_loop(
             };
 
             let invocation_stop = stop.child_token();
-            let deadline_guard = invocation.work_budget().map(|budget| {
-                let cancel = invocation_stop.clone();
-                let req_id = request_id.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(budget).await;
-                    tracing::warn!(
-                        request_id = %req_id,
-                        "Lambda invocation approaching deadline; cancelling remaining work"
-                    );
-                    cancel.cancel();
-                })
-            });
+            let deadline_guard = spawn_deadline_guard(&invocation, &invocation_stop);
 
             stats.records += event.records.len() as u64;
             let response = handler

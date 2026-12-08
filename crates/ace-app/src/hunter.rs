@@ -782,7 +782,7 @@ impl Hunter {
             .as_deref()
             .and_then(|t| schedule::timedelta(t).ok())
             .and_then(|t| t.to_std().ok())
-            .unwrap_or(Duration::from_secs(1800));
+            .unwrap_or(ace_hunt::model::DEFAULT_QUERY_TIMEOUT_DURATION);
         let limits = SearchLimits {
             poll: Duration::from_secs_f64(self.config.poll_seconds.max(0.0)),
             query_timeout,
@@ -1232,6 +1232,9 @@ pub(crate) fn signature_version(checkout: &Path) -> String {
 }
 
 pub fn run(app: &App, telemetry: &mut ace_pool::telemetry::Telemetry) -> Result<ExitCode> {
+    if crate::lambda::is_lambda_env() {
+        return crate::lambda::hunter_lambda_main(app, telemetry);
+    }
     telemetry.start_export().context("starting span export")?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -1254,8 +1257,9 @@ pub fn unknown_types<'c>(app: &App, config: &'c HunterConfig) -> Vec<&'c str> {
         .collect()
 }
 
-/// State for background polling of S3-backed signatures data and overlay files in `ace hunter`.
-struct HunterS3Watch {
+/// State for background polling or warm-Lambda refresh of S3-backed signatures data and overlay
+/// files in `ace hunter`.
+pub(crate) struct HunterS3Watch {
     signatures: Option<(
         ace_store::s3_config::S3Uri,
         PathBuf,
@@ -1266,6 +1270,43 @@ struct HunterS3Watch {
         Vec<crate::s3_config::MirroredFile>,
         ace_store::s3_config::S3ConfigSettings,
     )>,
+}
+
+impl HunterS3Watch {
+    /// Refreshes any S3-backed signatures prefix and mirrored overlay files once (used by warm
+    /// Lambda invocations before reloading hunts).
+    pub(crate) async fn refresh_once(&mut self) {
+        if let Some((prefix, dest, state, settings)) = &mut self.signatures {
+            match ace_store::s3_config::S3ConfigClient::new(settings).await {
+                Ok(client) => {
+                    if let Err(e) = client
+                        .sync_prefix(
+                            prefix,
+                            dest,
+                            state,
+                            ace_store::s3_config::SyncLimits::default(),
+                        )
+                        .await
+                    {
+                        tracing::error!(uri = %prefix, "refreshing S3 signatures failed: {e:#}");
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(uri = %prefix, "building S3 signatures client failed: {e:#}");
+                }
+            }
+        }
+        if let Some((files, settings)) = &mut self.mirrored_files {
+            match ace_store::s3_config::S3ConfigClient::new(settings).await {
+                Ok(client) => {
+                    let _ = crate::s3_config::poll_mirrored_files_once(files, &client).await;
+                }
+                Err(e) => {
+                    tracing::error!("building S3 config client for mirrored files failed: {e:#}");
+                }
+            }
+        }
+    }
 }
 
 /// The hunter's configuration (`ACE_RS_HUNTER`), the overlay, and the hunter built from them with
@@ -1369,13 +1410,162 @@ impl Hunter {
     }
 }
 
-async fn hunt(app: &App) -> Result<ExitCode> {
-    use ace_core::db::{Db, DbConfig};
+/// Summary of one [`run_one_pass`] hunt pass (PLAN.md 8.10).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct HunterPassReport {
+    pub loaded: usize,
+    pub ran: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub roots: usize,
+    pub suppressed: usize,
+}
+
+/// Runs one pass over `hunts` concurrently up to `concurrency`, reading each hunt's state from
+/// Postgres and recording new roots and state atomically (`Service::record_hunt_run`).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_one_pass(
+    hunter: Arc<Hunter>,
+    service: ace_service::Service,
+    actor: ace_service::Actor,
+    bucket: ace_core::bucket::Bucket,
+    hunts: &[(Hunt, String)],
+    concurrency: usize,
+    stop: &CancellationToken,
+) -> HunterPassReport {
+    enum Outcome {
+        Skipped,
+        Failed,
+        Recorded { roots: usize, suppressed: usize },
+    }
+
+    let mut report = HunterPassReport {
+        loaded: hunts.len(),
+        ..Default::default()
+    };
+    let limit = Arc::new(tokio::sync::Semaphore::new(concurrency.max(1)));
+    let mut runs: tokio::task::JoinSet<Outcome> = tokio::task::JoinSet::new();
+    for (hunt, version) in hunts.iter().cloned() {
+        let (hunter, service, actor, bucket, stop, limit) = (
+            hunter.clone(),
+            service.clone(),
+            actor.clone(),
+            bucket.clone(),
+            stop.clone(),
+            limit.clone(),
+        );
+        runs.spawn(async move {
+            let Ok(_permit) = limit.acquire().await else {
+                return Outcome::Skipped;
+            };
+            if stop.is_cancelled() {
+                return Outcome::Skipped;
+            }
+            let config = &hunt.config;
+            let read = match service.hunt_state(&actor, &config.kind, &config.name).await {
+                Ok(state) => state,
+                Err(e) => {
+                    tracing::error!(hunt = %config.name, "reading the hunt's state: {e:#}");
+                    return Outcome::Failed;
+                }
+            };
+            let state = from_service(read.clone());
+            let now = Utc::now();
+            let tick = hunter.tick(&hunt, &state, &version, now, &stop).await;
+            if tick.skipped.is_some() || tick.error.as_deref() == Some(STOPPED) {
+                return Outcome::Skipped;
+            }
+            let had_error = tick.error.is_some();
+            let run = run_of(&hunt, read, &tick, now);
+            match service.record_hunt_run(&actor, &bucket, &run).await {
+                Ok(recorded) => {
+                    tracing::info!(
+                        hunt = %config.name,
+                        roots = recorded.roots.len(),
+                        suppressed = recorded.suppressions.len(),
+                        "recorded a hunt's run"
+                    );
+                    if had_error {
+                        Outcome::Failed
+                    } else {
+                        Outcome::Recorded {
+                            roots: recorded.roots.len(),
+                            suppressed: recorded.suppressions.len(),
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(hunt = %config.name, "recording the hunt's run: {e:#}");
+                    Outcome::Failed
+                }
+            }
+        });
+    }
+
+    loop {
+        let next = if stop.is_cancelled() {
+            match tokio::time::timeout(Duration::from_secs(5), runs.join_next()).await {
+                Ok(item) => item,
+                Err(_) => {
+                    tracing::warn!(
+                        remaining = runs.len(),
+                        "aborting hunt tasks still running past shutdown grace"
+                    );
+                    runs.abort_all();
+                    break;
+                }
+            }
+        } else {
+            tokio::select! {
+                // Bounded by each hunt's `query_timeout` (default 25 min) and by `stop` (which
+                // cancels every in-flight search and enters the 5 s grace branch above).
+                item = runs.join_next() => item,
+                () = stop.cancelled() => continue,
+            }
+        };
+        let Some(joined) = next else {
+            break;
+        };
+        match joined {
+            Ok(Outcome::Skipped) => report.skipped += 1,
+            Ok(Outcome::Failed) => {
+                report.ran += 1;
+                report.failed += 1;
+            }
+            Ok(Outcome::Recorded { roots, suppressed }) => {
+                report.ran += 1;
+                report.roots += roots;
+                report.suppressed += suppressed;
+            }
+            Err(e) => {
+                report.failed += 1;
+                tracing::error!("a hunt task panicked: {e:#}");
+            }
+        }
+    }
+    report
+}
+
+/// Prepared hunter runtime state shared by `ace hunter` and `ace lambda hunter`.
+pub(crate) struct PreparedHunter {
+    pub(crate) config: HunterConfig,
+    pub(crate) hunter: Arc<Hunter>,
+    pub(crate) service: ace_service::Service,
+    pub(crate) bucket: ace_core::bucket::Bucket,
+    pub(crate) actor: ace_service::Actor,
+    pub(crate) s3_watch: HunterS3Watch,
+}
+
+pub(crate) async fn prepare_runtime(
+    app: &App,
+    default_max_connections: u32,
+) -> Result<PreparedHunter> {
+    use ace_core::db::Db;
 
     let (config, overlay, hunter, s3_watch) = prepare_with_s3(app)?;
     let hunter = Arc::new(hunter);
-
-    let db = Db::connect(&DbConfig::from_env("ace-hunter")?)
+    let db_config = crate::cli::db_config("ace-hunter", default_max_connections)?;
+    let db = Db::connect(&db_config)
         .await
         .context("connecting to Postgres")?;
     let bucket = crate::cli::submitting_bucket(&db, "ace-rs-hunter-cache").await?;
@@ -1383,6 +1573,25 @@ async fn hunt(app: &App) -> Result<ExitCode> {
     let actor = ace_service::Actor::Internal {
         id: ace_service::Component::new("hunter")?,
     };
+    Ok(PreparedHunter {
+        config,
+        hunter,
+        service,
+        bucket,
+        actor,
+        s3_watch,
+    })
+}
+
+async fn hunt(app: &App) -> Result<ExitCode> {
+    let PreparedHunter {
+        config,
+        hunter,
+        service,
+        bucket,
+        actor,
+        s3_watch,
+    } = prepare_runtime(app, 10).await?;
     let stop = tokio_util::sync::CancellationToken::new();
     let stopping = stop.clone();
     tokio::spawn(async move {
@@ -1410,53 +1619,21 @@ async fn hunt(app: &App) -> Result<ExitCode> {
 
     let mut hunts: Vec<(Hunt, String)> = Vec::new();
     let mut loaded_at: Option<std::time::Instant> = None;
-    let limit = Arc::new(tokio::sync::Semaphore::new(config.concurrency.max(1)));
     while !stop.is_cancelled() {
         if loaded_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(config.reload_seconds)) {
             hunts = reload(app, &hunter, &service, &actor, &config).await;
             loaded_at = Some(std::time::Instant::now());
         }
-        let mut runs = tokio::task::JoinSet::new();
-        for (hunt, version) in hunts.clone() {
-            let (hunter, service, actor, bucket, stop, limit) = (
-                hunter.clone(),
-                service.clone(),
-                actor.clone(),
-                bucket.clone(),
-                stop.clone(),
-                limit.clone(),
-            );
-            runs.spawn(async move {
-                let Ok(_permit) = limit.acquire().await else {
-                    return;
-                };
-                let config = &hunt.config;
-                let read = match service.hunt_state(&actor, &config.kind, &config.name).await {
-                    Ok(state) => state,
-                    Err(e) => {
-                        tracing::error!(hunt = %config.name, "reading the hunt's state: {e}");
-                        return;
-                    }
-                };
-                let state = from_service(read.clone());
-                let now = Utc::now();
-                let tick = hunter.tick(&hunt, &state, &version, now, &stop).await;
-                if tick.skipped.is_some() || tick.error.as_deref() == Some(STOPPED) {
-                    return;
-                }
-                let run = run_of(&hunt, read, &tick, now);
-                match service.record_hunt_run(&actor, &bucket, &run).await {
-                    Ok(recorded) => tracing::info!(
-                        hunt = %config.name,
-                        roots = recorded.roots.len(),
-                        suppressed = recorded.suppressions.len(),
-                        "recorded a hunt's run"
-                    ),
-                    Err(e) => tracing::error!(hunt = %config.name, "recording the hunt's run: {e}"),
-                }
-            });
-        }
-        while runs.join_next().await.is_some() {}
+        let _ = run_one_pass(
+            hunter.clone(),
+            service.clone(),
+            actor.clone(),
+            bucket.clone(),
+            &hunts,
+            config.concurrency,
+            &stop,
+        )
+        .await;
         tokio::select! {
             () = tokio::time::sleep(Duration::from_secs(config.tick_seconds)) => {}
             () = stop.cancelled() => {}
@@ -1481,8 +1658,20 @@ async fn hunt(app: &App) -> Result<ExitCode> {
 
 /// Loads every type's hunts, records them, and returns the ones that loaded with their signatures
 /// version.
-async fn reload(
+pub(crate) async fn reload(
     app: &App,
+    hunter: &Hunter,
+    service: &ace_service::Service,
+    actor: &ace_service::Actor,
+    config: &HunterConfig,
+) -> Vec<(Hunt, String)> {
+    reload_hunts(app.hunt_types(), hunter, service, actor, config).await
+}
+
+/// Loads hunts for `hunt_types`, syncs them via `service.sync_hunts`, and returns the loaded hunts
+/// paired with their signatures version.
+pub async fn reload_hunts(
+    hunt_types: &[Arc<dyn HuntType>],
     hunter: &Hunter,
     service: &ace_service::Service,
     actor: &ace_service::Actor,
@@ -1490,7 +1679,7 @@ async fn reload(
 ) -> Vec<(Hunt, String)> {
     let version = signature_version(&config.signatures);
     let mut hunts = Vec::new();
-    for kind in app.hunt_types() {
+    for kind in hunt_types {
         if !config.rule_dirs.contains_key(kind.name()) {
             continue;
         }

@@ -61438,6 +61438,32 @@ mod require_tests {
             service.nrd_rebuild(&nobody).await.map(|_| ()),
         ));
         cases.push((
+            "collector_state",
+            &nobody,
+            "alert:create",
+            service
+                .collector_state(&nobody, "example", "")
+                .await
+                .map(|_| ()),
+        ));
+        cases.push((
+            "save_collector_state",
+            &nobody,
+            "alert:create",
+            service
+                .save_collector_state(&nobody, "example", "", &json!({"cursor": 1}))
+                .await,
+        ));
+        cases.push((
+            "delete_collector_state",
+            &nobody,
+            "alert:create",
+            service
+                .delete_collector_state(&nobody, "example", "")
+                .await
+                .map(|_| ()),
+        ));
+        cases.push((
             "write_svs_coverage_snapshot",
             &nobody,
             "svs:coverage_snapshot",

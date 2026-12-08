@@ -15,7 +15,9 @@
 //!   (1 remediation action, probe, or file collection per invocation).
 //! - `ace-scanners`: `phishkit` (1 scan per invocation via `LocalProcessBackend`, no Docker socket).
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,17 +26,26 @@ use ace_pool::ContainmentMode;
 use ace_pool::client::LeaseClient;
 use ace_pool::commands::CommandConfig;
 use ace_pool::lambda::{
-    ActionLambdaHandler, LAMBDA_RUNTIME_API_VAR, LambdaRuntimeClient, LookupLambdaHandler,
-    ParserLambdaHandler, PreBatchHook, ScannerLambdaHandler, run_sqs_loop,
+    ActionLambdaHandler, Invocation, LAMBDA_RUNTIME_API_VAR, LambdaHandler, LambdaHandlerError,
+    LambdaRuntimeClient, LookupLambdaHandler, ParserLambdaHandler, PreBatchHook,
+    ScannerLambdaHandler, run_lambda_loop, run_sqs_loop,
 };
 use ace_pool::modules::ModulesHandle;
 use ace_pool::rulesets::RulesetWatcher;
 use ace_pool::scanners::local::SCANNER_TMP_DIR_VAR;
 use ace_pool::scanners::{LocalProcessBackend, ScannerPoolConfig};
 use ace_pool::supervisor::SupervisorConfig;
+use anyhow::Context as _;
+use clap::Subcommand;
+use tokio_util::sync::CancellationToken;
 
+use crate::collector::{CollectorLambdaHandler, CollectorTrigger};
 use crate::pools;
-use crate::{LookupPool, ParserPool, Rulesets, ScannerPool};
+use crate::{App, LookupPool, ParserPool, Rulesets, ScannerPool};
+
+/// Default small Postgres connection pool cap for collector, hunter and scheduler Lambdas
+/// (PLAN.md 8.10, 0007 Q31; overridable with `ACE_RS_DATABASE_MAX_CONNECTIONS`).
+pub const LAMBDA_DB_MAX_CONNECTIONS: u32 = 2;
 
 /// Optional environment variable selecting the Lambda handler role when one pool binary serves
 /// multiple Lambda functions (e.g. `parsers` / `yara` / `commands`, or `lookups` / `actions`).
@@ -541,13 +552,1208 @@ pub fn scanner_lambda_main(pool: &ScannerPool) -> ExitCode {
     })
 }
 
+/// `ace lambda ...` subcommands for collectors, hunts and the scheduler tick (PLAN.md 8.10).
+#[derive(Subcommand)]
+pub enum LambdaCommand {
+    /// Run a collector as an AWS Lambda handler (EventBridge pass or SQS event source mapping).
+    Collect {
+        /// The collector, as the binary names it.
+        name: String,
+        /// Trigger mode: `auto` (detect SQS `"Records"`), `schedule` (one bounded pass), or `sqs`
+        /// (SQS partial batch returning `batchItemFailures`, e.g. for an email collector).
+        #[arg(long, value_enum, default_value_t = CollectorTrigger::Auto)]
+        trigger: CollectorTrigger,
+    },
+    /// Run one hunter pass per Lambda invocation (EventBridge schedule).
+    Hunter,
+    /// Run one scheduler tick per Lambda invocation (EventBridge once-a-minute rule: claims due
+    /// `scheduler.tasks` rows and releases expired `run_after` delays).
+    Scheduler,
+}
+
+/// Dispatches `ace lambda <subcommand>`.
+pub fn run_cli_lambda(
+    app: &App,
+    command: LambdaCommand,
+    telemetry: &mut ace_pool::telemetry::Telemetry,
+) -> anyhow::Result<ExitCode> {
+    match command {
+        LambdaCommand::Collect { name, trigger } => {
+            collector_lambda_main(app, &name, trigger, telemetry)
+        }
+        LambdaCommand::Hunter => hunter_lambda_main(app, telemetry),
+        LambdaCommand::Scheduler => scheduler_lambda_main(app, telemetry),
+    }
+}
+
+/// AWS Lambda handler for the scheduler tick (PLAN.md 8.10): runs `Scheduler::tick_once` on each
+/// EventBridge invocation, claiming due tasks from `scheduler.tasks` (with schedules from the site
+/// overlay) and releasing expired/due `run_after` delays.
+pub struct SchedulerLambdaHandler {
+    scheduler: Arc<crate::scheduler::Scheduler>,
+}
+
+impl SchedulerLambdaHandler {
+    pub fn new(scheduler: Arc<crate::scheduler::Scheduler>) -> Self {
+        Self { scheduler }
+    }
+}
+
+impl LambdaHandler for SchedulerLambdaHandler {
+    fn handle<'a>(
+        &'a self,
+        _invocation: &'a Invocation,
+        shutdown: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, LambdaHandlerError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let report = self.scheduler.tick_once(shutdown).await;
+            if !report.errors.is_empty() {
+                return Err(LambdaHandlerError::new(
+                    "SchedulerTickError",
+                    report.errors.join("; "),
+                ));
+            }
+            serde_json::to_value(&report)
+                .map_err(|e| LambdaHandlerError::new("SerializeError", e.to_string()))
+        })
+    }
+}
+
+/// AWS Lambda handler for query hunts (PLAN.md 8.10): refreshes S3 signatures/config if active,
+/// reloads hunts, and executes one pass of due hunts with Postgres state persistence.
+pub struct HunterLambdaHandler {
+    hunt_types: Vec<Arc<dyn ace_hunt::HuntType>>,
+    config: crate::hunter::HunterConfig,
+    hunter: Arc<crate::hunter::Hunter>,
+    service: ace_service::Service,
+    bucket: ace_core::bucket::Bucket,
+    actor: ace_service::Actor,
+    s3_watch: tokio::sync::Mutex<Option<crate::hunter::HunterS3Watch>>,
+    /// Skip S3 refresh on the very first invocation because cold start already synced S3.
+    warm: std::sync::atomic::AtomicBool,
+}
+
+impl HunterLambdaHandler {
+    pub fn new(
+        hunt_types: Vec<Arc<dyn ace_hunt::HuntType>>,
+        config: crate::hunter::HunterConfig,
+        hunter: Arc<crate::hunter::Hunter>,
+        service: ace_service::Service,
+        bucket: ace_core::bucket::Bucket,
+        actor: ace_service::Actor,
+    ) -> Self {
+        Self {
+            hunt_types,
+            config,
+            hunter,
+            service,
+            bucket,
+            actor,
+            s3_watch: tokio::sync::Mutex::new(None),
+            warm: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn with_s3_watch(mut self, watch: crate::hunter::HunterS3Watch) -> Self {
+        self.s3_watch = tokio::sync::Mutex::new(Some(watch));
+        self
+    }
+}
+
+impl LambdaHandler for HunterLambdaHandler {
+    fn handle<'a>(
+        &'a self,
+        _invocation: &'a Invocation,
+        shutdown: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, LambdaHandlerError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let is_warm = self.warm.swap(true, std::sync::atomic::Ordering::AcqRel);
+            if is_warm {
+                let mut guard = self.s3_watch.lock().await;
+                if let Some(watch) = guard.as_mut() {
+                    watch.refresh_once().await;
+                }
+            }
+            let hunts = crate::hunter::reload_hunts(
+                &self.hunt_types,
+                &self.hunter,
+                &self.service,
+                &self.actor,
+                &self.config,
+            )
+            .await;
+            let report = crate::hunter::run_one_pass(
+                self.hunter.clone(),
+                self.service.clone(),
+                self.actor.clone(),
+                self.bucket.clone(),
+                &hunts,
+                self.config.concurrency,
+                &shutdown,
+            )
+            .await;
+            serde_json::to_value(report)
+                .map_err(|e| LambdaHandlerError::new("SerializeError", e.to_string()))
+        })
+    }
+}
+
+/// Runs a collector Lambda (`ace lambda collect <name>` or `ace collect <name>` on Lambda).
+pub fn collector_lambda_main(
+    app: &App,
+    name: &str,
+    trigger: CollectorTrigger,
+    telemetry: &mut ace_pool::telemetry::Telemetry,
+) -> anyhow::Result<ExitCode> {
+    let runtime = LambdaRuntimeClient::from_env()
+        .context("configuring AWS Lambda Runtime API for collector")?;
+    if let Err(e) = telemetry.start_export() {
+        eprintln!("no span export: {e}");
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the runtime")?;
+    let code = rt.block_on(async move {
+        let prepared =
+            match crate::collector::prepare_collector(app, name, LAMBDA_DB_MAX_CONNECTIONS).await {
+                Ok(p) => p,
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    tracing::error!(collector = name, "collector Lambda init failed: {msg}");
+                    if let Err(post_err) = runtime.post_init_error("InitError", &msg).await {
+                        tracing::error!("posting /init/error failed: {post_err}");
+                    }
+                    return ExitCode::from(2);
+                }
+            };
+        let handler = CollectorLambdaHandler::new(
+            prepared.collector,
+            prepared.submitter,
+            prepared.settings,
+            trigger,
+        );
+        let stop = pools::stop_on_signal();
+        let stats = run_lambda_loop(&runtime, &handler, stop, None).await;
+        tracing::info!(
+            collector = name,
+            invocations = stats.invocations,
+            failures = stats.failures,
+            "collector Lambda stopped"
+        );
+        ExitCode::SUCCESS
+    });
+    rt.shutdown_timeout(Duration::from_secs(5));
+    Ok(code)
+}
+
+/// Runs the hunter Lambda (`ace lambda hunter` or `ace hunter` on Lambda).
+pub fn hunter_lambda_main(
+    app: &App,
+    telemetry: &mut ace_pool::telemetry::Telemetry,
+) -> anyhow::Result<ExitCode> {
+    let runtime =
+        LambdaRuntimeClient::from_env().context("configuring AWS Lambda Runtime API for hunter")?;
+    if let Err(e) = telemetry.start_export() {
+        eprintln!("no span export: {e}");
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the runtime")?;
+    let code = rt.block_on(async move {
+        let prepared = match crate::hunter::prepare_runtime(app, LAMBDA_DB_MAX_CONNECTIONS).await {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = format!("{e:#}");
+                tracing::error!("hunter Lambda init failed: {msg}");
+                if let Err(post_err) = runtime.post_init_error("InitError", &msg).await {
+                    tracing::error!("posting /init/error failed: {post_err}");
+                }
+                return ExitCode::from(2);
+            }
+        };
+        let handler = HunterLambdaHandler::new(
+            app.hunt_types().to_vec(),
+            prepared.config,
+            prepared.hunter,
+            prepared.service,
+            prepared.bucket,
+            prepared.actor,
+        )
+        .with_s3_watch(prepared.s3_watch);
+        let stop = pools::stop_on_signal();
+        let stats = run_lambda_loop(&runtime, &handler, stop, None).await;
+        tracing::info!(
+            invocations = stats.invocations,
+            failures = stats.failures,
+            "hunter Lambda stopped"
+        );
+        ExitCode::SUCCESS
+    });
+    rt.shutdown_timeout(Duration::from_secs(5));
+    Ok(code)
+}
+
+/// Runs the scheduler tick Lambda (`ace lambda scheduler`, invoked once a minute by EventBridge).
+pub fn scheduler_lambda_main(
+    app: &App,
+    telemetry: &mut ace_pool::telemetry::Telemetry,
+) -> anyhow::Result<ExitCode> {
+    let runtime = LambdaRuntimeClient::from_env()
+        .context("configuring AWS Lambda Runtime API for scheduler")?;
+    if let Err(e) = telemetry.start_export() {
+        eprintln!("no span export: {e}");
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the runtime")?;
+    let code = rt.block_on(async move {
+        let scheduler = match prepare_scheduler(app).await {
+            Ok(s) => Arc::new(s),
+            Err(e) => {
+                let msg = format!("{e:#}");
+                tracing::error!("scheduler Lambda init failed: {msg}");
+                if let Err(post_err) = runtime.post_init_error("InitError", &msg).await {
+                    tracing::error!("posting /init/error failed: {post_err}");
+                }
+                return ExitCode::from(2);
+            }
+        };
+        let handler = SchedulerLambdaHandler::new(scheduler);
+        let stop = pools::stop_on_signal();
+        let stats = run_lambda_loop(&runtime, &handler, stop, None).await;
+        tracing::info!(
+            invocations = stats.invocations,
+            failures = stats.failures,
+            "scheduler Lambda stopped"
+        );
+        ExitCode::SUCCESS
+    });
+    rt.shutdown_timeout(Duration::from_secs(5));
+    Ok(code)
+}
+
+async fn prepare_scheduler(app: &App) -> anyhow::Result<crate::scheduler::Scheduler> {
+    use ace_core::db::Db;
+    use ace_core::email_archive::ArchiveConfig;
+
+    let overlay = crate::cli::overlay(app)?;
+    let scheduled = crate::scheduler::configure(&app.scheduled_tasks(), &overlay.scheduler)
+        .map_err(anyhow::Error::msg)
+        .context("configuring scheduled tasks from the site overlay")?;
+    let archive_config = ArchiveConfig::from_env()
+        .map_err(anyhow::Error::msg)
+        .context("email archive configuration")?;
+    let db_config = crate::cli::db_config("ace-scheduler", LAMBDA_DB_MAX_CONNECTIONS)?;
+    let db = Db::connect(&db_config)
+        .await
+        .context("connecting to Postgres")?;
+    let bucket = crate::cli::submitting_bucket(&db, "ace-rs-scheduler-cache").await?;
+    let service = crate::cli::submitting_service(app, &overlay, db.clone())?;
+    Ok(
+        crate::scheduler::Scheduler::new(db, service, bucket, scheduled)
+            .with_overlay(overlay)
+            .with_archive(archive_config),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::collections::{BTreeMap, VecDeque};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ace_core::bucket::{Bucket, BucketSettings};
+    use ace_core::eligibility::Catalog;
+    use ace_core::modes::Modes;
+    use ace_core::orchestrator::Orchestrator;
+    use ace_core::queue;
+    use ace_core::submit::Origin;
+    use ace_core::testing::TestDb;
+    use ace_core::tree::{self, NewRoot, upsert_observable};
+    use ace_hunt::search::{HuntSearch, Ran, SearchLimits, Searched, Stop};
+    use ace_hunt::{Hunt, HuntType};
+    use ace_pool::lambda::{SqsEvent, SqsRecord};
+    use ace_results::{NewObservable, ObservableKind};
+    use ace_sdk::actions::{ActionSpec, Remediator as _, TestRemediator};
+    use ace_store::{BucketConfig, NodeCache, Store};
+    use serde::{Deserialize, Serialize};
+    use serde_json::{Map as JsonMap, Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use crate::collector::{
+        Collector, CollectorLambdaHandler, CollectorTrigger, Item, Pass, PassFuture, Retry,
+        RunSettings, Submitter,
+    };
+    use crate::scheduler::{Scheduler, Task};
 
     #[test]
     fn resolved_mode_prefers_explicit_arg_over_default() {
         assert_eq!(resolved_mode(Some("yara"), "parsers"), "yara");
         assert_eq!(resolved_mode(Some("  actions "), "lookups"), "actions");
+    }
+
+    struct QueuedInvocation {
+        request_id: String,
+        payload: Vec<u8>,
+    }
+
+    #[derive(Default)]
+    struct RuntimeState {
+        queue: VecDeque<QueuedInvocation>,
+        responses: BTreeMap<String, Value>,
+        errors: BTreeMap<String, (String, String)>,
+    }
+
+    struct SimulatedRuntime {
+        endpoint: String,
+        state: Arc<Mutex<RuntimeState>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for SimulatedRuntime {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    impl SimulatedRuntime {
+        async fn start(invocations: Vec<QueuedInvocation>) -> Self {
+            let state = Arc::new(Mutex::new(RuntimeState {
+                queue: invocations.into(),
+                ..Default::default()
+            }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("binds simulated Lambda Runtime API");
+            let addr = listener.local_addr().expect("addr");
+            let st = state.clone();
+            let server = tokio::spawn(async move {
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let st = st.clone();
+                    tokio::spawn(async move {
+                        let Some((method, path, body)) = read_http_request(&mut stream).await
+                        else {
+                            return;
+                        };
+                        let resp = if method == "GET"
+                            && path == "/2018-06-01/runtime/invocation/next"
+                        {
+                            let next = st.lock().expect("lock").queue.pop_front();
+                            match next {
+                                Some(inv) => {
+                                    let deadline = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .unwrap_or_default()
+                                        .as_millis()
+                                        + 60_000;
+                                    let mut out = format!(
+                                        "HTTP/1.1 200 OK\r\n\
+                                         Lambda-Runtime-Aws-Request-Id: {}\r\n\
+                                         Lambda-Runtime-Deadline-Ms: {deadline}\r\n\
+                                         Content-Type: application/json\r\n\
+                                         Content-Length: {}\r\n\
+                                         Connection: close\r\n\r\n",
+                                        inv.request_id,
+                                        inv.payload.len()
+                                    )
+                                    .into_bytes();
+                                    out.extend_from_slice(&inv.payload);
+                                    out
+                                }
+                                None => b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                            }
+                        } else if method == "POST"
+                            && let Some(rest) = path.strip_prefix("/2018-06-01/runtime/invocation/")
+                        {
+                            if let Some(id) = rest.strip_suffix("/response") {
+                                let val: Value =
+                                    serde_json::from_slice(&body).unwrap_or(Value::Null);
+                                st.lock()
+                                    .expect("lock")
+                                    .responses
+                                    .insert(id.to_owned(), val);
+                            } else if let Some(id) = rest.strip_suffix("/error") {
+                                let val: Value =
+                                    serde_json::from_slice(&body).unwrap_or(Value::Null);
+                                st.lock().expect("lock").errors.insert(
+                                    id.to_owned(),
+                                    (
+                                        val["errorType"].as_str().unwrap_or("").to_owned(),
+                                        val["errorMessage"].as_str().unwrap_or("").to_owned(),
+                                    ),
+                                );
+                            }
+                            b"HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_vec()
+                        } else {
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                        };
+                        if let Err(e) = stream.write_all(&resp).await {
+                            eprintln!("simulated Lambda Runtime API write: {e}");
+                        }
+                    });
+                }
+            });
+            Self {
+                endpoint: format!("127.0.0.1:{}", addr.port()),
+                state,
+                server,
+            }
+        }
+
+        fn client(&self) -> LambdaRuntimeClient {
+            LambdaRuntimeClient::new(&self.endpoint).expect("runtime client")
+        }
+
+        fn response(&self, id: &str) -> Value {
+            self.state
+                .lock()
+                .expect("lock")
+                .responses
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| panic!("no response recorded for {id}"))
+        }
+
+        fn error(&self, id: &str) -> Option<(String, String)> {
+            self.state.lock().expect("lock").errors.get(id).cloned()
+        }
+    }
+
+    async fn read_http_request(
+        stream: &mut tokio::net::TcpStream,
+    ) -> Option<(String, String, Vec<u8>)> {
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut buf).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let header_str = std::str::from_utf8(&raw[..header_end]).ok()?;
+        let mut lines = header_str.lines();
+        let mut req_line = lines.next()?.split_whitespace();
+        let method = req_line.next()?.to_owned();
+        let path = req_line.next()?.to_owned();
+        let mut content_length = 0usize;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':')
+                && k.eq_ignore_ascii_case("content-length")
+            {
+                content_length = v.trim().parse().unwrap_or(0);
+            }
+        }
+        while raw.len() < header_end + content_length {
+            let n = stream.read(&mut buf).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+        }
+        let body = raw[header_end..raw.len().min(header_end + content_length)].to_vec();
+        Some((method, path, body))
+    }
+
+    struct TestEnv {
+        test_db: TestDb,
+        bucket: Bucket,
+        service: ace_service::Service,
+        _cache: tempfile::TempDir,
+    }
+
+    impl TestEnv {
+        async fn new() -> Self {
+            let test_db = TestDb::new().await;
+            let cache = tempfile::tempdir().expect("cache dir");
+            let store = Store::new(
+                &BucketConfig::from_env().expect("bucket config"),
+                NodeCache::new(cache.path(), 64 << 20).expect("node cache"),
+            )
+            .await;
+            let bucket = Bucket::new(test_db.db().clone(), store, BucketSettings::default());
+            let orchestrator = Orchestrator::new(Catalog::new([]), Modes::ace3());
+            let service = ace_service::Service::new(test_db.db().clone(), orchestrator);
+            Self {
+                test_db,
+                bucket,
+                service,
+                _cache: cache,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+    struct Cursor {
+        next_index: usize,
+    }
+
+    /// Stateless collector that resumes from `collection.collector_state` in Postgres and pauses
+    /// cleanly when `submitter.stopping()` fires at the pass time limit.
+    struct StatefulItemCollector {
+        items: Vec<String>,
+        per_item_delay: Duration,
+    }
+
+    impl Collector for StatefulItemCollector {
+        fn collect<'a>(&'a self, submitter: &'a Submitter) -> PassFuture<'a> {
+            Box::pin(async move {
+                let mut cursor: Cursor = submitter
+                    .load_state()
+                    .await
+                    .map_err(|e| format!("{e:#}"))?
+                    .unwrap_or_default();
+                while cursor.next_index < self.items.len() {
+                    if submitter.stopping() {
+                        submitter
+                            .save_state(&cursor)
+                            .await
+                            .map_err(|e| format!("{e:#}"))?;
+                        return Ok(Pass::More);
+                    }
+                    let label = &self.items[cursor.next_index];
+                    let item = Item {
+                        key: Some(format!("item-{label}")),
+                        submission: serde_json::from_value(json!({
+                            "description": format!("collected {label}"),
+                            "analysis_mode": "analysis",
+                        }))
+                        .expect("submission"),
+                        origin: Origin::default(),
+                        files: Vec::new(),
+                    };
+                    submitter
+                        .submit(&item)
+                        .await
+                        .map_err(|e| format!("submit {label}: {e:?}"))?;
+                    cursor.next_index += 1;
+                    submitter
+                        .save_state(&cursor)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?;
+                    if !self.per_item_delay.is_zero() {
+                        tokio::select! {
+                            () = tokio::time::sleep(self.per_item_delay) => {}
+                            () = submitter.stopped() => {
+                                return Ok(Pass::More);
+                            }
+                        }
+                    }
+                }
+                Ok(Pass::Drained)
+            })
+        }
+    }
+
+    /// PLAN.md 8.10: a collector returns before its pass limit with its position stored in
+    /// Postgres, and a fresh stateless invocation resumes from that stored position.
+    #[tokio::test]
+    async fn collector_lambda_pass_limit_persists_position_in_postgres_and_resumes() {
+        let env = TestEnv::new().await;
+        let items: Vec<String> = (0..6).map(|i| format!("n{i}")).collect();
+
+        // Pass 1: short 120 ms pass limit with 50 ms per item -> stops mid-list and saves cursor.
+        let submitter1 = Submitter::new(
+            "feed",
+            env.service.clone(),
+            env.bucket.clone(),
+            ace_service::DEFAULT_KEY_LIFETIME,
+            Retry::default(),
+            CancellationToken::new(),
+        )
+        .expect("submitter");
+        let settings1 = RunSettings {
+            key_lifetime: ace_service::DEFAULT_KEY_LIFETIME,
+            poll: Duration::from_secs(1),
+            retry: Retry::default(),
+            stop_wait: Duration::from_secs(5),
+            pass_limit: Duration::from_millis(120),
+        };
+        let collector1 = Arc::new(StatefulItemCollector {
+            items: items.clone(),
+            per_item_delay: Duration::from_millis(50),
+        });
+        let handler1 = CollectorLambdaHandler::new(
+            collector1,
+            submitter1,
+            settings1,
+            CollectorTrigger::Schedule,
+        );
+        let sim1 = SimulatedRuntime::start(vec![QueuedInvocation {
+            request_id: "col-pass-1".to_owned(),
+            payload: br#"{"source":"aws.events"}"#.to_vec(),
+        }])
+        .await;
+        let stats1 =
+            run_lambda_loop(&sim1.client(), &handler1, CancellationToken::new(), Some(1)).await;
+        assert_eq!(stats1.failures, 0);
+        let resp1 = sim1.response("col-pass-1");
+        assert_eq!(resp1["collector"], "feed");
+        assert_eq!(resp1["outcome"], "more");
+        assert_eq!(resp1["limit_reached"], true);
+
+        // Verify the position is persisted in `collection.collector_state` in Postgres.
+        let stored: Value = sqlx::query_scalar(
+            "SELECT state FROM collection.collector_state WHERE collector = 'feed' AND key = ''",
+        )
+        .fetch_one(env.test_db.db().pool())
+        .await
+        .expect("cursor row in Postgres");
+        let saved_idx = stored["next_index"].as_u64().expect("next_index") as usize;
+        assert!(
+            saved_idx > 0 && saved_idx < items.len(),
+            "expected partial progress saved before pass limit, got {saved_idx}"
+        );
+
+        // Pass 2: brand-new collector instance (zero in-memory state) finishes the remaining items.
+        let submitter2 = Submitter::new(
+            "feed",
+            env.service.clone(),
+            env.bucket.clone(),
+            ace_service::DEFAULT_KEY_LIFETIME,
+            Retry::default(),
+            CancellationToken::new(),
+        )
+        .expect("submitter 2");
+        let settings2 = RunSettings {
+            pass_limit: Duration::from_secs(30),
+            ..settings1
+        };
+        let collector2 = Arc::new(StatefulItemCollector {
+            items: items.clone(),
+            per_item_delay: Duration::ZERO,
+        });
+        let handler2 = CollectorLambdaHandler::new(
+            collector2,
+            submitter2,
+            settings2,
+            CollectorTrigger::Schedule,
+        );
+        let sim2 = SimulatedRuntime::start(vec![QueuedInvocation {
+            request_id: "col-pass-2".to_owned(),
+            payload: b"{}".to_vec(),
+        }])
+        .await;
+        let stats2 =
+            run_lambda_loop(&sim2.client(), &handler2, CancellationToken::new(), Some(1)).await;
+        assert_eq!(stats2.failures, 0);
+        let resp2 = sim2.response("col-pass-2");
+        assert_eq!(resp2["outcome"], "drained");
+        assert_eq!(resp2["limit_reached"], false);
+
+        let final_state: Value = sqlx::query_scalar(
+            "SELECT state FROM collection.collector_state WHERE collector = 'feed' AND key = ''",
+        )
+        .fetch_one(env.test_db.db().pool())
+        .await
+        .expect("final cursor");
+        assert_eq!(final_state["next_index"], json!(items.len()));
+
+        let root_count: i64 = sqlx::query_scalar("SELECT count(*) FROM analysis.roots")
+            .fetch_one(env.test_db.db().pool())
+            .await
+            .expect("count roots");
+        assert_eq!(root_count, items.len() as i64);
+    }
+
+    /// Email-style collector triggered directly by an SQS event source mapping.
+    struct SqsEmailCollector;
+
+    impl Collector for SqsEmailCollector {
+        fn collect<'a>(&'a self, _submitter: &'a Submitter) -> PassFuture<'a> {
+            Box::pin(async { Ok(Pass::Drained) })
+        }
+
+        fn collect_sqs_record<'a>(
+            &'a self,
+            record: &'a SqsRecord,
+            submitter: &'a Submitter,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+            Box::pin(async move {
+                let payload: Value = serde_json::from_str(&record.body)
+                    .map_err(|e| format!("bad email SQS record: {e}"))?;
+                let subject = payload["subject"]
+                    .as_str()
+                    .ok_or_else(|| "missing subject".to_owned())?;
+                let item = Item {
+                    key: Some(record.message_id.clone()),
+                    submission: serde_json::from_value(json!({
+                        "description": format!("email: {subject}"),
+                        "analysis_mode": "email",
+                    }))
+                    .expect("submission"),
+                    origin: Origin::default(),
+                    files: Vec::new(),
+                };
+                submitter
+                    .submit(&item)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| format!("{e:?}"))
+            })
+        }
+    }
+
+    /// PLAN.md 8.10: the email collector can be triggered directly by an SQS event source mapping
+    /// and reports only failed message ids in `batchItemFailures`.
+    #[tokio::test]
+    async fn collector_lambda_sqs_event_source_mapping_reports_only_failed_records() {
+        let env = TestEnv::new().await;
+        let submitter = Submitter::new(
+            "email",
+            env.service.clone(),
+            env.bucket.clone(),
+            ace_service::DEFAULT_KEY_LIFETIME,
+            Retry::default(),
+            CancellationToken::new(),
+        )
+        .expect("submitter");
+        let settings =
+            RunSettings::from_section(&ace_sdk::CollectorSection::default()).expect("defaults");
+        let handler = CollectorLambdaHandler::new(
+            Arc::new(SqsEmailCollector),
+            submitter,
+            settings,
+            CollectorTrigger::Sqs,
+        );
+
+        let sqs_event = SqsEvent {
+            records: vec![
+                SqsRecord {
+                    message_id: "email-1".to_owned(),
+                    body: r#"{"subject":"Invoice 1"}"#.to_owned(),
+                    ..Default::default()
+                },
+                SqsRecord {
+                    message_id: "email-bad".to_owned(),
+                    body: "not json".to_owned(),
+                    ..Default::default()
+                },
+                SqsRecord {
+                    message_id: "email-2".to_owned(),
+                    body: r#"{"subject":"Invoice 2"}"#.to_owned(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let sim = SimulatedRuntime::start(vec![
+            QueuedInvocation {
+                request_id: "sqs-batch-1".to_owned(),
+                payload: serde_json::to_vec(&sqs_event).expect("json"),
+            },
+            QueuedInvocation {
+                request_id: "sqs-malformed".to_owned(),
+                payload: b"not-even-json".to_vec(),
+            },
+        ])
+        .await;
+
+        let stats =
+            run_lambda_loop(&sim.client(), &handler, CancellationToken::new(), Some(2)).await;
+        assert_eq!(stats.invocations, 2);
+        assert_eq!(stats.failures, 2);
+
+        let resp = sim.response("sqs-batch-1");
+        assert_eq!(
+            resp,
+            json!({"batchItemFailures": [{"itemIdentifier": "email-bad"}]})
+        );
+        let err = sim.error("sqs-malformed").expect("error reported");
+        assert_eq!(err.0, "InvalidSqsEvent");
+
+        let root_count: i64 = sqlx::query_scalar("SELECT count(*) FROM analysis.roots")
+            .fetch_one(env.test_db.db().pool())
+            .await
+            .expect("roots");
+        assert_eq!(root_count, 2);
+    }
+
+    struct StubSearch {
+        seen_timeout: Arc<Mutex<Option<Duration>>>,
+        runs: Arc<AtomicUsize>,
+    }
+
+    impl HuntSearch for StubSearch {
+        fn search<'a>(
+            &'a self,
+            _hunt: &'a Hunt,
+            _home: &'a Path,
+            _window: &'a ace_hunt::query::schedule::Window,
+            limits: SearchLimits,
+            _stop: Stop,
+        ) -> ace_hunt::search::BoxFuture<'a, Searched> {
+            Box::pin(async move {
+                *self.seen_timeout.lock().expect("lock") = Some(limits.query_timeout);
+                self.runs.fetch_add(1, Ordering::SeqCst);
+                let mut row = JsonMap::new();
+                row.insert("src_ip".to_owned(), json!("198.51.100.7"));
+                Searched {
+                    ran: Some(Ran {
+                        query: "index=test".to_owned(),
+                        link: None,
+                        search_id: Some("sid-1".to_owned()),
+                        tool_instance: "stub".to_owned(),
+                        sent: None,
+                    }),
+                    rows: Ok(vec![row]),
+                }
+            })
+        }
+    }
+
+    /// PLAN.md 8.10: a hunt defaults to a 25-minute `query_timeout`, and the hunter Lambda runs
+    /// one pass per invocation keeping hunt state in Postgres.
+    #[tokio::test]
+    async fn hunter_lambda_runs_one_pass_with_twenty_five_minute_default_timeout() {
+        let env = TestEnv::new().await;
+        let sig_dir = tempfile::tempdir().expect("sig dir");
+        let rule_dir = sig_dir.path().join("hunts/splunk");
+        std::fs::create_dir_all(&rule_dir).expect("mkdir");
+        // Omit `query_timeout` to verify the 25-minute default flows all the way into `HuntSearch`.
+        std::fs::write(
+            rule_dir.join("default_timeout.yaml"),
+            r#"rule:
+  uuid: 11111111-1111-1111-1111-111111111111
+  enabled: true
+  name: lambda_default_timeout
+  description: test default 25m timeout
+  type: splunk
+  alert_type: hunter - splunk - test
+  instance_types: [PRODUCTION]
+  frequency: "01:00:00"
+  time_range: "00:05:00"
+  full_coverage: false
+  use_index_time: true
+  query: "index=test"
+  splunk_config: default
+  observable_mapping:
+    - field: src_ip
+      type: ipv4
+"#,
+        )
+        .expect("write hunt");
+
+        let config = crate::hunter::HunterConfig {
+            signatures: sig_dir.path().to_path_buf(),
+            rule_dirs: BTreeMap::from([("splunk".to_owned(), vec![PathBuf::from("hunts/splunk")])]),
+            instance_type: "PRODUCTION".to_owned(),
+            tick_seconds: 5,
+            reload_seconds: 60,
+            poll_seconds: 1.0,
+            concurrency: 2,
+            correlation_cache_bytes: 1 << 20,
+            scripts: BTreeMap::new(),
+        };
+        let seen_timeout = Arc::new(Mutex::new(None));
+        let search_runs = Arc::new(AtomicUsize::new(0));
+        let stub_search: Arc<dyn HuntSearch> = Arc::new(StubSearch {
+            seen_timeout: seen_timeout.clone(),
+            runs: search_runs.clone(),
+        });
+        let splunk_type: Arc<dyn HuntType> = Arc::new(ace_hunt::types::Splunk {
+            instances: Some(vec!["default".to_owned()]),
+        });
+        let test_app = App::new()
+            .hunt_type(ace_hunt::types::Splunk {
+                instances: Some(vec!["default".to_owned()]),
+            })
+            .hunt_search("splunk", &[], move |_| Ok(stub_search.clone()));
+        let hunter = Arc::new(
+            crate::hunter::Hunter::for_app(
+                config.clone(),
+                &ace_sdk::Secrets::new(),
+                &test_app,
+                &ace_sdk::Overlay::default(),
+            )
+            .expect("hunter"),
+        );
+        let actor = ace_service::Actor::Internal {
+            id: ace_service::Component::new("hunter").expect("component"),
+        };
+        let loaded = hunter.load(splunk_type.as_ref());
+        assert_eq!(loaded.len(), 1, "expected 1 hunt file");
+        loaded[0].result.as_ref().expect("hunt loads cleanly");
+
+        let handler = HunterLambdaHandler::new(
+            vec![splunk_type],
+            config,
+            hunter,
+            env.service.clone(),
+            env.bucket.clone(),
+            actor,
+        );
+
+        let sim = SimulatedRuntime::start(vec![
+            QueuedInvocation {
+                request_id: "hunt-inv-1".to_owned(),
+                payload: b"{}".to_vec(),
+            },
+            QueuedInvocation {
+                request_id: "hunt-inv-2".to_owned(),
+                payload: b"{}".to_vec(),
+            },
+        ])
+        .await;
+
+        let stats =
+            run_lambda_loop(&sim.client(), &handler, CancellationToken::new(), Some(2)).await;
+        assert_eq!(stats.failures, 0);
+
+        // First invocation runs the due hunt with 25-minute default `query_timeout` and creates 1 root.
+        let r1 = sim.response("hunt-inv-1");
+        assert_eq!(r1["loaded"], 1);
+        assert_eq!(r1["ran"], 1);
+        assert_eq!(r1["roots"], 1);
+        assert_eq!(
+            *seen_timeout.lock().expect("lock"),
+            Some(Duration::from_secs(25 * 60))
+        );
+        assert_eq!(search_runs.load(Ordering::SeqCst), 1);
+
+        // Second immediate invocation sees Postgres hunt state and skips (frequency is 1 hour).
+        let r2 = sim.response("hunt-inv-2");
+        assert_eq!(r2["loaded"], 1);
+        assert_eq!(r2["ran"], 0);
+        assert_eq!(r2["skipped"], 1);
+        assert_eq!(search_runs.load(Ordering::SeqCst), 1);
+    }
+
+    /// PLAN.md 8.10: one scheduler tick Lambda invocation claims due `scheduler.tasks` rows
+    /// configured from the site overlay and releases expired `run_after` rows in `queue.tasks`
+    /// and `queue.actions`.
+    #[tokio::test]
+    async fn scheduler_lambda_tick_claims_due_tasks_and_releases_expired_run_after_rows() {
+        let env = TestEnv::new().await;
+        let db = env.test_db.db();
+
+        let ran_due = Arc::new(AtomicUsize::new(0));
+        let ran_future = Arc::new(AtomicUsize::new(0));
+        let ran_disabled = Arc::new(AtomicUsize::new(0));
+
+        let due_flag = ran_due.clone();
+        let future_flag = ran_future.clone();
+        let disabled_flag = ran_disabled.clone();
+        let tasks = vec![
+            Task::new("due_job", "* * * * *", Duration::from_secs(30), move |_| {
+                let flag = due_flag.clone();
+                Box::pin(async move {
+                    flag.fetch_add(1, Ordering::SeqCst);
+                    Ok(crate::scheduler::Done::ok(json!({"ran": true})))
+                })
+            }),
+            Task::new(
+                "future_job",
+                "0 0 1 1 *",
+                Duration::from_secs(30),
+                move |_| {
+                    let flag = future_flag.clone();
+                    Box::pin(async move {
+                        flag.fetch_add(1, Ordering::SeqCst);
+                        Ok(crate::scheduler::Done::ok(json!({})))
+                    })
+                },
+            ),
+            Task::new(
+                "disabled_job",
+                "* * * * *",
+                Duration::from_secs(30),
+                move |_| {
+                    let flag = disabled_flag.clone();
+                    Box::pin(async move {
+                        flag.fetch_add(1, Ordering::SeqCst);
+                        Ok(crate::scheduler::Done::ok(json!({})))
+                    })
+                },
+            ),
+        ];
+        // Site overlay disables `disabled_job` and keeps the other two schedules.
+        let overlay = ace_sdk::Overlay::from_yaml("scheduler: {disabled_job: {enabled: false}}")
+            .expect("overlay");
+        let configured = crate::scheduler::configure(&tasks, &overlay.scheduler).expect("cfg");
+
+        // Pre-seed `due_job` as already due in Postgres.
+        sqlx::query(
+            "INSERT INTO scheduler.tasks (name, schedule, due_at)
+             VALUES ('due_job', '* * * * *', now() - interval '2 minutes')",
+        )
+        .execute(db.pool())
+        .await
+        .expect("seed due_job");
+
+        // Seed 3 delayed `queue.tasks` rows (expired, soon within 15m, far future > 15m)
+        // plus 1 expired `queue.actions` row.
+        let root = NewRoot::new("analysis");
+        let mut tx = db.begin().await.expect("tx");
+        tree::create_root(&mut tx, &root).await.expect("root");
+        let obs1 = upsert_observable(
+            &mut tx,
+            root.id,
+            &NewObservable::new(ObservableKind::Fqdn, "expired.example"),
+        )
+        .await
+        .expect("obs1")
+        .id;
+        let obs2 = upsert_observable(
+            &mut tx,
+            root.id,
+            &NewObservable::new(ObservableKind::Fqdn, "soon.example"),
+        )
+        .await
+        .expect("obs2")
+        .id;
+        let obs3 = upsert_observable(
+            &mut tx,
+            root.id,
+            &NewObservable::new(ObservableKind::Fqdn, "far.example"),
+        )
+        .await
+        .expect("obs3")
+        .id;
+        let t_expired = queue::enqueue(&mut tx, root.id, obs1, "mod_expired")
+            .await
+            .expect("enqueue")
+            .expect("id");
+        let t_soon = queue::enqueue(&mut tx, root.id, obs2, "mod_soon")
+            .await
+            .expect("enqueue")
+            .expect("id");
+        let t_far = queue::enqueue(&mut tx, root.id, obs3, "mod_far")
+            .await
+            .expect("enqueue")
+            .expect("id");
+        sqlx::query(
+            "UPDATE queue.tasks SET state = 'delayed', run_after = now() - interval '1 minute', sqs_sent_at = NULL WHERE id = $1",
+        )
+        .bind(t_expired.0)
+        .execute(tx.conn())
+        .await
+        .expect("set expired");
+        sqlx::query(
+            "UPDATE queue.tasks SET state = 'delayed', run_after = now() + interval '5 minutes', sqs_sent_at = NULL WHERE id = $1",
+        )
+        .bind(t_soon.0)
+        .execute(tx.conn())
+        .await
+        .expect("set soon");
+        sqlx::query(
+            "UPDATE queue.tasks SET state = 'delayed', run_after = now() + interval '2 hours', sqs_sent_at = NULL WHERE id = $1",
+        )
+        .bind(t_far.0)
+        .execute(tx.conn())
+        .await
+        .expect("set far");
+
+        let spec: &'static ActionSpec = TestRemediator.spec();
+        let catalog = ace_core::actions::ActionCatalog::new(&[spec]).expect("catalog");
+        let actor_json = json!({"kind": "user", "id": "analyst"});
+        let action_id = ace_core::actions::queue_remediation(
+            &mut tx,
+            &catalog,
+            &ace_core::actions::NewRemediation {
+                handler: spec.name,
+                observable_type: "test",
+                observable_value: "SUCCESS",
+                action: ace_sdk::actions::RemediationAction::Remove,
+                restore_key: None,
+                requested_by: &actor_json,
+                user: None,
+            },
+        )
+        .await
+        .expect("queue action");
+        sqlx::query(
+            "UPDATE queue.actions SET run_after = now() - interval '30 seconds', sqs_sent_at = NULL WHERE id = $1",
+        )
+        .bind(action_id)
+        .execute(tx.conn())
+        .await
+        .expect("age action");
+        tx.commit().await.expect("commit");
+
+        let mut sqs_sub = db
+            .notifications()
+            .subscribe("ace_rs_sqs")
+            .await
+            .expect("subscribe ace_rs_sqs");
+
+        let scheduler = Arc::new(
+            Scheduler::new(
+                db.clone(),
+                env.service.clone(),
+                env.bucket.clone(),
+                configured,
+            )
+            .with_overlay(overlay),
+        );
+        let handler = SchedulerLambdaHandler::new(scheduler);
+        let sim = SimulatedRuntime::start(vec![QueuedInvocation {
+            request_id: "sched-tick-1".to_owned(),
+            payload: br#"{"source":"aws.events","detail-type":"Scheduled Event"}"#.to_vec(),
+        }])
+        .await;
+
+        let stats =
+            run_lambda_loop(&sim.client(), &handler, CancellationToken::new(), Some(1)).await;
+        assert_eq!(stats.failures, 0);
+
+        let resp = sim.response("sched-tick-1");
+        assert_eq!(resp["claimed"], json!(["due_job"]));
+        assert_eq!(resp["finished"], json!(["due_job"]));
+        assert_eq!(resp["delays"]["tasks_released"], 1);
+        assert_eq!(resp["delays"]["tasks_notified_soon"], 1);
+        assert_eq!(resp["delays"]["actions_notified"], 1);
+        assert_eq!(ran_due.load(Ordering::SeqCst), 1);
+        assert_eq!(ran_future.load(Ordering::SeqCst), 0);
+        assert_eq!(ran_disabled.load(Ordering::SeqCst), 0);
+
+        // Verify `due_job` recorded `succeeded` in `scheduler.runs`.
+        let runs = ace_core::scheduler::runs(db, "due_job", 5)
+            .await
+            .expect("runs");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].outcome.as_deref(), Some("succeeded"));
+
+        // Verify expired delayed task transitioned to `queued`, while > 15m task stayed `delayed`.
+        let expired_state: String =
+            sqlx::query_scalar("SELECT state::text FROM queue.tasks WHERE id = $1")
+                .bind(t_expired.0)
+                .fetch_one(db.pool())
+                .await
+                .expect("expired state");
+        let far_state: String =
+            sqlx::query_scalar("SELECT state::text FROM queue.tasks WHERE id = $1")
+                .bind(t_far.0)
+                .fetch_one(db.pool())
+                .await
+                .expect("far state");
+        assert_eq!(expired_state, "queued");
+        assert_eq!(far_state, "delayed");
+
+        // Verify `ace_rs_sqs` received wakeups for the released task, soon task, and due action.
+        let mut notified = std::collections::BTreeSet::new();
+        // hang guard: notifications were committed before `run_lambda_loop` returned
+        while notified.len() < 3 {
+            let notice = tokio::time::timeout(Duration::from_secs(5), sqs_sub.recv())
+                .await
+                .expect("notification before timeout");
+            if let ace_core::notify::Notice::Payload(payload) = notice {
+                notified.insert(payload);
+            }
+        }
+        assert!(notified.contains("mod_expired"), "{notified:?}");
+        assert!(notified.contains("mod_soon"), "{notified:?}");
+        assert!(notified.contains(&spec.pool_entry()), "{notified:?}");
     }
 }

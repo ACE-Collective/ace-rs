@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH due AS (\n               SELECT id FROM queue.tasks\n               WHERE state = 'delayed' AND run_after <= now()\n               ORDER BY run_after, id\n               LIMIT $1\n               FOR UPDATE SKIP LOCKED\n           )\n           UPDATE queue.tasks t\n           SET state = 'queued', updated_at = now()\n           FROM due\n           WHERE t.id = due.id\n           RETURNING t.module",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "module",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "module"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3e40016b9a183d6217e6dcd75c5e5864d4e0e7c5f3b9af1e23d9cfb07a70b2fb"
+}

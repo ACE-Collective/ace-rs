@@ -10,12 +10,30 @@
 //! times the task runs once for all of them. A run whose node died keeps the lease until it ends,
 //! and the next claim after that marks the run `abandoned`.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::db::{Db, DbError};
+
+/// Default batch cap for releasing due `run_after` rows in one scheduler tick.
+pub const DEFAULT_RELEASE_DELAYS_BATCH: i64 = 500;
+
+/// What [`release_due_delays`] released or notified in one scheduler tick (PLAN.md 8.10).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ReleasedDelays {
+    /// `queue.tasks` rows transitioned from `delayed` to `queued` whose `run_after <= now()`.
+    pub tasks_released: u64,
+    /// `queue.tasks` rows still `delayed` with `sqs_sent_at IS NULL` whose `run_after` entered
+    /// SQS's 15-minute `DelaySeconds` window and whose module was notified on `ace_rs_sqs`.
+    pub tasks_notified_soon: u64,
+    /// `queue.actions` rows with `sqs_sent_at IS NULL` and `run_after <= now() + 15m` whose
+    /// target channel was notified on `ace_rs_sqs` (and `ace_rs_tasks` when `run_after <= now()`).
+    pub actions_notified: u64,
+}
 
 /// How a run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,6 +258,109 @@ pub async fn due_at(db: &Db, task: &str) -> Result<Option<DateTime<Utc>>, DbErro
             .fetch_optional(db.pool())
             .await?,
     )
+}
+
+/// Releases expired `run_after` delays and notifies the SQS dispatcher of long-delayed rows that
+/// have entered SQS's 15-minute `DelaySeconds` window (PLAN.md 8.10, 0007 *How work moves*).
+///
+/// Updates are bounded to at most `batch_limit` rows per table per call so a backlog never holds
+/// a long lock. Transitioning `queue.tasks` from `delayed` to `queued` fires both
+/// `tasks_reset_sqs_sent` (clearing `sqs_sent_at`) and `notify_claimable` (`ace_rs_tasks`).
+pub async fn release_due_delays(db: &Db, batch_limit: i64) -> Result<ReleasedDelays, DbError> {
+    let limit = batch_limit.max(1);
+    let mut tx = db.begin().await?;
+
+    // 1. Transition expired `delayed` tasks (`run_after <= now()`) to `queued`.
+    let released_modules: Vec<String> = sqlx::query_scalar!(
+        r#"WITH due AS (
+               SELECT id FROM queue.tasks
+               WHERE state = 'delayed' AND run_after <= now()
+               ORDER BY run_after, id
+               LIMIT $1
+               FOR UPDATE SKIP LOCKED
+           )
+           UPDATE queue.tasks t
+           SET state = 'queued', updated_at = now()
+           FROM due
+           WHERE t.id = due.id
+           RETURNING t.module"#,
+        limit,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    let tasks_released = released_modules.len() as u64;
+
+    // 2. Wake the SQS dispatcher for unsent delayed tasks that crossed into the <= 15m window.
+    let soon_task_modules: Vec<String> = sqlx::query_scalar!(
+        r#"SELECT module FROM queue.tasks
+           WHERE state = 'delayed'
+             AND sqs_sent_at IS NULL
+             AND run_after > now()
+             AND run_after <= now() + make_interval(secs => $1)
+           ORDER BY run_after, id
+           LIMIT $2"#,
+        f64::from(crate::sqs::MAX_SQS_DELAY_SECS),
+        limit,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    let tasks_notified_soon = soon_task_modules.len() as u64;
+
+    // 3. Wake the SQS dispatcher (and pull workers for expired rows) for unsent delayed actions.
+    let due_actions = sqlx::query!(
+        r#"SELECT ('@' || kind::text || '/' || handler) AS "target!",
+                  (run_after <= now()) AS "is_due!"
+           FROM queue.actions
+           WHERE status <> 'COMPLETED'
+             AND lease_owner IS NULL
+             AND sqs_sent_at IS NULL
+             AND run_after <= now() + make_interval(secs => $1)
+           ORDER BY run_after, id
+           LIMIT $2"#,
+        f64::from(crate::sqs::MAX_SQS_DELAY_SECS),
+        limit,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    let actions_notified = due_actions.len() as u64;
+
+    let mut sqs_targets: BTreeSet<String> = released_modules
+        .into_iter()
+        .chain(soon_task_modules)
+        .collect();
+    let mut task_targets: BTreeSet<String> = BTreeSet::new();
+    for action in due_actions {
+        if action.is_due {
+            task_targets.insert(action.target.clone());
+        }
+        sqs_targets.insert(action.target);
+    }
+
+    let sqs_targets: Vec<String> = sqs_targets.into_iter().collect();
+    if !sqs_targets.is_empty() {
+        sqlx::query!(
+            "SELECT pg_notify('ace_rs_sqs', target) FROM unnest($1::text[]) AS target",
+            &sqs_targets,
+        )
+        .execute(tx.conn())
+        .await?;
+    }
+    let task_targets: Vec<String> = task_targets.into_iter().collect();
+    if !task_targets.is_empty() {
+        sqlx::query!(
+            "SELECT pg_notify('ace_rs_tasks', target) FROM unnest($1::text[]) AS target",
+            &task_targets,
+        )
+        .execute(tx.conn())
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(ReleasedDelays {
+        tasks_released,
+        tasks_notified_soon,
+        actions_notified,
+    })
 }
 
 fn no_next(task: &str, schedule: &str) -> DbError {

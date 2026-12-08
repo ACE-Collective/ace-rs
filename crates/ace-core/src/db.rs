@@ -169,6 +169,74 @@ impl DbConfig {
         DbConfig::parse(&url, component)
     }
 
+    /// Parses a Postgres connection string or an AWS RDS / Aurora Secrets Manager JSON secret
+    /// (`{"username","password","host","port","dbname","sslmode"}` or `{"url"}`/`{"uri"}`,
+    /// PLAN.md 8.10, 0007 Q31).
+    pub fn from_secret_value(raw: &str, component: impl Into<String>) -> Result<Self, DbError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(DbError::Decode(
+                "database credential secret is empty".to_owned(),
+            ));
+        }
+        if !trimmed.starts_with('{') {
+            return DbConfig::parse(trimmed, component);
+        }
+        #[derive(serde::Deserialize)]
+        struct RdsSecret {
+            url: Option<String>,
+            uri: Option<String>,
+            host: Option<String>,
+            port: Option<u16>,
+            username: Option<String>,
+            password: Option<String>,
+            #[serde(alias = "database")]
+            dbname: Option<String>,
+            sslmode: Option<String>,
+        }
+        let secret: RdsSecret = serde_json::from_str(trimmed)
+            .map_err(|e| DbError::Decode(format!("database secret JSON: {e}")))?;
+        if let Some(url) = secret.url.or(secret.uri) {
+            return DbConfig::parse(url.trim(), component);
+        }
+        let host = secret
+            .host
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| DbError::Decode("database secret JSON missing `host`".to_owned()))?;
+        let username = secret
+            .username
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| DbError::Decode("database secret JSON missing `username`".to_owned()))?;
+        let password = secret
+            .password
+            .ok_or_else(|| DbError::Decode("database secret JSON missing `password`".to_owned()))?;
+        let dbname = secret
+            .dbname
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| DbError::Decode("database secret JSON missing `dbname`".to_owned()))?;
+        let mut options = PgConnectOptions::new()
+            .host(host.trim())
+            .port(secret.port.unwrap_or(5432))
+            .username(username.trim())
+            .password(&password)
+            .database(dbname.trim());
+        if let Some(mode) = secret.sslmode.filter(|v| !v.trim().is_empty()) {
+            let parsed = mode
+                .trim()
+                .parse::<sqlx::postgres::PgSslMode>()
+                .map_err(|e| DbError::Decode(format!("invalid database sslmode {mode:?}: {e}")))?;
+            options = options.ssl_mode(parsed);
+        }
+        Ok(DbConfig {
+            options,
+            component: component.into(),
+            max_connections: 10,
+            acquire_timeout: Duration::from_secs(10),
+            statement_timeout: Duration::from_secs(60),
+            session: Vec::new(),
+        })
+    }
+
     pub fn max_connections(mut self, max: u32) -> Self {
         self.max_connections = max;
         self

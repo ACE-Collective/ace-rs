@@ -149,4 +149,78 @@ impl Service {
             })
             .await
     }
+
+    /// Reads the persisted cursor/position JSON for `collector` under `key` (`""` for a
+    /// collector's primary position), or `None` when none has been saved yet (PLAN.md 8.10).
+    /// Needs `alert:create`.
+    pub async fn collector_state(
+        &self,
+        actor: &Actor,
+        collector: &str,
+        key: &str,
+    ) -> Result<Option<serde_json::Value>, ServiceError> {
+        self.gate
+            .read(actor, "collector_state", &ALERT_CREATE, &|tx| {
+                Box::pin(async move {
+                    Ok(sqlx::query_scalar!(
+                        "SELECT state FROM collection.collector_state
+                         WHERE collector = $1 AND key = $2",
+                        collector,
+                        key,
+                    )
+                    .fetch_optional(tx.conn())
+                    .await?)
+                })
+            })
+            .await
+    }
+
+    /// Persists the cursor/position JSON for `collector` under `key` (PLAN.md 8.10).
+    /// Needs `alert:create`. No audit row: collector cursor checkpoints are operational state
+    /// updated on every pass rather than analyst-facing data.
+    pub async fn save_collector_state(
+        &self,
+        actor: &Actor,
+        collector: &str,
+        key: &str,
+        state: &serde_json::Value,
+    ) -> Result<(), ServiceError> {
+        self.gate
+            .require(actor, &ALERT_CREATE, "save_collector_state")
+            .await?;
+        sqlx::query!(
+            "INSERT INTO collection.collector_state (collector, key, state, updated_at)
+             VALUES ($1, $2, $3, now())
+             ON CONFLICT (collector, key)
+             DO UPDATE SET state = EXCLUDED.state, updated_at = now()",
+            collector,
+            key,
+            state,
+        )
+        .execute(self.gate.db().pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Removes the persisted cursor/position row for `collector` under `key` (PLAN.md 8.10).
+    /// Returns true if a row was deleted. Needs `alert:create`.
+    pub async fn delete_collector_state(
+        &self,
+        actor: &Actor,
+        collector: &str,
+        key: &str,
+    ) -> Result<bool, ServiceError> {
+        self.gate
+            .require(actor, &ALERT_CREATE, "delete_collector_state")
+            .await?;
+        let deleted = sqlx::query!(
+            "DELETE FROM collection.collector_state WHERE collector = $1 AND key = $2",
+            collector,
+            key,
+        )
+        .execute(self.gate.db().pool())
+        .await?
+        .rows_affected();
+        Ok(deleted > 0)
+    }
 }

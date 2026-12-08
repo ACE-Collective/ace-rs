@@ -82,14 +82,24 @@ use std::time::{Duration, Instant};
 use ace_core::bucket::Bucket;
 /// What an [`Item`] is made of, so a site's collector needs no crate but this one for it.
 pub use ace_core::submit::{Origin, Submission, SubmittedFile, SubmittedObservable};
+use ace_pool::lambda::{
+    Invocation, LambdaHandler, LambdaHandlerError, SqsBatchResponse, SqsEvent, SqsRecord,
+    record_trace_metadata,
+};
 use ace_sdk::{CollectorSection, Secrets};
 use anyhow::{Context as _, Result};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::App;
+
+/// Default maximum duration of a single collector pass before stop is signalled so the collector
+/// saves its position in Postgres and returns cleanly (PLAN.md 8.10, 0007).
+pub const DEFAULT_PASS_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// What a collector is, for `App::collector`: its name, which `ace collect` and the overlay's
 /// `collectors:` call it and its component is named after, and the secrets it reads. A site builds
@@ -174,9 +184,28 @@ pub type PassFuture<'a> = Pin<Box<dyn Future<Output = Result<Pass, String>> + Se
 pub trait Collector: Send + Sync {
     /// One pass over the source: each item it has ready, handed to `submitter`. An item the source
     /// should offer again (one [`NotSubmitted::GivenBack`]) stays there. A pass should end soon
-    /// after `submitter` says it is stopping. An error is logged, and the next pass starts after the
-    /// poll wait.
+    /// after `submitter` says it is stopping (including when the pass time limit fires), saving
+    /// any cursor/position to Postgres via [`Submitter::save_state`] before returning. An error is
+    /// logged, and the next pass starts after the poll wait.
     fn collect<'a>(&'a self, submitter: &'a Submitter) -> PassFuture<'a>;
+
+    /// Handles one SQS record delivered directly by an AWS Lambda SQS event source mapping
+    /// (PLAN.md 8.10, 0007 *How work moves*), such as an email collector whose queue triggers
+    /// Lambda directly. Returning `Err` reports only this record's `messageId` in
+    /// `batchItemFailures` so SQS retries or redrives it without redelivering succeeded records.
+    fn collect_sqs_record<'a>(
+        &'a self,
+        record: &'a SqsRecord,
+        submitter: &'a Submitter,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        let _ = (record, submitter);
+        Box::pin(async {
+            Err(
+                "this collector does not support direct SQS event source mapping invocations"
+                    .to_owned(),
+            )
+        })
+    }
 }
 
 /// What a pass found of its source.
@@ -249,7 +278,8 @@ pub enum AttemptError {
     Transient(String),
 }
 
-/// What hands a collector's items to the core.
+/// What hands a collector's items to the core and persists its cursor position in Postgres.
+#[derive(Clone)]
 pub struct Submitter {
     name: String,
     service: ace_service::Service,
@@ -258,6 +288,7 @@ pub struct Submitter {
     key_lifetime: chrono::TimeDelta,
     retry: Retry,
     stop: CancellationToken,
+    pass_deadline: Option<Instant>,
 }
 
 impl Submitter {
@@ -280,7 +311,17 @@ impl Submitter {
             key_lifetime,
             retry,
             stop,
+            pass_deadline: None,
         })
+    }
+
+    /// Clones this submitter bound to a per-pass cancellation token and optional deadline.
+    pub fn for_pass(&self, stop: CancellationToken, pass_deadline: Option<Instant>) -> Submitter {
+        Submitter {
+            stop,
+            pass_deadline,
+            ..self.clone()
+        }
     }
 
     /// The collector's name.
@@ -288,14 +329,73 @@ impl Submitter {
         &self.name
     }
 
-    /// True once the process is stopping: a pass should end, giving back what it hasn't submitted.
+    /// True once the process is stopping or the current pass has reached its time limit: a pass
+    /// should save its position via [`Submitter::save_state`] and return, giving back what it
+    /// hasn't submitted.
     pub fn stopping(&self) -> bool {
         self.stop.is_cancelled()
     }
 
-    /// Resolves once the process is stopping, for a pass waiting on its source (a long poll).
+    /// Resolves once the process is stopping or the current pass's time limit fires, for a pass
+    /// waiting on its source (a long poll).
     pub async fn stopped(&self) {
         self.stop.cancelled().await;
+    }
+
+    /// The instant when the current pass's time limit fires, if this pass is time-limited.
+    pub fn pass_deadline(&self) -> Option<Instant> {
+        self.pass_deadline
+    }
+
+    /// Time left until [`Self::pass_deadline`], or `Duration::ZERO` once reached.
+    pub fn time_remaining(&self) -> Option<Duration> {
+        self.pass_deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+    }
+
+    /// Loads this collector's persisted position from Postgres (`collection.collector_state`,
+    /// key `""`), or `None` when none has been saved yet (PLAN.md 8.10).
+    pub async fn load_state<T: DeserializeOwned>(&self) -> Result<Option<T>> {
+        self.load_state_for("").await
+    }
+
+    /// Persists this collector's position in Postgres (`collection.collector_state`, key `""`) so
+    /// stateless Lambda passes resume where the last pass stopped (PLAN.md 8.10). Runs even after
+    /// [`Self::stopping`] becomes true so a pass hitting its time limit can flush its cursor.
+    pub async fn save_state<T: Serialize>(&self, state: &T) -> Result<()> {
+        self.save_state_for("", state).await
+    }
+
+    /// Loads a named cursor/position row for this collector from Postgres.
+    pub async fn load_state_for<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let Some(raw) = self
+            .service
+            .collector_state(&self.actor, &self.name, key)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let value = serde_json::from_value(raw)
+            .with_context(|| format!("decoding collector {} state for key {key:?}", self.name))?;
+        Ok(Some(value))
+    }
+
+    /// Persists a named cursor/position row for this collector in Postgres.
+    pub async fn save_state_for<T: Serialize>(&self, key: &str, state: &T) -> Result<()> {
+        let raw = serde_json::to_value(state)
+            .with_context(|| format!("encoding collector {} state for key {key:?}", self.name))?;
+        self.service
+            .save_collector_state(&self.actor, &self.name, key, &raw)
+            .await?;
+        Ok(())
+    }
+
+    /// Removes a named cursor/position row for this collector from Postgres.
+    pub async fn delete_state_for(&self, key: &str) -> Result<bool> {
+        Ok(self
+            .service
+            .delete_collector_state(&self.actor, &self.name, key)
+            .await?)
     }
 
     /// Spools bytes on this node for an item's file.
@@ -478,12 +578,16 @@ pub struct RunSettings {
     pub poll: Duration,
     pub retry: Retry,
     pub stop_wait: Duration,
+    /// Maximum time a single pass runs before stop is signalled so the collector saves its
+    /// position and returns (PLAN.md 8.10; 5 minutes by default).
+    pub pass_limit: Duration,
 }
 
 impl RunSettings {
     /// A section's numbers, each one left out its default: a key holds 4 hours
     /// (`ace_service::DEFAULT_KEY_LIFETIME`), a pass that had nothing more waits 1 second (ace3's
-    /// `collection_frequency`), a submission is tried 5 times, and a stop waits 30 seconds for the pass.
+    /// `collection_frequency`), a submission is tried 5 times, a stop waits 30 seconds for the
+    /// pass, and a pass runs at most 5 minutes ([`DEFAULT_PASS_LIMIT`]).
     pub fn from_section(section: &CollectorSection) -> Result<RunSettings, String> {
         let key_lifetime = match section.key_lifetime_seconds {
             None => ace_service::DEFAULT_KEY_LIFETIME,
@@ -499,6 +603,9 @@ impl RunSettings {
         if section.submit_attempts == Some(0) {
             return Err("submit_attempts must be at least 1".to_owned());
         }
+        if section.pass_limit_seconds == Some(0) {
+            return Err("pass_limit_seconds must be at least 1".to_owned());
+        }
         Ok(RunSettings {
             key_lifetime,
             poll: Duration::from_secs(section.poll_seconds.unwrap_or(1)),
@@ -507,12 +614,84 @@ impl RunSettings {
                 ..Retry::default()
             },
             stop_wait: Duration::from_secs(section.stop_seconds.unwrap_or(30)),
+            pass_limit: section
+                .pass_limit_seconds
+                .map(Duration::from_secs)
+                .unwrap_or(DEFAULT_PASS_LIMIT),
         })
     }
 }
 
-/// Runs `collector`'s passes until `stop`, then waits at most `settings.stop_wait` for the pass under
-/// way (the module docs). Returns how many passes ended.
+/// Result of running one bounded collector pass ([`run_one_pass`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PassOutcome {
+    /// The pass returned before the stop grace deadline.
+    Ended {
+        result: Result<Pass, String>,
+        limit_reached: bool,
+    },
+    /// The pass did not return within `settings.stop_wait` after stop or the pass limit fired and
+    /// was dropped.
+    TimedOut { limit_reached: bool },
+}
+
+/// Runs a single pass of `collector`, signalling stop at `settings.pass_limit` (or on `stop`) so
+/// the collector can persist its position in Postgres and return cleanly (PLAN.md 8.10).
+pub async fn run_one_pass(
+    collector: &dyn Collector,
+    submitter: &Submitter,
+    settings: &RunSettings,
+    stop: &CancellationToken,
+) -> PassOutcome {
+    let pass_stop = stop.child_token();
+    let limit_reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let deadline = Instant::now() + settings.pass_limit;
+    let pass_limit = settings.pass_limit;
+    let timer_stop = pass_stop.clone();
+    let timer_flag = limit_reached.clone();
+    let timer_name = submitter.name().to_owned();
+    let timer = tokio::spawn(async move {
+        tokio::time::sleep(pass_limit).await;
+        timer_flag.store(true, std::sync::atomic::Ordering::Release);
+        tracing::info!(
+            collector = %timer_name,
+            pass_limit_seconds = pass_limit.as_secs(),
+            "collector pass reached time limit; signalling stop so position can be saved"
+        );
+        timer_stop.cancel();
+    });
+
+    let pass_submitter = submitter.for_pass(pass_stop.clone(), Some(deadline));
+    let pass = collector.collect(&pass_submitter);
+    let stopped_long_ago = async {
+        pass_stop.cancelled().await;
+        tokio::time::sleep(settings.stop_wait).await;
+    };
+    let outcome = tokio::select! {
+        ended = pass => PassOutcome::Ended {
+            result: ended,
+            limit_reached: limit_reached.load(std::sync::atomic::Ordering::Acquire),
+        },
+        () = stopped_long_ago => {
+            let hit_limit = limit_reached.load(std::sync::atomic::Ordering::Acquire);
+            tracing::warn!(
+                collector = submitter.name(),
+                limit_reached = hit_limit,
+                "the pass didn't end within {:?} of the stop: what it held goes back to its source",
+                settings.stop_wait
+            );
+            PassOutcome::TimedOut {
+                limit_reached: hit_limit,
+            }
+        }
+    };
+    timer.abort();
+    outcome
+}
+
+/// Runs `collector`'s passes until `stop`, signalling each pass at `settings.pass_limit` and
+/// waiting at most `settings.stop_wait` after a stop (the module docs). Returns how many passes
+/// ended.
 pub async fn run_passes(
     collector: &dyn Collector,
     submitter: &Submitter,
@@ -521,20 +700,16 @@ pub async fn run_passes(
 ) -> u64 {
     let mut passes = 0;
     while !stop.is_cancelled() {
-        let pass = collector.collect(submitter);
-        let stopped_long_ago = async {
-            stop.cancelled().await;
-            tokio::time::sleep(settings.stop_wait).await;
-        };
-        let ended = tokio::select! {
-            ended = pass => ended,
-            () = stopped_long_ago => {
-                tracing::warn!(
-                    collector = submitter.name(),
-                    "the pass didn't end within {:?} of the stop: what it held goes back to its source",
+        let ended = match run_one_pass(collector, submitter, settings, stop).await {
+            PassOutcome::Ended { result, .. } => result,
+            PassOutcome::TimedOut { .. } => {
+                if stop.is_cancelled() {
+                    return passes;
+                }
+                Err(format!(
+                    "pass exceeded stop grace ({:?}) after pass time limit",
                     settings.stop_wait
-                );
-                return passes;
+                ))
             }
         };
         passes += 1;
@@ -556,24 +731,179 @@ pub async fn run_passes(
     passes
 }
 
-/// `ace collect <name>`.
-pub fn run(
-    app: &App,
-    name: &str,
-    telemetry: &mut ace_pool::telemetry::Telemetry,
-) -> Result<ExitCode> {
-    telemetry.start_export().context("starting span export")?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("starting the runtime")?;
-    let code = runtime.block_on(collect(app, name));
-    runtime.shutdown_timeout(Duration::from_secs(5));
-    code
+/// How a collector Lambda invocation expects to be triggered (PLAN.md 8.10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum CollectorTrigger {
+    /// Detect SQS events by the presence of a `"Records"` array; treat all other payloads as a
+    /// scheduled pass.
+    #[default]
+    Auto,
+    /// Always run one bounded collection pass (EventBridge schedule).
+    Schedule,
+    /// Always parse the payload as an SQS event batch and return `batchItemFailures` (email
+    /// collector SQS event source mapping).
+    Sqs,
 }
 
-async fn collect(app: &App, name: &str) -> Result<ExitCode> {
-    use ace_core::db::{Db, DbConfig};
+/// AWS Lambda handler for a collector: runs either one time-bounded collection pass (EventBridge)
+/// or an SQS partial-batch invocation (`Collector::collect_sqs_record`, PLAN.md 8.10).
+pub struct CollectorLambdaHandler {
+    collector: Arc<dyn Collector>,
+    submitter: Submitter,
+    settings: RunSettings,
+    trigger: CollectorTrigger,
+}
+
+impl CollectorLambdaHandler {
+    pub fn new(
+        collector: Arc<dyn Collector>,
+        submitter: Submitter,
+        settings: RunSettings,
+        trigger: CollectorTrigger,
+    ) -> Self {
+        Self {
+            collector,
+            submitter,
+            settings,
+            trigger,
+        }
+    }
+
+    async fn handle_sqs(
+        &self,
+        event: SqsEvent,
+        invocation_trace_id: Option<&str>,
+        shutdown: CancellationToken,
+    ) -> Value {
+        let mut failed = Vec::new();
+        let pass_submitter = self.submitter.for_pass(shutdown.clone(), None);
+        for record in &event.records {
+            if shutdown.is_cancelled() {
+                tracing::warn!(
+                    collector = self.submitter.name(),
+                    message_id = %record.message_id,
+                    "invocation cancelled before collector SQS record started; reporting failure"
+                );
+                failed.push(record.message_id.clone());
+                continue;
+            }
+            let span = tracing::info_span!(
+                "lambda.record",
+                collector = self.submitter.name(),
+                message_id = %record.message_id,
+                kind = "collector",
+            );
+            let meta = record_trace_metadata(record, invocation_trace_id);
+            ace_pool::telemetry::set_parent_from_metadata(&span, &meta);
+            let result = self
+                .collector
+                .collect_sqs_record(record, &pass_submitter)
+                .instrument(span)
+                .await;
+            if let Err(why) = result {
+                tracing::error!(
+                    collector = self.submitter.name(),
+                    message_id = %record.message_id,
+                    error = %why,
+                    "collector SQS record failed"
+                );
+                failed.push(record.message_id.clone());
+            }
+        }
+        let response = SqsBatchResponse::from_failed_ids(failed);
+        serde_json::to_value(response)
+            .unwrap_or_else(|_| serde_json::json!({"batchItemFailures": []}))
+    }
+}
+
+impl LambdaHandler for CollectorLambdaHandler {
+    fn handle<'a>(
+        &'a self,
+        invocation: &'a Invocation,
+        shutdown: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, LambdaHandlerError>> + Send + 'a>> {
+        Box::pin(async move {
+            let is_sqs = match self.trigger {
+                CollectorTrigger::Sqs => true,
+                CollectorTrigger::Schedule => false,
+                CollectorTrigger::Auto => serde_json::from_slice::<Value>(&invocation.payload)
+                    .ok()
+                    .and_then(|v| v.get("Records").and_then(Value::as_array).map(|_| true))
+                    .unwrap_or(false),
+            };
+            if is_sqs {
+                let event: SqsEvent = serde_json::from_slice(&invocation.payload)
+                    .map_err(|e| LambdaHandlerError::new("InvalidSqsEvent", e.to_string()))?;
+                return Ok(self
+                    .handle_sqs(event, invocation.trace_id.as_deref(), shutdown)
+                    .await);
+            }
+
+            let mut pass_settings = self.settings;
+            // Cap the pass limit below Lambda's remaining invocation budget minus stop_wait so
+            // the collector always gets its save-position window before Lambda kills the runtime.
+            if let Some(budget) = invocation.work_budget() {
+                let safe_limit = budget.saturating_sub(pass_settings.stop_wait);
+                if !safe_limit.is_zero() && safe_limit < pass_settings.pass_limit {
+                    pass_settings.pass_limit = safe_limit;
+                }
+            }
+            match run_one_pass(
+                self.collector.as_ref(),
+                &self.submitter,
+                &pass_settings,
+                &shutdown,
+            )
+            .await
+            {
+                PassOutcome::Ended {
+                    result: Ok(pass),
+                    limit_reached,
+                } => Ok(serde_json::json!({
+                    "collector": self.submitter.name(),
+                    "outcome": match pass {
+                        Pass::Drained => "drained",
+                        Pass::More => "more",
+                    },
+                    "limit_reached": limit_reached,
+                })),
+                PassOutcome::Ended {
+                    result: Err(e),
+                    limit_reached,
+                } => Err(LambdaHandlerError::new(
+                    "CollectorPassError",
+                    format!(
+                        "collector {} pass failed (limit_reached={limit_reached}): {e}",
+                        self.submitter.name()
+                    ),
+                )),
+                PassOutcome::TimedOut { limit_reached } => Err(LambdaHandlerError::new(
+                    "CollectorPassTimeout",
+                    format!(
+                        "collector {} pass did not finish within {:?} after stop (limit_reached={limit_reached})",
+                        self.submitter.name(),
+                        pass_settings.stop_wait,
+                    ),
+                )),
+            }
+        })
+    }
+}
+
+/// Prepared collector runtime state shared by `ace collect` and `ace lambda collect`.
+pub(crate) struct PreparedCollector {
+    pub(crate) collector: Arc<dyn Collector>,
+    pub(crate) submitter: Submitter,
+    pub(crate) settings: RunSettings,
+    pub(crate) stop: CancellationToken,
+}
+
+pub(crate) async fn prepare_collector(
+    app: &App,
+    name: &str,
+    default_max_connections: u32,
+) -> Result<PreparedCollector> {
+    use ace_core::db::Db;
 
     let Some((spec, build)) = app.collectors.iter().find(|(spec, _)| spec.name == name) else {
         let names: Vec<&str> = app.collectors.iter().map(|(s, _)| s.name).collect();
@@ -610,18 +940,14 @@ async fn collect(app: &App, name: &str) -> Result<ExitCode> {
     .map_err(anyhow::Error::msg)
     .with_context(|| format!("building the collector {name}"))?;
 
-    let db = Db::connect(&DbConfig::from_env(format!("ace-collect-{name}"))?)
+    let db_config = crate::cli::db_config(&format!("ace-collect-{name}"), default_max_connections)?;
+    let db = Db::connect(&db_config)
         .await
         .context("connecting to Postgres")?;
     let bucket =
         crate::cli::submitting_bucket(&db, &format!("ace-rs-collect-{name}-cache")).await?;
     let service = crate::cli::submitting_service(app, &overlay, db)?;
     let stop = CancellationToken::new();
-    let stopping = stop.clone();
-    tokio::spawn(async move {
-        crate::serve::wait_for_stop().await;
-        stopping.cancel();
-    });
     let submitter = Submitter::new(
         name,
         service,
@@ -630,10 +956,50 @@ async fn collect(app: &App, name: &str) -> Result<ExitCode> {
         settings.retry,
         stop.clone(),
     )?;
+    Ok(PreparedCollector {
+        collector,
+        submitter,
+        settings,
+        stop,
+    })
+}
+
+/// `ace collect <name>`. Enters Lambda mode automatically when `AWS_LAMBDA_RUNTIME_API` is set.
+pub fn run(
+    app: &App,
+    name: &str,
+    telemetry: &mut ace_pool::telemetry::Telemetry,
+) -> Result<ExitCode> {
+    if crate::lambda::is_lambda_env() {
+        return crate::lambda::collector_lambda_main(app, name, CollectorTrigger::Auto, telemetry);
+    }
+    telemetry.start_export().context("starting span export")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the runtime")?;
+    let code = runtime.block_on(collect(app, name));
+    runtime.shutdown_timeout(Duration::from_secs(5));
+    code
+}
+
+async fn collect(app: &App, name: &str) -> Result<ExitCode> {
+    let PreparedCollector {
+        collector,
+        submitter,
+        settings,
+        stop,
+    } = prepare_collector(app, name, 10).await?;
+    let stopping = stop.clone();
+    tokio::spawn(async move {
+        crate::serve::wait_for_stop().await;
+        stopping.cancel();
+    });
     tracing::info!(
         collector = name,
         key_lifetime_seconds = settings.key_lifetime.num_seconds(),
         poll_seconds = settings.poll.as_secs(),
+        pass_limit_seconds = settings.pass_limit.as_secs(),
         submit_attempts = settings.retry.attempts,
         "collecting"
     );

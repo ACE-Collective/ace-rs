@@ -96,6 +96,39 @@ impl SecretsCache {
         }
     }
 
+    /// Resolves one [`SecretSource`] (`env:`, `file:`, or `aws-secret:`), using this cache for
+    /// `aws-secret:` so repeated lookups in the same process make no second Secrets Manager call.
+    pub fn resolve_source(
+        &self,
+        source: &SecretSource,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Secret, String> {
+        match source {
+            SecretSource::Env(variable) => env(variable)
+                .map(Secret::new)
+                .ok_or_else(|| format!("{source}: not set")),
+            SecretSource::File(path) => std::fs::read_to_string(path)
+                .map(|text| {
+                    let text = text.strip_suffix('\n').unwrap_or(&text);
+                    let text = text.strip_suffix('\r').unwrap_or(text).to_owned();
+                    Secret::new(text)
+                })
+                .map_err(|e| format!("{source}: {e}")),
+            SecretSource::AwsSecret(id) => {
+                if let Some(secret) = self.get_cached(id) {
+                    return Ok(secret);
+                }
+                let ids = BTreeSet::from([id.as_str()]);
+                let mut fetched = self.fetch_batch(&ids, env);
+                match fetched.remove(id.as_str()) {
+                    Some(Ok(secret)) => Ok(secret),
+                    Some(Err(e)) => Err(format!("{source}: {e}")),
+                    None => Err(format!("{source}: no response from Secrets Manager")),
+                }
+            }
+        }
+    }
+
     fn get_cached(&self, secret_id: &str) -> Option<Secret> {
         self.values
             .lock()
@@ -257,6 +290,14 @@ fn fetch_on_isolated_runtime(
     });
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
     results
+}
+
+/// Resolves one [`SecretSource`] using the process-wide [`SecretsCache`].
+pub fn resolve_source(
+    source: &SecretSource,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Secret, String> {
+    process_cache().resolve_source(source, env)
 }
 
 /// Resolves the secrets `manifests` declare from the overlay's sources, reading environment

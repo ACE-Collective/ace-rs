@@ -77,6 +77,9 @@ enum Command {
     /// analysts dispositioned the alerts.
     #[command(subcommand)]
     AlertAutomation(crate::alert_automation::AlertAutomationCommand),
+    /// Run a Lambda handler entry point for collectors, hunts or the scheduler tick (PLAN.md 8.10).
+    #[command(subcommand)]
+    Lambda(crate::lambda::LambdaCommand),
     Compare(crate::compare::CompareArgs),
 }
 
@@ -171,6 +174,10 @@ fn refusal(command: &Command) -> (&'static str, &'static str) {
             "alert-automation",
             "it reads Postgres, and a GUI command holds no database credentials",
         ),
+        Command::Lambda(_) => (
+            "lambda",
+            "a Lambda runtime handler is a service of its own, not a command",
+        ),
         Command::Compare(_) => (
             "compare",
             "it reads Postgres and ace3's API, and a GUI command can reach neither",
@@ -210,6 +217,7 @@ pub fn main(app: &App) -> ExitCode {
         Command::Root(command) => crate::root::run(command),
         Command::User(command) => crate::user::run(app, command),
         Command::AlertAutomation(command) => crate::alert_automation::run(command),
+        Command::Lambda(command) => crate::lambda::run_cli_lambda(app, command, &mut telemetry),
         Command::Compare(args) => crate::compare::run(app, args),
     };
     match result {
@@ -295,6 +303,91 @@ pub fn analysis_cache(
         );
     }
     Ok(cache)
+}
+
+/// Optional secret source (`aws-secret:<name>`, `file:<path>`, or `env:<VAR>`) providing scoped
+/// Postgres credentials for this component (PLAN.md 8.10, 0007 Q31). When unset, falls back to
+/// `ACE_RS_DATABASE_URL`.
+pub const DATABASE_URL_SECRET_VAR: &str = "ACE_RS_DATABASE_URL_SECRET";
+
+/// Optional override for the Postgres connection pool cap (`DbConfig::max_connections`).
+pub const DATABASE_MAX_CONNECTIONS_VAR: &str = "ACE_RS_DATABASE_MAX_CONNECTIONS";
+
+/// Builds a [`ace_core::db::DbConfig`] from `ACE_RS_DATABASE_URL_SECRET` (resolving
+/// `aws-secret:`, `file:` or `env:` via `ace_pool::secrets`) or `ACE_RS_DATABASE_URL`, applying
+/// `ACE_RS_DATABASE_MAX_CONNECTIONS` (or `default_max_connections`).
+pub fn db_config(
+    component: &str,
+    default_max_connections: u32,
+) -> anyhow::Result<ace_core::db::DbConfig> {
+    db_config_with(
+        component,
+        default_max_connections,
+        &ace_pool::secrets::process_env,
+        None,
+    )
+}
+
+/// Testable core of [`db_config`]: uses `env` and an optional explicit [`ace_pool::secrets::SecretsCache`].
+pub fn db_config_with(
+    component: &str,
+    default_max_connections: u32,
+    env: &dyn Fn(&str) -> Option<String>,
+    cache: Option<&ace_pool::secrets::SecretsCache>,
+) -> anyhow::Result<ace_core::db::DbConfig> {
+    use ace_core::db::DbConfig;
+    use ace_sdk::overlay::SecretSource;
+
+    let max_connections = match env(DATABASE_MAX_CONNECTIONS_VAR)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    {
+        Some(raw) => {
+            let parsed = raw.parse::<u32>().map_err(|e| {
+                anyhow::anyhow!(
+                    "{DATABASE_MAX_CONNECTIONS_VAR}={raw:?} is not a positive integer: {e}"
+                )
+            })?;
+            if parsed == 0 {
+                anyhow::bail!("{DATABASE_MAX_CONNECTIONS_VAR} must be at least 1");
+            }
+            parsed
+        }
+        None => default_max_connections.max(1),
+    };
+
+    let resolve_secret = |raw_source: &str| -> anyhow::Result<DbConfig> {
+        let source = SecretSource::try_from(raw_source.to_owned())
+            .map_err(|e| anyhow::anyhow!("invalid database secret source {raw_source:?}: {e}"))?;
+        let secret = match cache {
+            Some(c) => c.resolve_source(&source, env),
+            None => ace_pool::secrets::resolve_source(&source, env),
+        }
+        .map_err(|e| anyhow::anyhow!("resolving database credentials: {e}"))?;
+        let cfg = DbConfig::from_secret_value(secret.expose(), component)?;
+        Ok(cfg.max_connections(max_connections))
+    };
+
+    if let Some(secret_spec) = env(DATABASE_URL_SECRET_VAR)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    {
+        return resolve_secret(&secret_spec);
+    }
+
+    let url = env(ace_core::db::URL_VAR)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "neither {DATABASE_URL_SECRET_VAR} nor {} is set",
+                ace_core::db::URL_VAR
+            )
+        })?;
+    if url.starts_with("aws-secret:") || url.starts_with("file:") || url.starts_with("env:") {
+        return resolve_secret(&url);
+    }
+    Ok(DbConfig::parse(&url, component)?.max_connections(max_connections))
 }
 
 /// The bucket a process that submits roots puts their files in, with its node cache in the temporary
@@ -450,8 +543,147 @@ mod tests {
             "user create-key k --grant alert:read",
             "alert-automation list",
             "alert-automation report --rule r",
+            "lambda collect example",
+            "lambda hunter",
+            "lambda scheduler",
         ] {
             assert_eq!(run_contained(&words(line)), 2, "{line}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn db_config_resolves_scoped_credentials_from_secrets_manager_and_caches() {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let secrets = Arc::new(HashMap::from([
+            (
+                "ace-rs/collector-db".to_owned(),
+                serde_json::json!({
+                    "username": "collector_role",
+                    "password": "p@ss#word/with:chars",
+                    "host": "aurora.internal",
+                    "port": 5432,
+                    "dbname": "ace_rs",
+                    "sslmode": "require",
+                })
+                .to_string(),
+            ),
+            (
+                "ace-rs/hunter-url".to_owned(),
+                "postgres://hunter_role:hunterpass@aurora.internal:5432/ace_rs".to_owned(),
+            ),
+        ]));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("binds mock secrets manager");
+        let addr = listener.local_addr().expect("addr");
+        let server_calls = calls.clone();
+        let server_secrets = secrets.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let server_calls = server_calls.clone();
+                let server_secrets = server_secrets.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let body = req.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+                    let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+                    let id = parsed["SecretId"].as_str().unwrap_or("");
+                    server_calls.fetch_add(1, Ordering::SeqCst);
+                    let (status, resp_body) = match server_secrets.get(id) {
+                        Some(val) => (
+                            "200 OK",
+                            serde_json::json!({"Name": id, "SecretString": val}).to_string(),
+                        ),
+                        None => (
+                            "400 Bad Request",
+                            serde_json::json!({
+                                "__type": "ResourceNotFoundException",
+                                "message": "not found"
+                            })
+                            .to_string(),
+                        ),
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/x-amz-json-1.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    if let Err(e) = stream.write_all(response.as_bytes()).await {
+                        eprintln!("mock secrets manager write: {e}");
+                    }
+                });
+            }
+        });
+
+        let access = ace_store::aws::Access::from_parts(
+            Some("test-ak".to_owned()),
+            Some("test-sk".to_owned()),
+            Some("us-east-1".to_owned()),
+            ("K", "S"),
+        )
+        .expect("access");
+        let cache =
+            ace_pool::secrets::SecretsCache::with_config(Some(format!("http://{addr}")), access);
+
+        // 1. RDS/Aurora JSON secret via ACE_RS_DATABASE_URL_SECRET + default Lambda cap (2).
+        let env1 = |k: &str| match k {
+            DATABASE_URL_SECRET_VAR => Some("aws-secret:ace-rs/collector-db".to_owned()),
+            _ => None,
+        };
+        let cfg1 = db_config_with("ace-collect-example", 2, &env1, Some(&cache))
+            .expect("resolves RDS JSON secret");
+        assert_eq!(cfg1.max_connections, 2);
+        assert_eq!(cfg1.database_name(), Some("ace_rs"));
+        assert_eq!(cfg1.connect_options().get_host(), "aurora.internal");
+        assert_eq!(cfg1.connect_options().get_username(), "collector_role");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 2. Second lookup reuses the in-process SecretsCache without a second HTTP call.
+        let cfg1_again =
+            db_config_with("ace-collect-example", 2, &env1, Some(&cache)).expect("cached secret");
+        assert_eq!(
+            cfg1_again.connect_options().get_username(),
+            "collector_role"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 3. Plain Postgres URL secret + explicit ACE_RS_DATABASE_MAX_CONNECTIONS override.
+        let env2 = |k: &str| match k {
+            DATABASE_URL_SECRET_VAR => Some("aws-secret:ace-rs/hunter-url".to_owned()),
+            DATABASE_MAX_CONNECTIONS_VAR => Some("4".to_owned()),
+            _ => None,
+        };
+        let cfg2 =
+            db_config_with("ace-hunter", 2, &env2, Some(&cache)).expect("resolves URL secret");
+        assert_eq!(cfg2.max_connections, 4);
+        assert_eq!(cfg2.connect_options().get_username(), "hunter_role");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // 4. Failure paths: zero max connections and missing secret.
+        let env_bad_cap = |k: &str| match k {
+            DATABASE_URL_SECRET_VAR => Some("aws-secret:ace-rs/hunter-url".to_owned()),
+            DATABASE_MAX_CONNECTIONS_VAR => Some("0".to_owned()),
+            _ => None,
+        };
+        assert!(db_config_with("ace-hunter", 2, &env_bad_cap, Some(&cache)).is_err());
+
+        let env_missing = |k: &str| match k {
+            DATABASE_URL_SECRET_VAR => Some("aws-secret:ace-rs/does-not-exist".to_owned()),
+            _ => None,
+        };
+        assert!(db_config_with("ace-hunter", 2, &env_missing, Some(&cache)).is_err());
+
+        server.abort();
     }
 }

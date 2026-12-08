@@ -537,6 +537,7 @@ fn a_section_s_numbers() {
             poll: Duration::from_secs(1),
             retry: Retry::default(),
             stop_wait: Duration::from_secs(30),
+            pass_limit: DEFAULT_PASS_LIMIT,
         }
     );
     let section = CollectorSection {
@@ -544,6 +545,7 @@ fn a_section_s_numbers() {
         poll_seconds: Some(5),
         submit_attempts: Some(2),
         stop_seconds: Some(9),
+        pass_limit_seconds: Some(120),
         ..CollectorSection::default()
     };
     let set = RunSettings::from_section(&section).expect("set");
@@ -551,6 +553,7 @@ fn a_section_s_numbers() {
     assert_eq!(set.poll, Duration::from_secs(5));
     assert_eq!(set.retry.attempts, 2);
     assert_eq!(set.stop_wait, Duration::from_secs(9));
+    assert_eq!(set.pass_limit, Duration::from_secs(120));
     for bad in [
         CollectorSection {
             key_lifetime_seconds: Some(0),
@@ -562,6 +565,10 @@ fn a_section_s_numbers() {
         },
         CollectorSection {
             poll_seconds: Some(0),
+            ..CollectorSection::default()
+        },
+        CollectorSection {
+            pass_limit_seconds: Some(0),
             ..CollectorSection::default()
         },
         CollectorSection {

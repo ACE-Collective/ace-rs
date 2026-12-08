@@ -355,6 +355,9 @@ pub struct CollectorSection {
     /// How long a stop waits for the pass under way to end, after which what it holds goes back to its
     /// source uncommitted.
     pub stop_seconds: Option<u64>,
+    /// Maximum duration of a single collection pass before the runner signals stop so the
+    /// collector saves its position and returns (PLAN.md 8.10, 0007; defaults to 300 seconds).
+    pub pass_limit_seconds: Option<u64>,
     /// The collector's slots, each bound to a connection (`crate::connections`).
     pub connections: BTreeMap<String, String>,
 }
@@ -2227,7 +2230,7 @@ mod tests {
     fn a_collector_s_section_reads() {
         let overlay = Overlay::from_yaml(
             "collectors: {journal: {settings: {queue: q}, key_lifetime_seconds: 60, poll_seconds: 2, \
-             submit_attempts: 3, stop_seconds: 10}}",
+             submit_attempts: 3, stop_seconds: 10, pass_limit_seconds: 180}}",
         )
         .expect("loads");
         assert_eq!(
@@ -2238,6 +2241,7 @@ mod tests {
                 poll_seconds: Some(2),
                 submit_attempts: Some(3),
                 stop_seconds: Some(10),
+                pass_limit_seconds: Some(180),
                 connections: BTreeMap::new(),
             }
         );

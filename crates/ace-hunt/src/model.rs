@@ -27,8 +27,17 @@ use crate::validate::{
 };
 use crate::value::Value;
 
-/// ace3's global defaults for query hunts (`query_hunter` in `etc/saq.default.yaml`), which a hunt
-/// that leaves them out takes.
+/// Default `query_timeout` for query hunts: 25 minutes (cut from ace3's 30 minutes so a hunt fits
+/// under AWS Lambda's 30-minute invocation limit, `docs/decisions/0007-aws-deployment.md`,
+/// PLAN.md 8.10).
+pub const DEFAULT_QUERY_TIMEOUT: &str = "00:25:00";
+
+/// [`DEFAULT_QUERY_TIMEOUT`] as a [`std::time::Duration`] (25 minutes).
+pub const DEFAULT_QUERY_TIMEOUT_DURATION: std::time::Duration =
+    std::time::Duration::from_secs(25 * 60);
+
+/// Global defaults for query hunts (`query_hunter` in ace3's `etc/saq.default.yaml`), which a hunt
+/// that leaves them out takes. `query_timeout` defaults to 25 minutes ([`DEFAULT_QUERY_TIMEOUT`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryDefaults {
     pub max_result_count: Option<i128>,
@@ -39,7 +48,7 @@ impl Default for QueryDefaults {
     fn default() -> QueryDefaults {
         QueryDefaults {
             max_result_count: Some(100),
-            query_timeout: Some("00:30:00".to_owned()),
+            query_timeout: Some(DEFAULT_QUERY_TIMEOUT.to_owned()),
         }
     }
 }
@@ -1157,5 +1166,15 @@ mod tests {
         assert!(check_frequency("0 12 * * * 30 *").is_ok());
         assert!(check_frequency("every day").is_err());
         assert_eq!(check_frequency(""), Err("frequency must not be empty"));
+    }
+
+    #[test]
+    fn default_query_timeout_is_twenty_five_minutes() {
+        let defaults = QueryDefaults::default();
+        assert_eq!(defaults.query_timeout.as_deref(), Some("00:25:00"));
+        assert_eq!(
+            DEFAULT_QUERY_TIMEOUT_DURATION,
+            std::time::Duration::from_secs(25 * 60)
+        );
     }
 }

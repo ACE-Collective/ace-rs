@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use ace_core::api::{Api, ApiConfig};
 use ace_core::bucket::{Bucket, BucketSettings};
-use ace_core::db::{Db, DbConfig};
+use ace_core::db::Db;
 use ace_core::eligibility::Catalog;
 use ace_core::orchestrator::Orchestrator;
 use ace_core::queue::run_reaper;
@@ -145,7 +145,7 @@ async fn serve(app: &App, mode: ServeMode) -> Result<ExitCode> {
         ServeMode::Core => "ace-core",
         ServeMode::Web => "ace-web",
     };
-    let db = Db::connect(&DbConfig::from_env(db_app)?.max_connections(CORE_POOL))
+    let db = Db::connect(&crate::cli::db_config(db_app, CORE_POOL)?)
         .await
         .context("connecting to Postgres")?;
     let cache_dir = std::env::var("ACE_RS_CACHE_DIR")
