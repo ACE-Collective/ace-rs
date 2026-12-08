@@ -1078,6 +1078,9 @@ pub enum SecretSource {
     /// `file:<path>`: a file's contents without its trailing newline, such as a Compose secret
     /// in `/run/secrets`.
     File(std::path::PathBuf),
+    /// `aws-secret:<name>`: a secret in AWS Secrets Manager (name or ARN), read at start and
+    /// cached in the process (PLAN.md 8.3).
+    AwsSecret(String),
 }
 
 impl TryFrom<String> for SecretSource {
@@ -1087,8 +1090,11 @@ impl TryFrom<String> for SecretSource {
         match text.split_once(':') {
             Some(("env", name)) if !name.is_empty() => Ok(SecretSource::Env(name.to_owned())),
             Some(("file", path)) if !path.is_empty() => Ok(SecretSource::File(path.into())),
+            Some(("aws-secret", name)) if !name.is_empty() => {
+                Ok(SecretSource::AwsSecret(name.to_owned()))
+            }
             _ => Err(format!(
-                "{text:?} is neither env:<VARIABLE> nor file:<path>"
+                "{text:?} is not env:<VARIABLE>, file:<path> or aws-secret:<name>"
             )),
         }
     }
@@ -1099,6 +1105,7 @@ impl std::fmt::Display for SecretSource {
         match self {
             SecretSource::Env(name) => write!(f, "env:{name}"),
             SecretSource::File(path) => write!(f, "file:{}", path.display()),
+            SecretSource::AwsSecret(name) => write!(f, "aws-secret:{name}"),
         }
     }
 }
@@ -2779,7 +2786,7 @@ mod tests {
     #[test]
     fn secrets_name_their_sources() {
         let overlay = Overlay::from_yaml(
-            "secrets:\n  resolver_token: env:ACE_RS_RESOLVER_TOKEN\n  other: file:/run/secrets/other\n",
+            "secrets:\n  resolver_token: env:ACE_RS_RESOLVER_TOKEN\n  other: file:/run/secrets/other\n  cloud: aws-secret:ace-rs/dev/splunk_token\n  by_arn: aws-secret:arn:aws:secretsmanager:us-east-2:000000000000:secret:example\n",
         )
         .expect("loads");
         assert_eq!(
@@ -2790,13 +2797,31 @@ mod tests {
             overlay.secrets["other"],
             SecretSource::File("/run/secrets/other".into())
         );
-        let err =
-            Overlay::from_yaml("secrets: {resolver_token: ACE_RS_RESOLVER_TOKEN}").unwrap_err();
-        println!("{err}");
-        assert!(
-            matches!(&err, OverlayError::Parse { path, .. } if path == "secrets.resolver_token"),
-            "{err}"
+        assert_eq!(
+            overlay.secrets["cloud"],
+            SecretSource::AwsSecret("ace-rs/dev/splunk_token".to_owned())
         );
+        assert_eq!(
+            overlay.secrets["cloud"].to_string(),
+            "aws-secret:ace-rs/dev/splunk_token"
+        );
+        assert_eq!(
+            overlay.secrets["by_arn"],
+            SecretSource::AwsSecret(
+                "arn:aws:secretsmanager:us-east-2:000000000000:secret:example".to_owned()
+            )
+        );
+        for bad in [
+            "secrets: {resolver_token: ACE_RS_RESOLVER_TOKEN}",
+            "secrets: {resolver_token: 'aws-secret:'}",
+        ] {
+            let err = Overlay::from_yaml(bad).unwrap_err();
+            println!("{err}");
+            assert!(
+                matches!(&err, OverlayError::Parse { path, .. } if path == "secrets.resolver_token"),
+                "{err}"
+            );
+        }
     }
     /// PLAN.md 7.15: the `ai_api` section, off by default, and what it refuses.
     #[test]

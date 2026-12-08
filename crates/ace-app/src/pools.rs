@@ -405,10 +405,10 @@ fn parser_task(pool: &ParserPool, args: Vec<String>) -> ExitCode {
 }
 
 /// The secrets a task process gives the module of `manifest`: the ones it declares, from the
-/// overlay's sources (PLAN.md 2.24). A task process has no environment, so a secret the overlay
-/// reads from a variable isn't set for it, and one it reads from a file is, when the task's user
-/// can read the file. A module that declares none, as every open-source parser does, has none
-/// and the overlay isn't opened.
+/// overlay's sources (PLAN.md 2.24). A task process has no environment and no network route, so a
+/// secret from a variable or AWS Secrets Manager isn't set for it, and one from a file is, when
+/// the task's user can read the file. A module that declares none, as every open-source parser
+/// does, has none and the overlay isn't opened.
 fn task_secrets(
     pool: &str,
     manifest: &ace_sdk::Manifest,
@@ -418,11 +418,13 @@ fn task_secrets(
         return Ok(ace_sdk::Secrets::new());
     }
     let overlay = overlay(overlay_at)?;
-    Ok(ace_pool::secrets::resolve(
+    let no_aws = ace_pool::secrets::SecretsCache::disabled();
+    Ok(ace_pool::secrets::resolve_with(
         pool,
         std::slice::from_ref(manifest),
         &overlay,
         &|_| None,
+        &no_aws,
     ))
 }
 

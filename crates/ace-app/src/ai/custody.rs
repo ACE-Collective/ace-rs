@@ -268,14 +268,17 @@ pub fn declared_secrets(overlay: &Overlay) -> Vec<String> {
     declared.into_iter().cloned().collect()
 }
 
-/// Whether this process can read the secret at `source`: a variable that is set to something, or a
-/// file that is there and can be opened.
+/// Whether this process can read the secret at `source`: a variable that is set to something, a
+/// file that is there and can be opened, or an AWS Secrets Manager entry in the AI overlay (which
+/// fails closed without calling Secrets Manager so an undeclared AWS secret is never listed in
+/// `ai.yaml`).
 fn readable(source: &SecretSource, env: &Environment) -> bool {
     match source {
         SecretSource::Env(variable) => env.get(variable).is_some_and(|value| !value.is_empty()),
         SecretSource::File(path) => std::fs::File::open(path)
             .and_then(|file| file.metadata())
             .is_ok_and(|found| found.is_file() && found.len() > 0),
+        SecretSource::AwsSecret(_) => true,
     }
 }
 

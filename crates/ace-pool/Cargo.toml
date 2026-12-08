@@ -38,6 +38,9 @@ ace-mod-xlm = { path = "../ace-mod-xlm", optional = true }
 ace-mod-yara = { path = "../ace-mod-yara", optional = true }
 ace-results = { path = "../ace-results" }
 ace-sdk = { path = "../ace-sdk" }
+ace-store = { path = "../ace-store" }
+# AWS Secrets Manager for `aws-secret:<name>` overlay sources (PLAN.md 8.3).
+aws-sdk-secretsmanager = { version = "1.130.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 # The scanner pool's Docker client (PLAN.md 7.7): HTTP/1.1 over the daemon's Unix socket.
 bytes = "1.12.1"
 http-body-util = "0.1.5"
@@ -94,7 +97,6 @@ ace-mod-scanners = { path = "../ace-mod-scanners" }
 ace-pool = { path = ".", features = ["test-pools"] }
 # The example resolver, which declares a secret, for the secrets test.
 ace-sdk = { path = "../ace-sdk", features = ["example-modules"] }
-ace-store = { path = "../ace-store" }
 ace-testkit = { path = "../ace-testkit" }
 form_urlencoded = "1.2.2"
 sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio"] }

@@ -330,6 +330,23 @@ fn a_secret_out_of_reach_is_permitted() {
     assert_eq!(failures, Vec::<String>::new());
 }
 
+#[test]
+fn an_undeclared_aws_secret_in_the_ai_overlay_is_refused() {
+    // PLAN.md 8.3: ai.yaml is the AI API's own overlay; an aws-secret: no enabled backend declares
+    // fails closed without calling Secrets Manager.
+    let text = format!("{AI_OVERLAY}  splunk_default_password: aws-secret:ace-rs/dev/splunk\n");
+    let overlay = overlay(&text);
+    let env = Environment::of(&[("ACE_RS_SPLUNK_AI_TOKEN", "readonly-token")]);
+    let mut failures = Vec::new();
+    check_secret_allowlist(&overlay, &declared_secrets(&overlay), &env, &mut failures);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0].contains("splunk_default_password")
+            && !failures[0].contains("splunk_ai_readonly_token"),
+        "{failures:?}"
+    );
+}
+
 // --- TestRunStartupChecks ---
 
 #[test]
