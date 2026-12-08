@@ -149,8 +149,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:40:21+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:40:21+00:00",
+              "File:FileAccessDate": "2026:12:08 00:40:40+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:40:40+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "ppt_bad_zlib.ppt",
               "File:FilePermissions": 100644,
@@ -235,7 +235,7 @@
         "olevba_failed": true
       }
     },
-    "file:f7576838e767cb9dceb6904ebf964441a518c25ae01fda6482724a95642c1c31": {
+    "file:f13c6d1c66436166a4d57a27d1d6e91a92674bdbbb7a0822d7701ea61faaba65": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

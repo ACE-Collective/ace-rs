@@ -138,7 +138,40 @@
       },
       "tags": {}
     },
-    "file:9d145d4af52faefd8780f545741c1cfc3b410c5b34e5ad81e2d11553c6a66796": {
+    "file:2ee2189beb911fdee836196143e372fa24227c74487e83c8c7fddca3a6d33c64": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "field_bad_title.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:f399412c90d9329ed0603d16ca3910f282310ebbb8eaf2bd28a10cd0145319ac": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:693f38ede4b73748a5c6a0b5d628ec365a2c022b3d43f4a952f127beb0260135": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -280,39 +313,6 @@
       },
       "tags": {}
     },
-    "file:b79241ea33f053582c0aa42431d281bbaa499e35def5a5fe55a92d8652bf7e7e": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "field_bad_title.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:f399412c90d9329ed0603d16ca3910f282310ebbb8eaf2bd28a10cd0145319ac": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:ef6cbd2161eaea7943ce8693b9824d23d1793ffb1c0fca05b600d3899b44c977": {
       "detections": {},
       "directives": {},
@@ -327,9 +327,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:9d145d4af52faefd8780f545741c1cfc3b410c5b34e5ad81e2d11553c6a66796",
+      "redirection": "file:693f38ede4b73748a5c6a0b5d628ec365a2c022b3d43f4a952f127beb0260135",
       "relationships": {
-        "extracted_from file:9d145d4af52faefd8780f545741c1cfc3b410c5b34e5ad81e2d11553c6a66796": true,
+        "extracted_from file:693f38ede4b73748a5c6a0b5d628ec365a2c022b3d43f4a952f127beb0260135": true,
         "extracted_from file:f399412c90d9329ed0603d16ca3910f282310ebbb8eaf2bd28a10cd0145319ac": true
       },
       "results": {
@@ -386,8 +386,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:05:54+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:05:54+00:00",
+              "File:FileAccessDate": "2026:12:08 01:07:12+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:07:12+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "field_bad_title.pdf",
               "File:FilePermissions": 100644,

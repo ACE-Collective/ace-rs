@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -11,8 +11,8 @@
         "exifdata": {
           "ExifTool:ExifToolVersion": 13.25,
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:33:28+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:33:28+00:00",
+          "File:FileAccessDate": "2026:12:08 02:44:49+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:44:49+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "xlm_info_3805.xls",
           "File:FilePermissions": 100644,
@@ -72,7 +72,7 @@
           "size": 1128,
           "tags": [],
           "type": "file",
-          "value": "0bb22c7bf38b5fd021e1d3947ed1d9d51ae792737fccf91e68181435520febac",
+          "value": "b3b3a910e0313114fadb7a426c6b476cda6ab52c15cc2e1f347720e96faf4505",
           "yara_meta": [
             "type=metadata.exif"
           ]

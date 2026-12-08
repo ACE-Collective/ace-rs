@@ -269,7 +269,7 @@
       },
       "tags": {}
     },
-    "file:ae927ac4d02af43336263c6ad36a4bcd3e105c69582f838b55464a181b515918": {
+    "file:b2ac2a2523c10d1be306e0ec14d924ce8879d999c210d9e685d5a04860fec461": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -383,8 +383,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:27:54+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:27:54+00:00",
+              "File:FileAccessDate": "2026:12:08 00:28:09+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:28:09+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_bad_salt.docx",
               "File:FilePermissions": 100644,

@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer",
@@ -71,7 +71,7 @@
               ],
               []
             ],
-            "observable_uuid": "044c09b8-35c3-4131-9d92-06f248f7c175",
+            "observable_uuid": "2e4d6f29-5d61-4bde-9bd5-21e296a509a1",
             "reasons": [
               "found in attachment Bid_4471.pdf",
               "the email refers to its attachment: 'Please find attached the bid documents for project 4471. Review them before Friday.'",
@@ -107,7 +107,7 @@
             ],
             []
           ],
-          "observable_uuid": "044c09b8-35c3-4131-9d92-06f248f7c175",
+          "observable_uuid": "2e4d6f29-5d61-4bde-9bd5-21e296a509a1",
           "reasons": [
             "found in attachment Bid_4471.pdf",
             "the email refers to its attachment: 'Please find attached the bid documents for project 4471. Review them before Friday.'",
@@ -203,7 +203,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:13:25.593512 +0000",
+            "date": "2026-12-08 02:23:41.761691 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -508,12 +508,117 @@
       {
         "detections": [],
         "directives": [
+          "extract_urls",
+          "render"
+        ],
+        "paths": [
+          {
+            "path": "Bid_4471.pdf",
+            "yara_meta": [
+              "type=document.pdf",
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 701,
+        "tags": [
+          "pdf"
+        ],
+        "type": "file",
+        "value": "6a1d3505f33e73d1536fd9acfe2b1103f5d73b7ee1a7b3f81bb7643aa71171a6"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "sha256",
+        "value": "6a1d3505f33e73d1536fd9acfe2b1103f5d73b7ee1a7b3f81bb7643aa71171a6"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_to",
+        "value": "pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "Bid_4471.pdf.annotation_uris.txt",
+            "yara_meta": [
+              "type=document.pdf.annotation_uris"
+            ]
+          }
+        ],
+        "size": 38,
+        "tags": [],
+        "type": "file",
+        "value": "fab5a2a0aad388bbafb5c0fdce9f9808e8e3ce766a47e035da68b4619c3ed102"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [
+          "domain_in_url"
+        ],
+        "type": "fqdn",
+        "value": "docs.lure-example.net"
+      },
+      {
+        "detections": [],
+        "directives": [
           "crawl"
         ],
         "paths": [],
         "tags": [],
         "type": "url",
         "value": "https://docs.lure-example.net/bid/4471"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "Bid_4471.pdf.pdfparser",
+            "yara_meta": [
+              "type=document.pdf.object"
+            ]
+          }
+        ],
+        "size": 2340,
+        "tags": [],
+        "type": "file",
+        "value": "3072d104e1cddb181de69c5f61e6f88e994efede56087b5c389c35e2bc2ce0b5"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "Bid_4471.pdf.gs.pdf",
+            "yara_meta": [
+              "type=document.pdf",
+              "type=document.pdf.rendered"
+            ]
+          }
+        ],
+        "size": 2689,
+        "tags": [
+          "pdf"
+        ],
+        "type": "file",
+        "value": "d79b9548d0a2443033a38deef01aab5a27b56a3baf16918e700bda326436f3ab"
       },
       {
         "detections": [],
@@ -526,10 +631,20 @@
       {
         "detections": [],
         "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "sha256",
-        "value": "fab5a2a0aad388bbafb5c0fdce9f9808e8e3ce766a47e035da68b4619c3ed102"
+        "paths": [
+          {
+            "path": "email.rfc822",
+            "yara_meta": [
+              "type=email"
+            ]
+          }
+        ],
+        "size": 1679,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "ddc486fe29be4a37d70c403ab41d5e26069d0d83a89baf01ee35298574441160"
       },
       {
         "detections": [],
@@ -555,79 +670,8 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "sha256",
-        "value": "6a1d3505f33e73d1536fd9acfe2b1103f5d73b7ee1a7b3f81bb7643aa71171a6"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.headers",
-            "yara_meta": [
-              "type=email",
-              "type=email.headers"
-            ]
-          }
-        ],
-        "size": 310,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "c66e7bbfba09fcb78e8b2879f5d0b9d35345ca05b55886cc000fd598427cdd1a"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "fqdn",
-        "value": "corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822",
-            "yara_meta": [
-              "type=email"
-            ]
-          }
-        ],
-        "size": 1679,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "ddc486fe29be4a37d70c403ab41d5e26069d0d83a89baf01ee35298574441160"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "message_id",
-        "value": "<lure_pdf_link@partner-example.org>"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "Bid_4471.pdf.pdfparser",
-            "yara_meta": [
-              "type=document.pdf.object"
-            ]
-          }
-        ],
-        "size": 2340,
-        "tags": [],
-        "type": "file",
-        "value": "3072d104e1cddb181de69c5f61e6f88e994efede56087b5c389c35e2bc2ce0b5"
+        "type": "email_conversation",
+        "value": "sam@partner-example.org|pat@corp.example"
       },
       {
         "detections": [],
@@ -653,16 +697,8 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_return_path",
-        "value": "sam@partner-example.org"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_subject",
-        "value": "Bid documents for project 4471"
+        "type": "fqdn",
+        "value": "corp.example"
       },
       {
         "detections": [],
@@ -677,6 +713,33 @@
         "directives": [],
         "paths": [],
         "tags": [],
+        "type": "sha256",
+        "value": "fab5a2a0aad388bbafb5c0fdce9f9808e8e3ce766a47e035da68b4619c3ed102"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.headers",
+            "yara_meta": [
+              "type=email",
+              "type=email.headers"
+            ]
+          }
+        ],
+        "size": 310,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "c66e7bbfba09fcb78e8b2879f5d0b9d35345ca05b55886cc000fd598427cdd1a"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
         "type": "email_from",
         "value": "sam@partner-example.org"
       },
@@ -685,8 +748,16 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_conversation",
-        "value": "sam@partner-example.org|pat@corp.example"
+        "type": "message_id",
+        "value": "<lure_pdf_link@partner-example.org>"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "md5",
+        "value": "13ad1849798d2a11eccde63d785e8424"
       },
       {
         "detections": [],
@@ -701,97 +772,220 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_to",
-        "value": "pat@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "Bid_4471.pdf.gs.pdf",
-            "yara_meta": [
-              "type=document.pdf",
-              "type=document.pdf.rendered"
-            ]
-          }
-        ],
-        "size": 2689,
-        "tags": [
-          "pdf"
-        ],
-        "type": "file",
-        "value": "b5eab159c0251395eba2009d3540f208b7a0f7768bcdc0508d0689eab8b45674"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [
-          "domain_in_url"
-        ],
-        "type": "fqdn",
-        "value": "docs.lure-example.net"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "Bid_4471.pdf.annotation_uris.txt",
-            "yara_meta": [
-              "type=document.pdf.annotation_uris"
-            ]
-          }
-        ],
-        "size": 38,
-        "tags": [],
-        "type": "file",
-        "value": "fab5a2a0aad388bbafb5c0fdce9f9808e8e3ce766a47e035da68b4619c3ed102"
+        "type": "email_subject",
+        "value": "Bid documents for project 4471"
       },
       {
         "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "md5",
-        "value": "13ad1849798d2a11eccde63d785e8424"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "Bid_4471.pdf",
-            "yara_meta": [
-              "type=document.pdf",
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 701,
-        "tags": [
-          "pdf"
-        ],
-        "type": "file",
-        "value": "6a1d3505f33e73d1536fd9acfe2b1103f5d73b7ee1a7b3f81bb7643aa71171a6"
+        "type": "email_return_path",
+        "value": "sam@partner-example.org"
       }
     ],
     "results": [
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": true,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "application/pdf",
+          "type": "PDF document, version 1.7, 1 page(s)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 0,
+        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 8
+          },
+          {
+            "observable": 1
+          }
+        ],
+        "class": "FileHashAnalysis",
+        "details": {
+          "md5": "89340cbb55dfb8b04ea6a2aa6d4ce3fe",
+          "sha1": "f2ca8ecefab67978ca8afcce9d6a12679d16101b",
+          "sha256": "6a1d3505f33e73d1536fd9acfe2b1103f5d73b7ee1a7b3f81bb7643aa71171a6"
+        },
+        "detections": [],
+        "module": "file_hash_analyzer",
+        "observable": 0,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 6,
+            "path": "Bid_4471.pdf.pdfparser"
+          },
+          {
+            "observable": 7,
+            "path": "Bid_4471.pdf.gs.pdf"
+          },
+          {
+            "observable": 3,
+            "path": "Bid_4471.pdf.annotation_uris.txt"
+          }
+        ],
+        "class": "PDFAnalysis",
+        "details": {},
+        "detections": [],
+        "module": "pdf_analyzer",
+        "observable": 0,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "PDFLinkTextAnalysis",
+        "details": {
+          "links": [
+            {
+              "line": "Review bid documents",
+              "page": 1,
+              "text": "Review bid documents",
+              "url": "https://docs.lure-example.net/bid/4471"
+            }
+          ]
+        },
+        "detections": [],
+        "module": "pdf_link_text",
+        "observable": 0,
+        "summary": "PDF Link Text Analysis: 1 links, 1 with text",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 5
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://docs.lure-example.net/bid/4471"
+          ],
+          "urls_grouped_by_domain": {
+            "lure-example.net": [
+              "https://docs.lure-example.net/bid/4471"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 0,
+        "summary": "URL Extraction Analysis (docs.lure-example.net)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 13
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "corp.example"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 2,
+        "summary": "Email Address FQDN: corp.example",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text, with no line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 3,
+        "summary": "File Type Analysis: ASCII text, with no line terminators (text/plain)",
+        "tags": []
+      },
       {
         "added": [
           {
             "observable": 19
           },
           {
-            "observable": 13
+            "observable": 15
+          }
+        ],
+        "class": "FileHashAnalysis",
+        "details": {
+          "md5": "13ad1849798d2a11eccde63d785e8424",
+          "sha1": "5f8787e14cc6de2027691aad939266eee8547c35",
+          "sha256": "fab5a2a0aad388bbafb5c0fdce9f9808e8e3ce766a47e035da68b4619c3ed102"
+        },
+        "detections": [],
+        "module": "file_hash_analyzer",
+        "observable": 3,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 5
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://docs.lure-example.net/bid/4471"
+          ],
+          "urls_grouped_by_domain": {
+            "lure-example.net": [
+              "https://docs.lure-example.net/bid/4471"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 3,
+        "summary": "URL Extraction Analysis (docs.lure-example.net)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 4
+          },
+          {
+            "observable": 14
           }
         ],
         "class": "ParseURLAnalysis",
@@ -805,7 +999,7 @@
         },
         "detections": [],
         "module": "parse_url",
-        "observable": 0,
+        "observable": 5,
         "summary": "URL Parser: scheme=https, netloc=docs.lure-example.net, path=/bid/4471",
         "tags": []
       },
@@ -818,7 +1012,7 @@
         },
         "detections": [],
         "module": "protected_url_analyzer",
-        "observable": 0,
+        "observable": 5,
         "summary": null,
         "tags": []
       },
@@ -826,7 +1020,7 @@
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
-          "is_email_file": true,
+          "is_email_file": false,
           "is_jar_file": false,
           "is_lnk_file": false,
           "is_office_document": false,
@@ -837,72 +1031,91 @@
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
+          "mime": "application/pdf",
+          "type": "PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 3,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "observable": 6,
+        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text (application/pdf)",
         "tags": []
       },
       {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
+        "added": [
+          {
+            "observable": 5
+          }
+        ],
+        "class": "URLExtractionAnalysis",
         "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
+          "urls": [
+            "https://docs.lure-example.net/bid/4471"
+          ],
+          "urls_grouped_by_domain": {
+            "lure-example.net": [
+              "https://docs.lure-example.net/bid/4471"
+            ]
+          }
         },
         "detections": [],
-        "module": "html_js_extraction",
-        "observable": 3,
-        "summary": null,
+        "module": "url_extraction",
+        "observable": 6,
+        "summary": "URL Extraction Analysis (docs.lure-example.net)",
         "tags": []
       },
       {
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
-          "is_email_file": true,
+          "is_email_file": false,
           "is_jar_file": false,
           "is_lnk_file": false,
           "is_office_document": false,
           "is_office_ext": false,
           "is_ole_file": false,
-          "is_pdf_file": false,
+          "is_pdf_file": true,
           "is_pe_file": false,
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
+          "mime": "application/pdf",
+          "type": "PDF document, version 1.7, 1 page(s)"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 5,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "observable": 7,
+        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
         "tags": []
       },
       {
         "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
+        "class": "PDFLinkTextAnalysis",
         "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
+          "links": [
+            {
+              "line": "Review bid documents",
+              "page": 1,
+              "text": "Review bid documents",
+              "url": "https://docs.lure-example.net/bid/4471"
+            }
+          ]
         },
         "detections": [],
-        "module": "html_js_extraction",
-        "observable": 5,
+        "module": "pdf_link_text",
+        "observable": 7,
+        "summary": "PDF Link Text Analysis: 1 links, 1 with text",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 7,
         "summary": null,
         "tags": []
       },
@@ -930,7 +1143,7 @@
                 ],
                 []
               ],
-              "observable_uuid": "044c09b8-35c3-4131-9d92-06f248f7c175",
+              "observable_uuid": "2e4d6f29-5d61-4bde-9bd5-21e296a509a1",
               "reasons": [
                 "found in attachment Bid_4471.pdf",
                 "the email refers to its attachment: 'Please find attached the bid documents for project 4471. Review them before Friday.'",
@@ -966,7 +1179,7 @@
               ],
               []
             ],
-            "observable_uuid": "044c09b8-35c3-4131-9d92-06f248f7c175",
+            "observable_uuid": "2e4d6f29-5d61-4bde-9bd5-21e296a509a1",
             "reasons": [
               "found in attachment Bid_4471.pdf",
               "the email refers to its attachment: 'Please find attached the bid documents for project 4471. Review them before Friday.'",
@@ -985,44 +1198,44 @@
         },
         "detections": [],
         "module": "lure_url_analyzer",
-        "observable": 7,
+        "observable": 9,
         "summary": "Lure URL Analysis: https://docs.lure-example.net/bid/4471 (found in attachment Bid_4471.pdf; the email refers to its attachment: 'Please find attached the bid documents for project 4471. Review them before Friday.'; clickable link in a PDF with text 'Review bid documents'; call-to-action text (view); the only link in Bid_4471.pdf; the only linked external domain)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 14
-          },
-          {
             "observable": 17
           },
           {
-            "observable": 15
-          },
-          {
-            "observable": 12
-          },
-          {
-            "observable": 8
+            "observable": 2
           },
           {
             "observable": 11
           },
           {
-            "observable": 10,
+            "observable": 21
+          },
+          {
+            "observable": 18
+          },
+          {
+            "observable": 22
+          },
+          {
+            "observable": 12,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 22,
+            "observable": 0,
             "path": "Bid_4471.pdf"
           },
           {
-            "observable": 5,
+            "observable": 16,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 3,
+            "observable": 10,
             "path": "email.rfc822.combined"
           }
         ],
@@ -1098,7 +1311,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:13:25.593512 +0000",
+              "date": "2026-12-08 02:23:41.761691 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -1171,7 +1384,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 7,
+        "observable": 9,
         "summary": "Email Analysis: From Sam Field <sam@partner-example.org> To pat@corp.example Subject Bid documents for project 4471",
         "tags": []
       },
@@ -1195,7 +1408,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 7,
+        "observable": 9,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -1213,7 +1426,7 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 7,
+        "observable": 9,
         "summary": null,
         "tags": []
       },
@@ -1221,7 +1434,7 @@
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
-          "is_email_file": false,
+          "is_email_file": true,
           "is_jar_file": false,
           "is_lnk_file": false,
           "is_office_document": false,
@@ -1232,36 +1445,31 @@
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "application/pdf",
-          "type": "PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text"
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 9,
-        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text (application/pdf)",
+        "observable": 10,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
       {
-        "added": [
-          {
-            "observable": 0
-          }
-        ],
-        "class": "URLExtractionAnalysis",
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
         "details": {
-          "urls": [
-            "https://docs.lure-example.net/bid/4471"
-          ],
-          "urls_grouped_by_domain": {
-            "lure-example.net": [
-              "https://docs.lure-example.net/bid/4471"
-            ]
-          }
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
         },
         "detections": [],
-        "module": "url_extraction",
-        "observable": 9,
-        "summary": "URL Extraction Analysis (docs.lure-example.net)",
+        "module": "html_js_extraction",
+        "observable": 10,
+        "summary": null,
         "tags": []
       },
       {
@@ -1284,7 +1492,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 10,
+        "observable": 12,
         "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       },
@@ -1297,111 +1505,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 10,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 16
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "partner-example.org"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 11,
-        "summary": "Email Address FQDN: partner-example.org",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 16
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "partner-example.org"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 14,
-        "summary": "Email Address FQDN: partner-example.org",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 6
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "corp.example"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 17,
-        "summary": "Email Address FQDN: corp.example",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": true,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/pdf",
-          "type": "PDF document, version 1.7, 1 page(s)"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 18,
-        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "PDFLinkTextAnalysis",
-        "details": {
-          "links": [
-            {
-              "line": "Review bid documents",
-              "page": 1,
-              "text": "Review bid documents",
-              "url": "https://docs.lure-example.net/bid/4471"
-            }
-          ]
-        },
-        "detections": [],
-        "module": "pdf_link_text",
-        "observable": 18,
-        "summary": "PDF Link Text Analysis: 1 links, 1 with text",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 18,
+        "observable": 12,
         "summary": null,
         "tags": []
       },
@@ -1409,7 +1513,7 @@
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
-          "is_email_file": false,
+          "is_email_file": true,
           "is_jar_file": false,
           "is_lnk_file": false,
           "is_office_document": false,
@@ -1420,167 +1524,63 @@
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text, with no line terminators"
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 20,
-        "summary": "File Type Analysis: ASCII text, with no line terminators (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 21
-          },
-          {
-            "observable": 2
-          }
-        ],
-        "class": "FileHashAnalysis",
-        "details": {
-          "md5": "13ad1849798d2a11eccde63d785e8424",
-          "sha1": "5f8787e14cc6de2027691aad939266eee8547c35",
-          "sha256": "fab5a2a0aad388bbafb5c0fdce9f9808e8e3ce766a47e035da68b4619c3ed102"
-        },
-        "detections": [],
-        "module": "file_hash_analyzer",
-        "observable": 20,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 0
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://docs.lure-example.net/bid/4471"
-          ],
-          "urls_grouped_by_domain": {
-            "lure-example.net": [
-              "https://docs.lure-example.net/bid/4471"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 20,
-        "summary": "URL Extraction Analysis (docs.lure-example.net)",
+        "observable": 16,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
       {
         "added": [],
-        "class": "FileTypeAnalysis",
+        "class": "HTMLJavaScriptExtractionAnalysis",
         "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": true,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/pdf",
-          "type": "PDF document, version 1.7, 1 page(s)"
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
         },
         "detections": [],
-        "module": "file_type",
-        "observable": 22,
-        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 1
-          },
-          {
-            "observable": 4
-          }
-        ],
-        "class": "FileHashAnalysis",
-        "details": {
-          "md5": "89340cbb55dfb8b04ea6a2aa6d4ce3fe",
-          "sha1": "f2ca8ecefab67978ca8afcce9d6a12679d16101b",
-          "sha256": "6a1d3505f33e73d1536fd9acfe2b1103f5d73b7ee1a7b3f81bb7643aa71171a6"
-        },
-        "detections": [],
-        "module": "file_hash_analyzer",
-        "observable": 22,
+        "module": "html_js_extraction",
+        "observable": 16,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 9,
-            "path": "Bid_4471.pdf.pdfparser"
-          },
-          {
-            "observable": 18,
-            "path": "Bid_4471.pdf.gs.pdf"
-          },
-          {
-            "observable": 20,
-            "path": "Bid_4471.pdf.annotation_uris.txt"
+            "observable": 20
           }
         ],
-        "class": "PDFAnalysis",
-        "details": {},
-        "detections": [],
-        "module": "pdf_analyzer",
-        "observable": 22,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "PDFLinkTextAnalysis",
+        "class": "EmailAddressFQDNAnalysis",
         "details": {
-          "links": [
-            {
-              "line": "Review bid documents",
-              "page": 1,
-              "text": "Review bid documents",
-              "url": "https://docs.lure-example.net/bid/4471"
-            }
-          ]
+          "domain": "partner-example.org"
         },
         "detections": [],
-        "module": "pdf_link_text",
-        "observable": 22,
-        "summary": "PDF Link Text Analysis: 1 links, 1 with text",
+        "module": "email_address_fqdn_analyzer",
+        "observable": 17,
+        "summary": "Email Address FQDN: partner-example.org",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 0
+            "observable": 20
           }
         ],
-        "class": "URLExtractionAnalysis",
+        "class": "EmailAddressFQDNAnalysis",
         "details": {
-          "urls": [
-            "https://docs.lure-example.net/bid/4471"
-          ],
-          "urls_grouped_by_domain": {
-            "lure-example.net": [
-              "https://docs.lure-example.net/bid/4471"
-            ]
-          }
+          "domain": "partner-example.org"
         },
         "detections": [],
-        "module": "url_extraction",
+        "module": "email_address_fqdn_analyzer",
         "observable": 22,
-        "summary": "URL Extraction Analysis (docs.lure-example.net)",
+        "summary": "Email Address FQDN: partner-example.org",
         "tags": []
       }
     ]

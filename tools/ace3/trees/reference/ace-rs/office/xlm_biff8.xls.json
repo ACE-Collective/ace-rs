@@ -61,7 +61,7 @@
       },
       "tags": {}
     },
-    "file:3cf2e7b2b14b0fc8d662eeeabbde2d351f7cd8d05f0b7ace86603ca789f3f7c2": {
+    "file:0a76542f34e6c9fae4b7702804720fc59f289cd8170403b8790c80db4ae4b67e": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -243,8 +243,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:42:30+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:42:30+00:00",
+              "File:FileAccessDate": "2026:12:08 00:42:55+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:42:55+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "xlm_biff8.xls",
               "File:FilePermissions": 100644,

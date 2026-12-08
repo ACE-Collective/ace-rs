@@ -217,8 +217,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:40:50+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:40:50+00:00",
+              "File:FileAccessDate": "2026:12:08 00:41:10+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:41:10+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "vba_codepage_unknown.doc",
               "File:FilePermissions": 100644,
@@ -376,6 +376,39 @@
       },
       "tags": {}
     },
+    "file:7f24842982ad808dded5b298ddf0b99e487b1dbe57b225b4de6b600a4ec1f171": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "vba_codepage_unknown.doc.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:215d0ac0c460504e67fc536f5965260addfddda8cc8f92d19914bd859d05088a": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:a2982fd01877e34c3240428597204753c26397cb08e18522ec8783b5ef17d5bb": {
       "detections": {},
       "directives": {
@@ -429,39 +462,6 @@
       "tags": {
         "macro": true
       }
-    },
-    "file:b4cf983f985a5596568e6c98494cf9176200af70b8e370747584085365cd46b7": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "vba_codepage_unknown.doc.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:215d0ac0c460504e67fc536f5965260addfddda8cc8f92d19914bd859d05088a": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
     },
     "file:cdeaf2a6c8b044b1779b04b3578860b126c0c55265e040798e3f2898ef413226": {
       "detections": {},

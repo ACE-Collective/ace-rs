@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer"
@@ -84,7 +84,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:05:20.128700 +0000",
+            "date": "2026-12-08 02:15:02.953826 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -420,7 +420,7 @@
           "cc": [],
           "compauth_reason": null,
           "compauth_result": null,
-          "date": "2026-11-27 03:05:20.128700 +0000",
+          "date": "2026-12-08 02:15:02.953826 +0000",
           "dkim_result": null,
           "dmarc_result": null,
           "env_mail_from": null,
@@ -480,12 +480,12 @@
         {
           "content_type": "text/plain",
           "role": "body",
-          "uuid": "494cf0a5-7750-4526-879b-00c2f50a1732"
+          "uuid": "4cc68444-eca4-4fa7-ab2b-6fddc219b6af"
         },
         {
           "content_type": "application/octet-stream",
           "role": "attachment",
-          "uuid": "834707e8-a092-4bac-9452-1f1de12335ca"
+          "uuid": "a5c13692-0b0c-4ce6-a112-0e61bec15758"
         }
       ]
     }
@@ -499,31 +499,10 @@
       {
         "detections": [],
         "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.headers",
-            "yara_meta": [
-              "type=email",
-              "type=email.headers"
-            ]
-          }
-        ],
-        "size": 274,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "0faa1ff5bd0bca02ec6be24bfa562bbec9dbb5626d4332343bb5b53c199b0f0f"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "tracked"
-        ],
         "paths": [],
         "tags": [],
-        "type": "message_id",
-        "value": "<encrypted_agile_sha256.email.rfc822@example.com>"
+        "type": "email_subject",
+        "value": "the attached file"
       },
       {
         "detections": [],
@@ -546,11 +525,48 @@
       },
       {
         "detections": [],
+        "directives": [
+          "tracked"
+        ],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<encrypted_agile_sha256.email.rfc822@example.com>"
+      },
+      {
+        "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
         "type": "email_conversation",
         "value": "sender@example.com|recipient@example.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_to",
+        "value": "recipient@example.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
+          }
+        ],
+        "size": 303,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "fc8f89fcbd53875bd4f555b7fb07ece0879730e2d0449fd06200778eb2241f5f"
       },
       {
         "detections": [],
@@ -576,49 +592,6 @@
       },
       {
         "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "sender@example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 303,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "fc8f89fcbd53875bd4f555b7fb07ece0879730e2d0449fd06200778eb2241f5f"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_subject",
-        "value": "the attached file"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_to",
-        "value": "recipient@example.com"
-      },
-      {
-        "detections": [],
         "directives": [
           "original_email"
         ],
@@ -636,33 +609,36 @@
         ],
         "type": "file",
         "value": "dc3a0a5df81d628324a0b7fe8198497ab67c815efb7171ec8e119498608c287f"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "sender@example.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.headers",
+            "yara_meta": [
+              "type=email",
+              "type=email.headers"
+            ]
+          }
+        ],
+        "size": 274,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "0faa1ff5bd0bca02ec6be24bfa562bbec9dbb5626d4332343bb5b53c199b0f0f"
       }
     ],
     "results": [
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 0,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
       {
         "added": [],
         "class": "FileTypeAnalysis",
@@ -683,8 +659,32 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 2,
+        "observable": 1,
         "summary": "File Type Analysis: ASCII text (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 5,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
       {
@@ -707,32 +707,8 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 4,
-        "summary": "File Type Analysis: CDFV2 Encrypted (application/encrypted) (ms office document) (ole compound file)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
         "observable": 6,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "summary": "File Type Analysis: CDFV2 Encrypted (application/encrypted) (ms office document) (ole compound file)",
         "tags": []
       },
       {
@@ -741,41 +717,41 @@
         "details": {},
         "detections": [],
         "module": "mailbox_email_analyzer",
-        "observable": 9,
+        "observable": 7,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 5
+            "observable": 8
           },
           {
-            "observable": 8
+            "observable": 4
           },
           {
             "observable": 3
           },
           {
-            "observable": 7
+            "observable": 0
           },
           {
-            "observable": 1
+            "observable": 2
           },
           {
-            "observable": 2,
+            "observable": 1,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 4,
+            "observable": 6,
             "path": "invoice.docx"
           },
           {
-            "observable": 0,
+            "observable": 9,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 6,
+            "observable": 5,
             "path": "email.rfc822.combined"
           }
         ],
@@ -847,7 +823,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:05:20.128700 +0000",
+              "date": "2026-12-08 02:15:02.953826 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -918,8 +894,32 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 9,
+        "observable": 7,
         "summary": "Email Analysis: From sender@example.com To recipient@example.com Subject the attached file",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 7,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
       {

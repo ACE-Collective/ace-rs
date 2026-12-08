@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer",
@@ -64,7 +64,7 @@
               [],
               []
             ],
-            "observable_uuid": "a3ee92a6-ec02-43ee-a673-b5954522b925",
+            "observable_uuid": "33fba8a1-6f1c-4e4f-96f0-6b3192d3bf0b",
             "reasons": [
               "found in the email body",
               "clickable link with text 'Open the portal'",
@@ -89,7 +89,7 @@
               [],
               []
             ],
-            "observable_uuid": "43de372d-af6e-49f6-bcbf-9fafb041d6a1",
+            "observable_uuid": "acc516e4-4c5c-4106-8239-6cf13f280703",
             "reasons": [
               "found in the email body",
               "clickable link with text 'Review invoice'",
@@ -113,7 +113,7 @@
               [],
               []
             ],
-            "observable_uuid": "22411ce0-1b3d-4e75-ab48-973d86bc53c9",
+            "observable_uuid": "3834c735-1fb8-46d6-beff-016280fbda30",
             "reasons": [
               "found in the email body",
               "clickable link with text 'Download receipt'",
@@ -134,7 +134,7 @@
               [],
               []
             ],
-            "observable_uuid": "379f4212-88d5-451e-8a9e-3c5a30c30488",
+            "observable_uuid": "8a70a649-24d2-4380-8943-9106fef3c27d",
             "reasons": [
               "found in the email body",
               "not a clickable link in the body",
@@ -160,7 +160,7 @@
             [],
             []
           ],
-          "observable_uuid": "a3ee92a6-ec02-43ee-a673-b5954522b925",
+          "observable_uuid": "33fba8a1-6f1c-4e4f-96f0-6b3192d3bf0b",
           "reasons": [
             "found in the email body",
             "clickable link with text 'Open the portal'",
@@ -255,7 +255,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:13:22.227274 +0000",
+            "date": "2026-12-08 02:23:37.855437 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -562,81 +562,43 @@
         "paths": [],
         "tags": [],
         "type": "uri_path",
+        "value": "/portal"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_to",
+        "value": "pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
         "value": "/pricing"
       },
       {
         "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/review"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "message_id",
-        "value": "<lure_not_a_signature@partner-example.org>"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://pay.lure-example.net/receipt"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [
-          "domain_in_url"
+        "directives": [
+          "extract_urls",
+          "render"
         ],
-        "type": "fqdn",
-        "value": "offers.lure-example.net"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
+        "paths": [
+          {
+            "path": "email.rfc822.unknown_text_html_000.html",
+            "yara_meta": [
+              "type=document.html",
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 491,
         "tags": [],
-        "type": "email_subject",
-        "value": "Thank you for your payment"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://offers.lure-example.net/pricing"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "fqdn",
-        "value": "partner-example.org"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://pay.lure-example.net/review"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/receipt"
+        "type": "file",
+        "value": "d45eb1dac945d14ed7556f0ee73994bb2380e9c5fb21c91b0fa82aae38996e8e"
       },
       {
         "detections": [],
@@ -655,6 +617,134 @@
         ],
         "type": "file",
         "value": "6c54447212d460a313535d23f4546a14189377e4af038b3de914a20d623af862"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_return_path",
+        "value": "sam@partner-example.org"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "crawl"
+        ],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://pay.lure-example.net/portal"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://pay.lure-example.net/receipt"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<lure_not_a_signature@partner-example.org>"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/review"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "preview"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822.unknown_text_plain_000.txt",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 87,
+        "tags": [],
+        "type": "file",
+        "value": "311ba82e08eafecb7e560db81e871fd362ee365799b99c027f4acad4532b7ab7"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
+          }
+        ],
+        "size": 910,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "794d74812920ea2e8ec37f30f9ea3f2408b8b8c675265d58880d5f005b784a89"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://offers.lure-example.net/pricing"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "sam@partner-example.org"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://pay.lure-example.net/review"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_conversation",
+        "value": "sam@partner-example.org|pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "fqdn",
+        "value": "partner-example.org"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "Thank you for your payment"
       },
       {
         "detections": [],
@@ -679,106 +769,6 @@
         "detections": [],
         "directives": [],
         "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "sam@partner-example.org"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822.unknown_text_html_000.html",
-            "yara_meta": [
-              "type=document.html",
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 491,
-        "tags": [],
-        "type": "file",
-        "value": "d45eb1dac945d14ed7556f0ee73994bb2380e9c5fb21c91b0fa82aae38996e8e"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "crawl"
-        ],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://pay.lure-example.net/portal"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "sam@partner-example.org|pat@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "fqdn",
-        "value": "corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_to",
-        "value": "pat@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 910,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "794d74812920ea2e8ec37f30f9ea3f2408b8b8c675265d58880d5f005b784a89"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "preview"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822.unknown_text_plain_000.txt",
-            "yara_meta": [
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 87,
-        "tags": [],
-        "type": "file",
-        "value": "311ba82e08eafecb7e560db81e871fd362ee365799b99c027f4acad4532b7ab7"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
         "tags": [
           "domain_in_url"
         ],
@@ -791,51 +781,82 @@
         "paths": [],
         "tags": [],
         "type": "uri_path",
-        "value": "/portal"
+        "value": "/receipt"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [
+          "domain_in_url"
+        ],
+        "type": "fqdn",
+        "value": "offers.lure-example.net"
       },
       {
         "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_return_path",
-        "value": "sam@partner-example.org"
+        "type": "fqdn",
+        "value": "corp.example"
       }
     ],
     "results": [
       {
         "added": [
           {
-            "observable": 20
-          },
-          {
-            "observable": 9
+            "observable": 22
           }
         ],
-        "class": "ParseURLAnalysis",
+        "class": "EmailAddressFQDNAnalysis",
         "details": {
-          "fragment": "",
-          "netloc": "pay.lure-example.net",
-          "params": null,
-          "path": "/receipt",
-          "query": "",
-          "scheme": "https"
+          "domain": "corp.example"
         },
         "detections": [],
-        "module": "parse_url",
-        "observable": 3,
-        "summary": "URL Parser: scheme=https, netloc=pay.lure-example.net, path=/receipt",
+        "module": "email_address_fqdn_analyzer",
+        "observable": 1,
+        "summary": "Email Address FQDN: corp.example",
         "tags": []
       },
       {
         "added": [],
-        "class": "ProtectedURLAnalysis",
+        "class": "FileTypeAnalysis",
         "details": {
-          "extracted_url": "https://pay.lure-example.net/receipt",
-          "protection_type": "unprotected"
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/html",
+          "type": "HTML document, ASCII text, with very long lines (490)"
         },
         "detections": [],
-        "module": "protected_url_analyzer",
+        "module": "file_type",
+        "observable": 3,
+        "summary": "File Type Analysis: HTML document, ASCII text, with very long lines (490) (text/html)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
         "observable": 3,
         "summary": null,
         "tags": []
@@ -843,75 +864,34 @@
       {
         "added": [
           {
-            "observable": 4
+            "observable": 6
           },
           {
-            "observable": 0
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "offers.lure-example.net",
-          "params": null,
-          "path": "/pricing",
-          "query": "",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 6,
-        "summary": "URL Parser: scheme=https, netloc=offers.lure-example.net, path=/pricing",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://offers.lure-example.net/pricing",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 6,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 20
+            "observable": 7
           },
           {
-            "observable": 1
+            "observable": 14
           }
         ],
-        "class": "ParseURLAnalysis",
+        "class": "URLExtractionAnalysis",
         "details": {
-          "fragment": "",
-          "netloc": "pay.lure-example.net",
-          "params": null,
-          "path": "/review",
-          "query": "",
-          "scheme": "https"
+          "urls": [
+            "https://pay.lure-example.net/portal",
+            "https://pay.lure-example.net/receipt",
+            "https://pay.lure-example.net/review"
+          ],
+          "urls_grouped_by_domain": {
+            "lure-example.net": [
+              "https://pay.lure-example.net/portal",
+              "https://pay.lure-example.net/receipt",
+              "https://pay.lure-example.net/review"
+            ]
+          }
         },
         "detections": [],
-        "module": "parse_url",
-        "observable": 8,
-        "summary": "URL Parser: scheme=https, netloc=pay.lure-example.net, path=/review",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://pay.lure-example.net/review",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 8,
-        "summary": null,
+        "module": "url_extraction",
+        "observable": 3,
+        "summary": "URL Extraction Analysis (pay.lure-example.net)",
         "tags": []
       },
       {
@@ -931,7 +911,7 @@
                 [],
                 []
               ],
-              "observable_uuid": "a3ee92a6-ec02-43ee-a673-b5954522b925",
+              "observable_uuid": "33fba8a1-6f1c-4e4f-96f0-6b3192d3bf0b",
               "reasons": [
                 "found in the email body",
                 "clickable link with text 'Open the portal'",
@@ -956,7 +936,7 @@
                 [],
                 []
               ],
-              "observable_uuid": "43de372d-af6e-49f6-bcbf-9fafb041d6a1",
+              "observable_uuid": "acc516e4-4c5c-4106-8239-6cf13f280703",
               "reasons": [
                 "found in the email body",
                 "clickable link with text 'Review invoice'",
@@ -980,7 +960,7 @@
                 [],
                 []
               ],
-              "observable_uuid": "22411ce0-1b3d-4e75-ab48-973d86bc53c9",
+              "observable_uuid": "3834c735-1fb8-46d6-beff-016280fbda30",
               "reasons": [
                 "found in the email body",
                 "clickable link with text 'Download receipt'",
@@ -1001,7 +981,7 @@
                 [],
                 []
               ],
-              "observable_uuid": "379f4212-88d5-451e-8a9e-3c5a30c30488",
+              "observable_uuid": "8a70a649-24d2-4380-8943-9106fef3c27d",
               "reasons": [
                 "found in the email body",
                 "not a clickable link in the body",
@@ -1027,7 +1007,7 @@
               [],
               []
             ],
-            "observable_uuid": "a3ee92a6-ec02-43ee-a673-b5954522b925",
+            "observable_uuid": "33fba8a1-6f1c-4e4f-96f0-6b3192d3bf0b",
             "reasons": [
               "found in the email body",
               "clickable link with text 'Open the portal'",
@@ -1045,44 +1025,44 @@
         },
         "detections": [],
         "module": "lure_url_analyzer",
-        "observable": 10,
+        "observable": 4,
         "summary": "Lure URL Analysis: https://pay.lure-example.net/portal (found in the email body; clickable link with text 'Open the portal'; styled as a button; call-to-action text (open); the only linked external domain)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 12
+            "observable": 13
           },
           {
-            "observable": 17
+            "observable": 1
           },
           {
             "observable": 15
           },
           {
+            "observable": 17
+          },
+          {
+            "observable": 8
+          },
+          {
             "observable": 5
           },
           {
-            "observable": 2
-          },
-          {
-            "observable": 22
-          },
-          {
-            "observable": 19,
+            "observable": 10,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 13,
+            "observable": 3,
             "path": "email.rfc822.unknown_text_html_000.html"
           },
           {
-            "observable": 11,
+            "observable": 18,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 18,
+            "observable": 11,
             "path": "email.rfc822.combined"
           }
         ],
@@ -1158,7 +1138,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:13:22.227274 +0000",
+              "date": "2026-12-08 02:23:37.855437 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -1231,7 +1211,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 10,
+        "observable": 4,
         "summary": "Email Analysis: From Sam Field <sam@partner-example.org> To pat@corp.example Subject Thank you for your payment",
         "tags": []
       },
@@ -1255,7 +1235,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 10,
+        "observable": 4,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -1273,56 +1253,14 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 10,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 11,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 11,
+        "observable": 4,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 7
+            "observable": 16
           }
         ],
         "class": "EmailAddressFQDNAnalysis",
@@ -1331,92 +1269,17 @@
         },
         "detections": [],
         "module": "email_address_fqdn_analyzer",
-        "observable": 12,
+        "observable": 5,
         "summary": "Email Address FQDN: partner-example.org",
         "tags": []
       },
       {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/html",
-          "type": "HTML document, ASCII text, with very long lines (490)"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 13,
-        "summary": "File Type Analysis: HTML document, ASCII text, with very long lines (490) (text/html)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 13,
-        "summary": null,
-        "tags": []
-      },
-      {
         "added": [
           {
-            "observable": 14
+            "observable": 19
           },
           {
-            "observable": 3
-          },
-          {
-            "observable": 8
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://pay.lure-example.net/portal",
-            "https://pay.lure-example.net/receipt",
-            "https://pay.lure-example.net/review"
-          ],
-          "urls_grouped_by_domain": {
-            "lure-example.net": [
-              "https://pay.lure-example.net/portal",
-              "https://pay.lure-example.net/receipt",
-              "https://pay.lure-example.net/review"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 13,
-        "summary": "URL Extraction Analysis (pay.lure-example.net)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 20
-          },
-          {
-            "observable": 21
+            "observable": 0
           }
         ],
         "class": "ParseURLAnalysis",
@@ -1430,7 +1293,7 @@
         },
         "detections": [],
         "module": "parse_url",
-        "observable": 14,
+        "observable": 6,
         "summary": "URL Parser: scheme=https, netloc=pay.lure-example.net, path=/portal",
         "tags": []
       },
@@ -1443,65 +1306,44 @@
         },
         "detections": [],
         "module": "protected_url_analyzer",
-        "observable": 14,
+        "observable": 6,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 16
+            "observable": 19
+          },
+          {
+            "observable": 20
           }
         ],
-        "class": "EmailAddressFQDNAnalysis",
+        "class": "ParseURLAnalysis",
         "details": {
-          "domain": "corp.example"
+          "fragment": "",
+          "netloc": "pay.lure-example.net",
+          "params": null,
+          "path": "/receipt",
+          "query": "",
+          "scheme": "https"
         },
         "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 17,
-        "summary": "Email Address FQDN: corp.example",
+        "module": "parse_url",
+        "observable": 7,
+        "summary": "URL Parser: scheme=https, netloc=pay.lure-example.net, path=/receipt",
         "tags": []
       },
       {
         "added": [],
-        "class": "FileTypeAnalysis",
+        "class": "ProtectedURLAnalysis",
         "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text, with very long lines (490)"
+          "extracted_url": "https://pay.lure-example.net/receipt",
+          "protection_type": "unprotected"
         },
         "detections": [],
-        "module": "file_type",
-        "observable": 18,
-        "summary": "File Type Analysis: news or mail, ASCII text, with very long lines (490) (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 18,
+        "module": "protected_url_analyzer",
+        "observable": 7,
         "summary": null,
         "tags": []
       },
@@ -1525,14 +1367,14 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 19,
+        "observable": 10,
         "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 6
+            "observable": 12
           }
         ],
         "class": "URLExtractionAnalysis",
@@ -1548,14 +1390,93 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 19,
+        "observable": 10,
         "summary": "URL Extraction Analysis (offers.lure-example.net)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text, with very long lines (490)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 11,
+        "summary": "File Type Analysis: news or mail, ASCII text, with very long lines (490) (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 11,
+        "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 7
+            "observable": 21
+          },
+          {
+            "observable": 2
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "offers.lure-example.net",
+          "params": null,
+          "path": "/pricing",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 12,
+        "summary": "URL Parser: scheme=https, netloc=offers.lure-example.net, path=/pricing",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://offers.lure-example.net/pricing",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 12,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 16
           }
         ],
         "class": "EmailAddressFQDNAnalysis",
@@ -1564,8 +1485,87 @@
         },
         "detections": [],
         "module": "email_address_fqdn_analyzer",
-        "observable": 22,
+        "observable": 13,
         "summary": "Email Address FQDN: partner-example.org",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 19
+          },
+          {
+            "observable": 9
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "pay.lure-example.net",
+          "params": null,
+          "path": "/review",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 14,
+        "summary": "URL Parser: scheme=https, netloc=pay.lure-example.net, path=/review",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://pay.lure-example.net/review",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 14,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 18,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 18,
+        "summary": null,
         "tags": []
       }
     ]

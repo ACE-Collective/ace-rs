@@ -99,8 +99,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:13:59+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:13:59+00:00",
+              "File:FileAccessDate": "2026:12:08 01:15:38+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:15:38+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "no_objects.rtf",
               "File:FilePermissions": 100644,
@@ -180,7 +180,7 @@
         "rtf": true
       }
     },
-    "file:c9cceb27e80c9b831fc2090270e24506b639960c99b707413e3dc893effb0fc5": {
+    "file:ee0d2c0f4121cc7f5c450e2f97baea001a0cc7722f329ace538b01b067e6d210": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

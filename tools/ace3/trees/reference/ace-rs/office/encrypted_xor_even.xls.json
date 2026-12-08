@@ -273,8 +273,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:29:41+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:29:41+00:00",
+              "File:FileAccessDate": "2026:12:08 00:29:48+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:29:48+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_xor_even.xls",
               "File:FilePermissions": 100644,
@@ -402,7 +402,7 @@
         "xlm4:no_cells": true
       }
     },
-    "file:d11d6bab67b97ac6261c1f7614360ee57caa717c5271aef223b7972b47198c69": {
+    "file:f111adc9c28a60b81b73d8f5beb2a315ae03b0ab2d95fcfedf8d61fd65d89403": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

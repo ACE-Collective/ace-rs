@@ -1,7 +1,67 @@
 {
   "form": 1,
   "observables": {
-    "file:326b41302ce9c009ca5b60d27a0b0deff95316dbbe5d437c0bf8516f803d0f7b": {
+    "file:900d3efc41b34bef86b7f4f6fbe13848d3f3d1bf063c866b9e3eeeee89552551": {
+      "detections": {},
+      "directives": {
+        "extract_urls": true
+      },
+      "excluded_analysis": {},
+      "paths": {
+        "parser_nested_993.pdf.pdfparser": {
+          "type=document.pdf.object": true
+        }
+      },
+      "redirection": "file:ca8c59628d55c3eca1b0dec6c506a88f9d759e081b82da8919e9c9164f1f2b28",
+      "relationships": {
+        "extracted_from file:ca8c59628d55c3eca1b0dec6c506a88f9d759e081b82da8919e9c9164f1f2b28": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "application/pdf",
+            "type": "PDF document, version 1.7, ASCII text, with very long lines (6959)"
+          },
+          "summary": "File Type Analysis: PDF document, version 1.7, ASCII text, with very long lines (6959) (application/pdf)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "url_extraction": {
+          "details": {
+            "urls": [],
+            "urls_grouped_by_domain": {}
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:be8238efa87eb0bb971d4e3dc63ed999e75e1dffe7d30711bd72a4d626c5e2a6": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -34,7 +94,7 @@
       },
       "tags": {}
     },
-    "file:735ce9ac02ec6e978ca91bf1acb8d3c0104930511dd530a7dd82f11a832d1806": {
+    "file:c916f13e612f05676b22399678c28571170cdabba05dfa79d304af85fe2efb1f": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -116,66 +176,6 @@
         "pdf": true
       }
     },
-    "file:900d3efc41b34bef86b7f4f6fbe13848d3f3d1bf063c866b9e3eeeee89552551": {
-      "detections": {},
-      "directives": {
-        "extract_urls": true
-      },
-      "excluded_analysis": {},
-      "paths": {
-        "parser_nested_993.pdf.pdfparser": {
-          "type=document.pdf.object": true
-        }
-      },
-      "redirection": "file:ca8c59628d55c3eca1b0dec6c506a88f9d759e081b82da8919e9c9164f1f2b28",
-      "relationships": {
-        "extracted_from file:ca8c59628d55c3eca1b0dec6c506a88f9d759e081b82da8919e9c9164f1f2b28": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "application/pdf",
-            "type": "PDF document, version 1.7, ASCII text, with very long lines (6959)"
-          },
-          "summary": "File Type Analysis: PDF document, version 1.7, ASCII text, with very long lines (6959) (application/pdf)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "url_extraction": {
-          "details": {
-            "urls": [],
-            "urls_grouped_by_domain": {}
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:ca8c59628d55c3eca1b0dec6c506a88f9d759e081b82da8919e9c9164f1f2b28": {
       "detections": {},
       "directives": {},
@@ -194,8 +194,8 @@
               "ExifTool:ExifToolVersion": 13.25,
               "ExifTool:Warning": "Invalid xref table",
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:11:05+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:11:05+00:00",
+              "File:FileAccessDate": "2026:12:08 01:12:35+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:12:35+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "parser_nested_993.pdf",
               "File:FilePermissions": 100644,
@@ -284,9 +284,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:735ce9ac02ec6e978ca91bf1acb8d3c0104930511dd530a7dd82f11a832d1806",
+      "redirection": "file:c916f13e612f05676b22399678c28571170cdabba05dfa79d304af85fe2efb1f",
       "relationships": {
-        "extracted_from file:735ce9ac02ec6e978ca91bf1acb8d3c0104930511dd530a7dd82f11a832d1806": true
+        "extracted_from file:c916f13e612f05676b22399678c28571170cdabba05dfa79d304af85fe2efb1f": true
       },
       "results": {
         "file_type": {

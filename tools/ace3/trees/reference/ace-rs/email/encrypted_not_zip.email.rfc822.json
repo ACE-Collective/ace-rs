@@ -199,9 +199,9 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:15:08+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:15:08+00:00",
-              "File:FileModifyDate": "2026:11:26 23:15:08+00:00",
+              "File:FileAccessDate": "2026:12:08 00:14:58+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:14:58+00:00",
+              "File:FileModifyDate": "2026:12:08 00:14:58+00:00",
               "File:FileName": "invoice.docx",
               "File:FilePermissions": 100664,
               "File:FileSize": 10240,
@@ -405,7 +405,7 @@
       },
       "tags": {}
     },
-    "file:3bf5da3d4ed986775518899e02b8f74349d90d5c6f8aaf778023ef29f477509a": {
+    "file:31963e5e769e5a037cb71a156ccd3f2309ded5af60cc7ab3e4165aea7af51a7c": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

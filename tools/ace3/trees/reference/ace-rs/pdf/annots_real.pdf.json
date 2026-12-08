@@ -18,8 +18,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:01:58+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:01:58+00:00",
+              "File:FileAccessDate": "2026:12:08 01:03:06+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:03:06+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "annots_real.pdf",
               "File:FilePermissions": 100644,
@@ -106,7 +106,7 @@
         "pdf": true
       }
     },
-    "file:27178527fc50a6b6eb869fa96a9da57ec6d26efefaaca74436de54ba100aa825": {
+    "file:3df494aec995fab9932992776d44a9a1870f4023bd8a1766c9ddd41f2eef4429": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -188,39 +188,6 @@
         "pdf": true
       }
     },
-    "file:3c9767e7f3c947eb45349db0b0e19f908f6fc90a7bb4e5e671ac0e55d70af269": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "annots_real.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:151cebaa36f99b2dc8bc3b5c1da79c446db268032424ae812e9f544fb9111d18": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:783e72bb1a49b01537e4d41f0d22db5cb2cb5decbc12d2c6955bfab08f4cbbb4": {
       "detections": {},
       "directives": {
@@ -267,6 +234,39 @@
           "details": {
             "urls": [],
             "urls_grouped_by_domain": {}
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:e10857d1a1cbd35e555c5f8681ae96dab06331362e0ec0c45d5c962e0a2bf7f7": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "annots_real.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:151cebaa36f99b2dc8bc3b5c1da79c446db268032424ae812e9f544fb9111d18": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
           },
           "summary": null,
           "tags": {}
@@ -344,9 +344,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:27178527fc50a6b6eb869fa96a9da57ec6d26efefaaca74436de54ba100aa825",
+      "redirection": "file:3df494aec995fab9932992776d44a9a1870f4023bd8a1766c9ddd41f2eef4429",
       "relationships": {
-        "extracted_from file:27178527fc50a6b6eb869fa96a9da57ec6d26efefaaca74436de54ba100aa825": true
+        "extracted_from file:3df494aec995fab9932992776d44a9a1870f4023bd8a1766c9ddd41f2eef4429": true
       },
       "results": {
         "file_type": {

@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer"
@@ -92,7 +92,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:03:40.761025 +0000",
+            "date": "2026-12-08 02:13:13.044306 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -448,7 +448,7 @@
           "cc": [],
           "compauth_reason": null,
           "compauth_result": null,
-          "date": "2026-11-27 03:03:40.761025 +0000",
+          "date": "2026-12-08 02:13:13.044306 +0000",
           "dkim_result": null,
           "dmarc_result": null,
           "env_mail_from": null,
@@ -513,12 +513,12 @@
         {
           "content_type": "text/plain",
           "role": "body",
-          "uuid": "b7547493-2f9a-4316-ad63-361ca1e73d65"
+          "uuid": "b1d59058-c07a-45a4-b568-81f1bb381a87"
         },
         {
           "content_type": "application/octet-stream",
           "role": "attachment",
-          "uuid": "8132f286-3c19-40df-b4bc-5bc5df2db846"
+          "uuid": "367ba5a1-68f7-4b9f-9ad3-941cde2d3bbc"
         }
       ]
     }
@@ -532,37 +532,37 @@
       {
         "detections": [],
         "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_to",
+        "value": "alice@company.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "sender@external.example"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
         "paths": [
           {
-            "path": "email.rfc822.combined",
+            "path": "Hello __ World .txt",
             "yara_meta": [
-              "type=email",
-              "type=email.combined"
+              "type=email.attachment"
             ]
           }
         ],
-        "size": 535,
-        "tags": [
-          "email"
-        ],
+        "size": 13,
+        "tags": [],
         "type": "file",
-        "value": "dcd70bcaa924606b123f068c1900433e95f37acf4586199235be3e70876b4fb4"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_subject",
-        "value": "Test multi-chunk RFC 2047 attachment filename"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "sender@external.example|alice@company.com"
+        "value": "d5ef9984be135ec74cbc5dee24825199ca433e1ffd7a2fb22db12a3c5324ea1d"
       },
       {
         "detections": [],
@@ -588,27 +588,37 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_to",
-        "value": "alice@company.com"
+        "type": "email_conversation",
+        "value": "sender@external.example|alice@company.com"
       },
       {
         "detections": [],
         "directives": [
-          "extract_urls",
-          "render"
+          "tracked"
         ],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<multi-rfc2047-filename-test@external.example>"
+      },
+      {
+        "detections": [],
+        "directives": [],
         "paths": [
           {
-            "path": "Hello __ World .txt",
+            "path": "email.rfc822.combined",
             "yara_meta": [
-              "type=email.attachment"
+              "type=email",
+              "type=email.combined"
             ]
           }
         ],
-        "size": 13,
-        "tags": [],
+        "size": 535,
+        "tags": [
+          "email"
+        ],
         "type": "file",
-        "value": "d5ef9984be135ec74cbc5dee24825199ca433e1ffd7a2fb22db12a3c5324ea1d"
+        "value": "dcd70bcaa924606b123f068c1900433e95f37acf4586199235be3e70876b4fb4"
       },
       {
         "detections": [],
@@ -632,6 +642,14 @@
       },
       {
         "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_return_path",
+        "value": "sender@external.example"
+      },
+      {
+        "detections": [],
         "directives": [
           "extract_urls",
           "preview"
@@ -651,29 +669,11 @@
       },
       {
         "detections": [],
-        "directives": [
-          "tracked"
-        ],
-        "paths": [],
-        "tags": [],
-        "type": "message_id",
-        "value": "<multi-rfc2047-filename-test@external.example>"
-      },
-      {
-        "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_return_path",
-        "value": "sender@external.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "sender@external.example"
+        "type": "email_subject",
+        "value": "Test multi-chunk RFC 2047 attachment filename"
       }
     ],
     "results": [
@@ -681,7 +681,7 @@
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
-          "is_email_file": true,
+          "is_email_file": false,
           "is_jar_file": false,
           "is_lnk_file": false,
           "is_office_document": false,
@@ -692,13 +692,13 @@
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "SMTP mail, ASCII text"
+          "mime": "text/plain",
+          "type": "ASCII text"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 0,
-        "summary": "File Type Analysis: SMTP mail, ASCII text (message/rfc822) (email)",
+        "observable": 2,
+        "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       },
       {
@@ -729,7 +729,7 @@
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
-          "is_email_file": false,
+          "is_email_file": true,
           "is_jar_file": false,
           "is_lnk_file": false,
           "is_office_document": false,
@@ -740,13 +740,13 @@
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text"
+          "mime": "message/rfc822",
+          "type": "SMTP mail, ASCII text"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 5,
-        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "observable": 6,
+        "summary": "File Type Analysis: SMTP mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
       {
@@ -755,36 +755,36 @@
         "details": {},
         "detections": [],
         "module": "mailbox_email_analyzer",
-        "observable": 6,
+        "observable": 7,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 10
+            "observable": 1
+          },
+          {
+            "observable": 0
           },
           {
             "observable": 4
           },
           {
-            "observable": 2
+            "observable": 10
           },
           {
-            "observable": 1
+            "observable": 5
           },
           {
             "observable": 8
           },
           {
-            "observable": 9
-          },
-          {
-            "observable": 7,
+            "observable": 9,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 5,
+            "observable": 2,
             "path": "Hello __ World .txt"
           },
           {
@@ -792,7 +792,7 @@
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 0,
+            "observable": 6,
             "path": "email.rfc822.combined"
           }
         ],
@@ -872,7 +872,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:03:40.761025 +0000",
+              "date": "2026-12-08 02:13:13.044306 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -948,7 +948,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 6,
+        "observable": 7,
         "summary": "Email Analysis: From External Sender <sender@external.example> To alice@company.com Subject Test multi-chunk RFC 2047 attachment filename",
         "tags": []
       },
@@ -972,7 +972,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 6,
+        "observable": 7,
         "summary": "File Type Analysis: SMTP mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -996,7 +996,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 7,
+        "observable": 9,
         "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       }

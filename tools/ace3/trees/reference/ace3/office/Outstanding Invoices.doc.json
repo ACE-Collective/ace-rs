@@ -604,6 +604,39 @@
         "macro": true
       }
     },
+    "file:4cca31b1f8952c1b6f2e6d0c6f0cb4706a2275fb74218c5867091a92503f5b17": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "Outstanding Invoices.doc.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:e3b01e57c810dfdefc08e93b5131438d31ef4108834cfc11a6f6fd9b44a1f0ab": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:514c37131c04233d205a475a6356a53171b548e57672a459c8f4a9d4e2c48d69": {
       "detections": {},
       "directives": {
@@ -657,39 +690,6 @@
       "tags": {
         "macro": true
       }
-    },
-    "file:5550db81ebb9fa587549f3f667b11ae0d4e626e4e0f39f7fe533cc081775fd3c": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "Outstanding Invoices.doc.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:e3b01e57c810dfdefc08e93b5131438d31ef4108834cfc11a6f6fd9b44a1f0ab": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
     },
     "file:5dac2605851729109521369f3ad67318b0a400eb0c7033165783bcd7495c20e6": {
       "detections": {},
@@ -1472,8 +1472,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:10:51+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:10:51+00:00",
+              "File:FileAccessDate": "2026:12:08 00:10:31+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:10:31+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "Outstanding Invoices.doc",
               "File:FilePermissions": 100644,

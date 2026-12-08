@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "email_analyzer",
     "file_type"
@@ -92,7 +92,7 @@
             "pdf"
           ],
           "type": "file",
-          "value": "b4eb47f905d3bdd26c3cf7e2e1328c07424b45badada06f6b1ceb810e8c47539",
+          "value": "d520656f65a88622080b6ef2b7dfc053b2baf9fcccea923253b5927b9a65a544",
           "yara_meta": [
             "type=document.pdf"
           ]

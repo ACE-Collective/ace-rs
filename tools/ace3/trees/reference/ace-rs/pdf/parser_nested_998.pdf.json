@@ -1,7 +1,7 @@
 {
   "form": 1,
   "observables": {
-    "file:596ef7e7f7c0bd4ea61193d6bfb739d507c12190a708557e6e43518ae5320efe": {
+    "file:1b3b9649dba4c7c79b11133fd3cc7622af60aef4cd6e52df14e3573539fb1d6b": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -101,8 +101,8 @@
               "ExifTool:ExifToolVersion": 13.25,
               "ExifTool:Warning": "Invalid xref table",
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:11:23+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:11:23+00:00",
+              "File:FileAccessDate": "2026:12:08 01:12:54+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:12:54+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "parser_nested_998.pdf",
               "File:FilePermissions": 100644,
@@ -240,39 +240,6 @@
       },
       "tags": {}
     },
-    "file:b6b1f23718e239d259e13e3b4a81937f6a6eda7630de982e6751998096354fe0": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "parser_nested_998.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:855f9b8caafa5bbcd58483ca3829b633c65b76c531b7e1e0e100c4cd5f538a52": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:ef6cbd2161eaea7943ce8693b9824d23d1793ffb1c0fca05b600d3899b44c977": {
       "detections": {},
       "directives": {},
@@ -284,9 +251,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:596ef7e7f7c0bd4ea61193d6bfb739d507c12190a708557e6e43518ae5320efe",
+      "redirection": "file:1b3b9649dba4c7c79b11133fd3cc7622af60aef4cd6e52df14e3573539fb1d6b",
       "relationships": {
-        "extracted_from file:596ef7e7f7c0bd4ea61193d6bfb739d507c12190a708557e6e43518ae5320efe": true
+        "extracted_from file:1b3b9649dba4c7c79b11133fd3cc7622af60aef4cd6e52df14e3573539fb1d6b": true
       },
       "results": {
         "file_type": {
@@ -308,6 +275,39 @@
           "summary": "File Type Analysis: very short file (no magic) (application/octet-stream)",
           "tags": {}
         },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:f8c37360eff53bdcfa7473df5c397e2860a458d709c3cc441a5cd0f1c748b1dd": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "parser_nested_998.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:855f9b8caafa5bbcd58483ca3829b633c65b76c531b7e1e0e100c4cd5f538a52": true
+      },
+      "results": {
         "observable_detection": {
           "details": {
             "for_detection": false

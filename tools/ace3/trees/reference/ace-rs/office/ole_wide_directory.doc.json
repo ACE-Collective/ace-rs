@@ -465,6 +465,39 @@
       },
       "tags": {}
     },
+    "file:398dfb2e7c7f77767044c2f670c5f8abf33fef132b8ae962a5f775465178e640": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "ole_wide_directory.doc.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:60ac6b02726e1b36f9d674f8982e80d61c6e05e155a2b89b8143e3e5efe78e47": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:60ac6b02726e1b36f9d674f8982e80d61c6e05e155a2b89b8143e3e5efe78e47": {
       "detections": {},
       "directives": {},
@@ -481,8 +514,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:37:37+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:37:37+00:00",
+              "File:FileAccessDate": "2026:12:08 00:37:52+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:37:52+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "ole_wide_directory.doc",
               "File:FilePermissions": 100644,
@@ -961,39 +994,6 @@
         "microsoft_office": true,
         "ole": true
       }
-    },
-    "file:9014209100ed854d4a48d80feef7ec7c9925a835c4caec8db6fb93e48e872cee": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "ole_wide_directory.doc.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:60ac6b02726e1b36f9d674f8982e80d61c6e05e155a2b89b8143e3e5efe78e47": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
     },
     "md5:15e7566fa366530cd25b9b075d8315a3": {
       "detections": {},

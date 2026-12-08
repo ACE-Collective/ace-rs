@@ -280,6 +280,39 @@
       },
       "tags": {}
     },
+    "file:764593eeda154130cf3cbb365cf329ed0f3c696bff9934a4fc97c07694825824": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "xlm_branch_flow.xlsm.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:7f787d2170119c9ac6295a0cbf619d01c139041fd40493c01b6db8976f8544bf": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:7c370d9536d7d0d6a0f7cd7f9826692acd93e4fb05ba46f7b630b879740343d3": {
       "detections": {},
       "directives": {},
@@ -355,8 +388,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:44:20+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:44:20+00:00",
+              "File:FileAccessDate": "2026:12:08 00:44:50+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:44:50+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "xlm_branch_flow.xlsm",
               "File:FilePermissions": 100644,
@@ -663,39 +696,6 @@
           "details": {
             "urls": [],
             "urls_grouped_by_domain": {}
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:de33aa8fe916b46f6e363d5f23312efed158bcce4ecfe815cc5b75d8fc6125bf": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "xlm_branch_flow.xlsm.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:7f787d2170119c9ac6295a0cbf619d01c139041fd40493c01b6db8976f8544bf": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
           },
           "summary": null,
           "tags": {}

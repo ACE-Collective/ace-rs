@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer",
@@ -67,7 +67,7 @@
                 "signed.pdf"
               ]
             ],
-            "observable_uuid": "37e1b876-cadd-44f8-9be3-924771133cbf",
+            "observable_uuid": "a4d9d6d3-6189-4f0f-88d7-6870bbb31bce",
             "reasons": [
               "found in attachment signed.pdf",
               "clickable link in a PDF with text 'Review bid documents'",
@@ -95,7 +95,7 @@
                 "rotated.pdf.gs.pdf"
               ]
             ],
-            "observable_uuid": "628f73a7-0608-46b9-9b09-9b8fa73bd84e",
+            "observable_uuid": "e41cf34c-de6a-4344-aab4-3983644fb7f2",
             "reasons": [
               "found in attachment rotated.pdf",
               "clickable link in a PDF with text 'View invoice online'",
@@ -125,7 +125,7 @@
               "signed.pdf"
             ]
           ],
-          "observable_uuid": "37e1b876-cadd-44f8-9be3-924771133cbf",
+          "observable_uuid": "a4d9d6d3-6189-4f0f-88d7-6870bbb31bce",
           "reasons": [
             "found in attachment signed.pdf",
             "clickable link in a PDF with text 'Review bid documents'",
@@ -223,7 +223,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:11:47.827554 +0000",
+            "date": "2026-12-08 02:21:50.980618 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -554,78 +554,11 @@
     "observables": [
       {
         "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "rotated.pdf",
-            "yara_meta": [
-              "type=document.pdf",
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 753,
-        "tags": [
-          "pdf"
-        ],
-        "type": "file",
-        "value": "18a10b7e04567660630b0ad80eb06d578f4a306e40513dc9d37f8ea57d7a0d6a"
-      },
-      {
-        "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_to",
-        "value": "pat@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "sha256",
-        "value": "18a10b7e04567660630b0ad80eb06d578f4a306e40513dc9d37f8ea57d7a0d6a"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "rotated.pdf.pdfparser",
-            "yara_meta": [
-              "type=document.pdf.object"
-            ]
-          }
-        ],
-        "size": 2407,
-        "tags": [],
-        "type": "file",
-        "value": "91872860b786474b869b63a1479b48405bf3b9274ea735b79bf02c0b05599f18"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 409,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "8f658f099b5bcb5c7ab57cf37c0767909ab7100643d5a8faa0b18c27ce89d179"
+        "type": "email_return_path",
+        "value": "sam@partner-example.org"
       },
       {
         "detections": [],
@@ -633,99 +566,7 @@
         "paths": [],
         "tags": [],
         "type": "fqdn",
-        "value": "partner-example.org"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "md5",
-        "value": "89340cbb55dfb8b04ea6a2aa6d4ce3fe"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "message_id",
-        "value": "<lure_pdf_quoted_reference@partner-example.org>"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "sha256",
-        "value": "fab5a2a0aad388bbafb5c0fdce9f9808e8e3ce766a47e035da68b4619c3ed102"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "rotated.pdf.annotation_uris.txt",
-            "yara_meta": [
-              "type=document.pdf.annotation_uris"
-            ]
-          }
-        ],
-        "size": 26,
-        "tags": [],
-        "type": "file",
-        "value": "aba87ada65a0a36bb5eeb996ac1a92fc165eed71968f8905492d3943821981d7"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.headers",
-            "yara_meta": [
-              "type=email",
-              "type=email.headers"
-            ]
-          }
-        ],
-        "size": 319,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "c810db3fbf18bd3887bf87c325e8a7f6235730505035c620a3ca196f953c6d56"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "crawl"
-        ],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://docs.lure-example.net/bid/4471"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "rotated.pdf.gs.pdf",
-            "yara_meta": [
-              "type=document.pdf",
-              "type=document.pdf.rendered"
-            ]
-          }
-        ],
-        "size": 2702,
-        "tags": [
-          "pdf"
-        ],
-        "type": "file",
-        "value": "0acdcaef4746db7a3bf0908e647860df89e01240ef6935870be912c2f63c074c"
+        "value": "corp.example"
       },
       {
         "detections": [],
@@ -737,29 +578,19 @@
       },
       {
         "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "signed.pdf.annotation_uris.txt",
-            "yara_meta": [
-              "type=document.pdf.annotation_uris"
-            ]
-          }
-        ],
-        "size": 38,
+        "directives": [],
+        "paths": [],
         "tags": [],
-        "type": "file",
-        "value": "fab5a2a0aad388bbafb5c0fdce9f9808e8e3ce766a47e035da68b4619c3ed102"
+        "type": "md5",
+        "value": "13ad1849798d2a11eccde63d785e8424"
       },
       {
         "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "uri_path",
-        "value": "/bid/4471"
+        "type": "fqdn",
+        "value": "partner-example.org"
       },
       {
         "detections": [],
@@ -781,48 +612,6 @@
       },
       {
         "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "sam@partner-example.org|pat@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/rotate"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://example.com/rotate"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [
-          "domain_in_url"
-        ],
-        "type": "fqdn",
-        "value": "docs.lure-example.net"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "md5",
-        "value": "f19849bfb279805357f420d6a8d4fe52"
-      },
-      {
-        "detections": [],
         "directives": [
           "extract_urls"
         ],
@@ -841,27 +630,21 @@
       },
       {
         "detections": [],
-        "directives": [],
-        "paths": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "rotated.pdf.annotation_uris.txt",
+            "yara_meta": [
+              "type=document.pdf.annotation_uris"
+            ]
+          }
+        ],
+        "size": 26,
         "tags": [],
-        "type": "sha256",
+        "type": "file",
         "value": "aba87ada65a0a36bb5eeb996ac1a92fc165eed71968f8905492d3943821981d7"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "md5",
-        "value": "13ad1849798d2a11eccde63d785e8424"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "md5",
-        "value": "7bf43653a9fca8128a4a6fe0e1bc5fff"
       },
       {
         "detections": [],
@@ -870,57 +653,35 @@
         ],
         "paths": [
           {
-            "path": "signed.pdf.gs.pdf",
+            "path": "rotated.pdf.gs.pdf",
             "yara_meta": [
               "type=document.pdf",
               "type=document.pdf.rendered"
             ]
           }
         ],
-        "size": 2688,
+        "size": 2702,
         "tags": [
           "pdf"
         ],
         "type": "file",
-        "value": "fcf9626ec1ea326ea683fe093312d77cd41d32d6ae07b6de727300f5d90bf745"
+        "value": "89c3e0d0d1c820c7f4e1903d21a209e417693a77b649201008c79a0ec0fc84ba"
       },
       {
         "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_return_path",
-        "value": "sam@partner-example.org"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "signed.pdf",
-            "yara_meta": [
-              "type=document.pdf",
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 701,
-        "tags": [
-          "pdf"
-        ],
-        "type": "file",
-        "value": "6a1d3505f33e73d1536fd9acfe2b1103f5d73b7ee1a7b3f81bb7643aa71171a6"
+        "type": "sha256",
+        "value": "18a10b7e04567660630b0ad80eb06d578f4a306e40513dc9d37f8ea57d7a0d6a"
       },
       {
         "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_from",
-        "value": "sam@partner-example.org"
+        "type": "uri_path",
+        "value": "/bid/4471"
       },
       {
         "detections": [],
@@ -930,15 +691,7 @@
           "domain_in_url"
         ],
         "type": "fqdn",
-        "value": "example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "fqdn",
-        "value": "corp.example"
+        "value": "docs.lure-example.net"
       },
       {
         "detections": [],
@@ -964,476 +717,272 @@
         "directives": [],
         "paths": [],
         "tags": [],
+        "type": "email_to",
+        "value": "pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "sha256",
+        "value": "fab5a2a0aad388bbafb5c0fdce9f9808e8e3ce766a47e035da68b4619c3ed102"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
+        "paths": [
+          {
+            "path": "signed.pdf",
+            "yara_meta": [
+              "type=document.pdf",
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 701,
+        "tags": [
+          "pdf"
+        ],
+        "type": "file",
+        "value": "6a1d3505f33e73d1536fd9acfe2b1103f5d73b7ee1a7b3f81bb7643aa71171a6"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "signed.pdf.annotation_uris.txt",
+            "yara_meta": [
+              "type=document.pdf.annotation_uris"
+            ]
+          }
+        ],
+        "size": 38,
+        "tags": [],
+        "type": "file",
+        "value": "fab5a2a0aad388bbafb5c0fdce9f9808e8e3ce766a47e035da68b4619c3ed102"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "sha256",
+        "value": "aba87ada65a0a36bb5eeb996ac1a92fc165eed71968f8905492d3943821981d7"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [
+          "domain_in_url"
+        ],
+        "type": "fqdn",
+        "value": "example.com"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "crawl"
+        ],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://docs.lure-example.net/bid/4471"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<lure_pdf_quoted_reference@partner-example.org>"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
         "type": "sha256",
         "value": "6a1d3505f33e73d1536fd9acfe2b1103f5d73b7ee1a7b3f81bb7643aa71171a6"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "signed.pdf.gs.pdf",
+            "yara_meta": [
+              "type=document.pdf",
+              "type=document.pdf.rendered"
+            ]
+          }
+        ],
+        "size": 2688,
+        "tags": [
+          "pdf"
+        ],
+        "type": "file",
+        "value": "f90288b7e92db1982ed6d5a8125cb9f8537c0e629724da3cf420a3187d70b68c"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
+          }
+        ],
+        "size": 409,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "8f658f099b5bcb5c7ab57cf37c0767909ab7100643d5a8faa0b18c27ce89d179"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "md5",
+        "value": "89340cbb55dfb8b04ea6a2aa6d4ce3fe"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://example.com/rotate"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "sam@partner-example.org"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "rotated.pdf.pdfparser",
+            "yara_meta": [
+              "type=document.pdf.object"
+            ]
+          }
+        ],
+        "size": 2407,
+        "tags": [],
+        "type": "file",
+        "value": "91872860b786474b869b63a1479b48405bf3b9274ea735b79bf02c0b05599f18"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_conversation",
+        "value": "sam@partner-example.org|pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.headers",
+            "yara_meta": [
+              "type=email",
+              "type=email.headers"
+            ]
+          }
+        ],
+        "size": 319,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "c810db3fbf18bd3887bf87c325e8a7f6235730505035c620a3ca196f953c6d56"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "md5",
+        "value": "7bf43653a9fca8128a4a6fe0e1bc5fff"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/rotate"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
+        "paths": [
+          {
+            "path": "rotated.pdf",
+            "yara_meta": [
+              "type=document.pdf",
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 753,
+        "tags": [
+          "pdf"
+        ],
+        "type": "file",
+        "value": "18a10b7e04567660630b0ad80eb06d578f4a306e40513dc9d37f8ea57d7a0d6a"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "md5",
+        "value": "f19849bfb279805357f420d6a8d4fe52"
       }
     ],
     "results": [
       {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": true,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/pdf",
-          "type": "PDF document, version 1.7, 1 page(s)"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 0,
-        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
-        "tags": []
-      },
-      {
         "added": [
           {
-            "observable": 25
-          },
-          {
-            "observable": 2
-          }
-        ],
-        "class": "FileHashAnalysis",
-        "details": {
-          "md5": "7bf43653a9fca8128a4a6fe0e1bc5fff",
-          "sha1": "cb3f9532149c1638e3e3969349e01e9b378b21cd",
-          "sha256": "18a10b7e04567660630b0ad80eb06d578f4a306e40513dc9d37f8ea57d7a0d6a"
-        },
-        "detections": [],
-        "module": "file_hash_analyzer",
-        "observable": 0,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 3,
-            "path": "rotated.pdf.pdfparser"
-          },
-          {
-            "observable": 12,
-            "path": "rotated.pdf.gs.pdf"
-          },
-          {
-            "observable": 9,
-            "path": "rotated.pdf.annotation_uris.txt"
-          }
-        ],
-        "class": "PDFAnalysis",
-        "details": {},
-        "detections": [],
-        "module": "pdf_analyzer",
-        "observable": 0,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 19
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://example.com/rotate"
-          ],
-          "urls_grouped_by_domain": {
-            "example.com": [
-              "https://example.com/rotate"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 0,
-        "summary": "URL Extraction Analysis (example.com)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 31
+            "observable": 4
           }
         ],
         "class": "EmailAddressFQDNAnalysis",
         "details": {
-          "domain": "corp.example"
+          "domain": "partner-example.org"
         },
         "detections": [],
         "module": "email_address_fqdn_analyzer",
-        "observable": 1,
-        "summary": "Email Address FQDN: corp.example",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/pdf",
-          "type": "PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 3,
-        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text (application/pdf)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 19
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://example.com/rotate"
-          ],
-          "urls_grouped_by_domain": {
-            "example.com": [
-              "https://example.com/rotate"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 3,
-        "summary": "URL Extraction Analysis (example.com)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 4,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 4,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text, with no line terminators"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 9,
-        "summary": "File Type Analysis: ASCII text, with no line terminators (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 21
-          },
-          {
-            "observable": 23
-          }
-        ],
-        "class": "FileHashAnalysis",
-        "details": {
-          "md5": "f19849bfb279805357f420d6a8d4fe52",
-          "sha1": "4173c47881d4a4198f3130772effb958502574ad",
-          "sha256": "aba87ada65a0a36bb5eeb996ac1a92fc165eed71968f8905492d3943821981d7"
-        },
-        "detections": [],
-        "module": "file_hash_analyzer",
-        "observable": 9,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 19
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://example.com/rotate"
-          ],
-          "urls_grouped_by_domain": {
-            "example.com": [
-              "https://example.com/rotate"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 9,
-        "summary": "URL Extraction Analysis (example.com)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 10,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 10,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 20
-          },
-          {
-            "observable": 15
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "docs.lure-example.net",
-          "params": null,
-          "path": "/bid/4471",
-          "query": "",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 11,
-        "summary": "URL Parser: scheme=https, netloc=docs.lure-example.net, path=/bid/4471",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://docs.lure-example.net/bid/4471",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 11,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": true,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/pdf",
-          "type": "PDF document, version 1.7, 1 page(s)"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 12,
-        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "PDFLinkTextAnalysis",
-        "details": {
-          "links": [
-            {
-              "line": "View invoice online",
-              "page": 1,
-              "text": "View invoice online",
-              "url": "https://example.com/rotate"
-            }
-          ]
-        },
-        "detections": [],
-        "module": "pdf_link_text",
-        "observable": 12,
-        "summary": "PDF Link Text Analysis: 1 links, 1 with text",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 12,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text, with no line terminators"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 14,
-        "summary": "File Type Analysis: ASCII text, with no line terminators (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 24
-          },
-          {
-            "observable": 8
-          }
-        ],
-        "class": "FileHashAnalysis",
-        "details": {
-          "md5": "13ad1849798d2a11eccde63d785e8424",
-          "sha1": "5f8787e14cc6de2027691aad939266eee8547c35",
-          "sha256": "fab5a2a0aad388bbafb5c0fdce9f9808e8e3ce766a47e035da68b4619c3ed102"
-        },
-        "detections": [],
-        "module": "file_hash_analyzer",
-        "observable": 14,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 11
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://docs.lure-example.net/bid/4471"
-          ],
-          "urls_grouped_by_domain": {
-            "lure-example.net": [
-              "https://docs.lure-example.net/bid/4471"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 14,
-        "summary": "URL Extraction Analysis (docs.lure-example.net)",
+        "observable": 0,
+        "summary": "Email Address FQDN: partner-example.org",
         "tags": []
       },
       {
@@ -1456,7 +1005,7 @@
                   "signed.pdf"
                 ]
               ],
-              "observable_uuid": "37e1b876-cadd-44f8-9be3-924771133cbf",
+              "observable_uuid": "a4d9d6d3-6189-4f0f-88d7-6870bbb31bce",
               "reasons": [
                 "found in attachment signed.pdf",
                 "clickable link in a PDF with text 'Review bid documents'",
@@ -1484,7 +1033,7 @@
                   "rotated.pdf.gs.pdf"
                 ]
               ],
-              "observable_uuid": "628f73a7-0608-46b9-9b09-9b8fa73bd84e",
+              "observable_uuid": "e41cf34c-de6a-4344-aab4-3983644fb7f2",
               "reasons": [
                 "found in attachment rotated.pdf",
                 "clickable link in a PDF with text 'View invoice online'",
@@ -1514,7 +1063,7 @@
                 "signed.pdf"
               ]
             ],
-            "observable_uuid": "37e1b876-cadd-44f8-9be3-924771133cbf",
+            "observable_uuid": "a4d9d6d3-6189-4f0f-88d7-6870bbb31bce",
             "reasons": [
               "found in attachment signed.pdf",
               "clickable link in a PDF with text 'Review bid documents'",
@@ -1531,48 +1080,48 @@
         },
         "detections": [],
         "module": "lure_url_analyzer",
-        "observable": 16,
+        "observable": 5,
         "summary": "Lure URL Analysis: https://docs.lure-example.net/bid/4471 (found in attachment signed.pdf; clickable link in a PDF with text 'Review bid documents'; call-to-action text (view); the only link in signed.pdf)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 29
-          },
-          {
-            "observable": 1
-          },
-          {
-            "observable": 17
+            "observable": 26
           },
           {
             "observable": 13
           },
           {
-            "observable": 7
+            "observable": 28
           },
           {
-            "observable": 27
+            "observable": 2
           },
           {
-            "observable": 32,
+            "observable": 20
+          },
+          {
+            "observable": 0
+          },
+          {
+            "observable": 12,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 28,
+            "observable": 15,
             "path": "signed.pdf"
           },
           {
-            "observable": 0,
+            "observable": 32,
             "path": "rotated.pdf"
           },
           {
-            "observable": 10,
+            "observable": 29,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 4,
+            "observable": 23,
             "path": "email.rfc822.combined"
           }
         ],
@@ -1652,7 +1201,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:11:47.827554 +0000",
+              "date": "2026-12-08 02:21:50.980618 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -1730,7 +1279,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 16,
+        "observable": 5,
         "summary": "Email Analysis: From Sam Field <sam@partner-example.org> To pat@corp.example Subject RE: Signed copy",
         "tags": []
       },
@@ -1754,7 +1303,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 16,
+        "observable": 5,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -1772,44 +1321,7 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 16,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 30
-          },
-          {
-            "observable": 18
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "example.com",
-          "params": null,
-          "path": "/rotate",
-          "query": "",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 19,
-        "summary": "URL Parser: scheme=https, netloc=example.com, path=/rotate",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://example.com/rotate",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 19,
+        "observable": 5,
         "summary": null,
         "tags": []
       },
@@ -1833,14 +1345,14 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 22,
+        "observable": 6,
         "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text (application/pdf)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 11
+            "observable": 19
           }
         ],
         "class": "URLExtractionAnalysis",
@@ -1856,8 +1368,76 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 22,
+        "observable": 6,
         "summary": "URL Extraction Analysis (docs.lure-example.net)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text, with no line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 7,
+        "summary": "File Type Analysis: ASCII text, with no line terminators (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 33
+          },
+          {
+            "observable": 17
+          }
+        ],
+        "class": "FileHashAnalysis",
+        "details": {
+          "md5": "f19849bfb279805357f420d6a8d4fe52",
+          "sha1": "4173c47881d4a4198f3130772effb958502574ad",
+          "sha256": "aba87ada65a0a36bb5eeb996ac1a92fc165eed71968f8905492d3943821981d7"
+        },
+        "detections": [],
+        "module": "file_hash_analyzer",
+        "observable": 7,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 25
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://example.com/rotate"
+          ],
+          "urls_grouped_by_domain": {
+            "example.com": [
+              "https://example.com/rotate"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 7,
+        "summary": "URL Extraction Analysis (example.com)",
         "tags": []
       },
       {
@@ -1880,7 +1460,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 26,
+        "observable": 8,
         "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
         "tags": []
       },
@@ -1890,16 +1470,16 @@
         "details": {
           "links": [
             {
-              "line": "Review bid documents",
+              "line": "View invoice online",
               "page": 1,
-              "text": "Review bid documents",
-              "url": "https://docs.lure-example.net/bid/4471"
+              "text": "View invoice online",
+              "url": "https://example.com/rotate"
             }
           ]
         },
         "detections": [],
         "module": "pdf_link_text",
-        "observable": 26,
+        "observable": 8,
         "summary": "PDF Link Text Analysis: 1 links, 1 with text",
         "tags": []
       },
@@ -1912,150 +1492,8 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 26,
+        "observable": 8,
         "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 5
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "partner-example.org"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 27,
-        "summary": "Email Address FQDN: partner-example.org",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": true,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/pdf",
-          "type": "PDF document, version 1.7, 1 page(s)"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 28,
-        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 6
-          },
-          {
-            "observable": 33
-          }
-        ],
-        "class": "FileHashAnalysis",
-        "details": {
-          "md5": "89340cbb55dfb8b04ea6a2aa6d4ce3fe",
-          "sha1": "f2ca8ecefab67978ca8afcce9d6a12679d16101b",
-          "sha256": "6a1d3505f33e73d1536fd9acfe2b1103f5d73b7ee1a7b3f81bb7643aa71171a6"
-        },
-        "detections": [],
-        "module": "file_hash_analyzer",
-        "observable": 28,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 22,
-            "path": "signed.pdf.pdfparser"
-          },
-          {
-            "observable": 26,
-            "path": "signed.pdf.gs.pdf"
-          },
-          {
-            "observable": 14,
-            "path": "signed.pdf.annotation_uris.txt"
-          }
-        ],
-        "class": "PDFAnalysis",
-        "details": {},
-        "detections": [],
-        "module": "pdf_analyzer",
-        "observable": 28,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "PDFLinkTextAnalysis",
-        "details": {
-          "links": [
-            {
-              "line": "Review bid documents",
-              "page": 1,
-              "text": "Review bid documents",
-              "url": "https://docs.lure-example.net/bid/4471"
-            }
-          ]
-        },
-        "detections": [],
-        "module": "pdf_link_text",
-        "observable": 28,
-        "summary": "PDF Link Text Analysis: 1 links, 1 with text",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 11
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://docs.lure-example.net/bid/4471"
-          ],
-          "urls_grouped_by_domain": {
-            "lure-example.net": [
-              "https://docs.lure-example.net/bid/4471"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 28,
-        "summary": "URL Extraction Analysis (docs.lure-example.net)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 5
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "partner-example.org"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 29,
-        "summary": "Email Address FQDN: partner-example.org",
         "tags": []
       },
       {
@@ -2078,7 +1516,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 32,
+        "observable": 12,
         "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       },
@@ -2091,8 +1529,570 @@
         },
         "detections": [],
         "module": "url_extraction",
+        "observable": 12,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 1
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "corp.example"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 13,
+        "summary": "Email Address FQDN: corp.example",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": true,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "application/pdf",
+          "type": "PDF document, version 1.7, 1 page(s)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 15,
+        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 24
+          },
+          {
+            "observable": 21
+          }
+        ],
+        "class": "FileHashAnalysis",
+        "details": {
+          "md5": "89340cbb55dfb8b04ea6a2aa6d4ce3fe",
+          "sha1": "f2ca8ecefab67978ca8afcce9d6a12679d16101b",
+          "sha256": "6a1d3505f33e73d1536fd9acfe2b1103f5d73b7ee1a7b3f81bb7643aa71171a6"
+        },
+        "detections": [],
+        "module": "file_hash_analyzer",
+        "observable": 15,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 6,
+            "path": "signed.pdf.pdfparser"
+          },
+          {
+            "observable": 22,
+            "path": "signed.pdf.gs.pdf"
+          },
+          {
+            "observable": 16,
+            "path": "signed.pdf.annotation_uris.txt"
+          }
+        ],
+        "class": "PDFAnalysis",
+        "details": {},
+        "detections": [],
+        "module": "pdf_analyzer",
+        "observable": 15,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "PDFLinkTextAnalysis",
+        "details": {
+          "links": [
+            {
+              "line": "Review bid documents",
+              "page": 1,
+              "text": "Review bid documents",
+              "url": "https://docs.lure-example.net/bid/4471"
+            }
+          ]
+        },
+        "detections": [],
+        "module": "pdf_link_text",
+        "observable": 15,
+        "summary": "PDF Link Text Analysis: 1 links, 1 with text",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 19
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://docs.lure-example.net/bid/4471"
+          ],
+          "urls_grouped_by_domain": {
+            "lure-example.net": [
+              "https://docs.lure-example.net/bid/4471"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 15,
+        "summary": "URL Extraction Analysis (docs.lure-example.net)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text, with no line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 16,
+        "summary": "File Type Analysis: ASCII text, with no line terminators (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 3
+          },
+          {
+            "observable": 14
+          }
+        ],
+        "class": "FileHashAnalysis",
+        "details": {
+          "md5": "13ad1849798d2a11eccde63d785e8424",
+          "sha1": "5f8787e14cc6de2027691aad939266eee8547c35",
+          "sha256": "fab5a2a0aad388bbafb5c0fdce9f9808e8e3ce766a47e035da68b4619c3ed102"
+        },
+        "detections": [],
+        "module": "file_hash_analyzer",
+        "observable": 16,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 19
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://docs.lure-example.net/bid/4471"
+          ],
+          "urls_grouped_by_domain": {
+            "lure-example.net": [
+              "https://docs.lure-example.net/bid/4471"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 16,
+        "summary": "URL Extraction Analysis (docs.lure-example.net)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 11
+          },
+          {
+            "observable": 10
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "docs.lure-example.net",
+          "params": null,
+          "path": "/bid/4471",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 19,
+        "summary": "URL Parser: scheme=https, netloc=docs.lure-example.net, path=/bid/4471",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://docs.lure-example.net/bid/4471",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 19,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": true,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "application/pdf",
+          "type": "PDF document, version 1.7, 1 page(s)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 22,
+        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "PDFLinkTextAnalysis",
+        "details": {
+          "links": [
+            {
+              "line": "Review bid documents",
+              "page": 1,
+              "text": "Review bid documents",
+              "url": "https://docs.lure-example.net/bid/4471"
+            }
+          ]
+        },
+        "detections": [],
+        "module": "pdf_link_text",
+        "observable": 22,
+        "summary": "PDF Link Text Analysis: 1 links, 1 with text",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 22,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 23,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 23,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 18
+          },
+          {
+            "observable": 31
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "example.com",
+          "params": null,
+          "path": "/rotate",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 25,
+        "summary": "URL Parser: scheme=https, netloc=example.com, path=/rotate",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://example.com/rotate",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 25,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 4
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "partner-example.org"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 26,
+        "summary": "Email Address FQDN: partner-example.org",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "application/pdf",
+          "type": "PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 27,
+        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text (application/pdf)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 25
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://example.com/rotate"
+          ],
+          "urls_grouped_by_domain": {
+            "example.com": [
+              "https://example.com/rotate"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 27,
+        "summary": "URL Extraction Analysis (example.com)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 29,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 29,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": true,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "application/pdf",
+          "type": "PDF document, version 1.7, 1 page(s)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 32,
+        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 30
+          },
+          {
+            "observable": 9
+          }
+        ],
+        "class": "FileHashAnalysis",
+        "details": {
+          "md5": "7bf43653a9fca8128a4a6fe0e1bc5fff",
+          "sha1": "cb3f9532149c1638e3e3969349e01e9b378b21cd",
+          "sha256": "18a10b7e04567660630b0ad80eb06d578f4a306e40513dc9d37f8ea57d7a0d6a"
+        },
+        "detections": [],
+        "module": "file_hash_analyzer",
         "observable": 32,
         "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 27,
+            "path": "rotated.pdf.pdfparser"
+          },
+          {
+            "observable": 8,
+            "path": "rotated.pdf.gs.pdf"
+          },
+          {
+            "observable": 7,
+            "path": "rotated.pdf.annotation_uris.txt"
+          }
+        ],
+        "class": "PDFAnalysis",
+        "details": {},
+        "detections": [],
+        "module": "pdf_analyzer",
+        "observable": 32,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 25
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://example.com/rotate"
+          ],
+          "urls_grouped_by_domain": {
+            "example.com": [
+              "https://example.com/rotate"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 32,
+        "summary": "URL Extraction Analysis (example.com)",
         "tags": []
       }
     ]

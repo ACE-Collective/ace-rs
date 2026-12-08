@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -11,8 +11,8 @@
         "exifdata": {
           "ExifTool:ExifToolVersion": 13.25,
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:32:23+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:32:23+00:00",
+          "File:FileAccessDate": "2026:12:08 02:43:40+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:43:40+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "xlm_branch_err_arabic.xlsm",
           "File:FilePermissions": 100644,
@@ -57,7 +57,7 @@
           "size": 918,
           "tags": [],
           "type": "file",
-          "value": "ce3e2c009c10ef63e43cdc115ee3b71d679701619d25f2a8d31c61f2764bd2fd",
+          "value": "3a309f47ec6f01498bcc1a497b99827ccea7157a8f26cd7c2a15bad5a1623ae2",
           "yara_meta": [
             "type=metadata.exif"
           ]

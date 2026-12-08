@@ -66,7 +66,7 @@
       },
       "tags": {}
     },
-    "file:264de4b541df0a2f4f7962542a2bae7d3da85d82ff237520c0486871a423e6f8": {
+    "file:64bff4dd4b0e2aa2e77c0a6f8153b9c17b01707c91d8b41da593de2c505b295f": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -318,8 +318,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:27:37+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:27:37+00:00",
+              "File:FileAccessDate": "2026:12:08 00:27:51+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:27:51+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_bad_key_bits_text.docx",
               "File:FilePermissions": 100644,

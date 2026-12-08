@@ -1,7 +1,7 @@
 {
   "form": 1,
   "observables": {
-    "file:3d42c10462661d96e240152d29cc4f2f9bc3ca34b365981838e09280f20ec9ee": {
+    "file:6f2cdbd583518b4fd16a670bc18df3dd4f0e2e75fbd008789bede557f4b0fe18": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -160,8 +160,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:07:38+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:07:38+00:00",
+              "File:FileAccessDate": "2026:12:08 01:09:00+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:09:00+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "js_names_stream.pdf",
               "File:FilePermissions": 100644,
@@ -248,7 +248,7 @@
         "pdf": true
       }
     },
-    "file:c2907a12cbf6a4d67a07cb67ad442ce89958aeecddef4a5675f3062f5fe02a2b": {
+    "file:e29ca966010f487539b26ebc1f022acbf167d47c980c20b7259547dfefe0010b": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -295,9 +295,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:3d42c10462661d96e240152d29cc4f2f9bc3ca34b365981838e09280f20ec9ee",
+      "redirection": "file:6f2cdbd583518b4fd16a670bc18df3dd4f0e2e75fbd008789bede557f4b0fe18",
       "relationships": {
-        "extracted_from file:3d42c10462661d96e240152d29cc4f2f9bc3ca34b365981838e09280f20ec9ee": true,
+        "extracted_from file:6f2cdbd583518b4fd16a670bc18df3dd4f0e2e75fbd008789bede557f4b0fe18": true,
         "extracted_from file:b900fa95c5bc71450478cd36f9ac4a1c8191f479a7ef62ef10296d07bd1d4040": true
       },
       "results": {

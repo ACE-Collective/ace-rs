@@ -208,8 +208,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:29:48+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:29:48+00:00",
+              "File:FileAccessDate": "2026:12:08 00:29:55+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:29:55+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_xor_velvet.xls",
               "File:FilePermissions": 100644,
@@ -402,7 +402,7 @@
       },
       "tags": {}
     },
-    "file:b6a411a64de4d85b46bed77b2af0bc03a8be60c770192bf91cee4737800d7ede": {
+    "file:bae0a6ef001fe4e0802d368b598a02d73e5fb35fa3a354c5cb1ce57b43d94183": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

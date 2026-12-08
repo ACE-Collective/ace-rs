@@ -17,8 +17,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:40:18+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:40:18+00:00",
+              "File:FileAccessDate": "2026:12:08 00:40:37+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:40:37+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "ppt_bad_info.ppt",
               "File:FilePermissions": 100644,
@@ -231,7 +231,7 @@
       },
       "tags": {}
     },
-    "file:e9c0fc9478f1df679e2af2c77cb7769b1fd20ab690a1ea05268788669a34d54f": {
+    "file:c325470d1008242ede2e65936475b5dd02fa32ae376555ef4b8c166a56e84391": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

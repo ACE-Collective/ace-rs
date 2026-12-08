@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer",
@@ -117,7 +117,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:10:48.625288 +0000",
+            "date": "2026-12-08 02:20:46.952423 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -412,57 +412,16 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "sha256",
-        "value": "640b0ef74cccb322abcf96664e7182363eb21bdbf5be76b455c3e6c974210445"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "invoice.zip",
-            "yara_meta": [
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 445,
-        "tags": [
-          "encrypted_zip",
-          "zip"
-        ],
-        "type": "file",
-        "value": "640b0ef74cccb322abcf96664e7182363eb21bdbf5be76b455c3e6c974210445"
+        "type": "email_from",
+        "value": "sender@example.com"
       },
       {
         "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_conversation",
-        "value": "sender@example.com|recipient@example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.headers",
-            "yara_meta": [
-              "type=email",
-              "type=email.headers"
-            ]
-          }
-        ],
-        "size": 246,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "0392a8d9b0ed95d92b063dbd80682c244aa4d98806e81c31f1c0fd4f24650ad0"
+        "type": "md5",
+        "value": "9c5d1d8c19ca86efe1b3444dd60b8b9d"
       },
       {
         "detections": [],
@@ -495,27 +454,16 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "message_id",
-        "value": "<encrypted_zip_wrong@example.com>"
+        "type": "sha256",
+        "value": "640b0ef74cccb322abcf96664e7182363eb21bdbf5be76b455c3e6c974210445"
       },
       {
         "detections": [],
         "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 275,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "ea549289fcdb161c1225df2a1a05f013c99f1807ced2d7572b330d09113299b8"
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "the attached file"
       },
       {
         "detections": [],
@@ -541,34 +489,8 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_from",
-        "value": "sender@example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "md5",
-        "value": "9c5d1d8c19ca86efe1b3444dd60b8b9d"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "invoice.zip.extracted/invoice.txt",
-            "yara_meta": []
-          },
-          {
-            "path": "invoice.zip.extracted/docs/notes.txt",
-            "yara_meta": []
-          }
-        ],
-        "size": 0,
-        "tags": [],
-        "type": "file",
-        "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        "type": "email_conversation",
+        "value": "sender@example.com|recipient@example.com"
       },
       {
         "detections": [],
@@ -581,230 +503,138 @@
       {
         "detections": [],
         "directives": [],
+        "paths": [
+          {
+            "path": "invoice.zip.extracted/docs/notes.txt",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice.zip.extracted/invoice.txt",
+            "yara_meta": []
+          }
+        ],
+        "size": 0,
+        "tags": [],
+        "type": "file",
+        "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.headers",
+            "yara_meta": [
+              "type=email",
+              "type=email.headers"
+            ]
+          }
+        ],
+        "size": 246,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "0392a8d9b0ed95d92b063dbd80682c244aa4d98806e81c31f1c0fd4f24650ad0"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
+          }
+        ],
+        "size": 275,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "ea549289fcdb161c1225df2a1a05f013c99f1807ced2d7572b330d09113299b8"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
+        "paths": [
+          {
+            "path": "invoice.zip",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 445,
+        "tags": [
+          "encrypted_zip",
+          "zip"
+        ],
+        "type": "file",
+        "value": "640b0ef74cccb322abcf96664e7182363eb21bdbf5be76b455c3e6c974210445"
+      },
+      {
+        "detections": [],
+        "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_subject",
-        "value": "the attached file"
+        "type": "message_id",
+        "value": "<encrypted_zip_wrong@example.com>"
       }
     ],
     "results": [
       {
-        "added": [],
-        "class": "ZipEncryptionAnalysis",
-        "details": {
-          "email": true,
-          "email_body": "The password is Wr0ngOne",
-          "encryption_info": null,
-          "password": null,
-          "word_list": [
-            "password",
-            "Wr0ngOne",
-            "pass",
-            "assw",
-            "sswo",
-            "swor",
-            "word",
-            "Wr0n",
-            "r0ng",
-            "0ngO",
-            "ngOn",
-            "gOne",
-            "passw",
-            "asswo",
-            "sswor",
-            "sword",
-            "Wr0ng",
-            "r0ngO",
-            "0ngOn",
-            "ngOne",
-            "passwo",
-            "asswor",
-            "ssword",
-            "Wr0ngO",
-            "r0ngOn",
-            "0ngOne",
-            "passwor",
-            "assword",
-            "Wr0ngOn",
-            "r0ngOne"
-          ]
-        },
-        "detections": [],
-        "module": "zip_encryption_analyzer",
-        "observable": 1,
-        "summary": "Zip Encryption Analysis: password not available",
-        "tags": []
-      },
-      {
         "added": [
           {
-            "observable": 11,
-            "path": "invoice.zip.extracted/invoice.txt"
-          },
-          {
-            "observable": 11,
-            "path": "invoice.zip.extracted/docs/notes.txt"
+            "observable": 3
           }
         ],
-        "class": "ArchiveAnalysis",
+        "class": "EmailAddressFQDNAnalysis",
         "details": {
-          "extracted_files": [
-            "invoice.txt",
-            "docs/notes.txt"
-          ],
-          "file_count": 2
+          "domain": "example.com"
         },
         "detections": [],
-        "module": "archive",
-        "observable": 1,
-        "summary": "Archive Analysis: extracted 2 of 2 files: (invoice.txt, docs/notes.txt)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": true,
-          "mime": "application/zip",
-          "type": "Zip archive data, made by v6.3 UNIX, extract using at least v2.0, last modified Jan 01 2020 12:00:00, uncompressed size 70, method=deflate"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 1,
-        "summary": "File Type Analysis: Zip archive data, made by v6.3 UNIX, extract using at least v2.0, last modified Jan 01 2020 12:00:00, uncompressed size 70, method=deflate (application/zip) (zip archive)",
+        "module": "email_address_fqdn_analyzer",
+        "observable": 0,
+        "summary": "Email Address FQDN: example.com",
         "tags": []
       },
       {
         "added": [
-          {
-            "observable": 10
-          },
           {
             "observable": 0
-          }
-        ],
-        "class": "FileHashAnalysis",
-        "details": {
-          "md5": "9c5d1d8c19ca86efe1b3444dd60b8b9d",
-          "sha1": "38a46652db2174d83cd73a3b645c16e71d668633",
-          "sha256": "640b0ef74cccb322abcf96664e7182363eb21bdbf5be76b455c3e6c974210445"
-        },
-        "detections": [],
-        "module": "file_hash_analyzer",
-        "observable": 1,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "OLEVBA_Analysis_v1_2",
-        "details": {
-          "keyword_summary": {},
-          "macros": [],
-          "type": null
-        },
-        "detections": [],
-        "module": "olevba_v1_2",
-        "observable": 1,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 1,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 3,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 3,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 9
           },
           {
-            "observable": 12
+            "observable": 8
           },
           {
-            "observable": 2
+            "observable": 7
+          },
+          {
+            "observable": 5
           },
           {
             "observable": 13
           },
           {
-            "observable": 6
-          },
-          {
-            "observable": 8,
+            "observable": 6,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 1,
+            "observable": 12,
             "path": "invoice.zip"
           },
           {
-            "observable": 3,
+            "observable": 10,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 7,
+            "observable": 11,
             "path": "email.rfc822.combined"
           }
         ],
@@ -876,7 +706,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:10:48.625288 +0000",
+              "date": "2026-12-08 02:20:46.952423 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -947,7 +777,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 4,
+        "observable": 2,
         "summary": "Email Analysis: From sender@example.com To recipient@example.com Subject the attached file",
         "tags": []
       },
@@ -971,7 +801,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 4,
+        "observable": 2,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -989,49 +819,7 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 4,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 7,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 7,
+        "observable": 2,
         "summary": null,
         "tags": []
       },
@@ -1055,7 +843,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 8,
+        "observable": 6,
         "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       },
@@ -1068,14 +856,14 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 8,
+        "observable": 6,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 5
+            "observable": 3
           }
         ],
         "class": "EmailAddressFQDNAnalysis",
@@ -1084,7 +872,7 @@
         },
         "detections": [],
         "module": "email_address_fqdn_analyzer",
-        "observable": 9,
+        "observable": 8,
         "summary": "Email Address FQDN: example.com",
         "tags": []
       },
@@ -1108,24 +896,236 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 11,
+        "observable": 9,
         "summary": "File Type Analysis: empty (inode/x-empty)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 10,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 10,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 11,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 11,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ZipEncryptionAnalysis",
+        "details": {
+          "email": true,
+          "email_body": "The password is Wr0ngOne",
+          "encryption_info": null,
+          "password": null,
+          "word_list": [
+            "password",
+            "Wr0ngOne",
+            "pass",
+            "assw",
+            "sswo",
+            "swor",
+            "word",
+            "Wr0n",
+            "r0ng",
+            "0ngO",
+            "ngOn",
+            "gOne",
+            "passw",
+            "asswo",
+            "sswor",
+            "sword",
+            "Wr0ng",
+            "r0ngO",
+            "0ngOn",
+            "ngOne",
+            "passwo",
+            "asswor",
+            "ssword",
+            "Wr0ngO",
+            "r0ngOn",
+            "0ngOne",
+            "passwor",
+            "assword",
+            "Wr0ngOn",
+            "r0ngOne"
+          ]
+        },
+        "detections": [],
+        "module": "zip_encryption_analyzer",
+        "observable": 12,
+        "summary": "Zip Encryption Analysis: password not available",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 5
+            "observable": 9,
+            "path": "invoice.zip.extracted/invoice.txt"
+          },
+          {
+            "observable": 9,
+            "path": "invoice.zip.extracted/docs/notes.txt"
           }
         ],
-        "class": "EmailAddressFQDNAnalysis",
+        "class": "ArchiveAnalysis",
         "details": {
-          "domain": "example.com"
+          "extracted_files": [
+            "invoice.txt",
+            "docs/notes.txt"
+          ],
+          "file_count": 2
         },
         "detections": [],
-        "module": "email_address_fqdn_analyzer",
+        "module": "archive",
         "observable": 12,
-        "summary": "Email Address FQDN: example.com",
+        "summary": "Archive Analysis: extracted 2 of 2 files: (invoice.txt, docs/notes.txt)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": true,
+          "mime": "application/zip",
+          "type": "Zip archive data, made by v6.3 UNIX, extract using at least v2.0, last modified Jan 01 2020 12:00:00, uncompressed size 70, method=deflate"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 12,
+        "summary": "File Type Analysis: Zip archive data, made by v6.3 UNIX, extract using at least v2.0, last modified Jan 01 2020 12:00:00, uncompressed size 70, method=deflate (application/zip) (zip archive)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 1
+          },
+          {
+            "observable": 4
+          }
+        ],
+        "class": "FileHashAnalysis",
+        "details": {
+          "md5": "9c5d1d8c19ca86efe1b3444dd60b8b9d",
+          "sha1": "38a46652db2174d83cd73a3b645c16e71d668633",
+          "sha256": "640b0ef74cccb322abcf96664e7182363eb21bdbf5be76b455c3e6c974210445"
+        },
+        "detections": [],
+        "module": "file_hash_analyzer",
+        "observable": 12,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "OLEVBA_Analysis_v1_2",
+        "details": {
+          "keyword_summary": {},
+          "macros": [],
+          "type": null
+        },
+        "detections": [],
+        "module": "olevba_v1_2",
+        "observable": 12,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 12,
+        "summary": null,
         "tags": []
       }
     ]

@@ -1,39 +1,6 @@
 {
   "form": 1,
   "observables": {
-    "file:02aff64813876777019802c858846926828a3749606420c3f4b0cb2d645934a5": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "js_ole_obj.docx.extracted/word/embeddings/oleObject2.bin.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:7fb4d8857922a72e50815fd32af023baef9b11eed1794b35c7392c3884113ea1": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:06a0a11ca840b78b0a467987912c2de2a474ca5b1110d8ee1f2d3d1c5ffeb978": {
       "detections": {},
       "directives": {
@@ -191,8 +158,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files/js_ole_obj.docx.extracted/word/embeddings",
-              "File:FileAccessDate": "2026:11:26 23:11:31+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:11:29+00:00",
+              "File:FileAccessDate": "2026:12:08 00:11:13+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:11:11+00:00",
               "File:FileModifyDate": "1980:01:01 00:00:00+00:00",
               "File:FileName": "oleObject1.bin",
               "File:FilePermissions": 100664,
@@ -385,6 +352,39 @@
       },
       "tags": {}
     },
+    "file:1e2eb0c3e69871d9501e4ac05152072442f66abb83bd04ad1324f7c72f78e36b": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "js_ole_obj.docx.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:6955bbde3060e80da7cb2dc86cc8e363ee34003e6eb596fd067027de5da867cc": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:2518715f750fe99813f8baa4686b482f6199a828bfef49f7c63e392605d3d6f6": {
       "detections": {},
       "directives": {
@@ -508,39 +508,6 @@
         "xml_plain_text_analyzer": {
           "details": {
             "xml_plain_text": null
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:291e9a9ea723fba0d34be94b4c9e348501348504b2d8abe19d93024ded04944c": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "js_ole_obj.docx.extracted/word/embeddings/oleObject1.bin.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:0e10f65a582c636090bbfad35c75710ac052fd7fdbbbc942e0790c5225f8c312": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
           },
           "summary": null,
           "tags": {}
@@ -1286,8 +1253,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:11:28+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:11:28+00:00",
+              "File:FileAccessDate": "2026:12:08 00:11:09+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:11:09+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "js_ole_obj.docx",
               "File:FilePermissions": 100644,
@@ -1645,6 +1612,39 @@
       },
       "tags": {}
     },
+    "file:7e2324bc40a071f2323c98de6ce594ba186a0736ea76afdc4ee3848ad2d93e9c": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "js_ole_obj.docx.extracted/word/embeddings/oleObject1.bin.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:0e10f65a582c636090bbfad35c75710ac052fd7fdbbbc942e0790c5225f8c312": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:7fb4d8857922a72e50815fd32af023baef9b11eed1794b35c7392c3884113ea1": {
       "detections": {},
       "directives": {},
@@ -1662,8 +1662,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files/js_ole_obj.docx.extracted/word/embeddings",
-              "File:FileAccessDate": "2026:11:26 23:11:31+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:11:29+00:00",
+              "File:FileAccessDate": "2026:12:08 00:11:13+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:11:11+00:00",
               "File:FileModifyDate": "1980:01:01 00:00:00+00:00",
               "File:FileName": "oleObject2.bin",
               "File:FilePermissions": 100664,
@@ -1961,6 +1961,39 @@
           "summary": "File Type Analysis: Windows Enhanced Metafile (EMF) image data version 0x10000 (application/octet-stream)",
           "tags": {}
         },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:909764d9e657315489f0bab195c7710bb67c7d4a01a8552c0095c9ff7f0124f0": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "js_ole_obj.docx.extracted/word/embeddings/oleObject2.bin.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:7fb4d8857922a72e50815fd32af023baef9b11eed1794b35c7392c3884113ea1": true
+      },
+      "results": {
         "observable_detection": {
           "details": {
             "for_detection": false
@@ -2538,39 +2571,6 @@
         "xml_plain_text_analyzer": {
           "details": {
             "xml_plain_text": null
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:c3893f333d9491337d4c843b872db05d226e04a54b615d423ba276505b42f221": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "js_ole_obj.docx.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:6955bbde3060e80da7cb2dc86cc8e363ee34003e6eb596fd067027de5da867cc": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
           },
           "summary": null,
           "tags": {}

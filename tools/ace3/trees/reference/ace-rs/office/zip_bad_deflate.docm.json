@@ -133,6 +133,39 @@
       },
       "tags": {}
     },
+    "file:a0e06e3bb9cde9df055da897f56dc30932131941bd89776a0fd1c88717d75429": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "zip_bad_deflate.docm.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:d100fd50935e779f722a91518cdad9487e0e7a370a174d849192c44563f39fe8": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:d100fd50935e779f722a91518cdad9487e0e7a370a174d849192c44563f39fe8": {
       "detections": {},
       "directives": {
@@ -164,8 +197,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:46:30+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:46:30+00:00",
+              "File:FileAccessDate": "2026:12:08 00:47:03+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:47:03+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "zip_bad_deflate.docm",
               "File:FilePermissions": 100644,
@@ -343,39 +376,6 @@
           "summary": "File Type Analysis: empty (inode/x-empty)",
           "tags": {}
         },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:ecebd01e9a4b99ae086f04a307320c44b5f1798ec7b0793732265be4cfcafe37": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "zip_bad_deflate.docm.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:d100fd50935e779f722a91518cdad9487e0e7a370a174d849192c44563f39fe8": true
-      },
-      "results": {
         "observable_detection": {
           "details": {
             "for_detection": false

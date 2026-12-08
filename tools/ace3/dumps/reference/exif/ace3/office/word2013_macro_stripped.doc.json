@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -11,8 +11,8 @@
         "exifdata": {
           "ExifTool:ExifToolVersion": 13.25,
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:27:51+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:27:51+00:00",
+          "File:FileAccessDate": "2026:12:08 02:38:53+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:38:53+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "word2013_macro_stripped.doc",
           "File:FilePermissions": 100644,
@@ -88,7 +88,7 @@
           "size": 1842,
           "tags": [],
           "type": "file",
-          "value": "63b3df6a74e01cfa562871f5ae5becd7d53492f73dc44a6f84f3cc230fb64731",
+          "value": "4e7e1513d6ba69238d64c0c1fd1fdf8980c6b71cfc93dbeef04a95d10e807556",
           "yara_meta": [
             "type=metadata.exif"
           ]

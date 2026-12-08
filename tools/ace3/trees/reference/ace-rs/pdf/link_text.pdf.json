@@ -78,8 +78,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:07:53+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:07:53+00:00",
+              "File:FileAccessDate": "2026:12:08 01:09:16+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:09:16+00:00",
               "File:FileModifyDate": "2026:11:16 16:21:04+00:00",
               "File:FileName": "link_text.pdf",
               "File:FilePermissions": 100644,
@@ -210,39 +210,6 @@
         "pdf": true
       }
     },
-    "file:4825c178cc4eb4be1b7b42bb261dcfcec09824ebf5e987d4b7384e99b17f4ff8": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "link_text.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:01e2615137d01798b77f09cde95520e164affeb7c4e69c48521ad77cf0531ed1": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:56cd57a723173ac6639d8a2a7a308775976dc01d8f16824fc2bae009c56ec14c": {
       "detections": {},
       "directives": {},
@@ -257,10 +224,10 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:6a86fb613c88d21911320621af00a2116be1937eda0a6aa3d5b3b513f9f4b509",
+      "redirection": "file:ad2e13bcd6dc0c4bc98358a7a9223d236aa8885317b2efed8621944c253f0669",
       "relationships": {
         "extracted_from file:01e2615137d01798b77f09cde95520e164affeb7c4e69c48521ad77cf0531ed1": true,
-        "extracted_from file:6a86fb613c88d21911320621af00a2116be1937eda0a6aa3d5b3b513f9f4b509": true
+        "extracted_from file:ad2e13bcd6dc0c4bc98358a7a9223d236aa8885317b2efed8621944c253f0669": true
       },
       "results": {
         "file_type": {
@@ -298,132 +265,6 @@
         }
       },
       "tags": {}
-    },
-    "file:6a86fb613c88d21911320621af00a2116be1937eda0a6aa3d5b3b513f9f4b509": {
-      "detections": {},
-      "directives": {
-        "extract_urls": true
-      },
-      "excluded_analysis": {
-        "pdf_analyzer": true
-      },
-      "paths": {
-        "link_text.pdf.gs.pdf": {
-          "type=document.pdf": true,
-          "type=document.pdf.rendered": true
-        }
-      },
-      "redirection": "file:01e2615137d01798b77f09cde95520e164affeb7c4e69c48521ad77cf0531ed1",
-      "relationships": {
-        "extracted_from file:01e2615137d01798b77f09cde95520e164affeb7c4e69c48521ad77cf0531ed1": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": true,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "application/pdf",
-            "type": "PDF document, version 1.7, 1 page(s)"
-          },
-          "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "pdf_link_text": {
-          "details": {
-            "links": [
-              {
-                "line": "View invoice online",
-                "page": 1,
-                "text": "View invoice online",
-                "url": "https://example.com/invoice"
-              },
-              {
-                "line": "View invoice online",
-                "page": 1,
-                "text": null,
-                "url": "https://example.com/beside"
-              },
-              {
-                "line": null,
-                "page": 1,
-                "text": "Pay now",
-                "url": "https://example.com/contents"
-              },
-              {
-                "line": null,
-                "page": 1,
-                "text": null,
-                "url": "https://example.com/nothing"
-              },
-              {
-                "line": "Questions? Contact billing",
-                "page": 1,
-                "text": "Questions?",
-                "url": "https://example.com/invoice"
-              },
-              {
-                "line": "Questions? Contact billing",
-                "page": 1,
-                "text": "Contact billing",
-                "url": "https://example.com/indirect"
-              }
-            ]
-          },
-          "summary": "PDF Link Text Analysis: 6 links, 5 with text",
-          "tags": {}
-        },
-        "pdftotext": {
-          "details": {
-            "output_path": "56cd57a723173ac6639d8a2a7a308775976dc01d8f16824fc2bae009c56ec14c",
-            "stderr": "",
-            "stdout": ""
-          },
-          "summary": "PDF Text Analysis",
-          "tags": {}
-        },
-        "qrcode": {
-          "details": {
-            "extracted_text": null,
-            "inverted": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "url_extraction": {
-          "details": {
-            "urls": [],
-            "urls_grouped_by_domain": {}
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {
-        "pdf": true
-      }
     },
     "file:783fde8461739127f3fe849c0a4d2972c81a12b1757d045eda409d9eabef64a8": {
       "detections": {},
@@ -572,6 +413,165 @@
             }
           },
           "summary": "URL Extraction Analysis (example.com)",
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:ad2e13bcd6dc0c4bc98358a7a9223d236aa8885317b2efed8621944c253f0669": {
+      "detections": {},
+      "directives": {
+        "extract_urls": true
+      },
+      "excluded_analysis": {
+        "pdf_analyzer": true
+      },
+      "paths": {
+        "link_text.pdf.gs.pdf": {
+          "type=document.pdf": true,
+          "type=document.pdf.rendered": true
+        }
+      },
+      "redirection": "file:01e2615137d01798b77f09cde95520e164affeb7c4e69c48521ad77cf0531ed1",
+      "relationships": {
+        "extracted_from file:01e2615137d01798b77f09cde95520e164affeb7c4e69c48521ad77cf0531ed1": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": true,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "application/pdf",
+            "type": "PDF document, version 1.7, 1 page(s)"
+          },
+          "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "pdf_link_text": {
+          "details": {
+            "links": [
+              {
+                "line": "View invoice online",
+                "page": 1,
+                "text": "View invoice online",
+                "url": "https://example.com/invoice"
+              },
+              {
+                "line": "View invoice online",
+                "page": 1,
+                "text": null,
+                "url": "https://example.com/beside"
+              },
+              {
+                "line": null,
+                "page": 1,
+                "text": "Pay now",
+                "url": "https://example.com/contents"
+              },
+              {
+                "line": null,
+                "page": 1,
+                "text": null,
+                "url": "https://example.com/nothing"
+              },
+              {
+                "line": "Questions? Contact billing",
+                "page": 1,
+                "text": "Questions?",
+                "url": "https://example.com/invoice"
+              },
+              {
+                "line": "Questions? Contact billing",
+                "page": 1,
+                "text": "Contact billing",
+                "url": "https://example.com/indirect"
+              }
+            ]
+          },
+          "summary": "PDF Link Text Analysis: 6 links, 5 with text",
+          "tags": {}
+        },
+        "pdftotext": {
+          "details": {
+            "output_path": "56cd57a723173ac6639d8a2a7a308775976dc01d8f16824fc2bae009c56ec14c",
+            "stderr": "",
+            "stdout": ""
+          },
+          "summary": "PDF Text Analysis",
+          "tags": {}
+        },
+        "qrcode": {
+          "details": {
+            "extracted_text": null,
+            "inverted": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "url_extraction": {
+          "details": {
+            "urls": [],
+            "urls_grouped_by_domain": {}
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {
+        "pdf": true
+      }
+    },
+    "file:f475bd78d5a6dd9747cb3e4c663c9955280840dafa76facc3382bf0faafce0d4": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "link_text.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:01e2615137d01798b77f09cde95520e164affeb7c4e69c48521ad77cf0531ed1": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
           "tags": {}
         },
         "user_defined_tagging": {

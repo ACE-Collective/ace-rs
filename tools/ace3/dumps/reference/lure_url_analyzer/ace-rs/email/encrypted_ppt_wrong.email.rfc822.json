@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer",
@@ -117,7 +117,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:08:47.303533 +0000",
+            "date": "2026-12-08 02:18:38.774963 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -411,6 +411,30 @@
       {
         "detections": [],
         "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "sender@example.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<encrypted_ppt_wrong.email.rfc822@example.com>"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "the attached file"
+      },
+      {
+        "detections": [],
+        "directives": [],
         "paths": [
           {
             "path": "email.rfc822.headers",
@@ -426,6 +450,46 @@
         ],
         "type": "file",
         "value": "2cd28e84606f1354655ad59a833fe37c6550dcfb12cfd10ca924b8ab92db8a98"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "fqdn",
+        "value": "example.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "sha256",
+        "value": "560f5ccd8b5c88d60634dceef0382d47d39756d195ff1e0602cec3b2994ebfe2"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_to",
+        "value": "recipient@example.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_conversation",
+        "value": "sender@example.com|recipient@example.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "md5",
+        "value": "df392c378f4db91570b03fc34eb6f79e"
       },
       {
         "detections": [],
@@ -466,61 +530,6 @@
         "detections": [],
         "directives": [
           "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "invoice.ppt",
-            "yara_meta": [
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 2560,
-        "tags": [
-          "encrypted_msoffice",
-          "microsoft_office",
-          "ole"
-        ],
-        "type": "file",
-        "value": "560f5ccd8b5c88d60634dceef0382d47d39756d195ff1e0602cec3b2994ebfe2"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "message_id",
-        "value": "<encrypted_ppt_wrong.email.rfc822@example.com>"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "fqdn",
-        "value": "example.com"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "invoice.ppt.officeparser/stream_1_0.dat",
-            "yara_meta": []
-          }
-        ],
-        "size": 33,
-        "tags": [],
-        "type": "file",
-        "value": "ebcbd5f378239f5638a26a8fc2256df5e0b976ed9ee28ba9d10b88266ffbc790"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
           "preview"
         ],
         "paths": [
@@ -535,30 +544,6 @@
         "tags": [],
         "type": "file",
         "value": "fa91ec23df742219008373502c4990082536e23154bbd51e9f35e07148973e33"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "sender@example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "sender@example.com|recipient@example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_to",
-        "value": "recipient@example.com"
       },
       {
         "detections": [],
@@ -580,31 +565,62 @@
       },
       {
         "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "md5",
-        "value": "df392c378f4db91570b03fc34eb6f79e"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "sha256",
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
+        "paths": [
+          {
+            "path": "invoice.ppt",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 2560,
+        "tags": [
+          "encrypted_msoffice",
+          "microsoft_office",
+          "ole"
+        ],
+        "type": "file",
         "value": "560f5ccd8b5c88d60634dceef0382d47d39756d195ff1e0602cec3b2994ebfe2"
       },
       {
         "detections": [],
-        "directives": [],
-        "paths": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "invoice.ppt.officeparser/stream_1_0.dat",
+            "yara_meta": []
+          }
+        ],
+        "size": 33,
         "tags": [],
-        "type": "email_subject",
-        "value": "the attached file"
+        "type": "file",
+        "value": "ebcbd5f378239f5638a26a8fc2256df5e0b976ed9ee28ba9d10b88266ffbc790"
       }
     ],
     "results": [
       {
+        "added": [
+          {
+            "observable": 4
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "example.com"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 0,
+        "summary": "Email Address FQDN: example.com",
+        "tags": []
+      },
+      {
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
@@ -624,7 +640,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 0,
+        "observable": 3,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -642,11 +658,27 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 0,
+        "observable": 3,
         "summary": null,
         "tags": []
       },
       {
+        "added": [
+          {
+            "observable": 4
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "example.com"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 6,
+        "summary": "Email Address FQDN: example.com",
+        "tags": []
+      },
+      {
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
@@ -666,7 +698,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 1,
+        "observable": 9,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -684,7 +716,7 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 1,
+        "observable": 9,
         "summary": null,
         "tags": []
       },
@@ -708,7 +740,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 2,
+        "observable": 10,
         "summary": "File Type Analysis: data (application/octet-stream)",
         "tags": []
       },
@@ -720,7 +752,7 @@
         },
         "detections": [],
         "module": "extracted_ole_analyzer",
-        "observable": 2,
+        "observable": 10,
         "summary": null,
         "tags": []
       },
@@ -733,201 +765,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 2,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "MSOfficeEncryptionAnalysis",
-        "details": {
-          "email": true,
-          "email_body": "The password is Wr0ngOne",
-          "encryption_info": null,
-          "password": null,
-          "word_list": [
-            "VelvetSweatshop",
-            "/01Hannes Ruescher/01",
-            "password",
-            "Wr0ngOne",
-            "pass",
-            "assw",
-            "sswo",
-            "swor",
-            "word",
-            "Wr0n",
-            "r0ng",
-            "0ngO",
-            "ngOn",
-            "gOne",
-            "passw",
-            "asswo",
-            "sswor",
-            "sword",
-            "Wr0ng",
-            "r0ngO",
-            "0ngOn",
-            "ngOne",
-            "passwo",
-            "asswor",
-            "ssword",
-            "Wr0ngO",
-            "r0ngOn",
-            "0ngOne",
-            "passwor",
-            "assword",
-            "Wr0ngOn",
-            "r0ngOne"
-          ]
-        },
-        "detections": [],
-        "module": "msoffice_encryption_analyzer",
-        "observable": 3,
-        "summary": "MSOffice Encryption Analysis: password not available",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": true,
-          "is_office_ext": true,
-          "is_ole_file": true,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/x-ole-storage",
-          "type": "Composite Document File V2 Document, Cannot read section info"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 3,
-        "summary": "File Type Analysis: Composite Document File V2 Document, Cannot read section info (application/x-ole-storage) (ms office document) (ole compound file)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 12
-          },
-          {
-            "observable": 13
-          }
-        ],
-        "class": "FileHashAnalysis",
-        "details": {
-          "md5": "df392c378f4db91570b03fc34eb6f79e",
-          "sha1": "1819f0cc863a893f6fd39d410969e55ad7d03fa6",
-          "sha256": "560f5ccd8b5c88d60634dceef0382d47d39756d195ff1e0602cec3b2994ebfe2"
-        },
-        "detections": [],
-        "module": "file_hash_analyzer",
-        "observable": 3,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 6,
-            "path": "invoice.ppt.officeparser/stream_1_0.dat"
-          },
-          {
-            "observable": 2,
-            "path": "invoice.ppt.officeparser/stream_2_0.dat"
-          }
-        ],
-        "class": "OfficeParserAnalysis3",
-        "details": {
-          "extracted_files": [
-            "stream_1_0.dat",
-            "stream_2_0.dat"
-          ]
-        },
-        "detections": [],
-        "module": "officeparser3",
-        "observable": 3,
-        "summary": "OfficeParser3 Analysis: extracted 2 files",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "OLEVBA_Analysis_v1_2",
-        "details": {
-          "keyword_summary": {},
-          "macros": [],
-          "type": "PPT"
-        },
-        "detections": [],
-        "module": "olevba_v1_2",
-        "observable": 3,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 3,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/octet-stream",
-          "type": "data"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 6,
-        "summary": "File Type Analysis: data (application/octet-stream)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ExtractedOLEAnalysis",
-        "details": {
-          "suspect_files": []
-        },
-        "detections": [],
-        "module": "extracted_ole_analyzer",
-        "observable": 6,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 6,
+        "observable": 10,
         "summary": null,
         "tags": []
       },
@@ -951,7 +789,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 7,
+        "observable": 11,
         "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       },
@@ -964,73 +802,41 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 7,
+        "observable": 11,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 5
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "example.com"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 8,
-        "summary": "Email Address FQDN: example.com",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 5
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "example.com"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 10,
-        "summary": "Email Address FQDN: example.com",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 8
+            "observable": 0
           },
           {
-            "observable": 10
+            "observable": 6
           },
           {
-            "observable": 9
+            "observable": 7
           },
           {
-            "observable": 14
+            "observable": 2
           },
           {
-            "observable": 4
+            "observable": 1
           },
           {
-            "observable": 7,
+            "observable": 11,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 3,
+            "observable": 13,
             "path": "invoice.ppt"
           },
           {
-            "observable": 0,
+            "observable": 3,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 1,
+            "observable": 9,
             "path": "email.rfc822.combined"
           }
         ],
@@ -1102,7 +908,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:08:47.303533 +0000",
+              "date": "2026-12-08 02:18:38.774963 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -1173,7 +979,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 11,
+        "observable": 12,
         "summary": "Email Analysis: From sender@example.com To recipient@example.com Subject the attached file",
         "tags": []
       },
@@ -1197,7 +1003,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 11,
+        "observable": 12,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -1215,7 +1021,201 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 11,
+        "observable": 12,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "MSOfficeEncryptionAnalysis",
+        "details": {
+          "email": true,
+          "email_body": "The password is Wr0ngOne",
+          "encryption_info": null,
+          "password": null,
+          "word_list": [
+            "VelvetSweatshop",
+            "/01Hannes Ruescher/01",
+            "password",
+            "Wr0ngOne",
+            "pass",
+            "assw",
+            "sswo",
+            "swor",
+            "word",
+            "Wr0n",
+            "r0ng",
+            "0ngO",
+            "ngOn",
+            "gOne",
+            "passw",
+            "asswo",
+            "sswor",
+            "sword",
+            "Wr0ng",
+            "r0ngO",
+            "0ngOn",
+            "ngOne",
+            "passwo",
+            "asswor",
+            "ssword",
+            "Wr0ngO",
+            "r0ngOn",
+            "0ngOne",
+            "passwor",
+            "assword",
+            "Wr0ngOn",
+            "r0ngOne"
+          ]
+        },
+        "detections": [],
+        "module": "msoffice_encryption_analyzer",
+        "observable": 13,
+        "summary": "MSOffice Encryption Analysis: password not available",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": true,
+          "is_office_ext": true,
+          "is_ole_file": true,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "application/x-ole-storage",
+          "type": "Composite Document File V2 Document, Cannot read section info"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 13,
+        "summary": "File Type Analysis: Composite Document File V2 Document, Cannot read section info (application/x-ole-storage) (ms office document) (ole compound file)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 8
+          },
+          {
+            "observable": 5
+          }
+        ],
+        "class": "FileHashAnalysis",
+        "details": {
+          "md5": "df392c378f4db91570b03fc34eb6f79e",
+          "sha1": "1819f0cc863a893f6fd39d410969e55ad7d03fa6",
+          "sha256": "560f5ccd8b5c88d60634dceef0382d47d39756d195ff1e0602cec3b2994ebfe2"
+        },
+        "detections": [],
+        "module": "file_hash_analyzer",
+        "observable": 13,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 14,
+            "path": "invoice.ppt.officeparser/stream_1_0.dat"
+          },
+          {
+            "observable": 10,
+            "path": "invoice.ppt.officeparser/stream_2_0.dat"
+          }
+        ],
+        "class": "OfficeParserAnalysis3",
+        "details": {
+          "extracted_files": [
+            "stream_1_0.dat",
+            "stream_2_0.dat"
+          ]
+        },
+        "detections": [],
+        "module": "officeparser3",
+        "observable": 13,
+        "summary": "OfficeParser3 Analysis: extracted 2 files",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "OLEVBA_Analysis_v1_2",
+        "details": {
+          "keyword_summary": {},
+          "macros": [],
+          "type": "PPT"
+        },
+        "detections": [],
+        "module": "olevba_v1_2",
+        "observable": 13,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 13,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "application/octet-stream",
+          "type": "data"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 14,
+        "summary": "File Type Analysis: data (application/octet-stream)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ExtractedOLEAnalysis",
+        "details": {
+          "suspect_files": []
+        },
+        "detections": [],
+        "module": "extracted_ole_analyzer",
+        "observable": 14,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 14,
         "summary": null,
         "tags": []
       }

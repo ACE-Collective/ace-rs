@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "email_analyzer",
     "file_type",
@@ -100,7 +100,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 05:06:09.654233 +0000",
+            "date": "2026-12-08 02:26:11.538596 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -395,7 +395,7 @@
     "archived_messages": [
       {
         "digest": "86a248585577112582dd4206dd1bf6b1cecf4cdd8fad369a7364ce35044a6300",
-        "insert_date": "2026-11-27 05:06:09",
+        "insert_date": "2026-12-08 02:26:11",
         "message_id_hash": "DCF08AE9AA7E7741592F39D54E83FC81E34607DD85186095951A70BBB9945FE6"
       }
     ],
@@ -460,8 +460,8 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_return_path",
-        "value": "bounce@mailer.corp.example"
+        "type": "message_id",
+        "value": "<lure_inner@corp.example>"
       },
       {
         "detections": [],
@@ -469,99 +469,7 @@
         "paths": [],
         "tags": [],
         "type": "message_id",
-        "value": "<lure_inner@corp.example>"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "preview"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822.unknown_text_plain_000.txt",
-            "yara_meta": [
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 73,
-        "tags": [],
-        "type": "file",
-        "value": "bd3a98efb101e500776df64ba6cf7a941a6cd3833fc0bd750de306ff064eb3dd"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_subject",
-        "value": "FW: Your account is locked"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "preview"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822.email.rfc822.unknown_text_plain_000.txt",
-            "yara_meta": [
-              "type=email.attachment"
-            ]
-          },
-          {
-            "path": "email.rfc822.unknown_text_plain_001.txt",
-            "yara_meta": [
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 49,
-        "tags": [],
-        "type": "file",
-        "value": "908b7033cfe118fc0549b8692b347867b83b3124fba5043407a239e8d0fefebe"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "pat@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "pat@corp.example|abuse@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "security@lure-example.org"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_to",
-        "value": "abuse@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "security@lure-example.org|pat@corp.example"
+        "value": "<lure_forward@corp.example>"
       },
       {
         "detections": [],
@@ -588,30 +496,43 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_subject",
-        "value": "Your account is locked"
+        "type": "email_from",
+        "value": "security@lure-example.org"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_conversation",
+        "value": "security@lure-example.org|pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "pat@corp.example"
       },
       {
         "detections": [],
         "directives": [
           "extract_urls",
-          "render"
+          "preview"
         ],
         "paths": [
           {
-            "path": "email.rfc822.email.rfc822",
+            "path": "email.rfc822.unknown_text_plain_000.txt",
             "yara_meta": [
-              "type=email",
               "type=email.attachment"
             ]
           }
         ],
-        "size": 356,
-        "tags": [
-          "email"
-        ],
+        "size": 73,
+        "tags": [],
         "type": "file",
-        "value": "1173fb1fc8a4748c2cea825aeb8adeef1e4c14f535f5375b139a6747ab3b4f68"
+        "value": "bd3a98efb101e500776df64ba6cf7a941a6cd3833fc0bd750de306ff064eb3dd"
       },
       {
         "detections": [],
@@ -638,7 +559,7 @@
         "paths": [],
         "tags": [],
         "type": "email_to",
-        "value": "pat@corp.example"
+        "value": "abuse@corp.example"
       },
       {
         "detections": [],
@@ -662,6 +583,120 @@
       {
         "detections": [],
         "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_return_path",
+        "value": "bounce@mailer.corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
+          }
+        ],
+        "size": 358,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "2f71de525161c8ec17a55068963655e52275026401ec6a77df4a2ead1e8000d0"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://unlock.lure-example.org/now"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "FW: Your account is locked"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822.email.rfc822",
+            "yara_meta": [
+              "type=email",
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 356,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "1173fb1fc8a4748c2cea825aeb8adeef1e4c14f535f5375b139a6747ab3b4f68"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_to",
+        "value": "pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "preview"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822.unknown_text_plain_001.txt",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          },
+          {
+            "path": "email.rfc822.email.rfc822.unknown_text_plain_000.txt",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 49,
+        "tags": [],
+        "type": "file",
+        "value": "908b7033cfe118fc0549b8692b347867b83b3124fba5043407a239e8d0fefebe"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "Your account is locked"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_conversation",
+        "value": "pat@corp.example|abuse@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
         "paths": [
           {
             "path": "email.rfc822.email.rfc822.headers",
@@ -677,14 +712,6 @@
         ],
         "type": "file",
         "value": "4da625b989c17ba10f9450fe8722d33e8c64dec535b3a0e5d0782da27c019984"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "message_id",
-        "value": "<lure_forward@corp.example>"
       },
       {
         "detections": [],
@@ -705,120 +732,9 @@
         ],
         "type": "file",
         "value": "86a248585577112582dd4206dd1bf6b1cecf4cdd8fad369a7364ce35044a6300"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://unlock.lure-example.org/now"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 358,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "2f71de525161c8ec17a55068963655e52275026401ec6a77df4a2ead1e8000d0"
       }
     ],
     "results": [
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 2,
-        "summary": "File Type Analysis: ASCII text (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 2,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 4,
-        "summary": "File Type Analysis: ASCII text (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 19
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://unlock.lure-example.org/now"
-          ],
-          "urls_grouped_by_domain": {
-            "lure-example.org": [
-              "https://unlock.lure-example.org/now"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 4,
-        "summary": "URL Extraction Analysis (unlock.lure-example.org)",
-        "tags": []
-      },
       {
         "added": [],
         "class": "FileTypeAnalysis",
@@ -839,7 +755,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 10,
+        "observable": 2,
         "summary": "File Type Analysis: HTML document, ASCII text (text/html)",
         "tags": []
       },
@@ -852,40 +768,149 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 10,
+        "observable": 2,
         "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 6,
+        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 6,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 7,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 9,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 11,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 7
+            "observable": 3
           },
           {
-            "observable": 14
+            "observable": 15
           },
           {
-            "observable": 9
+            "observable": 4
           },
           {
-            "observable": 11
-          },
-          {
-            "observable": 1
+            "observable": 17
           },
           {
             "observable": 0
           },
           {
-            "observable": 4,
-            "path": "email.rfc822.email.rfc822.unknown_text_plain_000.txt"
+            "observable": 10
           },
           {
             "observable": 16,
+            "path": "email.rfc822.email.rfc822.unknown_text_plain_000.txt"
+          },
+          {
+            "observable": 19,
             "path": "email.rfc822.email.rfc822.headers"
           },
           {
-            "observable": 20,
+            "observable": 11,
             "path": "email.rfc822.email.rfc822.combined"
           }
         ],
@@ -961,7 +986,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 05:06:09.684307 +0000",
+              "date": "2026-12-08 02:26:11.577091 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -1030,7 +1055,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 12,
+        "observable": 14,
         "summary": "Email Analysis: From Security <security@lure-example.org> To pat@corp.example Subject Your account is locked",
         "tags": []
       },
@@ -1054,7 +1079,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 12,
+        "observable": 14,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -1067,7 +1092,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 12,
+        "observable": 14,
         "summary": null,
         "tags": []
       },
@@ -1075,7 +1100,7 @@
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
-          "is_email_file": true,
+          "is_email_file": false,
           "is_jar_file": false,
           "is_lnk_file": false,
           "is_office_document": false,
@@ -1086,60 +1111,59 @@
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 13,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 15,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
+          "mime": "text/plain",
+          "type": "ASCII text"
         },
         "detections": [],
         "module": "file_type",
         "observable": 16,
+        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 12
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://unlock.lure-example.org/now"
+          ],
+          "urls_grouped_by_domain": {
+            "lure-example.org": [
+              "https://unlock.lure-example.org/now"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 16,
+        "summary": "URL Extraction Analysis (unlock.lure-example.org)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 19,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -1152,7 +1176,7 @@
         },
         "detections": [],
         "module": "email_archiver",
-        "observable": 18,
+        "observable": 20,
         "summary": "Archived Email: 86a248585577112582dd4206dd1bf6b1cecf4cdd8fad369a7364ce35044a6300",
         "tags": []
       },
@@ -1165,39 +1189,39 @@
             "observable": 8
           },
           {
-            "observable": 6
+            "observable": 18
           },
           {
-            "observable": 3
+            "observable": 13
           },
           {
-            "observable": 17
+            "observable": 1
           },
           {
-            "observable": 0
+            "observable": 10
           },
           {
-            "observable": 2,
+            "observable": 6,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 10,
+            "observable": 2,
             "path": "email.rfc822.unknown_text_html_000.html"
           },
           {
-            "observable": 12,
+            "observable": 14,
             "path": "email.rfc822.email.rfc822"
           },
           {
-            "observable": 4,
+            "observable": 16,
             "path": "email.rfc822.unknown_text_plain_001.txt"
           },
           {
-            "observable": 15,
+            "observable": 9,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 13,
+            "observable": 7,
             "path": "email.rfc822.combined"
           }
         ],
@@ -1281,7 +1305,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 05:06:09.654233 +0000",
+              "date": "2026-12-08 02:26:11.538596 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -1364,32 +1388,8 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 18,
+        "observable": 20,
         "summary": "Email Analysis: From Pat <pat@corp.example> To abuse@corp.example Subject FW: Your account is locked",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 18,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
       {

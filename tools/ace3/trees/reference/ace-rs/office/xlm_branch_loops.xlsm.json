@@ -1,6 +1,39 @@
 {
   "form": 1,
   "observables": {
+    "file:0dd4e268e61212c0f1067f458f2a0213cb7253525831ed4dccfdd383b5eb862b": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "xlm_branch_loops.xlsm.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:8ee420ccaa2b168dd39d9dd21e818076d395e7707b6d87316e57840bd95bfd59": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:44b1ae0ea5f7b1e87bd6e59f523ab73602e2e32331798edfb03fb8da6b13eb9b": {
       "detections": {},
       "directives": {
@@ -465,8 +498,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:44:24+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:44:24+00:00",
+              "File:FileAccessDate": "2026:12:08 00:44:54+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:44:54+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "xlm_branch_loops.xlsm",
               "File:FilePermissions": 100644,
@@ -612,39 +645,6 @@
         "xml_plain_text_analyzer": {
           "details": {
             "xml_plain_text": "xlm_branch_loops.xlsm.extracted/xl/workbook.xml.noxml"
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:c291ac8c448959c9a72315ce159271d69db612aa4f0e48eb73a93fa78844bf8d": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "xlm_branch_loops.xlsm.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:8ee420ccaa2b168dd39d9dd21e818076d395e7707b6d87316e57840bd95bfd59": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
           },
           "summary": null,
           "tags": {}

@@ -24,8 +24,8 @@
               "ExifTool:ExifToolVersion": 13.25,
               "ExifTool:Warning": "Unspecified RTF encoding. Will assume Latin",
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:13:46+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:13:46+00:00",
+              "File:FileAccessDate": "2026:12:08 01:15:23+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:15:23+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "edge_trailing_backslash.rtf",
               "File:FilePermissions": 100644,
@@ -106,7 +106,7 @@
         "rtf": true
       }
     },
-    "file:74b523325cea18fe5cddd93275e22107cef9917d9c3ac9688ede9d91995b359f": {
+    "file:7ff6aa440701b09938ee4209b81e50eeec7f05d67d49b6f249f3a7ec5885e440": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

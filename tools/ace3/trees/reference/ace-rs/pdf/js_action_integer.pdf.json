@@ -1,7 +1,7 @@
 {
   "form": 1,
   "observables": {
-    "file:28a455ea60dc975ddbce22b2b6eb64001f34c358a2632bb08b257455af0a989e": {
+    "file:2850f009640fe2421b551ef4109c490ee283c8ac462f9ce493fde27680d64818": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -34,7 +34,7 @@
       },
       "tags": {}
     },
-    "file:478a2513640eb9ed67e5ca7dc5b1834dca6b8a0cb60950a903a9c670fda5692a": {
+    "file:5c7ea85314e54a672b72504a5e7cf8297ef7e7dc67dcfbda3af72b7cc6169dda": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -223,8 +223,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:07:03+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:07:03+00:00",
+              "File:FileAccessDate": "2026:12:08 01:08:24+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:08:24+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "js_action_integer.pdf",
               "File:FilePermissions": 100644,
@@ -325,9 +325,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:478a2513640eb9ed67e5ca7dc5b1834dca6b8a0cb60950a903a9c670fda5692a",
+      "redirection": "file:5c7ea85314e54a672b72504a5e7cf8297ef7e7dc67dcfbda3af72b7cc6169dda",
       "relationships": {
-        "extracted_from file:478a2513640eb9ed67e5ca7dc5b1834dca6b8a0cb60950a903a9c670fda5692a": true,
+        "extracted_from file:5c7ea85314e54a672b72504a5e7cf8297ef7e7dc67dcfbda3af72b7cc6169dda": true,
         "extracted_from file:c6acae97feed553aa42b0e2b038cb5f3593b5f983730f56c2d02a6ba63269983": true
       },
       "results": {

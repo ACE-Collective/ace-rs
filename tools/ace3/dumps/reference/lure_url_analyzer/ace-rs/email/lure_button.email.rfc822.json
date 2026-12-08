@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer",
@@ -63,7 +63,7 @@
               [],
               []
             ],
-            "observable_uuid": "9ea218c2-f286-48c1-9136-a6c89ae51ab7",
+            "observable_uuid": "a083e83a-377d-4637-9344-1bba62a2e176",
             "reasons": [
               "found in the email body",
               "clickable link with text 'Verify your mailbox'",
@@ -92,7 +92,7 @@
                 "docs.lure-example.net/open?d=1"
               ]
             ],
-            "observable_uuid": "670ff737-3049-45e3-a572-055c20ddf28a",
+            "observable_uuid": "be4d23c4-8afe-4b75-8cf0-156dec6499e2",
             "reasons": [
               "found in the email body",
               "clickable link with text 'View the document'",
@@ -113,7 +113,7 @@
               [],
               []
             ],
-            "observable_uuid": "b6ae7223-b9f7-46e2-84ef-c5d97e24d4d4",
+            "observable_uuid": "37d05ed9-11f7-40f7-acb9-2c601c4d60de",
             "reasons": [
               "found in the email body",
               "clickable link"
@@ -132,7 +132,7 @@
               [],
               []
             ],
-            "observable_uuid": "bb0d4c97-8595-447e-89e1-32b455780004",
+            "observable_uuid": "c6bf9760-5b4b-4ddb-8818-ae49da5a2060",
             "reasons": [
               "found in the email body",
               "not a clickable link in the body",
@@ -152,7 +152,7 @@
               [],
               []
             ],
-            "observable_uuid": "4db67a2d-1901-43e3-b804-e2784b6120a7",
+            "observable_uuid": "b1b3f3eb-05d8-4b6c-90f4-63522e057ff8",
             "reasons": [
               "found in the email body",
               "not a clickable link in the body",
@@ -177,7 +177,7 @@
             [],
             []
           ],
-          "observable_uuid": "9ea218c2-f286-48c1-9136-a6c89ae51ab7",
+          "observable_uuid": "a083e83a-377d-4637-9344-1bba62a2e176",
           "reasons": [
             "found in the email body",
             "clickable link with text 'Verify your mailbox'",
@@ -271,7 +271,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:11:01.948845 +0000",
+            "date": "2026-12-08 02:21:01.083392 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -576,17 +576,27 @@
         "detections": [],
         "directives": [],
         "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "it@corp.example|pat@corp.example"
+        "tags": [
+          "domain_in_url"
+        ],
+        "type": "fqdn",
+        "value": "t.track-example.com"
       },
       {
         "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_subject",
-        "value": "Action required: verify your mailbox"
+        "type": "message_id",
+        "value": "<lure_button@corp.example>"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "fqdn",
+        "value": "mailer.corp.example"
       },
       {
         "detections": [],
@@ -594,15 +604,7 @@
         "paths": [],
         "tags": [],
         "type": "uri_path",
-        "value": "/pixel.gif"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "it@corp.example"
+        "value": "/open?d=1"
       },
       {
         "detections": [],
@@ -612,7 +614,7 @@
           "domain_in_url"
         ],
         "type": "fqdn",
-        "value": "t.track-example.com"
+        "value": "collect.lure-example.net"
       },
       {
         "detections": [],
@@ -638,11 +640,17 @@
         "detections": [],
         "directives": [],
         "paths": [],
-        "tags": [
-          "domain_in_url"
-        ],
-        "type": "fqdn",
-        "value": "cdn.lure-example.net"
+        "tags": [],
+        "type": "uri_path",
+        "value": "/verify?id=7"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "it@corp.example"
       },
       {
         "detections": [],
@@ -657,48 +665,27 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "message_id",
-        "value": "<lure_button@corp.example>"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
         "type": "url",
-        "value": "https://fonts.googleapis.com/css?family=Roboto"
+        "value": "https://collect.lure-example.net/post"
       },
       {
         "detections": [],
-        "directives": [],
-        "paths": [],
+        "directives": [
+          "extract_urls",
+          "preview"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822.unknown_text_plain_000.txt",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 66,
         "tags": [],
-        "type": "fqdn",
-        "value": "corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/verify?id=7"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_return_path",
-        "value": "bounce@mailer.corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://t.track-example.com/c?u=https%3A%2F%2Fdocs.lure-example.net%2Fopen%3Fd%3D1"
+        "type": "file",
+        "value": "35cbe161bb99757665d56d449a0fc36e4c1daa95c220377294e99393551b56dc"
       },
       {
         "detections": [],
@@ -708,23 +695,25 @@
           "domain_in_url"
         ],
         "type": "fqdn",
-        "value": "login.lure-example.net"
+        "value": "docs.lure-example.net"
       },
       {
         "detections": [],
         "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "fqdn",
-        "value": "mailer.corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_to",
-        "value": "pat@corp.example"
+        "paths": [
+          {
+            "path": "email.rfc822",
+            "yara_meta": [
+              "type=email"
+            ]
+          }
+        ],
+        "size": 1469,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "890392a1c2d8445fac130cff74dfbc58c00c71a324873b55f3aaf7dd103aaf56"
       },
       {
         "detections": [],
@@ -750,8 +739,44 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "uri_path",
-        "value": "/post"
+        "type": "email_to",
+        "value": "pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [
+          "domain_in_url"
+        ],
+        "type": "fqdn",
+        "value": "login.lure-example.net"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_conversation",
+        "value": "it@corp.example|pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "Action required: verify your mailbox"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [
+          "domain_in_url"
+        ],
+        "type": "fqdn",
+        "value": "cdn.lure-example.net"
       },
       {
         "detections": [],
@@ -774,11 +799,45 @@
       },
       {
         "detections": [],
+        "directives": [
+          "crawl"
+        ],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://login.lure-example.net/verify?id=7"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_return_path",
+        "value": "bounce@mailer.corp.example"
+      },
+      {
+        "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
         "type": "uri_path",
-        "value": "/open?d=1"
+        "value": "/c?u=https%3A%2F%2Fdocs.lure-example.net%2Fopen%3Fd%3D1"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/post"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://fonts.googleapis.com/css?family=Roboto"
       },
       {
         "detections": [],
@@ -792,39 +851,11 @@
       },
       {
         "detections": [],
-        "directives": [
-          "crawl"
-        ],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://login.lure-example.net/verify?id=7"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [
-          "domain_in_url"
-        ],
-        "type": "fqdn",
-        "value": "docs.lure-example.net"
-      },
-      {
-        "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
         "type": "url",
-        "value": "https://collect.lure-example.net/post"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/css?family=Roboto"
+        "value": "https://t.track-example.com/c?u=https%3A%2F%2Fdocs.lure-example.net%2Fopen%3Fd%3D1"
       },
       {
         "detections": [],
@@ -839,74 +870,27 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "uri_path",
-        "value": "/c?u=https%3A%2F%2Fdocs.lure-example.net%2Fopen%3Fd%3D1"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "preview"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822.unknown_text_plain_000.txt",
-            "yara_meta": [
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 66,
-        "tags": [],
-        "type": "file",
-        "value": "35cbe161bb99757665d56d449a0fc36e4c1daa95c220377294e99393551b56dc"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822",
-            "yara_meta": [
-              "type=email"
-            ]
-          }
-        ],
-        "size": 1469,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "890392a1c2d8445fac130cff74dfbc58c00c71a324873b55f3aaf7dd103aaf56"
+        "type": "fqdn",
+        "value": "corp.example"
       },
       {
         "detections": [],
         "directives": [],
         "paths": [],
-        "tags": [
-          "domain_in_url"
-        ],
-        "type": "fqdn",
-        "value": "collect.lure-example.net"
+        "tags": [],
+        "type": "uri_path",
+        "value": "/pixel.gif"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/css?family=Roboto"
       }
     ],
     "results": [
-      {
-        "added": [
-          {
-            "observable": 10
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "corp.example"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 3,
-        "summary": "Email Address FQDN: corp.example",
-        "tags": []
-      },
       {
         "added": [],
         "class": "FileTypeAnalysis",
@@ -952,22 +936,22 @@
       {
         "added": [
           {
-            "observable": 9
-          },
-          {
-            "observable": 13
-          },
-          {
             "observable": 24
           },
           {
-            "observable": 22
-          },
-          {
-            "observable": 7
-          },
-          {
             "observable": 26
+          },
+          {
+            "observable": 9
+          },
+          {
+            "observable": 20
+          },
+          {
+            "observable": 8
+          },
+          {
+            "observable": 27
           }
         ],
         "class": "URLExtractionAnalysis",
@@ -1004,10 +988,26 @@
       {
         "added": [
           {
-            "observable": 23
+            "observable": 28
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "corp.example"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 7,
+        "summary": "Email Address FQDN: corp.example",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 11
           },
           {
-            "observable": 20
+            "observable": 3
           }
         ],
         "class": "ParseURLAnalysis",
@@ -1021,7 +1021,7 @@
         },
         "detections": [],
         "module": "parse_url",
-        "observable": 7,
+        "observable": 8,
         "summary": "URL Parser: scheme=https, netloc=docs.lure-example.net, path=/open, query=d=1, params=(d=1)",
         "tags": []
       },
@@ -1034,61 +1034,8 @@
         },
         "detections": [],
         "module": "protected_url_analyzer",
-        "observable": 7,
+        "observable": 8,
         "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 21
-          },
-          {
-            "observable": 25
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "fonts.googleapis.com",
-          "params": null,
-          "path": "/css",
-          "query": "family=Roboto",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 9,
-        "summary": "URL Parser: scheme=https, netloc=fonts.googleapis.com, path=/css, query=family=Roboto, params=(family=Roboto)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://fonts.googleapis.com/css?family=Roboto",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 9,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 15
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "mailer.corp.example"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 12,
-        "summary": "Email Address FQDN: mailer.corp.example",
         "tags": []
       },
       {
@@ -1097,181 +1044,7 @@
             "observable": 4
           },
           {
-            "observable": 27
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "t.track-example.com",
-          "params": null,
-          "path": "/c",
-          "query": "u=https%3A%2F%2Fdocs.lure-example.net%2Fopen%3Fd%3D1",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 13,
-        "summary": "URL Parser: scheme=https, netloc=t.track-example.com, path=/c, query=u=https%3A%2F%2Fdocs.lure-example.net%2Fopen%3Fd%3D1, params=(u=https://docs.lure-example.net/open?d=1)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://t.track-example.com/c?u=https%3A%2F%2Fdocs.lure-example.net%2Fopen%3Fd%3D1",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 13,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 10
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "corp.example"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 16,
-        "summary": "Email Address FQDN: corp.example",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text, with very long lines (790)"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 17,
-        "summary": "File Type Analysis: news or mail, ASCII text, with very long lines (790) (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 17,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 19,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 19,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 14
-          },
-          {
-            "observable": 11
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "login.lure-example.net",
-          "params": null,
-          "path": "/verify",
-          "query": "id=7",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 22,
-        "summary": "URL Parser: scheme=https, netloc=login.lure-example.net, path=/verify, query=id=7, params=(id=7)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://login.lure-example.net/verify?id=7",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 22,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 30
-          },
-          {
-            "observable": 18
+            "observable": 23
           }
         ],
         "class": "ParseURLAnalysis",
@@ -1285,7 +1058,7 @@
         },
         "detections": [],
         "module": "parse_url",
-        "observable": 24,
+        "observable": 9,
         "summary": "URL Parser: scheme=https, netloc=collect.lure-example.net, path=/post",
         "tags": []
       },
@@ -1298,44 +1071,7 @@
         },
         "detections": [],
         "module": "protected_url_analyzer",
-        "observable": 24,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 6
-          },
-          {
-            "observable": 2
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "cdn.lure-example.net",
-          "params": null,
-          "path": "/pixel.gif",
-          "query": "",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 26,
-        "summary": "URL Parser: scheme=https, netloc=cdn.lure-example.net, path=/pixel.gif",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://cdn.lure-example.net/pixel.gif",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 26,
+        "observable": 9,
         "summary": null,
         "tags": []
       },
@@ -1359,14 +1095,14 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 28,
+        "observable": 10,
         "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 22
+            "observable": 20
           }
         ],
         "class": "URLExtractionAnalysis",
@@ -1382,7 +1118,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 28,
+        "observable": 10,
         "summary": "URL Extraction Analysis (login.lure-example.net)",
         "tags": []
       },
@@ -1402,7 +1138,7 @@
                 [],
                 []
               ],
-              "observable_uuid": "9ea218c2-f286-48c1-9136-a6c89ae51ab7",
+              "observable_uuid": "a083e83a-377d-4637-9344-1bba62a2e176",
               "reasons": [
                 "found in the email body",
                 "clickable link with text 'Verify your mailbox'",
@@ -1431,7 +1167,7 @@
                   "docs.lure-example.net/open?d=1"
                 ]
               ],
-              "observable_uuid": "670ff737-3049-45e3-a572-055c20ddf28a",
+              "observable_uuid": "be4d23c4-8afe-4b75-8cf0-156dec6499e2",
               "reasons": [
                 "found in the email body",
                 "clickable link with text 'View the document'",
@@ -1452,7 +1188,7 @@
                 [],
                 []
               ],
-              "observable_uuid": "b6ae7223-b9f7-46e2-84ef-c5d97e24d4d4",
+              "observable_uuid": "37d05ed9-11f7-40f7-acb9-2c601c4d60de",
               "reasons": [
                 "found in the email body",
                 "clickable link"
@@ -1471,7 +1207,7 @@
                 [],
                 []
               ],
-              "observable_uuid": "bb0d4c97-8595-447e-89e1-32b455780004",
+              "observable_uuid": "c6bf9760-5b4b-4ddb-8818-ae49da5a2060",
               "reasons": [
                 "found in the email body",
                 "not a clickable link in the body",
@@ -1491,7 +1227,7 @@
                 [],
                 []
               ],
-              "observable_uuid": "4db67a2d-1901-43e3-b804-e2784b6120a7",
+              "observable_uuid": "b1b3f3eb-05d8-4b6c-90f4-63522e057ff8",
               "reasons": [
                 "found in the email body",
                 "not a clickable link in the body",
@@ -1516,7 +1252,7 @@
               [],
               []
             ],
-            "observable_uuid": "9ea218c2-f286-48c1-9136-a6c89ae51ab7",
+            "observable_uuid": "a083e83a-377d-4637-9344-1bba62a2e176",
             "reasons": [
               "found in the email body",
               "clickable link with text 'Verify your mailbox'",
@@ -1533,32 +1269,32 @@
         },
         "detections": [],
         "module": "lure_url_analyzer",
-        "observable": 29,
+        "observable": 12,
         "summary": "Lure URL Analysis: https://login.lure-example.net/verify?id=7 (found in the email body; clickable link with text 'Verify your mailbox'; styled as a button; call-to-action text (verify))",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 3
+            "observable": 7
+          },
+          {
+            "observable": 14
           },
           {
             "observable": 16
           },
           {
-            "observable": 0
+            "observable": 17
           },
           {
             "observable": 1
           },
           {
-            "observable": 8
+            "observable": 21
           },
           {
-            "observable": 12
-          },
-          {
-            "observable": 28,
+            "observable": 10,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
@@ -1570,7 +1306,7 @@
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 17,
+            "observable": 13,
             "path": "email.rfc822.combined"
           }
         ],
@@ -1646,7 +1382,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:11:01.948845 +0000",
+              "date": "2026-12-08 02:21:01.083392 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -1719,7 +1455,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 29,
+        "observable": 12,
         "summary": "Email Analysis: From IT Desk <it@corp.example> To pat@corp.example Subject Action required: verify your mailbox",
         "tags": []
       },
@@ -1743,7 +1479,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 29,
+        "observable": 12,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -1761,7 +1497,271 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 29,
+        "observable": 12,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text, with very long lines (790)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 13,
+        "summary": "File Type Analysis: news or mail, ASCII text, with very long lines (790) (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 13,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 28
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "corp.example"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 14,
+        "summary": "Email Address FQDN: corp.example",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 19,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 19,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 15
+          },
+          {
+            "observable": 6
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "login.lure-example.net",
+          "params": null,
+          "path": "/verify",
+          "query": "id=7",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 20,
+        "summary": "URL Parser: scheme=https, netloc=login.lure-example.net, path=/verify, query=id=7, params=(id=7)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://login.lure-example.net/verify?id=7",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 20,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 2
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "mailer.corp.example"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 21,
+        "summary": "Email Address FQDN: mailer.corp.example",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 25
+          },
+          {
+            "observable": 30
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "fonts.googleapis.com",
+          "params": null,
+          "path": "/css",
+          "query": "family=Roboto",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 24,
+        "summary": "URL Parser: scheme=https, netloc=fonts.googleapis.com, path=/css, query=family=Roboto, params=(family=Roboto)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://fonts.googleapis.com/css?family=Roboto",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 24,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 0
+          },
+          {
+            "observable": 22
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "t.track-example.com",
+          "params": null,
+          "path": "/c",
+          "query": "u=https%3A%2F%2Fdocs.lure-example.net%2Fopen%3Fd%3D1",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 26,
+        "summary": "URL Parser: scheme=https, netloc=t.track-example.com, path=/c, query=u=https%3A%2F%2Fdocs.lure-example.net%2Fopen%3Fd%3D1, params=(u=https://docs.lure-example.net/open?d=1)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://t.track-example.com/c?u=https%3A%2F%2Fdocs.lure-example.net%2Fopen%3Fd%3D1",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 26,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 18
+          },
+          {
+            "observable": 29
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "cdn.lure-example.net",
+          "params": null,
+          "path": "/pixel.gif",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 27,
+        "summary": "URL Parser: scheme=https, netloc=cdn.lure-example.net, path=/pixel.gif",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://cdn.lure-example.net/pixel.gif",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 27,
         "summary": null,
         "tags": []
       }

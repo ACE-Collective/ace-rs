@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "email_analyzer",
     "file_type",
@@ -92,7 +92,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 05:06:28.265603 +0000",
+            "date": "2026-12-08 02:26:31.016701 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -337,7 +337,7 @@
     "archived_messages": [
       {
         "digest": "743daf6ee0f2e4d6ca6552fa6c6e19af981718e6235d85dd616ec11277d88c30",
-        "insert_date": "2026-11-27 05:06:28",
+        "insert_date": "2026-12-08 02:26:31",
         "message_id_hash": "9D1D34FD77BFCAEBEB73CB89676136970427CDF23C348D8A619F69A26C86C7F5"
       }
     ],
@@ -401,8 +401,8 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "url",
-        "value": "https://voice.lure-example.net/play?id=3"
+        "type": "message_id",
+        "value": "<lure_thread_header@partner-example.org>"
       },
       {
         "detections": [],
@@ -428,6 +428,14 @@
         "directives": [],
         "paths": [],
         "tags": [],
+        "type": "url",
+        "value": "https://voice.partner-example.org/original"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
         "type": "email_return_path",
         "value": "sam@partner-example.org"
       },
@@ -436,8 +444,44 @@
         "directives": [],
         "paths": [],
         "tags": [],
+        "type": "email_conversation",
+        "value": "sam@partner-example.org|pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
         "type": "url",
-        "value": "https://voice.partner-example.org/original"
+        "value": "https://voice.lure-example.net/play?id=3"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "sam@partner-example.org"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "archive"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822",
+            "yara_meta": [
+              "type=email"
+            ]
+          }
+        ],
+        "size": 1253,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "743daf6ee0f2e4d6ca6552fa6c6e19af981718e6235d85dd616ec11277d88c30"
       },
       {
         "detections": [],
@@ -460,23 +504,19 @@
       },
       {
         "detections": [],
-        "directives": [
-          "archive"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822",
-            "yara_meta": [
-              "type=email"
-            ]
-          }
-        ],
-        "size": 1253,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "743daf6ee0f2e4d6ca6552fa6c6e19af981718e6235d85dd616ec11277d88c30"
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "FW: Voicemail from 555-0100"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_to",
+        "value": "pat@corp.example"
       },
       {
         "detections": [],
@@ -508,30 +548,6 @@
       },
       {
         "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "message_id",
-        "value": "<lure_thread_header@partner-example.org>"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_to",
-        "value": "pat@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_subject",
-        "value": "FW: Voicemail from 555-0100"
-      },
-      {
-        "detections": [],
         "directives": [
           "extract_urls",
           "preview"
@@ -548,22 +564,6 @@
         "tags": [],
         "type": "file",
         "value": "c1c97de8022f1e664982378daa9e238e16cb9e15ce3197a72f21572c0640b484"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "sam@partner-example.org|pat@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "sam@partner-example.org"
       }
     ],
     "results": [
@@ -593,30 +593,6 @@
       },
       {
         "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text, with very long lines (611)"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 4,
-        "summary": "File Type Analysis: news or mail, ASCII text, with very long lines (611) (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
         "class": "EmailArchiveResults",
         "details": {
           "hash": "743daf6ee0f2e4d6ca6552fa6c6e19af981718e6235d85dd616ec11277d88c30",
@@ -624,36 +600,36 @@
         },
         "detections": [],
         "module": "email_archiver",
-        "observable": 5,
+        "observable": 7,
         "summary": "Archived Email: 743daf6ee0f2e4d6ca6552fa6c6e19af981718e6235d85dd616ec11277d88c30",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 13
-          },
-          {
-            "observable": 9
-          },
-          {
-            "observable": 12
+            "observable": 6
           },
           {
             "observable": 10
           },
           {
-            "observable": 8
+            "observable": 4
           },
           {
-            "observable": 2
+            "observable": 9
           },
           {
-            "observable": 11,
+            "observable": 0
+          },
+          {
+            "observable": 3
+          },
+          {
+            "observable": 13,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 7,
+            "observable": 12,
             "path": "email.rfc822.unknown_text_html_000.html"
           },
           {
@@ -661,7 +637,7 @@
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 4,
+            "observable": 8,
             "path": "email.rfc822.combined"
           }
         ],
@@ -737,7 +713,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 05:06:28.265603 +0000",
+              "date": "2026-12-08 02:26:31.016701 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -810,7 +786,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 5,
+        "observable": 7,
         "summary": "Email Analysis: From Sam Field <sam@partner-example.org> To pat@corp.example Subject FW: Voicemail from 555-0100",
         "tags": []
       },
@@ -834,8 +810,32 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 5,
+        "observable": 7,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text, with very long lines (611)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 8,
+        "summary": "File Type Analysis: news or mail, ASCII text, with very long lines (611) (message/rfc822) (email)",
         "tags": []
       },
       {
@@ -858,33 +858,33 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 7,
+        "observable": 12,
         "summary": "File Type Analysis: HTML document, ASCII text, with very long lines (611) (text/html)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 3
+            "observable": 2
           },
           {
-            "observable": 6
+            "observable": 5
           },
           {
-            "observable": 0
+            "observable": 11
           }
         ],
         "class": "URLExtractionAnalysis",
         "details": {
           "urls": [
             "https://voice.partner-example.org/original",
-            "https://voice.lure-example.net/settings",
-            "https://voice.lure-example.net/play?id=3"
+            "https://voice.lure-example.net/play?id=3",
+            "https://voice.lure-example.net/settings"
           ],
           "urls_grouped_by_domain": {
             "lure-example.net": [
-              "https://voice.lure-example.net/settings",
-              "https://voice.lure-example.net/play?id=3"
+              "https://voice.lure-example.net/play?id=3",
+              "https://voice.lure-example.net/settings"
             ],
             "partner-example.org": [
               "https://voice.partner-example.org/original"
@@ -893,7 +893,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 7,
+        "observable": 12,
         "summary": "URL Extraction Analysis (voice.lure-example.net, voice.partner-example.org)",
         "tags": []
       },
@@ -917,7 +917,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 11,
+        "observable": 13,
         "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       },
@@ -930,7 +930,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 11,
+        "observable": 13,
         "summary": null,
         "tags": []
       }

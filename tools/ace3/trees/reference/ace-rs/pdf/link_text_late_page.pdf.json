@@ -61,6 +61,135 @@
       },
       "tags": {}
     },
+    "file:0cd58e1dd7dc1fcf6422bdc00c0594fe436038770ec292b7c090451038f0793e": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "link_text_late_page.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:aff8ba2b1bf77b81532a8bfa93641fb1c076bd1e3d0e33deaabc7aa76e4659ea": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:0d85b86b48b66c4ccc85903f8f0bb6418e43d225523487056d5d64790b8e3fbe": {
+      "detections": {},
+      "directives": {
+        "extract_urls": true
+      },
+      "excluded_analysis": {
+        "pdf_analyzer": true
+      },
+      "paths": {
+        "link_text_late_page.pdf.gs.pdf": {
+          "type=document.pdf": true,
+          "type=document.pdf.rendered": true
+        }
+      },
+      "redirection": "file:aff8ba2b1bf77b81532a8bfa93641fb1c076bd1e3d0e33deaabc7aa76e4659ea",
+      "relationships": {
+        "extracted_from file:aff8ba2b1bf77b81532a8bfa93641fb1c076bd1e3d0e33deaabc7aa76e4659ea": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": true,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "application/pdf",
+            "type": "PDF document, version 1.7, 4 page(s)"
+          },
+          "summary": "File Type Analysis: PDF document, version 1.7, 4 page(s) (application/pdf) (pdf document)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "pdf_link_text": {
+          "details": {
+            "links": [
+              {
+                "line": null,
+                "page": 4,
+                "text": null,
+                "url": "https://example.com/late"
+              }
+            ]
+          },
+          "summary": "PDF Link Text Analysis: 1 links, 0 with text",
+          "tags": {}
+        },
+        "pdftotext": {
+          "details": {
+            "output_path": "bbc10ffbf16d9d5b2649716ef5b1832dce306228a9add1937588160325bc3974",
+            "stderr": "",
+            "stdout": ""
+          },
+          "summary": "PDF Text Analysis",
+          "tags": {}
+        },
+        "qrcode": {
+          "details": {
+            "extracted_text": null,
+            "inverted": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "url_extraction": {
+          "details": {
+            "urls": [],
+            "urls_grouped_by_domain": {}
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {
+        "pdf": true
+      }
+    },
     "file:3f0389fcf90165134963ffb0c2cb1ea5f66fcc743099fb21339535c236a1c1d6": {
       "detections": {},
       "directives": {
@@ -221,8 +350,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:08:31+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:08:31+00:00",
+              "File:FileAccessDate": "2026:12:08 01:09:54+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:09:54+00:00",
               "File:FileModifyDate": "2026:11:16 16:21:04+00:00",
               "File:FileName": "link_text_late_page.pdf",
               "File:FilePermissions": 100644,
@@ -337,10 +466,10 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:f6e9fe114009e771d095845becf083ef0230803e2323cd812869b29adf0b4560",
+      "redirection": "file:0d85b86b48b66c4ccc85903f8f0bb6418e43d225523487056d5d64790b8e3fbe",
       "relationships": {
-        "extracted_from file:aff8ba2b1bf77b81532a8bfa93641fb1c076bd1e3d0e33deaabc7aa76e4659ea": true,
-        "extracted_from file:f6e9fe114009e771d095845becf083ef0230803e2323cd812869b29adf0b4560": true
+        "extracted_from file:0d85b86b48b66c4ccc85903f8f0bb6418e43d225523487056d5d64790b8e3fbe": true,
+        "extracted_from file:aff8ba2b1bf77b81532a8bfa93641fb1c076bd1e3d0e33deaabc7aa76e4659ea": true
       },
       "results": {
         "file_type": {
@@ -378,135 +507,6 @@
         }
       },
       "tags": {}
-    },
-    "file:d85ac4294b9b6453e8b0431901962a63c7bd58f0e8e9cc7481434328374daa11": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "link_text_late_page.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:aff8ba2b1bf77b81532a8bfa93641fb1c076bd1e3d0e33deaabc7aa76e4659ea": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:f6e9fe114009e771d095845becf083ef0230803e2323cd812869b29adf0b4560": {
-      "detections": {},
-      "directives": {
-        "extract_urls": true
-      },
-      "excluded_analysis": {
-        "pdf_analyzer": true
-      },
-      "paths": {
-        "link_text_late_page.pdf.gs.pdf": {
-          "type=document.pdf": true,
-          "type=document.pdf.rendered": true
-        }
-      },
-      "redirection": "file:aff8ba2b1bf77b81532a8bfa93641fb1c076bd1e3d0e33deaabc7aa76e4659ea",
-      "relationships": {
-        "extracted_from file:aff8ba2b1bf77b81532a8bfa93641fb1c076bd1e3d0e33deaabc7aa76e4659ea": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": true,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "application/pdf",
-            "type": "PDF document, version 1.7, 4 page(s)"
-          },
-          "summary": "File Type Analysis: PDF document, version 1.7, 4 page(s) (application/pdf) (pdf document)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "pdf_link_text": {
-          "details": {
-            "links": [
-              {
-                "line": null,
-                "page": 4,
-                "text": null,
-                "url": "https://example.com/late"
-              }
-            ]
-          },
-          "summary": "PDF Link Text Analysis: 1 links, 0 with text",
-          "tags": {}
-        },
-        "pdftotext": {
-          "details": {
-            "output_path": "bbc10ffbf16d9d5b2649716ef5b1832dce306228a9add1937588160325bc3974",
-            "stderr": "",
-            "stdout": ""
-          },
-          "summary": "PDF Text Analysis",
-          "tags": {}
-        },
-        "qrcode": {
-          "details": {
-            "extracted_text": null,
-            "inverted": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "url_extraction": {
-          "details": {
-            "urls": [],
-            "urls_grouped_by_domain": {}
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {
-        "pdf": true
-      }
     },
     "fqdn:example.com": {
       "detections": {},

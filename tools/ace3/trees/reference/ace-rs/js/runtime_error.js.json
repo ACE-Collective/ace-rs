@@ -80,7 +80,7 @@
         "js": true
       }
     },
-    "file:1d66c0feddf6a45e6a8417e2b3fe0f61a161d1742e8b5a7ec8e4a5437d5049cd": {
+    "file:fc229386c08eb4d0118227baa5c8c34c0f54b19c89a65ee9a6c6355ba1f66b38": {
       "detections": {},
       "directives": {
         "extract_urls": true

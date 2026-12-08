@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer",
@@ -125,7 +125,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:07:17.558471 +0000",
+            "date": "2026-12-08 02:17:04.297710 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -469,85 +469,23 @@
     "observables": [
       {
         "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "sender@example.com|recipient@example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "fqdn",
-        "value": "example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "sha256",
-        "value": "6a65fb99c4c7ecb88273b7f1d49b00640de95cb682cb1a63df0c08764f0ef24d"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 292,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "d16a496ed382cd064bd136f60acb5dc6bfc8264ce6e960d045778af697b41aea"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 337,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "e9626e6b08017096a00b9775245f5eeffa6cec062145c8c7ec2e4de5c4287b20"
-      },
-      {
-        "detections": [],
         "directives": [
           "extract_urls"
         ],
         "paths": [
           {
-            "path": "invoice.docx.decrypted.extracted/word/_rels/document.xml.rels",
+            "path": "invoice.docx.officeparser/stream_6_0.dat",
             "yara_meta": []
           },
           {
-            "path": "invoice_000.docx.decrypted.extracted/word/_rels/document.xml.rels",
+            "path": "invoice_000.docx.officeparser/stream_6_0.dat",
             "yara_meta": []
           }
         ],
-        "size": 817,
+        "size": 64,
         "tags": [],
         "type": "file",
-        "value": "b725d5476e76f555fc24ecb908474fd29b671687336e5e1177a5c4c35cb5939f"
+        "value": "167181108f6fd083cd67d569e9906a592ca923bc2d4c571ed1242caf92ed48f8"
       },
       {
         "detections": [],
@@ -569,22 +507,23 @@
       },
       {
         "detections": [],
-        "directives": [],
+        "directives": [
+          "extract_urls"
+        ],
         "paths": [
           {
-            "path": "email.rfc822.headers",
-            "yara_meta": [
-              "type=email",
-              "type=email.headers"
-            ]
+            "path": "invoice.docx.decrypted.extracted/word/fontTable.xml",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice_000.docx.decrypted.extracted/word/fontTable.xml",
+            "yara_meta": []
           }
         ],
-        "size": 268,
-        "tags": [
-          "email"
-        ],
+        "size": 1567,
+        "tags": [],
         "type": "file",
-        "value": "d78b121e209373bb846b4508e926735dd14dfe97f513da14624de6b6a008b784"
+        "value": "ccb0a81ffb69bd4d7c6f43220e251f1ff02781f9c759e47e2a93e6cda58ca7f6"
       },
       {
         "detections": [],
@@ -592,57 +531,12 @@
           "extract_urls"
         ],
         "paths": [
-          {
-            "path": "invoice_000.docx.decrypted.extracted/[Content_Types].xml",
-            "yara_meta": []
-          },
-          {
-            "path": "invoice.docx.decrypted.extracted/[Content_Types].xml",
-            "yara_meta": []
-          }
-        ],
-        "size": 1437,
-        "tags": [],
-        "type": "file",
-        "value": "bda1ffc7b056aa39e84d557fd224ff3a2e26099961c5133d6c7367208b1351dc"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "preview"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822.unknown_text_plain_001.txt",
-            "yara_meta": [
-              "type=email.attachment"
-            ]
-          },
-          {
-            "path": "email.rfc822.email.rfc822.unknown_text_plain_000.txt",
-            "yara_meta": [
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 31,
-        "tags": [],
-        "type": "file",
-        "value": "be9de792859c6216732dc810ec15435a0995183f10b877fc8b1165b784a2e77f"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "invoice.docx.decrypted.extracted/docProps/app.xml",
-            "yara_meta": []
-          },
           {
             "path": "invoice_000.docx.decrypted.extracted/docProps/app.xml",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice.docx.decrypted.extracted/docProps/app.xml",
             "yara_meta": []
           }
         ],
@@ -650,6 +544,226 @@
         "tags": [],
         "type": "file",
         "value": "3189776231de3ed47a23e59ec8b1acc4e04dab7b6774576fa626fdeb6f13cc39"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "md5",
+        "value": "7a2b7a244d3508a641f9f6e043469902"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "invoice.docx.officeparser/stream_9_0.dat",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice_000.docx.officeparser/stream_9_0.dat",
+            "yara_meta": []
+          }
+        ],
+        "size": 200,
+        "tags": [],
+        "type": "file",
+        "value": "990349482cd707ba3093d6fff5bb72167a38f0831e58789a92c25cdeb01f7f93"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<encrypted_nested.email.rfc822@example.com>"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "invoice_000.docx.decrypted.extracted/word/styles.xml",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice.docx.decrypted.extracted/word/styles.xml",
+            "yara_meta": []
+          }
+        ],
+        "size": 29278,
+        "tags": [],
+        "type": "file",
+        "value": "403729e14f6244be4640ab42a7c91833e90d6be8f2efa2223aeeac8fb20a23d2"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
+        "paths": [
+          {
+            "path": "invoice.docx",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          },
+          {
+            "path": "invoice_000.docx",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 17920,
+        "tags": [
+          "encrypted_msoffice",
+          "microsoft_office",
+          "ole"
+        ],
+        "type": "file",
+        "value": "2ed4859b4203569d8720219e128039963af868b98f9b04ced3d2db0e49d4bfd2"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.email.rfc822.headers",
+            "yara_meta": [
+              "type=email",
+              "type=email.headers"
+            ]
+          }
+        ],
+        "size": 257,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "8426de4f8285d7433c88f0479592e84b553a20ee304c320d2624bc17d227c5c8"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "sha256",
+        "value": "6a65fb99c4c7ecb88273b7f1d49b00640de95cb682cb1a63df0c08764f0ef24d"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "invoice.docx.officeparser/stream_3_0.dat",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice_000.docx.officeparser/stream_3_0.dat",
+            "yara_meta": []
+          }
+        ],
+        "size": 76,
+        "tags": [],
+        "type": "file",
+        "value": "e81d2d7f4d8b4aa96a9d1ac9aad489caa06f24c3de2b66471479daf34672ce3a"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "invoice.docx.officeparser/stream_10_0.dat",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice_000.docx.officeparser/stream_10_0.dat",
+            "yara_meta": []
+          }
+        ],
+        "size": 1441,
+        "tags": [],
+        "type": "file",
+        "value": "8324ca6b10609ae8a533d1bf2a615d5fc74d41fabe038463cf31f0b601a215af"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "invoice.docx.decrypted.extracted/word/settings.xml",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice_000.docx.decrypted.extracted/word/settings.xml",
+            "yara_meta": []
+          }
+        ],
+        "size": 2699,
+        "tags": [],
+        "type": "file",
+        "value": "e339e2175b1d4b6a2ca76494ffb0c58463dd224f3437764a1b523f39be37022d"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "invoice_000.docx.decrypted.extracted/word/document.xml",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice.docx.decrypted.extracted/word/document.xml",
+            "yara_meta": []
+          }
+        ],
+        "size": 2658,
+        "tags": [],
+        "type": "file",
+        "value": "6aea6c39e5e4b96dc0a87732d1d382409bda27bbf6cd504f3169a901f7e8e9eb"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "invoice.docx.officeparser/stream_1_0.dat",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice_000.docx.officeparser/stream_1_0.dat",
+            "yara_meta": []
+          }
+        ],
+        "size": 12552,
+        "tags": [],
+        "type": "file",
+        "value": "2e966c65c82862da88710459a90e2c3a494f4bedf0f3ec3cbf85942f88078460"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "md5",
+        "value": "ddd6f7ab251689ad79c76277def777fd"
       },
       {
         "detections": [
@@ -686,18 +800,18 @@
         ],
         "paths": [
           {
-            "path": "invoice.docx.decrypted.extracted/word/theme/theme1.xml",
+            "path": "invoice.docx.decrypted.extracted/[Content_Types].xml",
             "yara_meta": []
           },
           {
-            "path": "invoice_000.docx.decrypted.extracted/word/theme/theme1.xml",
+            "path": "invoice_000.docx.decrypted.extracted/[Content_Types].xml",
             "yara_meta": []
           }
         ],
-        "size": 8393,
+        "size": 1437,
         "tags": [],
         "type": "file",
-        "value": "70a70d84494772c1855ec6c2f9a16e0fc6cc41bdb0ce3743563ed943b63e07b8"
+        "value": "bda1ffc7b056aa39e84d557fd224ff3a2e26099961c5133d6c7367208b1351dc"
       },
       {
         "detections": [],
@@ -722,34 +836,6 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "message_id",
-        "value": "<encrypted_nested.email.rfc822@example.com>"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "invoice.docx.officeparser/stream_6_0.dat",
-            "yara_meta": []
-          },
-          {
-            "path": "invoice_000.docx.officeparser/stream_6_0.dat",
-            "yara_meta": []
-          }
-        ],
-        "size": 64,
-        "tags": [],
-        "type": "file",
-        "value": "167181108f6fd083cd67d569e9906a592ca923bc2d4c571ed1242caf92ed48f8"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
         "type": "email_to",
         "value": "recipient@example.com"
       },
@@ -760,18 +846,106 @@
         ],
         "paths": [
           {
-            "path": "invoice.docx.officeparser/stream_1_0.dat",
+            "path": "invoice.docx.decrypted.extracted/word/_rels/document.xml.rels",
             "yara_meta": []
           },
           {
-            "path": "invoice_000.docx.officeparser/stream_1_0.dat",
+            "path": "invoice_000.docx.decrypted.extracted/word/_rels/document.xml.rels",
             "yara_meta": []
           }
         ],
-        "size": 12552,
+        "size": 817,
         "tags": [],
         "type": "file",
-        "value": "2e966c65c82862da88710459a90e2c3a494f4bedf0f3ec3cbf85942f88078460"
+        "value": "b725d5476e76f555fc24ecb908474fd29b671687336e5e1177a5c4c35cb5939f"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "sha256",
+        "value": "2ed4859b4203569d8720219e128039963af868b98f9b04ced3d2db0e49d4bfd2"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "preview"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822.email.rfc822.unknown_text_plain_000.txt",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          },
+          {
+            "path": "email.rfc822.unknown_text_plain_001.txt",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 31,
+        "tags": [],
+        "type": "file",
+        "value": "be9de792859c6216732dc810ec15435a0995183f10b877fc8b1165b784a2e77f"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "invoice.docx.decrypted.extracted/docProps/core.xml.noxml",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice_000.docx.decrypted.extracted/docProps/core.xml.noxml",
+            "yara_meta": []
+          }
+        ],
+        "size": 75,
+        "tags": [],
+        "type": "file",
+        "value": "f494618a2f8bb89351a8e5a8fe4d5b902bc40aa286de1edb8c5b8dadab70c253"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
+          }
+        ],
+        "size": 337,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "e9626e6b08017096a00b9775245f5eeffa6cec062145c8c7ec2e4de5c4287b20"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822",
+            "yara_meta": [
+              "type=email"
+            ]
+          }
+        ],
+        "size": 25456,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "64ec9c66249ca330fc3afadd035bedd06d17429e598e03a8a761284b15f6079b"
       },
       {
         "detections": [],
@@ -780,18 +954,123 @@
         ],
         "paths": [
           {
-            "path": "invoice_000.docx.decrypted.extracted/word/styles.xml",
+            "path": "invoice_000.docx.decrypted.extracted/word/theme/theme1.xml",
             "yara_meta": []
           },
           {
-            "path": "invoice.docx.decrypted.extracted/word/styles.xml",
+            "path": "invoice.docx.decrypted.extracted/word/theme/theme1.xml",
             "yara_meta": []
           }
         ],
-        "size": 29278,
+        "size": 8393,
         "tags": [],
         "type": "file",
-        "value": "403729e14f6244be4640ab42a7c91833e90d6be8f2efa2223aeeac8fb20a23d2"
+        "value": "70a70d84494772c1855ec6c2f9a16e0fc6cc41bdb0ce3743563ed943b63e07b8"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "fqdn",
+        "value": "example.com"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "invoice_000.docx.decrypted.extracted/word/webSettings.xml",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice.docx.decrypted.extracted/word/webSettings.xml",
+            "yara_meta": []
+          }
+        ],
+        "size": 803,
+        "tags": [],
+        "type": "file",
+        "value": "b73cc9776202877a69439e1e53fe4721a8537e6ce6845f13fed28005d052cb41"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "sender@example.com"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822.email.rfc822",
+            "yara_meta": [
+              "type=email",
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 24846,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "57f864ea46ae8800e8bd091988954467090e9328ebf77b523d26c98891cc8a66"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "the attached file"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "preview"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822.unknown_text_plain_000.txt",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 32,
+        "tags": [],
+        "type": "file",
+        "value": "440f5ea848cc8aae5299f925704bdcf79e99f14837eeee658aecba1149d261fd"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "invoice.docx.decrypted.extracted/_rels/.rels",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice_000.docx.decrypted.extracted/_rels/.rels",
+            "yara_meta": []
+          }
+        ],
+        "size": 737,
+        "tags": [],
+        "type": "file",
+        "value": "c30fe099dbcfed4ecc4ae544ccf82f432c8d3bb665e2a301df283738b196d803"
       },
       {
         "detections": [],
@@ -818,98 +1097,38 @@
         "directives": [],
         "paths": [
           {
-            "path": "invoice.docx.decrypted.extracted/docProps/core.xml.noxml",
-            "yara_meta": []
-          },
-          {
-            "path": "invoice_000.docx.decrypted.extracted/docProps/core.xml.noxml",
-            "yara_meta": []
-          }
-        ],
-        "size": 75,
-        "tags": [],
-        "type": "file",
-        "value": "f494618a2f8bb89351a8e5a8fe4d5b902bc40aa286de1edb8c5b8dadab70c253"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.email.rfc822.headers",
+            "path": "email.rfc822.headers",
             "yara_meta": [
               "type=email",
               "type=email.headers"
             ]
           }
         ],
-        "size": 257,
+        "size": 268,
         "tags": [
           "email"
         ],
         "type": "file",
-        "value": "8426de4f8285d7433c88f0479592e84b553a20ee304c320d2624bc17d227c5c8"
+        "value": "d78b121e209373bb846b4508e926735dd14dfe97f513da14624de6b6a008b784"
       },
       {
         "detections": [],
         "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "md5",
-        "value": "7a2b7a244d3508a641f9f6e043469902"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_subject",
-        "value": "the attached file"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
         "paths": [
           {
-            "path": "invoice_000.docx",
+            "path": "email.rfc822.email.rfc822.combined",
             "yara_meta": [
-              "type=email.attachment"
-            ]
-          },
-          {
-            "path": "invoice.docx",
-            "yara_meta": [
-              "type=email.attachment"
+              "type=email",
+              "type=email.combined"
             ]
           }
         ],
-        "size": 17920,
+        "size": 292,
         "tags": [
-          "encrypted_msoffice",
-          "microsoft_office",
-          "ole"
+          "email"
         ],
         "type": "file",
-        "value": "2ed4859b4203569d8720219e128039963af868b98f9b04ced3d2db0e49d4bfd2"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "sender@example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "sha256",
-        "value": "2ed4859b4203569d8720219e128039963af868b98f9b04ced3d2db0e49d4bfd2"
+        "value": "d16a496ed382cd064bd136f60acb5dc6bfc8264ce6e960d045778af697b41aea"
       },
       {
         "detections": [],
@@ -917,72 +1136,12 @@
           "extract_urls"
         ],
         "paths": [
-          {
-            "path": "invoice.docx.decrypted.extracted/word/settings.xml",
-            "yara_meta": []
-          },
-          {
-            "path": "invoice_000.docx.decrypted.extracted/word/settings.xml",
-            "yara_meta": []
-          }
-        ],
-        "size": 2699,
-        "tags": [],
-        "type": "file",
-        "value": "e339e2175b1d4b6a2ca76494ffb0c58463dd224f3437764a1b523f39be37022d"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "invoice_000.docx.decrypted.extracted/_rels/.rels",
-            "yara_meta": []
-          },
-          {
-            "path": "invoice.docx.decrypted.extracted/_rels/.rels",
-            "yara_meta": []
-          }
-        ],
-        "size": 737,
-        "tags": [],
-        "type": "file",
-        "value": "c30fe099dbcfed4ecc4ae544ccf82f432c8d3bb665e2a301df283738b196d803"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "invoice.docx.officeparser/stream_3_0.dat",
-            "yara_meta": []
-          },
-          {
-            "path": "invoice_000.docx.officeparser/stream_3_0.dat",
-            "yara_meta": []
-          }
-        ],
-        "size": 76,
-        "tags": [],
-        "type": "file",
-        "value": "e81d2d7f4d8b4aa96a9d1ac9aad489caa06f24c3de2b66471479daf34672ce3a"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "invoice_000.docx.officeparser/stream_4_0.dat",
-            "yara_meta": []
-          },
           {
             "path": "invoice.docx.officeparser/stream_4_0.dat",
+            "yara_meta": []
+          },
+          {
+            "path": "invoice_000.docx.officeparser/stream_4_0.dat",
             "yara_meta": []
           }
         ],
@@ -1013,83 +1172,11 @@
       },
       {
         "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "invoice.docx.decrypted.extracted/word/fontTable.xml",
-            "yara_meta": []
-          },
-          {
-            "path": "invoice_000.docx.decrypted.extracted/word/fontTable.xml",
-            "yara_meta": []
-          }
-        ],
-        "size": 1567,
+        "directives": [],
+        "paths": [],
         "tags": [],
-        "type": "file",
-        "value": "ccb0a81ffb69bd4d7c6f43220e251f1ff02781f9c759e47e2a93e6cda58ca7f6"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "invoice.docx.decrypted.extracted/word/document.xml",
-            "yara_meta": []
-          },
-          {
-            "path": "invoice_000.docx.decrypted.extracted/word/document.xml",
-            "yara_meta": []
-          }
-        ],
-        "size": 2658,
-        "tags": [],
-        "type": "file",
-        "value": "6aea6c39e5e4b96dc0a87732d1d382409bda27bbf6cd504f3169a901f7e8e9eb"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "invoice.docx.officeparser/stream_10_0.dat",
-            "yara_meta": []
-          },
-          {
-            "path": "invoice_000.docx.officeparser/stream_10_0.dat",
-            "yara_meta": []
-          }
-        ],
-        "size": 1441,
-        "tags": [],
-        "type": "file",
-        "value": "8324ca6b10609ae8a533d1bf2a615d5fc74d41fabe038463cf31f0b601a215af"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "invoice_000.docx.officeparser/stream_9_0.dat",
-            "yara_meta": []
-          },
-          {
-            "path": "invoice.docx.officeparser/stream_9_0.dat",
-            "yara_meta": []
-          }
-        ],
-        "size": 200,
-        "tags": [],
-        "type": "file",
-        "value": "990349482cd707ba3093d6fff5bb72167a38f0831e58789a92c25cdeb01f7f93"
+        "type": "email_conversation",
+        "value": "sender@example.com|recipient@example.com"
       },
       {
         "detections": [],
@@ -1098,180 +1185,9 @@
         "tags": [],
         "type": "message_id",
         "value": "<inner.email.rfc822@example.com>"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822",
-            "yara_meta": [
-              "type=email"
-            ]
-          }
-        ],
-        "size": 25456,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "64ec9c66249ca330fc3afadd035bedd06d17429e598e03a8a761284b15f6079b"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "invoice.docx.decrypted.extracted/word/webSettings.xml",
-            "yara_meta": []
-          },
-          {
-            "path": "invoice_000.docx.decrypted.extracted/word/webSettings.xml",
-            "yara_meta": []
-          }
-        ],
-        "size": 803,
-        "tags": [],
-        "type": "file",
-        "value": "b73cc9776202877a69439e1e53fe4721a8537e6ce6845f13fed28005d052cb41"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "preview"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822.unknown_text_plain_000.txt",
-            "yara_meta": [
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 32,
-        "tags": [],
-        "type": "file",
-        "value": "440f5ea848cc8aae5299f925704bdcf79e99f14837eeee658aecba1149d261fd"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "md5",
-        "value": "ddd6f7ab251689ad79c76277def777fd"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822.email.rfc822",
-            "yara_meta": [
-              "type=email",
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 24846,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "57f864ea46ae8800e8bd091988954467090e9328ebf77b523d26c98891cc8a66"
       }
     ],
     "results": [
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 3,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 3,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 4,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 4,
-        "summary": null,
-        "tags": []
-      },
       {
         "added": [],
         "class": "FileTypeAnalysis",
@@ -1287,24 +1203,24 @@
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "text/xml",
-          "type": "XML 1.0 document, ASCII text, with very long lines (760), with CRLF line terminators"
+          "mime": "application/octet-stream",
+          "type": "data"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 5,
-        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (760), with CRLF line terminators (text/xml)",
+        "observable": 0,
+        "summary": "File Type Analysis: data (application/octet-stream)",
         "tags": []
       },
       {
         "added": [],
-        "class": "OfficeXMLRelationshipExternalURLAnalysis",
+        "class": "ExtractedOLEAnalysis",
         "details": {
-          "urls": []
+          "suspect_files": []
         },
         "detections": [],
-        "module": "office_xml_rel",
-        "observable": 5,
+        "module": "extracted_ole_analyzer",
+        "observable": 0,
         "summary": null,
         "tags": []
       },
@@ -1317,19 +1233,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 5,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "XMLPlainTextAnalysis",
-        "details": {
-          "xml_plain_text": null
-        },
-        "detections": [],
-        "module": "xml_plain_text_analyzer",
-        "observable": 5,
+        "observable": 0,
         "summary": null,
         "tags": []
       },
@@ -1353,50 +1257,8 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 6,
+        "observable": 1,
         "summary": "File Type Analysis: ASCII text, with no line terminators (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 7,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 7,
-        "summary": null,
         "tags": []
       },
       {
@@ -1415,12 +1277,12 @@
           "is_x509": false,
           "is_zip_file": false,
           "mime": "text/xml",
-          "type": "XML 1.0 document, ASCII text, with very long lines (1380), with CRLF line terminators"
+          "type": "XML 1.0 document, ASCII text, with very long lines (1510), with CRLF line terminators"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 8,
-        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (1380), with CRLF line terminators (text/xml)",
+        "observable": 2,
+        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (1510), with CRLF line terminators (text/xml)",
         "tags": []
       },
       {
@@ -1432,7 +1294,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 8,
+        "observable": 2,
         "summary": null,
         "tags": []
       },
@@ -1444,44 +1306,7 @@
         },
         "detections": [],
         "module": "xml_plain_text_analyzer",
-        "observable": 8,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 9,
-        "summary": "File Type Analysis: ASCII text (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 9,
+        "observable": 2,
         "summary": null,
         "tags": []
       },
@@ -1505,7 +1330,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 10,
+        "observable": 3,
         "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (652), with CRLF line terminators (text/xml)",
         "tags": []
       },
@@ -1518,232 +1343,25 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 10,
+        "observable": 3,
         "summary": null,
         "tags": []
       },
       {
         "added": [
-          {
-            "observable": 13,
-            "path": "invoice.docx.decrypted.extracted/docProps/app.xml.noxml"
-          }
-        ],
-        "class": "XMLPlainTextAnalysis",
-        "details": {
-          "xml_plain_text": "invoice.docx.decrypted.extracted/docProps/app.xml.noxml"
-        },
-        "detections": [],
-        "module": "xml_plain_text_analyzer",
-        "observable": 10,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 8,
-            "path": "invoice_000.docx.decrypted.extracted/[Content_Types].xml"
-          },
-          {
-            "observable": 10,
-            "path": "invoice_000.docx.decrypted.extracted/docProps/app.xml"
-          },
           {
             "observable": 19,
-            "path": "invoice_000.docx.decrypted.extracted/docProps/custom.xml"
-          },
-          {
-            "observable": 31,
-            "path": "invoice_000.docx.decrypted.extracted/docProps/core.xml"
-          },
-          {
-            "observable": 18,
-            "path": "invoice_000.docx.decrypted.extracted/word/styles.xml"
-          },
-          {
-            "observable": 38,
-            "path": "invoice_000.docx.decrypted.extracted/word/webSettings.xml"
-          },
-          {
-            "observable": 32,
-            "path": "invoice_000.docx.decrypted.extracted/word/fontTable.xml"
-          },
-          {
-            "observable": 27,
-            "path": "invoice_000.docx.decrypted.extracted/word/settings.xml"
-          },
-          {
-            "observable": 33,
-            "path": "invoice_000.docx.decrypted.extracted/word/document.xml"
-          },
-          {
-            "observable": 12,
-            "path": "invoice_000.docx.decrypted.extracted/word/theme/theme1.xml"
-          },
-          {
-            "observable": 5,
-            "path": "invoice_000.docx.decrypted.extracted/word/_rels/document.xml.rels"
-          },
-          {
-            "observable": 28,
-            "path": "invoice_000.docx.decrypted.extracted/_rels/.rels"
+            "path": "invoice_000.docx.decrypted.extracted/docProps/app.xml.noxml"
           }
         ],
-        "class": "ArchiveAnalysis",
-        "details": {
-          "extracted_files": [
-            "[Content_Types].xml",
-            "docProps/app.xml",
-            "docProps/custom.xml",
-            "docProps/core.xml",
-            "word/styles.xml",
-            "word/webSettings.xml",
-            "word/fontTable.xml",
-            "word/settings.xml",
-            "word/document.xml",
-            "word/theme/theme1.xml",
-            "word/_rels/document.xml.rels",
-            "_rels/.rels"
-          ],
-          "file_count": 12
-        },
-        "detections": [],
-        "module": "archive",
-        "observable": 11,
-        "summary": "Archive Analysis: extracted 12 of 12 files: ([Content_Types].xml, docProps/app.xml, docProps/custom.xml, docProps/core.xml, word/styles.xml, word/webSettings.xml, word/fontTable.xml, word/settings.xml, word/document.xml, word/theme/theme1.xml, word/_rels/document.xml.rels, _rels/.rels)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": true,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": true,
-          "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          "type": "Microsoft Word 2007+"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 11,
-        "summary": "File Type Analysis: Microsoft Word 2007+ (application/vnd.openxmlformats-officedocument.wordprocessingml.document) (ms office document) (zip archive)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 22
-          },
-          {
-            "observable": 2
-          }
-        ],
-        "class": "FileHashAnalysis",
-        "details": {
-          "md5": "7a2b7a244d3508a641f9f6e043469902",
-          "sha1": "d91b6f29d222bd2613021e8d2ce2c54e5f66d822",
-          "sha256": "6a65fb99c4c7ecb88273b7f1d49b00640de95cb682cb1a63df0c08764f0ef24d"
-        },
-        "detections": [],
-        "module": "file_hash_analyzer",
-        "observable": 11,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "OLEVBA_Analysis_v1_2",
-        "details": {
-          "keyword_summary": {},
-          "macros": [],
-          "type": "OpenXML"
-        },
-        "detections": [],
-        "module": "olevba_v1_2",
-        "observable": 11,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/xml",
-          "type": "XML 1.0 document, Unicode text, UTF-8 text, with very long lines (8280), with CRLF line terminators"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 12,
-        "summary": "File Type Analysis: XML 1.0 document, Unicode text, UTF-8 text, with very long lines (8280), with CRLF line terminators (text/xml)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 12,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
         "class": "XMLPlainTextAnalysis",
         "details": {
-          "xml_plain_text": null
+          "xml_plain_text": "invoice_000.docx.decrypted.extracted/docProps/app.xml.noxml"
         },
         "detections": [],
         "module": "xml_plain_text_analyzer",
-        "observable": 12,
+        "observable": 3,
         "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text, with no line terminators"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 13,
-        "summary": "File Type Analysis: ASCII text, with no line terminators (text/plain)",
         "tags": []
       },
       {
@@ -1766,7 +1384,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 15,
+        "observable": 5,
         "summary": "File Type Analysis: data (application/octet-stream)",
         "tags": []
       },
@@ -1778,7 +1396,7 @@
         },
         "detections": [],
         "module": "extracted_ole_analyzer",
-        "observable": 15,
+        "observable": 5,
         "summary": null,
         "tags": []
       },
@@ -1791,72 +1409,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 15,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 1
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "example.com"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 16,
-        "summary": "Email Address FQDN: example.com",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/octet-stream",
-          "type": "data"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 17,
-        "summary": "File Type Analysis: data (application/octet-stream)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ExtractedOLEAnalysis",
-        "details": {
-          "suspect_files": []
-        },
-        "detections": [],
-        "module": "extracted_ole_analyzer",
-        "observable": 17,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 17,
+        "observable": 5,
         "summary": null,
         "tags": []
       },
@@ -1880,7 +1433,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 18,
+        "observable": 7,
         "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (29221), with CRLF line terminators (text/xml)",
         "tags": []
       },
@@ -1893,7 +1446,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 18,
+        "observable": 7,
         "summary": null,
         "tags": []
       },
@@ -1905,156 +1458,42 @@
         },
         "detections": [],
         "module": "xml_plain_text_analyzer",
-        "observable": 18,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/xml",
-          "type": "XML 1.0 document, ASCII text, with very long lines (1448), with CRLF line terminators"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 19,
-        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (1448), with CRLF line terminators (text/xml)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 19,
+        "observable": 7,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 6,
-            "path": "invoice_000.docx.decrypted.extracted/docProps/custom.xml.noxml"
-          }
-        ],
-        "class": "XMLPlainTextAnalysis",
-        "details": {
-          "xml_plain_text": "invoice_000.docx.decrypted.extracted/docProps/custom.xml.noxml"
-        },
-        "detections": [],
-        "module": "xml_plain_text_analyzer",
-        "observable": 19,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text, with no line terminators"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 20,
-        "summary": "File Type Analysis: ASCII text, with no line terminators (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 21,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 21,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 11,
-            "path": "invoice_000.docx.decrypted"
+            "observable": 17,
+            "path": "invoice.docx.decrypted"
           }
         ],
         "class": "MSOfficeEncryptionAnalysis",
         "details": {
           "email": true,
-          "email_body": "The inner password is InnerPw1",
+          "email_body": "The outer email has no password\n\nThe inner password is InnerPw1",
           "encryption_info": null,
           "password": "InnerPw1",
           "word_list": [
             "VelvetSweatshop",
             "/01Hannes Ruescher/01",
-            "inner",
+            "outer",
+            "email",
             "password",
+            "inner",
             "InnerPw1",
-            "inne",
-            "nner",
+            "oute",
+            "uter",
+            "emai",
+            "mail",
             "pass",
             "assw",
             "sswo",
             "swor",
             "word",
+            "inne",
+            "nner",
             "Inne",
             "nerP",
             "erPw",
@@ -2081,7 +1520,7 @@
         },
         "detections": [],
         "module": "msoffice_encryption_analyzer",
-        "observable": 24,
+        "observable": 8,
         "summary": "MSOffice Encryption Analysis: password InnerPw1",
         "tags": []
       },
@@ -2105,17 +1544,17 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 24,
+        "observable": 8,
         "summary": "File Type Analysis: CDFV2 Encrypted (application/encrypted) (ms office document) (ole compound file)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 40
+            "observable": 16
           },
           {
-            "observable": 26
+            "observable": 22
           }
         ],
         "class": "FileHashAnalysis",
@@ -2126,35 +1565,35 @@
         },
         "detections": [],
         "module": "file_hash_analyzer",
-        "observable": 24,
+        "observable": 8,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 17,
-            "path": "invoice_000.docx.officeparser/stream_1_0.dat"
-          },
-          {
-            "observable": 29,
-            "path": "invoice_000.docx.officeparser/stream_3_0.dat"
-          },
-          {
-            "observable": 30,
-            "path": "invoice_000.docx.officeparser/stream_4_0.dat"
-          },
-          {
             "observable": 15,
-            "path": "invoice_000.docx.officeparser/stream_6_0.dat"
+            "path": "invoice.docx.officeparser/stream_1_0.dat"
           },
           {
-            "observable": 35,
-            "path": "invoice_000.docx.officeparser/stream_9_0.dat"
+            "observable": 11,
+            "path": "invoice.docx.officeparser/stream_3_0.dat"
           },
           {
-            "observable": 34,
-            "path": "invoice_000.docx.officeparser/stream_10_0.dat"
+            "observable": 38,
+            "path": "invoice.docx.officeparser/stream_4_0.dat"
+          },
+          {
+            "observable": 0,
+            "path": "invoice.docx.officeparser/stream_6_0.dat"
+          },
+          {
+            "observable": 5,
+            "path": "invoice.docx.officeparser/stream_9_0.dat"
+          },
+          {
+            "observable": 12,
+            "path": "invoice.docx.officeparser/stream_10_0.dat"
           }
         ],
         "class": "OfficeParserAnalysis3",
@@ -2170,7 +1609,7 @@
         },
         "detections": [],
         "module": "officeparser3",
-        "observable": 24,
+        "observable": 8,
         "summary": "OfficeParser3 Analysis: extracted 6 files",
         "tags": []
       },
@@ -2184,7 +1623,7 @@
         },
         "detections": [],
         "module": "olevba_v1_2",
-        "observable": 24,
+        "observable": 8,
         "summary": null,
         "tags": []
       },
@@ -2197,31 +1636,15 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 24,
+        "observable": 8,
         "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 1
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "example.com"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 25,
-        "summary": "Email Address FQDN: example.com",
         "tags": []
       },
       {
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
-          "is_email_file": false,
+          "is_email_file": true,
           "is_jar_file": false,
           "is_lnk_file": false,
           "is_office_document": false,
@@ -2232,86 +1655,30 @@
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "text/xml",
-          "type": "XML 1.0 document, ASCII text, with very long lines (2642), with CRLF line terminators"
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 27,
-        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (2642), with CRLF line terminators (text/xml)",
+        "observable": 9,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
       {
         "added": [],
-        "class": "URLExtractionAnalysis",
+        "class": "HTMLJavaScriptExtractionAnalysis",
         "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
         },
         "detections": [],
-        "module": "url_extraction",
-        "observable": 27,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "XMLPlainTextAnalysis",
-        "details": {
-          "xml_plain_text": null
-        },
-        "detections": [],
-        "module": "xml_plain_text_analyzer",
-        "observable": 27,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/xml",
-          "type": "XML 1.0 document, ASCII text, with very long lines (680), with CRLF line terminators"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 28,
-        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (680), with CRLF line terminators (text/xml)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 28,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "XMLPlainTextAnalysis",
-        "details": {
-          "xml_plain_text": null
-        },
-        "detections": [],
-        "module": "xml_plain_text_analyzer",
-        "observable": 28,
+        "module": "html_js_extraction",
+        "observable": 9,
         "summary": null,
         "tags": []
       },
@@ -2335,7 +1702,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 29,
+        "observable": 11,
         "summary": "File Type Analysis: data (application/octet-stream)",
         "tags": []
       },
@@ -2347,7 +1714,7 @@
         },
         "detections": [],
         "module": "extracted_ole_analyzer",
-        "observable": 29,
+        "observable": 11,
         "summary": null,
         "tags": []
       },
@@ -2360,208 +1727,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 29,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/octet-stream",
-          "type": "data"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 30,
-        "summary": "File Type Analysis: data (application/octet-stream)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ExtractedOLEAnalysis",
-        "details": {
-          "suspect_files": []
-        },
-        "detections": [],
-        "module": "extracted_ole_analyzer",
-        "observable": 30,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 30,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/xml",
-          "type": "XML 1.0 document, ASCII text, with very long lines (704), with CRLF line terminators"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 31,
-        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (704), with CRLF line terminators (text/xml)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 31,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 20,
-            "path": "invoice_000.docx.decrypted.extracted/docProps/core.xml.noxml"
-          }
-        ],
-        "class": "XMLPlainTextAnalysis",
-        "details": {
-          "xml_plain_text": "invoice_000.docx.decrypted.extracted/docProps/core.xml.noxml"
-        },
-        "detections": [],
-        "module": "xml_plain_text_analyzer",
-        "observable": 31,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/xml",
-          "type": "XML 1.0 document, ASCII text, with very long lines (1510), with CRLF line terminators"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 32,
-        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (1510), with CRLF line terminators (text/xml)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 32,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "XMLPlainTextAnalysis",
-        "details": {
-          "xml_plain_text": null
-        },
-        "detections": [],
-        "module": "xml_plain_text_analyzer",
-        "observable": 32,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/xml",
-          "type": "XML 1.0 document, ASCII text, with very long lines (2601), with CRLF line terminators"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 33,
-        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (2601), with CRLF line terminators (text/xml)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 33,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "XMLPlainTextAnalysis",
-        "details": {
-          "xml_plain_text": null
-        },
-        "detections": [],
-        "module": "xml_plain_text_analyzer",
-        "observable": 33,
+        "observable": 11,
         "summary": null,
         "tags": []
       },
@@ -2585,7 +1751,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 34,
+        "observable": 12,
         "summary": "File Type Analysis: StarOffice Gallery theme @, 1836597052 objects, 1st sion=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?> (application/x-stargallery-thm)",
         "tags": []
       },
@@ -2597,7 +1763,7 @@
         },
         "detections": [],
         "module": "extracted_ole_analyzer",
-        "observable": 34,
+        "observable": 12,
         "summary": null,
         "tags": []
       },
@@ -2610,7 +1776,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 34,
+        "observable": 12,
         "summary": null,
         "tags": []
       },
@@ -2623,7 +1789,105 @@
         "detections": [],
         "error": "unable to parse XML: Start tag expected, '<' not found, line 1, column 1 (stream_10_0.dat, line 1)",
         "module": "xml_plain_text_analyzer",
-        "observable": 34,
+        "observable": 12,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/xml",
+          "type": "XML 1.0 document, ASCII text, with very long lines (2642), with CRLF line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 13,
+        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (2642), with CRLF line terminators (text/xml)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 13,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "XMLPlainTextAnalysis",
+        "details": {
+          "xml_plain_text": null
+        },
+        "detections": [],
+        "module": "xml_plain_text_analyzer",
+        "observable": 13,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/xml",
+          "type": "XML 1.0 document, ASCII text, with very long lines (2601), with CRLF line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 14,
+        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (2601), with CRLF line terminators (text/xml)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 14,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "XMLPlainTextAnalysis",
+        "details": {
+          "xml_plain_text": null
+        },
+        "detections": [],
+        "module": "xml_plain_text_analyzer",
+        "observable": 14,
         "summary": null,
         "tags": []
       },
@@ -2647,7 +1911,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 35,
+        "observable": 15,
         "summary": "File Type Analysis: data (application/octet-stream)",
         "tags": []
       },
@@ -2659,7 +1923,7 @@
         },
         "detections": [],
         "module": "extracted_ole_analyzer",
-        "observable": 35,
+        "observable": 15,
         "summary": null,
         "tags": []
       },
@@ -2672,49 +1936,436 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 35,
+        "observable": 15,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 25
+            "observable": 18,
+            "path": "invoice_000.docx.decrypted.extracted/[Content_Types].xml"
           },
           {
-            "observable": 16
+            "observable": 3,
+            "path": "invoice_000.docx.decrypted.extracted/docProps/app.xml"
           },
           {
-            "observable": 0
-          },
-          {
-            "observable": 23
-          },
-          {
-            "observable": 14
+            "observable": 35,
+            "path": "invoice_000.docx.decrypted.extracted/docProps/custom.xml"
           },
           {
             "observable": 39,
-            "path": "email.rfc822.unknown_text_plain_000.txt"
-          },
-          {
-            "observable": 41,
-            "path": "email.rfc822.email.rfc822"
-          },
-          {
-            "observable": 9,
-            "path": "email.rfc822.unknown_text_plain_001.txt"
-          },
-          {
-            "observable": 24,
-            "path": "invoice.docx"
+            "path": "invoice_000.docx.decrypted.extracted/docProps/core.xml"
           },
           {
             "observable": 7,
+            "path": "invoice_000.docx.decrypted.extracted/word/styles.xml"
+          },
+          {
+            "observable": 29,
+            "path": "invoice_000.docx.decrypted.extracted/word/webSettings.xml"
+          },
+          {
+            "observable": 2,
+            "path": "invoice_000.docx.decrypted.extracted/word/fontTable.xml"
+          },
+          {
+            "observable": 13,
+            "path": "invoice_000.docx.decrypted.extracted/word/settings.xml"
+          },
+          {
+            "observable": 14,
+            "path": "invoice_000.docx.decrypted.extracted/word/document.xml"
+          },
+          {
+            "observable": 27,
+            "path": "invoice_000.docx.decrypted.extracted/word/theme/theme1.xml"
+          },
+          {
+            "observable": 21,
+            "path": "invoice_000.docx.decrypted.extracted/word/_rels/document.xml.rels"
+          },
+          {
+            "observable": 34,
+            "path": "invoice_000.docx.decrypted.extracted/_rels/.rels"
+          }
+        ],
+        "class": "ArchiveAnalysis",
+        "details": {
+          "extracted_files": [
+            "[Content_Types].xml",
+            "docProps/app.xml",
+            "docProps/custom.xml",
+            "docProps/core.xml",
+            "word/styles.xml",
+            "word/webSettings.xml",
+            "word/fontTable.xml",
+            "word/settings.xml",
+            "word/document.xml",
+            "word/theme/theme1.xml",
+            "word/_rels/document.xml.rels",
+            "_rels/.rels"
+          ],
+          "file_count": 12
+        },
+        "detections": [],
+        "module": "archive",
+        "observable": 17,
+        "summary": "Archive Analysis: extracted 12 of 12 files: ([Content_Types].xml, docProps/app.xml, docProps/custom.xml, docProps/core.xml, word/styles.xml, word/webSettings.xml, word/fontTable.xml, word/settings.xml, word/document.xml, word/theme/theme1.xml, word/_rels/document.xml.rels, _rels/.rels)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": true,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": true,
+          "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "type": "Microsoft Word 2007+"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 17,
+        "summary": "File Type Analysis: Microsoft Word 2007+ (application/vnd.openxmlformats-officedocument.wordprocessingml.document) (ms office document) (zip archive)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 4
+          },
+          {
+            "observable": 10
+          }
+        ],
+        "class": "FileHashAnalysis",
+        "details": {
+          "md5": "7a2b7a244d3508a641f9f6e043469902",
+          "sha1": "d91b6f29d222bd2613021e8d2ce2c54e5f66d822",
+          "sha256": "6a65fb99c4c7ecb88273b7f1d49b00640de95cb682cb1a63df0c08764f0ef24d"
+        },
+        "detections": [],
+        "module": "file_hash_analyzer",
+        "observable": 17,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "OLEVBA_Analysis_v1_2",
+        "details": {
+          "keyword_summary": {},
+          "macros": [],
+          "type": "OpenXML"
+        },
+        "detections": [],
+        "module": "olevba_v1_2",
+        "observable": 17,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/xml",
+          "type": "XML 1.0 document, ASCII text, with very long lines (1380), with CRLF line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 18,
+        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (1380), with CRLF line terminators (text/xml)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 18,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "XMLPlainTextAnalysis",
+        "details": {
+          "xml_plain_text": null
+        },
+        "detections": [],
+        "module": "xml_plain_text_analyzer",
+        "observable": 18,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text, with no line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 19,
+        "summary": "File Type Analysis: ASCII text, with no line terminators (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 28
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "example.com"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 20,
+        "summary": "Email Address FQDN: example.com",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/xml",
+          "type": "XML 1.0 document, ASCII text, with very long lines (760), with CRLF line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 21,
+        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (760), with CRLF line terminators (text/xml)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "OfficeXMLRelationshipExternalURLAnalysis",
+        "details": {
+          "urls": []
+        },
+        "detections": [],
+        "module": "office_xml_rel",
+        "observable": 21,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 21,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "XMLPlainTextAnalysis",
+        "details": {
+          "xml_plain_text": null
+        },
+        "detections": [],
+        "module": "xml_plain_text_analyzer",
+        "observable": 21,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 23,
+        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 23,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text, with no line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 24,
+        "summary": "File Type Analysis: ASCII text, with no line terminators (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 25,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 25,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 30
+          },
+          {
+            "observable": 20
+          },
+          {
+            "observable": 40
+          },
+          {
+            "observable": 32
+          },
+          {
+            "observable": 6
+          },
+          {
+            "observable": 33,
+            "path": "email.rfc822.unknown_text_plain_000.txt"
+          },
+          {
+            "observable": 31,
+            "path": "email.rfc822.email.rfc822"
+          },
+          {
+            "observable": 23,
+            "path": "email.rfc822.unknown_text_plain_001.txt"
+          },
+          {
+            "observable": 8,
+            "path": "invoice.docx"
+          },
+          {
+            "observable": 36,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 4,
+            "observable": 25,
             "path": "email.rfc822.combined"
           }
         ],
@@ -2794,7 +2445,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:07:17.558471 +0000",
+              "date": "2026-12-08 02:17:04.297710 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -2875,7 +2526,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 37,
+        "observable": 26,
         "summary": "Email Analysis: From sender@example.com To recipient@example.com Subject the attached file",
         "tags": []
       },
@@ -2899,7 +2550,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 37,
+        "observable": 26,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -2917,7 +2568,56 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 37,
+        "observable": 26,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/xml",
+          "type": "XML 1.0 document, Unicode text, UTF-8 text, with very long lines (8280), with CRLF line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 27,
+        "summary": "File Type Analysis: XML 1.0 document, Unicode text, UTF-8 text, with very long lines (8280), with CRLF line terminators (text/xml)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 27,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "XMLPlainTextAnalysis",
+        "details": {
+          "xml_plain_text": null
+        },
+        "detections": [],
+        "module": "xml_plain_text_analyzer",
+        "observable": 27,
         "summary": null,
         "tags": []
       },
@@ -2941,7 +2641,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 38,
+        "observable": 29,
         "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (746), with CRLF line terminators (text/xml)",
         "tags": []
       },
@@ -2954,7 +2654,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 38,
+        "observable": 29,
         "summary": null,
         "tags": []
       },
@@ -2966,78 +2666,57 @@
         },
         "detections": [],
         "module": "xml_plain_text_analyzer",
-        "observable": 38,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 39,
-        "summary": "File Type Analysis: ASCII text (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 39,
+        "observable": 29,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 25
+            "observable": 28
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "example.com"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 30,
+        "summary": "Email Address FQDN: example.com",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 30
           },
           {
-            "observable": 16
+            "observable": 20
           },
           {
-            "observable": 0
+            "observable": 40
           },
           {
-            "observable": 23
+            "observable": 32
           },
           {
-            "observable": 36
+            "observable": 41
           },
           {
-            "observable": 9,
+            "observable": 23,
             "path": "email.rfc822.email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 24,
+            "observable": 8,
             "path": "invoice_000.docx"
           },
           {
-            "observable": 21,
+            "observable": 9,
             "path": "email.rfc822.email.rfc822.headers"
           },
           {
-            "observable": 3,
+            "observable": 37,
             "path": "email.rfc822.email.rfc822.combined"
           }
         ],
@@ -3109,7 +2788,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:07:17.618663 +0000",
+              "date": "2026-12-08 02:17:04.349330 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -3180,7 +2859,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 41,
+        "observable": 31,
         "summary": "Email Analysis: From sender@example.com To recipient@example.com Subject the attached file",
         "tags": []
       },
@@ -3204,7 +2883,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 41,
+        "observable": 31,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -3222,7 +2901,7 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 41,
+        "observable": 31,
         "summary": null,
         "tags": []
       },
@@ -3235,7 +2914,334 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 41,
+        "observable": 31,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 33,
+        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 33,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/xml",
+          "type": "XML 1.0 document, ASCII text, with very long lines (680), with CRLF line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 34,
+        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (680), with CRLF line terminators (text/xml)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 34,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "XMLPlainTextAnalysis",
+        "details": {
+          "xml_plain_text": null
+        },
+        "detections": [],
+        "module": "xml_plain_text_analyzer",
+        "observable": 34,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/xml",
+          "type": "XML 1.0 document, ASCII text, with very long lines (1448), with CRLF line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 35,
+        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (1448), with CRLF line terminators (text/xml)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 35,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 1,
+            "path": "invoice_000.docx.decrypted.extracted/docProps/custom.xml.noxml"
+          }
+        ],
+        "class": "XMLPlainTextAnalysis",
+        "details": {
+          "xml_plain_text": "invoice_000.docx.decrypted.extracted/docProps/custom.xml.noxml"
+        },
+        "detections": [],
+        "module": "xml_plain_text_analyzer",
+        "observable": 35,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 36,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 36,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 37,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 37,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "application/octet-stream",
+          "type": "data"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 38,
+        "summary": "File Type Analysis: data (application/octet-stream)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ExtractedOLEAnalysis",
+        "details": {
+          "suspect_files": []
+        },
+        "detections": [],
+        "module": "extracted_ole_analyzer",
+        "observable": 38,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 38,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/xml",
+          "type": "XML 1.0 document, ASCII text, with very long lines (704), with CRLF line terminators"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 39,
+        "summary": "File Type Analysis: XML 1.0 document, ASCII text, with very long lines (704), with CRLF line terminators (text/xml)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 39,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 24,
+            "path": "invoice_000.docx.decrypted.extracted/docProps/core.xml.noxml"
+          }
+        ],
+        "class": "XMLPlainTextAnalysis",
+        "details": {
+          "xml_plain_text": "invoice_000.docx.decrypted.extracted/docProps/core.xml.noxml"
+        },
+        "detections": [],
+        "module": "xml_plain_text_analyzer",
+        "observable": 39,
         "summary": null,
         "tags": []
       }

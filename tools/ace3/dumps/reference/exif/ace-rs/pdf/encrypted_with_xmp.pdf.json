@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -12,8 +12,8 @@
           "ExifTool:ExifToolVersion": 13.25,
           "ExifTool:Warning": "[minor] Decryption is very slow for encryption V5.6 or higher",
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:36:09+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:36:09+00:00",
+          "File:FileAccessDate": "2026:12:08 02:47:36+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:47:36+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "encrypted_with_xmp.pdf",
           "File:FilePermissions": 100644,
@@ -57,7 +57,7 @@
           "size": 908,
           "tags": [],
           "type": "file",
-          "value": "83625966acab82463cbe3c7c7bbab4f55bea24e42738df11ff39a01a4b135097",
+          "value": "56f3757ddfe91564706acbaf2cfb04fcc01e4eb7200888501994c934037dae36",
           "yara_meta": [
             "type=metadata.exif"
           ]

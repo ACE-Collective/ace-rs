@@ -61,73 +61,7 @@
       },
       "tags": {}
     },
-    "file:81cbf02b4f42817d0043d4552235bf68b885f1aa1cf2ec35c206156fbec42c81": {
-      "detections": {},
-      "directives": {
-        "extract_urls": true
-      },
-      "excluded_analysis": {},
-      "paths": {
-        "annot_null_item.pdf.pdfparser": {
-          "type=document.pdf.object": true
-        }
-      },
-      "redirection": "file:e589b16ecbf55f5ca05e8cfc6752a8e6da8ab8ee293f3abb017eb32bcbdf11d3",
-      "relationships": {
-        "extracted_from file:e589b16ecbf55f5ca05e8cfc6752a8e6da8ab8ee293f3abb017eb32bcbdf11d3": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "application/pdf",
-            "type": "PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text"
-          },
-          "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text (application/pdf)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "url_extraction": {
-          "details": {
-            "urls": [
-              "https://example.com/lost"
-            ],
-            "urls_grouped_by_domain": {
-              "example.com": [
-                "https://example.com/lost"
-              ]
-            }
-          },
-          "summary": "URL Extraction Analysis (example.com)",
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:8564f67394695290537a6152f03cfd42affc2c905da3ec6d05cb8147ee5aa357": {
+    "file:385e30adc55b511168cb88d7bf121103f7f19821ed1c3bf2b27f571f61ad12d3": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -223,7 +157,7 @@
         "pdf": true
       }
     },
-    "file:9b8fb5afbb306435b0e9af74b5a104c2082c82990c19821910dd75bc44193ab7": {
+    "file:6501be0117b2d9212117fb6b53e7a34435498dc2a2e7ffa43143ea5571e17da4": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -256,6 +190,72 @@
       },
       "tags": {}
     },
+    "file:81cbf02b4f42817d0043d4552235bf68b885f1aa1cf2ec35c206156fbec42c81": {
+      "detections": {},
+      "directives": {
+        "extract_urls": true
+      },
+      "excluded_analysis": {},
+      "paths": {
+        "annot_null_item.pdf.pdfparser": {
+          "type=document.pdf.object": true
+        }
+      },
+      "redirection": "file:e589b16ecbf55f5ca05e8cfc6752a8e6da8ab8ee293f3abb017eb32bcbdf11d3",
+      "relationships": {
+        "extracted_from file:e589b16ecbf55f5ca05e8cfc6752a8e6da8ab8ee293f3abb017eb32bcbdf11d3": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "application/pdf",
+            "type": "PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text"
+          },
+          "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text (application/pdf)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "url_extraction": {
+          "details": {
+            "urls": [
+              "https://example.com/lost"
+            ],
+            "urls_grouped_by_domain": {
+              "example.com": [
+                "https://example.com/lost"
+              ]
+            }
+          },
+          "summary": "URL Extraction Analysis (example.com)",
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:e589b16ecbf55f5ca05e8cfc6752a8e6da8ab8ee293f3abb017eb32bcbdf11d3": {
       "detections": {},
       "directives": {},
@@ -273,8 +273,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:01:41+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:01:41+00:00",
+              "File:FileAccessDate": "2026:12:08 01:02:48+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:02:48+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "annot_null_item.pdf",
               "File:FilePermissions": 100644,
@@ -375,9 +375,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:8564f67394695290537a6152f03cfd42affc2c905da3ec6d05cb8147ee5aa357",
+      "redirection": "file:385e30adc55b511168cb88d7bf121103f7f19821ed1c3bf2b27f571f61ad12d3",
       "relationships": {
-        "extracted_from file:8564f67394695290537a6152f03cfd42affc2c905da3ec6d05cb8147ee5aa357": true,
+        "extracted_from file:385e30adc55b511168cb88d7bf121103f7f19821ed1c3bf2b27f571f61ad12d3": true,
         "extracted_from file:e589b16ecbf55f5ca05e8cfc6752a8e6da8ab8ee293f3abb017eb32bcbdf11d3": true
       },
       "results": {

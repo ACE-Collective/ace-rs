@@ -312,8 +312,8 @@
               "ExifTool:ExifToolVersion": 13.25,
               "ExifTool:Warning": "[minor] Decryption is very slow for encryption V5.6 or higher",
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:04:38+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:04:38+00:00",
+              "File:FileAccessDate": "2026:12:08 01:05:54+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:05:54+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_object_streams.pdf",
               "File:FilePermissions": 100644,
@@ -583,6 +583,39 @@
       },
       "tags": {}
     },
+    "file:75dcd5575f971ba446d72ccb8fa7ddd4fe5198f2e5245e4d4b75ac61176db434": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "encrypted_object_streams.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:5d1750d419cbc04c7bd652b4e13aa041f0fe64aeadb9f2b53b7c3a47b38a0efe": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:778680bd6222c6efb604412bcfc74402e3b85d8f4f7d15cdc9f1605f9d8b18ec": {
       "detections": {},
       "directives": {
@@ -760,9 +793,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:b8b224e310fe77c1ec2a95a9f3b237287185a37363c98c1b6e9e5b08e1bbba16",
+      "redirection": "file:da3d35f54e6b9ef6d27becd86161d7954a71afd313ceb15f54f73a7db04e6249",
       "relationships": {
-        "extracted_from file:b8b224e310fe77c1ec2a95a9f3b237287185a37363c98c1b6e9e5b08e1bbba16": true
+        "extracted_from file:da3d35f54e6b9ef6d27becd86161d7954a71afd313ceb15f54f73a7db04e6249": true
       },
       "results": {
         "file_type": {
@@ -801,7 +834,7 @@
       },
       "tags": {}
     },
-    "file:b8b224e310fe77c1ec2a95a9f3b237287185a37363c98c1b6e9e5b08e1bbba16": {
+    "file:da3d35f54e6b9ef6d27becd86161d7954a71afd313ceb15f54f73a7db04e6249": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -896,39 +929,6 @@
       "tags": {
         "pdf": true
       }
-    },
-    "file:da3c7f95b6a489921ea3ea52b5fbb02d2994baeec40887e0c163fc4ba890f6e5": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "encrypted_object_streams.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:5d1750d419cbc04c7bd652b4e13aa041f0fe64aeadb9f2b53b7c3a47b38a0efe": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
     },
     "file:ef6cbd2161eaea7943ce8693b9824d23d1793ffb1c0fca05b600d3899b44c977": {
       "detections": {},

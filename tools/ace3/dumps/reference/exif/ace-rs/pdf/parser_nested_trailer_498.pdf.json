@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -12,8 +12,8 @@
           "ExifTool:ExifToolVersion": 13.25,
           "ExifTool:Warning": "Invalid xref table",
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:38:48+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:38:48+00:00",
+          "File:FileAccessDate": "2026:12:08 02:50:23+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:50:23+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "parser_nested_trailer_498.pdf",
           "File:FilePermissions": 100644,
@@ -52,7 +52,7 @@
           "size": 726,
           "tags": [],
           "type": "file",
-          "value": "0363ae3c183aff9eb15a97a043eb4d97b7b55d3931d60230b04cd8aad6768320",
+          "value": "7e1d28dd898e87d7f366b162a8135e7ab27457dba9d9b992edfe8906ffe24d23",
           "yara_meta": [
             "type=metadata.exif"
           ]

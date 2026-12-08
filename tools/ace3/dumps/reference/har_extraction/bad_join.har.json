@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [],
   "analyses": [
     {
@@ -12,7 +12,7 @@
         "skipped_count": 0
       },
       "detections": [],
-      "error": "ValueError: Invalid IPv6 URL (crash_id 9776cd12-d086-4e71-b2e9-a319ffd93db8)",
+      "error": "ValueError: Invalid IPv6 URL (crash_id 99e9950a-4237-4fb0-b634-a01d584292de)",
       "module_path": "saq.modules.file_analysis.har:HARAnalysis",
       "observables": [
         {
@@ -54,7 +54,7 @@
           "value": "https://ok.example.com/page.html"
         }
       ],
-      "summary": "HTTP Archive: failed: ValueError: Invalid IPv6 URL (crash_id 9776cd12-d086-4e71-b2e9-a319ffd93db8)",
+      "summary": "HTTP Archive: failed: ValueError: Invalid IPv6 URL (crash_id 99e9950a-4237-4fb0-b634-a01d584292de)",
       "tags": []
     }
   ],

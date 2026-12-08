@@ -61,6 +61,39 @@
       },
       "tags": {}
     },
+    "file:0704a24acff91a36e47e887a71e7a0046f5e60adff191520a23b7e1d45766941": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "vba_xlm_biff8.xls.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:691dba66dbcf8e2426d636d273e8f6fc8e8d0f5008169543424d08d6aa71117e": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:1e85c37df423fa45af669a3d0225466a36e57ab1eb898f102f8ff2ec3196d4eb": {
       "detections": {
         "vba_xlm_biff8.xls.officeparser/Module1.bas matched yara rule detect_url": [
@@ -177,11 +210,11 @@
                 },
                 "namespace": "<work>/signatures/observable_export",
                 "rule": "detect_url",
-                "rule_content_hash": "70f50fab94ac90cdf621077db20bcf0a723893f73e0925b4af4c0f2c9234acc4",
+                "rule_content_hash": "c562894dacf7b11723b320e343ae5d7f9fa8beacd9c53e561daba158a6ff1b7d",
                 "rule_source": {
                   "file": "url.yar",
                   "start_line": 1,
-                  "text": "rule detect_url : detect_url\n{\n    meta:\n        author = \"ACE Automation\"\n        description = \"ACE Observable Export\"\n        tlp = \"amber\"\n        date = \"11/26/2026\"\n        scope = \"['detection']\"\n        platform = \"ACE\"\n    strings:\n          $obsd_2 = /(^|[^a-zA-Z0-9_\\-])http:\\/\\/example\\.com\\/payload\\.exe([^a-zA-Z0-9_\\-.]|\\.[^a-zA-Z0-9_\\-]|(\\.)?$)/ ascii nocase\n          $obsd_wide_2 = /(^|([^a-zA-Z0-9_\\-]\\x00|[\\x00-\\xff][^\\x00]))h\\x00t\\x00t\\x00p\\x00:\\x00\\/\\x00\\/\\x00e\\x00x\\x00a\\x00m\\x00p\\x00l\\x00e\\x00\\.\\x00c\\x00o\\x00m\\x00\\/\\x00p\\x00a\\x00y\\x00l\\x00o\\x00a\\x00d\\x00\\.\\x00e\\x00x\\x00e\\x00(([^a-zA-Z0-9_\\-.]\\x00|[\\x00-\\xff][^\\x00])|\\.\\x00([^a-zA-Z0-9_\\-]\\x00|[\\x00-\\xff][^\\x00])|(\\.\\x00)?$)/ nocase\n\n    condition:\n        any of ($obsd_*)\n}\n"
+                  "text": "rule detect_url : detect_url\n{\n    meta:\n        author = \"ACE Automation\"\n        description = \"ACE Observable Export\"\n        tlp = \"amber\"\n        date = \"12/08/2026\"\n        scope = \"['detection']\"\n        platform = \"ACE\"\n    strings:\n          $obsd_2 = /(^|[^a-zA-Z0-9_\\-])http:\\/\\/example\\.com\\/payload\\.exe([^a-zA-Z0-9_\\-.]|\\.[^a-zA-Z0-9_\\-]|(\\.)?$)/ ascii nocase\n          $obsd_wide_2 = /(^|([^a-zA-Z0-9_\\-]\\x00|[\\x00-\\xff][^\\x00]))h\\x00t\\x00t\\x00p\\x00:\\x00\\/\\x00\\/\\x00e\\x00x\\x00a\\x00m\\x00p\\x00l\\x00e\\x00\\.\\x00c\\x00o\\x00m\\x00\\/\\x00p\\x00a\\x00y\\x00l\\x00o\\x00a\\x00d\\x00\\.\\x00e\\x00x\\x00e\\x00(([^a-zA-Z0-9_\\-.]\\x00|[\\x00-\\xff][^\\x00])|\\.\\x00([^a-zA-Z0-9_\\-]\\x00|[\\x00-\\xff][^\\x00])|(\\.\\x00)?$)/ nocase\n\n    condition:\n        any of ($obsd_*)\n}\n"
                 },
                 "string_patterns": {
                   "$obsd_2": "/(^|[^a-zA-Z0-9_\\-])http:\\/\\/example\\.com\\/payload\\.exe([^a-zA-Z0-9_\\-.]|\\.[^a-zA-Z0-9_\\-]|(\\.)?$)/ ascii nocase"
@@ -208,39 +241,6 @@
         "detect_url": true,
         "macro": true
       }
-    },
-    "file:1f341fe4645ec2d99d22a74b76d4ce4887365b2e5811fda3127485a009d0ac40": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "vba_xlm_biff8.xls.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:691dba66dbcf8e2426d636d273e8f6fc8e8d0f5008169543424d08d6aa71117e": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
     },
     "file:22888723cf1034079a29a62afab5e7e6483c2244598f463dcf366136e6b87daa": {
       "detections": {},
@@ -458,8 +458,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:42:05+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:42:05+00:00",
+              "File:FileAccessDate": "2026:12:08 00:42:29+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:42:29+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "vba_xlm_biff8.xls",
               "File:FilePermissions": 100644,
@@ -845,11 +845,11 @@
                 },
                 "namespace": "<work>/signatures/observable_export",
                 "rule": "detect_url",
-                "rule_content_hash": "70f50fab94ac90cdf621077db20bcf0a723893f73e0925b4af4c0f2c9234acc4",
+                "rule_content_hash": "c562894dacf7b11723b320e343ae5d7f9fa8beacd9c53e561daba158a6ff1b7d",
                 "rule_source": {
                   "file": "url.yar",
                   "start_line": 1,
-                  "text": "rule detect_url : detect_url\n{\n    meta:\n        author = \"ACE Automation\"\n        description = \"ACE Observable Export\"\n        tlp = \"amber\"\n        date = \"11/26/2026\"\n        scope = \"['detection']\"\n        platform = \"ACE\"\n    strings:\n          $obsd_2 = /(^|[^a-zA-Z0-9_\\-])http:\\/\\/example\\.com\\/payload\\.exe([^a-zA-Z0-9_\\-.]|\\.[^a-zA-Z0-9_\\-]|(\\.)?$)/ ascii nocase\n          $obsd_wide_2 = /(^|([^a-zA-Z0-9_\\-]\\x00|[\\x00-\\xff][^\\x00]))h\\x00t\\x00t\\x00p\\x00:\\x00\\/\\x00\\/\\x00e\\x00x\\x00a\\x00m\\x00p\\x00l\\x00e\\x00\\.\\x00c\\x00o\\x00m\\x00\\/\\x00p\\x00a\\x00y\\x00l\\x00o\\x00a\\x00d\\x00\\.\\x00e\\x00x\\x00e\\x00(([^a-zA-Z0-9_\\-.]\\x00|[\\x00-\\xff][^\\x00])|\\.\\x00([^a-zA-Z0-9_\\-]\\x00|[\\x00-\\xff][^\\x00])|(\\.\\x00)?$)/ nocase\n\n    condition:\n        any of ($obsd_*)\n}\n"
+                  "text": "rule detect_url : detect_url\n{\n    meta:\n        author = \"ACE Automation\"\n        description = \"ACE Observable Export\"\n        tlp = \"amber\"\n        date = \"12/08/2026\"\n        scope = \"['detection']\"\n        platform = \"ACE\"\n    strings:\n          $obsd_2 = /(^|[^a-zA-Z0-9_\\-])http:\\/\\/example\\.com\\/payload\\.exe([^a-zA-Z0-9_\\-.]|\\.[^a-zA-Z0-9_\\-]|(\\.)?$)/ ascii nocase\n          $obsd_wide_2 = /(^|([^a-zA-Z0-9_\\-]\\x00|[\\x00-\\xff][^\\x00]))h\\x00t\\x00t\\x00p\\x00:\\x00\\/\\x00\\/\\x00e\\x00x\\x00a\\x00m\\x00p\\x00l\\x00e\\x00\\.\\x00c\\x00o\\x00m\\x00\\/\\x00p\\x00a\\x00y\\x00l\\x00o\\x00a\\x00d\\x00\\.\\x00e\\x00x\\x00e\\x00(([^a-zA-Z0-9_\\-.]\\x00|[\\x00-\\xff][^\\x00])|\\.\\x00([^a-zA-Z0-9_\\-]\\x00|[\\x00-\\xff][^\\x00])|(\\.\\x00)?$)/ nocase\n\n    condition:\n        any of ($obsd_*)\n}\n"
                 },
                 "string_patterns": {
                   "$obsd_2": "/(^|[^a-zA-Z0-9_\\-])http:\\/\\/example\\.com\\/payload\\.exe([^a-zA-Z0-9_\\-.]|\\.[^a-zA-Z0-9_\\-]|(\\.)?$)/ ascii nocase"

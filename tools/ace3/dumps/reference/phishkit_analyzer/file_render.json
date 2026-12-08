@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -50,7 +50,7 @@
           "total_bytes_downloaded": 702,
           "url_scanned": "file:///phishkit/input/00000000-0000-4000-8000-000000000000/phishkit_page.html"
         },
-        "output_dir": "<work>/tmp/tmpeum0lg8s",
+        "output_dir": "<work>/tmp/tmpqzzm6tsb",
         "output_files": [
           "phishkit/00000000-0000-4000-8000-000000000000/response_bodies.txt",
           "phishkit/00000000-0000-4000-8000-000000000000/requests.json",
@@ -166,7 +166,7 @@
     {
       "record": {
         "path": "database.pool.status",
-        "timestamp": "2026-11-27T03:54:53.064333",
+        "timestamp": "2026-12-08T03:07:21.653852",
         "value": "Pool size: 5  Connections in pool: 0 Current Overflow: -4 Current Checked out connections: 1"
       },
       "tag": "monitoring"
@@ -193,41 +193,41 @@
         },
         "outcome": "completed",
         "queue": "default",
-        "root_uuid": "1ee4d762-d810-461d-9863-58309d23f3f0",
-        "timestamp": "2026-11-27 03:54:53.086314",
-        "total_analysis_time_seconds": 0.010886999999999999,
-        "total_time_seconds": 0.020458698272705078
+        "root_uuid": "95843942-7a0d-4b6d-a886-32a5ff7e19c4",
+        "timestamp": "2026-12-08 03:07:21.673804",
+        "total_analysis_time_seconds": 0.00988,
+        "total_time_seconds": 0.018690109252929688
       },
       "tag": "metrics"
     },
     {
       "record": {
-        "analysis_time_seconds": 0.010431,
-        "event_type": "module",
-        "exec_count": 1,
-        "module": "file_type",
-        "percentage": 50.9856485537816,
-        "root_uuid": "1ee4d762-d810-461d-9863-58309d23f3f0",
-        "timestamp": "2026-11-27 03:54:53.086314"
-      },
-      "tag": "metrics"
-    },
-    {
-      "record": {
-        "analysis_time_seconds": 0.000456,
+        "analysis_time_seconds": 0.000526,
         "event_type": "module",
         "exec_count": 1,
         "module": "phishkit_analyzer",
-        "percentage": 2.228880811094278,
-        "root_uuid": "1ee4d762-d810-461d-9863-58309d23f3f0",
-        "timestamp": "2026-11-27 03:54:53.086314"
+        "percentage": 2.81432276762935,
+        "root_uuid": "95843942-7a0d-4b6d-a886-32a5ff7e19c4",
+        "timestamp": "2026-12-08 03:07:21.673804"
+      },
+      "tag": "metrics"
+    },
+    {
+      "record": {
+        "analysis_time_seconds": 0.009354,
+        "event_type": "module",
+        "exec_count": 1,
+        "module": "file_type",
+        "percentage": 50.04786153689152,
+        "root_uuid": "95843942-7a0d-4b6d-a886-32a5ff7e19c4",
+        "timestamp": "2026-12-08 03:07:21.673804"
       },
       "tag": "metrics"
     },
     {
       "record": {
         "path": "database.pool.available_count",
-        "timestamp": "2026-11-27T03:54:53.086661",
+        "timestamp": "2026-12-08T03:07:21.674100",
         "value": 0
       },
       "tag": "monitoring"
@@ -235,7 +235,7 @@
     {
       "record": {
         "path": "database.pool.in_use_count",
-        "timestamp": "2026-11-27T03:54:53.086685",
+        "timestamp": "2026-12-08T03:07:21.674112",
         "value": 1
       },
       "tag": "monitoring"
@@ -270,34 +270,34 @@
         },
         "outcome": "completed",
         "queue": "default",
-        "root_uuid": "1ee4d762-d810-461d-9863-58309d23f3f0",
-        "timestamp": "2026-11-27 03:54:59.463680",
-        "total_analysis_time_seconds": 0.036906,
-        "total_time_seconds": 0.03944873809814453
+        "root_uuid": "95843942-7a0d-4b6d-a886-32a5ff7e19c4",
+        "timestamp": "2026-12-08 03:07:28.069620",
+        "total_analysis_time_seconds": 0.033748,
+        "total_time_seconds": 0.036400794982910156
       },
       "tag": "metrics"
     },
     {
       "record": {
-        "analysis_time_seconds": 0.012378,
-        "event_type": "module",
-        "exec_count": 4,
-        "module": "file_type",
-        "percentage": 31.37742953704823,
-        "root_uuid": "1ee4d762-d810-461d-9863-58309d23f3f0",
-        "timestamp": "2026-11-27 03:54:59.463680"
-      },
-      "tag": "metrics"
-    },
-    {
-      "record": {
-        "analysis_time_seconds": 0.024528,
+        "analysis_time_seconds": 0.020096,
         "event_type": "module",
         "exec_count": 1,
         "module": "phishkit_analyzer",
-        "percentage": 62.17689381844554,
-        "root_uuid": "1ee4d762-d810-461d-9863-58309d23f3f0",
-        "timestamp": "2026-11-27 03:54:59.463680"
+        "percentage": 55.20758546464408,
+        "root_uuid": "95843942-7a0d-4b6d-a886-32a5ff7e19c4",
+        "timestamp": "2026-12-08 03:07:28.069620"
+      },
+      "tag": "metrics"
+    },
+    {
+      "record": {
+        "analysis_time_seconds": 0.013652000000000001,
+        "event_type": "module",
+        "exec_count": 4,
+        "module": "file_type",
+        "percentage": 37.504675396263984,
+        "root_uuid": "95843942-7a0d-4b6d-a886-32a5ff7e19c4",
+        "timestamp": "2026-12-08 03:07:28.069620"
       },
       "tag": "metrics"
     }

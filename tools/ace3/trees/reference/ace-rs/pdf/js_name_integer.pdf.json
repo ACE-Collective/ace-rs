@@ -91,39 +91,6 @@
         "js": true
       }
     },
-    "file:1c55f79b687fcd3e4ba95aead79e2cdfe5b0a0a0f5f7b021a78e6deb1ed9ea30": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "js_name_integer.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:a0d62e515b9ce92d3759976bf925eae02fc6aab358d76e52dcf322d90a403b0f": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:6d5fe21689cb547ccaf39e0e0a78aed0ab4e71eb56ab773acac77f6a20b047ee": {
       "detections": {},
       "directives": {
@@ -231,8 +198,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:07:19+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:07:19+00:00",
+              "File:FileAccessDate": "2026:12:08 01:08:40+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:08:40+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "js_name_integer.pdf",
               "File:FilePermissions": 100644,
@@ -379,63 +346,7 @@
       },
       "tags": {}
     },
-    "file:ef6cbd2161eaea7943ce8693b9824d23d1793ffb1c0fca05b600d3899b44c977": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "archive": true
-      },
-      "paths": {
-        "js_name_integer.pdf.gs.pdf.txt": {
-          "type=document.pdf.text": true
-        },
-        "js_name_integer.pdf.txt": {
-          "type=document.pdf.text": true
-        }
-      },
-      "redirection": "file:fb2d85a2a0211db02db577408e73ffa06eb299f10d2e9f49bf90ea1630473fa5",
-      "relationships": {
-        "extracted_from file:a0d62e515b9ce92d3759976bf925eae02fc6aab358d76e52dcf322d90a403b0f": true,
-        "extracted_from file:fb2d85a2a0211db02db577408e73ffa06eb299f10d2e9f49bf90ea1630473fa5": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "application/octet-stream",
-            "type": "very short file (no magic)"
-          },
-          "summary": "File Type Analysis: very short file (no magic) (application/octet-stream)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:fb2d85a2a0211db02db577408e73ffa06eb299f10d2e9f49bf90ea1630473fa5": {
+    "file:dd66d844b2ce2a4bcb7ce52331394e6bbc74195bdf356dd3c998b448e1b5ea01": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -516,6 +427,95 @@
       "tags": {
         "pdf": true
       }
+    },
+    "file:eb4e63be02fdf35ed89350b85ff662c4caae302273f84cfaaa789a4e43af3ccc": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "js_name_integer.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:a0d62e515b9ce92d3759976bf925eae02fc6aab358d76e52dcf322d90a403b0f": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:ef6cbd2161eaea7943ce8693b9824d23d1793ffb1c0fca05b600d3899b44c977": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "archive": true
+      },
+      "paths": {
+        "js_name_integer.pdf.gs.pdf.txt": {
+          "type=document.pdf.text": true
+        },
+        "js_name_integer.pdf.txt": {
+          "type=document.pdf.text": true
+        }
+      },
+      "redirection": "file:dd66d844b2ce2a4bcb7ce52331394e6bbc74195bdf356dd3c998b448e1b5ea01",
+      "relationships": {
+        "extracted_from file:a0d62e515b9ce92d3759976bf925eae02fc6aab358d76e52dcf322d90a403b0f": true,
+        "extracted_from file:dd66d844b2ce2a4bcb7ce52331394e6bbc74195bdf356dd3c998b448e1b5ea01": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "application/octet-stream",
+            "type": "very short file (no magic)"
+          },
+          "summary": "File Type Analysis: very short file (no magic) (application/octet-stream)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
     },
     "md5:2f6dfa7598e25f42f91b9ad284e083e4": {
       "detections": {},

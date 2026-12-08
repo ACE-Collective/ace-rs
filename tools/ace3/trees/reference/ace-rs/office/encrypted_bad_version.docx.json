@@ -196,39 +196,6 @@
       },
       "tags": {}
     },
-    "file:a92bde2d17ddbb21debf3606d4e50f17a24b4cc9153cd7923d65716583ffec48": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "encrypted_bad_version.docx.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:dc27508854fe8e33a7319b53b6d01a2c4f3fd7131a28660ab298f085b99b6faf": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7": {
       "detections": {},
       "directives": {
@@ -359,6 +326,39 @@
       },
       "tags": {}
     },
+    "file:b79265766763c0f6bbd212e87767a36fb7fa1d000c6f56cfc5a3bc75aa2c5a59": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "encrypted_bad_version.docx.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:dc27508854fe8e33a7319b53b6d01a2c4f3fd7131a28660ab298f085b99b6faf": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:dc27508854fe8e33a7319b53b6d01a2c4f3fd7131a28660ab298f085b99b6faf": {
       "detections": {},
       "directives": {},
@@ -375,8 +375,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:28:15+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:28:15+00:00",
+              "File:FileAccessDate": "2026:12:08 00:28:30+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:28:30+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_bad_version.docx",
               "File:FilePermissions": 100644,

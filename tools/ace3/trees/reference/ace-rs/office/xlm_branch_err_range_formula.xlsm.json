@@ -558,39 +558,6 @@
       },
       "tags": {}
     },
-    "file:bed58891eb57a9132ba15d52c4b8e55231c6f8a7501ddc1df6b58a8983af1df0": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "xlm_branch_err_range_formula.xlsm.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:df7d100a2d0c90c3e2fdede7a91d376acb7a9e23418821567915b109ef5daa00": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:df7d100a2d0c90c3e2fdede7a91d376acb7a9e23418821567915b109ef5daa00": {
       "detections": {},
       "directives": {},
@@ -621,8 +588,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:43:40+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:43:40+00:00",
+              "File:FileAccessDate": "2026:12:08 00:44:07+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:44:07+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "xlm_branch_err_range_formula.xlsm",
               "File:FilePermissions": 100644,
@@ -709,6 +676,39 @@
         "xlm4": true,
         "zip": true
       }
+    },
+    "file:e23ef3be6c73f177c3d4debfc030cb7a7f9247709a897a619faaa9ffae5480f3": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "xlm_branch_err_range_formula.xlsm.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:df7d100a2d0c90c3e2fdede7a91d376acb7a9e23418821567915b109ef5daa00": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
     },
     "file:fad6cc33adbceef8f1dfffc77512072d2bd024ae5e88264b4c5b83582de1e3bd": {
       "detections": {},

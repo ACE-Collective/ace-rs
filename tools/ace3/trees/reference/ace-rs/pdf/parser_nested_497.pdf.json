@@ -19,8 +19,8 @@
               "ExifTool:ExifToolVersion": 13.25,
               "ExifTool:Warning": "Invalid xref table",
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:10:39+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:10:39+00:00",
+              "File:FileAccessDate": "2026:12:08 01:12:07+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:12:07+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "parser_nested_497.pdf",
               "File:FilePermissions": 100644,
@@ -158,7 +158,7 @@
       },
       "tags": {}
     },
-    "file:a2f9735ad84a8f9d061f9d6e145a6e35afd94bcc7aa98f37dc0217c2f0c07d58": {
+    "file:a7d9dec5dafdc0e6eb815b9e5681b4981da08ef8ade1ddd4cf0a6120efc00f34": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -191,7 +191,59 @@
       },
       "tags": {}
     },
-    "file:e6f9194cfd2fdee777de390baa824960ee0ce330dba716dc47a4754c5cd0bc03": {
+    "file:ef6cbd2161eaea7943ce8693b9824d23d1793ffb1c0fca05b600d3899b44c977": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "archive": true
+      },
+      "paths": {
+        "parser_nested_497.pdf.gs.pdf.txt": {
+          "type=document.pdf.text": true
+        }
+      },
+      "redirection": "file:f204a5a98c553632d1457c2259265e8d1e9726b3399df4529834064b39412a27",
+      "relationships": {
+        "extracted_from file:f204a5a98c553632d1457c2259265e8d1e9726b3399df4529834064b39412a27": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "application/octet-stream",
+            "type": "very short file (no magic)"
+          },
+          "summary": "File Type Analysis: very short file (no magic) (application/octet-stream)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:f204a5a98c553632d1457c2259265e8d1e9726b3399df4529834064b39412a27": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -272,58 +324,6 @@
       "tags": {
         "pdf": true
       }
-    },
-    "file:ef6cbd2161eaea7943ce8693b9824d23d1793ffb1c0fca05b600d3899b44c977": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "archive": true
-      },
-      "paths": {
-        "parser_nested_497.pdf.gs.pdf.txt": {
-          "type=document.pdf.text": true
-        }
-      },
-      "redirection": "file:e6f9194cfd2fdee777de390baa824960ee0ce330dba716dc47a4754c5cd0bc03",
-      "relationships": {
-        "extracted_from file:e6f9194cfd2fdee777de390baa824960ee0ce330dba716dc47a4754c5cd0bc03": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "application/octet-stream",
-            "type": "very short file (no magic)"
-          },
-          "summary": "File Type Analysis: very short file (no magic) (application/octet-stream)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
     },
     "md5:b61fc93033e45bb55fd50cf1774dc0e1": {
       "detections": {},

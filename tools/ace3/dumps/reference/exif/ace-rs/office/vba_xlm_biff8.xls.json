@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -11,8 +11,8 @@
         "exifdata": {
           "ExifTool:ExifToolVersion": 13.25,
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:32:06+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:32:06+00:00",
+          "File:FileAccessDate": "2026:12:08 02:43:22+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:43:22+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "vba_xlm_biff8.xls",
           "File:FilePermissions": 100644,
@@ -49,7 +49,7 @@
           "size": 600,
           "tags": [],
           "type": "file",
-          "value": "d81c7c0bf63ad839ad206681c92ca26cf863593220316741078f48e982e9f57d",
+          "value": "8142cee294dbd90fb8bb9f64851b80774f16fa031eb5a45e1a3cd3765f181073",
           "yara_meta": [
             "type=metadata.exif"
           ]

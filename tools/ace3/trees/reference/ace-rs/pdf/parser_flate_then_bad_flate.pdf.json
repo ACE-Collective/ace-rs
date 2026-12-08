@@ -1,7 +1,7 @@
 {
   "form": 1,
   "observables": {
-    "file:2a60d9fd86580bc762ad269aeeb578d92bf0c041f46f9334f1638bfae006f6ad": {
+    "file:3a5a78ea7b746cfc8ad3ffdb0baa1496aa4c05c486bc29b11abcd46f675d9552": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -83,7 +83,7 @@
         "pdf": true
       }
     },
-    "file:3531f8cc4e33196503a50be428bafcb58cfaa5186b110cf3eb850f24dd34bea5": {
+    "file:413a7f868919bdbac8177d1d08c133c8c8ca32a0a7e952041f10e8666c9447f9": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -190,9 +190,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:2a60d9fd86580bc762ad269aeeb578d92bf0c041f46f9334f1638bfae006f6ad",
+      "redirection": "file:3a5a78ea7b746cfc8ad3ffdb0baa1496aa4c05c486bc29b11abcd46f675d9552",
       "relationships": {
-        "extracted_from file:2a60d9fd86580bc762ad269aeeb578d92bf0c041f46f9334f1638bfae006f6ad": true,
+        "extracted_from file:3a5a78ea7b746cfc8ad3ffdb0baa1496aa4c05c486bc29b11abcd46f675d9552": true,
         "extracted_from file:ef7ae8d0dadaaf3005e205c08fdd117ad2a9064b7ef860cb75203deb227fd31a": true
       },
       "results": {
@@ -249,8 +249,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:10:17+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:10:17+00:00",
+              "File:FileAccessDate": "2026:12:08 01:11:44+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:11:44+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "parser_flate_then_bad_flate.pdf",
               "File:FilePermissions": 100644,

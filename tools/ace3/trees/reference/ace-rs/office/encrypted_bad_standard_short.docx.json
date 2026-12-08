@@ -131,7 +131,7 @@
       },
       "tags": {}
     },
-    "file:6f52db1f239983fe65e40917d19cc337f974d67d60546503fb1346f348681c38": {
+    "file:342114ba792b996c8ed9cfb6f2315094e8f89832f734d71be8df2f70651b2d99": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -440,8 +440,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:28:08+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:28:08+00:00",
+              "File:FileAccessDate": "2026:12:08 00:28:23+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:28:23+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_bad_standard_short.docx",
               "File:FilePermissions": 100644,

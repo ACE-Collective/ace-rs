@@ -403,8 +403,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:40:53+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:40:53+00:00",
+              "File:FileAccessDate": "2026:12:08 00:41:14+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:41:14+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "vba_excel.xls",
               "File:FilePermissions": 100644,
@@ -576,7 +576,7 @@
       },
       "tags": {}
     },
-    "file:dc3f86f68879e02ea6402a5d838d2237199050feacf297606ff01411c66dcc5b": {
+    "file:d9309ca3b087f9e4a29f4b84cec3933eef9e182a4d25ec9ffe83345ffb58ac81": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

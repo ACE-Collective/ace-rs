@@ -180,7 +180,7 @@
       },
       "tags": {}
     },
-    "file:04580be0a17a3a2c14b49d76ef82e702ae94a969a1be0a5c5f204543cfb3bc71": {
+    "file:033465f06388c8a39954a03aa4d007b528787ba0449db524f8acc295171337d0": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -189,12 +189,12 @@
         "javascript_deobfuscation": true
       },
       "paths": {
-        "deobfuscated-saved_js_inline_0_e200500c.js": {
+        "deobfuscated-email_js_inline_0_c3dde31f.js": {
           "type=script.javascript": true
         }
       },
       "relationships": {
-        "extracted_from file:e200500c72336f5e6b8153b9a23ec50eb66684349ee582982c1674a453dbe104": true
+        "extracted_from file:c3dde31ff3bd73a17c063f63bd52c8540a5c087f042eddfcba670b73a1de9f8a": true
       },
       "results": {
         "file_type": {
@@ -225,10 +225,16 @@
         },
         "url_extraction": {
           "details": {
-            "urls": [],
-            "urls_grouped_by_domain": {}
+            "urls": [
+              "https://evil.example.com/landing?src=email"
+            ],
+            "urls_grouped_by_domain": {
+              "example.com": [
+                "https://evil.example.com/landing?src=email"
+              ]
+            }
           },
-          "summary": null,
+          "summary": "URL Extraction Analysis (evil.example.com)",
           "tags": {}
         },
         "user_defined_tagging": {
@@ -543,6 +549,67 @@
         "email": true
       }
     },
+    "file:12e57ec3515e596a4437e5174902341492a76b8f5e3f7b9b269872ced716f3d1": {
+      "detections": {},
+      "directives": {
+        "extract_urls": true
+      },
+      "excluded_analysis": {
+        "javascript_deobfuscation": true
+      },
+      "paths": {
+        "saved.mht.extracted/deobfuscated-file_0_js_inline_0_e200500c.js": {
+          "type=script.javascript": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:e200500c72336f5e6b8153b9a23ec50eb66684349ee582982c1674a453dbe104": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "text/plain",
+            "type": "ASCII text"
+          },
+          "summary": "File Type Analysis: ASCII text (text/plain)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "url_extraction": {
+          "details": {
+            "urls": [],
+            "urls_grouped_by_domain": {}
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:2fde48a73be500341b0e0c57be8c9286623e36ce81a7ed2f6fdf8e3e9cddd910": {
       "detections": {},
       "directives": {
@@ -648,7 +715,7 @@
         "js": true
       }
     },
-    "file:4f69487ce582661b5ede53c4c3ca550ccc344b404db3549ad893e3ab2af45aaa": {
+    "file:4a441a31da87e5cfe29d2d81e1989449930f01c95c8c9b01bb59edebc091320d": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -715,7 +782,7 @@
       },
       "tags": {}
     },
-    "file:53a7afa7f2b01f5d705aeb732c3d3f7870219b670d699adafea687453af8b252": {
+    "file:6467c244bf90425c732e6beafeff563052fcbc6caf5727c0379296c00921e27f": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -724,7 +791,7 @@
         "javascript_deobfuscation": true
       },
       "paths": {
-        "deobfuscated-email_js_inline_0_c3dde31f.js": {
+        "deobfuscated-email.rfc822.unknown_text_html_000_js_inline_0_c3dde31f.js": {
           "type=script.javascript": true
         }
       },
@@ -766,6 +833,73 @@
             "urls_grouped_by_domain": {
               "example.com": [
                 "https://evil.example.com/landing?src=email"
+              ]
+            }
+          },
+          "summary": "URL Extraction Analysis (evil.example.com)",
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:684d32f82f72bb83bf76cbd5de15e215698f38aa9d33b22fb6d4cf963c3f5cf1": {
+      "detections": {},
+      "directives": {
+        "extract_urls": true
+      },
+      "excluded_analysis": {
+        "javascript_deobfuscation": true
+      },
+      "paths": {
+        "deobfuscated-email_js_event_onclick_0_2fde48a7.js": {
+          "type=script.javascript": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:2fde48a73be500341b0e0c57be8c9286623e36ce81a7ed2f6fdf8e3e9cddd910": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "text/plain",
+            "type": "ASCII text"
+          },
+          "summary": "File Type Analysis: ASCII text (text/plain)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "url_extraction": {
+          "details": {
+            "urls": [
+              "https://evil.example.com/inv?id="
+            ],
+            "urls_grouped_by_domain": {
+              "example.com": [
+                "https://evil.example.com/inv?id="
               ]
             }
           },
@@ -917,6 +1051,67 @@
         "observable_detection": {
           "details": {
             "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:76445b23949e7a9dbe2724cddf843f037897704728bb051b3ea7bceae4796170": {
+      "detections": {},
+      "directives": {
+        "extract_urls": true
+      },
+      "excluded_analysis": {
+        "javascript_deobfuscation": true
+      },
+      "paths": {
+        "deobfuscated-saved_js_inline_0_e200500c.js": {
+          "type=script.javascript": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:e200500c72336f5e6b8153b9a23ec50eb66684349ee582982c1674a453dbe104": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "text/plain",
+            "type": "ASCII text"
+          },
+          "summary": "File Type Analysis: ASCII text (text/plain)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "url_extraction": {
+          "details": {
+            "urls": [],
+            "urls_grouped_by_domain": {}
           },
           "summary": null,
           "tags": {}
@@ -1099,7 +1294,7 @@
       },
       "tags": {}
     },
-    "file:90874125ac91f3a5fe50b598378a872ca9601bde4eb1d901be5a5b60e5299a23": {
+    "file:95ed727eded8838700532f0fce2b7f13a009f12c1b1f05c45ea7ba9eb2024e01": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -1108,12 +1303,12 @@
         "javascript_deobfuscation": true
       },
       "paths": {
-        "deobfuscated-email_js_event_onclick_0_2fde48a7.js": {
+        "saved.mht.mime/deobfuscated-extracted-0_js_inline_0_e200500c.js": {
           "type=script.javascript": true
         }
       },
       "relationships": {
-        "extracted_from file:2fde48a73be500341b0e0c57be8c9286623e36ce81a7ed2f6fdf8e3e9cddd910": true
+        "extracted_from file:e200500c72336f5e6b8153b9a23ec50eb66684349ee582982c1674a453dbe104": true
       },
       "results": {
         "file_type": {
@@ -1144,16 +1339,10 @@
         },
         "url_extraction": {
           "details": {
-            "urls": [
-              "https://evil.example.com/inv?id="
-            ],
-            "urls_grouped_by_domain": {
-              "example.com": [
-                "https://evil.example.com/inv?id="
-              ]
-            }
+            "urls": [],
+            "urls_grouped_by_domain": {}
           },
-          "summary": "URL Extraction Analysis (evil.example.com)",
+          "summary": null,
           "tags": {}
         },
         "user_defined_tagging": {
@@ -1342,67 +1531,6 @@
       "tags": {
         "js": true
       }
-    },
-    "file:c933968a473a854b6a115edda3ba47642cd8afcd2d7adc610e2e3a797133e94e": {
-      "detections": {},
-      "directives": {
-        "extract_urls": true
-      },
-      "excluded_analysis": {
-        "javascript_deobfuscation": true
-      },
-      "paths": {
-        "saved.mht.mime/deobfuscated-extracted-0_js_inline_0_e200500c.js": {
-          "type=script.javascript": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:e200500c72336f5e6b8153b9a23ec50eb66684349ee582982c1674a453dbe104": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "text/plain",
-            "type": "ASCII text"
-          },
-          "summary": "File Type Analysis: ASCII text (text/plain)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "url_extraction": {
-          "details": {
-            "urls": [],
-            "urls_grouped_by_domain": {}
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
     },
     "file:cef4d5f65cd495087b73ffce1fa0d9b756b2ec2570de36a3c34b9c1025651d92": {
       "detections": {},
@@ -1678,134 +1806,6 @@
       "tags": {
         "js": true
       }
-    },
-    "file:e946a4fb08dff8db6aef2463636c787d484ec4621cd6e8669b9e98a09cf53269": {
-      "detections": {},
-      "directives": {
-        "extract_urls": true
-      },
-      "excluded_analysis": {
-        "javascript_deobfuscation": true
-      },
-      "paths": {
-        "deobfuscated-email.rfc822.unknown_text_html_000_js_inline_0_c3dde31f.js": {
-          "type=script.javascript": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:c3dde31ff3bd73a17c063f63bd52c8540a5c087f042eddfcba670b73a1de9f8a": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "text/plain",
-            "type": "ASCII text"
-          },
-          "summary": "File Type Analysis: ASCII text (text/plain)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "url_extraction": {
-          "details": {
-            "urls": [
-              "https://evil.example.com/landing?src=email"
-            ],
-            "urls_grouped_by_domain": {
-              "example.com": [
-                "https://evil.example.com/landing?src=email"
-              ]
-            }
-          },
-          "summary": "URL Extraction Analysis (evil.example.com)",
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:ebef4d1e4b0c0bc142a734111bfb35916caf729f26a3575112ebd9b61e4451ec": {
-      "detections": {},
-      "directives": {
-        "extract_urls": true
-      },
-      "excluded_analysis": {
-        "javascript_deobfuscation": true
-      },
-      "paths": {
-        "saved.mht.extracted/deobfuscated-file_0_js_inline_0_e200500c.js": {
-          "type=script.javascript": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:e200500c72336f5e6b8153b9a23ec50eb66684349ee582982c1674a453dbe104": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "text/plain",
-            "type": "ASCII text"
-          },
-          "summary": "File Type Analysis: ASCII text (text/plain)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "url_extraction": {
-          "details": {
-            "urls": [],
-            "urls_grouped_by_domain": {}
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
     },
     "fqdn:evil.example.com": {
       "detections": {},

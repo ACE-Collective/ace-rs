@@ -17,8 +17,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:40:40+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:40:40+00:00",
+              "File:FileAccessDate": "2026:12:08 00:41:00+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:41:00+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "text_named.doc",
               "File:FilePermissions": 100644,
@@ -84,7 +84,7 @@
         "microsoft_office": true
       }
     },
-    "file:8fc6390f2a5567026f2738aafb4b07d832d737f18ced3fe047c16ce4b720b31d": {
+    "file:355e4f405024c78c349bd627f87247d112d86ac8d90fea2d8c95b5d1f73a0fd8": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

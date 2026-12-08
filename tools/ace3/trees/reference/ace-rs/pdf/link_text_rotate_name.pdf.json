@@ -78,8 +78,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:09:29+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:09:29+00:00",
+              "File:FileAccessDate": "2026:12:08 01:10:54+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:10:54+00:00",
               "File:FileModifyDate": "2026:11:16 16:21:04+00:00",
               "File:FileName": "link_text_rotate_name.pdf",
               "File:FilePermissions": 100644,
@@ -166,7 +166,63 @@
         "pdf": true
       }
     },
-    "file:1d2b2fff23ea63a270dcf92a4231f94c159b80c52c9db7098fe1e4c97be44bae": {
+    "file:56cd57a723173ac6639d8a2a7a308775976dc01d8f16824fc2bae009c56ec14c": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "archive": true
+      },
+      "paths": {
+        "link_text_rotate_name.pdf.gs.pdf.txt": {
+          "type=document.pdf.text": true
+        },
+        "link_text_rotate_name.pdf.txt": {
+          "type=document.pdf.text": true
+        }
+      },
+      "redirection": "file:70018452b3b26102465090df140d1ddb3c23ee96de4323bd7852cfa09324cc5d",
+      "relationships": {
+        "extracted_from file:18a10b7e04567660630b0ad80eb06d578f4a306e40513dc9d37f8ea57d7a0d6a": true,
+        "extracted_from file:70018452b3b26102465090df140d1ddb3c23ee96de4323bd7852cfa09324cc5d": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "text/plain",
+            "type": "ASCII text"
+          },
+          "summary": "File Type Analysis: ASCII text (text/plain)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:70018452b3b26102465090df140d1ddb3c23ee96de4323bd7852cfa09324cc5d": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -261,62 +317,6 @@
       "tags": {
         "pdf": true
       }
-    },
-    "file:56cd57a723173ac6639d8a2a7a308775976dc01d8f16824fc2bae009c56ec14c": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "archive": true
-      },
-      "paths": {
-        "link_text_rotate_name.pdf.gs.pdf.txt": {
-          "type=document.pdf.text": true
-        },
-        "link_text_rotate_name.pdf.txt": {
-          "type=document.pdf.text": true
-        }
-      },
-      "redirection": "file:1d2b2fff23ea63a270dcf92a4231f94c159b80c52c9db7098fe1e4c97be44bae",
-      "relationships": {
-        "extracted_from file:18a10b7e04567660630b0ad80eb06d578f4a306e40513dc9d37f8ea57d7a0d6a": true,
-        "extracted_from file:1d2b2fff23ea63a270dcf92a4231f94c159b80c52c9db7098fe1e4c97be44bae": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "text/plain",
-            "type": "ASCII text"
-          },
-          "summary": "File Type Analysis: ASCII text (text/plain)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
     },
     "file:7ae225d502403c4028e0fe8ae98db39c2320a98ba41caf9e3dc594cbefa2b248": {
       "detections": {},
@@ -461,7 +461,7 @@
       },
       "tags": {}
     },
-    "file:dff13ce91b2231fd767a3433f4e425dfb29064acfc2520582d074008e6397bd7": {
+    "file:d3b08b292c8362c2e6ed36d349e548d043565e672aac09e4a454df7959730210": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

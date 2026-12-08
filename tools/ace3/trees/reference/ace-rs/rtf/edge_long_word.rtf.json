@@ -101,8 +101,8 @@
               "ExifTool:ExifToolVersion": 13.25,
               "ExifTool:Warning": "Unspecified RTF encoding. Will assume Latin",
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:13:11+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:13:11+00:00",
+              "File:FileAccessDate": "2026:12:08 01:14:48+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:14:48+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "edge_long_word.rtf",
               "File:FilePermissions": 100644,
@@ -183,7 +183,7 @@
         "rtf": true
       }
     },
-    "file:83a9f80030fd355c5c582db8f70e2f8b612cfbb6d9f390ea72f5b3bb1c5ac3d6": {
+    "file:7d096f0d8738ae4333b60562cc458852aebaf5a404c6f8e476f984a468d110ec": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

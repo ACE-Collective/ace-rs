@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -11,8 +11,8 @@
         "exifdata": {
           "ExifTool:ExifToolVersion": 13.25,
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:36:23+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:36:23+00:00",
+          "File:FileAccessDate": "2026:12:08 02:47:51+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:47:51+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "fields_dictionary.pdf",
           "File:FilePermissions": 100644,
@@ -53,7 +53,7 @@
           "size": 693,
           "tags": [],
           "type": "file",
-          "value": "b8a5e07a332c767d1a03d3ee376f563d3c87fb87805a771ea18ded8accdb7601",
+          "value": "db67b7c4c48cd16dac21f81b79515310538a1bedff21cbbb2898f122a751e8b6",
           "yara_meta": [
             "type=metadata.exif"
           ]

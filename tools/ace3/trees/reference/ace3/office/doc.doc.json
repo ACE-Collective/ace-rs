@@ -245,6 +245,39 @@
       },
       "tags": {}
     },
+    "file:5a70e26a4e411a26b97aec90db3bff19fdb3f48e9803e96f2d36768443ff4091": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "doc.doc.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:80f5e4db83b6b9062f17b67460d80e257b315f83999eb570e11d78beab556add": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:6c98d4f2b62b4db730884f9bd6d27e5360693eaad02d9cdbaa0e71c4c747450b": {
       "detections": {},
       "directives": {
@@ -383,8 +416,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:11:20+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:11:20+00:00",
+              "File:FileAccessDate": "2026:12:08 00:11:01+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:11:01+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "doc.doc",
               "File:FilePermissions": 100644,
@@ -559,39 +592,6 @@
           "details": {
             "urls": [],
             "urls_grouped_by_domain": {}
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:a6b9c29098e7f56f5ab49e68d28871357e60d392b436f416ba659d041d72e407": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "doc.doc.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:80f5e4db83b6b9062f17b67460d80e257b315f83999eb570e11d78beab556add": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
           },
           "summary": null,
           "tags": {}

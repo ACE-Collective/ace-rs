@@ -1,21 +1,21 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [],
   "analyses": [
     {
       "class": "NRDAnalysis",
       "details": {
-        "age_created_in_days": "37",
+        "age_created_in_days": "48",
         "datetime_created": "2026-10-20 08:00:00+00:00",
         "is_nrd": true,
         "lookup_protocol": "rdap",
-        "matched_at": "2026-11-27T04:18:34.086225+00:00"
+        "matched_at": "2026-12-08T01:40:05.021960+00:00"
       },
       "detections": [],
       "module_path": "saq.modules.nrd:NRDAnalysis",
       "observables": [],
-      "summary": "Newly Registered Domain: present in local NRD list (registered 37 day(s) ago)",
+      "summary": "Newly Registered Domain: present in local NRD list (registered 48 day(s) ago)",
       "tags": []
     }
   ],

@@ -155,8 +155,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:28:53+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:28:53+00:00",
+              "File:FileAccessDate": "2026:12:08 00:29:04+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:29:04+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_no_email.docx",
               "File:FilePermissions": 100644,
@@ -257,7 +257,7 @@
         "ole": true
       }
     },
-    "file:7f40f77362504960324a229c27e075252cb69b75313e42fe0b469cfbf44a1880": {
+    "file:61ddb436f29ca9e532389aa971e02e718d821c8f4c364313224fe125fbd43767": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

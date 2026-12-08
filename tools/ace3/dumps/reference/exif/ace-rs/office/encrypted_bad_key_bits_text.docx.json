@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -11,8 +11,8 @@
         "exifdata": {
           "ExifTool:ExifToolVersion": 13.25,
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:28:46+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:28:46+00:00",
+          "File:FileAccessDate": "2026:12:08 02:39:51+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:39:51+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "encrypted_bad_key_bits_text.docx",
           "File:FilePermissions": 100644,
@@ -49,7 +49,7 @@
           "size": 709,
           "tags": [],
           "type": "file",
-          "value": "c7e4187c831d1e126eb83f9a01db91ad68c7b3dc14820d8d4cdace37d1a4112e",
+          "value": "01e919a9d65b8e356e7e006187819e13a6bee7b5b4c6ea2969820d2476549630",
           "yara_meta": [
             "type=metadata.exif"
           ]

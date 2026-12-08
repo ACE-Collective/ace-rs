@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer"
@@ -131,7 +131,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:03:21.089177 +0000",
+            "date": "2026-12-08 02:12:51.246740 +0000",
             "dkim_result": "pass",
             "dmarc_result": "pass",
             "env_mail_from": null,
@@ -550,7 +550,7 @@
           "cc": [],
           "compauth_reason": null,
           "compauth_result": null,
-          "date": "2026-11-27 03:03:21.089177 +0000",
+          "date": "2026-12-08 02:12:51.246740 +0000",
           "dkim_result": "pass",
           "dmarc_result": "pass",
           "env_mail_from": null,
@@ -627,12 +627,12 @@
         {
           "content_type": "text/plain",
           "role": "body",
-          "uuid": "cc3e7034-552c-4694-861b-e9697cdaa505"
+          "uuid": "a90ab812-6c72-4327-8a1c-cbf497b06099"
         },
         {
           "content_type": "application/vnd.ms-excel",
           "role": "attachment",
-          "uuid": "e3039a19-f410-4e57-b5ce-a1aabfaab939"
+          "uuid": "de5588c8-45fc-4ee6-91e5-08648c77abcb"
         }
       ]
     }
@@ -643,6 +643,22 @@
       "a0ed8009073f3abdc1dc979ef137f6d69c62d1920902a29cd3baad0a0c16e747": "KipDQVVUSU9OIEVYVEVSTkFMIEVNQUlMKioNCg0KKipETyBOT1Qgb3BlbiBhdHRhY2htZW50cyBvciBjbGljayBvbiBsaW5rcyBmcm9tIHVua25vd24gc2VuZGVycyBvciB1bmV4cGVjdGVkIGVtYWlscyoqCgpHaXZlbiBpbnZvaWNlICM0NjY0NTcKClBhc3N3b3JkIGZvciB0aGlzIGRvY3VtZW50OiA3MDkzODQKCldhaXRpbmcgZm9yIHlvdXIgYW5zd2VyLApQZWFjaGV5IFdleGxlcgpUaGlzIGUtbWFpbCB0cmFuc21pc3Npb24gY29udGFpbnMgaW5mb3JtYXRpb24gdGhhdCBpcyBjb25maWRlbnRpYWwgYW5kIG1heSBiZSBwcml2aWxlZ2VkLgpJdCBpcyBpbnRlbmRlZCBvbmx5IGZvciB0aGUgYWRkcmVzc2VlKHMpIG5hbWVkIGFib3ZlLiBJZiB5b3UgcmVjZWl2ZSB0aGlzIGUtbWFpbCBpbiBlcnJvciwKcGxlYXNlIGRvIG5vdCByZWFkLCBjb3B5IG9yIGRpc3NlbWluYXRlIGl0IGluIGFueSBtYW5uZXIuICBJZiB5b3UgYXJlIG5vdCB0aGUgaW50ZW5kZWQgCnJlY2lwaWVudCwgYW55IGRpc2Nsb3N1cmUsIGNvcHlpbmcsIGRpc3RyaWJ1dGlvbiBvciB1c2Ugb2YgdGhlIGNvbnRlbnRzIG9mIHRoaXMgaW5mb3JtYXRpb24KaXMgcHJvaGliaXRlZC4gUGxlYXNlIHJlcGx5IHRvIHRoZSBtZXNzYWdlIGltbWVkaWF0ZWx5IGJ5IGluZm9ybWluZyB0aGUgc2VuZGVyIHRoYXQgdGhlIAptZXNzYWdlIHdhcyBtaXNkaXJlY3RlZC4gQWZ0ZXIgcmVwbHlpbmcsIHBsZWFzZSBlcmFzZSBpdCBmcm9tIHlvdXIgY29tcHV0ZXIgc3lzdGVtLiBZb3VyIAphc3Npc3RhbmNlIGluIGNvcnJlY3RpbmcgdGhpcyBlcnJvciBpcyBhcHByZWNpYXRlZC4KCgoKCioqQ0FVVElPTiBFWFRFUk5BTCBFTUFJTCoqDQoNCioqRE8gTk9UIG9wZW4gYXR0YWNobWVudHMgb3IgY2xpY2sgb24gbGlua3MgZnJvbSB1bmtub3duIHNlbmRlcnMgb3IgdW5leHBlY3RlZCBlbWFpbHMqKgo="
     },
     "observables": [
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "Doc #848625: facsimile copy"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_dkim_signing_domain",
+        "value": "tovarioseni9.fun"
+      },
       {
         "detections": [],
         "directives": [],
@@ -673,22 +689,6 @@
       {
         "detections": [],
         "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_to",
-        "value": "target@user.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_reply_to",
-        "value": "noreply@tovarioseni9.fun"
-      },
-      {
-        "detections": [],
-        "directives": [],
         "paths": [
           {
             "path": "email.rfc822.headers",
@@ -704,6 +704,22 @@
         ],
         "type": "file",
         "value": "26c514a15652cb61afb1a63b00ebbb64b7c991cc0bd64b693c606ba11918eb6d"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_to",
+        "value": "target@user.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_reply_to",
+        "value": "noreply@tovarioseni9.fun"
       },
       {
         "detections": [],
@@ -723,14 +739,6 @@
         "tags": [],
         "type": "file",
         "value": "a0ed8009073f3abdc1dc979ef137f6d69c62d1920902a29cd3baad0a0c16e747"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "noreply@tovarioseni9.fun|target@user.com"
       },
       {
         "detections": [],
@@ -767,16 +775,8 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_subject",
-        "value": "Doc #848625: facsimile copy"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_dkim_signing_domain",
-        "value": "tovarioseni9.fun"
+        "type": "email_conversation",
+        "value": "noreply@tovarioseni9.fun|target@user.com"
       },
       {
         "detections": [],
@@ -822,7 +822,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 0,
+        "observable": 2,
         "summary": "File Type Analysis: RFC 822 mail, ASCII text, with CRLF, LF line terminators (message/rfc822) (email)",
         "tags": []
       },
@@ -870,7 +870,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 5,
+        "observable": 7,
         "summary": "File Type Analysis: ASCII text, with CRLF, LF line terminators (text/plain)",
         "tags": []
       },
@@ -880,35 +880,35 @@
         "details": {},
         "detections": [],
         "module": "mailbox_email_analyzer",
-        "observable": 7,
+        "observable": 8,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 1
-          },
-          {
-            "observable": 2
-          },
-          {
-            "observable": 6
-          },
-          {
-            "observable": 9
-          },
-          {
-            "observable": 8
-          },
-          {
             "observable": 3
+          },
+          {
+            "observable": 5
           },
           {
             "observable": 10
           },
           {
-            "observable": 5,
+            "observable": 0
+          },
+          {
+            "observable": 9
+          },
+          {
+            "observable": 6
+          },
+          {
+            "observable": 1
+          },
+          {
+            "observable": 7,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
@@ -920,7 +920,7 @@
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 0,
+            "observable": 2,
             "path": "email.rfc822.combined"
           }
         ],
@@ -1039,7 +1039,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:03:21.089177 +0000",
+              "date": "2026-12-08 02:12:51.246740 +0000",
               "dkim_result": "pass",
               "dmarc_result": "pass",
               "env_mail_from": null,
@@ -1127,7 +1127,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 7,
+        "observable": 8,
         "summary": "Email Analysis: From Peachey Wexler <noreply@tovarioseni9.fun> To target@user.com Subject Doc #848625: facsimile copy",
         "tags": []
       },
@@ -1151,7 +1151,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 7,
+        "observable": 8,
         "summary": "File Type Analysis: RFC 822 mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },

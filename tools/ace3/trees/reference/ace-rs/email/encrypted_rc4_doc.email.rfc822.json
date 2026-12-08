@@ -512,9 +512,9 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:16:01+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:16:01+00:00",
-              "File:FileModifyDate": "2026:11:26 23:16:01+00:00",
+              "File:FileAccessDate": "2026:12:08 00:15:53+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:15:53+00:00",
+              "File:FileModifyDate": "2026:12:08 00:15:53+00:00",
               "File:FileName": "invoice.doc",
               "File:FilePermissions": 100664,
               "File:FileSize": 22528,
@@ -701,6 +701,39 @@
         "microsoft_office": true,
         "ole": true
       }
+    },
+    "file:36ed7b1fb2c07d672ed0ce21b914521ed079df23cc2ccd6178390ae1e71ca766": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "invoice.doc.decrypted.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:cdfc3417b58de583128af96d82784e8782ae9b8ceb9d1fafd115bf0719052dd3": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
     },
     "file:582a64370a82c0d0c4e9268abc9cd06b55ed292ad212e84f9cb0a6c7e5db1591": {
       "detections": {},
@@ -1004,7 +1037,7 @@
       },
       "tags": {}
     },
-    "file:af8e51153035e37feb14bdd2dd0dcf62731dc5597f790dcee3d883dd15df8804": {
+    "file:95a47203227604f663198b8a01505cba167dff2d8d6875da1e06dfb62f4e13cb": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -1212,9 +1245,9 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:16:02+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:16:02+00:00",
-              "File:FileModifyDate": "2026:11:26 23:16:02+00:00",
+              "File:FileAccessDate": "2026:12:08 00:15:56+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:15:56+00:00",
+              "File:FileModifyDate": "2026:12:08 00:15:56+00:00",
               "File:FileName": "invoice.doc.decrypted",
               "File:FilePermissions": 100666,
               "File:FileSize": 22528,
@@ -1454,39 +1487,6 @@
           "details": {
             "urls": [],
             "urls_grouped_by_domain": {}
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:d53809276f64c61d4ef50c6bf12b3b4ef6782271ba2a1e1262b33b0a9710d07b": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "invoice.doc.decrypted.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:cdfc3417b58de583128af96d82784e8782ae9b8ceb9d1fafd115bf0719052dd3": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
           },
           "summary": null,
           "tags": {}

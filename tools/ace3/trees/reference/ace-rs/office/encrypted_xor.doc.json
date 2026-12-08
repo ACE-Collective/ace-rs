@@ -440,8 +440,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:29:33+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:29:33+00:00",
+              "File:FileAccessDate": "2026:12:08 00:29:39+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:29:39+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_xor.doc",
               "File:FilePermissions": 100644,
@@ -798,7 +798,7 @@
       },
       "tags": {}
     },
-    "file:fd56fe6939916079008be4eb1977ae8c95f7496f33fdf043cf5f0321f594d039": {
+    "file:fd87fbf2c4f2fa3902fc05375f45378bd90911854098862cc6ee83c0d1c4a24f": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

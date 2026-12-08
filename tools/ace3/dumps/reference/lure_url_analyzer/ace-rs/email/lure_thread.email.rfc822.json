@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer",
@@ -63,7 +63,7 @@
               [],
               []
             ],
-            "observable_uuid": "d13ffe69-04bf-4939-b8c0-2cb8728cd7d4",
+            "observable_uuid": "5798cd55-5196-4da6-8c69-9561f0a366ef",
             "reasons": [
               "found in the email body",
               "clickable link with text 'Update remittance details'",
@@ -87,7 +87,7 @@
               [],
               []
             ],
-            "observable_uuid": "329d6c8d-cb93-4162-ac22-d2a519c8e57b",
+            "observable_uuid": "7832ac50-be04-4614-a966-e2d4b5b91136",
             "reasons": [
               "found in the email body",
               "clickable link with text 'the first form'",
@@ -111,7 +111,7 @@
               [],
               []
             ],
-            "observable_uuid": "3e298bc1-c0a1-4742-bc8a-8060cfc20450",
+            "observable_uuid": "b476545e-09b7-4d61-b6b9-ab9881a60daa",
             "reasons": [
               "found in the email body",
               "clickable link with text 'an older form'",
@@ -135,7 +135,7 @@
               [],
               []
             ],
-            "observable_uuid": "5d34416f-8ea2-44a4-9d48-d05db15b1096",
+            "observable_uuid": "47889862-e8e9-4176-b979-d844180b4d37",
             "reasons": [
               "found in the email body",
               "clickable link with text 'About us'",
@@ -161,7 +161,7 @@
             [],
             []
           ],
-          "observable_uuid": "d13ffe69-04bf-4939-b8c0-2cb8728cd7d4",
+          "observable_uuid": "5798cd55-5196-4da6-8c69-9561f0a366ef",
           "reasons": [
             "found in the email body",
             "clickable link with text 'Update remittance details'",
@@ -255,7 +255,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:12:14.267915 +0000",
+            "date": "2026-12-08 02:22:23.189525 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -562,160 +562,7 @@
         "paths": [],
         "tags": [],
         "type": "uri_path",
-        "value": "/first"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "fqdn",
-        "value": "partner-example.org"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "sam@partner-example.org|pat@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://portal.partner-example.org/first"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://portal.partner-example.org/older"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 1388,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "d25feafd5479a0901808dd193759ec5ab64f357b6e5c324f8706f1ffe74993f8"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/remit"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_return_path",
-        "value": "sam@partner-example.org"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/about"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://www.partner-example.org/about"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
         "value": "/older"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "fqdn",
-        "value": "corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [
-          "domain_in_url"
-        ],
-        "type": "fqdn",
-        "value": "forms.lure-example.net"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_to",
-        "value": "pat@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822",
-            "yara_meta": [
-              "type=email"
-            ]
-          }
-        ],
-        "size": 1682,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "0dd69ffb24f35907574942c72c59d0de97a843ffa9cfa990eede507f9ce335fd"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_subject",
-        "value": "RE: Updated remittance details"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [
-          "domain_in_url"
-        ],
-        "type": "fqdn",
-        "value": "portal.partner-example.org"
       },
       {
         "detections": [],
@@ -738,6 +585,22 @@
       },
       {
         "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://www.partner-example.org/about"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "fqdn",
+        "value": "partner-example.org"
+      },
+      {
+        "detections": [],
         "directives": [
           "crawl"
         ],
@@ -749,29 +612,26 @@
       {
         "detections": [],
         "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.headers",
-            "yara_meta": [
-              "type=email",
-              "type=email.headers"
-            ]
-          }
-        ],
-        "size": 312,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "ebe0884642bb805b0bfa6f8489fb018f6b4ee7f70ae36e0b17a027277d141e7d"
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "RE: Updated remittance details"
       },
       {
         "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "message_id",
-        "value": "<lure_thread@partner-example.org>"
+        "type": "email_from",
+        "value": "sam@partner-example.org"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://portal.partner-example.org/first"
       },
       {
         "detections": [],
@@ -797,6 +657,99 @@
         "detections": [],
         "directives": [],
         "paths": [],
+        "tags": [],
+        "type": "email_return_path",
+        "value": "sam@partner-example.org"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/remit"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_to",
+        "value": "pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/about"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_conversation",
+        "value": "sam@partner-example.org|pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.headers",
+            "yara_meta": [
+              "type=email",
+              "type=email.headers"
+            ]
+          }
+        ],
+        "size": 312,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "ebe0884642bb805b0bfa6f8489fb018f6b4ee7f70ae36e0b17a027277d141e7d"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://portal.partner-example.org/older"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/first"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822",
+            "yara_meta": [
+              "type=email"
+            ]
+          }
+        ],
+        "size": 1682,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "0dd69ffb24f35907574942c72c59d0de97a843ffa9cfa990eede507f9ce335fd"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
         "tags": [
           "domain_in_url"
         ],
@@ -808,18 +761,192 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_from",
-        "value": "sam@partner-example.org"
+        "type": "fqdn",
+        "value": "corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [
+          "domain_in_url"
+        ],
+        "type": "fqdn",
+        "value": "forms.lure-example.net"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<lure_thread@partner-example.org>"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
+          }
+        ],
+        "size": 1388,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "d25feafd5479a0901808dd193759ec5ab64f357b6e5c324f8706f1ffe74993f8"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [
+          "domain_in_url"
+        ],
+        "type": "fqdn",
+        "value": "portal.partner-example.org"
       }
     ],
     "results": [
       {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 1,
+        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 1,
+        "summary": null,
+        "tags": []
+      },
+      {
         "added": [
           {
-            "observable": 16
+            "observable": 18
           },
           {
-            "observable": 0
+            "observable": 12
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "www.partner-example.org",
+          "params": null,
+          "path": "/about",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 2,
+        "summary": "URL Parser: scheme=https, netloc=www.partner-example.org, path=/about",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://www.partner-example.org/about",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 2,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 20
+          },
+          {
+            "observable": 10
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "forms.lure-example.net",
+          "params": null,
+          "path": "/remit",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 4,
+        "summary": "URL Parser: scheme=https, netloc=forms.lure-example.net, path=/remit",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://forms.lure-example.net/remit",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 4,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 3
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "partner-example.org"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 6,
+        "summary": "Email Address FQDN: partner-example.org",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 23
+          },
+          {
+            "observable": 16
           }
         ],
         "class": "ParseURLAnalysis",
@@ -833,7 +960,7 @@
         },
         "detections": [],
         "module": "parse_url",
-        "observable": 3,
+        "observable": 7,
         "summary": "URL Parser: scheme=https, netloc=portal.partner-example.org, path=/first",
         "tags": []
       },
@@ -846,45 +973,122 @@
         },
         "detections": [],
         "module": "protected_url_analyzer",
-        "observable": 3,
+        "observable": 7,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/html",
+          "type": "HTML document, ASCII text, with very long lines (1050)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 8,
+        "summary": "File Type Analysis: HTML document, ASCII text, with very long lines (1050) (text/html)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 8,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 16
+            "observable": 4
           },
           {
-            "observable": 10
+            "observable": 7
+          },
+          {
+            "observable": 2
+          },
+          {
+            "observable": 15
           }
         ],
-        "class": "ParseURLAnalysis",
+        "class": "URLExtractionAnalysis",
         "details": {
-          "fragment": "",
-          "netloc": "portal.partner-example.org",
-          "params": null,
-          "path": "/older",
-          "query": "",
-          "scheme": "https"
+          "urls": [
+            "https://forms.lure-example.net/remit",
+            "https://portal.partner-example.org/first",
+            "https://www.partner-example.org/about",
+            "https://portal.partner-example.org/older"
+          ],
+          "urls_grouped_by_domain": {
+            "lure-example.net": [
+              "https://forms.lure-example.net/remit"
+            ],
+            "partner-example.org": [
+              "https://portal.partner-example.org/first",
+              "https://www.partner-example.org/about",
+              "https://portal.partner-example.org/older"
+            ]
+          }
         },
         "detections": [],
-        "module": "parse_url",
-        "observable": 4,
-        "summary": "URL Parser: scheme=https, netloc=portal.partner-example.org, path=/older",
+        "module": "url_extraction",
+        "observable": 8,
+        "summary": "URL Extraction Analysis (forms.lure-example.net, portal.partner-example.org, www.partner-example.org)",
         "tags": []
       },
       {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
+        "added": [
+          {
+            "observable": 3
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
         "details": {
-          "extracted_url": "https://portal.partner-example.org/older",
-          "protection_type": "unprotected"
+          "domain": "partner-example.org"
         },
         "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 4,
-        "summary": null,
+        "module": "email_address_fqdn_analyzer",
+        "observable": 9,
+        "summary": "Email Address FQDN: partner-example.org",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 19
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "corp.example"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 11,
+        "summary": "Email Address FQDN: corp.example",
         "tags": []
       },
       {
@@ -903,12 +1107,12 @@
           "is_x509": false,
           "is_zip_file": false,
           "mime": "message/rfc822",
-          "type": "news or mail, ASCII text, with very long lines (1050)"
+          "type": "news or mail, ASCII text"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 5,
-        "summary": "File Type Analysis: news or mail, ASCII text, with very long lines (1050) (message/rfc822) (email)",
+        "observable": 14,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
       {
@@ -925,77 +1129,45 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 5,
+        "observable": 14,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 1
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "partner-example.org"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 7,
-        "summary": "Email Address FQDN: partner-example.org",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 22
+            "observable": 23
           },
           {
-            "observable": 8
+            "observable": 0
           }
         ],
         "class": "ParseURLAnalysis",
         "details": {
           "fragment": "",
-          "netloc": "www.partner-example.org",
+          "netloc": "portal.partner-example.org",
           "params": null,
-          "path": "/about",
+          "path": "/older",
           "query": "",
           "scheme": "https"
         },
         "detections": [],
         "module": "parse_url",
-        "observable": 9,
-        "summary": "URL Parser: scheme=https, netloc=www.partner-example.org, path=/about",
+        "observable": 15,
+        "summary": "URL Parser: scheme=https, netloc=portal.partner-example.org, path=/older",
         "tags": []
       },
       {
         "added": [],
         "class": "ProtectedURLAnalysis",
         "details": {
-          "extracted_url": "https://www.partner-example.org/about",
+          "extracted_url": "https://portal.partner-example.org/older",
           "protection_type": "unprotected"
         },
         "detections": [],
         "module": "protected_url_analyzer",
-        "observable": 9,
+        "observable": 15,
         "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 11
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "corp.example"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 13,
-        "summary": "Email Address FQDN: corp.example",
         "tags": []
       },
       {
@@ -1014,7 +1186,7 @@
                 [],
                 []
               ],
-              "observable_uuid": "d13ffe69-04bf-4939-b8c0-2cb8728cd7d4",
+              "observable_uuid": "5798cd55-5196-4da6-8c69-9561f0a366ef",
               "reasons": [
                 "found in the email body",
                 "clickable link with text 'Update remittance details'",
@@ -1038,7 +1210,7 @@
                 [],
                 []
               ],
-              "observable_uuid": "329d6c8d-cb93-4162-ac22-d2a519c8e57b",
+              "observable_uuid": "7832ac50-be04-4614-a966-e2d4b5b91136",
               "reasons": [
                 "found in the email body",
                 "clickable link with text 'the first form'",
@@ -1062,7 +1234,7 @@
                 [],
                 []
               ],
-              "observable_uuid": "3e298bc1-c0a1-4742-bc8a-8060cfc20450",
+              "observable_uuid": "b476545e-09b7-4d61-b6b9-ab9881a60daa",
               "reasons": [
                 "found in the email body",
                 "clickable link with text 'an older form'",
@@ -1086,7 +1258,7 @@
                 [],
                 []
               ],
-              "observable_uuid": "5d34416f-8ea2-44a4-9d48-d05db15b1096",
+              "observable_uuid": "47889862-e8e9-4176-b979-d844180b4d37",
               "reasons": [
                 "found in the email body",
                 "clickable link with text 'About us'",
@@ -1112,7 +1284,7 @@
               [],
               []
             ],
-            "observable_uuid": "d13ffe69-04bf-4939-b8c0-2cb8728cd7d4",
+            "observable_uuid": "5798cd55-5196-4da6-8c69-9561f0a366ef",
             "reasons": [
               "found in the email body",
               "clickable link with text 'Update remittance details'",
@@ -1129,44 +1301,44 @@
         },
         "detections": [],
         "module": "lure_url_analyzer",
-        "observable": 14,
+        "observable": 17,
         "summary": "Lure URL Analysis: https://forms.lure-example.net/remit (found in the email body; clickable link with text 'Update remittance details'; call-to-action text (update); the only linked external domain)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 23
+            "observable": 6
+          },
+          {
+            "observable": 11
           },
           {
             "observable": 13
           },
           {
-            "observable": 2
+            "observable": 5
           },
           {
-            "observable": 15
+            "observable": 21
           },
           {
-            "observable": 20
+            "observable": 9
           },
           {
-            "observable": 7
-          },
-          {
-            "observable": 17,
+            "observable": 1,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 21,
+            "observable": 8,
             "path": "email.rfc822.unknown_text_html_000.html"
           },
           {
-            "observable": 19,
+            "observable": 14,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 5,
+            "observable": 22,
             "path": "email.rfc822.combined"
           }
         ],
@@ -1242,7 +1414,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:12:14.267915 +0000",
+              "date": "2026-12-08 02:22:23.189525 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -1315,7 +1487,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 14,
+        "observable": 17,
         "summary": "Email Analysis: From Sam Field <sam@partner-example.org> To pat@corp.example Subject RE: Updated remittance details",
         "tags": []
       },
@@ -1339,7 +1511,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 14,
+        "observable": 17,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -1357,81 +1529,7 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 14,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
         "observable": 17,
-        "summary": "File Type Analysis: ASCII text (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 17,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 12
-          },
-          {
-            "observable": 6
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "forms.lure-example.net",
-          "params": null,
-          "path": "/remit",
-          "query": "",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 18,
-        "summary": "URL Parser: scheme=https, netloc=forms.lure-example.net, path=/remit",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://forms.lure-example.net/remit",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 18,
         "summary": null,
         "tags": []
       },
@@ -1451,12 +1549,12 @@
           "is_x509": false,
           "is_zip_file": false,
           "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
+          "type": "news or mail, ASCII text, with very long lines (1050)"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 19,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "observable": 22,
+        "summary": "File Type Analysis: news or mail, ASCII text, with very long lines (1050) (message/rfc822) (email)",
         "tags": []
       },
       {
@@ -1473,106 +1571,8 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 19,
+        "observable": 22,
         "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/html",
-          "type": "HTML document, ASCII text, with very long lines (1050)"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 21,
-        "summary": "File Type Analysis: HTML document, ASCII text, with very long lines (1050) (text/html)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 21,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 18
-          },
-          {
-            "observable": 3
-          },
-          {
-            "observable": 9
-          },
-          {
-            "observable": 4
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://forms.lure-example.net/remit",
-            "https://portal.partner-example.org/first",
-            "https://www.partner-example.org/about",
-            "https://portal.partner-example.org/older"
-          ],
-          "urls_grouped_by_domain": {
-            "lure-example.net": [
-              "https://forms.lure-example.net/remit"
-            ],
-            "partner-example.org": [
-              "https://portal.partner-example.org/first",
-              "https://www.partner-example.org/about",
-              "https://portal.partner-example.org/older"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 21,
-        "summary": "URL Extraction Analysis (forms.lure-example.net, portal.partner-example.org, www.partner-example.org)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 1
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "partner-example.org"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 23,
-        "summary": "Email Address FQDN: partner-example.org",
         "tags": []
       }
     ]

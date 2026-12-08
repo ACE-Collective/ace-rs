@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -12,8 +12,8 @@
           "ExifTool:ExifToolVersion": 13.25,
           "ExifTool:Warning": "Bad Kids reference",
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:34:51+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:34:51+00:00",
+          "File:FileAccessDate": "2026:12:08 02:46:16+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:46:16+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "broken_missing_page.pdf",
           "File:FilePermissions": 100644,
@@ -53,7 +53,7 @@
           "size": 722,
           "tags": [],
           "type": "file",
-          "value": "0e208844b41b63facc66ec92c523d0ca003dbadbd8baedc988a9c2e6483b19ff",
+          "value": "6daa2d015ea991eb9bf4a49df0859c81f31e6e9c1c07208c7523e0c2187ddb7c",
           "yara_meta": [
             "type=metadata.exif"
           ]

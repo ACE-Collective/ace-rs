@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -12,8 +12,8 @@
           "ExifTool:ExifToolVersion": 13.25,
           "ExifTool:Warning": "Root object (1 0 obj) not found at offset 99",
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:35:10+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:35:10+00:00",
+          "File:FileAccessDate": "2026:12:08 02:46:35+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:46:35+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "broken_xref_offsets.pdf",
           "File:FilePermissions": 100644,
@@ -52,7 +52,7 @@
           "size": 728,
           "tags": [],
           "type": "file",
-          "value": "bb460c7c270f28fc49ebd0f0ddb3596d0d031eeab5506870610c5fbb32235828",
+          "value": "4f32f0390d7a48312669874e200b1442288a2e06ef9e3518cb0db556dbc280fd",
           "yara_meta": [
             "type=metadata.exif"
           ]

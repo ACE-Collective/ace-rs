@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -11,8 +11,8 @@
         "exifdata": {
           "ExifTool:ExifToolVersion": 13.25,
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:35:17+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:35:17+00:00",
+          "File:FileAccessDate": "2026:12:08 02:46:42+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:46:42+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "encrypted_aes_256_r5.pdf",
           "File:FilePermissions": 100644,
@@ -55,7 +55,7 @@
           "size": 777,
           "tags": [],
           "type": "file",
-          "value": "132dd88a29cd13497d0ec27000373c8ed3f2f1a439656b144ef46e61db3649d4",
+          "value": "5f4eeeaa1e2fc0e372ecfd62d1535da54967f712117513946066a99128084c5d",
           "yara_meta": [
             "type=metadata.exif"
           ]

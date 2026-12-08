@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -12,8 +12,8 @@
           "ExifTool:ExifToolVersion": 13.25,
           "ExifTool:Warning": "[minor] Invalid FIB signature",
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:31:59+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:31:59+00:00",
+          "File:FileAccessDate": "2026:12:08 02:43:16+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:43:16+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "vba_stomped.doc",
           "File:FilePermissions": 100644,
@@ -50,7 +50,7 @@
           "size": 641,
           "tags": [],
           "type": "file",
-          "value": "a79d6ec5438e0713730698a9accfa0d96341021625c86ac4377855419352c537",
+          "value": "1ce24e057517496afeb2f22a023b792881a496d39292bd6a3c4718b761225b4d",
           "yara_meta": [
             "type=metadata.exif"
           ]

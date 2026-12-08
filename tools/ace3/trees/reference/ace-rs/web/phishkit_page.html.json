@@ -158,7 +158,7 @@
         "js": true
       }
     },
-    "file:60f45251e2984b2109dbd6ed83611d9a4a00d629dc29995d5f0652ab0b19a97b": {
+    "file:8e6843aa4fbac9d49add0a7a2ec7fed85691cb3ba46554e0c94c663cfed1703b": {
       "detections": {},
       "directives": {
         "extract_urls": true

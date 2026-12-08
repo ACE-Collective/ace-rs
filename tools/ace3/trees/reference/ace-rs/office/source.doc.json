@@ -1,7 +1,7 @@
 {
   "form": 1,
   "observables": {
-    "file:0706ba9ea6f3c63a2816b79c148a699d59c46df4cc1bc3f3b21ccecad5daf3c7": {
+    "file:5744dc73ab64573ded0588f5476e2ce95c20a685d84e4c94b941cc273dedcd77": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -52,8 +52,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:40:35+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:40:35+00:00",
+              "File:FileAccessDate": "2026:12:08 00:40:54+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:40:54+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "source.doc",
               "File:FilePermissions": 100644,

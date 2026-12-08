@@ -220,8 +220,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files/vba_excel.xlsb.extracted/xl",
-              "File:FileAccessDate": "2026:11:26 23:40:58+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:40:57+00:00",
+              "File:FileAccessDate": "2026:12:08 00:41:19+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:41:18+00:00",
               "File:FileModifyDate": "2026:01:01 00:00:00+00:00",
               "File:FileName": "vbaProject.bin",
               "File:FilePermissions": 100664,
@@ -362,39 +362,6 @@
           "details": {
             "urls": [],
             "urls_grouped_by_domain": {}
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:2503346bd1eb7d1d762ace72a679266010df71bcb63e0c05a97564f616afff24": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "vba_excel.xlsb.extracted/xl/vbaProject.bin.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:170b804293599496c29d816cfe408adc5a99e767eb930b0c0cf9e7db62436abe": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
           },
           "summary": null,
           "tags": {}
@@ -553,8 +520,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:40:57+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:40:57+00:00",
+              "File:FileAccessDate": "2026:12:08 00:41:17+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:41:17+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "vba_excel.xlsb",
               "File:FilePermissions": 100644,
@@ -653,6 +620,39 @@
         "olevba": true,
         "zip": true
       }
+    },
+    "file:596987fd3e4841791520cca1337f91d478307d2626bc7e196da7447696913aef": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "vba_excel.xlsb.extracted/xl/vbaProject.bin.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:170b804293599496c29d816cfe408adc5a99e767eb930b0c0cf9e7db62436abe": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
     },
     "file:5f6215a036890aff7ce33ebbda20fc8beb7ca7d1d1ebd71364750df0ab3ba5f9": {
       "detections": {},
@@ -841,7 +841,7 @@
       },
       "tags": {}
     },
-    "file:989c761b992050c44f78ad046cd95204ca34c25879be2b789ce4683722dccb6e": {
+    "file:9e4ac57cf6a7411559c5e67a4cade98adf7a5c568f76924fc850e265e517c937": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "email_analyzer",
     "file_type",
@@ -88,7 +88,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 05:06:34.277772 +0000",
+            "date": "2026-12-08 02:26:37.450849 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -322,7 +322,7 @@
     "archived_messages": [
       {
         "digest": "71c2b71030bea5a106315fb1a75f56241b967e7b4ab330f8a9e8e6f3d8dab17d",
-        "insert_date": "2026-11-27 05:06:34",
+        "insert_date": "2026-12-08 02:26:37",
         "message_id_hash": "32D99469FC96541C1C89284898337F75261E502D8F63A073E97A068332BCB777"
       }
     ],
@@ -386,87 +386,8 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_from",
-        "value": "support@example.com"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822.unknown_text_html_000.html",
-            "yara_meta": [
-              "type=document.html",
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 960,
-        "tags": [],
-        "type": "file",
-        "value": "fef02c6e4daa6da7271c777c51157f847a8ec45ed726a0eb4ff38789f77317c5"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 1249,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "372f9639c2510d2c31cff9261e611aa57f139546a7e9c7f1cd923d9edf07cf87"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
         "type": "url",
-        "value": "https://news.example.com/e"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://blog.example.org/post/1"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://198.51.100.4/x"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "support@example.com|bob@example.net"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://shop.example.net/sale"
+        "value": "https://news.example.com/online"
       },
       {
         "detections": [],
@@ -492,8 +413,8 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "url",
-        "value": "https://mail.example.com/unsub"
+        "type": "email_from",
+        "value": "support@example.com"
       },
       {
         "detections": [],
@@ -501,15 +422,7 @@
         "paths": [],
         "tags": [],
         "type": "url",
-        "value": "https://news.example.com/online"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "message_id",
-        "value": "<url_newsletter@example.com>"
+        "value": "https://shop.example.net/cart"
       },
       {
         "detections": [],
@@ -525,55 +438,7 @@
         "paths": [],
         "tags": [],
         "type": "url",
-        "value": "https://shop.example.net/cart"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://news.example.com/c"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://track.example.info/o?u=https%3A%2F%2Fland.example.co.uk%2Fx"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_subject",
-        "value": "News"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://news.example.com/a"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://land.example.co.uk/x"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://news.example.com/b"
+        "value": "https://news.example.com/e"
       },
       {
         "detections": [],
@@ -593,6 +458,57 @@
         "tags": [],
         "type": "file",
         "value": "bcbef8a2c3f995dcb0a73200f012fc873099ce83f66bb45419a51e19f1ef37cb"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://198.51.100.4/x"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://news.example.com/b"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://news.example.com/d"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
+          }
+        ],
+        "size": 1249,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "372f9639c2510d2c31cff9261e611aa57f139546a7e9c7f1cd923d9edf07cf87"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<url_newsletter@example.com>"
       },
       {
         "detections": [],
@@ -620,148 +536,94 @@
         "paths": [],
         "tags": [],
         "type": "url",
-        "value": "https://news.example.com/d"
+        "value": "https://mail.example.com/unsub"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://track.example.info/o?u=https%3A%2F%2Fland.example.co.uk%2Fx"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://news.example.com/a"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822.unknown_text_html_000.html",
+            "yara_meta": [
+              "type=document.html",
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 960,
+        "tags": [],
+        "type": "file",
+        "value": "fef02c6e4daa6da7271c777c51157f847a8ec45ed726a0eb4ff38789f77317c5"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "News"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://land.example.co.uk/x"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://blog.example.org/post/1"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://news.example.com/c"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://shop.example.net/sale"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_conversation",
+        "value": "support@example.com|bob@example.net"
       }
     ],
     "results": [
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/html",
-          "type": "HTML document, ASCII text, with very long lines (959)"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 1,
-        "summary": "File Type Analysis: HTML document, ASCII text, with very long lines (959) (text/html)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 15
-          },
-          {
-            "observable": 5
-          },
-          {
-            "observable": 18
-          },
-          {
-            "observable": 7
-          },
-          {
-            "observable": 13
-          },
-          {
-            "observable": 4
-          },
-          {
-            "observable": 9
-          },
-          {
-            "observable": 3
-          },
-          {
-            "observable": 19
-          },
-          {
-            "observable": 14
-          },
-          {
-            "observable": 22
-          },
-          {
-            "observable": 17
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://track.example.info/o?u=https%3A%2F%2Fland.example.co.uk%2Fx",
-            "https://198.51.100.4/x",
-            "https://land.example.co.uk/x",
-            "https://shop.example.net/sale",
-            "https://shop.example.net/cart",
-            "https://blog.example.org/post/1",
-            "https://mail.example.com/unsub",
-            "https://news.example.com/e",
-            "https://news.example.com/b",
-            "https://news.example.com/c",
-            "https://news.example.com/d",
-            "https://news.example.com/a",
-            "https://cdn.example.org/logo.png"
-          ],
-          "urls_grouped_by_domain": {
-            "example.co.uk": [
-              "https://land.example.co.uk/x"
-            ],
-            "example.com": [
-              "https://mail.example.com/unsub",
-              "https://news.example.com/e",
-              "https://news.example.com/b",
-              "https://news.example.com/c",
-              "https://news.example.com/d",
-              "https://news.example.com/a"
-            ],
-            "example.info": [
-              "https://track.example.info/o?u=https%3A%2F%2Fland.example.co.uk%2Fx"
-            ],
-            "example.net": [
-              "https://shop.example.net/sale",
-              "https://shop.example.net/cart"
-            ],
-            "example.org": [
-              "https://blog.example.org/post/1",
-              "https://cdn.example.org/logo.png"
-            ],
-            "no_tld": [
-              "https://198.51.100.4/x"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 1,
-        "summary": "URL Extraction Analysis (198.51.100.4, blog.example.org, cdn.example.org, land.example.co.uk, mail.example.com, news.example.com, shop.example.net, track.example.info)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text, with very long lines (959)"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 2,
-        "summary": "File Type Analysis: news or mail, ASCII text, with very long lines (959) (message/rfc822) (email)",
-        "tags": []
-      },
       {
         "added": [],
         "class": "FileTypeAnalysis",
@@ -782,7 +644,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 8,
+        "observable": 1,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -806,14 +668,14 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 20,
+        "observable": 6,
         "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 10
+            "observable": 0
           }
         ],
         "class": "URLExtractionAnalysis",
@@ -829,8 +691,32 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 20,
+        "observable": 6,
         "summary": "URL Extraction Analysis (news.example.com)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text, with very long lines (959)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 10,
+        "summary": "File Type Analysis: news or mail, ASCII text, with very long lines (959) (message/rfc822) (email)",
         "tags": []
       },
       {
@@ -842,41 +728,41 @@
         },
         "detections": [],
         "module": "email_archiver",
-        "observable": 21,
+        "observable": 12,
         "summary": "Archived Email: 71c2b71030bea5a106315fb1a75f56241b967e7b4ab330f8a9e8e6f3d8dab17d",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 0
+            "observable": 2
           },
           {
-            "observable": 12
+            "observable": 4
           },
           {
-            "observable": 6
+            "observable": 22
           },
           {
-            "observable": 16
+            "observable": 17
           },
           {
             "observable": 11
           },
           {
-            "observable": 20,
+            "observable": 6,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 1,
+            "observable": 16,
             "path": "email.rfc822.unknown_text_html_000.html"
           },
           {
-            "observable": 8,
+            "observable": 1,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 2,
+            "observable": 10,
             "path": "email.rfc822.combined"
           }
         ],
@@ -948,7 +834,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 05:06:34.277772 +0000",
+              "date": "2026-12-08 02:26:37.450849 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -1019,7 +905,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 21,
+        "observable": 12,
         "summary": "Email Analysis: From Support <support@example.com> To bob@example.net Subject News",
         "tags": []
       },
@@ -1043,8 +929,122 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 21,
+        "observable": 12,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/html",
+          "type": "HTML document, ASCII text, with very long lines (959)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 16,
+        "summary": "File Type Analysis: HTML document, ASCII text, with very long lines (959) (text/html)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 18
+          },
+          {
+            "observable": 7
+          },
+          {
+            "observable": 14
+          },
+          {
+            "observable": 19
+          },
+          {
+            "observable": 21
+          },
+          {
+            "observable": 3
+          },
+          {
+            "observable": 8
+          },
+          {
+            "observable": 13
+          },
+          {
+            "observable": 15
+          },
+          {
+            "observable": 20
+          },
+          {
+            "observable": 5
+          },
+          {
+            "observable": 9
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://land.example.co.uk/x",
+            "https://198.51.100.4/x",
+            "https://track.example.info/o?u=https%3A%2F%2Fland.example.co.uk%2Fx",
+            "https://blog.example.org/post/1",
+            "https://shop.example.net/sale",
+            "https://shop.example.net/cart",
+            "https://news.example.com/b",
+            "https://mail.example.com/unsub",
+            "https://news.example.com/a",
+            "https://news.example.com/c",
+            "https://news.example.com/e",
+            "https://news.example.com/d",
+            "https://cdn.example.org/logo.png"
+          ],
+          "urls_grouped_by_domain": {
+            "example.co.uk": [
+              "https://land.example.co.uk/x"
+            ],
+            "example.com": [
+              "https://news.example.com/b",
+              "https://mail.example.com/unsub",
+              "https://news.example.com/a",
+              "https://news.example.com/c",
+              "https://news.example.com/e",
+              "https://news.example.com/d"
+            ],
+            "example.info": [
+              "https://track.example.info/o?u=https%3A%2F%2Fland.example.co.uk%2Fx"
+            ],
+            "example.net": [
+              "https://shop.example.net/sale",
+              "https://shop.example.net/cart"
+            ],
+            "example.org": [
+              "https://cdn.example.org/logo.png",
+              "https://blog.example.org/post/1"
+            ],
+            "no_tld": [
+              "https://198.51.100.4/x"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 16,
+        "summary": "URL Extraction Analysis (198.51.100.4, blog.example.org, cdn.example.org, land.example.co.uk, mail.example.com, news.example.com, shop.example.net, track.example.info)",
         "tags": []
       }
     ]

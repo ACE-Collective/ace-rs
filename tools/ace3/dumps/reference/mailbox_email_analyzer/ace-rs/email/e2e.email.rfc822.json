@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer"
@@ -91,7 +91,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:04:57.041216 +0000",
+            "date": "2026-12-08 02:14:39.112724 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -443,7 +443,7 @@
           "cc": [],
           "compauth_reason": null,
           "compauth_result": null,
-          "date": "2026-11-27 03:04:57.041216 +0000",
+          "date": "2026-12-08 02:14:39.112724 +0000",
           "dkim_result": null,
           "dmarc_result": null,
           "env_mail_from": null,
@@ -504,12 +504,12 @@
         {
           "content_type": "text/plain",
           "role": "body",
-          "uuid": "625c4b6c-b4af-4f04-95c3-4fd28487ac19"
+          "uuid": "7b84ad80-2cfc-4428-a3ee-6bf505ca6b1b"
         },
         {
           "content_type": "application/zip",
           "role": "attachment",
-          "uuid": "d82c73b0-8931-44c6-ab55-de8ec7de3880"
+          "uuid": "4a926116-aaf2-4d62-8a0c-9cdea3e6ef72"
         }
       ]
     }
@@ -523,10 +523,80 @@
       {
         "detections": [],
         "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
+          }
+        ],
+        "size": 368,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "4c406277477cc5d43482ee209d353baa744d3a61376e1c46545e40caee427729"
+      },
+      {
+        "detections": [],
+        "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_subject",
-        "value": "ace4 end-to-end"
+        "type": "email_dkim_signing_domain",
+        "value": "example.com"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "tracked"
+        ],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<ace4-e2e@example.com>"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "original_email"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822",
+            "yara_meta": [
+              "type=email"
+            ]
+          }
+        ],
+        "size": 855,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "f13735a9f8b86dc021881a678855d7d2535a57971adefb413ae86da33903448d"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
+        "paths": [
+          {
+            "path": "invoice.zip",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 154,
+        "tags": [
+          "zip"
+        ],
+        "type": "file",
+        "value": "6dd20ffcd669a1b43009848e70c4433331de8e57211c8dd2d10f005cb83a3a30"
       },
       {
         "detections": [],
@@ -560,55 +630,16 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_dkim_signing_domain",
-        "value": "example.com"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "original_email"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822",
-            "yara_meta": [
-              "type=email"
-            ]
-          }
-        ],
-        "size": 855,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "f13735a9f8b86dc021881a678855d7d2535a57971adefb413ae86da33903448d"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 368,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "4c406277477cc5d43482ee209d353baa744d3a61376e1c46545e40caee427729"
+        "type": "email_to",
+        "value": "bob@example.net"
       },
       {
         "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_conversation",
-        "value": "alice@example.com|bob@example.net"
+        "type": "email_subject",
+        "value": "ace4 end-to-end"
       },
       {
         "detections": [],
@@ -631,42 +662,11 @@
       },
       {
         "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "invoice.zip",
-            "yara_meta": [
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 154,
-        "tags": [
-          "zip"
-        ],
-        "type": "file",
-        "value": "6dd20ffcd669a1b43009848e70c4433331de8e57211c8dd2d10f005cb83a3a30"
-      },
-      {
-        "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_to",
-        "value": "bob@example.net"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "tracked"
-        ],
-        "paths": [],
-        "tags": [],
-        "type": "message_id",
-        "value": "<ace4-e2e@example.com>"
+        "type": "email_conversation",
+        "value": "alice@example.com|bob@example.net"
       }
     ],
     "results": [
@@ -674,7 +674,7 @@
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
-          "is_email_file": false,
+          "is_email_file": true,
           "is_jar_file": false,
           "is_lnk_file": false,
           "is_office_document": false,
@@ -685,13 +685,13 @@
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text"
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 2,
-        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "observable": 0,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
       {
@@ -700,44 +700,44 @@
         "details": {},
         "detections": [],
         "module": "mailbox_email_analyzer",
-        "observable": 4,
+        "observable": 3,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 1
+            "observable": 5
           },
           {
-            "observable": 9
-          },
-          {
-            "observable": 6
-          },
-          {
-            "observable": 0
+            "observable": 7
           },
           {
             "observable": 10
           },
           {
-            "observable": 3
+            "observable": 8
           },
           {
-            "observable": 2,
+            "observable": 2
+          },
+          {
+            "observable": 1
+          },
+          {
+            "observable": 6,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 8,
+            "observable": 4,
             "path": "invoice.zip"
           },
           {
-            "observable": 7,
+            "observable": 9,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 5,
+            "observable": 0,
             "path": "email.rfc822.combined"
           }
         ],
@@ -816,7 +816,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:04:57.041216 +0000",
+              "date": "2026-12-08 02:14:39.112724 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -888,7 +888,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 4,
+        "observable": 3,
         "summary": "Email Analysis: From Alice <alice@example.com> To bob@example.net Subject ace4 end-to-end",
         "tags": []
       },
@@ -912,55 +912,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 4,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 5,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 7,
+        "observable": 3,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -984,8 +936,56 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 8,
+        "observable": 4,
         "summary": "File Type Analysis: Zip archive data, made by v2.0 UNIX, extract using at least v2.0, last modified Jan 01 2026 00:00:00, uncompressed size 34, method=store (application/zip) (zip archive)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 6,
+        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 9,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       }
     ]

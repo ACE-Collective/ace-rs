@@ -19,8 +19,8 @@
               "ExifTool:ExifToolVersion": 13.25,
               "ExifTool:Warning": "Invalid xref table",
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:10:28+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:10:28+00:00",
+              "File:FileAccessDate": "2026:12:08 01:11:56+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:11:56+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "parser_nested_490.pdf",
               "File:FilePermissions": 100644,
@@ -98,7 +98,40 @@
         "pdf": true
       }
     },
-    "file:9e6a9c9f97a291c3b1cc0471dc61d85c83e17fed28598113f6c89244aa535182": {
+    "file:65fba7d7bd974f3326d59cb9ad62c4ba23e4b7a11cc5a0bdd26eb2ba48568fb0": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "parser_nested_490.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:3346c0a8ff605c9bed65d96521e2d5285eefd91b7bb8263c1afe3ef7d57e8324": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:ac0a53b1183ec304e898d68e624f2ce43ebbb1447bf4b8a773098b830c582466": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -180,39 +213,6 @@
         "pdf": true
       }
     },
-    "file:b1d268c532d15a2d1fa6a3ed870cb4750b7b77cc9b5998021e52a1ae745c0415": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "parser_nested_490.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:3346c0a8ff605c9bed65d96521e2d5285eefd91b7bb8263c1afe3ef7d57e8324": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:e2095698f90d4b7541a04b13cedaebe0426bc6fcc749ec24dba4e017f3160382": {
       "detections": {},
       "directives": {
@@ -284,9 +284,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:9e6a9c9f97a291c3b1cc0471dc61d85c83e17fed28598113f6c89244aa535182",
+      "redirection": "file:ac0a53b1183ec304e898d68e624f2ce43ebbb1447bf4b8a773098b830c582466",
       "relationships": {
-        "extracted_from file:9e6a9c9f97a291c3b1cc0471dc61d85c83e17fed28598113f6c89244aa535182": true
+        "extracted_from file:ac0a53b1183ec304e898d68e624f2ce43ebbb1447bf4b8a773098b830c582466": true
       },
       "results": {
         "file_type": {

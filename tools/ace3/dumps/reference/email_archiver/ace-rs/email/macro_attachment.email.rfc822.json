@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "email_analyzer",
     "file_type",
@@ -92,7 +92,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 05:06:32.254915 +0000",
+            "date": "2026-12-08 02:26:35.293389 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -338,7 +338,7 @@
     "archived_messages": [
       {
         "digest": "61068bbecda49725b68da2f3bbaa54b275e505aecec920b4563ac82c6ff6c625",
-        "insert_date": "2026-11-27 05:06:32",
+        "insert_date": "2026-12-08 02:26:35",
         "message_id_hash": "3B5F07AE7F50F2263D0AA8BD6224FA47CEFF0BD68FBC65753336027B6060CF00"
       }
     ],
@@ -401,19 +401,27 @@
         "directives": [],
         "paths": [
           {
-            "path": "email.rfc822.headers",
+            "path": "email.rfc822.combined",
             "yara_meta": [
               "type=email",
-              "type=email.headers"
+              "type=email.combined"
             ]
           }
         ],
-        "size": 287,
+        "size": 317,
         "tags": [
           "email"
         ],
         "type": "file",
-        "value": "9eb1da2611f9b1bf5504347a7ba278cc63b77304451e671f371eb2af3822a444"
+        "value": "70f99bb18bf34adb09a9064ae981949a599641109c203f0570dabcdcd95caa9e"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_conversation",
+        "value": "sender@example.com|recipient@example.com"
       },
       {
         "detections": [],
@@ -421,15 +429,7 @@
         "paths": [],
         "tags": [],
         "type": "url",
-        "value": "https://v9wq.kM/S32WLz/kGn2hT=Lm75zFjED:M/932=Lm"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "sender@example.com"
+        "value": "https://lMm.RE/nJg/fTP~P~P~P~P~P~PWLpfNDlYZohEZHJYUY^EZ3mQvFXj/i32WLLvMDgDEJZLmzUoQDEDEOs"
       },
       {
         "detections": [],
@@ -466,79 +466,8 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_subject",
-        "value": "the attached file"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_return_path",
-        "value": "bounce@mailer.corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_to",
-        "value": "recipient@example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "sender@example.com|recipient@example.com"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "archive"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822",
-            "yara_meta": [
-              "type=email"
-            ]
-          }
-        ],
-        "size": 297338,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "61068bbecda49725b68da2f3bbaa54b275e505aecec920b4563ac82c6ff6c625"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 317,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "70f99bb18bf34adb09a9064ae981949a599641109c203f0570dabcdcd95caa9e"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://lMm.RE/nJg/fTP~P~P~P~P~P~PWLpfNDlYZohEZHJYUY^EZ3mQvFXj/i32WLLvMDgDEJZLmzUoQDEDEOs"
+        "type": "email_from",
+        "value": "sender@example.com"
       },
       {
         "detections": [],
@@ -564,8 +493,79 @@
         "directives": [],
         "paths": [],
         "tags": [],
+        "type": "email_to",
+        "value": "recipient@example.com"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "archive"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822",
+            "yara_meta": [
+              "type=email"
+            ]
+          }
+        ],
+        "size": 297338,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "61068bbecda49725b68da2f3bbaa54b275e505aecec920b4563ac82c6ff6c625"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "the attached file"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
         "type": "message_id",
         "value": "<macro_attachment@corp.example>"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.headers",
+            "yara_meta": [
+              "type=email",
+              "type=email.headers"
+            ]
+          }
+        ],
+        "size": 287,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "9eb1da2611f9b1bf5504347a7ba278cc63b77304451e671f371eb2af3822a444"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://v9wq.kM/S32WLz/kGn2hT=Lm75zFjED:M/932=Lm"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_return_path",
+        "value": "bounce@mailer.corp.example"
       }
     ],
     "results": [
@@ -620,29 +620,29 @@
       {
         "added": [
           {
-            "observable": 11
-          },
-          {
-            "observable": 1
+            "observable": 2
           },
           {
             "observable": 3
+          },
+          {
+            "observable": 12
           }
         ],
         "class": "URLExtractionAnalysis",
         "details": {
           "urls": [
             "https://lMm.RE/nJg/fTP~P~P~P~P~P~PWLpfNDlYZohEZHJYUY^EZ3mQvFXj/i32WLLvMDgDEJZLmzUoQDEDEOs",
-            "https://v9wq.kM/S32WLz/kGn2hT=Lm75zFjED:M/932=Lm",
-            "https://v9wq.kM/S32WLz/kGn2hT=Lm75zFjED:M/932=Lm<m9KDEDEGTMUekDIDEDVL5N;HL25HK8FDEDEHK7EEEDEHqO5mTMWLz7Ui3XWLp;NHlIQ.VLmXUnUH"
+            "https://v9wq.kM/S32WLz/kGn2hT=Lm75zFjED:M/932=Lm<m9KDEDEGTMUekDIDEDVL5N;HL25HK8FDEDEHK7EEEDEHqO5mTMWLz7Ui3XWLp;NHlIQ.VLmXUnUH",
+            "https://v9wq.kM/S32WLz/kGn2hT=Lm75zFjED:M/932=Lm"
           ],
           "urls_grouped_by_domain": {
             "lmm.re": [
               "https://lMm.RE/nJg/fTP~P~P~P~P~P~PWLpfNDlYZohEZHJYUY^EZ3mQvFXj/i32WLLvMDgDEJZLmzUoQDEDEOs"
             ],
             "v9wq.km": [
-              "https://v9wq.kM/S32WLz/kGn2hT=Lm75zFjED:M/932=Lm",
-              "https://v9wq.kM/S32WLz/kGn2hT=Lm75zFjED:M/932=Lm<m9KDEDEGTMUekDIDEDVL5N;HL25HK8FDEDEHK7EEEDEHqO5mTMWLz7Ui3XWLp;NHlIQ.VLmXUnUH"
+              "https://v9wq.kM/S32WLz/kGn2hT=Lm75zFjED:M/932=Lm<m9KDEDEGTMUekDIDEDVL5N;HL25HK8FDEDEHK7EEEDEHqO5mTMWLz7Ui3XWLp;NHlIQ.VLmXUnUH",
+              "https://v9wq.kM/S32WLz/kGn2hT=Lm75zFjED:M/932=Lm"
             ]
           }
         },
@@ -654,6 +654,43 @@
       },
       {
         "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 6,
+        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 6,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
         "class": "EmailArchiveResults",
         "details": {
           "hash": "61068bbecda49725b68da2f3bbaa54b275e505aecec920b4563ac82c6ff6c625",
@@ -661,32 +698,32 @@
         },
         "detections": [],
         "module": "email_archiver",
-        "observable": 9,
+        "observable": 8,
         "summary": "Archived Email: 61068bbecda49725b68da2f3bbaa54b275e505aecec920b4563ac82c6ff6c625",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 2
+            "observable": 5
           },
           {
             "observable": 7
           },
           {
-            "observable": 8
+            "observable": 1
           },
           {
-            "observable": 5
+            "observable": 9
+          },
+          {
+            "observable": 10
           },
           {
             "observable": 13
           },
           {
-            "observable": 6
-          },
-          {
-            "observable": 12,
+            "observable": 6,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
@@ -694,11 +731,11 @@
             "path": "receipt.doc"
           },
           {
-            "observable": 0,
+            "observable": 11,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 10,
+            "observable": 0,
             "path": "email.rfc822.combined"
           }
         ],
@@ -774,7 +811,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 05:06:32.254915 +0000",
+              "date": "2026-12-08 02:26:35.293389 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -847,7 +884,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 9,
+        "observable": 8,
         "summary": "Email Analysis: From sender@example.com To recipient@example.com Subject the attached file",
         "tags": []
       },
@@ -871,7 +908,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 9,
+        "observable": 8,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -895,45 +932,8 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 10,
+        "observable": 11,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 12,
-        "summary": "File Type Analysis: ASCII text (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 12,
-        "summary": null,
         "tags": []
       }
     ]

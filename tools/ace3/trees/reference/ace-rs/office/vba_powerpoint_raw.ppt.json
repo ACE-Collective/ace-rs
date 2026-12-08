@@ -84,8 +84,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:41:52+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:41:52+00:00",
+              "File:FileAccessDate": "2026:12:08 00:42:15+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:42:15+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "vba_powerpoint_raw.ppt",
               "File:FilePermissions": 100644,
@@ -307,7 +307,7 @@
       },
       "tags": {}
     },
-    "file:bf0e7c15952e89e1477bb165d32d63e20182fa1a2ada1c6d1efe98b93af08c13": {
+    "file:d4ae7e28f6c5e2f6ecd9d6e0fa817161657902094b9cfbcda0bb1f174cf037ee": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

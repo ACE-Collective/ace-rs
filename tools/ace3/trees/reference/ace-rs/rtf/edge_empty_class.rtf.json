@@ -1,7 +1,7 @@
 {
   "form": 1,
   "observables": {
-    "file:6fcc90bdd6b6c7e77643d70168213f6ed49fe1e866f7706ee9fea31d9ac0db82": {
+    "file:71628d8ee89f31df2cb1bdcd5199859fe81f32e020a39916986f03d9ffece6e0": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -192,8 +192,8 @@
               "ExifTool:ExifToolVersion": 13.25,
               "ExifTool:Warning": "Unspecified RTF encoding. Will assume Latin",
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:13:05+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:13:05+00:00",
+              "File:FileAccessDate": "2026:12:08 01:14:42+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:14:42+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "edge_empty_class.rtf",
               "File:FilePermissions": 100644,

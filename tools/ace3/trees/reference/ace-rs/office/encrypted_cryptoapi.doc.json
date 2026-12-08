@@ -147,8 +147,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:28:25+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:28:25+00:00",
+              "File:FileAccessDate": "2026:12:08 00:28:41+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:28:41+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_cryptoapi.doc",
               "File:FilePermissions": 100644,
@@ -423,7 +423,7 @@
       },
       "tags": {}
     },
-    "file:7211d7db9bfedb6dfd2f812188bf01a66feee0e74af46ea481ca31b8ceab10cd": {
+    "file:d2a9f3821cee31df77cf9d7834c7fc9fbd17bdc0d085b48740f354e0b08e9d9c": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

@@ -1,39 +1,6 @@
 {
   "form": 1,
   "observables": {
-    "file:1eac81b65d9ac7c33bac85827908c15842ac259b778166d45137daf04f0838ac": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "encrypted_cryptoapi_large.ppt.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:c41dfb9f640d4986971b5495cc2bd74999b8cd7f14209c547ded916f400f54da": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:289a10f8bc1c09112a2824fb932252c1a61f224ee18cf09afcc837b75de4d0e4": {
       "detections": {},
       "directives": {
@@ -164,6 +131,39 @@
       },
       "tags": {}
     },
+    "file:a56afc62167c38edbd1fdc73aa239b73337d0c64cc62909085164236da1a5c93": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "encrypted_cryptoapi_large.ppt.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:c41dfb9f640d4986971b5495cc2bd74999b8cd7f14209c547ded916f400f54da": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:c41dfb9f640d4986971b5495cc2bd74999b8cd7f14209c547ded916f400f54da": {
       "detections": {},
       "directives": {},
@@ -180,8 +180,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:28:47+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:28:47+00:00",
+              "File:FileAccessDate": "2026:12:08 00:28:57+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:28:57+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_cryptoapi_large.ppt",
               "File:FilePermissions": 100644,

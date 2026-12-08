@@ -142,7 +142,77 @@
       },
       "tags": {}
     },
-    "file:1a6e9134828cba05addbc7ca595e8872bf6578942289355ae5bb60e425a564a1": {
+    "file:357dc702ed42245a82703bbc3d689265a2814a886304211ea5b0b44b4d07a9cf": {
+      "detections": {},
+      "directives": {
+        "extract_urls": true
+      },
+      "excluded_analysis": {},
+      "paths": {
+        "link_text_mediabox.pdf.pdfparser": {
+          "type=document.pdf.object": true
+        }
+      },
+      "redirection": "file:e2489c04dba206fc23567babfa0830b78bb1a61661003baa797f91a7d6df4f4d",
+      "relationships": {
+        "extracted_from file:e2489c04dba206fc23567babfa0830b78bb1a61661003baa797f91a7d6df4f4d": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "application/pdf",
+            "type": "PDF document, version 1.7, 3 page(s), Unicode text, UTF-8 text"
+          },
+          "summary": "File Type Analysis: PDF document, version 1.7, 3 page(s), Unicode text, UTF-8 text (application/pdf)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "url_extraction": {
+          "details": {
+            "urls": [
+              "https://example.com/turned",
+              "https://example.com/three-numbers",
+              "https://example.com/name"
+            ],
+            "urls_grouped_by_domain": {
+              "example.com": [
+                "https://example.com/turned",
+                "https://example.com/three-numbers",
+                "https://example.com/name"
+              ]
+            }
+          },
+          "summary": "URL Extraction Analysis (example.com)",
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:3f744485151fb9caac7cc81935c9b23f0844b1adb80ccb8294bc2e3c48645918": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -224,109 +294,6 @@
         "pdf": true
       }
     },
-    "file:357dc702ed42245a82703bbc3d689265a2814a886304211ea5b0b44b4d07a9cf": {
-      "detections": {},
-      "directives": {
-        "extract_urls": true
-      },
-      "excluded_analysis": {},
-      "paths": {
-        "link_text_mediabox.pdf.pdfparser": {
-          "type=document.pdf.object": true
-        }
-      },
-      "redirection": "file:e2489c04dba206fc23567babfa0830b78bb1a61661003baa797f91a7d6df4f4d",
-      "relationships": {
-        "extracted_from file:e2489c04dba206fc23567babfa0830b78bb1a61661003baa797f91a7d6df4f4d": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "application/pdf",
-            "type": "PDF document, version 1.7, 3 page(s), Unicode text, UTF-8 text"
-          },
-          "summary": "File Type Analysis: PDF document, version 1.7, 3 page(s), Unicode text, UTF-8 text (application/pdf)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "url_extraction": {
-          "details": {
-            "urls": [
-              "https://example.com/turned",
-              "https://example.com/three-numbers",
-              "https://example.com/name"
-            ],
-            "urls_grouped_by_domain": {
-              "example.com": [
-                "https://example.com/turned",
-                "https://example.com/three-numbers",
-                "https://example.com/name"
-              ]
-            }
-          },
-          "summary": "URL Extraction Analysis (example.com)",
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:3a9f879ea4478cae28cccf3e65772a9ef310b31735b3d2ff0bf857698c5ef5cf": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "link_text_mediabox.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:e2489c04dba206fc23567babfa0830b78bb1a61661003baa797f91a7d6df4f4d": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:4ef6e6cd078f48ecc20a07ed92b5ad8b7c3ec35ce9764a179e9e72d98249c727": {
       "detections": {},
       "directives": {},
@@ -379,6 +346,39 @@
       },
       "tags": {}
     },
+    "file:7f2f093695b6e06f5b44c3fc0e85ecdd68661aa116309c58e75b2aa56f3257b9": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "link_text_mediabox.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:e2489c04dba206fc23567babfa0830b78bb1a61661003baa797f91a7d6df4f4d": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:e2489c04dba206fc23567babfa0830b78bb1a61661003baa797f91a7d6df4f4d": {
       "detections": {},
       "directives": {},
@@ -396,8 +396,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:08:49+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:08:49+00:00",
+              "File:FileAccessDate": "2026:12:08 01:10:13+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:10:13+00:00",
               "File:FileModifyDate": "2026:11:16 16:21:04+00:00",
               "File:FileName": "link_text_mediabox.pdf",
               "File:FilePermissions": 100644,
@@ -513,9 +513,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:1a6e9134828cba05addbc7ca595e8872bf6578942289355ae5bb60e425a564a1",
+      "redirection": "file:3f744485151fb9caac7cc81935c9b23f0844b1adb80ccb8294bc2e3c48645918",
       "relationships": {
-        "extracted_from file:1a6e9134828cba05addbc7ca595e8872bf6578942289355ae5bb60e425a564a1": true
+        "extracted_from file:3f744485151fb9caac7cc81935c9b23f0844b1adb80ccb8294bc2e3c48645918": true
       },
       "results": {
         "file_type": {

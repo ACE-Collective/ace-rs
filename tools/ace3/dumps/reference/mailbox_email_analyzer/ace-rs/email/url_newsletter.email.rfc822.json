@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer"
@@ -84,7 +84,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:12:58.042549 +0000",
+            "date": "2026-12-08 02:23:11.032636 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -419,7 +419,7 @@
           "cc": [],
           "compauth_reason": null,
           "compauth_result": null,
-          "date": "2026-11-27 03:12:58.042549 +0000",
+          "date": "2026-12-08 02:23:11.032636 +0000",
           "dkim_result": null,
           "dmarc_result": null,
           "env_mail_from": null,
@@ -479,12 +479,12 @@
         {
           "content_type": "text/plain",
           "role": "body",
-          "uuid": "92aa21d5-78a9-4e6c-898c-5fc5a1960fa4"
+          "uuid": "979d89d1-1d12-4214-ab69-09d9a968e4c2"
         },
         {
           "content_type": "text/html",
           "role": "body",
-          "uuid": "8dc35022-9d5b-4d69-8051-b235e639116e"
+          "uuid": "06c8e17b-f34f-4866-94ec-12057b48bdcd"
         }
       ]
     }
@@ -496,71 +496,6 @@
       "fef02c6e4daa6da7271c777c51157f847a8ec45ed726a0eb4ff38789f77317c5": "PGh0bWw+PGJvZHk+PHA+VGhpcyB3ZWVrPC9wPjx1bD48bGk+PGEgaHJlZj0iaHR0cHM6Ly9uZXdzLmV4YW1wbGUuY29tL2EiPm5ld3MuZXhhbXBsZS5jb208L2E+PC9saT48bGk+PGEgaHJlZj0iaHR0cHM6Ly9uZXdzLmV4YW1wbGUuY29tL2IiPm5ld3MuZXhhbXBsZS5jb208L2E+PC9saT48bGk+PGEgaHJlZj0iaHR0cHM6Ly9uZXdzLmV4YW1wbGUuY29tL2MiPm5ld3MuZXhhbXBsZS5jb208L2E+PC9saT48bGk+PGEgaHJlZj0iaHR0cHM6Ly9zaG9wLmV4YW1wbGUubmV0L3NhbGUiPnNob3AuZXhhbXBsZS5uZXQ8L2E+PC9saT48bGk+PGEgaHJlZj0iaHR0cHM6Ly9zaG9wLmV4YW1wbGUubmV0L2NhcnQiPnNob3AuZXhhbXBsZS5uZXQ8L2E+PC9saT48bGk+PGEgaHJlZj0iaHR0cHM6Ly9ibG9nLmV4YW1wbGUub3JnL3Bvc3QvMSI+YmxvZy5leGFtcGxlLm9yZzwvYT48L2xpPjxsaT48YSBocmVmPSJodHRwczovL2Nkbi5leGFtcGxlLm9yZy9sb2dvLnBuZyI+Y2RuLmV4YW1wbGUub3JnPC9hPjwvbGk+PGxpPjxhIGhyZWY9Imh0dHBzOi8vdHJhY2suZXhhbXBsZS5pbmZvL28/dT1odHRwcyUzQSUyRiUyRmxhbmQuZXhhbXBsZS5jby51ayUyRngiPnRyYWNrLmV4YW1wbGUuaW5mbzwvYT48L2xpPjxsaT48YSBocmVmPSJodHRwczovLzE5OC41MS4xMDAuNC94Ij4xOTguNTEuMTAwLjQ8L2E+PC9saT48bGk+PGEgaHJlZj0iaHR0cHM6Ly93d3cudzMub3JnL1RSL2h0bWw0Ij53d3cudzMub3JnPC9hPjwvbGk+PGxpPjxhIGhyZWY9Imh0dHBzOi8vbWFpbC5leGFtcGxlLmNvbS91bnN1YiI+bWFpbC5leGFtcGxlLmNvbTwvYT48L2xpPjxsaT48YSBocmVmPSJodHRwczovL25ld3MuZXhhbXBsZS5jb20vZCI+bmV3cy5leGFtcGxlLmNvbTwvYT48L2xpPjxsaT48YSBocmVmPSJodHRwczovL25ld3MuZXhhbXBsZS5jb20vZSI+bmV3cy5leGFtcGxlLmNvbTwvYT48L2xpPjwvdWw+PC9ib2R5PjwvaHRtbD4K"
     },
     "observables": [
-      {
-        "detections": [],
-        "directives": [
-          "original_email"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822",
-            "yara_meta": [
-              "type=email"
-            ]
-          }
-        ],
-        "size": 1558,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "71c2b71030bea5a106315fb1a75f56241b967e7b4ab330f8a9e8e6f3d8dab17d"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "support@example.com|bob@example.net"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "tracked"
-        ],
-        "paths": [],
-        "tags": [],
-        "type": "message_id",
-        "value": "<url_newsletter@example.com>"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 1249,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "372f9639c2510d2c31cff9261e611aa57f139546a7e9c7f1cd923d9edf07cf87"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "support@example.com"
-      },
       {
         "detections": [],
         "directives": [
@@ -584,6 +519,71 @@
       {
         "detections": [],
         "directives": [
+          "tracked"
+        ],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<url_newsletter@example.com>"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "News"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "support@example.com"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "original_email"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822",
+            "yara_meta": [
+              "type=email"
+            ]
+          }
+        ],
+        "size": 1558,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "71c2b71030bea5a106315fb1a75f56241b967e7b4ab330f8a9e8e6f3d8dab17d"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
+          }
+        ],
+        "size": 1249,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "372f9639c2510d2c31cff9261e611aa57f139546a7e9c7f1cd923d9edf07cf87"
+      },
+      {
+        "detections": [],
+        "directives": [
           "extract_urls",
           "preview"
         ],
@@ -603,22 +603,6 @@
       {
         "detections": [],
         "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_to",
-        "value": "bob@example.net"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_subject",
-        "value": "News"
-      },
-      {
-        "detections": [],
-        "directives": [],
         "paths": [
           {
             "path": "email.rfc822.headers",
@@ -634,29 +618,66 @@
         ],
         "type": "file",
         "value": "7a420e387e922bf0dbc9557980bc942f06f85de1576ab535789d12a80649daa3"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_conversation",
+        "value": "support@example.com|bob@example.net"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_to",
+        "value": "bob@example.net"
       }
     ],
     "results": [
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/html",
+          "type": "HTML document, ASCII text, with very long lines (959)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 0,
+        "summary": "File Type Analysis: HTML document, ASCII text, with very long lines (959) (text/html)",
+        "tags": []
+      },
       {
         "added": [],
         "class": "MailboxEmailAnalysis",
         "details": {},
         "detections": [],
         "module": "mailbox_email_analyzer",
-        "observable": 0,
+        "observable": 4,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 4
+            "observable": 3
           },
           {
-            "observable": 7
-          },
-          {
-            "observable": 1
+            "observable": 9
           },
           {
             "observable": 8
@@ -665,19 +686,22 @@
             "observable": 2
           },
           {
+            "observable": 1
+          },
+          {
             "observable": 6,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 5,
+            "observable": 0,
             "path": "email.rfc822.unknown_text_html_000.html"
           },
           {
-            "observable": 9,
+            "observable": 7,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 3,
+            "observable": 5,
             "path": "email.rfc822.combined"
           }
         ],
@@ -749,7 +773,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:12:58.042549 +0000",
+              "date": "2026-12-08 02:23:11.032636 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -820,7 +844,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 0,
+        "observable": 4,
         "summary": "Email Analysis: From Support <support@example.com> To bob@example.net Subject News",
         "tags": []
       },
@@ -844,7 +868,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 0,
+        "observable": 4,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -868,32 +892,8 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 3,
-        "summary": "File Type Analysis: news or mail, ASCII text, with very long lines (959) (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/html",
-          "type": "HTML document, ASCII text, with very long lines (959)"
-        },
-        "detections": [],
-        "module": "file_type",
         "observable": 5,
-        "summary": "File Type Analysis: HTML document, ASCII text, with very long lines (959) (text/html)",
+        "summary": "File Type Analysis: news or mail, ASCII text, with very long lines (959) (message/rfc822) (email)",
         "tags": []
       },
       {
@@ -940,7 +940,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 9,
+        "observable": 7,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       }

@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -12,8 +12,8 @@
           "ExifTool:ExifToolVersion": 13.25,
           "ExifTool:Warning": "Invalid xref table",
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:35:00+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:35:00+00:00",
+          "File:FileAccessDate": "2026:12:08 02:46:25+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:46:25+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "broken_no_xref.pdf",
           "File:FilePermissions": 100644,
@@ -52,7 +52,7 @@
           "size": 682,
           "tags": [],
           "type": "file",
-          "value": "d209b84b391df37ae0f816425c27920a0aab646f5d22bdb587359fb62939c03c",
+          "value": "16ce073cc528d95ef2b760110431e1e77561427d70ccb300956ad834691818f4",
           "yara_meta": [
             "type=metadata.exif"
           ]

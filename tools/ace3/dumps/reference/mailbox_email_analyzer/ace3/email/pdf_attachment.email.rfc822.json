@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer"
@@ -539,7 +539,7 @@
             "cc": [],
             "compauth_reason": "201",
             "compauth_result": "softpass",
-            "date": "2026-11-27 03:04:31.689187 +0000",
+            "date": "2026-12-08 02:14:09.526700 +0000",
             "dkim_result": "fail",
             "dmarc_result": "fail",
             "env_mail_from": "unixfreak0037@gmail.com",
@@ -1443,7 +1443,7 @@
           "cc": [],
           "compauth_reason": "201",
           "compauth_result": "softpass",
-          "date": "2026-11-27 03:04:31.689187 +0000",
+          "date": "2026-12-08 02:14:09.526700 +0000",
           "dkim_result": "fail",
           "dmarc_result": "fail",
           "env_mail_from": "unixfreak0037@gmail.com",
@@ -1543,17 +1543,17 @@
         {
           "content_type": "text/plain",
           "role": "body",
-          "uuid": "c80effd2-97bb-4c07-85b9-d7e2c643158a"
+          "uuid": "e001bafd-0e85-4145-9a37-2c34d1603e01"
         },
         {
           "content_type": "text/html",
           "role": "body",
-          "uuid": "b3470d8a-7348-41b3-ae3b-f4a17291e007"
+          "uuid": "ec67552d-d498-41d3-96c3-85826e76f6da"
         },
         {
           "content_type": "application/pdf",
           "role": "attachment",
-          "uuid": "3e31cad3-7f43-4a1a-8c00-a7c448c94abe"
+          "uuid": "188ff296-871f-48c4-a121-27eaae059265"
         }
       ]
     }
@@ -1565,44 +1565,6 @@
       "bb09ae7a1d502a5d610a97f4b6a93488f7d21836d9784941623e481037d89cff": "KioqVGhpcyBpcyBhbiBleHRlcm5hbCBlbWFpbCBtZXNzYWdlLiBDb25maXJtIHRoZSBzZW5kZXIgYmVmb3JlIG9wZW5pbmcgYXR0YWNobWVudHMgb3IgY2xpY2tpbmcgbGlua3MuIEF2b2lkIGNvbnRlbnQgdGhhdCBsb29rcyBzdXNwaWNpb3VzLioqKgpfX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fXwoxNTEuMjM2LjI0LjQ5CgotLQpKb2huIFcuIERhdmlzb24KdW5peGZyZWFrMDAzN0BnbWFpbC5jb208bWFpbHRvOnVuaXhmcmVhazAwMzdAZ21haWwuY29tPgo="
     },
     "observables": [
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "unixfreak0037@gmail.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_dkim_signing_domain",
-        "value": "gmail.com"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "spectre.pdf",
-            "yara_meta": [
-              "type=document.pdf",
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 131872,
-        "tags": [
-          "pdf"
-        ],
-        "type": "file",
-        "value": "d1a3c8c49faea6321bd01e706e0957012c18a94e1a187f1a5477c0e82270dc51"
-      },
       {
         "detections": [],
         "directives": [
@@ -1629,43 +1591,30 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_first_hop_ip",
-        "value": "207.211.31.120"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
         "type": "email_subject",
         "value": "canary #1"
       },
       {
         "detections": [],
-        "directives": [],
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
         "paths": [
           {
-            "path": "email.rfc822.combined",
+            "path": "spectre.pdf",
             "yara_meta": [
-              "type=email",
-              "type=email.combined"
+              "type=document.pdf",
+              "type=email.attachment"
             ]
           }
         ],
-        "size": 69479,
+        "size": 131872,
         "tags": [
-          "email"
+          "pdf"
         ],
         "type": "file",
-        "value": "386dc4c2ef2b5f3fc8302e5ccb1d74d64d4c54fcea574d5cf690908d18de387a"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_return_path",
-        "value": "unixfreak0037@gmail.com"
+        "value": "d1a3c8c49faea6321bd01e706e0957012c18a94e1a187f1a5477c0e82270dc51"
       },
       {
         "detections": [],
@@ -1688,23 +1637,35 @@
       },
       {
         "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822.unknown_text_html_000.html",
-            "yara_meta": [
-              "type=document.html",
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 1042,
+        "directives": [],
+        "paths": [],
         "tags": [],
-        "type": "file",
-        "value": "b1e1cb135a54b1fdf13f1a49176cacad276b8916eb11541a41a5a85cb2655c3f"
+        "type": "email_from",
+        "value": "unixfreak0037@gmail.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_first_hop_helo",
+        "value": "us-smtp-1.mimecast.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_envelope_rcpt_to",
+        "value": "jwdavison@company.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_dkim_signing_domain",
+        "value": "gmail.com"
       },
       {
         "detections": [],
@@ -1719,8 +1680,34 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_first_hop_helo",
-        "value": "us-smtp-1.mimecast.com"
+        "type": "email_first_hop_ip",
+        "value": "207.211.31.120"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_to",
+        "value": "jwdavison@company.com"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "tracked"
+        ],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<CANTOGZuWahvYOEr0NwPELF5ASriGNWjfVsWhMSE_ekiSVw1RbA@mail.gmail.com>"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_return_path",
+        "value": "unixfreak0037@gmail.com"
       },
       {
         "detections": [],
@@ -1744,103 +1731,92 @@
       {
         "detections": [],
         "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_to",
-        "value": "jwdavison@company.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_envelope_rcpt_to",
-        "value": "jwdavison@company.com"
+        "paths": [
+          {
+            "path": "email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
+          }
+        ],
+        "size": 69479,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "386dc4c2ef2b5f3fc8302e5ccb1d74d64d4c54fcea574d5cf690908d18de387a"
       },
       {
         "detections": [],
         "directives": [
-          "tracked"
+          "extract_urls",
+          "render"
         ],
-        "paths": [],
+        "paths": [
+          {
+            "path": "email.rfc822.unknown_text_html_000.html",
+            "yara_meta": [
+              "type=document.html",
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 1042,
         "tags": [],
-        "type": "message_id",
-        "value": "<CANTOGZuWahvYOEr0NwPELF5ASriGNWjfVsWhMSE_ekiSVw1RbA@mail.gmail.com>"
+        "type": "file",
+        "value": "b1e1cb135a54b1fdf13f1a49176cacad276b8916eb11541a41a5a85cb2655c3f"
       }
     ],
     "results": [
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": true,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/pdf",
-          "type": "PDF document, version 1.5"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 2,
-        "summary": "File Type Analysis: PDF document, version 1.5 (application/pdf) (pdf document)",
-        "tags": []
-      },
       {
         "added": [],
         "class": "MailboxEmailAnalysis",
         "details": {},
         "detections": [],
         "module": "mailbox_email_analyzer",
-        "observable": 3,
+        "observable": 0,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 0
+            "observable": 4
           },
           {
-            "observable": 14
+            "observable": 6
+          },
+          {
+            "observable": 8
           },
           {
             "observable": 10
           },
           {
-            "observable": 13
-          },
-          {
-            "observable": 5
-          },
-          {
-            "observable": 15
-          },
-          {
-            "observable": 7
-          },
-          {
-            "observable": 4
+            "observable": 1
           },
           {
             "observable": 11
           },
           {
-            "observable": 1
+            "observable": 12
           },
           {
-            "observable": 12,
+            "observable": 9
+          },
+          {
+            "observable": 5
+          },
+          {
+            "observable": 7
+          },
+          {
+            "observable": 13,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 9,
+            "observable": 15,
             "path": "email.rfc822.unknown_text_html_000.html"
           },
           {
@@ -1848,11 +1824,11 @@
             "path": "spectre.pdf"
           },
           {
-            "observable": 8,
+            "observable": 3,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 6,
+            "observable": 14,
             "path": "email.rfc822.combined"
           }
         ],
@@ -2379,7 +2355,7 @@
               "cc": [],
               "compauth_reason": "201",
               "compauth_result": "softpass",
-              "date": "2026-11-27 03:04:31.689187 +0000",
+              "date": "2026-12-08 02:14:09.526700 +0000",
               "dkim_result": "fail",
               "dmarc_result": "fail",
               "env_mail_from": "unixfreak0037@gmail.com",
@@ -2495,7 +2471,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 3,
+        "observable": 0,
         "summary": "Email Analysis: From John Davison <unixfreak0037@gmail.com> To jwdavison@company.com Subject canary #1",
         "tags": []
       },
@@ -2519,7 +2495,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 3,
+        "observable": 0,
         "summary": "File Type Analysis: SMTP mail, ASCII text, with very long lines (948) (message/rfc822) (email)",
         "tags": []
       },
@@ -2527,24 +2503,24 @@
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
-          "is_email_file": true,
+          "is_email_file": false,
           "is_jar_file": false,
           "is_lnk_file": false,
           "is_office_document": false,
           "is_office_ext": false,
           "is_ole_file": false,
-          "is_pdf_file": false,
+          "is_pdf_file": true,
           "is_pe_file": false,
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "RFC 822 mail, ASCII text, with very long lines (981)"
+          "mime": "application/pdf",
+          "type": "PDF document, version 1.5"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 6,
-        "summary": "File Type Analysis: RFC 822 mail, ASCII text, with very long lines (981) (message/rfc822) (email)",
+        "observable": 2,
+        "summary": "File Type Analysis: PDF document, version 1.5 (application/pdf) (pdf document)",
         "tags": []
       },
       {
@@ -2567,7 +2543,55 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 8,
+        "observable": 3,
+        "summary": "File Type Analysis: RFC 822 mail, ASCII text, with very long lines (981) (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 13,
+        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "RFC 822 mail, ASCII text, with very long lines (981)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 14,
         "summary": "File Type Analysis: RFC 822 mail, ASCII text, with very long lines (981) (message/rfc822) (email)",
         "tags": []
       },
@@ -2591,32 +2615,8 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 9,
+        "observable": 15,
         "summary": "File Type Analysis: HTML document, ASCII text, with very long lines (461) (text/html)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 12,
-        "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       }
     ]

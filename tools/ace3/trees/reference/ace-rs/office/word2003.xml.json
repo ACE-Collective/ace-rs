@@ -152,9 +152,9 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files/word2003.xml.xml/word",
-              "File:FileAccessDate": "2026:11:26 23:42:27+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:42:27+00:00",
-              "File:FileModifyDate": "2026:11:26 23:42:27+00:00",
+              "File:FileAccessDate": "2026:12:08 00:42:52+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:42:52+00:00",
+              "File:FileModifyDate": "2026:12:08 00:42:52+00:00",
               "File:FileName": "vbaProject.bin",
               "File:FilePermissions": 100664,
               "File:FileSize": 23552,
@@ -303,39 +303,6 @@
           "details": {
             "urls": [],
             "urls_grouped_by_domain": {}
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:3951d86ce6d6e14af7d168381e91848510094f94a2449920797dcc67de364a4e": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "word2003.xml.xml/word/vbaProject.bin.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:170b804293599496c29d816cfe408adc5a99e767eb930b0c0cf9e7db62436abe": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
           },
           "summary": null,
           "tags": {}
@@ -576,6 +543,39 @@
           "details": {
             "urls": [],
             "urls_grouped_by_domain": {}
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:9296c8f524678782072ab5c542e1c33170d81325a2cc0379cbe3cc6845421cc3": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "word2003.xml.xml/word/vbaProject.bin.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:170b804293599496c29d816cfe408adc5a99e767eb930b0c0cf9e7db62436abe": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
           },
           "summary": null,
           "tags": {}

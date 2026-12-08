@@ -1,6 +1,39 @@
 {
   "form": 1,
   "observables": {
+    "file:0f777cbb2a01fed06eae41f4849feff0ff22aa494d852048faab800153256a9c": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "parser_huge_object_number.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:ad01272032f04a7b45e49b52532c63c25687b9cde1d9de6dbe072cfbe6027ba4": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:27e67016ebee62117a7ed3e02873f3f38d2c419246ea2a76e3e1dd92be640e8d": {
       "detections": {},
       "directives": {
@@ -61,137 +94,7 @@
       },
       "tags": {}
     },
-    "file:ad01272032f04a7b45e49b52532c63c25687b9cde1d9de6dbe072cfbe6027ba4": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {},
-      "paths": {
-        "parser_huge_object_number.pdf": {
-          "type=document.pdf": true,
-          "type=email.attachment": true
-        }
-      },
-      "relationships": {},
-      "results": {
-        "exif": {
-          "details": {
-            "exifdata": {
-              "ExifTool:ExifToolVersion": 13.25,
-              "ExifTool:Warning": "Invalid xref table",
-              "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:10:21+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:10:21+00:00",
-              "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
-              "File:FileName": "parser_huge_object_number.pdf",
-              "File:FilePermissions": 100644,
-              "File:FileSize": 4328,
-              "File:FileType": "PDF",
-              "File:FileTypeExtension": "PDF",
-              "File:MIMEType": "application/pdf",
-              "PDF:Linearized": false,
-              "PDF:PDFVersion": 1.7,
-              "SourceFile": "<root>/files/parser_huge_object_number.pdf"
-            },
-            "output_dir": "<root>/files/parser_huge_object_number.pdf.exif"
-          },
-          "summary": "Exiftool Analysis: PDFVersion=1.7, Linearized=False",
-          "tags": {}
-        },
-        "file_hash_analyzer": {
-          "details": {
-            "md5": "cdbe324a36a6b6eae5fa0321fde70f5c",
-            "sha1": "9acd966bcde0e72e2bf83a94cbc25836c20e0f96",
-            "sha256": "ad01272032f04a7b45e49b52532c63c25687b9cde1d9de6dbe072cfbe6027ba4"
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": true,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "application/pdf",
-            "type": "PDF document, version 1.7"
-          },
-          "summary": "File Type Analysis: PDF document, version 1.7 (application/pdf) (pdf document)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "pdf_analyzer": {
-          "details": {},
-          "summary": null,
-          "tags": {}
-        },
-        "pdftotext": {
-          "details": {
-            "output_path": null,
-            "stderr": "Syntax Error: Couldn't find trailer dictionary\nSyntax Error: Couldn't find trailer dictionary\nSyntax Error: Couldn't read xref table\n",
-            "stdout": ""
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {
-        "pdf": true
-      }
-    },
-    "file:df8817b88fcd8bdefaaf9d77ba2b9131b9d2c8a8a81734514f19b66737684bbd": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "parser_huge_object_number.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:ad01272032f04a7b45e49b52532c63c25687b9cde1d9de6dbe072cfbe6027ba4": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:e0a46dae7cb6c5baf14d4bd4d87b4d245ddc82456f6258e58710f535a6774c8d": {
+    "file:50d2c810435ebeb495b0704fd8f7612ec6ce5d21e24084ae725c043db4fbe631": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -273,6 +176,103 @@
         "pdf": true
       }
     },
+    "file:ad01272032f04a7b45e49b52532c63c25687b9cde1d9de6dbe072cfbe6027ba4": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {},
+      "paths": {
+        "parser_huge_object_number.pdf": {
+          "type=document.pdf": true,
+          "type=email.attachment": true
+        }
+      },
+      "relationships": {},
+      "results": {
+        "exif": {
+          "details": {
+            "exifdata": {
+              "ExifTool:ExifToolVersion": 13.25,
+              "ExifTool:Warning": "Invalid xref table",
+              "File:Directory": "<root>/files",
+              "File:FileAccessDate": "2026:12:08 01:11:48+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:11:48+00:00",
+              "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
+              "File:FileName": "parser_huge_object_number.pdf",
+              "File:FilePermissions": 100644,
+              "File:FileSize": 4328,
+              "File:FileType": "PDF",
+              "File:FileTypeExtension": "PDF",
+              "File:MIMEType": "application/pdf",
+              "PDF:Linearized": false,
+              "PDF:PDFVersion": 1.7,
+              "SourceFile": "<root>/files/parser_huge_object_number.pdf"
+            },
+            "output_dir": "<root>/files/parser_huge_object_number.pdf.exif"
+          },
+          "summary": "Exiftool Analysis: PDFVersion=1.7, Linearized=False",
+          "tags": {}
+        },
+        "file_hash_analyzer": {
+          "details": {
+            "md5": "cdbe324a36a6b6eae5fa0321fde70f5c",
+            "sha1": "9acd966bcde0e72e2bf83a94cbc25836c20e0f96",
+            "sha256": "ad01272032f04a7b45e49b52532c63c25687b9cde1d9de6dbe072cfbe6027ba4"
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": true,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "application/pdf",
+            "type": "PDF document, version 1.7"
+          },
+          "summary": "File Type Analysis: PDF document, version 1.7 (application/pdf) (pdf document)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "pdf_analyzer": {
+          "details": {},
+          "summary": null,
+          "tags": {}
+        },
+        "pdftotext": {
+          "details": {
+            "output_path": null,
+            "stderr": "Syntax Error: Couldn't find trailer dictionary\nSyntax Error: Couldn't find trailer dictionary\nSyntax Error: Couldn't read xref table\n",
+            "stdout": ""
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {
+        "pdf": true
+      }
+    },
     "file:ef6cbd2161eaea7943ce8693b9824d23d1793ffb1c0fca05b600d3899b44c977": {
       "detections": {},
       "directives": {},
@@ -284,9 +284,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:e0a46dae7cb6c5baf14d4bd4d87b4d245ddc82456f6258e58710f535a6774c8d",
+      "redirection": "file:50d2c810435ebeb495b0704fd8f7612ec6ce5d21e24084ae725c043db4fbe631",
       "relationships": {
-        "extracted_from file:e0a46dae7cb6c5baf14d4bd4d87b4d245ddc82456f6258e58710f535a6774c8d": true
+        "extracted_from file:50d2c810435ebeb495b0704fd8f7612ec6ce5d21e24084ae725c043db4fbe631": true
       },
       "results": {
         "file_type": {

@@ -380,39 +380,6 @@
         "macro": true
       }
     },
-    "file:1465b983d7c7c8e98ff0adb6375bdd1a39a6c415b9979953bf2d008e24fca0f2": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "invoice.docm.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:af5cf1c2683de873f126b0dddc8756c964bb692f63a10c5fdb2cfa486b42184f": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:151155f82d0fea3dede02224ed7a4c1da00f5a1689521263a068024e116c9e12": {
       "detections": {},
       "directives": {},
@@ -707,8 +674,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files/invoice.docm.decrypted.extracted/word",
-              "File:FileAccessDate": "2026:11:26 23:16:27+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:16:27+00:00",
+              "File:FileAccessDate": "2026:12:08 00:16:21+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:16:21+00:00",
               "File:FileModifyDate": "1980:01:01 00:00:00+00:00",
               "File:FileName": "vbaProject.bin",
               "File:FilePermissions": 100664,
@@ -1179,39 +1146,6 @@
       },
       "tags": {}
     },
-    "file:334877794b655482d961b9ed3eedd4181e8b8b279209522dd3c1a547e453aa87": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "invoice.docm.decrypted.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:45cca7fd63944ca6b6ea4e4669078cf3520b3896956c183c9bfd0fb3d0bfaf4f": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:45cca7fd63944ca6b6ea4e4669078cf3520b3896956c183c9bfd0fb3d0bfaf4f": {
       "detections": {
         "An email from a new sender contained a macro.": [
@@ -1270,9 +1204,9 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:16:25+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:16:25+00:00",
-              "File:FileModifyDate": "2026:11:26 23:16:25+00:00",
+              "File:FileAccessDate": "2026:12:08 00:16:20+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:16:20+00:00",
+              "File:FileModifyDate": "2026:12:08 00:16:20+00:00",
               "File:FileName": "invoice.docm.decrypted",
               "File:FilePermissions": 100666,
               "File:FileSize": 73622,
@@ -1458,6 +1392,39 @@
       },
       "tags": {}
     },
+    "file:49bc3e0b3867aa66ac1890e627ae1677383e6863ec3a8b9617b52b7c41ab2da0": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "invoice.docm.decrypted.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:45cca7fd63944ca6b6ea4e4669078cf3520b3896956c183c9bfd0fb3d0bfaf4f": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:5f6215a036890aff7ce33ebbda20fc8beb7ca7d1d1ebd71364750df0ab3ba5f9": {
       "detections": {},
       "directives": {
@@ -1514,6 +1481,39 @@
       "tags": {
         "macro": true
       }
+    },
+    "file:60767bb9eec7ef648cb345b6ba01f8abdba6e5551f88f5c051e2889c76107ab6": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "invoice.docm.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:af5cf1c2683de873f126b0dddc8756c964bb692f63a10c5fdb2cfa486b42184f": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
     },
     "file:60c1d967211ba1cd3b5037229071d06dc0af006188b6fa54578f54df6299d5ca": {
       "detections": {},
@@ -2294,9 +2294,9 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:16:24+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:16:24+00:00",
-              "File:FileModifyDate": "2026:11:26 23:16:24+00:00",
+              "File:FileAccessDate": "2026:12:08 00:16:19+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:16:19+00:00",
+              "File:FileModifyDate": "2026:12:08 00:16:19+00:00",
               "File:FileName": "invoice.docm",
               "File:FilePermissions": 100664,
               "File:FileSize": 78336,
@@ -2797,7 +2797,7 @@
       },
       "tags": {}
     },
-    "file:d52881d4d25499ac3b278a70cd733f334f34c41654e45717f4c8db8bf40048e2": {
+    "file:d7ee4e69b2bfef0c321575cdaf61bfbea8fec96d5e4a985c3fdbeb14ff07bed7": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

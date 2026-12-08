@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer",
@@ -62,7 +62,7 @@
               ],
               []
             ],
-            "observable_uuid": "3c6f1124-b0c5-4912-8f88-2d3512f56b06",
+            "observable_uuid": "755c1135-d344-4a3a-87a5-a07dfc5a01fe",
             "reasons": [
               "found in the email body",
               "clickable link with text 'View statement'",
@@ -86,7 +86,7 @@
               ],
               []
             ],
-            "observable_uuid": "bd327043-fa76-4587-aec6-33c038e31566",
+            "observable_uuid": "77530c35-de24-4d7e-b693-1f36516e5b9e",
             "reasons": [
               "found in attachment statement.pdf",
               "clickable link in a PDF with text 'View invoice online'",
@@ -110,7 +110,7 @@
               ],
               []
             ],
-            "observable_uuid": "eee50db4-061b-4f72-8aa2-796a4533d55d",
+            "observable_uuid": "7ea78260-fff8-4586-bd18-ea785d76e702",
             "reasons": [
               "found in attachment statement.pdf",
               "clickable link in a PDF with text 'View invoice online'",
@@ -134,7 +134,7 @@
               ],
               []
             ],
-            "observable_uuid": "a3d30960-bb6b-4e62-922b-63724e983b84",
+            "observable_uuid": "d6107aef-c83e-4040-9041-87c494701b64",
             "reasons": [
               "found in attachment statement.pdf",
               "clickable link in a PDF with text 'Pay now'",
@@ -155,7 +155,7 @@
               ],
               []
             ],
-            "observable_uuid": "97357bef-cba3-4794-99a3-1d14f4df9890",
+            "observable_uuid": "6be885ef-22d1-483b-beb7-e3583e57a18d",
             "reasons": [
               "found in attachment statement.pdf",
               "clickable link in a PDF"
@@ -178,7 +178,7 @@
             ],
             []
           ],
-          "observable_uuid": "3c6f1124-b0c5-4912-8f88-2d3512f56b06",
+          "observable_uuid": "755c1135-d344-4a3a-87a5-a07dfc5a01fe",
           "reasons": [
             "found in the email body",
             "clickable link with text 'View statement'",
@@ -275,7 +275,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:11:34.064661 +0000",
+            "date": "2026-12-08 02:21:35.873999 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -608,8 +608,316 @@
         "directives": [],
         "paths": [],
         "tags": [],
+        "type": "email_conversation",
+        "value": "sam@partner-example.org|pat@corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "statement.pdf.annotation_uris.txt",
+            "yara_meta": [
+              "type=document.pdf.annotation_uris"
+            ]
+          }
+        ],
+        "size": 225,
+        "tags": [],
+        "type": "file",
+        "value": "a3cf1ac2cd63f1f34bc56e6cf056623f40ff0b4806ff11b0adf057568ee2cef0"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/beside"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/indirect"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://example.com/indirect"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/invoice"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "preview"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822.unknown_text_plain_000.txt",
+            "yara_meta": [
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 19,
+        "tags": [],
+        "type": "file",
+        "value": "c1c97de8022f1e664982378daa9e238e16cb9e15ce3197a72f21572c0640b484"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "fqdn",
+        "value": "corp.example"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "sha256",
+        "value": "a3cf1ac2cd63f1f34bc56e6cf056623f40ff0b4806ff11b0adf057568ee2cef0"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822",
+            "yara_meta": [
+              "type=email"
+            ]
+          }
+        ],
+        "size": 3149,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "b729cd18a75c2391979cbc42c6c022055f571b6b6f38822f4ae9624c87404324"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_return_path",
+        "value": "sam@partner-example.org"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://example.com/nothing"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "md5",
+        "value": "98fe6dfb5db7fa829c8d0fa2015de563"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "statement.pdf.gs.pdf",
+            "yara_meta": [
+              "type=document.pdf",
+              "type=document.pdf.rendered"
+            ]
+          }
+        ],
+        "size": 2915,
+        "tags": [
+          "pdf"
+        ],
+        "type": "file",
+        "value": "98f18833dfeb13a8b13bc4880dcb558950143843133a42f0c430702b57f668ea"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "crawl"
+        ],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://statements.lure-example.net/view"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://example.com/invoice"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "statement.pdf.pdfparser",
+            "yara_meta": [
+              "type=document.pdf.object"
+            ]
+          }
+        ],
+        "size": 4660,
+        "tags": [],
+        "type": "file",
+        "value": "9d277703ef093473cef295bf14eb10ed0382221b9c013e05ca44e5440d4f5495"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://example.com/beside"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "sha256",
+        "value": "01e2615137d01798b77f09cde95520e164affeb7c4e69c48521ad77cf0531ed1"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "md5",
+        "value": "770da660a07d3bbd510179c5f5f3711f"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [
+          "domain_in_url"
+        ],
+        "type": "fqdn",
+        "value": "example.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "sam@partner-example.org"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
+        "paths": [
+          {
+            "path": "statement.pdf",
+            "yara_meta": [
+              "type=document.pdf",
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 1455,
+        "tags": [
+          "pdf"
+        ],
+        "type": "file",
+        "value": "01e2615137d01798b77f09cde95520e164affeb7c4e69c48521ad77cf0531ed1"
+      },
+      {
+        "detections": [],
+        "directives": [
+          "extract_urls",
+          "render"
+        ],
+        "paths": [
+          {
+            "path": "email.rfc822.unknown_text_html_000.html",
+            "yara_meta": [
+              "type=document.html",
+              "type=email.attachment"
+            ]
+          }
+        ],
+        "size": 289,
+        "tags": [],
+        "type": "file",
+        "value": "2126fdc6d85744971ca60d5319485f68ff5c63cc621c886d7d8079b1fdfba6aa"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
         "type": "fqdn",
         "value": "partner-example.org"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/contents"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<lure_pdf_banner@partner-example.org>"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/view"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/nothing"
       },
       {
         "detections": [],
@@ -636,88 +944,7 @@
         "paths": [],
         "tags": [],
         "type": "url",
-        "value": "https://example.com/indirect"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/beside"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_return_path",
-        "value": "sam@partner-example.org"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "crawl"
-        ],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://statements.lure-example.net/view"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/invoice"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_subject",
-        "value": "Statement"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [
-          "domain_in_url"
-        ],
-        "type": "fqdn",
-        "value": "statements.lure-example.net"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "sam@partner-example.org"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "statement.pdf.gs.pdf",
-            "yara_meta": [
-              "type=document.pdf",
-              "type=document.pdf.rendered"
-            ]
-          }
-        ],
-        "size": 2914,
-        "tags": [
-          "pdf"
-        ],
-        "type": "file",
-        "value": "ff5a8ee5379a4125785181a798a947e0b37a23b824e63104354a77479dfa10da"
+        "value": "https://example.com/contents"
       },
       {
         "detections": [],
@@ -726,251 +953,6 @@
         "tags": [],
         "type": "email_to",
         "value": "pat@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "message_id",
-        "value": "<lure_pdf_banner@partner-example.org>"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/indirect"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "md5",
-        "value": "770da660a07d3bbd510179c5f5f3711f"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "statement.pdf.annotation_uris.txt",
-            "yara_meta": [
-              "type=document.pdf.annotation_uris"
-            ]
-          }
-        ],
-        "size": 225,
-        "tags": [],
-        "type": "file",
-        "value": "a3cf1ac2cd63f1f34bc56e6cf056623f40ff0b4806ff11b0adf057568ee2cef0"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://example.com/nothing"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://example.com/contents"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "fqdn",
-        "value": "corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "sha256",
-        "value": "a3cf1ac2cd63f1f34bc56e6cf056623f40ff0b4806ff11b0adf057568ee2cef0"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/nothing"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/contents"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls"
-        ],
-        "paths": [
-          {
-            "path": "statement.pdf.pdfparser",
-            "yara_meta": [
-              "type=document.pdf.object"
-            ]
-          }
-        ],
-        "size": 4660,
-        "tags": [],
-        "type": "file",
-        "value": "9d277703ef093473cef295bf14eb10ed0382221b9c013e05ca44e5440d4f5495"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://example.com/invoice"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822",
-            "yara_meta": [
-              "type=email"
-            ]
-          }
-        ],
-        "size": 3149,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "b729cd18a75c2391979cbc42c6c022055f571b6b6f38822f4ae9624c87404324"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822.unknown_text_html_000.html",
-            "yara_meta": [
-              "type=document.html",
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 289,
-        "tags": [],
-        "type": "file",
-        "value": "2126fdc6d85744971ca60d5319485f68ff5c63cc621c886d7d8079b1fdfba6aa"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [
-          "domain_in_url"
-        ],
-        "type": "fqdn",
-        "value": "example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/view"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "sha256",
-        "value": "01e2615137d01798b77f09cde95520e164affeb7c4e69c48521ad77cf0531ed1"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "render"
-        ],
-        "paths": [
-          {
-            "path": "statement.pdf",
-            "yara_meta": [
-              "type=document.pdf",
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 1455,
-        "tags": [
-          "pdf"
-        ],
-        "type": "file",
-        "value": "01e2615137d01798b77f09cde95520e164affeb7c4e69c48521ad77cf0531ed1"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "url",
-        "value": "https://example.com/beside"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "md5",
-        "value": "98fe6dfb5db7fa829c8d0fa2015de563"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_conversation",
-        "value": "sam@partner-example.org|pat@corp.example"
-      },
-      {
-        "detections": [],
-        "directives": [
-          "extract_urls",
-          "preview"
-        ],
-        "paths": [
-          {
-            "path": "email.rfc822.unknown_text_plain_000.txt",
-            "yara_meta": [
-              "type=email.attachment"
-            ]
-          }
-        ],
-        "size": 19,
-        "tags": [],
-        "type": "file",
-        "value": "c1c97de8022f1e664982378daa9e238e16cb9e15ce3197a72f21572c0640b484"
       },
       {
         "detections": [],
@@ -990,6 +972,24 @@
         ],
         "type": "file",
         "value": "9d4f77898685a3d9594308af200180eee1308ba08443171338a58a81d1efe416"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [
+          "domain_in_url"
+        ],
+        "type": "fqdn",
+        "value": "statements.lure-example.net"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "Statement"
       }
     ],
     "results": [
@@ -997,7 +997,7 @@
         "added": [],
         "class": "FileTypeAnalysis",
         "details": {
-          "is_email_file": true,
+          "is_email_file": false,
           "is_jar_file": false,
           "is_lnk_file": false,
           "is_office_document": false,
@@ -1008,29 +1008,32 @@
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
+          "mime": "text/plain",
+          "type": "ASCII text"
         },
         "detections": [],
         "module": "file_type",
         "observable": 1,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       },
       {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
+        "added": [
+          {
+            "observable": 12
+          },
+          {
+            "observable": 8
+          }
+        ],
+        "class": "FileHashAnalysis",
         "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
+          "md5": "98fe6dfb5db7fa829c8d0fa2015de563",
+          "sha1": "5700ceec8254f5dcd1b243de4f62df0483921066",
+          "sha256": "a3cf1ac2cd63f1f34bc56e6cf056623f40ff0b4806ff11b0adf057568ee2cef0"
         },
         "detections": [],
-        "module": "html_js_extraction",
+        "module": "file_hash_analyzer",
         "observable": 1,
         "summary": null,
         "tags": []
@@ -1038,10 +1041,53 @@
       {
         "added": [
           {
-            "observable": 26
+            "observable": 4
           },
           {
-            "observable": 13
+            "observable": 30
+          },
+          {
+            "observable": 11
+          },
+          {
+            "observable": 15
+          },
+          {
+            "observable": 17
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://example.com/indirect",
+            "https://example.com/contents",
+            "https://example.com/nothing",
+            "https://example.com/invoice",
+            "https://example.com/beside"
+          ],
+          "urls_grouped_by_domain": {
+            "example.com": [
+              "https://example.com/indirect",
+              "https://example.com/contents",
+              "https://example.com/nothing",
+              "https://example.com/invoice",
+              "https://example.com/beside"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 1,
+        "summary": "URL Extraction Analysis (example.com)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 20
+          },
+          {
+            "observable": 3
           }
         ],
         "class": "ParseURLAnalysis",
@@ -1055,7 +1101,7 @@
         },
         "detections": [],
         "module": "parse_url",
-        "observable": 2,
+        "observable": 4,
         "summary": "URL Parser: scheme=https, netloc=example.com, path=/indirect",
         "tags": []
       },
@@ -1068,179 +1114,8 @@
         },
         "detections": [],
         "module": "protected_url_analyzer",
-        "observable": 2,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 0
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "partner-example.org"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
         "observable": 4,
-        "summary": "Email Address FQDN: partner-example.org",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 8
-          },
-          {
-            "observable": 27
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "statements.lure-example.net",
-          "params": null,
-          "path": "/view",
-          "query": "",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 5,
-        "summary": "URL Parser: scheme=https, netloc=statements.lure-example.net, path=/view",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://statements.lure-example.net/view",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 5,
         "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 0
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "partner-example.org"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 9,
-        "summary": "Email Address FQDN: partner-example.org",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": true,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/pdf",
-          "type": "PDF document, version 1.7, 1 page(s)"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 10,
-        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "PDFLinkTextAnalysis",
-        "details": {
-          "links": [
-            {
-              "line": "View invoice online",
-              "page": 1,
-              "text": "View invoice online",
-              "url": "https://example.com/invoice"
-            },
-            {
-              "line": "View invoice online",
-              "page": 1,
-              "text": null,
-              "url": "https://example.com/beside"
-            },
-            {
-              "line": null,
-              "page": 1,
-              "text": "Pay now",
-              "url": "https://example.com/contents"
-            },
-            {
-              "line": null,
-              "page": 1,
-              "text": null,
-              "url": "https://example.com/nothing"
-            },
-            {
-              "line": "Questions? Contact billing",
-              "page": 1,
-              "text": "Questions?",
-              "url": "https://example.com/invoice"
-            },
-            {
-              "line": "Questions? Contact billing",
-              "page": 1,
-              "text": "Contact billing",
-              "url": "https://example.com/indirect"
-            }
-          ]
-        },
-        "detections": [],
-        "module": "pdf_link_text",
-        "observable": 10,
-        "summary": "PDF Link Text Analysis: 6 links, 5 with text",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 10,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 18
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "corp.example"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 11,
-        "summary": "Email Address FQDN: corp.example",
         "tags": []
       },
       {
@@ -1263,249 +1138,20 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 15,
+        "observable": 6,
         "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       },
       {
-        "added": [
-          {
-            "observable": 31
-          },
-          {
-            "observable": 19
-          }
-        ],
-        "class": "FileHashAnalysis",
-        "details": {
-          "md5": "98fe6dfb5db7fa829c8d0fa2015de563",
-          "sha1": "5700ceec8254f5dcd1b243de4f62df0483921066",
-          "sha256": "a3cf1ac2cd63f1f34bc56e6cf056623f40ff0b4806ff11b0adf057568ee2cef0"
-        },
-        "detections": [],
-        "module": "file_hash_analyzer",
-        "observable": 15,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 2
-          },
-          {
-            "observable": 17
-          },
-          {
-            "observable": 16
-          },
-          {
-            "observable": 23
-          },
-          {
-            "observable": 30
-          }
-        ],
+        "added": [],
         "class": "URLExtractionAnalysis",
         "details": {
-          "urls": [
-            "https://example.com/indirect",
-            "https://example.com/contents",
-            "https://example.com/nothing",
-            "https://example.com/invoice",
-            "https://example.com/beside"
-          ],
-          "urls_grouped_by_domain": {
-            "example.com": [
-              "https://example.com/indirect",
-              "https://example.com/contents",
-              "https://example.com/nothing",
-              "https://example.com/invoice",
-              "https://example.com/beside"
-            ]
-          }
+          "urls": [],
+          "urls_grouped_by_domain": {}
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 15,
-        "summary": "URL Extraction Analysis (example.com)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 26
-          },
-          {
-            "observable": 20
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "example.com",
-          "params": null,
-          "path": "/nothing",
-          "query": "",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 16,
-        "summary": "URL Parser: scheme=https, netloc=example.com, path=/nothing",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://example.com/nothing",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 16,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 26
-          },
-          {
-            "observable": 21
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "example.com",
-          "params": null,
-          "path": "/contents",
-          "query": "",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 17,
-        "summary": "URL Parser: scheme=https, netloc=example.com, path=/contents",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://example.com/contents",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 17,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "application/pdf",
-          "type": "PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text, with very long lines (783)"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 22,
-        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text, with very long lines (783) (application/pdf)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 2
-          },
-          {
-            "observable": 17
-          },
-          {
-            "observable": 16
-          },
-          {
-            "observable": 23
-          },
-          {
-            "observable": 30
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://example.com/indirect",
-            "https://example.com/contents",
-            "https://example.com/nothing",
-            "https://example.com/invoice",
-            "https://example.com/beside"
-          ],
-          "urls_grouped_by_domain": {
-            "example.com": [
-              "https://example.com/indirect",
-              "https://example.com/contents",
-              "https://example.com/nothing",
-              "https://example.com/invoice",
-              "https://example.com/beside"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 22,
-        "summary": "URL Extraction Analysis (example.com)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 26
-          },
-          {
-            "observable": 6
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "example.com",
-          "params": null,
-          "path": "/invoice",
-          "query": "",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 23,
-        "summary": "URL Parser: scheme=https, netloc=example.com, path=/invoice",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://example.com/invoice",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 23,
+        "observable": 6,
         "summary": null,
         "tags": []
       },
@@ -1524,7 +1170,7 @@
                 ],
                 []
               ],
-              "observable_uuid": "3c6f1124-b0c5-4912-8f88-2d3512f56b06",
+              "observable_uuid": "755c1135-d344-4a3a-87a5-a07dfc5a01fe",
               "reasons": [
                 "found in the email body",
                 "clickable link with text 'View statement'",
@@ -1548,7 +1194,7 @@
                 ],
                 []
               ],
-              "observable_uuid": "bd327043-fa76-4587-aec6-33c038e31566",
+              "observable_uuid": "77530c35-de24-4d7e-b693-1f36516e5b9e",
               "reasons": [
                 "found in attachment statement.pdf",
                 "clickable link in a PDF with text 'View invoice online'",
@@ -1572,7 +1218,7 @@
                 ],
                 []
               ],
-              "observable_uuid": "eee50db4-061b-4f72-8aa2-796a4533d55d",
+              "observable_uuid": "7ea78260-fff8-4586-bd18-ea785d76e702",
               "reasons": [
                 "found in attachment statement.pdf",
                 "clickable link in a PDF with text 'View invoice online'",
@@ -1596,7 +1242,7 @@
                 ],
                 []
               ],
-              "observable_uuid": "a3d30960-bb6b-4e62-922b-63724e983b84",
+              "observable_uuid": "d6107aef-c83e-4040-9041-87c494701b64",
               "reasons": [
                 "found in attachment statement.pdf",
                 "clickable link in a PDF with text 'Pay now'",
@@ -1617,7 +1263,7 @@
                 ],
                 []
               ],
-              "observable_uuid": "97357bef-cba3-4794-99a3-1d14f4df9890",
+              "observable_uuid": "6be885ef-22d1-483b-beb7-e3583e57a18d",
               "reasons": [
                 "found in attachment statement.pdf",
                 "clickable link in a PDF"
@@ -1640,7 +1286,7 @@
               ],
               []
             ],
-            "observable_uuid": "3c6f1124-b0c5-4912-8f88-2d3512f56b06",
+            "observable_uuid": "755c1135-d344-4a3a-87a5-a07dfc5a01fe",
             "reasons": [
               "found in the email body",
               "clickable link with text 'View statement'",
@@ -1656,48 +1302,48 @@
         },
         "detections": [],
         "module": "lure_url_analyzer",
-        "observable": 24,
+        "observable": 9,
         "summary": "Lure URL Analysis: https://statements.lure-example.net/view (found in the email body; clickable link with text 'View statement'; call-to-action text (view))",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 9
+            "observable": 21
           },
           {
-            "observable": 11
+            "observable": 31
           },
           {
-            "observable": 32
+            "observable": 0
           },
           {
-            "observable": 7
+            "observable": 34
           },
           {
-            "observable": 12
+            "observable": 26
           },
           {
-            "observable": 4
+            "observable": 10
           },
           {
-            "observable": 33,
+            "observable": 6,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 25,
+            "observable": 23,
             "path": "email.rfc822.unknown_text_html_000.html"
           },
           {
-            "observable": 29,
+            "observable": 22,
             "path": "statement.pdf"
           },
           {
-            "observable": 1,
+            "observable": 29,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 34,
+            "observable": 32,
             "path": "email.rfc822.combined"
           }
         ],
@@ -1777,7 +1423,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:11:34.064661 +0000",
+              "date": "2026-12-08 02:21:35.873999 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -1855,7 +1501,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 24,
+        "observable": 9,
         "summary": "Email Analysis: From Sam Field <sam@partner-example.org> To pat@corp.example Subject Statement",
         "tags": []
       },
@@ -1879,7 +1525,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 24,
+        "observable": 9,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -1897,73 +1543,61 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 24,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/html",
-          "type": "HTML document, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 25,
-        "summary": "File Type Analysis: HTML document, ASCII text (text/html)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 25,
+        "observable": 9,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 5
+            "observable": 24
           }
         ],
-        "class": "URLExtractionAnalysis",
+        "class": "EmailAddressFQDNAnalysis",
         "details": {
-          "urls": [
-            "https://statements.lure-example.net/view"
-          ],
-          "urls_grouped_by_domain": {
-            "lure-example.net": [
-              "https://statements.lure-example.net/view"
-            ]
-          }
+          "domain": "partner-example.org"
         },
         "detections": [],
-        "module": "url_extraction",
-        "observable": 25,
-        "summary": "URL Extraction Analysis (statements.lure-example.net)",
+        "module": "email_address_fqdn_analyzer",
+        "observable": 10,
+        "summary": "Email Address FQDN: partner-example.org",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 20
+          },
+          {
+            "observable": 28
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "example.com",
+          "params": null,
+          "path": "/nothing",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 11,
+        "summary": "URL Parser: scheme=https, netloc=example.com, path=/nothing",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://example.com/nothing",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 11,
+        "summary": null,
         "tags": []
       },
       {
@@ -1986,17 +1620,297 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 29,
+        "observable": 13,
+        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "PDFLinkTextAnalysis",
+        "details": {
+          "links": [
+            {
+              "line": "View invoice online",
+              "page": 1,
+              "text": "View invoice online",
+              "url": "https://example.com/invoice"
+            },
+            {
+              "line": "View invoice online",
+              "page": 1,
+              "text": null,
+              "url": "https://example.com/beside"
+            },
+            {
+              "line": null,
+              "page": 1,
+              "text": "Pay now",
+              "url": "https://example.com/contents"
+            },
+            {
+              "line": null,
+              "page": 1,
+              "text": null,
+              "url": "https://example.com/nothing"
+            },
+            {
+              "line": "Questions? Contact billing",
+              "page": 1,
+              "text": "Questions?",
+              "url": "https://example.com/invoice"
+            },
+            {
+              "line": "Questions? Contact billing",
+              "page": 1,
+              "text": "Contact billing",
+              "url": "https://example.com/indirect"
+            }
+          ]
+        },
+        "detections": [],
+        "module": "pdf_link_text",
+        "observable": 13,
+        "summary": "PDF Link Text Analysis: 6 links, 5 with text",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [],
+          "urls_grouped_by_domain": {}
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 13,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 33
+          },
+          {
+            "observable": 27
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "statements.lure-example.net",
+          "params": null,
+          "path": "/view",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 14,
+        "summary": "URL Parser: scheme=https, netloc=statements.lure-example.net, path=/view",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://statements.lure-example.net/view",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 14,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 20
+          },
+          {
+            "observable": 5
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "example.com",
+          "params": null,
+          "path": "/invoice",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 15,
+        "summary": "URL Parser: scheme=https, netloc=example.com, path=/invoice",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://example.com/invoice",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 15,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "application/pdf",
+          "type": "PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text, with very long lines (783)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 16,
+        "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s), Unicode text, UTF-8 text, with very long lines (783) (application/pdf)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 4
+          },
+          {
+            "observable": 30
+          },
+          {
+            "observable": 11
+          },
+          {
+            "observable": 15
+          },
+          {
+            "observable": 17
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://example.com/indirect",
+            "https://example.com/contents",
+            "https://example.com/nothing",
+            "https://example.com/invoice",
+            "https://example.com/beside"
+          ],
+          "urls_grouped_by_domain": {
+            "example.com": [
+              "https://example.com/indirect",
+              "https://example.com/contents",
+              "https://example.com/nothing",
+              "https://example.com/invoice",
+              "https://example.com/beside"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 16,
+        "summary": "URL Extraction Analysis (example.com)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 20
+          },
+          {
+            "observable": 2
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "example.com",
+          "params": null,
+          "path": "/beside",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 17,
+        "summary": "URL Parser: scheme=https, netloc=example.com, path=/beside",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://example.com/beside",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 17,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 24
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "partner-example.org"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 21,
+        "summary": "Email Address FQDN: partner-example.org",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": true,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "application/pdf",
+          "type": "PDF document, version 1.7, 1 page(s)"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 22,
         "summary": "File Type Analysis: PDF document, version 1.7, 1 page(s) (application/pdf) (pdf document)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 14
+            "observable": 19
           },
           {
-            "observable": 28
+            "observable": 18
           }
         ],
         "class": "FileHashAnalysis",
@@ -2007,22 +1921,22 @@
         },
         "detections": [],
         "module": "file_hash_analyzer",
-        "observable": 29,
+        "observable": 22,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 22,
+            "observable": 16,
             "path": "statement.pdf.pdfparser"
           },
           {
-            "observable": 10,
+            "observable": 13,
             "path": "statement.pdf.gs.pdf"
           },
           {
-            "observable": 15,
+            "observable": 1,
             "path": "statement.pdf.annotation_uris.txt"
           }
         ],
@@ -2030,7 +1944,7 @@
         "details": {},
         "detections": [],
         "module": "pdf_analyzer",
-        "observable": 29,
+        "observable": 22,
         "summary": null,
         "tags": []
       },
@@ -2079,26 +1993,26 @@
         },
         "detections": [],
         "module": "pdf_link_text",
-        "observable": 29,
+        "observable": 22,
         "summary": "PDF Link Text Analysis: 6 links, 5 with text",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 2
-          },
-          {
-            "observable": 17
-          },
-          {
-            "observable": 16
-          },
-          {
-            "observable": 23
+            "observable": 4
           },
           {
             "observable": 30
+          },
+          {
+            "observable": 11
+          },
+          {
+            "observable": 15
+          },
+          {
+            "observable": 17
           }
         ],
         "class": "URLExtractionAnalysis",
@@ -2122,45 +2036,8 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 29,
+        "observable": 22,
         "summary": "URL Extraction Analysis (example.com)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 26
-          },
-          {
-            "observable": 3
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "example.com",
-          "params": null,
-          "path": "/beside",
-          "query": "",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 30,
-        "summary": "URL Parser: scheme=https, netloc=example.com, path=/beside",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://example.com/beside",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 30,
-        "summary": null,
         "tags": []
       },
       {
@@ -2178,26 +2055,54 @@
           "is_rtf_file": false,
           "is_x509": false,
           "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text"
+          "mime": "text/html",
+          "type": "HTML document, ASCII text"
         },
         "detections": [],
         "module": "file_type",
-        "observable": 33,
-        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "observable": 23,
+        "summary": "File Type Analysis: HTML document, ASCII text (text/html)",
         "tags": []
       },
       {
         "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 23,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 14
+          }
+        ],
         "class": "URLExtractionAnalysis",
         "details": {
-          "urls": [],
-          "urls_grouped_by_domain": {}
+          "urls": [
+            "https://statements.lure-example.net/view"
+          ],
+          "urls_grouped_by_domain": {
+            "lure-example.net": [
+              "https://statements.lure-example.net/view"
+            ]
+          }
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 33,
-        "summary": null,
+        "observable": 23,
+        "summary": "URL Extraction Analysis (statements.lure-example.net)",
         "tags": []
       },
       {
@@ -2220,7 +2125,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 34,
+        "observable": 29,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -2238,7 +2143,102 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 34,
+        "observable": 29,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 20
+          },
+          {
+            "observable": 25
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "example.com",
+          "params": null,
+          "path": "/contents",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 30,
+        "summary": "URL Parser: scheme=https, netloc=example.com, path=/contents",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://example.com/contents",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 30,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 7
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "corp.example"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 31,
+        "summary": "Email Address FQDN: corp.example",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 32,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 32,
         "summary": null,
         "tags": []
       }

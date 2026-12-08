@@ -19,8 +19,8 @@
               "ExifTool:ExifToolVersion": 13.25,
               "ExifTool:Warning": "Invalid xref table",
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:02:37+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:02:37+00:00",
+              "File:FileAccessDate": "2026:12:08 01:03:47+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:03:47+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "broken_no_root.pdf",
               "File:FilePermissions": 100644,
@@ -158,7 +158,7 @@
       },
       "tags": {}
     },
-    "file:6a4f7532d1136ffa2f846ce94bbff6b3948e256314beb24b350f3bb3b5a235e0": {
+    "file:5ac1b1e3ac95b30d7c923cafb3feeeb2b97ce3ff7893e2c359722181f3333b3a": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -191,7 +191,7 @@
       },
       "tags": {}
     },
-    "file:a175e4992db9d7a640d90f8d8dc49b337d7498b0ff7802d5ff8d16441490e715": {
+    "file:e16d58946496640754f71c5c6def4ec952093dc157019e12b202ce90fa763f5a": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -284,9 +284,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:a175e4992db9d7a640d90f8d8dc49b337d7498b0ff7802d5ff8d16441490e715",
+      "redirection": "file:e16d58946496640754f71c5c6def4ec952093dc157019e12b202ce90fa763f5a",
       "relationships": {
-        "extracted_from file:a175e4992db9d7a640d90f8d8dc49b337d7498b0ff7802d5ff8d16441490e715": true
+        "extracted_from file:e16d58946496640754f71c5c6def4ec952093dc157019e12b202ce90fa763f5a": true
       },
       "results": {
         "file_type": {

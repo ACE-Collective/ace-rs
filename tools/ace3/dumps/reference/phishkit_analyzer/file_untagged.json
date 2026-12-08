@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -33,7 +33,7 @@
     {
       "record": {
         "path": "database.pool.status",
-        "timestamp": "2026-11-27T03:55:03.800718",
+        "timestamp": "2026-12-08T03:07:32.350713",
         "value": "Pool size: 5  Connections in pool: 0 Current Overflow: -4 Current Checked out connections: 1"
       },
       "tag": "monitoring"
@@ -49,29 +49,29 @@
         },
         "outcome": "completed",
         "queue": "default",
-        "root_uuid": "e8245dc2-90d7-4306-ab4e-b3c97cff2f32",
-        "timestamp": "2026-11-27 03:55:03.819718",
-        "total_analysis_time_seconds": 0.009349,
-        "total_time_seconds": 0.017708301544189453
+        "root_uuid": "8cc55bc7-17ea-4091-aec9-4d0e8b324f1c",
+        "timestamp": "2026-12-08 03:07:32.371720",
+        "total_analysis_time_seconds": 0.010553,
+        "total_time_seconds": 0.019665002822875977
       },
       "tag": "metrics"
     },
     {
       "record": {
-        "analysis_time_seconds": 0.009349,
+        "analysis_time_seconds": 0.010553,
         "event_type": "module",
         "exec_count": 1,
         "module": "file_type",
-        "percentage": 52.79444771521663,
-        "root_uuid": "e8245dc2-90d7-4306-ab4e-b3c97cff2f32",
-        "timestamp": "2026-11-27 03:55:03.819718"
+        "percentage": 53.66386211612372,
+        "root_uuid": "8cc55bc7-17ea-4091-aec9-4d0e8b324f1c",
+        "timestamp": "2026-12-08 03:07:32.371720"
       },
       "tag": "metrics"
     },
     {
       "record": {
         "path": "database.pool.available_count",
-        "timestamp": "2026-11-27T03:55:03.819963",
+        "timestamp": "2026-12-08T03:07:32.372041",
         "value": 0
       },
       "tag": "monitoring"
@@ -79,7 +79,7 @@
     {
       "record": {
         "path": "database.pool.in_use_count",
-        "timestamp": "2026-11-27T03:55:03.819977",
+        "timestamp": "2026-12-08T03:07:32.372064",
         "value": 1
       },
       "tag": "monitoring"

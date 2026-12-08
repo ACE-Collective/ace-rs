@@ -1,39 +1,6 @@
 {
   "form": 1,
   "observables": {
-    "file:0356323aa76ad454f66256d56366385a0f1b5b8761bd73dde164a023c5aa6178": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "zip_bad_types.docm.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:537160beef312d6a731b54d143fd5af4bfad45f5309622a6faa9685484285ac0": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:0358080e2e605ea402899b472a947131403e1a48594a0a91f4e19564bab51d60": {
       "detections": {},
       "directives": {
@@ -188,8 +155,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files/zip_bad_types.docm.extracted/word",
-              "File:FileAccessDate": "2026:11:26 23:46:38+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:46:38+00:00",
+              "File:FileAccessDate": "2026:12:08 00:47:12+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:47:12+00:00",
               "File:FileModifyDate": "2026:01:01 00:00:00+00:00",
               "File:FileName": "vbaProject.bin",
               "File:FilePermissions": 100664,
@@ -420,6 +387,39 @@
       },
       "tags": {}
     },
+    "file:2781a17f19a68bafadd586f4abe45b1fa980e74ed0c4da425fc7eee46165e7ab": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "zip_bad_types.docm.extracted/word/vbaProject.bin.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:170b804293599496c29d816cfe408adc5a99e767eb930b0c0cf9e7db62436abe": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:537160beef312d6a731b54d143fd5af4bfad45f5309622a6faa9685484285ac0": {
       "detections": {},
       "directives": {
@@ -450,8 +450,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:46:37+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:46:37+00:00",
+              "File:FileAccessDate": "2026:12:08 00:47:11+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:47:11+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "zip_bad_types.docm",
               "File:FilePermissions": 100644,
@@ -717,6 +717,39 @@
       },
       "tags": {}
     },
+    "file:acd62e1b4201b87e33b3147387ba1e0b11a78e8b03d5f28906c9327dee1d9e86": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "zip_bad_types.docm.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:537160beef312d6a731b54d143fd5af4bfad45f5309622a6faa9685484285ac0": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:ce49436dec0282ca0c2acb2966441b42d2620cd614f363ac0b43420dfdd687ed": {
       "detections": {},
       "directives": {
@@ -840,39 +873,6 @@
         "xml_plain_text_analyzer": {
           "details": {
             "xml_plain_text": null
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:da87e937d3c3ac264ddf9441859cff2aaa05c13a8653f9c6e224bec0f5ea1dca": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "zip_bad_types.docm.extracted/word/vbaProject.bin.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:170b804293599496c29d816cfe408adc5a99e767eb930b0c0cf9e7db62436abe": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
           },
           "summary": null,
           "tags": {}

@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -12,8 +12,8 @@
           "ExifTool:ExifToolVersion": 13.25,
           "ExifTool:Warning": "Invalid xref table",
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:35:27+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:35:27+00:00",
+          "File:FileAccessDate": "2026:12:08 02:46:52+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:46:52+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "encrypted_identity_streams.pdf",
           "File:FilePermissions": 100644,
@@ -52,7 +52,7 @@
           "size": 730,
           "tags": [],
           "type": "file",
-          "value": "cbbe5b3467940721a3004743df9868159d0bfb5784d45c65a0ea0fe09eca3d88",
+          "value": "af5395a13867c9a5bcced9f05fb9274607c5101f1df05d077cb4b888d1ff97f1",
           "yara_meta": [
             "type=metadata.exif"
           ]

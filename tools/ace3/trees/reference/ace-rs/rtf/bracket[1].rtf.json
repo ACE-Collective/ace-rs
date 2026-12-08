@@ -23,8 +23,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:12:59+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:12:59+00:00",
+              "File:FileAccessDate": "2026:12:08 01:14:35+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:14:35+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "bracket[1].rtf",
               "File:FilePermissions": 100644,
@@ -180,7 +180,7 @@
         "rtf": true
       }
     },
-    "file:d15d56bb513db3f2c27fda4426fc9873787282adf32422ba1619095d4d3dcd3a": {
+    "file:eb029d85d7808a576a71936e764b3f233ced32024cad9efc4aef170bb66ec653": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

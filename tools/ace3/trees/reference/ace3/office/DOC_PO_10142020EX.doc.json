@@ -797,8 +797,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:10:44+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:10:44+00:00",
+              "File:FileAccessDate": "2026:12:08 00:10:24+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:10:24+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "DOC_PO_10142020EX.doc",
               "File:FilePermissions": 100644,
@@ -1617,7 +1617,7 @@
       },
       "tags": {}
     },
-    "file:93c21ee3378999351f9b1a88726074cf82ebdc155a37f9dd1ec8691d6c208812": {
+    "file:89199b6d2f66320978ef2315417198218bb557520de44e285f7d0b65a7cffe96": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

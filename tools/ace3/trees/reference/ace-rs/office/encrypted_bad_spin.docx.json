@@ -147,8 +147,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:28:01+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:28:01+00:00",
+              "File:FileAccessDate": "2026:12:08 00:28:16+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:28:16+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_bad_spin.docx",
               "File:FilePermissions": 100644,
@@ -248,6 +248,39 @@
         "microsoft_office": true,
         "ole": true
       }
+    },
+    "file:9e5bcd3fa1ad2f2cefbbd2bc71bd68c4bf5c1aca5cfba2af1af7364d0ea2c7b4": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "encrypted_bad_spin.docx.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:9b46a92cd6181756de863f1f551a1825055bb88790a881493910101f38f4f9c1": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
     },
     "file:ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7": {
       "detections": {},
@@ -503,39 +536,6 @@
           "details": {
             "urls": [],
             "urls_grouped_by_domain": {}
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:ecc742b6b1ccb4dfa8e12d55ce18ca29d4aaa695fdf96ef91fe732de684a0a3e": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "encrypted_bad_spin.docx.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:9b46a92cd6181756de863f1f551a1825055bb88790a881493910101f38f4f9c1": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
           },
           "summary": null,
           "tags": {}

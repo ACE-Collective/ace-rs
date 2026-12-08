@@ -134,8 +134,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:43:28+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:43:28+00:00",
+              "File:FileAccessDate": "2026:12:08 00:43:55+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:43:55+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "xlm_branch_err_no_auto_cell.xlsm",
               "File:FilePermissions": 100644,
@@ -677,7 +677,7 @@
       },
       "tags": {}
     },
-    "file:e43bed1cbcca95ee6ffa6855cb6c73affdf084cfc681056ad15ce47fb032ecc1": {
+    "file:f15b5e91481ccaba6c643c8ffbb9e6172cc5cd549352dec873112a5767b49768": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

@@ -1,6 +1,39 @@
 {
   "form": 1,
   "observables": {
+    "file:32b3d28d6b440bde857b8a18422d7e87353e8c8960676b3aa53201eba3901a17": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "javascript_kids.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:b6ba798dc40cd67531cc0fc2df808e0215168a1ec02685917e6a076bc4db5d67": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:48900fbfcb2dd02aa9aac8cfb47c5c86ef9c69e7aeff2b2e5cd966824099a89c": {
       "detections": {},
       "directives": {
@@ -78,8 +111,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:07:00+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:07:00+00:00",
+              "File:FileAccessDate": "2026:12:08 01:08:20+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:08:20+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "javascript_kids.pdf",
               "File:FilePermissions": 100644,
@@ -166,7 +199,7 @@
         "pdf": true
       }
     },
-    "file:c4942146b9be4a7815d7bbf3d84c4199df026e94a626ffd750a6afa895dbe68a": {
+    "file:b6ccfb22a519e3d7e944ab82c277583b8ca2d2b19fbf0231525ed81798fa9358": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -248,39 +281,6 @@
         "pdf": true
       }
     },
-    "file:cdf335b8875abd5d0a84c3975b77a8ce77bf2d847cbacd49a80b516e3c6ffcc1": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "javascript_kids.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:b6ba798dc40cd67531cc0fc2df808e0215168a1ec02685917e6a076bc4db5d67": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:ef6cbd2161eaea7943ce8693b9824d23d1793ffb1c0fca05b600d3899b44c977": {
       "detections": {},
       "directives": {},
@@ -295,10 +295,10 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:c4942146b9be4a7815d7bbf3d84c4199df026e94a626ffd750a6afa895dbe68a",
+      "redirection": "file:b6ccfb22a519e3d7e944ab82c277583b8ca2d2b19fbf0231525ed81798fa9358",
       "relationships": {
         "extracted_from file:b6ba798dc40cd67531cc0fc2df808e0215168a1ec02685917e6a076bc4db5d67": true,
-        "extracted_from file:c4942146b9be4a7815d7bbf3d84c4199df026e94a626ffd750a6afa895dbe68a": true
+        "extracted_from file:b6ccfb22a519e3d7e944ab82c277583b8ca2d2b19fbf0231525ed81798fa9358": true
       },
       "results": {
         "file_type": {

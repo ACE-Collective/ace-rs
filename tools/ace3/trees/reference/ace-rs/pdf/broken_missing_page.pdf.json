@@ -19,8 +19,8 @@
               "ExifTool:ExifToolVersion": 13.25,
               "ExifTool:Warning": "Bad Kids reference",
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:02:23+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:02:23+00:00",
+              "File:FileAccessDate": "2026:12:08 01:03:33+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:03:33+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "broken_missing_page.pdf",
               "File:FilePermissions": 100644,
@@ -99,7 +99,67 @@
         "pdf": true
       }
     },
-    "file:56d856e194a58afb740a7d817b2ab62a548425ac52ba9cb1714bcbb512f7e989": {
+    "file:c73b7425d96394217e689016fe7d867c68cedfc36763267dbdcdcf681c4a81ef": {
+      "detections": {},
+      "directives": {
+        "extract_urls": true
+      },
+      "excluded_analysis": {},
+      "paths": {
+        "broken_missing_page.pdf.pdfparser": {
+          "type=document.pdf.object": true
+        }
+      },
+      "redirection": "file:0b545e3a7a4e59c3bb2950a2b43ce916627e543c83862ffe323606123ed14e54",
+      "relationships": {
+        "extracted_from file:0b545e3a7a4e59c3bb2950a2b43ce916627e543c83862ffe323606123ed14e54": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "application/pdf",
+            "type": "PDF document, version 1.7, 3 page(s), Unicode text, UTF-8 text"
+          },
+          "summary": "File Type Analysis: PDF document, version 1.7, 3 page(s), Unicode text, UTF-8 text (application/pdf)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "url_extraction": {
+          "details": {
+            "urls": [],
+            "urls_grouped_by_domain": {}
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:e25971618743c985df1de6af49583816514bb09a79127d8c77b3d31891a63da1": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -181,99 +241,6 @@
         "pdf": true
       }
     },
-    "file:c73b7425d96394217e689016fe7d867c68cedfc36763267dbdcdcf681c4a81ef": {
-      "detections": {},
-      "directives": {
-        "extract_urls": true
-      },
-      "excluded_analysis": {},
-      "paths": {
-        "broken_missing_page.pdf.pdfparser": {
-          "type=document.pdf.object": true
-        }
-      },
-      "redirection": "file:0b545e3a7a4e59c3bb2950a2b43ce916627e543c83862ffe323606123ed14e54",
-      "relationships": {
-        "extracted_from file:0b545e3a7a4e59c3bb2950a2b43ce916627e543c83862ffe323606123ed14e54": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "application/pdf",
-            "type": "PDF document, version 1.7, 3 page(s), Unicode text, UTF-8 text"
-          },
-          "summary": "File Type Analysis: PDF document, version 1.7, 3 page(s), Unicode text, UTF-8 text (application/pdf)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "url_extraction": {
-          "details": {
-            "urls": [],
-            "urls_grouped_by_domain": {}
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:ebfc9601eef13e7dba1751e136bd6833ae29ee0ad5619082c96ac23b558c91eb": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "broken_missing_page.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:0b545e3a7a4e59c3bb2950a2b43ce916627e543c83862ffe323606123ed14e54": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:ef6cbd2161eaea7943ce8693b9824d23d1793ffb1c0fca05b600d3899b44c977": {
       "detections": {},
       "directives": {},
@@ -288,10 +255,10 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:56d856e194a58afb740a7d817b2ab62a548425ac52ba9cb1714bcbb512f7e989",
+      "redirection": "file:e25971618743c985df1de6af49583816514bb09a79127d8c77b3d31891a63da1",
       "relationships": {
         "extracted_from file:0b545e3a7a4e59c3bb2950a2b43ce916627e543c83862ffe323606123ed14e54": true,
-        "extracted_from file:56d856e194a58afb740a7d817b2ab62a548425ac52ba9cb1714bcbb512f7e989": true
+        "extracted_from file:e25971618743c985df1de6af49583816514bb09a79127d8c77b3d31891a63da1": true
       },
       "results": {
         "file_type": {
@@ -313,6 +280,39 @@
           "summary": "File Type Analysis: very short file (no magic) (application/octet-stream)",
           "tags": {}
         },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:fbb8d3b89b24bf9924a58a95238971e77c18f637bb08e97b13360f70d1722c01": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "broken_missing_page.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:0b545e3a7a4e59c3bb2950a2b43ce916627e543c83862ffe323606123ed14e54": true
+      },
+      "results": {
         "observable_detection": {
           "details": {
             "for_detection": false

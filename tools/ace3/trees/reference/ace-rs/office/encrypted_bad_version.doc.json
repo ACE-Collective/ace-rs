@@ -82,8 +82,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:28:11+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:28:11+00:00",
+              "File:FileAccessDate": "2026:12:08 00:28:27+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:28:27+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "encrypted_bad_version.doc",
               "File:FilePermissions": 100644,
@@ -356,7 +356,7 @@
       },
       "tags": {}
     },
-    "file:5c2cc3b912ee0a0af19be1a46ff14b84d4b3a299a6169d399ae5c29a277a2b6f": {
+    "file:6e9d19d2b07708c627f65f4f7c863f62a95a9b130ac0e3c9f3b473760ffe889b": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

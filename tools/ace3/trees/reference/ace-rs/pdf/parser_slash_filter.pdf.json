@@ -1,7 +1,7 @@
 {
   "form": 1,
   "observables": {
-    "file:17c2ad78f6510dd2580e540b5bd8b32aa6437bacd3d2468249a7273ccfccc2b3": {
+    "file:0afa669c31dbb77272ce14c889a38b8cfbe7cde6b28244f0dbd1cedfcf1d5c79": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -83,7 +83,7 @@
         "pdf": true
       }
     },
-    "file:4745748ebd5e423af1734af38af1e6e641d2d802a6451d6b85c6e68a6daf65dc": {
+    "file:c38a88ec675e4fa530d2a4a282b479569c04560abdb2f25f702db6c7e61d3ef9": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -194,8 +194,8 @@
               "ExifTool:ExifToolVersion": 13.25,
               "ExifTool:Warning": "Invalid xref table",
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:12:07+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:12:07+00:00",
+              "File:FileAccessDate": "2026:12:08 01:13:41+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:13:41+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "parser_slash_filter.pdf",
               "File:FilePermissions": 100644,
@@ -284,9 +284,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:17c2ad78f6510dd2580e540b5bd8b32aa6437bacd3d2468249a7273ccfccc2b3",
+      "redirection": "file:0afa669c31dbb77272ce14c889a38b8cfbe7cde6b28244f0dbd1cedfcf1d5c79",
       "relationships": {
-        "extracted_from file:17c2ad78f6510dd2580e540b5bd8b32aa6437bacd3d2468249a7273ccfccc2b3": true
+        "extracted_from file:0afa669c31dbb77272ce14c889a38b8cfbe7cde6b28244f0dbd1cedfcf1d5c79": true
       },
       "results": {
         "file_type": {

@@ -558,7 +558,7 @@
       },
       "tags": {}
     },
-    "file:d5431ceb9666939a1c3d9cde18b98aef0bfef718c2c3723893679fef50c94659": {
+    "file:d9db6db83e87adce05add70d1e19ebf5de48b38b8d358606af2d51655699fecc": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -621,8 +621,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:42:59+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:42:59+00:00",
+              "File:FileAccessDate": "2026:12:08 00:43:25+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:43:25+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "xlm_branch_err_args.xlsm",
               "File:FilePermissions": 100644,

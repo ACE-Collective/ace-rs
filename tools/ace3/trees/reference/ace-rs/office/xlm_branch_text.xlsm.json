@@ -89,8 +89,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:44:49+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:44:49+00:00",
+              "File:FileAccessDate": "2026:12:08 00:45:20+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:45:20+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "xlm_branch_text.xlsm",
               "File:FilePermissions": 100644,
@@ -612,7 +612,7 @@
       },
       "tags": {}
     },
-    "file:a73e928e19dd372b8518e51c2f4d4a514928d37600a71a3a88537256e49ecbba": {
+    "file:be64fa18f7e5001b2175722fdd1285c890dc22be7c770bfcd3a8eab3fccefca9": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {

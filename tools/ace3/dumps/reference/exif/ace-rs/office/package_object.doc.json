@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -12,9 +12,9 @@
           "ExifTool:ExifToolVersion": 13.25,
           "ExifTool:Warning": "Error extracting value for ModifyDate",
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:31:03+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:31:03+00:00",
-          "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
+          "File:FileAccessDate": "2026:12:08 02:42:16+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:42:16+00:00",
+          "File:FileModifyDate": "2026:11:27 07:20:25+00:00",
           "File:FileName": "package_object.doc",
           "File:FilePermissions": 100644,
           "File:FileSize": 5147,
@@ -57,7 +57,7 @@
           "size": 863,
           "tags": [],
           "type": "file",
-          "value": "b49646123f29b606bc9ae2652c6c1a027a0bfa4c8bfe25d278a28fe1323592d1",
+          "value": "2ae2ed02da0432004a5cd269fe1f41de1cee0c4e04a98f2f874efadfe36a4cb4",
           "yara_meta": [
             "type=metadata.exif"
           ]

@@ -416,222 +416,7 @@
       },
       "tags": {}
     },
-    "file:0dd2c6e887678104908954fa05c7202d457f0a304a391ee960bba319fb5eddbf": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "email_analyzer": true
-      },
-      "paths": {
-        "email.rfc822.headers": {
-          "type=email": true,
-          "type=email.headers": true
-        }
-      },
-      "relationships": {},
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": true,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "message/rfc822",
-            "type": "RFC 822 mail, ASCII text, with very long lines (981)"
-          },
-          "summary": "File Type Analysis: RFC 822 mail, ASCII text, with very long lines (981) (message/rfc822) (email)",
-          "tags": {}
-        },
-        "html_js_extraction": {
-          "details": {
-            "dom_snapshot_files": [],
-            "duplicate_count": 0,
-            "extracted_files": [],
-            "extracted_uri_paths": [],
-            "extracted_urls": [],
-            "inline_handlers": [],
-            "script_count": 0
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {
-        "email": true
-      }
-    },
-    "file:2e0fe360df9179aea4c2792c019d2d30c6feeffb8073537f0069b68472c207f7": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "archive": true
-      },
-      "paths": {
-        "spectre.pdf.txt": {
-          "type=document.pdf.text": true
-        }
-      },
-      "redirection": "file:d1a3c8c49faea6321bd01e706e0957012c18a94e1a187f1a5477c0e82270dc51",
-      "relationships": {
-        "extracted_from file:d1a3c8c49faea6321bd01e706e0957012c18a94e1a187f1a5477c0e82270dc51": true
-      },
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "text/plain",
-            "type": "Unicode text, UTF-8 text, with very long lines (319)"
-          },
-          "summary": "File Type Analysis: Unicode text, UTF-8 text, with very long lines (319) (text/plain)",
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:386dc4c2ef2b5f3fc8302e5ccb1d74d64d4c54fcea574d5cf690908d18de387a": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "email_analyzer": true
-      },
-      "paths": {
-        "email.rfc822.combined": {
-          "type=email": true,
-          "type=email.combined": true
-        }
-      },
-      "relationships": {},
-      "results": {
-        "file_type": {
-          "details": {
-            "is_email_file": true,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": false,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "message/rfc822",
-            "type": "RFC 822 mail, ASCII text, with very long lines (981)"
-          },
-          "summary": "File Type Analysis: RFC 822 mail, ASCII text, with very long lines (981) (message/rfc822) (email)",
-          "tags": {}
-        },
-        "html_js_extraction": {
-          "details": {
-            "dom_snapshot_files": [],
-            "duplicate_count": 0,
-            "extracted_files": [],
-            "extracted_uri_paths": [],
-            "extracted_urls": [],
-            "inline_handlers": [],
-            "script_count": 0
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {
-        "email": true
-      }
-    },
-    "file:4f991d37b43930f81bf718b6406aa06c708806fdabf1dc590c6bddf783229dd1": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "spectre.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:d1a3c8c49faea6321bd01e706e0957012c18a94e1a187f1a5477c0e82270dc51": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:50aca4008aaadcadcdefe7178b4feefa2f17cac5499511a9f9e911891cbc747a": {
+    "file:0c370a105245284647e94cd6f2b215c16fa2c42a631f638f3f56392c010edce8": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -834,6 +619,221 @@
       "tags": {
         "pdf": true
       }
+    },
+    "file:0dd2c6e887678104908954fa05c7202d457f0a304a391ee960bba319fb5eddbf": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "email_analyzer": true
+      },
+      "paths": {
+        "email.rfc822.headers": {
+          "type=email": true,
+          "type=email.headers": true
+        }
+      },
+      "relationships": {},
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": true,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "message/rfc822",
+            "type": "RFC 822 mail, ASCII text, with very long lines (981)"
+          },
+          "summary": "File Type Analysis: RFC 822 mail, ASCII text, with very long lines (981) (message/rfc822) (email)",
+          "tags": {}
+        },
+        "html_js_extraction": {
+          "details": {
+            "dom_snapshot_files": [],
+            "duplicate_count": 0,
+            "extracted_files": [],
+            "extracted_uri_paths": [],
+            "extracted_urls": [],
+            "inline_handlers": [],
+            "script_count": 0
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {
+        "email": true
+      }
+    },
+    "file:2e0fe360df9179aea4c2792c019d2d30c6feeffb8073537f0069b68472c207f7": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "archive": true
+      },
+      "paths": {
+        "spectre.pdf.txt": {
+          "type=document.pdf.text": true
+        }
+      },
+      "redirection": "file:d1a3c8c49faea6321bd01e706e0957012c18a94e1a187f1a5477c0e82270dc51",
+      "relationships": {
+        "extracted_from file:d1a3c8c49faea6321bd01e706e0957012c18a94e1a187f1a5477c0e82270dc51": true
+      },
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "text/plain",
+            "type": "Unicode text, UTF-8 text, with very long lines (319)"
+          },
+          "summary": "File Type Analysis: Unicode text, UTF-8 text, with very long lines (319) (text/plain)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
+    "file:386dc4c2ef2b5f3fc8302e5ccb1d74d64d4c54fcea574d5cf690908d18de387a": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "email_analyzer": true
+      },
+      "paths": {
+        "email.rfc822.combined": {
+          "type=email": true,
+          "type=email.combined": true
+        }
+      },
+      "relationships": {},
+      "results": {
+        "file_type": {
+          "details": {
+            "is_email_file": true,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": false,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "message/rfc822",
+            "type": "RFC 822 mail, ASCII text, with very long lines (981)"
+          },
+          "summary": "File Type Analysis: RFC 822 mail, ASCII text, with very long lines (981) (message/rfc822) (email)",
+          "tags": {}
+        },
+        "html_js_extraction": {
+          "details": {
+            "dom_snapshot_files": [],
+            "duplicate_count": 0,
+            "extracted_files": [],
+            "extracted_uri_paths": [],
+            "extracted_urls": [],
+            "inline_handlers": [],
+            "script_count": 0
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {
+        "email": true
+      }
+    },
+    "file:42f1d086c8225f5ed3672d643ce645d844431218f345eab8b9628b04893cf386": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "spectre.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:d1a3c8c49faea6321bd01e706e0957012c18a94e1a187f1a5477c0e82270dc51": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
     },
     "file:694b8f9f32e3c7fb62f5efa622b0f8b88c37893699599c1b4d28e6b39a931782": {
       "detections": {},
@@ -1989,9 +1989,9 @@
               "ExifTool:ExifToolVersion": 13.25,
               "ExifTool:Warning": "FlateDecode Predictor 2 currently not supported",
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:09:51+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:09:51+00:00",
-              "File:FileModifyDate": "2026:11:26 23:09:51+00:00",
+              "File:FileAccessDate": "2026:12:08 00:09:29+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:09:29+00:00",
+              "File:FileModifyDate": "2026:12:08 00:09:29+00:00",
               "File:FileName": "spectre.pdf",
               "File:FilePermissions": 100664,
               "File:FileSize": 131872,
@@ -2223,9 +2223,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:50aca4008aaadcadcdefe7178b4feefa2f17cac5499511a9f9e911891cbc747a",
+      "redirection": "file:0c370a105245284647e94cd6f2b215c16fa2c42a631f638f3f56392c010edce8",
       "relationships": {
-        "extracted_from file:50aca4008aaadcadcdefe7178b4feefa2f17cac5499511a9f9e911891cbc747a": true
+        "extracted_from file:0c370a105245284647e94cd6f2b215c16fa2c42a631f638f3f56392c010edce8": true
       },
       "results": {
         "file_type": {

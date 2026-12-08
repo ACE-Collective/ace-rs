@@ -1,7 +1,104 @@
 {
   "form": 1,
   "observables": {
-    "file:20358bd060379cb6cde4e31618643363c8e19089cc800e99c9115719c2828293": {
+    "file:4671a09f8d4eba60e1c6050dff04e9b04846f8204262fd680f409393aae4e5af": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {},
+      "paths": {
+        "parser_nested_995.pdf": {
+          "type=document.pdf": true,
+          "type=email.attachment": true
+        }
+      },
+      "relationships": {},
+      "results": {
+        "exif": {
+          "details": {
+            "exifdata": {
+              "ExifTool:ExifToolVersion": 13.25,
+              "ExifTool:Warning": "Invalid xref table",
+              "File:Directory": "<root>/files",
+              "File:FileAccessDate": "2026:12:08 01:12:42+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:12:42+00:00",
+              "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
+              "File:FileName": "parser_nested_995.pdf",
+              "File:FilePermissions": 100644,
+              "File:FileSize": 6998,
+              "File:FileType": "PDF",
+              "File:FileTypeExtension": "PDF",
+              "File:MIMEType": "application/pdf",
+              "PDF:Linearized": false,
+              "PDF:PDFVersion": 1.7,
+              "SourceFile": "<root>/files/parser_nested_995.pdf"
+            },
+            "output_dir": "<root>/files/parser_nested_995.pdf.exif"
+          },
+          "summary": "Exiftool Analysis: PDFVersion=1.7, Linearized=False",
+          "tags": {}
+        },
+        "file_hash_analyzer": {
+          "details": {
+            "md5": "2887e3d894c7ed3ffad429b93562e6af",
+            "sha1": "27295f1920d6907e5b9505391ad93d2e8119af08",
+            "sha256": "4671a09f8d4eba60e1c6050dff04e9b04846f8204262fd680f409393aae4e5af"
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "file_type": {
+          "details": {
+            "is_email_file": false,
+            "is_jar_file": false,
+            "is_lnk_file": false,
+            "is_office_document": false,
+            "is_office_ext": false,
+            "is_ole_file": false,
+            "is_pdf_file": true,
+            "is_pe_file": false,
+            "is_rtf_file": false,
+            "is_x509": false,
+            "is_zip_file": false,
+            "mime": "application/pdf",
+            "type": "PDF document, version 1.7"
+          },
+          "summary": "File Type Analysis: PDF document, version 1.7 (application/pdf) (pdf document)",
+          "tags": {}
+        },
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "pdf_analyzer": {
+          "details": {},
+          "summary": null,
+          "tags": {}
+        },
+        "pdftotext": {
+          "details": {
+            "output_path": null,
+            "stderr": "Syntax Error: Couldn't find trailer dictionary\nSyntax Error: Couldn't find trailer dictionary\nSyntax Error: Couldn't read xref table\n",
+            "stdout": ""
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {
+        "pdf": true
+      }
+    },
+    "file:5077150420e3b6100546be7bcc3ed382d5e7014c82125bab91a90603035b7acf": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -83,87 +180,25 @@
         "pdf": true
       }
     },
-    "file:4671a09f8d4eba60e1c6050dff04e9b04846f8204262fd680f409393aae4e5af": {
+    "file:a0d069fdfd4b44cbb1889ad0026d1ffde58721ce53b64555501d95733177ed53": {
       "detections": {},
       "directives": {},
-      "excluded_analysis": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
       "paths": {
-        "parser_nested_995.pdf": {
-          "type=document.pdf": true,
-          "type=email.attachment": true
+        "parser_nested_995.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
         }
       },
-      "relationships": {},
+      "relationships": {
+        "extracted_from file:4671a09f8d4eba60e1c6050dff04e9b04846f8204262fd680f409393aae4e5af": true
+      },
       "results": {
-        "exif": {
-          "details": {
-            "exifdata": {
-              "ExifTool:ExifToolVersion": 13.25,
-              "ExifTool:Warning": "Invalid xref table",
-              "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:11:12+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:11:12+00:00",
-              "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
-              "File:FileName": "parser_nested_995.pdf",
-              "File:FilePermissions": 100644,
-              "File:FileSize": 6998,
-              "File:FileType": "PDF",
-              "File:FileTypeExtension": "PDF",
-              "File:MIMEType": "application/pdf",
-              "PDF:Linearized": false,
-              "PDF:PDFVersion": 1.7,
-              "SourceFile": "<root>/files/parser_nested_995.pdf"
-            },
-            "output_dir": "<root>/files/parser_nested_995.pdf.exif"
-          },
-          "summary": "Exiftool Analysis: PDFVersion=1.7, Linearized=False",
-          "tags": {}
-        },
-        "file_hash_analyzer": {
-          "details": {
-            "md5": "2887e3d894c7ed3ffad429b93562e6af",
-            "sha1": "27295f1920d6907e5b9505391ad93d2e8119af08",
-            "sha256": "4671a09f8d4eba60e1c6050dff04e9b04846f8204262fd680f409393aae4e5af"
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "file_type": {
-          "details": {
-            "is_email_file": false,
-            "is_jar_file": false,
-            "is_lnk_file": false,
-            "is_office_document": false,
-            "is_office_ext": false,
-            "is_ole_file": false,
-            "is_pdf_file": true,
-            "is_pe_file": false,
-            "is_rtf_file": false,
-            "is_x509": false,
-            "is_zip_file": false,
-            "mime": "application/pdf",
-            "type": "PDF document, version 1.7"
-          },
-          "summary": "File Type Analysis: PDF document, version 1.7 (application/pdf) (pdf document)",
-          "tags": {}
-        },
         "observable_detection": {
           "details": {
             "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "pdf_analyzer": {
-          "details": {},
-          "summary": null,
-          "tags": {}
-        },
-        "pdftotext": {
-          "details": {
-            "output_path": null,
-            "stderr": "Syntax Error: Couldn't find trailer dictionary\nSyntax Error: Couldn't find trailer dictionary\nSyntax Error: Couldn't read xref table\n",
-            "stdout": ""
           },
           "summary": null,
           "tags": {}
@@ -176,9 +211,7 @@
           "tags": {}
         }
       },
-      "tags": {
-        "pdf": true
-      }
+      "tags": {}
     },
     "file:c3e8ed174e0a04eaa4c4e6ab645c027e15ca7d8db127e6d466b5c35525111c09": {
       "detections": {},
@@ -240,39 +273,6 @@
       },
       "tags": {}
     },
-    "file:e27c1cb4f83c683ce4979dccd2aa431ac3857e59cfac6ed7bf5d5f11f546a333": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "parser_nested_995.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:4671a09f8d4eba60e1c6050dff04e9b04846f8204262fd680f409393aae4e5af": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:ef6cbd2161eaea7943ce8693b9824d23d1793ffb1c0fca05b600d3899b44c977": {
       "detections": {},
       "directives": {},
@@ -284,9 +284,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:20358bd060379cb6cde4e31618643363c8e19089cc800e99c9115719c2828293",
+      "redirection": "file:5077150420e3b6100546be7bcc3ed382d5e7014c82125bab91a90603035b7acf",
       "relationships": {
-        "extracted_from file:20358bd060379cb6cde4e31618643363c8e19089cc800e99c9115719c2828293": true
+        "extracted_from file:5077150420e3b6100546be7bcc3ed382d5e7014c82125bab91a90603035b7acf": true
       },
       "results": {
         "file_type": {

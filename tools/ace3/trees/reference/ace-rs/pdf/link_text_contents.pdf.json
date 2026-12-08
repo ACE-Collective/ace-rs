@@ -168,9 +168,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:e504ea4cfb877b161b115ec7fb3f20d2820d97bd1e8235d807106aeb341ee63c",
+      "redirection": "file:78c1f36930fd3eaf01ad968ea1b8644c3c858a8bf22267164a935a933b42291f",
       "relationships": {
-        "extracted_from file:e504ea4cfb877b161b115ec7fb3f20d2820d97bd1e8235d807106aeb341ee63c": true,
+        "extracted_from file:78c1f36930fd3eaf01ad968ea1b8644c3c858a8bf22267164a935a933b42291f": true,
         "extracted_from file:fe47ec9106299ae802ffb7960dfc40ad7b4eb5d9df9f840c7466690dc48cb5a8": true
       },
       "results": {
@@ -210,40 +210,7 @@
       },
       "tags": {}
     },
-    "file:af5393e6978ac9c9bbec90e9e4f62725b19e890ced1a5a44a1404bc00c99ad47": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "link_text_contents.pdf.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:fe47ec9106299ae802ffb7960dfc40ad7b4eb5d9df9f840c7466690dc48cb5a8": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
-    "file:e504ea4cfb877b161b115ec7fb3f20d2820d97bd1e8235d807106aeb341ee63c": {
+    "file:78c1f36930fd3eaf01ad968ea1b8644c3c858a8bf22267164a935a933b42291f": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -387,6 +354,39 @@
         "pdf": true
       }
     },
+    "file:d84792263e931a4f0a0ee7326d07c2497a26b77800977495928cb93d3162fbb0": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "link_text_contents.pdf.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:fe47ec9106299ae802ffb7960dfc40ad7b4eb5d9df9f840c7466690dc48cb5a8": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:ef06ef5adef92293336c79af9ca20f78ae6dc065a0f8e03e321e39ad5d10d979": {
       "detections": {},
       "directives": {
@@ -484,8 +484,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:27 00:08:00+00:00",
-              "File:FileInodeChangeDate": "2026:11:27 00:08:00+00:00",
+              "File:FileAccessDate": "2026:12:08 01:09:23+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 01:09:23+00:00",
               "File:FileModifyDate": "2026:11:16 16:21:04+00:00",
               "File:FileName": "link_text_contents.pdf",
               "File:FilePermissions": 100644,

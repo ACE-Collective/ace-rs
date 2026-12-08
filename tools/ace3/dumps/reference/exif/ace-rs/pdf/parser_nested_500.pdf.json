@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type"
   ],
@@ -12,8 +12,8 @@
           "ExifTool:ExifToolVersion": 13.25,
           "ExifTool:Warning": "Invalid xref table",
           "File:Directory": "<root>/files",
-          "File:FileAccessDate": "2026:11:27 03:38:19+00:00",
-          "File:FileInodeChangeDate": "2026:11:27 03:38:19+00:00",
+          "File:FileAccessDate": "2026:12:08 02:49:51+00:00",
+          "File:FileInodeChangeDate": "2026:12:08 02:49:51+00:00",
           "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
           "File:FileName": "parser_nested_500.pdf",
           "File:FilePermissions": 100644,
@@ -52,7 +52,7 @@
           "size": 694,
           "tags": [],
           "type": "file",
-          "value": "a643f3a7826725e52b1e07ded2298d3664b9889779a21dc3e7f2e8e13e55c341",
+          "value": "a041af7629b9a2aab07b23467ef37a250db0ded4b9d6755d791ef872e672d95f",
           "yara_meta": [
             "type=metadata.exif"
           ]

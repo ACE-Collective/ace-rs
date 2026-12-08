@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "file_type",
     "email_analyzer",
@@ -61,7 +61,7 @@
               ],
               []
             ],
-            "observable_uuid": "e80480e0-008d-40f7-91b0-ee99706c1b37",
+            "observable_uuid": "f25c9845-6eed-425e-a2d6-bef924b96ab4",
             "reasons": [
               "found in attachment invoice.rar",
               "same domain as the sender (example.com)"
@@ -81,7 +81,7 @@
               ],
               []
             ],
-            "observable_uuid": "55ccaf3f-34d7-4e2a-900f-3b61f5f7098c",
+            "observable_uuid": "17222a49-e936-4c1c-aca9-6d2d8531fd96",
             "reasons": [
               "found in attachment invoice.rar",
               "same domain as the sender (example.com)"
@@ -172,7 +172,7 @@
             "cc": [],
             "compauth_reason": null,
             "compauth_result": null,
-            "date": "2026-11-27 03:08:58.121952 +0000",
+            "date": "2026-12-08 02:18:50.352452 +0000",
             "dkim_result": null,
             "dmarc_result": null,
             "env_mail_from": null,
@@ -462,6 +462,48 @@
     },
     "observables": [
       {
+        "detections": [
+          "Was able to decrypt based on contents of email."
+        ],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "invoice.rar.decrypted/docs/notes.txt",
+            "yara_meta": []
+          }
+        ],
+        "size": 70,
+        "tags": [],
+        "type": "file",
+        "value": "3300560ced3d600b14aebe26906c95e2a192fa2d2351579601dc99bc522bc214"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "url",
+        "value": "https://payload.example.com/notes.txt"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "sha256",
+        "value": "3300560ced3d600b14aebe26906c95e2a192fa2d2351579601dc99bc522bc214"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "md5",
+        "value": "9428b4cb3732575512d83d6f99a003b6"
+      },
+      {
         "detections": [],
         "directives": [
           "extract_urls",
@@ -481,19 +523,21 @@
         "value": "fae3d185365290368d38ee040cf5c1dca50b3a0923964d0e1f54fcebaa981d28"
       },
       {
-        "detections": [],
-        "directives": [],
-        "paths": [],
+        "detections": [
+          "Was able to decrypt based on contents of email."
+        ],
+        "directives": [
+          "extract_urls"
+        ],
+        "paths": [
+          {
+            "path": "invoice.rar.decrypted/invoice.txt",
+            "yara_meta": []
+          }
+        ],
+        "size": 74,
         "tags": [],
-        "type": "email_conversation",
-        "value": "sender@example.com|recipient@example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "sha256",
+        "type": "file",
         "value": "8134eac7b93d58b0e99176e2c8e315c7c82bcdefd64a5d68bfb26dca896d7512"
       },
       {
@@ -501,16 +545,8 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "message_id",
-        "value": "<encrypted_rar4@example.com>"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "sha256",
-        "value": "3300560ced3d600b14aebe26906c95e2a192fa2d2351579601dc99bc522bc214"
+        "type": "md5",
+        "value": "cffc4e3ead01bb5a72eaa1f1afd3bade"
       },
       {
         "detections": [],
@@ -538,32 +574,16 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "md5",
-        "value": "9428b4cb3732575512d83d6f99a003b6"
+        "type": "fqdn",
+        "value": "example.com"
       },
       {
         "detections": [],
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "url",
-        "value": "https://payload.example.com/notes.txt"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/notes.txt"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "uri_path",
-        "value": "/invoice.txt"
+        "type": "sha256",
+        "value": "c0fa83c69d3c6b350f3b4b9d439460124b753a9e43142d05828f658897b1591d"
       },
       {
         "detections": [],
@@ -571,15 +591,7 @@
         "paths": [],
         "tags": [],
         "type": "md5",
-        "value": "cffc4e3ead01bb5a72eaa1f1afd3bade"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_subject",
-        "value": "the attached file"
+        "value": "dce8b05cadac35564f0c396e33fe3c71"
       },
       {
         "detections": [],
@@ -590,22 +602,31 @@
         "value": "recipient@example.com"
       },
       {
-        "detections": [
-          "Was able to decrypt based on contents of email."
-        ],
-        "directives": [
-          "extract_urls"
-        ],
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_conversation",
+        "value": "sender@example.com|recipient@example.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
         "paths": [
           {
-            "path": "invoice.rar.decrypted/invoice.txt",
-            "yara_meta": []
+            "path": "email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
           }
         ],
-        "size": 74,
-        "tags": [],
+        "size": 264,
+        "tags": [
+          "email"
+        ],
         "type": "file",
-        "value": "8134eac7b93d58b0e99176e2c8e315c7c82bcdefd64a5d68bfb26dca896d7512"
+        "value": "556119619d2e219b6725ae944276e6087b6821442ea50ee87a7f073f07288b85"
       },
       {
         "detections": [],
@@ -622,26 +643,50 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "md5",
-        "value": "dce8b05cadac35564f0c396e33fe3c71"
+        "type": "sha256",
+        "value": "8134eac7b93d58b0e99176e2c8e315c7c82bcdefd64a5d68bfb26dca896d7512"
       },
       {
-        "detections": [
-          "Was able to decrypt based on contents of email."
-        ],
-        "directives": [
-          "extract_urls"
-        ],
+        "detections": [],
+        "directives": [],
         "paths": [
           {
-            "path": "invoice.rar.decrypted/docs/notes.txt",
-            "yara_meta": []
+            "path": "email.rfc822",
+            "yara_meta": [
+              "type=email"
+            ]
           }
         ],
-        "size": 70,
-        "tags": [],
+        "size": 928,
+        "tags": [
+          "email"
+        ],
         "type": "file",
-        "value": "3300560ced3d600b14aebe26906c95e2a192fa2d2351579601dc99bc522bc214"
+        "value": "eb06565da21dbba9c50ea51ab5913d4b40bd2fe8863fb5dc3108b0be028fcb2e"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "sender@example.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/invoice.txt"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "message_id",
+        "value": "<encrypted_rar4@example.com>"
       },
       {
         "detections": [],
@@ -667,41 +712,6 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "sha256",
-        "value": "c0fa83c69d3c6b350f3b4b9d439460124b753a9e43142d05828f658897b1591d"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "sender@example.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 264,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "556119619d2e219b6725ae944276e6087b6821442ea50ee87a7f073f07288b85"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
         "type": "url",
         "value": "https://payload.example.com/invoice.txt"
       },
@@ -710,26 +720,16 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "fqdn",
-        "value": "example.com"
+        "type": "email_subject",
+        "value": "the attached file"
       },
       {
         "detections": [],
         "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822",
-            "yara_meta": [
-              "type=email"
-            ]
-          }
-        ],
-        "size": 928,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "eb06565da21dbba9c50ea51ab5913d4b40bd2fe8863fb5dc3108b0be028fcb2e"
+        "paths": [],
+        "tags": [],
+        "type": "uri_path",
+        "value": "/notes.txt"
       }
     ],
     "results": [
@@ -758,6 +758,111 @@
         "tags": []
       },
       {
+        "added": [
+          {
+            "observable": 3
+          },
+          {
+            "observable": 2
+          }
+        ],
+        "class": "FileHashAnalysis",
+        "details": {
+          "md5": "9428b4cb3732575512d83d6f99a003b6",
+          "sha1": "5a7280b469da57f01a54398758509e060d871851",
+          "sha256": "3300560ced3d600b14aebe26906c95e2a192fa2d2351579601dc99bc522bc214"
+        },
+        "detections": [],
+        "module": "file_hash_analyzer",
+        "observable": 0,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 1
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://payload.example.com/notes.txt"
+          ],
+          "urls_grouped_by_domain": {
+            "example.com": [
+              "https://payload.example.com/notes.txt"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 0,
+        "summary": "URL Extraction Analysis (payload.example.com)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 14
+          },
+          {
+            "observable": 23
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "payload.example.com",
+          "params": null,
+          "path": "/notes.txt",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 1,
+        "summary": "URL Parser: scheme=https, netloc=payload.example.com, path=/notes.txt",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://payload.example.com/notes.txt",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 1,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 4,
+        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "tags": []
+      },
+      {
         "added": [],
         "class": "URLExtractionAnalysis",
         "details": {
@@ -766,18 +871,86 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 0,
+        "observable": 4,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": false,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "text/plain",
+          "type": "ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 5,
+        "summary": "File Type Analysis: ASCII text (text/plain)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 6
+          },
+          {
+            "observable": 15
+          }
+        ],
+        "class": "FileHashAnalysis",
+        "details": {
+          "md5": "cffc4e3ead01bb5a72eaa1f1afd3bade",
+          "sha1": "6b5379e36482fa77b5e0a50243a82339463960ff",
+          "sha256": "8134eac7b93d58b0e99176e2c8e315c7c82bcdefd64a5d68bfb26dca896d7512"
+        },
+        "detections": [],
+        "module": "file_hash_analyzer",
+        "observable": 5,
         "summary": null,
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 13,
+            "observable": 21
+          }
+        ],
+        "class": "URLExtractionAnalysis",
+        "details": {
+          "urls": [
+            "https://payload.example.com/invoice.txt"
+          ],
+          "urls_grouped_by_domain": {
+            "example.com": [
+              "https://payload.example.com/invoice.txt"
+            ]
+          }
+        },
+        "detections": [],
+        "module": "url_extraction",
+        "observable": 5,
+        "summary": "URL Extraction Analysis (payload.example.com)",
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 5,
             "path": "invoice.rar.decrypted/invoice.txt"
           },
           {
-            "observable": 16,
+            "observable": 0,
             "path": "invoice.rar.decrypted/docs/notes.txt"
           }
         ],
@@ -808,7 +981,7 @@
         },
         "detections": [],
         "module": "rar_encryption_analyzer",
-        "observable": 5,
+        "observable": 7,
         "summary": "Rar Encryption Analysis: password Rar4Pass",
         "tags": []
       },
@@ -821,7 +994,7 @@
         },
         "detections": [],
         "module": "archive",
-        "observable": 5,
+        "observable": 7,
         "summary": "Archive Analysis: extracted 0 of 2 files",
         "tags": []
       },
@@ -845,17 +1018,17 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 5,
+        "observable": 7,
         "summary": "File Type Analysis: RAR archive data, v4, os: Unix (application/vnd.rar)",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 15
+            "observable": 10
           },
           {
-            "observable": 18
+            "observable": 9
           }
         ],
         "class": "FileHashAnalysis",
@@ -866,7 +1039,7 @@
         },
         "detections": [],
         "module": "file_hash_analyzer",
-        "observable": 5,
+        "observable": 7,
         "summary": null,
         "tags": []
       },
@@ -879,254 +1052,23 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 5,
+        "observable": 7,
         "summary": null,
         "tags": []
       },
       {
         "added": [
-          {
-            "observable": 14
-          },
           {
             "observable": 8
           }
         ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "payload.example.com",
-          "params": null,
-          "path": "/notes.txt",
-          "query": "",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 7,
-        "summary": "URL Parser: scheme=https, netloc=payload.example.com, path=/notes.txt",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://payload.example.com/notes.txt",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 7,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 22
-          }
-        ],
         "class": "EmailAddressFQDNAnalysis",
         "details": {
           "domain": "example.com"
         },
         "detections": [],
         "module": "email_address_fqdn_analyzer",
-        "observable": 12,
-        "summary": "Email Address FQDN: example.com",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 13,
-        "summary": "File Type Analysis: ASCII text (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 10
-          },
-          {
-            "observable": 2
-          }
-        ],
-        "class": "FileHashAnalysis",
-        "details": {
-          "md5": "cffc4e3ead01bb5a72eaa1f1afd3bade",
-          "sha1": "6b5379e36482fa77b5e0a50243a82339463960ff",
-          "sha256": "8134eac7b93d58b0e99176e2c8e315c7c82bcdefd64a5d68bfb26dca896d7512"
-        },
-        "detections": [],
-        "module": "file_hash_analyzer",
-        "observable": 13,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 21
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://payload.example.com/invoice.txt"
-          ],
-          "urls_grouped_by_domain": {
-            "example.com": [
-              "https://payload.example.com/invoice.txt"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 13,
-        "summary": "URL Extraction Analysis (payload.example.com)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": false,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "text/plain",
-          "type": "ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 16,
-        "summary": "File Type Analysis: ASCII text (text/plain)",
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 6
-          },
-          {
-            "observable": 4
-          }
-        ],
-        "class": "FileHashAnalysis",
-        "details": {
-          "md5": "9428b4cb3732575512d83d6f99a003b6",
-          "sha1": "5a7280b469da57f01a54398758509e060d871851",
-          "sha256": "3300560ced3d600b14aebe26906c95e2a192fa2d2351579601dc99bc522bc214"
-        },
-        "detections": [],
-        "module": "file_hash_analyzer",
-        "observable": 16,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 7
-          }
-        ],
-        "class": "URLExtractionAnalysis",
-        "details": {
-          "urls": [
-            "https://payload.example.com/notes.txt"
-          ],
-          "urls_grouped_by_domain": {
-            "example.com": [
-              "https://payload.example.com/notes.txt"
-            ]
-          }
-        },
-        "detections": [],
-        "module": "url_extraction",
-        "observable": 16,
-        "summary": "URL Extraction Analysis (payload.example.com)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "news or mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 17,
-        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "HTMLJavaScriptExtractionAnalysis",
-        "details": {
-          "dom_snapshot_files": [],
-          "duplicate_count": 0,
-          "extracted_files": [],
-          "extracted_uri_paths": [],
-          "extracted_urls": [],
-          "inline_handlers": [],
-          "script_count": 0
-        },
-        "detections": [],
-        "module": "html_js_extraction",
-        "observable": 17,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 22
-          }
-        ],
-        "class": "EmailAddressFQDNAnalysis",
-        "details": {
-          "domain": "example.com"
-        },
-        "detections": [],
-        "module": "email_address_fqdn_analyzer",
-        "observable": 19,
+        "observable": 11,
         "summary": "Email Address FQDN: example.com",
         "tags": []
       },
@@ -1150,7 +1092,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 20,
+        "observable": 13,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -1168,44 +1110,7 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 20,
-        "summary": null,
-        "tags": []
-      },
-      {
-        "added": [
-          {
-            "observable": 14
-          },
-          {
-            "observable": 9
-          }
-        ],
-        "class": "ParseURLAnalysis",
-        "details": {
-          "fragment": "",
-          "netloc": "payload.example.com",
-          "params": null,
-          "path": "/invoice.txt",
-          "query": "",
-          "scheme": "https"
-        },
-        "detections": [],
-        "module": "parse_url",
-        "observable": 21,
-        "summary": "URL Parser: scheme=https, netloc=payload.example.com, path=/invoice.txt",
-        "tags": []
-      },
-      {
-        "added": [],
-        "class": "ProtectedURLAnalysis",
-        "details": {
-          "extracted_url": "https://payload.example.com/invoice.txt",
-          "protection_type": "unprotected"
-        },
-        "detections": [],
-        "module": "protected_url_analyzer",
-        "observable": 21,
+        "observable": 13,
         "summary": null,
         "tags": []
       },
@@ -1223,7 +1128,7 @@
                 ],
                 []
               ],
-              "observable_uuid": "e80480e0-008d-40f7-91b0-ee99706c1b37",
+              "observable_uuid": "f25c9845-6eed-425e-a2d6-bef924b96ab4",
               "reasons": [
                 "found in attachment invoice.rar",
                 "same domain as the sender (example.com)"
@@ -1243,7 +1148,7 @@
                 ],
                 []
               ],
-              "observable_uuid": "55ccaf3f-34d7-4e2a-900f-3b61f5f7098c",
+              "observable_uuid": "17222a49-e936-4c1c-aca9-6d2d8531fd96",
               "reasons": [
                 "found in attachment invoice.rar",
                 "same domain as the sender (example.com)"
@@ -1261,41 +1166,41 @@
         },
         "detections": [],
         "module": "lure_url_analyzer",
-        "observable": 23,
+        "observable": 16,
         "summary": "Lure URL Analysis: no lure URL identified",
         "tags": []
       },
       {
         "added": [
           {
-            "observable": 19
-          },
-          {
-            "observable": 12
-          },
-          {
-            "observable": 1
+            "observable": 17
           },
           {
             "observable": 11
           },
           {
-            "observable": 3
+            "observable": 12
           },
           {
-            "observable": 0,
+            "observable": 22
+          },
+          {
+            "observable": 19
+          },
+          {
+            "observable": 4,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 5,
+            "observable": 7,
             "path": "invoice.rar"
           },
           {
-            "observable": 17,
+            "observable": 20,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 20,
+            "observable": 13,
             "path": "email.rfc822.combined"
           }
         ],
@@ -1367,7 +1272,7 @@
               "cc": [],
               "compauth_reason": null,
               "compauth_result": null,
-              "date": "2026-11-27 03:08:58.121952 +0000",
+              "date": "2026-12-08 02:18:50.352452 +0000",
               "dkim_result": null,
               "dmarc_result": null,
               "env_mail_from": null,
@@ -1438,7 +1343,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 23,
+        "observable": 16,
         "summary": "Email Analysis: From sender@example.com To recipient@example.com Subject the attached file",
         "tags": []
       },
@@ -1462,7 +1367,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 23,
+        "observable": 16,
         "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -1480,7 +1385,102 @@
         },
         "detections": [],
         "module": "html_js_extraction",
-        "observable": 23,
+        "observable": 16,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 8
+          }
+        ],
+        "class": "EmailAddressFQDNAnalysis",
+        "details": {
+          "domain": "example.com"
+        },
+        "detections": [],
+        "module": "email_address_fqdn_analyzer",
+        "observable": 17,
+        "summary": "Email Address FQDN: example.com",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "news or mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 20,
+        "summary": "File Type Analysis: news or mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "HTMLJavaScriptExtractionAnalysis",
+        "details": {
+          "dom_snapshot_files": [],
+          "duplicate_count": 0,
+          "extracted_files": [],
+          "extracted_uri_paths": [],
+          "extracted_urls": [],
+          "inline_handlers": [],
+          "script_count": 0
+        },
+        "detections": [],
+        "module": "html_js_extraction",
+        "observable": 20,
+        "summary": null,
+        "tags": []
+      },
+      {
+        "added": [
+          {
+            "observable": 14
+          },
+          {
+            "observable": 18
+          }
+        ],
+        "class": "ParseURLAnalysis",
+        "details": {
+          "fragment": "",
+          "netloc": "payload.example.com",
+          "params": null,
+          "path": "/invoice.txt",
+          "query": "",
+          "scheme": "https"
+        },
+        "detections": [],
+        "module": "parse_url",
+        "observable": 21,
+        "summary": "URL Parser: scheme=https, netloc=payload.example.com, path=/invoice.txt",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "ProtectedURLAnalysis",
+        "details": {
+          "extracted_url": "https://payload.example.com/invoice.txt",
+          "protection_type": "unprotected"
+        },
+        "detections": [],
+        "module": "protected_url_analyzer",
+        "observable": 21,
         "summary": null,
         "tags": []
       }

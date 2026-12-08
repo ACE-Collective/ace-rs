@@ -61,6 +61,39 @@
       },
       "tags": {}
     },
+    "file:0326f3f9ffdaa622002e2edfb7a9eabfd8604fd761d67dee4ded5b5499bcd109": {
+      "detections": {},
+      "directives": {},
+      "excluded_analysis": {
+        "file_hash_analyzer": true,
+        "file_type": true
+      },
+      "paths": {
+        "xlm_no_entry.xlsm.exif/exiftool.out": {
+          "type=metadata.exif": true
+        }
+      },
+      "relationships": {
+        "extracted_from file:4cb2a78d910769f79faaa52fa9a3646b041edcc9fabca8e721f71a189b5d9c8b": true
+      },
+      "results": {
+        "observable_detection": {
+          "details": {
+            "for_detection": false
+          },
+          "summary": null,
+          "tags": {}
+        },
+        "user_defined_tagging": {
+          "details": {
+            "tags_added": []
+          },
+          "summary": null,
+          "tags": {}
+        }
+      },
+      "tags": {}
+    },
     "file:2cc477ae1c38e71b532ddce6a73d102c4d1d6e5fa240b64acfe7f43ed5a62590": {
       "detections": {},
       "directives": {},
@@ -174,39 +207,6 @@
       },
       "tags": {}
     },
-    "file:367c7e4f542dfe0aba8769fe9da4ca144436f176f5afa1cc29bd0424bf05ec91": {
-      "detections": {},
-      "directives": {},
-      "excluded_analysis": {
-        "file_hash_analyzer": true,
-        "file_type": true
-      },
-      "paths": {
-        "xlm_no_entry.xlsm.exif/exiftool.out": {
-          "type=metadata.exif": true
-        }
-      },
-      "relationships": {
-        "extracted_from file:4cb2a78d910769f79faaa52fa9a3646b041edcc9fabca8e721f71a189b5d9c8b": true
-      },
-      "results": {
-        "observable_detection": {
-          "details": {
-            "for_detection": false
-          },
-          "summary": null,
-          "tags": {}
-        },
-        "user_defined_tagging": {
-          "details": {
-            "tags_added": []
-          },
-          "summary": null,
-          "tags": {}
-        }
-      },
-      "tags": {}
-    },
     "file:4cb2a78d910769f79faaa52fa9a3646b041edcc9fabca8e721f71a189b5d9c8b": {
       "detections": {},
       "directives": {},
@@ -237,8 +237,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:45:48+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:45:48+00:00",
+              "File:FileAccessDate": "2026:12:08 00:46:20+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:46:20+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "xlm_no_entry.xlsm",
               "File:FilePermissions": 100644,

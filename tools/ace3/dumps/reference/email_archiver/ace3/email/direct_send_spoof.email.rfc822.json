@@ -1,6 +1,6 @@
 {
   "about": "One ace3 module's analysis of one observable in the cli analysis mode, written by tools/ace3/dumps/run_module.py.",
-  "ace3_commit": "c55f15a2",
+  "ace3_commit": "6f0db92e",
   "also_enabled": [
     "email_analyzer",
     "file_type",
@@ -122,7 +122,7 @@
             "cc": [],
             "compauth_reason": "000",
             "compauth_result": "fail",
-            "date": "2026-11-27 05:04:33.476450 +0000",
+            "date": "2026-12-08 02:24:29.613285 +0000",
             "dkim_result": "none",
             "dmarc_result": "fail",
             "env_mail_from": null,
@@ -355,7 +355,7 @@
     "archived_messages": [
       {
         "digest": "1112b24335f68d1221335afa91ab09de34684825be51abf8abb90a36748ee61a",
-        "insert_date": "2026-11-27 05:04:33",
+        "insert_date": "2026-12-08 02:24:29",
         "message_id_hash": "AC1D55011C00E10B1968209917F8035CB54F19CE60FF19300470DC48B72523BF"
       }
     ],
@@ -417,25 +417,6 @@
     "observables": [
       {
         "detections": [],
-        "directives": [],
-        "paths": [
-          {
-            "path": "email.rfc822.combined",
-            "yara_meta": [
-              "type=email",
-              "type=email.combined"
-            ]
-          }
-        ],
-        "size": 1182,
-        "tags": [
-          "email"
-        ],
-        "type": "file",
-        "value": "40d9aecb6fd9faa25e4d25dc16838dcc526fb237d5689ed8170f9b34427aa10c"
-      },
-      {
-        "detections": [],
         "directives": [
           "extract_urls",
           "preview"
@@ -452,30 +433,6 @@
         "tags": [],
         "type": "file",
         "value": "338f9994f1661eb65a7f1ec035b91edd5dcd1d76ef4100f4ec044cf48319b798"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_subject",
-        "value": "Task Submission Confirmation"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_from",
-        "value": "ceo@company.com"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_to",
-        "value": "user@company.com"
       },
       {
         "detections": [],
@@ -502,10 +459,53 @@
       {
         "detections": [],
         "directives": [],
+        "paths": [
+          {
+            "path": "email.rfc822.combined",
+            "yara_meta": [
+              "type=email",
+              "type=email.combined"
+            ]
+          }
+        ],
+        "size": 1182,
+        "tags": [
+          "email"
+        ],
+        "type": "file",
+        "value": "40d9aecb6fd9faa25e4d25dc16838dcc526fb237d5689ed8170f9b34427aa10c"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_subject",
+        "value": "Task Submission Confirmation"
+      },
+      {
+        "detections": [],
+        "directives": [],
         "paths": [],
         "tags": [],
         "type": "message_id",
         "value": "<direct-send-spoof-test@company.com>"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_to",
+        "value": "user@company.com"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_first_hop_helo",
+        "value": "203.0.113.10"
       },
       {
         "detections": [],
@@ -520,8 +520,16 @@
         "directives": [],
         "paths": [],
         "tags": [],
-        "type": "email_first_hop_helo",
+        "type": "email_first_hop_ip",
         "value": "203.0.113.10"
+      },
+      {
+        "detections": [],
+        "directives": [],
+        "paths": [],
+        "tags": [],
+        "type": "email_from",
+        "value": "ceo@company.com"
       },
       {
         "detections": [],
@@ -541,41 +549,9 @@
         ],
         "type": "file",
         "value": "1d1a1213cfa072ec3cf3f64b6e52ba459be7ea70f454878a9a3d6781aab2a5c5"
-      },
-      {
-        "detections": [],
-        "directives": [],
-        "paths": [],
-        "tags": [],
-        "type": "email_first_hop_ip",
-        "value": "203.0.113.10"
       }
     ],
     "results": [
-      {
-        "added": [],
-        "class": "FileTypeAnalysis",
-        "details": {
-          "is_email_file": true,
-          "is_jar_file": false,
-          "is_lnk_file": false,
-          "is_office_document": false,
-          "is_office_ext": false,
-          "is_ole_file": false,
-          "is_pdf_file": false,
-          "is_pe_file": false,
-          "is_rtf_file": false,
-          "is_x509": false,
-          "is_zip_file": false,
-          "mime": "message/rfc822",
-          "type": "RFC 822 mail, ASCII text"
-        },
-        "detections": [],
-        "module": "file_type",
-        "observable": 0,
-        "summary": "File Type Analysis: RFC 822 mail, ASCII text (message/rfc822) (email)",
-        "tags": []
-      },
       {
         "added": [],
         "class": "FileTypeAnalysis",
@@ -596,7 +572,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 1,
+        "observable": 0,
         "summary": "File Type Analysis: ASCII text (text/plain)",
         "tags": []
       },
@@ -609,7 +585,7 @@
         },
         "detections": [],
         "module": "url_extraction",
-        "observable": 1,
+        "observable": 0,
         "summary": null,
         "tags": []
       },
@@ -622,12 +598,21 @@
         },
         "detections": [],
         "module": "email_archiver",
-        "observable": 5,
+        "observable": 1,
         "summary": "Archived Email: 1112b24335f68d1221335afa91ab09de34684825be51abf8abb90a36748ee61a",
         "tags": []
       },
       {
         "added": [
+          {
+            "observable": 9
+          },
+          {
+            "observable": 5
+          },
+          {
+            "observable": 7
+          },
           {
             "observable": 3
           },
@@ -635,30 +620,21 @@
             "observable": 4
           },
           {
-            "observable": 7
-          },
-          {
-            "observable": 2
+            "observable": 8
           },
           {
             "observable": 6
           },
           {
-            "observable": 10
-          },
-          {
-            "observable": 8
-          },
-          {
-            "observable": 1,
+            "observable": 0,
             "path": "email.rfc822.unknown_text_plain_000.txt"
           },
           {
-            "observable": 9,
+            "observable": 10,
             "path": "email.rfc822.headers"
           },
           {
-            "observable": 0,
+            "observable": 2,
             "path": "email.rfc822.combined"
           }
         ],
@@ -764,7 +740,7 @@
               "cc": [],
               "compauth_reason": "000",
               "compauth_result": "fail",
-              "date": "2026-11-27 05:04:33.476450 +0000",
+              "date": "2026-12-08 02:24:29.613285 +0000",
               "dkim_result": "none",
               "dmarc_result": "fail",
               "env_mail_from": null,
@@ -835,7 +811,7 @@
         },
         "detections": [],
         "module": "email_analyzer",
-        "observable": 5,
+        "observable": 1,
         "summary": "Email Analysis: From \"Chief Executive\" <ceo@company.com> To user@company.com Subject Task Submission Confirmation",
         "tags": []
       },
@@ -859,7 +835,7 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 5,
+        "observable": 1,
         "summary": "File Type Analysis: RFC 822 mail, ASCII text (message/rfc822) (email)",
         "tags": []
       },
@@ -883,7 +859,31 @@
         },
         "detections": [],
         "module": "file_type",
-        "observable": 9,
+        "observable": 2,
+        "summary": "File Type Analysis: RFC 822 mail, ASCII text (message/rfc822) (email)",
+        "tags": []
+      },
+      {
+        "added": [],
+        "class": "FileTypeAnalysis",
+        "details": {
+          "is_email_file": true,
+          "is_jar_file": false,
+          "is_lnk_file": false,
+          "is_office_document": false,
+          "is_office_ext": false,
+          "is_ole_file": false,
+          "is_pdf_file": false,
+          "is_pe_file": false,
+          "is_rtf_file": false,
+          "is_x509": false,
+          "is_zip_file": false,
+          "mime": "message/rfc822",
+          "type": "RFC 822 mail, ASCII text"
+        },
+        "detections": [],
+        "module": "file_type",
+        "observable": 10,
         "summary": "File Type Analysis: RFC 822 mail, ASCII text (message/rfc822) (email)",
         "tags": []
       }

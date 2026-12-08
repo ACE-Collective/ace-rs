@@ -127,7 +127,7 @@
       },
       "tags": {}
     },
-    "file:3fc22fff8fa3caac25cd375228c91fbde7fa7009e41fe89c3ee47b26084da2e7": {
+    "file:b4aecb953f5b99085272c7a9c63c6bcaa2ac1cb7def6734db9375f75fbb6dc2f": {
       "detections": {},
       "directives": {},
       "excluded_analysis": {
@@ -160,7 +160,7 @@
       },
       "tags": {}
     },
-    "file:73b270508e250b04368c011ef0cdbd5984b7d8cfa685e941a96f0204dea19c66": {
+    "file:e8a0d4e0c57bc288c297d11a6f6455d1991c8ce2fd31683ba9aeae2914d30ce4": {
       "detections": {},
       "directives": {
         "extract_urls": true
@@ -270,9 +270,9 @@
           "type=document.pdf.text": true
         }
       },
-      "redirection": "file:73b270508e250b04368c011ef0cdbd5984b7d8cfa685e941a96f0204dea19c66",
+      "redirection": "file:e8a0d4e0c57bc288c297d11a6f6455d1991c8ce2fd31683ba9aeae2914d30ce4",
       "relationships": {
-        "extracted_from file:73b270508e250b04368c011ef0cdbd5984b7d8cfa685e941a96f0204dea19c66": true,
+        "extracted_from file:e8a0d4e0c57bc288c297d11a6f6455d1991c8ce2fd31683ba9aeae2914d30ce4": true,
         "extracted_from file:fa13c652534f9207beec811a50948860f5b3194aeae686fcdecac645fae65d15": true
       },
       "results": {
@@ -406,8 +406,8 @@
             "exifdata": {
               "ExifTool:ExifToolVersion": 13.25,
               "File:Directory": "<root>/files",
-              "File:FileAccessDate": "2026:11:26 23:12:56+00:00",
-              "File:FileInodeChangeDate": "2026:11:26 23:12:56+00:00",
+              "File:FileAccessDate": "2026:12:08 00:12:41+00:00",
+              "File:FileInodeChangeDate": "2026:12:08 00:12:41+00:00",
               "File:FileModifyDate": "2026:11:16 02:39:38+00:00",
               "File:FileName": "Payment_Advice.pdf",
               "File:FilePermissions": 100644,
