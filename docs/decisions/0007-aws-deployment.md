@@ -56,11 +56,11 @@ Phishkit falls back to a Fargate task per scan only if its scans prove too long 
 ## Data
 
 - **Postgres is the record of every task** (`queue.tasks`). SQS only delivers.
-- **Aurora PostgreSQL 18.** Aurora offers 19 only in preview. ace-rs moves down from PostgreSQL 19,
-  after a check that nothing in ace-rs needs it, and moves back to 19 when Aurora supports it.
-  Which search index ace-rs uses, Qdrant or pgvector, is still `0002-search-index.md`'s open
-  question. If 0002 picks pgvector, Aurora offers pgvector 0.8.2, the newest it has; ace-rs's stack
-  builds 0.8.7 now.
+- **Aurora PostgreSQL 18.** Aurora offers 19 only in preview. ace-rs moved down to PostgreSQL 18.7
+  with pgvector 0.8.2 in PLAN.md 8.1, after verifying nothing in ace-rs needs 19 or pgvector 0.8.3+,
+  and moves back to 19 when Aurora supports it. Which search index ace-rs uses, Qdrant or pgvector,
+  is still `0002-search-index.md`'s open question; Aurora's newest pgvector is 0.8.2, which the
+  stack now builds.
 - **No RDS Proxy.** The core and the API connect to Postgres, and so may the scheduler tick, the
   collectors and the hunts (the owner, Q31), each with its own credentials from Secrets Manager
   and a small concurrency cap. Parsers, sandbox tools, scanners and lookups never hold database

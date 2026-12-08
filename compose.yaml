@@ -109,7 +109,7 @@ services:
   postgres:
     build:
       context: docker/postgres
-    image: ace-rs-postgres:19.0-pgvector0.8.7
+    image: ace-rs-postgres:18.7-pgvector0.8.2
     depends_on:
       stack-guard:
         condition: service_completed_successfully
@@ -277,7 +277,7 @@ services:
   # ACE_RS_AI_POSTGRES_PASSWORD takes effect. A deployment whose Postgres isn't the stack's makes the
   # role itself: CREATE ROLE ... LOGIN PASSWORD ... IN ROLE ace_rs_ai.
   ai-role:
-    image: ace-rs-postgres:19.0-pgvector0.8.7
+    image: ace-rs-postgres:18.7-pgvector0.8.2
     depends_on:
       ace:
         condition: service_healthy
