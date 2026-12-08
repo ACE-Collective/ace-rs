@@ -172,3 +172,53 @@ async fn one_tasks_spans_appear_together_in_the_collector() {
         );
     }
 }
+
+/// PLAN.md 8.2: with `ACE_RS_LOG_FORMAT=json` (and no `NO_COLOR`), every stderr line from a pool
+/// process is valid JSON with no ANSI colour codes (#62) and keeps its structured span and event
+/// fields.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn json_log_format_writes_valid_json_without_ansi_codes() {
+    let core = Core::start(
+        testing::test_manifests(),
+        &["test_panicky"],
+        Duration::from_secs(30),
+    )
+    .await;
+    let root = root_with_tasks(&core, &["fine.example.com".to_owned()], "test_panicky").await;
+    let mut pool = test_pool(&core, &["lookups"]);
+    pool.env_remove("NO_COLOR");
+    pool.env(ace_pool::telemetry::LOG_VAR, "debug");
+    pool.env(ace_pool::telemetry::LOG_FORMAT_VAR, "json");
+    let mut pool = PoolProcess::start(pool);
+    wait_until_idle(&core, root, Duration::from_secs(60)).await;
+    let stderr = pool.terminate(Duration::from_secs(10));
+
+    assert!(
+        !stderr.contains('\x1b'),
+        "ANSI escape code found in JSON stderr: {stderr:?}"
+    );
+    let mut records = Vec::new();
+    for line in stderr.lines().filter(|l| !l.trim().is_empty()) {
+        let parsed: Value = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("stderr line is not valid JSON ({e}): {line:?}"));
+        assert!(parsed["level"].is_string(), "missing level: {parsed}");
+        assert!(parsed["target"].is_string(), "missing target: {parsed}");
+        assert!(
+            parsed["timestamp"].is_string(),
+            "missing timestamp: {parsed}"
+        );
+        records.push(parsed);
+    }
+    assert!(!records.is_empty(), "expected JSON log records on stderr");
+    let root_text = root.to_string();
+    assert!(
+        records.iter().any(|r| {
+            r["span"]["root"].as_str() == Some(root_text.as_str())
+                || r["spans"].as_array().is_some_and(|s| {
+                    s.iter()
+                        .any(|sp| sp["root"].as_str() == Some(root_text.as_str()))
+                })
+        }),
+        "expected a JSON log record carrying root {root_text} in span fields: {records:#?}"
+    );
+}

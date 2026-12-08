@@ -2038,15 +2038,34 @@ impl From<LandError> for Failure {
 }
 
 /// A span for one request, a child of the caller's span when the request carries a W3C
-/// `traceparent` header (PLAN.md 2.22), so a task's spans in its pool and here share a trace.
+/// `traceparent` or AWS X-Ray `x-amzn-trace-id` header (PLAN.md 2.22, 8.2), so a task's spans in
+/// its pool and here share a trace.
 fn request_span(name: &'static str, task: Option<i64>, headers: &HeaderMap) -> tracing::Span {
     use tracing_opentelemetry::OpenTelemetrySpanExt;
     let span = tracing::info_span!("lease_api", request = name, task);
-    let parent = TraceContextPropagator::new().extract(&HeaderCarrier(headers));
+    let parent =
+        opentelemetry::global::get_text_map_propagator(|p| extract_parent_context(headers, p));
     if let Err(e) = span.set_parent(parent) {
         tracing::debug!("no parent for the request's span: {e}");
     }
     span
+}
+
+/// Extracts the parent OpenTelemetry context from `headers` using `propagator`, falling back to
+/// W3C `TraceContextPropagator` when `propagator` yields an invalid context (such as in tests that
+/// did not install a global propagator).
+fn extract_parent_context(
+    headers: &HeaderMap,
+    propagator: &dyn TextMapPropagator,
+) -> opentelemetry::Context {
+    use opentelemetry::trace::TraceContextExt as _;
+    let carrier = HeaderCarrier(headers);
+    let parent = propagator.extract(&carrier);
+    if parent.span().span_context().is_valid() {
+        parent
+    } else {
+        TraceContextPropagator::new().extract(&carrier)
+    }
 }
 
 struct HeaderCarrier<'a>(&'a HeaderMap);
@@ -3067,5 +3086,75 @@ mod tests {
         assert!(config.pools[0].commands);
         assert_eq!(config.pools[0].modules, ["email_analyzer"]);
         assert!(!config.pools[1].commands);
+    }
+
+    #[test]
+    fn extract_parent_context_uses_registered_propagator_and_falls_back_to_w3c() {
+        use opentelemetry::propagation::text_map_propagator::FieldIter;
+        use opentelemetry::trace::{
+            SpanContext, SpanId, TraceContextExt as _, TraceFlags, TraceId, TraceState,
+        };
+
+        #[derive(Debug)]
+        struct FixedHeaderPropagator;
+        impl TextMapPropagator for FixedHeaderPropagator {
+            fn inject_context(
+                &self,
+                _cx: &opentelemetry::Context,
+                _injector: &mut dyn opentelemetry::propagation::Injector,
+            ) {
+            }
+
+            fn extract_with_context(
+                &self,
+                cx: &opentelemetry::Context,
+                extractor: &dyn Extractor,
+            ) -> opentelemetry::Context {
+                if extractor.get("x-amzn-trace-id").is_some() {
+                    let sc = SpanContext::new(
+                        TraceId::from_hex("65728090abcdef0123456789abcdef01").expect("trace id"),
+                        SpanId::from_hex("0123456789abcdef").expect("span id"),
+                        TraceFlags::SAMPLED,
+                        true,
+                        TraceState::default(),
+                    );
+                    cx.with_remote_span_context(sc)
+                } else {
+                    cx.clone()
+                }
+            }
+
+            fn fields(&self) -> FieldIter<'_> {
+                FieldIter::new(&[])
+            }
+        }
+
+        let mut xray_headers = HeaderMap::new();
+        xray_headers.insert(
+            "x-amzn-trace-id",
+            "Root=1-65728090-abcdef0123456789abcdef01;Parent=0123456789abcdef;Sampled=1"
+                .parse()
+                .expect("header"),
+        );
+        let cx = extract_parent_context(&xray_headers, &FixedHeaderPropagator);
+        let span = cx.span();
+        assert_eq!(
+            span.span_context().trace_id().to_string(),
+            "65728090abcdef0123456789abcdef01"
+        );
+
+        let mut w3c_headers = HeaderMap::new();
+        w3c_headers.insert(
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+                .parse()
+                .expect("header"),
+        );
+        let cx = extract_parent_context(&w3c_headers, &FixedHeaderPropagator);
+        let span = cx.span();
+        assert_eq!(
+            span.span_context().trace_id().to_string(),
+            "4bf92f3577b34da6a3ce929d0e0e4736"
+        );
     }
 }
