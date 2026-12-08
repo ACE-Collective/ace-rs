@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT a.id, a.kind::text AS \"kind!\", a.handler, a.observable_type, a.observable_value,\n                      a.attempts, a.max_attempts, a.deadline_at, a.action, a.restore_key, a.context,\n                      (a.deadline_at IS NOT NULL AND a.deadline_at <= now()) AS \"expired!\"\n               FROM queue.actions a\n               WHERE a.id = $1 AND a.status <> 'COMPLETED' AND a.lease_owner IS NULL\n                 AND a.run_after <= now()\n                 AND EXISTS (SELECT FROM unnest($2::text[], $3::text[]) h(k, n)\n                             WHERE h.k = a.kind::text AND h.n = a.handler)\n                 AND (a.deadline_at <= now()\n                      OR NOT EXISTS (SELECT FROM queue.action_pauses p\n                                     WHERE p.kind = a.kind AND p.handler = a.handler\n                                       AND p.paused_until > now()))\n               FOR UPDATE SKIP LOCKED",
+  "query": "SELECT a.id, a.kind::text AS \"kind!\", a.handler, a.observable_type, a.observable_value,\n                      a.attempts, a.max_attempts, a.deadline_at, a.action, a.restore_key, a.context,\n                      (a.deadline_at IS NOT NULL AND a.deadline_at <= now()) AS \"expired!\"\n               FROM queue.actions a\n               WHERE a.id = $1 AND a.status <> 'COMPLETED' AND a.lease_owner IS NULL\n                 AND a.run_after <= now()\n                 AND EXISTS (SELECT FROM unnest($2::text[], $3::text[]) h(k, n)\n                             WHERE h.k = a.kind::text AND h.n = a.handler)\n                 AND (a.deadline_at <= now()\n                      OR NOT EXISTS (SELECT FROM queue.action_pauses p\n                                     WHERE p.kind = a.kind AND p.handler = a.handler\n                                       AND p.paused_until > now()))\n               -- FOR UPDATE (not SKIP LOCKED): wait for transient row locks such as\n               -- SqsDispatcher stamping sqs_sent_at instead of dropping the SQS delivery.\n               FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -148,5 +148,5 @@
       null
     ]
   },
-  "hash": "23772ee5f2604c0cf70e2f1c470515160e9ef8f38883270f64d763abad0084dc"
+  "hash": "e0bcb36adc00fdae9fd5dc44b70e91ba48adea943df85033a0b14dc45169b0b9"
 }

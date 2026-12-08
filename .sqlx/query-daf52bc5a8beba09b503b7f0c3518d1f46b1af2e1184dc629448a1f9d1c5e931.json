@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE queue.commands c\n               SET state = 'running', lease_owner = $2,\n                   lease_expires_at = now() + make_interval(secs => $3),\n                   started_at = now(), deadline_at = now() + make_interval(secs => c.timeout_seconds)\n               WHERE c.id = (SELECT id FROM queue.commands WHERE id = $1 AND state = 'queued'\n                             FOR UPDATE SKIP LOCKED)\n               RETURNING c.id, c.argv, c.timeout_seconds, c.deadline_at AS \"deadline_at!\",\n                         extract(epoch FROM c.deadline_at - now())::float8 AS \"deadline_in!\"",
+  "query": "UPDATE queue.commands c\n               SET state = 'running', lease_owner = $2,\n                   lease_expires_at = now() + make_interval(secs => $3),\n                   started_at = now(), deadline_at = now() + make_interval(secs => c.timeout_seconds)\n               WHERE c.id = (SELECT id FROM queue.commands WHERE id = $1 AND state = 'queued'\n                             FOR UPDATE)\n               RETURNING c.id, c.argv, c.timeout_seconds, c.deadline_at AS \"deadline_at!\",\n                         extract(epoch FROM c.deadline_at - now())::float8 AS \"deadline_in!\"",
   "describe": {
     "columns": [
       {
@@ -69,5 +69,5 @@
       null
     ]
   },
-  "hash": "f42703f142b6cb8fc474554de871bc7f22efc91458a34ac56b8736eda69ff436"
+  "hash": "daf52bc5a8beba09b503b7f0c3518d1f46b1af2e1184dc629448a1f9d1c5e931"
 }

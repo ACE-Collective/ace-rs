@@ -220,7 +220,7 @@ Postgres over MySQL, for four things ace3 works around:
 Migrations are plain SQL files, and sqlx checks every query against the migrated schema at build
 time. There are no ORM models, so nothing can drift from the schema.
 
-File bytes go into a content-addressed bucket: SeaweedFS in the dev stack, S3 on AWS. Any node
+File bytes go into a content-addressed bucket: AWS Emulator's S3 in the dev stack, S3 on AWS. Any node
 can serve any alert's files, so node-to-node transfers go away.
 
 Whether search moves from Qdrant to pgvector and Postgres full-text search hasn't been decided.

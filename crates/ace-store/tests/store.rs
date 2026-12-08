@@ -449,3 +449,42 @@ async fn the_bucket_refuses_what_the_chain_finds_when_it_is_wrong() {
         "the upload is refused: {text}"
     );
 }
+
+#[tokio::test]
+async fn a_large_upload_uses_multipart_and_downloads_intact() {
+    let dir_a = tempfile::tempdir().expect("cache dir a");
+    let dir_b = tempfile::tempdir().expect("cache dir b");
+    let config = BucketConfig::from_env().expect("bucket config");
+    let writer = Store::new(
+        &config,
+        NodeCache::new(dir_a.path(), 64 << 20).expect("cache"),
+    )
+    .await;
+    let reader = Store::new(
+        &config,
+        NodeCache::new(dir_b.path(), 64 << 20).expect("cache"),
+    )
+    .await;
+
+    // 17 MiB exceeds both the 8 MiB multipart threshold and AWS Emulator's 16 MiB single-request cap.
+    let bytes: Vec<u8> = (0..(17usize << 20)).map(|i| (i % 251) as u8).collect();
+    let spooled = writer.spool_bytes(&bytes).await.expect("spool 17 MiB");
+    let sha256 = spooled.sha256;
+    writer
+        .upload("test-multipart", &spooled)
+        .await
+        .expect("multipart upload");
+
+    let cached = reader
+        .get("test-multipart", &sha256)
+        .await
+        .expect("get 17 MiB");
+    let downloaded = tokio::fs::read(&cached.path).await.expect("read cached");
+    assert_eq!(downloaded.len(), bytes.len());
+    assert_eq!(downloaded, bytes);
+
+    writer
+        .delete("test-multipart", &sha256)
+        .await
+        .expect("cleanup");
+}

@@ -763,9 +763,15 @@ async fn run_lookup_record(
             "unexpected DeliveryMessage variant for lookup Lambda: {msg:?}"
         ));
     };
-    let claim_client = match report_token.as_deref() {
-        Some(tok) if !tok.is_empty() => client.with_token(tok),
-        _ => client,
+    // Lookup Lambdas hold their pool token so modules can issue core reads
+    // (`/api/worker/v1/tasks/{id}/reads/{read}`, which intentionally rejects per-task tokens).
+    // Only fall back to the SQS dispatch token when no pool token is configured.
+    let claim_client = if client.has_token() {
+        client
+    } else if let Some(tok) = report_token.as_deref().filter(|t| !t.is_empty()) {
+        client.with_token(tok)
+    } else {
+        client
     };
     let leased = claim_client
         .claim_task(id)

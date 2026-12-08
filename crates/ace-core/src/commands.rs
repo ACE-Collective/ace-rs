@@ -226,7 +226,7 @@ impl CommandWorker {
                    lease_expires_at = now() + make_interval(secs => $3),
                    started_at = now(), deadline_at = now() + make_interval(secs => c.timeout_seconds)
                WHERE c.id = (SELECT id FROM queue.commands WHERE id = $1 AND state = 'queued'
-                             FOR UPDATE SKIP LOCKED)
+                             FOR UPDATE)
                RETURNING c.id, c.argv, c.timeout_seconds, c.deadline_at AS "deadline_at!",
                          extract(epoch FROM c.deadline_at - now())::float8 AS "deadline_in!""#,
             id,

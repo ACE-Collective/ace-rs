@@ -1,0 +1,122 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.id, t.root_id, t.module,\n                          t.run_after AS \"run_after!\",\n                          t.updated_at AS \"updated_at!\",\n                          extract(epoch FROM t.run_after - now())::float8 AS \"remaining_secs!\",\n                          o.type AS \"observable_type!\",\n                          o.value AS \"observable_value!\",\n                          obj.size AS \"object_size?\"\n                   FROM queue.tasks t\n                   JOIN analysis.observables o ON o.id = t.observable_id\n                   LEFT JOIN store.objects obj\n                     ON o.type = 'file'\n                    AND obj.pool = 'alert_files'\n                    AND obj.sha256 = o.value\n                    AND obj.state = 'present'\n                   WHERE t.state IN ('queued', 'delayed')\n                     AND t.module = ANY($1)\n                     AND (\n                         (t.sqs_sent_at IS NULL AND t.run_after <= now() + make_interval(secs => $2))\n                         OR (t.sqs_sent_at < now() - make_interval(secs => $3)\n                             AND t.run_after < now() - make_interval(secs => $3))\n                     )\n                   ORDER BY t.run_after, t.id\n                   LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "root_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "root_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "module",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "module"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "run_after!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "run_after"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "updated_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "remaining_secs!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "observable_type!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "type"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "observable_value!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "object_size?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "store.objects",
+            "name": "size"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Float8",
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "db8245c76eeeb336245666ba0c3de0e3bd5527e66c61480f0354e8799ba9bb5e"
+}

@@ -867,7 +867,10 @@ impl Worker {
                                      AND state IN ('queued', 'delayed')
                                      AND run_after <= now()
                                      AND module = ANY($4)
-                                   FOR UPDATE SKIP LOCKED
+                                   -- FOR UPDATE (not SKIP LOCKED): wait for any transient row lock
+                                   -- (e.g. SqsDispatcher stamping sqs_sent_at) rather than returning
+                                   -- None and dropping the SQS delivery.
+                                   FOR UPDATE
                                )
                                UPDATE queue.tasks t
                                SET state = 'running', lease_owner = $2,

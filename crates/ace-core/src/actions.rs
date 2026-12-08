@@ -924,7 +924,9 @@ impl ActionWorker {
                       OR NOT EXISTS (SELECT FROM queue.action_pauses p
                                      WHERE p.kind = a.kind AND p.handler = a.handler
                                        AND p.paused_until > now()))
-               FOR UPDATE SKIP LOCKED"#,
+               -- FOR UPDATE (not SKIP LOCKED): wait for transient row locks such as
+               -- SqsDispatcher stamping sqs_sent_at instead of dropping the SQS delivery.
+               FOR UPDATE"#,
             id,
             kinds,
             names,

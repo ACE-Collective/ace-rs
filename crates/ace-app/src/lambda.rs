@@ -57,6 +57,33 @@ pub const RULESET_S3_VAR: &str = "ACE_RS_RULESET_S3";
 /// `/tmp`, or `/tmp/ace-rs-task-tmp` for YARA so cached rulesets survive warm reuse).
 pub const TASK_TMP_DIR_VAR: &str = "ACE_RS_TASK_TMP_DIR";
 
+/// Optional number of concurrent Lambda runtime loops inside one container (defaults to 1,
+/// matching AWS Lambda's single-invocation microVM; set higher in local Compose so `parsers` and
+/// `sandbox` process parallel batches cleanly with isolated per-worker scratch directories).
+pub const LAMBDA_WORKERS_VAR: &str = "ACE_RS_LAMBDA_WORKERS";
+
+const LAMBDA_HEARTBEAT_PATH: &str = "/tmp/ace-rs-health";
+const LAMBDA_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Writes `/tmp/ace-rs-health` immediately and every 5 seconds until `stop`, matching the
+/// Docker Compose pool healthcheck.
+fn spawn_health_heartbeat(stop: CancellationToken) -> tokio::task::JoinHandle<()> {
+    let touch = || {
+        if let Err(e) = std::fs::write(LAMBDA_HEARTBEAT_PATH, b"ok\n") {
+            tracing::debug!("writing {LAMBDA_HEARTBEAT_PATH} failed: {e}");
+        }
+    };
+    touch();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep(LAMBDA_HEARTBEAT_INTERVAL) => touch(),
+            }
+        }
+    })
+}
+
 /// True when the process was launched by AWS Lambda (`AWS_LAMBDA_RUNTIME_API` is non-empty).
 pub fn is_lambda_env() -> bool {
     std::env::var(LAMBDA_RUNTIME_API_VAR)
@@ -115,6 +142,7 @@ async fn init_yara_ruleset(
     client: &LeaseClient,
     rulesets: Rulesets,
     dir: &Path,
+    stop: CancellationToken,
 ) -> Result<Option<PreBatchHook>, String> {
     let check: ace_pool::rulesets::Check = Arc::new(rulesets.check);
     let prepare: ace_pool::rulesets::Prepare = Arc::new(rulesets.prepare);
@@ -154,6 +182,7 @@ async fn init_yara_ruleset(
         ace_pool::rulesets::publish_bytes(dir, &commit, &obj.bytes, check, Some(prepare))
             .await
             .map_err(|e| format!("loading YARA ruleset from {uri}: {e}"))?;
+        tracing::info!(uri = %uri, "the first ruleset loaded");
         return Ok(None);
     }
 
@@ -163,20 +192,52 @@ async fn init_yara_ruleset(
             .prepare(prepare)
             .every(poll),
     );
+    let loaded_first = Arc::new(std::sync::atomic::AtomicBool::new(false));
     match watcher.refresh().await {
-        Ok(Some(_)) => {}
+        Ok(Some(_)) => {
+            loaded_first.store(true, std::sync::atomic::Ordering::Release);
+            tracing::info!("the first ruleset loaded");
+        }
         Ok(None) => {
             tracing::warn!(
-                "no compiled YARA ruleset is published on the core yet; will check before each batch"
+                "no compiled YARA ruleset is published on the core yet; polling until ready"
             );
         }
         Err(e) => return Err(format!("loading initial YARA ruleset from core: {e}")),
     }
 
+    let bg_watcher = watcher.clone();
+    let bg_loaded = loaded_first.clone();
+    tokio::spawn(async move {
+        loop {
+            let delay = if bg_loaded.load(std::sync::atomic::Ordering::Acquire) {
+                poll
+            } else {
+                poll.min(Duration::from_secs(2))
+            };
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = tokio::time::sleep(delay) => {}
+            }
+            match bg_watcher.refresh().await {
+                Ok(Some(_)) => {
+                    if !bg_loaded.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        tracing::info!("the first ruleset loaded");
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!("polling YARA ruleset failed: {e:#}");
+                }
+            }
+        }
+    });
+
     let last_checked = Arc::new(Mutex::new(Instant::now()));
     let hook: PreBatchHook = Arc::new(move || {
         let watcher = watcher.clone();
         let last_checked = last_checked.clone();
+        let loaded_first = loaded_first.clone();
         Box::pin(async move {
             let due = {
                 let guard = last_checked
@@ -194,6 +255,9 @@ async fn init_yara_ruleset(
             }
             match watcher.refresh().await {
                 Ok(Some(_)) => {
+                    if !loaded_first.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        tracing::info!("the first ruleset loaded");
+                    }
                     let mut guard = last_checked
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -276,6 +340,7 @@ pub fn parser_lambda_main(pool: &ParserPool, explicit_mode: Option<&str>) -> Exi
                 .with_commands(cmd_config);
         return pools::with_runtime(async move {
             let stop = pools::stop_on_signal();
+            let _hb = spawn_health_heartbeat(stop.clone());
             let stats = run_sqs_loop(&runtime, &handler, stop, None).await;
             tracing::info!(
                 invocations = stats.invocations,
@@ -339,10 +404,11 @@ pub fn parser_lambda_main(pool: &ParserPool, explicit_mode: Option<&str>) -> Exi
     {
         task_args.extend(["--overlay".to_owned(), path.display().to_string()]);
     }
+    let needs_ruleset = is_yara || pool.rulesets.is_some();
     // Parsers and sandbox Lambdas may run without ACE_RS_POOL_TOKEN when SQS messages carry
     // per-task dispatch tokens; YARA loading rulesets from /ruleset/current needs a pool token
     // unless ACE_RS_RULESET_S3 is set.
-    let allow_empty_token = !is_yara
+    let allow_empty_token = !needs_ruleset
         || std::env::var(RULESET_S3_VAR)
             .ok()
             .is_some_and(|v| !v.trim().is_empty());
@@ -356,14 +422,16 @@ pub fn parser_lambda_main(pool: &ParserPool, explicit_mode: Option<&str>) -> Exi
 
     let handle = ModulesHandle::new(modules);
     let cache_probes = Arc::new(ace_pool::cache::probe_modules(&handle.now(), &pool.tools));
-    // Keep YARA's cached ruleset in `/tmp/ace-rs-rulesets` out of the wiped task scratch dir.
-    let default_tmp = if is_yara || pool.rulesets.is_some() {
+    let workers = pools::number(LAMBDA_WORKERS_VAR, 1).max(1);
+    // Keep YARA's cached ruleset in `/tmp/ace-rs-rulesets` and `/tmp/ace-rs-health` out of the
+    // wiped task scratch dir.
+    let default_tmp = if needs_ruleset || workers > 1 {
         "/tmp/ace-rs-task-tmp"
     } else {
         "/tmp"
     };
-    let tmp_dir = PathBuf::from(pools::var(TASK_TMP_DIR_VAR, default_tmp));
-    let config = SupervisorConfig {
+    let base_tmp_dir = PathBuf::from(pools::var(TASK_TMP_DIR_VAR, default_tmp));
+    let base_config = SupervisorConfig {
         program,
         args: task_args,
         user: None,
@@ -373,9 +441,9 @@ pub fn parser_lambda_main(pool: &ParserPool, explicit_mode: Option<&str>) -> Exi
         tool_args: Vec::new(),
         cache_probes,
         containment: ContainmentMode::Lambda,
-        tmp_dir: Some(tmp_dir),
+        tmp_dir: Some(base_tmp_dir.clone()),
     };
-    let yara_init = if is_yara {
+    let yara_init = if needs_ruleset {
         match (pool.rulesets, ruleset_dir) {
             (Some(r), Some(dir)) => Some((r, dir)),
             _ => {
@@ -390,11 +458,10 @@ pub fn parser_lambda_main(pool: &ParserPool, explicit_mode: Option<&str>) -> Exi
     };
 
     pools::with_runtime(async move {
-        let mut handler = ParserLambdaHandler::new(client.clone(), handle, config);
-        if let Some((rulesets, dir)) = yara_init {
-            match init_yara_ruleset(&client, rulesets, &dir).await {
-                Ok(Some(hook)) => handler = handler.with_pre_batch(hook),
-                Ok(None) => {}
+        let stop = pools::stop_on_signal();
+        let pre_batch = if let Some((rulesets, dir)) = yara_init {
+            match init_yara_ruleset(&client, rulesets, &dir, stop.clone()).await {
+                Ok(hook) => hook,
                 Err(e) => {
                     tracing::error!("YARA Lambda init failed: {e}");
                     if let Err(post_err) = runtime.post_init_error("InitError", &e).await {
@@ -403,14 +470,40 @@ pub fn parser_lambda_main(pool: &ParserPool, explicit_mode: Option<&str>) -> Exi
                     return ExitCode::from(2);
                 }
             }
+        } else {
+            None
+        };
+        let _hb = spawn_health_heartbeat(stop.clone());
+        let mut loops = tokio::task::JoinSet::new();
+        for idx in 0..workers {
+            let mut cfg = base_config.clone();
+            if workers > 1 {
+                cfg.tmp_dir = Some(base_tmp_dir.join(format!("worker-{idx}")));
+            }
+            let mut handler = ParserLambdaHandler::new(client.clone(), handle.clone(), cfg);
+            if let Some(hook) = pre_batch.clone() {
+                handler = handler.with_pre_batch(hook);
+            }
+            let rt = runtime.clone();
+            let s = stop.clone();
+            loops.spawn(async move { run_sqs_loop(&rt, &handler, s, None).await });
         }
-        let stop = pools::stop_on_signal();
-        let stats = run_sqs_loop(&runtime, &handler, stop, None).await;
+        let mut total = ace_pool::lambda::LambdaLoopStats::default();
+        // Bounded by `stop` (SIGINT/SIGTERM cancels every `run_sqs_loop` and exits cleanly).
+        while let Some(res) = loops.join_next().await {
+            if let Ok(stats) = res {
+                total.invocations += stats.invocations;
+                total.records += stats.records;
+                total.failures += stats.failures;
+                total.runtime_errors += stats.runtime_errors;
+            }
+        }
         tracing::info!(
             mode = %mode,
-            invocations = stats.invocations,
-            records = stats.records,
-            failures = stats.failures,
+            workers,
+            invocations = total.invocations,
+            records = total.records,
+            failures = total.failures,
             "parser Lambda stopped"
         );
         ExitCode::SUCCESS
@@ -460,6 +553,7 @@ pub fn lookup_lambda_main(pool: &LookupPool, explicit_mode: Option<&str>) -> Exi
         let handler = ActionLambdaHandler::new(client, handlers);
         return pools::with_runtime(async move {
             let stop = pools::stop_on_signal();
+            let _hb = spawn_health_heartbeat(stop.clone());
             let stats = run_sqs_loop(&runtime, &handler, stop, None).await;
             tracing::info!(
                 invocations = stats.invocations,
@@ -494,6 +588,7 @@ pub fn lookup_lambda_main(pool: &LookupPool, explicit_mode: Option<&str>) -> Exi
     let handler = LookupLambdaHandler::new(client, modules, concurrency);
     pools::with_runtime(async move {
         let stop = pools::stop_on_signal();
+        let _hb = spawn_health_heartbeat(stop.clone());
         let stats = run_sqs_loop(&runtime, &handler, stop, None).await;
         tracing::info!(
             invocations = stats.invocations,
@@ -541,6 +636,7 @@ pub fn scanner_lambda_main(pool: &ScannerPool) -> ExitCode {
     let handler = ScannerLambdaHandler::new(client, Arc::new(backend), config);
     pools::with_runtime(async move {
         let stop = pools::stop_on_signal();
+        let _hb = spawn_health_heartbeat(stop.clone());
         let stats = run_sqs_loop(&runtime, &handler, stop, None).await;
         tracing::info!(
             invocations = stats.invocations,
@@ -569,6 +665,9 @@ pub enum LambdaCommand {
     /// Run one scheduler tick per Lambda invocation (EventBridge once-a-minute rule: claims due
     /// `scheduler.tasks` rows and releases expired `run_after` delays).
     Scheduler,
+    /// Run the local AWS stand-in bridge (TLS proxy to AWS Emulator + SQS-to-Lambda Runtime API
+    /// stand-in with `ReportBatchItemFailures` and EventBridge ticks, PLAN.md 8.11).
+    Bridge(Box<crate::lambda_bridge::BridgeArgs>),
 }
 
 /// Dispatches `ace lambda <subcommand>`.
@@ -583,6 +682,7 @@ pub fn run_cli_lambda(
         }
         LambdaCommand::Hunter => hunter_lambda_main(app, telemetry),
         LambdaCommand::Scheduler => scheduler_lambda_main(app, telemetry),
+        LambdaCommand::Bridge(args) => crate::lambda_bridge::run(*args, telemetry),
     }
 }
 
@@ -825,6 +925,7 @@ pub fn scheduler_lambda_main(
         };
         let handler = SchedulerLambdaHandler::new(scheduler);
         let stop = pools::stop_on_signal();
+        let _hb = spawn_health_heartbeat(stop.clone());
         let stats = run_lambda_loop(&runtime, &handler, stop, None).await;
         tracing::info!(
             invocations = stats.invocations,

@@ -45,8 +45,9 @@ Your own untracked instructions go in `CLAUDE.local.md` or `AGENTS.local.md`, wh
   - `ace-testkit`: the module test harness, reference dumps, HTTP replay.
   - Ports of Python libraries ace3 used: `ace-pycompat`, `ace-urlfinder`, `ace-lxml`, `ace-xlrd`,
     `ace-xlsb`, `ace-lnkparse`, `ace-dhash`, `ace-x509`.
-- `docker/`: the dev image (`docker/dev`), the stack's images (`docker/ace-rs`), Postgres, the
-  scanner images built from ace3's sources, and the dev stack's site overlay (`docker/site`).
+- `docker/`: the dev image (`docker/dev`), the stack's images (`docker/ace-rs`), AWS Emulator
+  (`docker/aws-emulator`), Postgres, the scanner images built from ace3's sources, and the dev
+  stack's site overlay (`docker/site`).
 - `tests/e2e/run`: the end-to-end test. `tests/coexistence/`: the coexistence check's tests.
 - `tools/`: `ace3/` (scripts that run in ace3's dev container to make the reference dumps and trees),
   `library-diff/`, `samples/`, `search/`, `sqlx-check`, `help-screenshots/`, measurement scripts.
@@ -69,7 +70,7 @@ its names, its path) goes into a file this repository tracks.
 ## Environment
 
 Everything builds and runs in the Compose stack's `dev` container. `make up` starts it with Postgres,
-the bucket and the telemetry collector; run a command there with `docker compose exec -T dev <command>`.
+AWS Emulator (`aws`) and the telemetry collector; run a command there with `docker compose exec -T dev <command>`.
 `target/` is a named volume of that container, so the host doesn't see it.
 
 - **The host is macOS with zsh.** Quote a glob (zsh fails a command whose glob matches nothing), and

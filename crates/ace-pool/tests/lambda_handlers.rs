@@ -497,6 +497,91 @@ async fn lookups_lambda_handler_runs_batch_concurrently_and_reports_only_failed_
     }
 }
 
+/// Regression test (PLAN.md 8.7 / 8.11): Lookup Lambdas hold their pool token so modules can call
+/// core reads (`/api/worker/v1/tasks/{id}/reads/{read}`), which intentionally reject per-task
+/// dispatch tokens. Even when `SqsDispatcher` attaches a per-task `report_token` to the SQS
+/// message, `LookupLambdaHandler` must keep its pool token so core reads succeed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lookup_lambda_keeps_pool_token_for_core_reads_when_sqs_carries_task_token() {
+    let token_key = TaskTokenKey::new([0x77; 32]);
+    let core = Core::start_configured(
+        Catalog::new(vec![Manifest::lookup::<ace_mod_tag::UserDefinedTagging>()]),
+        Modes::ace3(),
+        &[ace_mod_tag::UserDefinedTagging::NAME],
+        Duration::from_secs(30),
+        |cfg| {
+            cfg.task_token_key(token_key.clone())
+                .task_token_ttl(Duration::from_secs(300))
+        },
+    )
+    .await;
+
+    sqlx::query("INSERT INTO analysis.observable_tags (type, value, tag) VALUES ($1, $2, $3)")
+        .bind("email_address")
+        .bind("alice@example.com")
+        .bind("vip")
+        .execute(core.test_db.db().pool())
+        .await
+        .expect("seed tag");
+
+    let root = NewRoot::new("analysis");
+    let mut tx = core.test_db.db().begin().await.expect("tx");
+    tree::create_root(&mut tx, &root).await.expect("root");
+    let obs = upsert_observable(
+        &mut tx,
+        root.id,
+        &NewObservable::new(ObservableKind::EmailAddress, "alice@example.com"),
+    )
+    .await
+    .expect("obs")
+    .id;
+    let task_id = queue::enqueue(&mut tx, root.id, obs, ace_mod_tag::UserDefinedTagging::NAME)
+        .await
+        .expect("enqueue")
+        .expect("task")
+        .0;
+    tx.commit().await.expect("commit");
+
+    let dispatch = token_key.issue_dispatch(task_id, "test", Duration::from_secs(300));
+    let records = vec![sqs_record(
+        "read-1",
+        &DeliveryMessage::Task {
+            id: task_id,
+            root_id: root.id,
+            module: ace_mod_tag::UserDefinedTagging::NAME.to_owned(),
+            report_token: Some(dispatch),
+            input: None,
+        },
+    )];
+
+    let sim = SimulatedRuntime::start(vec![sqs_invocation("req-lookups-read", records)]).await;
+    let client =
+        LeaseClient::new(&core.url, common::TOKEN, "lookups-lambda-reads").expect("client");
+    let modules = ModulesHandle::new(Modules::new().with_lookup(
+        Entry::<ace_mod_tag::UserDefinedTagging>::lookup(None, &Secrets::new()).expect("build"),
+    ));
+    let handler = LookupLambdaHandler::new(client, modules, 4);
+
+    let stats = run_sqs_loop(&sim.client(), &handler, CancellationToken::new(), Some(1)).await;
+    assert_eq!(stats.failures, 0);
+
+    let (state, err): (String, Option<String>) =
+        sqlx::query_as("SELECT state::text, error FROM queue.tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_one(core.test_db.db().pool())
+            .await
+            .expect("reads lookup task");
+    assert_eq!(state, "done", "lookup read task failed: {err:?}");
+    let tags: Vec<String> =
+        sqlx::query_scalar("SELECT tags FROM analysis.observables WHERE root_id = $1 AND id = $2")
+            .bind(root.id)
+            .bind(obs.0)
+            .fetch_one(core.test_db.db().pool())
+            .await
+            .expect("observable tags");
+    assert_eq!(tags, vec!["vip".to_owned()]);
+}
+
 // ---- 3. Sandbox tools Lambda handler (ContainmentMode::Lambda, no Landlock/seccomp) ----
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

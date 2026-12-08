@@ -1,0 +1,82 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, kind::text AS \"kind!\", handler,\n                          run_after AS \"run_after!\",\n                          updated_at,\n                          extract(epoch FROM run_after - now())::float8 AS \"remaining_secs!\"\n                   FROM queue.actions\n                   WHERE status <> 'COMPLETED'\n                     AND lease_owner IS NULL\n                     AND ($1::bool OR ('@' || kind::text || '/' || handler) = ANY($2))\n                     AND (\n                         (sqs_sent_at IS NULL AND run_after <= now() + make_interval(secs => $3))\n                         OR (sqs_sent_at < now() - make_interval(secs => $4)\n                             AND run_after < now() - make_interval(secs => $4))\n                     )\n                   ORDER BY run_after, id\n                   LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "handler",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "handler"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "run_after!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "run_after"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "remaining_secs!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "TextArray",
+        "Float8",
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "17d25d396c2007e7dcf554ad611696cbc386511c70451584a3022e5b98c164e0"
+}

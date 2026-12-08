@@ -941,3 +941,281 @@ async fn sqs_scan_delivery_and_claim_by_id() {
             .is_none()
     );
 }
+
+/// Regression test (PLAN.md 8.6 / 8.11): if a worker claims and holds/delays a task while
+/// `SqsDispatcher::deliver_once` is still waiting on `SendMessageBatch` before stamping
+/// `sqs_sent_at`, the stale `UPDATE` must not clobber the new delayed state's `sqs_sent_at = NULL`.
+#[tokio::test]
+async fn deliver_once_does_not_clobber_sqs_sent_at_when_task_is_held_during_send() {
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use serde_json::{Value, json};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (root, obs) = root_with(
+        db,
+        "analysis",
+        &[(ObservableKind::Fqdn, "race.example.test")],
+    )
+    .await;
+    let mut tx = db.begin().await.expect("tx");
+    let task_id = queue::enqueue(&mut tx, root, obs[0], "xlmdeobfuscator")
+        .await
+        .expect("enqueue")
+        .expect("task");
+    tx.commit().await.expect("commit");
+
+    let db_hook = db.clone();
+    let held_once = std::sync::Arc::new(AtomicBool::new(false));
+    let held_flag = held_once.clone();
+    let router = Router::new().fallback(post(move |body: Bytes| {
+        let db = db_hook.clone();
+        let flag = held_flag.clone();
+        async move {
+            let payload: Value = serde_json::from_slice(&body).expect("json");
+            let entries = payload["Entries"].as_array().cloned().unwrap_or_default();
+            // Simulate a fast Lambda worker claiming and holding the task (moving run_after +
+            // updated_at and clearing sqs_sent_at) before SqsDispatcher stamps sqs_sent_at.
+            if !flag.swap(true, Ordering::AcqRel) {
+                let worker = queue::Worker::new(
+                    db.clone(),
+                    "parsers/fast-lambda",
+                    vec!["xlmdeobfuscator".to_owned()],
+                    Duration::from_secs(30),
+                );
+                let claimed = worker
+                    .claim_by_id(task_id)
+                    .await
+                    .expect("claim")
+                    .expect("claimed");
+                assert_eq!(claimed.id, task_id);
+                worker
+                    .hold(claimed.id, Duration::from_secs(2), None)
+                    .await
+                    .expect("hold");
+            }
+            let successful: Vec<Value> = entries
+                .iter()
+                .map(|e| {
+                    json!({
+                        "Id": e["Id"].as_str().unwrap_or("0"),
+                        "MessageId": "m-race",
+                        "MD5OfMessageBody": "00000000000000000000000000000000",
+                    })
+                })
+                .collect();
+            (
+                StatusCode::OK,
+                serde_json::to_string(&json!({ "Successful": successful, "Failed": [] }))
+                    .expect("json"),
+            )
+        }
+    }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.expect("serve");
+    });
+
+    let endpoint = format!("http://{addr}");
+    let queue_url = format!("{endpoint}/000000000000/ace-rs-parsers");
+    let pool = ace_core::api::PoolAccess::new("parsers", "tok", vec!["xlmdeobfuscator".to_owned()]);
+    let settings = SqsSettings::from_lookup(&[pool], &|k| match k {
+        "ACE_RS_SQS_QUEUE_PARSERS" => Some(queue_url.clone()),
+        "ACE_RS_SQS_ENDPOINT" => Some(endpoint.clone()),
+        "ACE_RS_SQS_REGION" => Some("us-east-1".to_owned()),
+        "ACE_RS_SQS_ACCESS_KEY" => Some("test".to_owned()),
+        "ACE_RS_SQS_SECRET_KEY" => Some("test".to_owned()),
+        _ => None,
+    })
+    .expect("settings")
+    .expect("enabled");
+    let dispatcher = SqsDispatcher::new(db.clone(), &settings)
+        .await
+        .expect("dispatcher");
+
+    let first = dispatcher.deliver_once().await.expect("first deliver");
+    assert_eq!(first.tasks_sent, 1);
+    assert!(held_once.load(Ordering::Acquire));
+
+    // The newly held/delayed state must STILL have sqs_sent_at IS NULL so the next pass delivers
+    // its delayed message immediately instead of waiting for resend_after (15–60s).
+    let sent_is_null: bool =
+        sqlx::query_scalar("SELECT sqs_sent_at IS NULL FROM queue.tasks WHERE id = $1")
+            .bind(task_id.0)
+            .fetch_one(db.pool())
+            .await
+            .expect("query sqs_sent_at");
+    assert!(
+        sent_is_null,
+        "stale deliver_once clobbered sqs_sent_at on a task held/delayed mid-send"
+    );
+
+    let second = dispatcher.deliver_once().await.expect("second deliver");
+    assert_eq!(second.tasks_sent, 1);
+
+    server.abort();
+}
+
+/// Regression test for PLAN.md 8.11: when `SqsDispatcher` stamps `sqs_sent_at` on a row it just
+/// sent to SQS, it holds a brief row lock. A fast consumer calling `claim_by_id` on the same
+/// millisecond must wait for that lock (`FOR UPDATE`) rather than skipping the row
+/// (`FOR UPDATE SKIP LOCKED`) and returning `None`, which would drop the SQS message and stall
+/// the item until `resend_after`.
+#[tokio::test]
+async fn claim_by_id_waits_for_a_transient_row_lock_instead_of_dropping_the_claim() {
+    const MAILBOX_SPEC: ActionSpec = ActionSpec::new(
+        ActionKind::Remediation,
+        "mailbox",
+        "Mailbox",
+        "test remediation",
+        "email_delivery",
+    );
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let catalog = ActionCatalog::new(&[&MAILBOX_SPEC]).expect("catalog");
+    let (root, obs) = root_with(
+        db,
+        "analysis",
+        &[(ObservableKind::Fqdn, "lock-race.example.test")],
+    )
+    .await;
+    let actor = json!({"kind": "user", "id": "alice"});
+
+    let mut tx = db.begin().await.expect("tx");
+    let task_id = queue::enqueue(&mut tx, root, obs[0], "file_type")
+        .await
+        .expect("enqueue task")
+        .expect("task");
+    let action_id = queue_remediation(
+        &mut tx,
+        &catalog,
+        &NewRemediation {
+            handler: "mailbox",
+            observable_type: "email_delivery",
+            observable_value: "<lock-race@example>|user@example",
+            action: RemediationAction::Remove,
+            restore_key: None,
+            requested_by: &actor,
+            user: None,
+        },
+    )
+    .await
+    .expect("enqueue action");
+    let argv = vec!["--version".to_owned()];
+    let command_id = enqueue_command(
+        &mut tx,
+        &NewCommand {
+            argv: &argv,
+            command: "--version",
+            timeout_seconds: 30,
+            started_by: &actor,
+            user_id: None,
+            username: "alice",
+        },
+    )
+    .await
+    .expect("enqueue command");
+    tx.commit().await.expect("commit");
+
+    // Hold row locks on all three rows, as `SqsDispatcher` does while stamping `sqs_sent_at`.
+    let mut lock_tx = db.begin().await.expect("lock tx");
+    sqlx::query("UPDATE queue.tasks SET sqs_sent_at = now() WHERE id = $1")
+        .bind(task_id.0)
+        .execute(lock_tx.conn())
+        .await
+        .expect("lock task");
+    sqlx::query("UPDATE queue.actions SET sqs_sent_at = now() WHERE id = $1")
+        .bind(action_id)
+        .execute(lock_tx.conn())
+        .await
+        .expect("lock action");
+    sqlx::query("UPDATE queue.commands SET sqs_sent_at = now() WHERE id = $1")
+        .bind(command_id)
+        .execute(lock_tx.conn())
+        .await
+        .expect("lock command");
+
+    let task_worker = Worker::new(
+        db.clone(),
+        "lambda-parser-lock",
+        vec!["file_type".to_owned()],
+        Duration::from_secs(60),
+    );
+    let action_worker = ActionWorker::new(
+        db.clone(),
+        "lambda-action-lock",
+        Duration::from_secs(60),
+        catalog,
+    );
+    let cmd_worker = CommandWorker::new(db.clone(), "lambda-cmd-lock", Duration::from_secs(60));
+
+    let task_claim = tokio::spawn(async move { task_worker.claim_by_id(task_id).await });
+    let action_claim = tokio::spawn(async move {
+        action_worker
+            .claim_by_id(
+                action_id,
+                &[(ActionKind::Remediation, "mailbox".to_owned())],
+            )
+            .await
+    });
+    let cmd_claim = tokio::spawn(async move { cmd_worker.claim_by_id(command_id).await });
+
+    // Wait until all three claims are blocked on our row locks (or any exited early, which fails
+    // under `FOR UPDATE SKIP LOCKED`).
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let waiters: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("pg_stat_activity");
+        if waiters >= 3
+            || task_claim.is_finished()
+            || action_claim.is_finished()
+            || cmd_claim.is_finished()
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for claim_by_id calls to hit the row lock (waiters={waiters})"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Release the transient `sqs_sent_at` locks.
+    lock_tx.commit().await.expect("release locks");
+
+    let claimed_task = task_claim.await.expect("join task").expect("task claim");
+    let claimed_action = action_claim
+        .await
+        .expect("join action")
+        .expect("action claim");
+    let claimed_cmd = cmd_claim.await.expect("join cmd").expect("cmd claim");
+
+    assert_eq!(
+        claimed_task.map(|t| t.id),
+        Some(task_id),
+        "task claim_by_id must wait for a transient row lock instead of returning None"
+    );
+    assert_eq!(
+        claimed_action.map(|a| a.id),
+        Some(action_id),
+        "action claim_by_id must wait for a transient row lock instead of returning None"
+    );
+    assert_eq!(
+        claimed_cmd.map(|c| c.id),
+        Some(command_id),
+        "command claim_by_id must wait for a transient row lock instead of returning None"
+    );
+}

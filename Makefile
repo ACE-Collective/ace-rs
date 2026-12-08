@@ -1,5 +1,5 @@
 # The checks and tests, and the coverage report, all in the Compose stack's dev container with its
-# Postgres, bucket and telemetry collector.
+# Postgres, AWS Emulator and telemetry collector.
 #
 #   make build      compile every crate and its tests in the dev container
 #   make images     build the stack's images (the dev container's, Postgres's and ace-rs's own)
@@ -59,7 +59,7 @@ images:
 	$(COMPOSE) build
 
 up:
-	$(COMPOSE) --profile telemetry up -d --wait dev postgres bucket collector
+	$(COMPOSE) --profile telemetry up -d --wait dev postgres aws collector
 
 down:
 	$(COMPOSE) --profile telemetry down

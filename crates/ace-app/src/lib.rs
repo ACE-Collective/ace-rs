@@ -55,6 +55,7 @@ pub mod export;
 pub mod hunt;
 pub mod hunter;
 pub mod lambda;
+pub mod lambda_bridge;
 pub mod nrd;
 mod pools;
 mod root;

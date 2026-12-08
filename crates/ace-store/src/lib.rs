@@ -264,22 +264,132 @@ impl Store {
     }
 
     /// Uploads spooled bytes to `pool`, as `application/octet-stream`: the store doesn't read what
-    /// they are. Uploading bytes the bucket already has rewrites the same object.
+    /// they are. Uploading bytes the bucket already has rewrites the same object. Files larger
+    /// than 8 MiB use S3 multipart upload (8 MiB parts).
     pub async fn upload(&self, pool: &str, spooled: &Spooled) -> Result<(), StoreError> {
+        const MULTIPART_PART_BYTES: u64 = 8 << 20;
         let key = Store::key(pool, &spooled.sha256)?;
-        let body = ByteStream::from_path(spooled.path())
+        if spooled.size <= MULTIPART_PART_BYTES {
+            let body = ByteStream::from_path(spooled.path())
+                .await
+                .map_err(|e| bucket_error("read for upload", key.clone(), e))?;
+            self.s3
+                .put_object()
+                .bucket(&self.bucket)
+                .key(&key)
+                .content_type("application/octet-stream")
+                .content_length(i64::try_from(spooled.size).unwrap_or(i64::MAX))
+                .body(body)
+                .send()
+                .await
+                .map_err(|e| bucket_error("put", key, e))?;
+            return Ok(());
+        }
+        self.upload_multipart(&key, spooled, MULTIPART_PART_BYTES)
             .await
-            .map_err(|e| bucket_error("read for upload", key.clone(), e))?;
-        self.s3
-            .put_object()
+    }
+
+    async fn upload_multipart(
+        &self,
+        key: &str,
+        spooled: &Spooled,
+        part_size: u64,
+    ) -> Result<(), StoreError> {
+        use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
+        use tokio::io::AsyncReadExt as _;
+
+        let created = self
+            .s3
+            .create_multipart_upload()
             .bucket(&self.bucket)
-            .key(&key)
+            .key(key)
             .content_type("application/octet-stream")
-            .content_length(i64::try_from(spooled.size).unwrap_or(i64::MAX))
-            .body(body)
             .send()
             .await
-            .map_err(|e| bucket_error("put", key, e))?;
+            .map_err(|e| bucket_error("create multipart upload", key.to_owned(), e))?;
+        let upload_id = created.upload_id().ok_or_else(|| StoreError::Bucket {
+            operation: "create multipart upload",
+            key: key.to_owned(),
+            message: "S3 returned no upload_id".to_owned(),
+        })?;
+
+        let result: Result<Vec<CompletedPart>, StoreError> = async {
+            let mut file = tokio::fs::File::open(spooled.path()).await?;
+            let mut parts = Vec::new();
+            let mut part_number: i32 = 1;
+            let mut buf = vec![0u8; usize::try_from(part_size).unwrap_or(8 << 20)];
+            loop {
+                let mut filled = 0;
+                while filled < buf.len() {
+                    let n = file.read(&mut buf[filled..]).await?;
+                    if n == 0 {
+                        break;
+                    }
+                    filled += n;
+                }
+                if filled == 0 {
+                    break;
+                }
+                let out = self
+                    .s3
+                    .upload_part()
+                    .bucket(&self.bucket)
+                    .key(key)
+                    .upload_id(upload_id)
+                    .part_number(part_number)
+                    .content_length(i64::try_from(filled).unwrap_or(i64::MAX))
+                    .body(ByteStream::from(buf[..filled].to_vec()))
+                    .send()
+                    .await
+                    .map_err(|e| bucket_error("upload part", key.to_owned(), e))?;
+                parts.push(
+                    CompletedPart::builder()
+                        .part_number(part_number)
+                        .set_e_tag(out.e_tag().map(str::to_owned))
+                        .build(),
+                );
+                part_number += 1;
+            }
+            Ok(parts)
+        }
+        .await;
+
+        let parts = match result {
+            Ok(parts) => parts,
+            Err(err) => {
+                if let Err(abort_err) = self
+                    .s3
+                    .abort_multipart_upload()
+                    .bucket(&self.bucket)
+                    .key(key)
+                    .upload_id(upload_id)
+                    .send()
+                    .await
+                {
+                    tracing::warn!(
+                        key,
+                        upload_id,
+                        "aborting failed multipart upload failed: {}",
+                        DisplayErrorContext(abort_err)
+                    );
+                }
+                return Err(err);
+            }
+        };
+
+        self.s3
+            .complete_multipart_upload()
+            .bucket(&self.bucket)
+            .key(key)
+            .upload_id(upload_id)
+            .multipart_upload(
+                CompletedMultipartUpload::builder()
+                    .set_parts(Some(parts))
+                    .build(),
+            )
+            .send()
+            .await
+            .map_err(|e| bucket_error("complete multipart upload", key.to_owned(), e))?;
         Ok(())
     }
 

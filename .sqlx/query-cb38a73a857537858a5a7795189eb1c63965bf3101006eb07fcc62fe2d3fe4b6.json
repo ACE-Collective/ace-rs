@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE queue.actions AS a\n                     SET sqs_sent_at = now()\n                     FROM unnest($1::bigint[], $2::timestamptz[], $3::timestamptz[])\n                       AS s(id, expected_run_after, expected_updated_at)\n                     WHERE a.id = s.id\n                       AND a.status <> 'COMPLETED'\n                       AND a.lease_owner IS NULL\n                       AND a.run_after = s.expected_run_after\n                       AND a.updated_at IS NOT DISTINCT FROM s.expected_updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "TimestamptzArray",
+        "TimestamptzArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cb38a73a857537858a5a7795189eb1c63965bf3101006eb07fcc62fe2d3fe4b6"
+}

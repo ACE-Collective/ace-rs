@@ -253,6 +253,9 @@ ENV = {
             "AI_OVERLAY": str(SITE / "ai.yaml"),
             "SIGNATURES": str(WORK / "signatures"),
             "LEASE_SECONDS": str(LEASE_SECONDS),
+            "SQS_VISIBILITY_SECONDS": str(LEASE_SECONDS),
+            "SQS_RESEND_SECONDS": str(LEASE_SECONDS),
+            "PHISHKIT_BASE": "ace-rs-phishkit:latest",
             "RULESET_POLL_SECONDS": "2",
             "POOL_RULESET_POLL_SECONDS": "2",
             # the recorded Splunk takes any password
@@ -277,6 +280,61 @@ ENV = {
 ENV.pop("COMPOSE_PROJECT_NAME", None)
 COMPOSE = ["docker", "compose", "-f", str(COMPOSE_FILE), "--profile", "e2e"]
 SERVICES = ["postgres", "bucket", "ace", "ai", "parsers", "sandbox", "lookups", "scanners", "responder"]
+AWS_SERVICES = [
+    "postgres", "aws", "lambda-bridge", "core", "ace", "ai",
+    "parsers", "commands", "sandbox", "lookups", "scanners", "scheduler", "responder",
+]
+_COMPOSE_SERVICES = None
+
+
+def compose_services():
+    global _COMPOSE_SERVICES
+    if _COMPOSE_SERVICES is None:
+        _COMPOSE_SERVICES = compose("config", "--services", capture=True).split()
+    return _COMPOSE_SERVICES
+
+
+def is_aws_stack():
+    services = compose_services()
+    return "aws" in services and "lambda-bridge" in services
+
+
+def core_service():
+    return "core" if "core" in compose_services() else "ace"
+
+
+def stack_services():
+    services = set(compose_services())
+    order = AWS_SERVICES if is_aws_stack() else SERVICES
+    return [s for s in order if s in services]
+
+
+def aws_sqs_request(action, payload):
+    """Calls an SQS JSON 1.0 operation on the stack's AWS Emulator container."""
+    port = int(compose("port", "aws", "4566", capture=True).strip().rsplit(":", 1)[1])
+    body = json.dumps(payload).encode()
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        conn.request(
+            "POST",
+            "/",
+            body=body,
+            headers={
+                "Content-Type": "application/x-amz-json-1.0",
+                "X-Amz-Target": f"AmazonSQS.{action}",
+                "Authorization": (
+                    "AWS4-HMAC-SHA256 Credential=ace-rs-dev/20260101/us-east-1/sqs/aws4_request, "
+                    "SignedHeaders=host, Signature=00"
+                ),
+            },
+        )
+        resp = conn.getresponse()
+        data = resp.read()
+        if resp.status != 200:
+            raise SystemExit(f"e2e: AWS Emulator SQS {action} answered {resp.status}: {data!r}")
+        return json.loads(data) if data else {}
+    finally:
+        conn.close()
 # PLAN.md 7.7: the page the scanner checks render, and its inline script the deobfuscator runs
 SCANNER_PAGE = ROOT / "samples" / "ace-rs" / "web" / "phishkit_page.html"
 SCANNER_IMAGES = ["ace-rs-phishkit:latest"]
@@ -436,12 +494,18 @@ def build_scanner_images():
     host hasn't them. Without a checkout, as under CI, the test can't build them, and says so."""
     missing = [image for image in SCANNER_IMAGES if subprocess.run(
         ["docker", "image", "inspect", image], capture_output=True).returncode != 0]
-    if not missing:
-        return
-    log(f"building the scanner images {missing} from ace3's sources")
-    names = [image.removeprefix("ace-rs-").removesuffix(":latest") for image in missing]
-    if subprocess.run([str(ROOT / "docker" / "scanners" / "build"), *names]).returncode != 0:
-        raise SystemExit("e2e: docker/scanners/build failed; the scanner pool needs its images")
+    if missing:
+        log(f"building the scanner images {missing} from ace3's sources")
+        names = [image.removeprefix("ace-rs-").removesuffix(":latest") for image in missing]
+        if subprocess.run([str(ROOT / "docker" / "scanners" / "build"), *names]).returncode != 0:
+            raise SystemExit("e2e: docker/scanners/build failed; the scanner pool needs its images")
+    if is_aws_stack() and (PREFIX + "SCANNER_IMAGE_ID") not in os.environ:
+        digest = subprocess.run(
+            ["docker", "image", "inspect", "-f", "{{.Id}}", "ace-rs-phishkit:latest"],
+            capture_output=True, text=True, check=False,
+        ).stdout.strip()
+        if digest:
+            ENV[PREFIX + "SCANNER_IMAGE_ID"] = digest
 
 
 def scanner_containers(*labels):
@@ -476,18 +540,35 @@ def running_scan(root, within=120):
     return wait_for(f"root {root}'s phishkit scan to start its container", found, within=within)
 
 
+def running_scan_row(root, within=120):
+    """The id of the root's phishkit scan once its Lambda/pool has claimed it."""
+    def found():
+        rows = sql(f"""SELECT id FROM queue.scans WHERE root_id = '{root}' AND scanner = 'phishkit'
+                       AND state = 'running'""")
+        return rows[0][0] if rows else None
+    return wait_for(f"root {root}'s phishkit scan to start", found, within=within)
+
+
 def check_scanners(failures):
-    """PLAN.md 7.7's Done check: phishkit_analyzer and javascript_deobfuscation results come through
-    the queue, from scans the scanner pool ran in ace3's scanner images; a cancelled root's scanner is
-    killed and its container removed; a scanner a crashed pool left is removed when the pool starts
-    again, and its scan ends abandoned; and nothing of ace3's is touched."""
+    """PLAN.md 7.7 & 8.8's Done check: phishkit_analyzer and javascript_deobfuscation results come
+    through the queue; a cancelled root's scanner is killed; a crashed scanner pool's scan ends
+    abandoned when its lease runs out; and nothing of ace3's is touched."""
 
     def expect(ok, message):
         log(("ok    " if ok else "FAIL  ") + message)
         if not ok:
             failures.append(message)
 
+    docker_free = is_aws_stack()
     ace3_before = ace3_scanner_state()
+    if docker_free:
+        scanners_cid = compose("ps", "-q", "scanners", capture=True).strip()
+        mounts = subprocess.run(
+            ["docker", "inspect", "-f", "{{json .Mounts}}", scanners_cid],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        expect("/var/run/docker.sock" not in mounts,
+               "the scanners Lambda container mounts no Docker socket")
     page = SCANNER_PAGE.read_bytes()
     # an email's HTML attachment in correlation mode, which phishkit renders, and whose inline script
     # html_js_extraction writes out for the deobfuscator
@@ -524,9 +605,13 @@ def check_scanners(failures):
     left = scanner_containers(f"ace-rs.scanner.stack={PROJECT}")
     expect(not left, f"no scanner container is left: {left}")
 
-    # cancelled while its scanner runs: the pool kills it at its next renewal and removes it
+    # cancelled while its scanner runs: the pool kills it at its next renewal
     root = submit_file(page, "phishkit_page.htm", "correlation", ["type=email.attachment"])
-    scan, container = running_scan(root)
+    if docker_free:
+        scan = running_scan_row(root)
+        container = None
+    else:
+        scan, container = running_scan(root)
     # dispositioning a root cancels its analysis (ace_service::Service::disposition)
     out = compose(
         "exec", "-T", "ace", ACE_COMMAND, "user", "create-key", "e2e-scan-canceller",
@@ -544,20 +629,28 @@ def check_scanners(failures):
     state = wait_for(f"scan {scan} to end", lambda: (sql(
         f"SELECT state::text FROM queue.scans WHERE id = {scan} AND state <> 'running'") or [[None]])[0][0],
         within=60)
-    gone = wait_for(f"container {container} to go", lambda: not scanner_containers(
-        f"ace-rs.scanner.scan={scan}", f"ace-rs.scanner.stack={PROJECT}") or None, within=30)
-    expect(state == "cancelled" and gone, f"a cancelled root's scanner was killed and removed: {state}")
+    if docker_free:
+        expect(state == "cancelled", f"a cancelled root's local scanner was killed: {state}")
+    else:
+        gone = wait_for(f"container {container} to go", lambda: not scanner_containers(
+            f"ace-rs.scanner.scan={scan}", f"ace-rs.scanner.stack={PROJECT}") or None, within=30)
+        expect(state == "cancelled" and gone, f"a cancelled root's scanner was killed and removed: {state}")
 
-    # the pool dies with SIGKILL while its scanner runs: the scanner outlives it, and the pool removes
-    # it when it starts again; the core ends the scan abandoned when its lease runs out
+    # the pool dies with SIGKILL while its scanner runs: the core ends the scan abandoned once its
+    # lease runs out and the module says so
     root = submit_file(page, "phishkit_page.htm", "correlation", ["type=email.attachment"])
-    scan, container = running_scan(root)
-    compose("kill", "-s", "SIGKILL", "scanners")
-    survived = bool(scanner_containers(f"ace-rs.scanner.scan={scan}", f"ace-rs.scanner.stack={PROJECT}"))
-    compose("start", "scanners")
-    gone = wait_for(f"the restarted pool to remove container {container}", lambda: not scanner_containers(
-        f"ace-rs.scanner.scan={scan}", f"ace-rs.scanner.stack={PROJECT}") or None, within=60)
-    expect(survived and gone, "a scanner the killed pool left was removed when the pool started again")
+    if docker_free:
+        scan = running_scan_row(root)
+        compose("kill", "-s", "SIGKILL", "scanners")
+        compose("up", "-d", "--wait", "scanners")
+    else:
+        scan, container = running_scan(root)
+        compose("kill", "-s", "SIGKILL", "scanners")
+        survived = bool(scanner_containers(f"ace-rs.scanner.scan={scan}", f"ace-rs.scanner.stack={PROJECT}"))
+        compose("start", "scanners")
+        gone = wait_for(f"the restarted pool to remove container {container}", lambda: not scanner_containers(
+            f"ace-rs.scanner.scan={scan}", f"ace-rs.scanner.stack={PROJECT}") or None, within=60)
+        expect(survived and gone, "a scanner the killed pool left was removed when the pool started again")
     wait_for(f"root {root} to finish", lambda: completed_after(root) is not None, within=240)
     abandoned = sql(f"SELECT state::text, error FROM queue.scans WHERE id = {scan}")
     error = sql(
@@ -923,7 +1016,8 @@ def check_list_edit(email, failures):
     if session is None:
         expect(False, "the analyst signed in")
         return
-    started = {service: started_at(service) for service in ("ace", "parsers")}
+    watched = ("core", "ace", "parsers") if core_service() == "core" else ("ace", "parsers")
+    started = {service: started_at(service) for service in watched}
     entries = "/api/lists/v1/lists/observable_detection/entries"
     status, _, body = web_request("POST", entries, json.dumps({
         "match": "exact", "value": "alice@example.com", "ignore_case": False,
@@ -953,7 +1047,7 @@ def check_list_edit(email, failures):
         )
         expect(audit == [["user", ANALYST, "add_list_entry"]],
                f"the entry's audit row names the analyst: {audit}")
-        now = {service: started_at(service) for service in ("ace", "parsers")}
+        now = {service: started_at(service) for service in watched}
         expect(now == started, f"nothing restarted: {started} then {now}")
     finally:
         status, _, body = web_request(
@@ -1426,7 +1520,7 @@ def check_root_metrics(roots, failures):
     prefix, module_prefix = "METRICS (root): ", "METRICS (module): "
     decoder = json.JSONDecoder()
     events, module_events = [], []
-    for line in compose("logs", "--no-color", "ace", capture=True).splitlines():
+    for line in compose("logs", "--no-color", core_service(), capture=True).splitlines():
         for mark, found in ((prefix, events), (module_prefix, module_events)):
             at = line.find(mark)
             if at >= 0:
@@ -1818,7 +1912,7 @@ def check_ai(first, failures):
     logs = compose("logs", "ai", capture=True)
     expect("AI API custody checks passed" in logs and "the AI investigation API is on" in logs,
            "the ai service checked what it holds when it started, and turned the API on")
-    core_url, _ = database_login("ace")
+    core_url, _ = database_login(core_service())
     _, ai_login = database_login("ai")
     login = sql("SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls, "
                 "pg_has_role(rolname, 'ace_rs_ai', 'MEMBER') FROM pg_roles WHERE rolname = '"
@@ -2023,9 +2117,10 @@ CACHED_MODULES = ["qrcode", "pdf_link_text", "rdap_analyzer", "nrd_analyzer", "s
 
 
 def use_site(site):
-    """Starts the core again on the site directory `site`, and waits for it."""
+    """Starts the core (and web service when split) again on `site`, and waits for it."""
     ENV[PREFIX + "SITE"] = str(site)
-    compose("up", "-d", "--wait", "--no-deps", "--force-recreate", "ace")
+    targets = ["core", "ace"] if core_service() == "core" else ["ace"]
+    compose("up", "-d", "--wait", "--no-deps", "--force-recreate", *targets)
 
 
 def run_samples(paths):
@@ -2490,25 +2585,51 @@ def run(email, kill, failures):
     root = submit(email, observables=[original])
     log(f"submitted root {root}{' with the parser pool frozen' if kill else ''}")
     if kill:
-        held = wait_for(
-            "the frozen parser pool to be given a task",
-            lambda: sql(
-                f"""SELECT module, lease_owner FROM queue.tasks WHERE root_id = '{root}'
-                    AND state = 'running' AND lease_owner LIKE 'parsers/%'"""
-            ),
-            within=30,
-        )
-        log(f"the frozen parser pool holds {held}; killing it with SIGKILL")
-        compose("kill", "-s", "SIGKILL", "parsers")
-        killed_at = time.monotonic()
-        compose("up", "-d", "--wait", "parsers")
-        log(f"started the parser pool again {time.monotonic() - killed_at:.1f}s after the kill")
+        if is_aws_stack():
+            def sqs_in_flight():
+                sent = sql(
+                    f"""SELECT count(*) FROM queue.tasks WHERE root_id = '{root}'
+                        AND sqs_sent_at IS NOT NULL"""
+                )
+                if not sent or int(sent[0][0]) == 0:
+                    return None
+                attrs = aws_sqs_request("GetQueueAttributes", {
+                    "QueueUrl": "http://aws:4566/000000000000/ace-rs-parsers",
+                    "AttributeNames": ["ApproximateNumberOfMessagesNotVisible"],
+                }).get("Attributes", {})
+                not_vis = int(attrs.get("ApproximateNumberOfMessagesNotVisible", "0"))
+                return not_vis if not_vis >= 1 else None
+
+            in_flight = wait_for(
+                "lambda-bridge to deliver a task to the frozen parser Lambda",
+                sqs_in_flight,
+                within=30,
+            )
+            log(f"the frozen parser Lambda holds {in_flight} in-flight SQS message(s); killing it with SIGKILL")
+            compose("kill", "-s", "SIGKILL", "parsers")
+            killed_at = time.monotonic()
+            compose("up", "-d", "--wait", "parsers")
+            log(f"started the parser Lambda again {time.monotonic() - killed_at:.1f}s after the kill")
+        else:
+            held = wait_for(
+                "the frozen parser pool to be given a task",
+                lambda: sql(
+                    f"""SELECT module, lease_owner FROM queue.tasks WHERE root_id = '{root}'
+                        AND state = 'running' AND lease_owner LIKE 'parsers/%'"""
+                ),
+                within=30,
+            )
+            log(f"the frozen parser pool holds {held}; killing it with SIGKILL")
+            compose("kill", "-s", "SIGKILL", "parsers")
+            killed_at = time.monotonic()
+            compose("up", "-d", "--wait", "parsers")
+            log(f"started the parser pool again {time.monotonic() - killed_at:.1f}s after the kill")
     seconds = wait_for(f"root {root} to complete", lambda: completed_after(root), within=300)
     log(f"root {root} completed {seconds:.2f}s after it was created")
     for row in tasks(root):
         log("  task " + " | ".join(row))
     check_root(root, failures)
-    if kill:
+    if kill and not is_aws_stack():
         # the task the frozen pool held when it was killed, whichever parser module it was
         held_modules = {module for module, _ in held}
         taken_back = [r for r in tasks(root) if r[0] in held_modules and int(r[4]) >= 2]
@@ -2518,6 +2639,48 @@ def run(email, kill, failures):
         if not ok:
             failures.append(f"{root}: the killed pool's task didn't run again")
     return root, seconds
+
+
+def check_aws_stack(failures):
+    """PLAN.md 8.11: checks AWS Emulator SQS queues + empty DLQs, sandbox per-task tokens (no
+    shared pool token), and the EventBridge scheduler Lambda's Secrets Manager login."""
+    def expect(ok, message):
+        log(("ok    " if ok else "FAIL  ") + message)
+        if not ok:
+            failures.append(f"local AWS stack: {message}")
+
+    sandbox_env = compose("exec", "-T", "sandbox", "env", capture=True).splitlines()
+    has_pool_token = any(line.startswith("ACE_RS_POOL_TOKEN=") and line.split("=", 1)[1]
+                         for line in sandbox_env)
+    expect(not has_pool_token,
+           "the sandbox Lambda holds no shared ACE_RS_POOL_TOKEN (per-task dispatch tokens only)")
+
+    dlqs = [
+        "ace-rs-parsers-dlq",
+        "ace-rs-sandbox-dlq",
+        "ace-rs-lookups-dlq",
+        "ace-rs-scanners-dlq",
+        "ace-rs-commands-dlq",
+        "ace-rs-actions-dlq",
+    ]
+    non_empty = {}
+    for dlq in dlqs:
+        attrs = aws_sqs_request("GetQueueAttributes", {
+            "QueueUrl": f"http://aws:4566/000000000000/{dlq}",
+            "AttributeNames": [
+                "ApproximateNumberOfMessages",
+                "ApproximateNumberOfMessagesNotVisible",
+            ],
+        }).get("Attributes", {})
+        total = (int(attrs.get("ApproximateNumberOfMessages", "0"))
+                 + int(attrs.get("ApproximateNumberOfMessagesNotVisible", "0")))
+        if total:
+            non_empty[dlq] = total
+    expect(not non_empty, f"every SQS dead-letter queue in AWS Emulator is empty: {non_empty}")
+
+    sched_logs = compose("logs", "--no-color", "scheduler", capture=True)
+    expect("InitError" not in sched_logs and "scheduler Lambda init failed" not in sched_logs,
+           "the EventBridge scheduler Lambda resolved its DB URL from Secrets Manager cleanly")
 
 
 def finish(failures):
@@ -2552,7 +2715,7 @@ def main(argv):
         raise SystemExit("e2e: compose.yaml has no browser service")
     build_scanner_images()
     build = [] if "--no-build" in argv else ["--build"]
-    compose("up", "-d", *build, "--wait", *SERVICES, *(["browser"] if browser else []))
+    compose("up", "-d", *build, "--wait", *stack_services(), *(["browser"] if browser else []))
     failures = []
     try:
         make_key()
@@ -2637,10 +2800,17 @@ def main(argv):
             log("SKIP  the comparison: no sample selected")
         if CACHE and "cache" in checks and samples != []:
             check_cache(failures)
+        if is_aws_stack() and checks:
+            check_aws_stack(failures)
     finally:
         if failures or keep:
-            for service in ("ace", "parsers", "sandbox", "lookups", "scanners", "responder",
-                            *(["browser"] if browser else [])):
+            log_services = (
+                ("aws", "lambda-bridge", "core", "ace", "parsers", "commands", "sandbox",
+                 "lookups", "scanners", "scheduler", "responder")
+                if is_aws_stack()
+                else ("ace", "parsers", "sandbox", "lookups", "scanners", "responder")
+            )
+            for service in (*log_services, *(["browser"] if browser else [])):
                 print(f"----- {service} logs (last 40 lines)")
                 print(compose("logs", "--no-color", "--tail", "40", service, capture=True,
                               check=False))

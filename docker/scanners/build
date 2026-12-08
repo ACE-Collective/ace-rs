@@ -63,14 +63,25 @@ def build(ace3, commit, name):
     context = CONTEXTS / name
     if context.exists():
         shutil.rmtree(context)
-    for path in [dockerfile, *files]:
+    # phishkit uses our Debian 13 trixie Dockerfile so ace-scanners runs in the same container
+    # image (LocalProcessBackend, no Docker socket, PLAN.md 8.8 & 8.11) while keeping ace3's
+    # scanner.py, requirements.phishkit.txt and phishkit_config.yaml verbatim.
+    local_dockerfile = REPO / "docker" / "scanners" / f"Dockerfile.{name}"
+    if local_dockerfile.exists():
+        dockerfile_path = local_dockerfile
+        to_copy = files
+    else:
+        dockerfile_path = context / dockerfile
+        to_copy = [dockerfile, *files]
+    for path in to_copy:
         dest = context / path
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(show(ace3, commit, path))
     tag = f"ace-rs-{name}:latest"
     print(f"scanners: building {tag} from ace3 {commit[:12]}", flush=True)
-    subprocess.run(["docker", "build", "--tag", tag, "--file", str(context / dockerfile),
-                    "--label", f"ace-rs.scanner.ace3-commit={commit}", str(context)], check=True)
+    subprocess.run(["docker", "build", "--tag", tag, "--file", str(dockerfile_path),
+                    "--label", f"ace-rs.scanner.ace3-commit={commit}",
+                    "--label", "ace-rs.scanner.base=debian-13", str(context)], check=True)
 
 
 def main():

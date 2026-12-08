@@ -107,6 +107,11 @@ impl LeaseClient {
         }
     }
 
+    /// True when this client carries a non-empty bearer token (e.g. a pool token).
+    pub fn has_token(&self) -> bool {
+        !self.token.is_empty()
+    }
+
     /// The same API and worker, authenticated with a different bearer token (such as a per-task
     /// report token from `LeasedTask::report_token` or an SQS delivery message, PLAN.md 8.7).
     pub fn with_token(&self, token: &str) -> LeaseClient {

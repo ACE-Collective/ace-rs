@@ -13,6 +13,10 @@ ARG TARGETARCH
 # `prebuilt` when the images take the binaries in the named context prebuilt-binaries, which
 # compose.yaml sets from ACE_RS_PREBUILT (make prebuilt), in place of the build stage's.
 ARG BINARIES
+# Base stage/image for the `scanners` target: `runtime` by default (so `make images` needs no
+# ace3 checkout), or `ace-rs-phishkit:latest` (built by `docker/scanners/build phishkit`) to
+# produce the self-contained Docker-free phishkit Lambda container image (PLAN.md 8.8 & 8.11).
+ARG PHISHKIT_BASE=runtime
 
 # OpenCV 5.0.0, the release ace3's opencv-python 5.0.0.93 is built from, for the ocr and qrcode
 # modules' `opencv` crate (PLAN.md 7.3). It keeps the wheel's defaults, so the same code runs: its
@@ -291,10 +295,9 @@ COPY --from=binaries /out/ace-lookups /usr/local/bin/ace-lookups
 USER ace-rs
 CMD ["ace-lookups"]
 
-# The scanner pool (PLAN.md 7.7): the one process that holds the Docker socket, which it needs to start
-# the phishkit and js-deobfuscator scanner images (docker/scanners/build), and parses nothing they
-# write. It runs as root, which the socket's owner is.
-FROM runtime AS scanners
+# The scanner Lambda image (PLAN.md 8.8, 8.9, 8.11): runs phishkit locally via
+# LocalProcessBackend with no Docker socket when PHISHKIT_BASE=ace-rs-phishkit:latest.
+FROM ${PHISHKIT_BASE} AS scanners
 COPY --from=binaries /out/ace-scanners /usr/local/bin/ace-scanners
 CMD ["ace-scanners"]
 

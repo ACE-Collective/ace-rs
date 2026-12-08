@@ -1,0 +1,83 @@
+# Phishkit Lambda base image on Debian 13 trixie (PLAN.md 8.8, 8.9, 8.11).
+# Keeps ace3's Chrome + SeleniumBase + scanner.py environment on the same Debian 13 + libmagic
+# runtime as `docker/ace-rs/Dockerfile` so `ace-scanners` runs phishkit locally in one Lambda
+# container image with LocalProcessBackend and no Docker socket.
+FROM debian:13.7-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    libmagic-mgc=1:5.46-5 \
+    libmagic1t64=1:5.46-5 \
+    curl \
+    fonts-liberation \
+    libasound2t64 \
+    libatk-bridge2.0-0 \
+    libatk1.0-0 \
+    libatspi2.0-0 \
+    libcairo2 \
+    libcups2 \
+    libdbus-1-3 \
+    libexpat1 \
+    libgbm1 \
+    libglib2.0-0 \
+    libgtk-3-0 \
+    libgtk-4-1 \
+    libnspr4 \
+    libnss3 \
+    libpango-1.0-0 \
+    libvulkan1 \
+    libx11-6 \
+    libxcb1 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxext6 \
+    libxfixes3 \
+    libxkbcommon0 \
+    libxrandr2 \
+    wget \
+    xdg-utils \
+    python3 \
+    python3-venv \
+    python3-tk \
+    python3-dev \
+    xvfb \
+    zsh \
+    git \
+    ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && echo "23e4e113bd1e43940d079f9f8a9a105ce7b99321c917623808701eac99cb81af  /usr/lib/file/magic.mgc" \
+        | sha256sum -c -
+
+RUN ARCH=$(dpkg --print-architecture) \
+    && curl -fsSL "https://dl.google.com/linux/direct/google-chrome-stable_current_${ARCH}.deb" -o /tmp/google-chrome-stable.deb \
+    && apt-get update \
+    && (dpkg -i /tmp/google-chrome-stable.deb || apt-get install -f -y --no-install-recommends) \
+    && rm -rf /tmp/google-chrome-stable.deb /var/lib/apt/lists/*
+
+RUN python3 -m venv /opt/venv
+
+COPY phishkit/requirements.phishkit.txt /opt/app/requirements.txt
+
+RUN /opt/venv/bin/pip install --no-cache-dir -U pip \
+    && /opt/venv/bin/pip install --no-cache-dir -r /opt/app/requirements.txt
+
+RUN /opt/venv/bin/seleniumbase install chromedriver
+
+# seleniumbase installs the x86-64 chromedriver on every Linux host, so on arm64 replace it with
+# the Chrome for Testing linux-arm64 build matching the installed Chrome version.
+RUN if [ "$(dpkg --print-architecture)" = "arm64" ]; then \
+        VERSION=$(google-chrome --version | grep -oE '[0-9]+(\.[0-9]+){3}') && \
+        DRIVERS=$(/opt/venv/bin/python -c 'import os, seleniumbase; print(os.path.join(os.path.dirname(seleniumbase.__file__), "drivers"))') && \
+        curl -fsSL "https://storage.googleapis.com/chrome-for-testing-public/${VERSION}/linux-arm64/chromedriver-linux-arm64.zip" -o /tmp/chromedriver.zip && \
+        /opt/venv/bin/python -c "import zipfile; zipfile.ZipFile('/tmp/chromedriver.zip').extractall('/tmp/chromedriver')" && \
+        install -m 755 /tmp/chromedriver/chromedriver-linux-arm64/chromedriver "${DRIVERS}/chromedriver" && \
+        rm -rf /tmp/chromedriver /tmp/chromedriver.zip; \
+    fi
+
+RUN mkdir -p /export
+COPY phishkit/scanner.py /opt/app/scanner.py
+COPY etc/phishkit_config.yaml /opt/app/phishkit_config.yaml
+
+WORKDIR /opt/app

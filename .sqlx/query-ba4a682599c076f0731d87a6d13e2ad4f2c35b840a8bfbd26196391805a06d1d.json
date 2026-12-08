@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE queue.tasks AS t\n                     SET sqs_sent_at = now()\n                     FROM unnest($1::bigint[], $2::timestamptz[], $3::timestamptz[])\n                       AS s(id, expected_run_after, expected_updated_at)\n                     WHERE t.id = s.id\n                       AND t.state IN ('queued', 'delayed')\n                       AND t.run_after = s.expected_run_after\n                       AND t.updated_at = s.expected_updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "TimestamptzArray",
+        "TimestamptzArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ba4a682599c076f0731d87a6d13e2ad4f2c35b840a8bfbd26196391805a06d1d"
+}

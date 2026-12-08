@@ -474,6 +474,8 @@ impl SqsDispatcher {
             let mapped_modules: Vec<String> = self.queues.modules.keys().cloned().collect();
             let rows = sqlx::query!(
                 r#"SELECT t.id, t.root_id, t.module,
+                          t.run_after AS "run_after!",
+                          t.updated_at AS "updated_at!",
                           extract(epoch FROM t.run_after - now())::float8 AS "remaining_secs!",
                           o.type AS "observable_type!",
                           o.value AS "observable_value!",
@@ -503,6 +505,10 @@ impl SqsDispatcher {
             .await?;
 
             let mut entries = Vec::with_capacity(rows.len());
+            let mut task_versions: HashMap<
+                i64,
+                (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>),
+            > = HashMap::with_capacity(rows.len());
             for row in rows {
                 let Some(queue_url) = self.queues.modules.get(&row.module) else {
                     continue;
@@ -541,6 +547,7 @@ impl SqsDispatcher {
                     input,
                 };
                 if let Ok(body) = serde_json::to_string(&msg) {
+                    task_versions.insert(row.id, (row.run_after, row.updated_at));
                     entries.push(PendingEntry {
                         id: row.id,
                         queue_url: queue_url.clone(),
@@ -553,10 +560,30 @@ impl SqsDispatcher {
             let (sent_ids, failed) = self.send_entries(entries).await;
             report.failed += failed;
             if !sent_ids.is_empty() {
+                let mut ids = Vec::with_capacity(sent_ids.len());
+                let mut run_afters = Vec::with_capacity(sent_ids.len());
+                let mut updated_ats = Vec::with_capacity(sent_ids.len());
+                for id in &sent_ids {
+                    if let Some((run_after, updated_at)) = task_versions.get(id) {
+                        ids.push(*id);
+                        run_afters.push(*run_after);
+                        updated_ats.push(*updated_at);
+                    }
+                }
+                // Match the row's (run_after, updated_at) snapshot so a concurrent claim+hold/delay
+                // or wake_held_back while SendMessageBatch was in flight keeps sqs_sent_at = NULL.
                 sqlx::query!(
-                    "UPDATE queue.tasks SET sqs_sent_at = now()
-                     WHERE id = ANY($1) AND state IN ('queued', 'delayed')",
-                    &sent_ids,
+                    "UPDATE queue.tasks AS t
+                     SET sqs_sent_at = now()
+                     FROM unnest($1::bigint[], $2::timestamptz[], $3::timestamptz[])
+                       AS s(id, expected_run_after, expected_updated_at)
+                     WHERE t.id = s.id
+                       AND t.state IN ('queued', 'delayed')
+                       AND t.run_after = s.expected_run_after
+                       AND t.updated_at = s.expected_updated_at",
+                    &ids,
+                    &run_afters,
+                    &updated_ats,
                 )
                 .execute(self.db.pool())
                 .await?;
@@ -570,6 +597,8 @@ impl SqsDispatcher {
             let mapped_actions: Vec<String> = self.queues.actions.keys().cloned().collect();
             let rows = sqlx::query!(
                 r#"SELECT id, kind::text AS "kind!", handler,
+                          run_after AS "run_after!",
+                          updated_at,
                           extract(epoch FROM run_after - now())::float8 AS "remaining_secs!"
                    FROM queue.actions
                    WHERE status <> 'COMPLETED'
@@ -592,6 +621,13 @@ impl SqsDispatcher {
             .await?;
 
             let mut entries = Vec::with_capacity(rows.len());
+            let mut action_versions: HashMap<
+                i64,
+                (
+                    chrono::DateTime<chrono::Utc>,
+                    Option<chrono::DateTime<chrono::Utc>>,
+                ),
+            > = HashMap::with_capacity(rows.len());
             for row in rows {
                 let Some(queue_url) = self.queues.queue_for_action(&row.kind, &row.handler) else {
                     continue;
@@ -605,6 +641,7 @@ impl SqsDispatcher {
                     handler: row.handler,
                 };
                 if let Ok(body) = serde_json::to_string(&msg) {
+                    action_versions.insert(row.id, (row.run_after, row.updated_at));
                     entries.push(PendingEntry {
                         id: row.id,
                         queue_url: queue_url.to_owned(),
@@ -617,10 +654,30 @@ impl SqsDispatcher {
             let (sent_ids, failed) = self.send_entries(entries).await;
             report.failed += failed;
             if !sent_ids.is_empty() {
+                let mut ids = Vec::with_capacity(sent_ids.len());
+                let mut run_afters = Vec::with_capacity(sent_ids.len());
+                let mut updated_ats: Vec<Option<chrono::DateTime<chrono::Utc>>> =
+                    Vec::with_capacity(sent_ids.len());
+                for id in &sent_ids {
+                    if let Some((run_after, updated_at)) = action_versions.get(id) {
+                        ids.push(*id);
+                        run_afters.push(*run_after);
+                        updated_ats.push(*updated_at);
+                    }
+                }
                 sqlx::query!(
-                    "UPDATE queue.actions SET sqs_sent_at = now()
-                     WHERE id = ANY($1) AND status <> 'COMPLETED' AND lease_owner IS NULL",
-                    &sent_ids,
+                    "UPDATE queue.actions AS a
+                     SET sqs_sent_at = now()
+                     FROM unnest($1::bigint[], $2::timestamptz[], $3::timestamptz[])
+                       AS s(id, expected_run_after, expected_updated_at)
+                     WHERE a.id = s.id
+                       AND a.status <> 'COMPLETED'
+                       AND a.lease_owner IS NULL
+                       AND a.run_after = s.expected_run_after
+                       AND a.updated_at IS NOT DISTINCT FROM s.expected_updated_at",
+                    &ids,
+                    &run_afters,
+                    &updated_ats as &[Option<chrono::DateTime<chrono::Utc>>],
                 )
                 .execute(self.db.pool())
                 .await?;
