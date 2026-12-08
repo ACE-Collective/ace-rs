@@ -508,6 +508,7 @@ impl Api {
             .route("/api/worker/v1/tasks/{id}/reads/{read}", post(read))
             .route("/api/admin/v1/tasks/{id}/reads/{read}", post(replay_read))
             .route(paths::COMMAND_LEASE, post(lease_command))
+            .route("/api/worker/v1/commands/{id}/claim", post(claim_command))
             .route(
                 "/api/worker/v1/commands/{id}/report",
                 post(report_command).layer(axum::extract::DefaultBodyLimit::max(MAX_COMMAND_BODY)),
@@ -517,10 +518,12 @@ impl Api {
                 post(end_command).layer(axum::extract::DefaultBodyLimit::max(MAX_COMMAND_BODY)),
             )
             .route(ace_sdk::scanners::paths::LEASE, post(lease_scan))
+            .route("/api/worker/v1/scans/{id}/claim", post(claim_scan))
             .route("/api/worker/v1/scans/{id}/renew", post(renew_scan))
             .route("/api/worker/v1/scans/{id}/upload", post(upload_scan))
             .route("/api/worker/v1/scans/{id}/end", post(end_scan))
             .route(ace_sdk::actions::paths::LEASE, post(lease_action))
+            .route("/api/worker/v1/actions/{id}/claim", post(claim_action))
             .route("/api/worker/v1/actions/{id}/renew", post(renew_action))
             .route("/api/worker/v1/actions/{id}/upload", post(upload_action))
             .route(
@@ -813,6 +816,40 @@ impl Api {
         }
     }
 
+    /// Turns a claimed scan into its wire form with presigned input download URLs.
+    async fn wire_scan(
+        &self,
+        worker: &ScanWorker,
+        scan: crate::scans::ClaimedScan,
+    ) -> Result<ace_sdk::scanners::LeasedScan, Failure> {
+        let mut inputs = Vec::new();
+        for input in scan.inputs {
+            let download = self
+                .inner
+                .bucket
+                .store()
+                .presign_get(ALERT_FILES, &input.sha256, self.inner.config.url_expiry)
+                .await
+                .map_err(BucketError::from)?;
+            inputs.push(ace_sdk::scanners::LeasedScanInput {
+                name: input.name,
+                sha256: input.sha256,
+                size: input.size,
+                download: wire_presigned(download),
+            });
+        }
+        Ok(ace_sdk::scanners::LeasedScan {
+            id: scan.id,
+            scanner: scan.scanner,
+            args: scan.args,
+            inputs,
+            timeout_seconds: scan.timeout_seconds,
+            deadline_seconds: scan.deadline_in.as_secs_f64(),
+            lease_seconds: worker.lease().as_secs_f64(),
+            proxy: scan.proxy,
+        })
+    }
+
     /// Claims a scan of `scanners` for `worker`, waiting up to `wait` for one.
     async fn lease_scan_for(
         &self,
@@ -828,32 +865,7 @@ impl Api {
             .collect();
         loop {
             if let Some(scan) = worker.claim(scanners).await? {
-                let mut inputs = Vec::new();
-                for input in scan.inputs {
-                    let download = self
-                        .inner
-                        .bucket
-                        .store()
-                        .presign_get(ALERT_FILES, &input.sha256, self.inner.config.url_expiry)
-                        .await
-                        .map_err(BucketError::from)?;
-                    inputs.push(ace_sdk::scanners::LeasedScanInput {
-                        name: input.name,
-                        sha256: input.sha256,
-                        size: input.size,
-                        download: wire_presigned(download),
-                    });
-                }
-                return Ok(Some(ace_sdk::scanners::LeasedScan {
-                    id: scan.id,
-                    scanner: scan.scanner,
-                    args: scan.args,
-                    inputs,
-                    timeout_seconds: scan.timeout_seconds,
-                    deadline_seconds: scan.deadline_in.as_secs_f64(),
-                    lease_seconds: worker.lease().as_secs_f64(),
-                    proxy: scan.proxy,
-                }));
+                return Ok(Some(self.wire_scan(worker, scan).await?));
             }
             if self.inner.stopping.is_cancelled() {
                 return Ok(None);
@@ -2276,6 +2288,32 @@ async fn lease_command(
     }
 }
 
+/// Claims one specific queued command by id (PLAN.md 8.9 SQS delivery). Answers 204 when already
+/// claimed, finished or cancelled.
+async fn claim_command(
+    State(api): State<Api>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let span = request_span("claim_command", Some(id), &headers);
+    async move {
+        let worker = api.command_worker(&headers, None)?;
+        match worker.claim_by_id(id).await? {
+            Some(command) => Ok(Json(LeasedCommand {
+                id: command.id,
+                argv: command.argv,
+                timeout_seconds: command.timeout_seconds,
+                deadline_seconds: command.deadline_in.as_secs_f64(),
+                lease_seconds: worker.lease().as_secs_f64(),
+            })
+            .into_response()),
+            None => Ok(StatusCode::NO_CONTENT.into_response()),
+        }
+    }
+    .instrument(span)
+    .await
+}
+
 async fn report_command(
     State(api): State<Api>,
     Path(id): Path<i64>,
@@ -2331,6 +2369,25 @@ async fn lease_scan(
         Some(scan) => Ok(Json(scan).into_response()),
         None => Ok(StatusCode::NO_CONTENT.into_response()),
     }
+}
+
+/// Claims one specific queued scan by id (PLAN.md 8.9 SQS delivery). Answers 204 when already
+/// claimed, finished, cancelled or not in the pool's scanners.
+async fn claim_scan(
+    State(api): State<Api>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let span = request_span("claim_scan", Some(id), &headers);
+    async move {
+        let (worker, scanners) = api.scan_worker(&headers, None)?;
+        match worker.claim_by_id(id, &scanners).await? {
+            Some(scan) => Ok(Json(api.wire_scan(&worker, scan).await?).into_response()),
+            None => Ok(StatusCode::NO_CONTENT.into_response()),
+        }
+    }
+    .instrument(span)
+    .await
 }
 
 async fn renew_scan(
@@ -2428,6 +2485,25 @@ async fn lease_action(
         Some(action) => Ok(Json(action).into_response()),
         None => Ok(StatusCode::NO_CONTENT.into_response()),
     }
+}
+
+/// Claims one specific queued/due action by id (PLAN.md 8.9 SQS delivery). Answers 204 when
+/// already claimed, completed, delayed or not in the pool's handlers.
+async fn claim_action(
+    State(api): State<Api>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Response, Failure> {
+    let span = request_span("claim_action", Some(id), &headers);
+    async move {
+        let (worker, handlers) = api.action_worker(&headers, None)?;
+        match worker.claim_by_id(id, &handlers).await? {
+            Some(action) => Ok(Json(action).into_response()),
+            None => Ok(StatusCode::NO_CONTENT.into_response()),
+        }
+    }
+    .instrument(span)
+    .await
 }
 
 async fn renew_action(

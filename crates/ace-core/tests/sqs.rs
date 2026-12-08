@@ -172,6 +172,7 @@ async fn sqs_delivery_claims_once_sweeps_missing_and_splits_delays_at_15_minutes
             actions: BTreeMap::new(),
             default_actions_queue: Some(actions_q.clone()),
             commands_queue: Some(commands_q.clone()),
+            scans: BTreeMap::new(),
         },
         resend_after: Duration::from_secs(300),
     };
@@ -847,4 +848,96 @@ async fn sqs_delivery_against_aws_emulator() {
         .delete_queue(&queue_url)
         .await
         .expect("cleanup queue");
+}
+
+#[tokio::test]
+async fn sqs_scan_delivery_and_claim_by_id() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (endpoint, state, _server) = start_fake_sqs().await;
+    let scanners_queue = format!("{endpoint}/000000000000/ace-rs-scanners");
+
+    let pool = ace_core::api::PoolAccess::new(
+        "scanners",
+        "tok",
+        vec![ace_sdk::scanners::pool_entry("phishkit")],
+    );
+    let settings = SqsSettings::from_lookup(&[pool], &|k| match k {
+        "ACE_RS_SQS_QUEUE_SCANNERS" => Some(scanners_queue.clone()),
+        "ACE_RS_SQS_ENDPOINT" => Some(endpoint.clone()),
+        "ACE_RS_SQS_REGION" => Some("us-east-1".to_owned()),
+        "ACE_RS_SQS_ACCESS_KEY" => Some("test".to_owned()),
+        "ACE_RS_SQS_SECRET_KEY" => Some("test".to_owned()),
+        _ => None,
+    })
+    .expect("settings")
+    .expect("enabled");
+    let dispatcher = SqsDispatcher::new(db.clone(), &settings)
+        .await
+        .expect("dispatcher");
+
+    let (root, obs) = root_with(
+        db,
+        "correlation",
+        &[(ObservableKind::Url, "https://scan-sqs.example/login")],
+    )
+    .await;
+    let mut tx = db.begin().await.expect("tx");
+    let task = queue::enqueue(&mut tx, root, obs[0], "phishkit_analyzer")
+        .await
+        .expect("enqueue")
+        .expect("task");
+    let scan_id = ace_core::scans::queue(
+        &mut tx,
+        task,
+        root,
+        &ace_sdk::scanners::ScanRequest::new("phishkit", Duration::from_secs(60))
+            .arg("https://scan-sqs.example/login"),
+    )
+    .await
+    .expect("queue scan");
+    tx.commit().await.expect("commit");
+
+    let report = dispatcher.deliver_once().await.expect("deliver scans");
+    assert_eq!(report.scans_sent, 1);
+    assert_eq!(report.failed, 0);
+    {
+        let sent = &state.lock().expect("lock").received;
+        assert_eq!(sent.len(), 1);
+        let msg: DeliveryMessage = serde_json::from_str(&sent[0].body).expect("parse scan msg");
+        assert_eq!(
+            msg,
+            DeliveryMessage::Scan {
+                id: scan_id,
+                root_id: root,
+                scanner: "phishkit".to_owned(),
+            }
+        );
+    }
+
+    // Second sweep sends nothing because sqs_sent_at is stamped.
+    assert_eq!(
+        dispatcher
+            .deliver_once()
+            .await
+            .expect("second pass")
+            .scans_sent,
+        0
+    );
+
+    // ScanWorker::claim_by_id claims once and returns None on duplicate delivery.
+    let worker = ace_core::scans::ScanWorker::new(db.clone(), "lambda-1", Duration::from_secs(30));
+    let scanners = vec!["phishkit".to_owned()];
+    let claimed = worker
+        .claim_by_id(scan_id, &scanners)
+        .await
+        .expect("first claim");
+    assert_eq!(claimed.as_ref().map(|s| s.id), Some(scan_id));
+    assert!(
+        worker
+            .claim_by_id(scan_id, &scanners)
+            .await
+            .expect("duplicate claim")
+            .is_none()
+    );
 }

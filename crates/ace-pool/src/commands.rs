@@ -49,7 +49,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{ClientError, LeaseClient};
-use crate::containment::{SandboxProfile, contain};
+use crate::containment::{ContainmentMode, SandboxProfile, contain, contain_lambda};
 use crate::supervisor::signal_name;
 
 /// The most output a command keeps, as the core does (`ace_core::commands::MAX_OUTPUT_BYTES`).
@@ -82,6 +82,9 @@ pub struct CommandRequest {
     pub profile: SandboxProfile,
     /// When the process kills itself, in seconds from when it reads this.
     pub alarm_seconds: u64,
+    /// Full Linux containment on Compose/VMs, or rlimits-only on AWS Lambda (PLAN.md 8.9).
+    #[serde(default)]
+    pub containment: ContainmentMode,
 }
 
 /// How a pool starts command processes.
@@ -96,6 +99,8 @@ pub struct CommandConfig {
     /// How many run at once.
     pub concurrency: usize,
     pub address_space_bytes: u64,
+    /// How each command process contains itself (`Full` on Compose, `Lambda` on AWS Lambda).
+    pub containment: ContainmentMode,
 }
 
 impl CommandConfig {
@@ -107,6 +112,7 @@ impl CommandConfig {
             user,
             concurrency: DEFAULT_CONCURRENCY,
             address_space_bytes: ADDRESS_SPACE,
+            containment: ContainmentMode::Full,
         }
     }
 
@@ -304,6 +310,7 @@ fn start(
         argv: command.argv.clone(),
         profile: config.profile(command.timeout_seconds),
         alarm_seconds: deadline_in.as_secs_f64().ceil() as u64 + ALARM_GRACE.as_secs(),
+        containment: config.containment,
     };
     let bytes = serde_json::to_vec(&request).map_err(std::io::Error::other)?;
     let Some(mut stdin) = child.stdin.take() else {
@@ -490,7 +497,11 @@ pub fn process_main(run: &dyn Fn(&[String]) -> u8) -> ExitCode {
     unsafe {
         libc::alarm(alarm.max(1));
     }
-    if let Err(e) = contain(&request.profile) {
+    let contained = match request.containment {
+        ContainmentMode::Full => contain(&request.profile).map(|_| ()),
+        ContainmentMode::Lambda => contain_lambda(&request.profile),
+    };
+    if let Err(e) = contained {
         eprintln!("setup failed: containment: {e}");
         return ExitCode::from(EXIT_SETUP);
     }

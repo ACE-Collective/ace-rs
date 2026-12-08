@@ -89,7 +89,7 @@ pub fn delay_seconds(remaining_secs: f64) -> Option<i32> {
     Some(rounded.clamp(1, MAX_SQS_DELAY_SECS))
 }
 
-/// Target SQS queue URLs for modules, actions and commands.
+/// Target SQS queue URLs for modules, actions, commands and scans.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SqsQueues {
     /// Module key (name or overlay instance) -> SQS queue URL.
@@ -102,6 +102,8 @@ pub struct SqsQueues {
     pub default_actions_queue: Option<String>,
     /// SQS queue URL for GUI commands.
     pub commands_queue: Option<String>,
+    /// Scanner name (e.g. `phishkit`) -> SQS queue URL (PLAN.md 8.9).
+    pub scans: BTreeMap<String, String>,
 }
 
 impl SqsQueues {
@@ -110,6 +112,7 @@ impl SqsQueues {
             && self.actions.is_empty()
             && self.default_actions_queue.is_none()
             && self.commands_queue.is_none()
+            && self.scans.is_empty()
     }
 
     /// Resolves queue URLs from `ACE_RS_SQS_QUEUE_<POOL>` for each pool in `pools`, plus optional
@@ -138,6 +141,9 @@ impl SqsQueues {
                 queues
                     .actions
                     .insert(format!("@{}/{handler}", kind.as_str()), url.clone());
+            }
+            for scanner in &pool.scanners {
+                queues.scans.insert(scanner.clone(), url.clone());
             }
             if pool.commands {
                 queues.commands_queue = Some(url);
@@ -250,12 +256,13 @@ pub struct DeliveryReport {
     pub tasks_sent: usize,
     pub actions_sent: usize,
     pub commands_sent: usize,
+    pub scans_sent: usize,
     pub failed: usize,
 }
 
 impl DeliveryReport {
     pub fn total_sent(&self) -> usize {
-        self.tasks_sent + self.actions_sent + self.commands_sent
+        self.tasks_sent + self.actions_sent + self.commands_sent + self.scans_sent
     }
 }
 
@@ -662,6 +669,58 @@ impl SqsDispatcher {
             }
         }
 
+        // 4. Scans (PLAN.md 8.9)
+        if !self.queues.scans.is_empty() {
+            let scanners: Vec<String> = self.queues.scans.keys().cloned().collect();
+            let rows = sqlx::query!(
+                "SELECT id, root_id, scanner
+                 FROM queue.scans
+                 WHERE state = 'queued'
+                   AND scanner = ANY($1)
+                   AND (sqs_sent_at IS NULL OR sqs_sent_at < now() - make_interval(secs => $2))
+                 ORDER BY id
+                 LIMIT $3",
+                &scanners,
+                self.resend_after.as_secs_f64(),
+                DELIVERY_BATCH,
+            )
+            .fetch_all(self.db.pool())
+            .await?;
+
+            let mut entries = Vec::with_capacity(rows.len());
+            for row in rows {
+                let Some(queue_url) = self.queues.scans.get(&row.scanner) else {
+                    continue;
+                };
+                let msg = DeliveryMessage::Scan {
+                    id: row.id,
+                    root_id: row.root_id,
+                    scanner: row.scanner,
+                };
+                if let Ok(body) = serde_json::to_string(&msg) {
+                    entries.push(PendingEntry {
+                        id: row.id,
+                        queue_url: queue_url.clone(),
+                        delay_seconds: 0,
+                        body,
+                        kind: "scan",
+                    });
+                }
+            }
+            let (sent_ids, failed) = self.send_entries(entries).await;
+            report.failed += failed;
+            if !sent_ids.is_empty() {
+                sqlx::query!(
+                    "UPDATE queue.scans SET sqs_sent_at = now()
+                     WHERE id = ANY($1) AND state = 'queued'",
+                    &sent_ids,
+                )
+                .execute(self.db.pool())
+                .await?;
+                report.scans_sent += sent_ids.len();
+            }
+        }
+
         Ok(report)
     }
 
@@ -793,6 +852,7 @@ impl SqsDispatcher {
         tracing::info!(
             modules = self.queues.modules.len(),
             actions = self.queues.actions.len(),
+            scans = self.queues.scans.len(),
             has_default_actions = self.queues.default_actions_queue.is_some(),
             has_commands = self.queues.commands_queue.is_some(),
             resend_seconds = self.resend_after.as_secs(),
@@ -810,6 +870,7 @@ impl SqsDispatcher {
                                 tasks = report.tasks_sent,
                                 actions = report.actions_sent,
                                 commands = report.commands_sent,
+                                scans = report.scans_sent,
                                 failed = report.failed,
                                 "delivered queued work to SQS"
                             );
@@ -817,6 +878,7 @@ impl SqsDispatcher {
                         if report.tasks_sent < DELIVERY_BATCH as usize
                             && report.actions_sent < DELIVERY_BATCH as usize
                             && report.commands_sent < DELIVERY_BATCH as usize
+                            && report.scans_sent < DELIVERY_BATCH as usize
                         {
                             break;
                         }

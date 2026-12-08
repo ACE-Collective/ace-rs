@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE queue.scans SET sqs_sent_at = now()\n                     WHERE id = ANY($1) AND state = 'queued'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "123ca75483714dd6e3cba92e2d1735d498a9b5306c519173df5be695f9b4aee2"
+}

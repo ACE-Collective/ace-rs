@@ -219,6 +219,80 @@ impl RulesetWatcher {
     }
 }
 
+/// Verifies, checks and publishes a compiled ruleset loaded directly from bytes (e.g. from S3 at
+/// Lambda cold start, PLAN.md 8.9), preparing its native copy when `prepare` is given.
+pub async fn publish_bytes(
+    dir: &Path,
+    commit: &str,
+    bytes: &[u8],
+    check: Check,
+    prepare: Option<Prepare>,
+) -> Result<Generation, WatchError> {
+    std::fs::create_dir_all(dir)?;
+    let key: String = sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let info = GenerationInfo {
+        key: key.clone(),
+        commit: commit.to_owned(),
+    };
+    let generation = if let Some(existing) = generation::current(dir)?
+        && existing.info == info
+    {
+        existing
+    } else {
+        let download = dir.join(format!(".download-{key}"));
+        std::fs::write(&download, bytes)?;
+        let (dir_owned, key_owned) = (dir.to_owned(), key.clone());
+        let published = tokio::task::spawn_blocking(move || {
+            let checked = check(&download).map_err(|error| WatchError::Load {
+                key: key_owned.clone(),
+                error,
+            });
+            match checked {
+                Ok(()) => Ok(generation::publish(&dir_owned, &info, &download)?),
+                Err(e) => {
+                    if let Err(removing) = std::fs::remove_file(&download) {
+                        tracing::warn!("removing a ruleset that didn't load: {removing}");
+                    }
+                    Err(e)
+                }
+            }
+        })
+        .await
+        .map_err(|e| WatchError::Join(e.to_string()))??;
+        tracing::info!(
+            key = %published.info.key,
+            commit = %published.info.commit,
+            "loaded compiled YARA ruleset"
+        );
+        published
+    };
+    if let Some(prepare) = prepare {
+        let target = generation.clone();
+        let started = std::time::Instant::now();
+        match tokio::task::spawn_blocking(move || prepare(&target)).await {
+            Ok(Ok(Some(path))) => tracing::info!(
+                key = %generation.info.key,
+                path = %path.display(),
+                seconds = started.elapsed().as_secs_f64(),
+                "prepared the ruleset for this Lambda"
+            ),
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => tracing::warn!(
+                key = %generation.info.key,
+                error,
+                "preparing the ruleset failed; tasks will load the compiled file directly"
+            ),
+            Err(e) => {
+                tracing::warn!(key = %generation.info.key, "preparing the ruleset stopped: {e}")
+            }
+        }
+    }
+    Ok(generation)
+}
+
 /// Checks that the file's sha256 is `key`.
 fn verify(path: &Path, key: &str) -> Result<(), WatchError> {
     let mut hasher = sha2::Sha256::new();

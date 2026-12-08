@@ -342,7 +342,10 @@ pub async fn run_task_process_with_input(
         None
     };
     let dir = match wipe_root.as_deref().or(config.tmp_dir.as_deref()) {
-        Some(parent) => TaskDir::new_in(parent)?,
+        Some(parent) => {
+            std::fs::create_dir_all(parent)?;
+            TaskDir::new_in(parent)?
+        }
         None => TaskDir::new()?,
     };
     let task_id = task.id;

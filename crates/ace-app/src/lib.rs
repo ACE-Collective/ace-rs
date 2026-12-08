@@ -54,6 +54,7 @@ mod compare;
 pub mod export;
 pub mod hunt;
 pub mod hunter;
+pub mod lambda;
 pub mod nrd;
 mod pools;
 mod root;
@@ -1122,13 +1123,15 @@ impl App {
         if let Err(code) = self.install_types() {
             return code;
         }
-        // a lookup pool contains itself, and a parser pool's task and command processes are
-        // contained: they watch the types file after, or not at all
-        let contained = self.lookup_pools.iter().any(|p| p.name == pool)
-            || std::env::args()
-                .nth(1)
-                .is_some_and(|a| a == "task" || a == "command");
-        if !contained {
+        // a lookup pool contains itself, a parser pool's task and command processes are contained,
+        // and Lambda handlers load observable types once at cold start without a background watcher
+        let first_arg = std::env::args().nth(1);
+        let skip_types_watch = self.lookup_pools.iter().any(|p| p.name == pool)
+            || first_arg
+                .as_deref()
+                .is_some_and(|a| matches!(a, "task" | "command" | "lambda"))
+            || (first_arg.is_none() && lambda::is_lambda_env());
+        if !skip_types_watch {
             types_file::watch();
         }
         if let Some(parsers) = self.parser_pools.iter().find(|p| p.name == pool) {

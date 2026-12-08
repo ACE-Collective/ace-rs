@@ -17,6 +17,7 @@ pub mod cache;
 pub mod client;
 pub mod commands;
 pub mod containment;
+pub mod lambda;
 pub mod modules;
 pub mod pool;
 pub mod reap;

@@ -195,6 +195,17 @@ impl LeaseClient {
         answer(response, 0).await.map(Some)
     }
 
+    /// Claims one specific queued GUI command by id (PLAN.md 8.9 SQS delivery). Returns `Ok(None)`
+    /// when already claimed, finished or cancelled.
+    pub async fn claim_command(&self, command: i64) -> Result<Option<LeasedCommand>, ClientError> {
+        let request = self.post(&paths::command(command, "claim"));
+        let response = self.http.send(request).await?;
+        if response.status() == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        answer(response, command).await.map(Some)
+    }
+
     /// Leases a scan of one of the pool's scanners (PLAN.md 7.7), waiting up to `wait` for one.
     pub async fn lease_scan(
         &self,
@@ -212,6 +223,20 @@ impl LeaseClient {
             return Ok(None);
         }
         answer(response, 0).await.map(Some)
+    }
+
+    /// Claims one specific queued scan by id (PLAN.md 8.9 SQS delivery). Returns `Ok(None)` when
+    /// already claimed, finished, cancelled or not in the pool's scanners.
+    pub async fn claim_scan(
+        &self,
+        scan: i64,
+    ) -> Result<Option<ace_sdk::scanners::LeasedScan>, ClientError> {
+        let request = self.post(&ace_sdk::scanners::paths::scan(scan, "claim"));
+        let response = self.http.send(request).await?;
+        if response.status() == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        answer(response, scan).await.map(Some)
     }
 
     /// Renews a scan's lease. The answer says whether its root was cancelled.
@@ -272,6 +297,20 @@ impl LeaseClient {
             return Ok(None);
         }
         answer(response, 0).await.map(Some)
+    }
+
+    /// Claims one specific queued/due action by id (PLAN.md 8.9 SQS delivery). Returns `Ok(None)`
+    /// when already claimed, completed, delayed or not in the pool's handlers.
+    pub async fn claim_action(
+        &self,
+        action: i64,
+    ) -> Result<Option<ace_sdk::actions::LeasedAction>, ClientError> {
+        let request = self.post(&ace_sdk::actions::paths::action(action, "claim"));
+        let response = self.http.send(request).await?;
+        if response.status() == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        answer(response, action).await.map(Some)
     }
 
     /// Renews an action's lease. The answer says whether someone cancelled it.

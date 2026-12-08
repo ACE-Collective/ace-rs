@@ -581,6 +581,11 @@ pub enum DeliveryMessage {
     Command {
         id: i64,
     },
+    Scan {
+        id: i64,
+        root_id: Uuid,
+        scanner: String,
+    },
 }
 
 fn keep_by_default() -> bool {

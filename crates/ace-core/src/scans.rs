@@ -286,6 +286,48 @@ impl ScanWorker {
         }))
     }
 
+    /// Claims one specific queued scan by id if its scanner is in `scanners` (PLAN.md 8.9 SQS
+    /// delivery). Returns `Ok(None)` when already claimed, finished, cancelled or not in `scanners`.
+    pub async fn claim_by_id(
+        &self,
+        id: i64,
+        scanners: &[String],
+    ) -> Result<Option<ClaimedScan>, QueueError> {
+        let row = sqlx::query!(
+            r#"UPDATE queue.scans s
+               SET state = 'running', lease_owner = $2,
+                   lease_expires_at = now() + make_interval(secs => $3),
+                   started_at = now(), deadline_at = now() + make_interval(secs => s.timeout_seconds)
+               WHERE s.id = $1 AND s.state = 'queued' AND s.scanner = ANY($4)
+               RETURNING s.id, s.task_id AS "task_id: TaskId", s.root_id, s.scanner, s.args, s.inputs,
+                         s.timeout_seconds, s.deadline_at AS "deadline_at!", s.proxy,
+                         extract(epoch FROM s.deadline_at - now())::float8 AS "deadline_in!""#,
+            id,
+            self.name,
+            self.lease.as_secs_f64(),
+            scanners,
+        )
+        .fetch_optional(self.db.pool())
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let inputs: Vec<ScanInput> = serde_json::from_value(row.inputs)
+            .map_err(|e| DbError::Decode(format!("scan {}'s inputs: {e}", row.id)))?;
+        Ok(Some(ClaimedScan {
+            id: row.id,
+            task: row.task_id,
+            root: row.root_id,
+            scanner: row.scanner,
+            args: row.args,
+            inputs,
+            timeout_seconds: u32::try_from(row.timeout_seconds).unwrap_or_default(),
+            deadline_at: row.deadline_at,
+            deadline_in: Duration::try_from_secs_f64(row.deadline_in).unwrap_or_default(),
+            proxy: row.proxy,
+        }))
+    }
+
     /// The task and root of a scan the worker holds, or None.
     pub async fn owned(&self, id: i64) -> Result<Option<(TaskId, Uuid)>, QueueError> {
         let row = sqlx::query!(

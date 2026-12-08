@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, root_id, scanner\n                 FROM queue.scans\n                 WHERE state = 'queued'\n                   AND scanner = ANY($1)\n                   AND (sqs_sent_at IS NULL OR sqs_sent_at < now() - make_interval(secs => $2))\n                 ORDER BY id\n                 LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "queue.scans",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "root_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "queue.scans",
+            "name": "root_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "scanner",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.scans",
+            "name": "scanner"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4a2f0e9bbd205c7658735c158310268c185db19d4a1cd6d3e436e95f35b39876"
+}

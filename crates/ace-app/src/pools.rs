@@ -67,7 +67,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{LookupPool, ParserPool, Rulesets, ScannerPool};
 
 /// The overlay at `path`, or none (supports both local paths and `s3://` URIs).
-fn overlay(path: Option<&Path>) -> Result<Overlay, String> {
+pub(crate) fn overlay(path: Option<&Path>) -> Result<Overlay, String> {
     match path {
         Some(path) => match path.to_str() {
             Some(uri) if ace_store::s3_config::is_s3_uri(uri) => {
@@ -80,7 +80,7 @@ fn overlay(path: Option<&Path>) -> Result<Overlay, String> {
 }
 
 /// The overlay's path from `ACE_RS_OVERLAY`, if it's set.
-fn overlay_path() -> Option<PathBuf> {
+pub(crate) fn overlay_path() -> Option<PathBuf> {
     std::env::var_os("ACE_RS_OVERLAY")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
@@ -89,7 +89,7 @@ fn overlay_path() -> Option<PathBuf> {
 /// The pool's components from the overlay, with the ruleset module's `rulesets` set to the
 /// pool's own directory, `dir`, whatever the overlay says: the pool keeps that directory on the
 /// core's ruleset, so the site overlay needn't know where it is.
-fn components(
+pub(crate) fn components(
     registry: &Registry,
     overlay: &Overlay,
     rulesets: Option<(Rulesets, &Path)>,
@@ -131,7 +131,7 @@ fn modules(
 }
 
 /// A variable's value, or `default` when it isn't set.
-fn var(name: &str, default: &str) -> String {
+pub(crate) fn var(name: &str, default: &str) -> String {
     std::env::var(name)
         .ok()
         .filter(|v| !v.is_empty())
@@ -139,7 +139,7 @@ fn var(name: &str, default: &str) -> String {
 }
 
 /// A variable's number, or `default`.
-fn number(name: &str, default: usize) -> usize {
+pub(crate) fn number(name: &str, default: usize) -> usize {
     std::env::var(name)
         .ok()
         .and_then(|v| v.parse().ok())
@@ -156,7 +156,7 @@ fn health_file() -> PathBuf {
 
 /// This process's name as a worker: the host's name, which is the container's id in Compose,
 /// and the process id.
-fn worker_name() -> String {
+pub(crate) fn worker_name() -> String {
     let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
     format!("{}-{}", host.trim(), std::process::id())
 }
@@ -343,7 +343,7 @@ async fn heartbeat(path: PathBuf, stop: CancellationToken) {
 }
 
 /// A token that fires on SIGTERM or SIGINT.
-fn stop_on_signal() -> CancellationToken {
+pub(crate) fn stop_on_signal() -> CancellationToken {
     let stop = CancellationToken::new();
     let stopping = stop.clone();
     tokio::spawn(async move {
@@ -369,7 +369,7 @@ fn stop_on_signal() -> CancellationToken {
 }
 
 /// Runs `work` on a new multi-threaded runtime.
-fn with_runtime(work: impl std::future::Future<Output = ExitCode>) -> ExitCode {
+pub(crate) fn with_runtime(work: impl std::future::Future<Output = ExitCode>) -> ExitCode {
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -405,6 +405,8 @@ pub fn parser_main(pool: &ParserPool) -> ExitCode {
         }
         // the sandbox runner's tool process (PLAN.md 7.3), which must still be one thread
         Some("tool") if !pool.tools.is_empty() => ace_pool::tools::tool_main(),
+        Some("lambda") => crate::lambda::parser_lambda_main(pool, args.next().as_deref()),
+        None if crate::lambda::is_lambda_env() => crate::lambda::parser_lambda_main(pool, None),
         _ => supervisor(pool),
     }
 }
@@ -466,7 +468,7 @@ fn task_secrets(
 /// A task process repeats none of it. It builds the task's one module again from the block
 /// that passed here (`ace_pool::task_process`), so the only failure left to it is that module's
 /// `init` failing on something that changed since, such as a file it reads having gone.
-fn parser_modules(
+pub(crate) fn parser_modules(
     pool: &ParserPool,
     overlay: &Overlay,
     rulesets: Option<(Rulesets, &Path)>,
@@ -646,7 +648,7 @@ fn supervisor(pool: &ParserPool) -> ExitCode {
 
 /// Builds a network pool's action handlers (PLAN.md 7.9): each with its overlay entry's settings, the
 /// secrets its spec declares, and the shared connections its entry binds with theirs, read through `env`.
-fn handlers(
+pub(crate) fn handlers(
     pool: &LookupPool,
     overlay: &Overlay,
     env: &dyn Fn(&str) -> Option<String>,
@@ -729,6 +731,14 @@ pub fn connection_ports(pool: &LookupPool, overlay: &Overlay) -> Result<Vec<u16>
 
 /// A network pool's binary.
 pub fn lookup_main(pool: &LookupPool) -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("lambda") => return crate::lambda::lookup_lambda_main(pool, args.next().as_deref()),
+        None if crate::lambda::is_lambda_env() => {
+            return crate::lambda::lookup_lambda_main(pool, None);
+        }
+        _ => {}
+    }
     let mut telemetry = ace_pool::telemetry::init(&format!("ace-rs-{}", pool.name), "info");
     // the modules, their secrets and the client before any thread starts, so containment can
     // follow
@@ -894,6 +904,12 @@ pub fn lookup_main(pool: &LookupPool) -> ExitCode {
 
 /// A scanner pool's binary.
 pub fn scanner_main(pool: &ScannerPool) -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("lambda") => return crate::lambda::scanner_lambda_main(pool),
+        None if crate::lambda::is_lambda_env() => return crate::lambda::scanner_lambda_main(pool),
+        _ => {}
+    }
     let mut telemetry = ace_pool::telemetry::init(&format!("ace-rs-{}", pool.name), "info");
     let client = match LeaseClient::from_env(&worker_name()) {
         Ok(client) => client,
