@@ -26,7 +26,7 @@ use ace_hunt::normal::{Difference, classify, parse_rows};
 use ace_hunt::query::isoformat;
 use ace_hunt::query::schedule::State;
 use ace_sdk::{Secret, Secrets};
-use ace_testkit::replay::HttpReplay;
+use ace_testkit::replay::{Answer, HttpReplay, Recording};
 use chrono::{DateTime, Utc};
 use serde_json::{Value as Json, json};
 
@@ -70,29 +70,23 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// One tick's exchanges as an `HttpReplay` recording.
-fn recording(dir: &Path, exchanges: &[Json]) {
-    std::fs::create_dir_all(dir).expect("a directory");
-    let mut recorded = Vec::new();
-    for (i, exchange) in exchanges.iter().enumerate() {
-        let body_file = format!("{i:03}.body");
-        std::fs::write(
-            dir.join(&body_file),
-            exchange["body"].as_str().unwrap_or_default(),
-        )
-        .expect("written");
-        recorded.push(json!({
-            "method": exchange["method"],
-            "url": exchange["url"],
-            "status": exchange["status"],
-            "response_headers": {"Content-Type": exchange["content_type"]},
-            "body_file": body_file,
-        }));
-    }
-    std::fs::write(
-        dir.join("http.json"),
-        json!({"exchanges": recorded}).to_string(),
-    )
-    .expect("written");
+fn recording(exchanges: &[Json]) -> Recording {
+    exchanges
+        .iter()
+        .fold(Recording::new(), |recording, exchange| {
+            let mut answer = Answer::new(
+                exchange["status"].as_u64().expect("a status") as u16,
+                exchange["body"].as_str().unwrap_or_default(),
+            );
+            if let Some(content_type) = exchange["content_type"].as_str() {
+                answer = answer.content_type(content_type);
+            }
+            recording.add(
+                exchange["method"].as_str().expect("a method"),
+                exchange["url"].as_str().expect("a URL"),
+                answer,
+            )
+        })
 }
 
 fn config(signatures: &Path, instance_type: &str) -> HunterConfig {
@@ -239,9 +233,9 @@ async fn the_cases_submit_as_ace3_s_hunter_does() {
                 .expect("a time")
                 .with_timezone(&Utc);
             let exchanges = tick["exchanges"].as_array().cloned().unwrap_or_default();
-            let dir = work.path().join(format!("http/{name}/{i}"));
-            recording(&dir, &exchanges);
-            let replay = HttpReplay::start(&dir, &[]).await.expect("the replay");
+            let replay = HttpReplay::serve(recording(&exchanges))
+                .await
+                .expect("the replay");
             let hunter = Hunter::new(
                 config(&hunts, instance_type),
                 &secrets(),
@@ -1159,11 +1153,7 @@ async fn a_hunt_run_by_hand_runs_whatever_its_schedule_says() {
         .with_timezone(&Utc);
     let work = tempfile::tempdir().expect("a directory");
     let hunts = copy_hunts(work.path());
-    let dir = work.path().join("http/plain");
-    recording(
-        &dir,
-        recorded["exchanges"].as_array().expect("its exchanges"),
-    );
+    let recorded = recording(recorded["exchanges"].as_array().expect("its exchanges"));
     let mut hunt = ace_hunt::load_hunt(
         &hunts.join("plain.yaml"),
         &ace_hunt::types::Splunk::default(),
@@ -1181,7 +1171,9 @@ async fn a_hunt_run_by_hand_runs_whatever_its_schedule_says() {
         .with_home(work.path().to_owned())
     };
 
-    let replay = HttpReplay::start(&dir, &[]).await.expect("the replay");
+    let replay = HttpReplay::serve(recorded.clone())
+        .await
+        .expect("the replay");
     let scheduled = hunter_at(&replay, instance_type)
         .tick(&hunt, &State::default(), "unknown", now, &stop)
         .await;
@@ -1193,7 +1185,9 @@ async fn a_hunt_run_by_hand_runs_whatever_its_schedule_says() {
     assert_eq!(scheduled_forms.len(), 1);
 
     hunt.config.enabled = false;
-    let replay = HttpReplay::start(&dir, &[]).await.expect("the replay");
+    let replay = HttpReplay::serve(recorded.clone())
+        .await
+        .expect("the replay");
     let hunter = hunter_at(&replay, "production");
     let skipped = hunter
         .tick(&hunt, &State::default(), "unknown", now, &stop)
@@ -1224,7 +1218,9 @@ async fn a_hunt_run_by_hand_runs_whatever_its_schedule_says() {
         now - chrono::TimeDelta::hours(3),
         now - chrono::TimeDelta::hours(2),
     );
-    let replay = HttpReplay::start(&dir, &[]).await.expect("the replay");
+    let replay = HttpReplay::serve(recorded.clone())
+        .await
+        .expect("the replay");
     let given = hunter_at(&replay, "production")
         .execute(&hunt, Some(start), Some(end), "unknown", now, &stop)
         .await;

@@ -2220,18 +2220,13 @@ secrets:
     .expect("an overlay")
 }
 
-/// The ticket system's answers, written in the shape its API documents.
-fn ticket_recording(dir: &Path, url: &str, body: &str) {
-    std::fs::write(dir.join("000.body"), body).expect("writes a body");
-    std::fs::write(
-        dir.join("http.json"),
-        json!({"exchanges": [{
-            "method": "GET", "url": url, "status": 200,
-            "response_headers": {"Content-Type": "application/json"}, "body_file": "000.body",
-        }]})
-        .to_string(),
-    )
-    .expect("writes the recording");
+/// The ticket system's answer to `url`, written in the shape its API documents.
+async fn ticket_replay(url: &str, body: &str) -> ace_testkit::replay::HttpReplay {
+    use ace_testkit::replay::{Answer, HttpReplay, Recording};
+    let answer = Answer::new(200, body).content_type("application/json");
+    HttpReplay::serve(Recording::new().add("GET", url, answer))
+        .await
+        .expect("the replay")
 }
 
 fn hunter_config(signatures: &Path) -> ace_app::hunter::HunterConfig {
@@ -2268,19 +2263,14 @@ async fn a_site_s_hunt_type_runs_its_hunts_through_its_own_search() {
     let recorded = format!(
         "{original}/api/tickets/search?q=priority%3Ahigh%0Astate%3Aopen&queue=soc&from={from}&to={to}"
     );
-    let answers = work.path().join("http");
-    std::fs::create_dir_all(&answers).expect("a directory");
-    ticket_recording(
-        &answers,
+    let replay = ticket_replay(
         &recorded,
         r#"{"tickets": [
             {"id": "T-1", "host": "ws-001", "opened": "2026-11-21T11:55:00Z"},
             {"id": "T-2", "host": "ws-002"}
         ]}"#,
-    );
-    let replay = ace_testkit::replay::HttpReplay::start(&answers, &[])
-        .await
-        .expect("the replay");
+    )
+    .await;
     let app = ace_site_example::app();
     let overlay = ticket_hunt_overlay(&replay.local_url(original));
     app.check_overlay(&overlay)
@@ -2408,10 +2398,7 @@ async fn a_hunt_s_correlation_is_at_the_run_s_time_not_the_clock_s() {
         (now - chrono::TimeDelta::minutes(10)).timestamp_millis(),
         now.timestamp_millis(),
     );
-    let answers = work.path().join("http");
-    std::fs::create_dir_all(&answers).expect("a directory");
-    ticket_recording(
-        &answers,
+    let replay = ticket_replay(
         &format!(
             "{original}/api/tickets/search?q=priority%3Ahigh%0Astate%3Aopen&queue=soc&from={from}&to={to}"
         ),
@@ -2419,10 +2406,8 @@ async fn a_hunt_s_correlation_is_at_the_run_s_time_not_the_clock_s() {
             {"id": "T-1", "host": "ws-001", "opened": "2025-03-01T11:55:00Z"},
             {"id": "T-2", "host": "ws-002", "opened": "2025-03-01T11:56:00Z"}
         ]}"#,
-    );
-    let replay = ace_testkit::replay::HttpReplay::start(&answers, &[])
-        .await
-        .expect("the replay");
+    )
+    .await;
     let app = ace_site_example::app().hunt_script(
         "hunts/scripts/allowlist.py",
         "allowlist",
@@ -2739,7 +2724,6 @@ async fn a_site_s_query_source_runs_a_correlation_s_query() {
     use ace_hunt::correlate::time::Time;
     use chrono::{DateTime, Utc};
 
-    let work = tempfile::tempdir().expect("a directory");
     let original = "https://tickets.site.example";
     let start = DateTime::parse_from_rfc3339("2026-11-21T11:00:00Z")
         .expect("a time")
@@ -2750,14 +2734,11 @@ async fn a_site_s_query_source_runs_a_correlation_s_query() {
         start.timestamp_millis(),
         end.timestamp_millis()
     );
-    ticket_recording(
-        work.path(),
+    let replay = ticket_replay(
         &recorded,
         r#"{"tickets": [{"id": "T-9", "opened": "2026-11-21T11:30:00Z"}]}"#,
-    );
-    let replay = ace_testkit::replay::HttpReplay::start(work.path(), &[])
-        .await
-        .expect("the replay");
+    )
+    .await;
     let overlay = ticket_hunt_overlay(&replay.local_url(original));
     let app = ace_site_example::app();
     let types = app.query_source_types();

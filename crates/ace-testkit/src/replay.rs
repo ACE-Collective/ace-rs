@@ -11,6 +11,22 @@
 //! and the last one again after that, so a job polled until it finishes answers "running,
 //! running, done" as it did for ace3. The replay keeps each request's headers and body, so a
 //! test can check what the module sent.
+//!
+//! A [`Recording`] is the exchanges in memory: loaded from a directory, or made up from nothing,
+//! then changed before [`HttpReplay::serve`] serves it. A test that needs one answer its recording
+//! lacks (a 404, a truncated page) replaces or adds that one answer instead of writing the
+//! recording out again:
+//!
+//! ```no_run
+//! # async fn example(dir: &std::path::Path) -> Result<(), ace_testkit::HarnessError> {
+//! use ace_testkit::replay::{Answer, HttpReplay, Recording};
+//!
+//! let missing = Answer::new(404, r#"{"error": "not found"}"#).content_type("application/json");
+//! let recording = Recording::load(dir)?.answer("GET", "https://api.example.com/v1/items", missing);
+//! let replay = HttpReplay::serve(recording).await?;
+//! # Ok(())
+//! # }
+//! ```
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -26,7 +42,7 @@ use tokio::task::JoinHandle;
 use crate::HarnessError;
 
 #[derive(Deserialize)]
-struct Recording {
+struct RecordingFile {
     exchanges: Vec<RecordedExchange>,
 }
 
@@ -40,12 +56,148 @@ struct RecordedExchange {
     body_file: Option<String>,
 }
 
+/// What the replay answers a request with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub status: u16,
+    /// The `Content-Type` header, the only header the replay sends back.
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
+impl Answer {
+    /// `status` with `body`, and no `Content-Type`.
+    pub fn new(status: u16, body: impl Into<Vec<u8>>) -> Answer {
+        Answer {
+            status,
+            content_type: None,
+            body: body.into(),
+        }
+    }
+
+    /// The answer with `content_type` as its `Content-Type`.
+    pub fn content_type(mut self, content_type: &str) -> Answer {
+        self.content_type = Some(content_type.to_owned());
+        self
+    }
+}
+
+#[derive(Debug, Clone)]
 struct Exchange {
     method: String,
     url: String,
-    status: u16,
-    content_type: Option<String>,
-    body: Vec<u8>,
+    answer: Answer,
+}
+
+/// The exchanges a replay serves, read from a recording's directory or made up in a test, and
+/// changed before they're served.
+#[derive(Debug, Clone, Default)]
+pub struct Recording {
+    exchanges: Vec<Exchange>,
+    rewrite: Vec<String>,
+}
+
+impl Recording {
+    /// A recording with no exchanges: every request gets a 404 until answers are added.
+    pub fn new() -> Recording {
+        Recording::default()
+    }
+
+    /// The exchanges in `dir/http.json` that can be replayed: not one whose body was too large to
+    /// keep, nor a request that failed.
+    pub fn load(dir: &Path) -> Result<Recording, HarnessError> {
+        let path = dir.join("http.json");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| HarnessError::Fixture(format!("{}: {e}", path.display())))?;
+        let file: RecordingFile = serde_json::from_str(&text)
+            .map_err(|e| HarnessError::Fixture(format!("{}: {e}", path.display())))?;
+        let mut recording = Recording::new();
+        for recorded in file.exchanges {
+            let (Some(status), Some(body_file)) = (recorded.status, &recorded.body_file) else {
+                continue;
+            };
+            let body_path = dir.join(body_file);
+            let body = std::fs::read(&body_path)
+                .map_err(|e| HarnessError::Fixture(format!("{}: {e}", body_path.display())))?;
+            let content_type = recorded
+                .response_headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                .map(|(_, value)| value.clone());
+            recording.exchanges.push(Exchange {
+                method: recorded.method,
+                url: recorded.url,
+                answer: Answer {
+                    status,
+                    content_type,
+                    body,
+                },
+            });
+        }
+        Ok(recording)
+    }
+
+    /// The recording with every `http://` and `https://` URL in the bodies of the answers to URLs
+    /// that start with one of `prefixes` pointed at the replay, so a module that follows them
+    /// comes back to it. The URLs are pointed when the recording is served, so answers added
+    /// after this are pointed too.
+    pub fn rewriting(mut self, prefixes: &[&str]) -> Recording {
+        self.rewrite
+            .extend(prefixes.iter().map(|prefix| (*prefix).to_owned()));
+        self
+    }
+
+    /// The recording with `answer` as the only answer to `method` on `url`, in place of what was
+    /// recorded for it, or added when nothing was.
+    pub fn answer(self, method: &str, url: &str, answer: Answer) -> Recording {
+        self.without(method, url).add(method, url, answer)
+    }
+
+    /// The recording with `answer` added to those for `method` on `url`: served after them, in
+    /// the order they were added, and again after that.
+    pub fn add(mut self, method: &str, url: &str, answer: Answer) -> Recording {
+        self.exchanges.push(Exchange {
+            method: method.to_owned(),
+            url: url.to_owned(),
+            answer,
+        });
+        self
+    }
+
+    /// The recording with nothing for `method` on `url`, which the replay then answers with a 404.
+    pub fn without(mut self, method: &str, url: &str) -> Recording {
+        self.exchanges
+            .retain(|e| !(e.method == method && e.url == url));
+        self
+    }
+
+    /// The first answer recorded for `method` on `url`, to make a changed one from.
+    pub fn recorded(&self, method: &str, url: &str) -> Option<&Answer> {
+        self.exchanges
+            .iter()
+            .find(|e| e.method == method && e.url == url)
+            .map(|e| &e.answer)
+    }
+
+    /// The exchanges, with the URLs in the chosen bodies pointed at `base`.
+    fn served_at(self, base: &str) -> Vec<Exchange> {
+        let url_pattern = Regex::new(r"(https?)://").expect("valid regex");
+        let rewrite = self.rewrite;
+        self.exchanges
+            .into_iter()
+            .map(|mut exchange| {
+                if rewrite
+                    .iter()
+                    .any(|prefix| exchange.url.starts_with(prefix.as_str()))
+                {
+                    exchange.answer.body = url_pattern
+                        .replace_all(&exchange.answer.body, format!("{base}/$1/").as_bytes())
+                        .into_owned();
+                }
+                exchange
+            })
+            .collect()
+    }
 }
 
 /// A request the replay received.
@@ -77,48 +229,6 @@ struct Log {
     served: HashMap<(String, String), usize>,
 }
 
-/// The exchanges in `dir/http.json` that can be replayed, with the URLs in the bodies of
-/// responses to URLs that start with one of `rewrite` pointed at `base`.
-fn load(dir: &Path, rewrite: &[&str], base: &str) -> Result<Vec<Exchange>, HarnessError> {
-    let path = dir.join("http.json");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| HarnessError::Fixture(format!("{}: {e}", path.display())))?;
-    let recording: Recording = serde_json::from_str(&text)
-        .map_err(|e| HarnessError::Fixture(format!("{}: {e}", path.display())))?;
-    let url_pattern = Regex::new(r"(https?)://").expect("valid regex");
-    let mut exchanges = Vec::new();
-    for recorded in recording.exchanges {
-        // a body too large to keep, or a request that failed, can't be replayed
-        let (Some(status), Some(body_file)) = (recorded.status, &recorded.body_file) else {
-            continue;
-        };
-        let body_path = dir.join(body_file);
-        let mut body = std::fs::read(&body_path)
-            .map_err(|e| HarnessError::Fixture(format!("{}: {e}", body_path.display())))?;
-        if rewrite
-            .iter()
-            .any(|prefix| recorded.url.starts_with(prefix))
-        {
-            body = url_pattern
-                .replace_all(&body, format!("{base}/$1/").as_bytes())
-                .into_owned();
-        }
-        let content_type = recorded
-            .response_headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-            .map(|(_, value)| value.clone());
-        exchanges.push(Exchange {
-            method: recorded.method,
-            url: recorded.url,
-            status,
-            content_type,
-            body,
-        });
-    }
-    Ok(exchanges)
-}
-
 /// A local server for recorded exchanges.
 pub struct HttpReplay {
     base: String,
@@ -130,24 +240,29 @@ impl HttpReplay {
     /// Serves the exchanges in `dir/http.json`. The bodies of responses to URLs that start with
     /// one of `rewrite` get every `http://` and `https://` URL in them pointed here.
     pub async fn start(dir: &Path, rewrite: &[&str]) -> Result<HttpReplay, HarnessError> {
+        HttpReplay::serve(Recording::load(dir)?.rewriting(rewrite)).await
+    }
+
+    /// Serves `recording` on a port of 127.0.0.1's own.
+    pub async fn serve(recording: Recording) -> Result<HttpReplay, HarnessError> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
-        HttpReplay::serve(&[(dir, rewrite)], listener, None).await
+        HttpReplay::serve_on(listener, vec![recording], None).await
     }
 
     /// Serves several recordings on `listener`, as one server, such as the recorded-response
     /// service of the Compose stack's end-to-end test. Rewritten URLs point at `public_base`,
     /// the URL clients reach the server at, or at the listener's own address.
-    pub async fn serve(
-        recordings: &[(&Path, &[&str])],
+    pub async fn serve_on(
         listener: TcpListener,
+        recordings: Vec<Recording>,
         public_base: Option<String>,
     ) -> Result<HttpReplay, HarnessError> {
         let addr: SocketAddr = listener.local_addr()?;
         let base = public_base.unwrap_or_else(|| format!("http://{addr}"));
-        let mut exchanges = Vec::new();
-        for (dir, rewrite) in recordings {
-            exchanges.extend(load(dir, rewrite, &base)?);
-        }
+        let exchanges: Vec<Exchange> = recordings
+            .into_iter()
+            .flat_map(|recording| recording.served_at(&base))
+            .collect();
         let exchanges = Arc::new(exchanges);
         let log = Arc::new(Mutex::new(Log::default()));
         let task = {
@@ -275,7 +390,11 @@ async fn serve(
         Err(_) => None,
     };
     let (status, content_type, body): (u16, Option<&str>, &[u8]) = match found {
-        Some(e) => (e.status, e.content_type.as_deref(), &e.body),
+        Some(e) => (
+            e.answer.status,
+            e.answer.content_type.as_deref(),
+            &e.answer.body,
+        ),
         None => (404, Some("text/plain"), b"not recorded"),
     };
     let mut response = format!("HTTP/1.1 {status} Replayed\r\n");
@@ -289,4 +408,194 @@ async fn serve(
     stream.write_all(response.as_bytes()).await?;
     stream.write_all(body).await?;
     stream.shutdown().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `tests/fixtures/replay`: a made-up recording with a URL answered twice, a request that
+    /// failed and a response whose body names another URL.
+    fn recorded() -> Recording {
+        Recording::load(&crate::manifest_dir().join("tests/fixtures/replay")).expect("loads")
+    }
+
+    /// What the replay answers `method` to `url` with: the status, the content type and the body.
+    async fn fetch(replay: &HttpReplay, method: &str, url: &str) -> (u16, Option<String>, Vec<u8>) {
+        let client = ace_sdk::http::HttpClient::builder()
+            .no_redirects()
+            .build()
+            .expect("a client");
+        let local = replay.local_url(url);
+        let request = match method {
+            "GET" => client.get(&local),
+            "POST" => client.post(&local),
+            other => panic!("no {other} here"),
+        };
+        // hang guard: the client's own timeout bounds the request
+        let response = client.send(request).await.expect("an answer");
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .map(|value| value.to_str().expect("text").to_owned());
+        let body = response.bytes().await.expect("a body").to_vec();
+        (status, content_type, body)
+    }
+
+    fn answer(status: u16, content_type: &str, body: &[u8]) -> (u16, Option<String>, Vec<u8>) {
+        (status, Some(content_type.to_owned()), body.to_vec())
+    }
+
+    #[tokio::test]
+    async fn a_loaded_recording_is_served_as_it_was_recorded() {
+        let replay = HttpReplay::serve(recorded()).await.expect("serves");
+        assert_eq!(
+            fetch(&replay, "GET", "https://api.example.com/items").await,
+            answer(200, "application/json", b"{\"items\": [1]}\n")
+        );
+        // a URL recorded twice answers in order, then with its last answer again
+        for expected in ["running", "done", "done"] {
+            assert_eq!(
+                fetch(&replay, "GET", "https://api.example.com/job").await,
+                answer(200, "text/plain", expected.as_bytes())
+            );
+        }
+        assert!(replay.unmatched().is_empty(), "{:?}", replay.unmatched());
+    }
+
+    #[tokio::test]
+    async fn the_urls_in_the_bodies_of_chosen_responses_point_at_the_replay() {
+        let replay = HttpReplay::serve(recorded().rewriting(&["https://api.example.com/links"]))
+            .await
+            .expect("serves");
+        let next = replay.local_url("https://api.example.com/items?page=2");
+        assert_eq!(
+            fetch(&replay, "GET", "https://api.example.com/links").await,
+            answer(
+                200,
+                "application/json",
+                format!("{{\"next\": \"{next}\"}}\n").as_bytes()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_replaces_every_recorded_answer_to_its_request() {
+        let gone = Answer::new(404, "gone").content_type("text/plain");
+        let recording = recorded().answer("GET", "https://api.example.com/job", gone);
+        let replay = HttpReplay::serve(recording).await.expect("serves");
+        for _ in 0..2 {
+            assert_eq!(
+                fetch(&replay, "GET", "https://api.example.com/job").await,
+                answer(404, "text/plain", b"gone")
+            );
+        }
+        // the rest of the recording is as it was
+        assert_eq!(
+            fetch(&replay, "GET", "https://api.example.com/items").await,
+            answer(200, "application/json", b"{\"items\": [1]}\n")
+        );
+        assert!(replay.unmatched().is_empty(), "{:?}", replay.unmatched());
+    }
+
+    #[tokio::test]
+    async fn an_added_answer_comes_after_those_recorded_for_its_request() {
+        let recording = recorded()
+            .add(
+                "GET",
+                "https://api.example.com/job",
+                Answer::new(500, "failed").content_type("text/plain"),
+            )
+            .add(
+                "POST",
+                "https://api.example.com/jobs",
+                Answer::new(201, "made").content_type("text/plain"),
+            )
+            // an answer to a request nothing was recorded for is added too
+            .answer(
+                "GET",
+                "https://api.example.com/jobs/1",
+                Answer::new(204, ""),
+            );
+        let replay = HttpReplay::serve(recording).await.expect("serves");
+        for (status, body) in [
+            (200, "running"),
+            (200, "done"),
+            (500, "failed"),
+            (500, "failed"),
+        ] {
+            assert_eq!(
+                fetch(&replay, "GET", "https://api.example.com/job").await,
+                answer(status, "text/plain", body.as_bytes())
+            );
+        }
+        assert_eq!(
+            fetch(&replay, "POST", "https://api.example.com/jobs").await,
+            answer(201, "text/plain", b"made")
+        );
+        assert_eq!(
+            fetch(&replay, "GET", "https://api.example.com/jobs/1").await,
+            (204, None, Vec::new())
+        );
+        assert!(replay.unmatched().is_empty(), "{:?}", replay.unmatched());
+    }
+
+    #[tokio::test]
+    async fn a_recording_made_from_nothing_serves_what_was_added() {
+        let recording = Recording::new()
+            .add(
+                "GET",
+                "https://made.example.com/first",
+                Answer::new(200, r#"{"next": "https://made.example.com/second"}"#)
+                    .content_type("application/json"),
+            )
+            .rewriting(&["https://made.example.com/"]);
+        let replay = HttpReplay::serve(recording).await.expect("serves");
+        let second = replay.local_url("https://made.example.com/second");
+        assert_eq!(
+            fetch(&replay, "GET", "https://made.example.com/first").await,
+            answer(
+                200,
+                "application/json",
+                format!(r#"{{"next": "{second}"}}"#).as_bytes()
+            )
+        );
+        assert!(replay.unmatched().is_empty(), "{:?}", replay.unmatched());
+    }
+
+    #[tokio::test]
+    async fn a_request_nothing_answers_gets_a_404_and_is_noted() {
+        let recording = recorded().without("GET", "https://api.example.com/items");
+        let replay = HttpReplay::serve(recording).await.expect("serves");
+        assert_eq!(
+            fetch(&replay, "GET", "https://api.example.com/items").await,
+            answer(404, "text/plain", b"not recorded")
+        );
+        // the request that failed when it was recorded isn't answered either
+        assert_eq!(
+            fetch(&replay, "POST", "https://api.example.com/refused").await,
+            answer(404, "text/plain", b"not recorded")
+        );
+        assert_eq!(
+            replay.unmatched(),
+            [
+                "GET https://api.example.com/items",
+                "POST https://api.example.com/refused"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_recorded_answer_can_be_read_to_change_it() {
+        let recording = recorded();
+        assert_eq!(
+            recording.recorded("GET", "https://api.example.com/job"),
+            Some(&Answer::new(200, "running").content_type("text/plain"))
+        );
+        assert_eq!(
+            recording.recorded("POST", "https://api.example.com/job"),
+            None
+        );
+    }
 }

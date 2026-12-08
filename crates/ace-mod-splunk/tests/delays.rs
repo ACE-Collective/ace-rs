@@ -5,7 +5,6 @@
 
 use crate::common;
 
-use std::path::Path;
 use std::time::Duration;
 
 use ace_mod_splunk::SplunkAnalyzer;
@@ -14,7 +13,7 @@ use ace_results::ObservableKind;
 use ace_results::types::splunk::SplunkApiAnalysis;
 use ace_sdk::{ModuleError, Outcome};
 use ace_testkit::reference::dumps_dir;
-use ace_testkit::replay::HttpReplay;
+use ace_testkit::replay::{Answer, HttpReplay, Recording};
 use ace_testkit::{Harness, HarnessError};
 use serde_json::{Value, json};
 
@@ -375,53 +374,27 @@ async fn a_query_with_a_token_the_port_doesnt_fill_fails_at_init() {
     assert!(error.to_string().contains("<O_TIMESPEC>"), "{error}");
 }
 
-/// A recording made up from the dump's, with `exchanges` in place of its own: (method, path,
-/// status, body).
-fn made_up_recording(dir: &Path, exchanges: &[(&str, &str, u16, &[u8])]) {
-    let mut recorded = Vec::new();
-    for (i, (method, path, status, body)) in exchanges.iter().enumerate() {
-        let name = format!("{i:03}.body");
-        std::fs::write(dir.join(&name), body).expect("writes");
-        recorded.push(json!({
-            "method": method,
-            "url": format!("{SPLUNKD}{path}"),
-            "status": status,
-            "response_headers": {"Content-Type": "text/xml; charset=UTF-8"},
-            "body_file": name,
-        }));
-    }
-    std::fs::write(
-        dir.join("http.json"),
-        serde_json::to_vec(&json!({"exchanges": recorded})).expect("serializes"),
-    )
-    .expect("writes");
+/// The dump's recording, which the tests below change one answer of.
+fn dump() -> Recording {
+    Recording::load(&dumps_dir().join("proxy_domain_lookup/fqdn_www.example.com.http"))
+        .expect("the recording loads")
 }
 
-fn dump_body(index: &str) -> Vec<u8> {
-    let dir = dumps_dir().join("proxy_domain_lookup/fqdn_www.example.com.http");
-    let name = std::fs::read_dir(&dir)
-        .expect("lists")
-        .filter_map(Result::ok)
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with(index))
-        .expect("a body");
-    std::fs::read(dir.join(name)).expect("reads")
+/// A splunkd answer of `status` with `body`, typed as splunkd types its XML.
+fn splunkd(status: u16, body: &[u8]) -> Answer {
+    Answer::new(status, body).content_type("text/xml; charset=UTF-8")
 }
 
 #[tokio::test]
 async fn a_search_splunkd_refuses_ends_with_its_message_as_the_error() {
-    let dir = tempfile::tempdir().expect("a temp dir");
     let refused = br#"<?xml version="1.0" encoding="UTF-8"?>
 <response><messages><msg type="FATAL">Unknown search command 'nosuchcommand'.</msg></messages></response>"#;
-    made_up_recording(
-        dir.path(),
-        &[
-            ("POST", "/services/auth/login", 200, &dump_body("000")),
-            ("GET", "/services/server/info", 200, &dump_body("001")),
-            ("POST", "/services/search/v2/jobs/", 400, refused),
-        ],
+    let recording = dump().answer(
+        "POST",
+        &format!("{SPLUNKD}/services/search/v2/jobs/"),
+        splunkd(400, refused),
     );
-    let replay = HttpReplay::start(dir.path(), &[]).await.expect("loads");
+    let replay = HttpReplay::serve(recording).await.expect("serves");
     let harness = harness(proxy_domain_lookup(&replay.local_url(SPLUNKD)));
     let outcome = harness
         .run_lookup(harness.observable(ObservableKind::Fqdn, "www.example.com"))
@@ -440,18 +413,15 @@ async fn a_search_splunkd_refuses_ends_with_its_message_as_the_error() {
 
 #[tokio::test]
 async fn an_expired_session_logs_in_again_once() {
-    let dir = tempfile::tempdir().expect("a temp dir");
     let expired = br#"<response><messages><msg type="WARN">call not properly authenticated</msg></messages></response>"#;
-    made_up_recording(
-        dir.path(),
-        &[
-            ("POST", "/services/auth/login", 200, &dump_body("000")),
-            ("GET", "/services/server/info", 401, expired),
-            ("GET", "/services/server/info", 200, &dump_body("001")),
-            ("POST", "/services/search/v2/jobs/", 201, &dump_body("003")),
-        ],
-    );
-    let replay = HttpReplay::start(dir.path(), &[]).await.expect("loads");
+    // the first server info answers that the session expired, the next as it was recorded
+    let info = format!("{SPLUNKD}/services/server/info");
+    let dump = dump();
+    let recorded = dump.recorded("GET", &info).expect("recorded").clone();
+    let recording = dump
+        .answer("GET", &info, splunkd(401, expired))
+        .add("GET", &info, recorded);
+    let replay = HttpReplay::serve(recording).await.expect("serves");
     let harness = harness(proxy_domain_lookup(&replay.local_url(SPLUNKD)));
     let outcome = harness
         .run_lookup(harness.observable(ObservableKind::Fqdn, "www.example.com"))

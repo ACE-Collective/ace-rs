@@ -1,0 +1,14 @@
+{
+  "exchanges": [
+    {"method": "GET", "url": "https://api.example.com/items", "status": 200,
+     "response_headers": {"Content-Type": "application/json"}, "body_file": "000.body"},
+    {"method": "GET", "url": "https://api.example.com/job", "status": 200,
+     "response_headers": {"content-type": "text/plain"}, "body_file": "001.body"},
+    {"method": "GET", "url": "https://api.example.com/job", "status": 200,
+     "response_headers": {"content-type": "text/plain"}, "body_file": "002.body"},
+    {"method": "POST", "url": "https://api.example.com/refused", "status": null,
+     "response_headers": {}, "body_file": null},
+    {"method": "GET", "url": "https://api.example.com/links", "status": 200,
+     "response_headers": {"Content-Type": "application/json"}, "body_file": "003.body"}
+  ]
+}

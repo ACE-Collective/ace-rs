@@ -146,6 +146,8 @@ docker compose exec -T -e CI=true dev cargo nextest run --locked -p ace-core --t
 - **Outside services.** Tests reach nothing outside the machine. A vendor's answers are recordings
   under the crate's `tests/recordings/`, replayed by `ace_testkit::replay::HttpReplay`. Where none
   could be recorded, they are written by hand in the shape of the vendor's documentation, and say so.
+  A test that needs an answer its recording lacks changes the recording in memory
+  (`replay::Recording`), or builds one there, and serves that; it doesn't write `http.json` again.
 - **View fixtures and snapshots.** `ace_testkit::check_view_fixture` checks a result against its
   analysis view's fixture; `ACE_RS_WRITE_FIXTURES=1` rewrites them. A few tests use insta snapshots.
 - **Local samples.** `samples/local/` is git-ignored, so another clone has none of it. A test that

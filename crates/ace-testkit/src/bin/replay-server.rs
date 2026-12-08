@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ace_testkit::dns::DnsReplay;
-use ace_testkit::replay::HttpReplay;
+use ace_testkit::replay::{HttpReplay, Recording};
 
 struct Args {
     listen: String,
@@ -84,18 +84,18 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
-    let prefixes: Vec<Vec<&str>> = args
-        .recordings
-        .iter()
-        .map(|(_, p)| p.iter().map(String::as_str).collect())
-        .collect();
-    let recordings: Vec<(&std::path::Path, &[&str])> = args
-        .recordings
-        .iter()
-        .zip(&prefixes)
-        .map(|((dir, _), p)| (dir.as_path(), p.as_slice()))
-        .collect();
-    let replay = match HttpReplay::serve(&recordings, listener, args.public.clone()).await {
+    let mut recordings = Vec::new();
+    for (dir, prefixes) in &args.recordings {
+        let prefixes: Vec<&str> = prefixes.iter().map(String::as_str).collect();
+        match Recording::load(dir) {
+            Ok(recording) => recordings.push(recording.rewriting(&prefixes)),
+            Err(e) => {
+                eprintln!("replay-server: {e}");
+                return std::process::ExitCode::from(2);
+            }
+        }
+    }
+    let replay = match HttpReplay::serve_on(listener, recordings, args.public.clone()).await {
         Ok(replay) => replay,
         Err(e) => {
             eprintln!("replay-server: {e}");
@@ -104,7 +104,7 @@ async fn main() -> std::process::ExitCode {
     };
     eprintln!(
         "replay-server: serving {} recordings on {}",
-        recordings.len(),
+        args.recordings.len(),
         args.listen
     );
     let dns = match &args.dns_listen {

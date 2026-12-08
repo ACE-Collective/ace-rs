@@ -14,7 +14,7 @@ use ace_results::ObservableKind;
 use ace_sdk::{ModuleError, Outcome};
 use ace_testkit::reads::FakeReads;
 use ace_testkit::reference::{Dump, ListedDifferences, diff, dumps_dir, normal_form};
-use ace_testkit::replay::HttpReplay;
+use ace_testkit::replay::{HttpReplay, Recording};
 use ace_testkit::{Harness, HarnessError};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -48,16 +48,13 @@ async fn rdap_replay() -> HttpReplay {
         .expect("binds");
     let fixtures = ace_testkit::manifest_dir().join("../../tools/ace3/dumps/fixtures/nrd/rdap");
     let recorded = dumps_dir().join("rdap_analyzer/fqdn_example.com.http");
-    HttpReplay::serve(
-        &[
-            (fixtures.as_path(), &[][..]),
-            (recorded.as_path(), &["https://data.iana.org/"][..]),
-        ],
-        listener,
-        None,
-    )
-    .await
-    .expect("the recordings load")
+    let fixtures = Recording::load(&fixtures).expect("the fixtures load");
+    let recorded = Recording::load(&recorded)
+        .expect("the recording loads")
+        .rewriting(&["https://data.iana.org/"]);
+    HttpReplay::serve_on(listener, vec![fixtures, recorded], None)
+        .await
+        .expect("serves")
 }
 
 #[tokio::test]
