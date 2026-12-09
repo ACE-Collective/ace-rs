@@ -38,6 +38,9 @@ const MAX_REFERRALS: usize = 2;
 /// Maximum number of TLD -> WHOIS server entries cached in memory per client.
 const MAX_TLD_CACHE: usize = 1024;
 
+/// Maximum time to cache an authoritative "no WHOIS server" negative TLD referral.
+const NEGATIVE_TLD_CACHE_TTL: Duration = Duration::from_secs(300);
+
 /// Upper bound on DNS resolution and TCP connect per hop, even when the overall timeout is longer.
 const CONNECT_TIMEOUT_CAP: Duration = Duration::from_secs(10);
 
@@ -244,13 +247,45 @@ impl WhoisClient {
         WhoisQuery::Found(Box::new(parsed))
     }
 
+    fn tld_cache_ttl(&self, server: &Option<String>) -> Duration {
+        if server.is_some() {
+            self.tld_ttl
+        } else {
+            self.tld_ttl.min(NEGATIVE_TLD_CACHE_TTL)
+        }
+    }
+
+    fn is_tld_cache_fresh(&self, fetched: Instant, server: &Option<String>) -> bool {
+        fetched.elapsed() < self.tld_cache_ttl(server)
+    }
+
+    fn store_tld_cache(&self, tld: &str, referred: Option<String>) {
+        let Ok(mut cache) = self.tld_cache.lock() else {
+            return;
+        };
+        cache.retain(|_, (fetched, server)| self.is_tld_cache_fresh(*fetched, server));
+        if referred.is_none() && matches!(cache.get(tld), Some((_, Some(_)))) {
+            return;
+        }
+        if !cache.contains_key(tld)
+            && cache.len() >= MAX_TLD_CACHE
+            && let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, (fetched, _))| *fetched)
+                .map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest_key);
+        }
+        cache.insert(tld.to_owned(), (Instant::now(), referred));
+    }
+
     async fn resolve_tld_server(
         &self,
         tld: &str,
         deadline: tokio::time::Instant,
     ) -> Result<Option<String>, String> {
         if let Ok(mut cache) = self.tld_cache.lock() {
-            cache.retain(|_, (fetched, _)| fetched.elapsed() < self.tld_ttl);
+            cache.retain(|_, (fetched, server)| self.is_tld_cache_fresh(*fetched, server));
             if let Some((_, server)) = cache.get(tld) {
                 tracing::debug!(tld, server = ?server, "using cached WHOIS TLD referral");
                 return Ok(server.clone());
@@ -262,21 +297,27 @@ impl WhoisClient {
             .exchange(&self.root_server, &format!("{tld}\r\n"), deadline)
             .await?;
 
-        let referred =
-            extract_referral(&response, true).and_then(|target| self.validate_referral(&target));
+        let referred = if let Some(target) = extract_referral(&response, true) {
+            self.validate_referral(&target)
+        } else if is_authoritative_root_no_referral(&response) {
+            None
+        } else {
+            let reason = first_meaningful_line(&response)
+                .or_else(|| {
+                    response
+                        .lines()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| "empty root WHOIS response".to_owned());
+            return Err(format!(
+                "root WHOIS server returned unexpected reply: {}",
+                truncate_chars(&reason, 200)
+            ));
+        };
 
-        if let Ok(mut cache) = self.tld_cache.lock() {
-            cache.retain(|_, (fetched, _)| fetched.elapsed() < self.tld_ttl);
-            if cache.len() >= MAX_TLD_CACHE
-                && let Some(oldest_key) = cache
-                    .iter()
-                    .min_by_key(|(_, (fetched, _))| *fetched)
-                    .map(|(k, _)| k.clone())
-            {
-                cache.remove(&oldest_key);
-            }
-            cache.insert(tld.to_owned(), (Instant::now(), referred.clone()));
-        }
+        self.store_tld_cache(tld, referred.clone());
 
         Ok(referred)
     }
@@ -473,6 +514,31 @@ fn is_valid_referral_hostname(host: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     })
+}
+
+/// True when a root WHOIS reply without a `refer:` line is an authoritative IANA negative answer
+/// (either `returned 0 objects` or a `domain:` record without `refer:`), rather than an empty EOF
+/// or a rate-limit/error banner.
+fn is_authoritative_root_no_referral(text: &str) -> bool {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.to_ascii_lowercase().contains("returned 0 objects") {
+            return true;
+        }
+        if trimmed.starts_with('%') || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((key, value)) = trimmed.split_once(':')
+            && normalize_key(key) == "domain"
+            && !value.trim().is_empty()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Extracts a referral WHOIS server from a response.
@@ -1247,5 +1313,41 @@ expires:     20260512
             }
             other => panic!("expected Found despite oversized tail, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn negative_tld_cache_uses_short_ttl_and_never_overwrites_unexpired_server() {
+        let client = WhoisClient::new(
+            DEFAULT_WHOIS_SERVER,
+            Duration::from_secs(5),
+            Duration::from_secs(24 * 3600),
+        );
+        assert_eq!(
+            client.tld_cache_ttl(&Some("whois.educause.edu:43".to_owned())),
+            Duration::from_secs(24 * 3600)
+        );
+        assert_eq!(client.tld_cache_ttl(&None), NEGATIVE_TLD_CACHE_TTL);
+
+        // Unexpired positive entry is preserved when a concurrent lookup attempts to cache None.
+        client.store_tld_cache("edu", Some("whois.educause.edu:43".to_owned()));
+        client.store_tld_cache("edu", None);
+        let cached = client
+            .tld_cache
+            .lock()
+            .expect("lock")
+            .get("edu")
+            .and_then(|(_, server)| server.clone());
+        assert_eq!(cached.as_deref(), Some("whois.educause.edu:43"));
+
+        // A positive lookup can replace a cached None entry.
+        client.store_tld_cache("aq", None);
+        client.store_tld_cache("aq", Some("whois.aq.example:43".to_owned()));
+        let replaced = client
+            .tld_cache
+            .lock()
+            .expect("lock")
+            .get("aq")
+            .and_then(|(_, server)| server.clone());
+        assert_eq!(replaced.as_deref(), Some("whois.aq.example:43"));
     }
 }

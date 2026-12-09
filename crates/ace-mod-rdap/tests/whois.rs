@@ -4,7 +4,7 @@
 //! internet. Fixtures under `tests/recordings/whois/` are hand-written in the shape of IANA,
 //! EDUCAUSE (`.edu`), DENIC (`.de`), and Verisign (`.com`) port-43 WHOIS responses.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,6 +50,41 @@ impl FakeWhois {
                     .get(&query.to_ascii_lowercase())
                     .or_else(|| responses.get("*"))
                     .cloned()
+                    .unwrap_or_default();
+                let mut stream = reader.into_inner();
+                // Client may close early on truncation; ignore write errors in the test stub.
+                drop(stream.write_all(reply.as_bytes()).await);
+                drop(stream.shutdown().await);
+            }
+        });
+        FakeWhois {
+            addr,
+            queries,
+            task,
+        }
+    }
+
+    async fn start_sequence(replies: Vec<String>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+        let addr = listener.local_addr().expect("addr");
+        let queries = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&queries);
+        let queue = Arc::new(Mutex::new(VecDeque::from(replies)));
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.is_err() {
+                    continue;
+                }
+                let query = line.trim().to_owned();
+                if let Ok(mut guard) = recorded.lock() {
+                    guard.push(query);
+                }
+                let reply = queue
+                    .lock()
+                    .ok()
+                    .and_then(|mut q| q.pop_front())
                     .unwrap_or_default();
                 let mut stream = reader.into_inner();
                 // Client may close early on truncation; ignore write errors in the test stub.
@@ -745,4 +780,86 @@ async fn whois_fallback_false_disables_whois() {
     let err = result.error.as_deref().expect("rdap-only error");
     assert!(err.starts_with("rdap: no RDAP service for TLD:"), "{err}");
     assert!(!err.contains("; whois:"), "{err}");
+}
+
+#[tokio::test]
+async fn root_whois_empty_eof_and_rate_limit_do_not_poison_tld_cache() {
+    let replay = rdap_replay().await;
+    let educause = FakeWhois::start(HashMap::from([(
+        "example.edu".to_owned(),
+        recording("educause_example_edu.txt"),
+    )]))
+    .await;
+    let iana = FakeWhois::start_sequence(vec![
+        // 1st query: immediate empty EOF from root WHOIS.
+        String::new(),
+        // 2nd query: rate-limit banner from root WHOIS.
+        "% Connection limit exceeded. Please try again later.\n".to_owned(),
+        // 3rd query: healthy referral.
+        format!("% IANA WHOIS server\nrefer:        {}\n", educause.addr_str()),
+        // 4th query (for `.aq`): authoritative IANA domain record without a `refer:` line.
+        "% IANA WHOIS server\ndomain:       AQ\nstatus:       ACTIVE\n".to_owned(),
+    ])
+    .await;
+
+    let client = HttpClient::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .expect("client");
+    let dates = CreationDates::new(
+        client,
+        &replay.local_url("https://data.iana.org/rdap/"),
+        Duration::from_secs(24 * 3600),
+    )
+    .with_whois(&iana.addr_str(), Duration::from_secs(5));
+
+    // Empty EOF fails without caching None.
+    let first = dates.lookup("example.edu").await.expect("first lookup");
+    assert_eq!(first.created, None);
+    let err1 = first.error.as_deref().expect("eof error");
+    assert!(
+        !err1.contains("no WHOIS server for TLD"),
+        "empty EOF must not be treated as authoritative missing TLD: {err1}"
+    );
+
+    // Rate-limit banner also fails without caching None.
+    let second = dates.lookup("example.edu").await.expect("second lookup");
+    assert_eq!(second.created, None);
+    let err2 = second.error.as_deref().expect("rate-limit error");
+    assert!(
+        err2.contains("Connection limit exceeded"),
+        "expected rate-limit banner in error, got: {err2}"
+    );
+
+    // Next lookup retries IANA, gets the referral, and recovers.
+    let third = dates.lookup("example.edu").await.expect("third lookup");
+    assert_eq!(third.protocol, Some("whois"));
+    assert_eq!(third.error, None);
+    assert_eq!(
+        third.created.map(|d| d.isoformat()).as_deref(),
+        Some("1985-05-23 00:00:00")
+    );
+    assert_eq!(iana.queries(), ["edu", "edu", "edu"]);
+
+    // Authoritative IANA domain record without `refer:` is cached as no WHOIS server for TLD.
+    let aq1 = dates.lookup("example.aq").await.expect("aq lookup 1");
+    assert_eq!(aq1.created, None);
+    assert!(
+        aq1.error
+            .as_deref()
+            .is_some_and(|e| e.ends_with("; whois: no WHOIS server for TLD \"aq\"")),
+        "{aq1:?}"
+    );
+    let aq2 = dates.lookup("other.aq").await.expect("aq lookup 2");
+    assert!(
+        aq2.error
+            .as_deref()
+            .is_some_and(|e| e.ends_with("; whois: no WHOIS server for TLD \"aq\"")),
+        "{aq2:?}"
+    );
+    assert_eq!(
+        iana.queries().iter().filter(|q| q.as_str() == "aq").count(),
+        1,
+        "authoritative no-referral reply should be cached"
+    );
 }
