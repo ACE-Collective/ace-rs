@@ -23,7 +23,7 @@
 
 use std::time::Duration;
 
-use ace_mod_rdap::{CreationDates, DEFAULT_WHOIS_SERVER};
+use ace_mod_rdap::{CreationDates, DEFAULT_WHOIS_SERVER, validate_whois_server};
 use ace_results::types::nrd::NrdAnalysis;
 use ace_results::{ObservableKind, ResultEnvelope};
 use ace_sdk::cache::Cache;
@@ -56,8 +56,9 @@ pub struct NrdSettings {
     /// Fall back to port-43 WHOIS when RDAP cannot answer or omits the registration date. True by
     /// default.
     pub whois_fallback: bool,
-    /// Root WHOIS server (`host` or `host:port`) queried to discover TLD WHOIS servers via
-    /// `refer:`. Defaults to `whois.iana.org:43`.
+    /// Root WHOIS server queried to discover TLD WHOIS servers via `refer:`. Production requires a
+    /// globally routable port-43 root referral server (`host` or `host:43`, defaulting to
+    /// `whois.iana.org:43`); loopback `host:port` values are accepted for offline tests.
     pub whois_server: String,
 }
 
@@ -108,6 +109,7 @@ impl Module for NrdAnalyzer {
             Duration::from_secs(settings.bootstrap_ttl_seconds),
         );
         let dates = if settings.whois_fallback {
+            validate_whois_server(&settings.whois_server).map_err(ModuleError::other)?;
             dates.with_whois(&settings.whois_server, timeout)
         } else {
             dates.without_whois()

@@ -462,6 +462,43 @@ fn format_registry_query(server: &str, domain: &str) -> String {
     }
 }
 
+/// Validates a configured `whois_server` setting at module init.
+///
+/// Production requires a globally routable port-43 root referral server (`host` or `host:43`).
+/// Loopback `host:port` values are accepted for offline tests.
+pub fn validate_whois_server(server: &str) -> Result<(), String> {
+    let (host, port) =
+        parse_host_port(server).ok_or_else(|| format!("invalid whois_server \"{server}\""))?;
+    if port == 0 {
+        return Err(format!(
+            "invalid whois_server \"{server}\": port must be non-zero"
+        ));
+    }
+    if is_loopback_host(&host) {
+        return Ok(());
+    }
+    if port != WHOIS_PORT {
+        return Err(format!(
+            "invalid whois_server \"{server}\": production WHOIS requires port {WHOIS_PORT}"
+        ));
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !ace_sdk::ip::is_global(ip) {
+            return Err(format!(
+                "invalid whois_server \"{server}\": IP address {ip} is not globally routable"
+            ));
+        }
+        return Ok(());
+    }
+    let trimmed_host = host.trim_end_matches('.');
+    if !is_valid_referral_hostname(trimmed_host) {
+        return Err(format!(
+            "invalid whois_server \"{server}\": host \"{host}\" is not a valid DNS hostname"
+        ));
+    }
+    Ok(())
+}
+
 /// Parses `host` or `host:port` (including bracketed IPv6 `[::1]:4343`), defaulting to port 43.
 fn parse_host_port(server: &str) -> Option<(String, u16)> {
     let server = server.trim();

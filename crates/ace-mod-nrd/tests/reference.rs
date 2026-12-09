@@ -364,3 +364,25 @@ async fn nrd_verifies_via_whois_when_rdap_omits_registration_date_and_fails_open
     );
     assert_eq!(unverified.analyzed.tags, [TAG]);
 }
+
+#[test]
+fn nrd_init_rejects_invalid_whois_server_settings() {
+    for bad in ["whois-relay.example.com:4343", "10.0.1.50:43", ""] {
+        assert!(
+            Harness::<NrdAnalyzer>::with_settings(json!({
+                "whois_server": bad,
+            }))
+            .is_err(),
+            "NrdAnalyzer::init should reject whois_server={bad:?}"
+        );
+    }
+
+    assert!(
+        Harness::<NrdAnalyzer>::with_settings(json!({
+            "whois_fallback": false,
+            "whois_server": "10.0.1.50:4343",
+        }))
+        .is_ok(),
+        "whois_server is ignored when whois_fallback is false"
+    );
+}

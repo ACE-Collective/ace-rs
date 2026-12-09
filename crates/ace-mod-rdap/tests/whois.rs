@@ -943,3 +943,42 @@ async fn whois_error_banner_or_referral_disclaimer_with_email_is_not_found_resul
         Some("whois: domain not found: No match for \"MISSING-AFTER-REFER.COM\".")
     );
 }
+
+#[test]
+fn rdap_init_rejects_invalid_whois_server_settings() {
+    for bad in [
+        "whois-relay.example.com:4343",
+        "10.0.1.50:43",
+        "169.254.169.254:43",
+        "127.0.0.1:0",
+        "http://whois.iana.org",
+        "",
+    ] {
+        let result = Harness::<RdapAnalyzer>::with_settings(json!({
+            "whois_server": bad,
+        }));
+        assert!(
+            result.is_err(),
+            "RdapAnalyzer::init should reject whois_server={bad:?}"
+        );
+    }
+
+    for good in ["whois.iana.org:43", "whois.iana.org", "127.0.0.1:4343"] {
+        assert!(
+            Harness::<RdapAnalyzer>::with_settings(json!({
+                "whois_server": good,
+            }))
+            .is_ok(),
+            "RdapAnalyzer::init should accept whois_server={good:?}"
+        );
+    }
+
+    assert!(
+        Harness::<RdapAnalyzer>::with_settings(json!({
+            "whois_fallback": false,
+            "whois_server": "10.0.1.50:4343",
+        }))
+        .is_ok(),
+        "whois_server is ignored when whois_fallback is false"
+    );
+}

@@ -44,7 +44,7 @@ use serde_json::Value;
 
 use crate::bootstrap::{Bootstrap, BootstrapError, Kind};
 pub use crate::parse::RdapDate;
-pub use crate::whois::DEFAULT_WHOIS_SERVER;
+pub use crate::whois::{DEFAULT_WHOIS_SERVER, validate_whois_server};
 use crate::whois::{WhoisClient, WhoisQuery};
 
 /// The module's manifest.
@@ -65,8 +65,9 @@ pub struct RdapSettings {
     pub request_timeout_seconds: u64,
     /// Fall back to port-43 WHOIS when RDAP cannot answer for a domain. True by default.
     pub whois_fallback: bool,
-    /// Root WHOIS server (`host` or `host:port`) queried to discover TLD WHOIS servers via
-    /// `refer:`. Defaults to `whois.iana.org:43`.
+    /// Root WHOIS server queried to discover TLD WHOIS servers via `refer:`. Production requires a
+    /// globally routable port-43 root referral server (`host` or `host:43`, defaulting to
+    /// `whois.iana.org:43`); loopback `host:port` values are accepted for offline tests.
     pub whois_server: String,
 }
 
@@ -108,9 +109,12 @@ impl Module for RdapAnalyzer {
             .timeout(timeout)
             .build()
             .map_err(ModuleError::other)?;
-        let whois = settings
-            .whois_fallback
-            .then(|| WhoisClient::new(&settings.whois_server, timeout, ttl));
+        let whois = if settings.whois_fallback {
+            validate_whois_server(&settings.whois_server).map_err(ModuleError::other)?;
+            Some(WhoisClient::new(&settings.whois_server, timeout, ttl))
+        } else {
+            None
+        };
         Ok(RdapAnalyzer {
             client,
             bootstrap: Bootstrap::new(&settings.bootstrap_url, ttl),
