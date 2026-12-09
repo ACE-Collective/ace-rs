@@ -335,6 +335,27 @@ async fn list_entries_filters_and_keyset_pages_active_rows() {
     assert_eq!(by_val.entries.len(), 2);
 
     // Wildcards % and _ in observable_value are escaped literally, not treated as SQL wildcards.
+    // Insert decoy rows after the 4-row paging assertions above so unescaped wildcards would match
+    // them (`beta-1000.example` matches unescaped `100%` and `beta_`; `path\to\file.example` tests `\`).
+    let _decoy = insert_entry(
+        db,
+        16,
+        "rdap_analyzer",
+        "fqdn",
+        "beta-1000.example",
+        Duration::from_secs(3600),
+    )
+    .await;
+    let id_backslash = insert_entry(
+        db,
+        17,
+        "rdap_analyzer",
+        "file_path",
+        r"path\to\file.example",
+        Duration::from_secs(3600),
+    )
+    .await;
+
     let literal_pct = cache::list_entries(
         &mut conn,
         &EntryFilter {
@@ -348,6 +369,34 @@ async fn list_entries_filters_and_keyset_pages_active_rows() {
     .expect("literal_pct");
     assert_eq!(literal_pct.entries.len(), 1);
     assert_eq!(literal_pct.entries[0].id, id2);
+
+    let literal_underscore = cache::list_entries(
+        &mut conn,
+        &EntryFilter {
+            observable_value: Some("beta_"),
+            ..Default::default()
+        },
+        None,
+        50,
+    )
+    .await
+    .expect("literal_underscore");
+    assert_eq!(literal_underscore.entries.len(), 1);
+    assert_eq!(literal_underscore.entries[0].id, id2);
+
+    let literal_backslash = cache::list_entries(
+        &mut conn,
+        &EntryFilter {
+            observable_value: Some(r"\"),
+            ..Default::default()
+        },
+        None,
+        50,
+    )
+    .await
+    .expect("literal_backslash");
+    assert_eq!(literal_backslash.entries.len(), 1);
+    assert_eq!(literal_backslash.entries[0].id, id_backslash);
 }
 
 #[tokio::test]
@@ -597,4 +646,409 @@ async fn invalidate_expires_matching_rows_by_scope_and_batches_cleanly() {
                 .is_some()
         );
     }
+}
+
+/// R1-1: a >4 KiB incompressible URL exceeds PostgreSQL's 2,704-byte B-tree v4 tuple limit, so
+/// `results_observable_expires_idx` must index `analysis.value_hash(observable_value)` rather than
+/// raw `observable_value`.
+#[tokio::test]
+async fn long_incompressible_url_is_kept_and_invalidated() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+
+    // Build a deterministic >4 KiB incompressible URL so TOAST cannot shrink it under 2,704 bytes.
+    let mut url = String::from("https://phish.example/redirect?token=");
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+    for _ in 0..4200 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        url.push(ALPHABET[((state >> 58) & 0x3f) as usize] as char);
+    }
+    assert!(url.len() > 4096);
+
+    let _id1 = insert_entry(
+        db,
+        41,
+        "nrd_analyzer",
+        "url",
+        &url,
+        Duration::from_secs(3600),
+    )
+    .await;
+    let _id2 = insert_entry(
+        db,
+        42,
+        "phishkit_analyzer",
+        "url",
+        &url,
+        Duration::from_secs(3600),
+    )
+    .await;
+
+    // ModuleObservable invalidates only nrd_analyzer.
+    {
+        let mut tx = db.begin().await.expect("begin");
+        let n = cache::invalidate_batch_in(
+            &mut tx,
+            &InvalidationScope::ModuleObservable {
+                module: "nrd_analyzer".to_owned(),
+                observable_type: "url".to_owned(),
+                observable_value: url.clone(),
+            },
+            100,
+        )
+        .await
+        .expect("invalidate module+url");
+        assert_eq!(n, 1);
+        assert!(
+            cache::find(&mut tx, &key_of(41))
+                .await
+                .expect("find")
+                .is_none()
+        );
+        assert!(
+            cache::find(&mut tx, &key_of(42))
+                .await
+                .expect("find")
+                .is_some()
+        );
+        tx.commit().await.expect("commit");
+    }
+
+    // Observable invalidates the remaining phishkit_analyzer row.
+    {
+        let mut tx = db.begin().await.expect("begin");
+        let n = cache::invalidate_batch_in(
+            &mut tx,
+            &InvalidationScope::Observable {
+                observable_type: "url".to_owned(),
+                observable_value: url,
+            },
+            100,
+        )
+        .await
+        .expect("invalidate url");
+        assert_eq!(n, 1);
+        assert!(
+            cache::find(&mut tx, &key_of(42))
+                .await
+                .expect("find")
+                .is_none()
+        );
+        tx.commit().await.expect("commit");
+    }
+}
+
+/// R1-2: `Db::migrate` builds and attaches missing `cache.results` child partition indexes
+/// concurrently outside a transaction (including dropping an `INVALID` leftover child index),
+/// marks all four parent indexes valid, and leaves the pool's `statement_timeout` intact.
+#[tokio::test]
+async fn migrate_attaches_partition_indexes_concurrently_and_recovers_invalid_child() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let pool = db.pool();
+
+    // Create today's daily partition and populate it with two rows sharing a module.
+    let now = chrono::Utc::now();
+    let setup = cache::maintain(db, &CacheSettings::default(), now, false)
+        .await
+        .expect("maintain");
+    assert!(setup.problems.is_empty(), "{:?}", setup.problems);
+    let today_part = cache::partition_name(now.date_naive());
+    let _r1 = insert_entry(
+        db,
+        51,
+        "dup_mod",
+        "fqdn",
+        "one.example",
+        Duration::from_secs(3600),
+    )
+    .await;
+    let _r2 = insert_entry(
+        db,
+        52,
+        "dup_mod",
+        "fqdn",
+        "two.example",
+        Duration::from_secs(3600),
+    )
+    .await;
+
+    // Simulate a database upgraded to migration 0109's ON ONLY parent indexes over pre-existing
+    // populated partitions, plus an INVALID leftover child index from an interrupted build.
+    sqlx::query(
+        "DROP INDEX cache.results_created_id_idx,
+                    cache.results_module_expires_idx,
+                    cache.results_observable_expires_idx,
+                    cache.results_id_idx",
+    )
+    .execute(pool)
+    .await
+    .expect("drop parent indexes");
+    sqlx::raw_sql(include_str!("../migrations/0109_analysis_cache_index.sql"))
+        .execute(pool)
+        .await
+        .expect("recreate ON ONLY parent indexes");
+
+    // Force an INVALID child index with the expected child name by attempting a concurrent UNIQUE
+    // index on `module`, which has duplicates.
+    let invalid_child = format!("{today_part}_id_idx");
+    let failed = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"CREATE UNIQUE INDEX CONCURRENTLY "{invalid_child}" ON cache."{today_part}" (module)"#
+    )))
+    .execute(pool)
+    .await;
+    assert!(
+        failed.is_err(),
+        "duplicate module must produce an INVALID index"
+    );
+
+    let child_valid_before: Option<bool> = sqlx::query_scalar(
+        "SELECT idx.indisvalid
+         FROM pg_catalog.pg_index idx
+         JOIN pg_catalog.pg_class ic ON ic.oid = idx.indexrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = ic.relnamespace
+         WHERE n.nspname = 'cache' AND ic.relname = $1",
+    )
+    .bind(&invalid_child)
+    .fetch_optional(pool)
+    .await
+    .expect("check invalid child");
+    assert_eq!(child_valid_before, Some(false));
+
+    // Running Db::migrate() drops the INVALID leftover, builds and attaches all child indexes
+    // concurrently, and marks all four parent indexes valid.
+    db.migrate().await.expect("migrate attaches indexes");
+
+    let invalid_parents: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text
+         FROM pg_catalog.pg_index i
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'cache'
+           AND c.relname IN (
+               'results_created_id_idx',
+               'results_module_expires_idx',
+               'results_observable_expires_idx',
+               'results_id_idx'
+           )
+           AND NOT i.indisvalid",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("check parent validity");
+    assert!(
+        invalid_parents.is_empty(),
+        "every parent index must be valid: {invalid_parents:?}"
+    );
+
+    // Pool connections still carry the configured 60s statement_timeout (never leaked 0).
+    let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(pool)
+        .await
+        .expect("show statement_timeout");
+    assert_eq!(timeout, "1min");
+}
+
+/// R1-6: module batch invalidation orders by `expires_at DESC` so PostgreSQL streams from
+/// `results_module_expires_idx` without re-sorting remaining rows on each batch.
+#[tokio::test]
+async fn invalidate_batch_module_orders_by_expires_at_desc() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+
+    let _short = insert_entry(
+        db,
+        61,
+        "order_mod",
+        "fqdn",
+        "short.example",
+        Duration::from_secs(600),
+    )
+    .await;
+    let _longest = insert_entry(
+        db,
+        62,
+        "order_mod",
+        "fqdn",
+        "longest.example",
+        Duration::from_secs(7200),
+    )
+    .await;
+    let _middle = insert_entry(
+        db,
+        63,
+        "order_mod",
+        "fqdn",
+        "middle.example",
+        Duration::from_secs(3600),
+    )
+    .await;
+
+    let scope = InvalidationScope::Module {
+        module: "order_mod".to_owned(),
+    };
+
+    // First batch of 1 expires the farthest expires_at (key 62), leaving 61 and 63 active.
+    {
+        let mut tx = db.begin().await.expect("begin");
+        assert_eq!(
+            cache::invalidate_batch_in(&mut tx, &scope, 1)
+                .await
+                .expect("batch 1"),
+            1
+        );
+        assert!(
+            cache::find(&mut tx, &key_of(62))
+                .await
+                .expect("f")
+                .is_none()
+        );
+        assert!(
+            cache::find(&mut tx, &key_of(63))
+                .await
+                .expect("f")
+                .is_some()
+        );
+        assert!(
+            cache::find(&mut tx, &key_of(61))
+                .await
+                .expect("f")
+                .is_some()
+        );
+        tx.commit().await.expect("commit");
+    }
+
+    // Second batch expires middle (key 63), leaving short (key 61) active.
+    {
+        let mut tx = db.begin().await.expect("begin");
+        assert_eq!(
+            cache::invalidate_batch_in(&mut tx, &scope, 1)
+                .await
+                .expect("batch 2"),
+            1
+        );
+        assert!(
+            cache::find(&mut tx, &key_of(63))
+                .await
+                .expect("f")
+                .is_none()
+        );
+        assert!(
+            cache::find(&mut tx, &key_of(61))
+                .await
+                .expect("f")
+                .is_some()
+        );
+        tx.commit().await.expect("commit");
+    }
+
+    // Third batch expires short (key 61).
+    {
+        let mut tx = db.begin().await.expect("begin");
+        assert_eq!(
+            cache::invalidate_batch_in(&mut tx, &scope, 1)
+                .await
+                .expect("batch 3"),
+            1
+        );
+        assert!(
+            cache::find(&mut tx, &key_of(61))
+                .await
+                .expect("f")
+                .is_none()
+        );
+        tx.commit().await.expect("commit");
+    }
+}
+
+/// R1-7: `module_active_stats` returns active entry count and bytes for a single module only.
+#[tokio::test]
+async fn module_active_stats_counts_only_active_rows_of_named_module() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+
+    let _a1 = insert_entry(
+        db,
+        71,
+        "stats_mod",
+        "fqdn",
+        "one.example",
+        Duration::from_secs(3600),
+    )
+    .await;
+    let _a2 = insert_entry(
+        db,
+        72,
+        "stats_mod",
+        "fqdn",
+        "two.example",
+        Duration::from_secs(3600),
+    )
+    .await;
+    let expired = insert_entry(
+        db,
+        73,
+        "stats_mod",
+        "fqdn",
+        "expired.example",
+        Duration::from_secs(3600),
+    )
+    .await;
+    expire_row(db, expired).await;
+    let _other = insert_entry(
+        db,
+        74,
+        "other_mod",
+        "fqdn",
+        "other.example",
+        Duration::from_secs(3600),
+    )
+    .await;
+
+    let mut conn = db.pool().acquire().await.expect("acquire");
+    let stats = cache::module_active_stats(&mut conn, "stats_mod")
+        .await
+        .expect("stats");
+    assert_eq!(stats.active_entries, 2);
+    assert!(stats.active_bytes > 0);
+
+    let empty = cache::module_active_stats(&mut conn, "missing_mod")
+        .await
+        .expect("empty");
+    assert_eq!(empty.active_entries, 0);
+    assert_eq!(empty.active_bytes, 0);
+}
+
+/// R1-18: malformed `cache.probes` JSON logs at WARN and falls back to an empty probe map without
+/// failing `cache::summary`.
+#[tokio::test]
+async fn summary_logs_warn_and_falls_back_on_malformed_probes_json() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+
+    sqlx::query(
+        "INSERT INTO cache.probes (module, probes) VALUES ('corrupt_probes_mod', '[1,2]'::jsonb)",
+    )
+    .execute(db.pool())
+    .await
+    .expect("insert corrupt probes");
+
+    let captured = ace_testkit::LogCapture::this_thread();
+    let mut conn = db.pool().acquire().await.expect("acquire");
+    let stats = cache::summary(&mut conn).await.expect("summary");
+    let row = stats
+        .iter()
+        .find(|m| m.module == "corrupt_probes_mod")
+        .expect("module present");
+    assert!(row.probes.is_empty());
+    assert!(row.probes_reported_at.is_some());
+    let logs = captured.text();
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("WARN") && line.contains("stored cache probes didn't decode")),
+        "expected WARN log, got: {logs}"
+    );
 }
