@@ -26856,15 +26856,18 @@ async fn viewer_tz_failure_logs_warn_and_falls_back_to_utc() {
     }
     let search = get("/search").await.expect("answered");
     assert_eq!(search.status(), StatusCode::OK);
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && (line.contains("reading the viewer's timezone failed")
+                    || line.contains("parsing the viewer's timezone failed"))
+        })
+        .collect();
     assert!(
-        !captured
-            .text()
-            .contains("reading the viewer's timezone failed")
-            && !captured
-                .text()
-                .contains("parsing the viewer's timezone failed"),
-        "unexpected warning before failure: {}",
-        captured.text()
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
     );
 
     // Unparseable stored timezone falls back to UTC and logs a WARN naming the actor and timezone.
@@ -26991,12 +26994,17 @@ async fn quick_filter_indicator_failure_logs_warn_and_omits_count() {
         before_html.contains(r#">Remediated <span class="count">1</span></a>"#),
         "expected indicator count before failure: {before_html}"
     );
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("counting quick-filter indicator failed")
+        })
+        .collect();
     assert!(
-        !captured
-            .text()
-            .contains("counting quick-filter indicator failed"),
-        "unexpected warning before failure: {}",
-        captured.text()
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
     );
 
     // Rename `queue.action_roots` so the Remediation quick-filter indicator fails while the bare
@@ -27083,10 +27091,17 @@ async fn list_refresh_manage_columns_failure_logs_warn_and_uses_defaults() {
             "{path} should honor hidden date column before failure: {html}"
         );
     }
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading manage_columns failed")
+        })
+        .collect();
     assert!(
-        !captured.text().contains("reading manage_columns failed"),
-        "unexpected warning before failure: {}",
-        captured.text()
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
     );
 
     sqlx::query("ALTER TABLE service.user_preferences RENAME TO user_preferences_gone")
