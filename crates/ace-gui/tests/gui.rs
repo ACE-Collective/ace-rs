@@ -26949,9 +26949,13 @@ async fn viewer_tz_failure_logs_warn_and_falls_back_to_utc() {
     }
 }
 
-/// Issue #82: when counting a quick-filter indicator fails with a non-`FilterRefused` error on
-/// `GET /`, the page still renders 200 OK with the count omitted and logs a WARN naming the actor,
-/// filter id, and error chain.
+/// Issues #82 and #86 (R1-4): quick-filter count error handling and logging on `GET /`.
+/// - A per-filter failure (such as an invalid filter in `service.saved_filters`) renders 200 OK,
+///   keeps valid badges' counts, omits the failing badge's count, and logs a WARN naming the
+///   actor, `filter_id`, and error.
+/// - A batch-level `alert_counts` failure (such as a missing table read by a Remediation filter)
+///   renders 200 OK with all badge counts omitted and logs an ERROR naming the actor, message, and
+///   error chain (`error.sources=`).
 #[tokio::test]
 async fn quick_filter_indicator_failure_logs_warn_and_omits_count() {
     let captured = ace_testkit::LogCapture::all_threads();
@@ -26981,76 +26985,157 @@ async fn quick_filter_indicator_failure_logs_warn_and_omits_count() {
             },
         )
         .await
-        .expect("creates saved filter");
+        .expect("creates remediated saved filter");
+    let broken = stack
+        .service
+        .create_saved_filter(
+            &alice,
+            FilterScreen::Alerts,
+            &NewSavedFilter {
+                name: "Broken".to_owned(),
+                filters: vec![FilterEntry::text("Disposition", false, &["OPEN"])],
+                quick_filter: true,
+                quick_filter_indicator: true,
+                ..NewSavedFilter::default()
+            },
+        )
+        .await
+        .expect("creates second saved filter");
     let session = session_of(&stack, "alice").await;
     let get = || stack.get("/").header("cookie", cookie(&session)).send();
 
-    // Control: before breaking `queue.action_roots`, the indicator shows its count and logs no WARN.
+    // Control: before any failure, both indicators show their counts and neither WARN nor ERROR is
+    // logged for quick-filter counting.
     captured.clear();
     let before = get().await.expect("answered");
     assert_eq!(before.status(), StatusCode::OK);
     let before_html = before.text().await.expect("html");
     assert!(
         before_html.contains(r#">Remediated <span class="count">1</span></a>"#),
-        "expected indicator count before failure: {before_html}"
+        "expected remediated indicator count before failure: {before_html}"
+    );
+    assert!(
+        before_html.contains(r#">Broken <span class="count">1</span></a>"#),
+        "expected second indicator count before failure: {before_html}"
     );
     let control_logs = captured.text();
-    let control_warned: Vec<&str> = control_logs
+    let control_logged: Vec<&str> = control_logs
         .lines()
         .filter(|line| {
             line.contains(&format!("actor={alice}"))
-                && line.contains("counting quick-filter indicator failed")
+                && (line.contains("counting a quick filter failed")
+                    || line.contains("counting quick filters failed"))
         })
         .collect();
     assert!(
-        control_warned.is_empty(),
-        "unexpected warning before failure: {control_warned:#?}"
+        control_logged.is_empty(),
+        "unexpected quick-filter log before failure: {control_logged:#?}"
     );
 
-    // Rename `queue.action_roots` so the Remediation quick-filter indicator fails while the bare
-    // alert list query keeps working.
+    // 1. Per-filter failure: overwrite `broken`'s filters JSONB with an invalid filter name.
+    // `GET /` must still render 200 OK, keep `Remediated`'s count, omit `Broken`'s count, and log
+    // a WARN with actor, filter_id, and the error.
+    let invalid_filters =
+        serde_json::to_value(vec![FilterEntry::text("No Such Filter", false, &["x"])])
+            .expect("serializes invalid filter");
+    sqlx::query("UPDATE service.saved_filters SET filters = $1 WHERE id = $2")
+        .bind(invalid_filters)
+        .bind(broken.id)
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("updates saved filter to invalid name");
+
+    captured.clear();
+    let per_filter = get().await.expect("answered");
+    assert_eq!(per_filter.status(), StatusCode::OK);
+    let per_filter_html = per_filter.text().await.expect("html");
+    assert!(
+        per_filter_html.contains(r#">Remediated <span class="count">1</span></a>"#),
+        "valid badge should keep its count: {per_filter_html}"
+    );
+    assert!(
+        per_filter_html.contains(">Broken</a>"),
+        "failing badge link should still render without a count: {per_filter_html}"
+    );
+    assert!(
+        !per_filter_html.contains(r#"Broken <span class="count">"#),
+        "failing badge count span should be omitted: {per_filter_html}"
+    );
+    let per_filter_logs = captured.text();
+    let warned: Vec<&str> = per_filter_logs
+        .lines()
+        .filter(|line| {
+            line.contains(" WARN ")
+                && line.contains(&format!("actor={alice}"))
+                && line.contains(&format!("filter_id={}", broken.id))
+                && line.contains("counting a quick filter failed")
+                && line.contains("error=")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one WARN for the failing indicator: {per_filter_logs}"
+    );
+    assert!(
+        warned[0].contains("No Such Filter"),
+        "invalid filter error missing: {}",
+        warned[0]
+    );
+    assert!(
+        !per_filter_logs
+            .lines()
+            .any(|line| line.contains(&format!("actor={alice}"))
+                && line.contains("counting quick filters failed")),
+        "per-filter failure must not log a batch ERROR: {per_filter_logs}"
+    );
+
+    // 2. Batch-level failure: rename `queue.action_roots` so `list::page`'s bare `alerts` query
+    // succeeds while `alert_counts` fails with a DB error on the Remediation indicator. `GET /`
+    // must render 200 OK with no badge counts and log an ERROR with actor and error.sources=.
     sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
         .execute(stack.test_db.db().pool())
         .await
         .expect("renames action_roots");
 
     captured.clear();
-    let after = get().await.expect("answered");
-    assert_eq!(after.status(), StatusCode::OK);
-    let after_html = after.text().await.expect("html");
+    let batch = get().await.expect("answered");
+    assert_eq!(batch.status(), StatusCode::OK);
+    let batch_html = batch.text().await.expect("html");
     assert!(
-        after_html.contains(">Remediated</a>"),
-        "quick filter link should still render without a count: {after_html}"
+        batch_html.contains(">Remediated</a>") && batch_html.contains(">Broken</a>"),
+        "quick filter links should still render without counts on batch failure: {batch_html}"
     );
     assert!(
-        !after_html.contains(r#"Remediated <span class="count">"#),
-        "count span should be omitted on failure: {after_html}"
+        !batch_html.contains(r#"Remediated <span class="count">"#)
+            && !batch_html.contains(r#"Broken <span class="count">"#),
+        "count spans should be omitted on batch failure: {batch_html}"
     );
-    let logs = captured.text();
-    let warned: Vec<&str> = logs
+    let batch_logs = captured.text();
+    let errored: Vec<&str> = batch_logs
         .lines()
         .filter(|line| {
-            line.contains(" WARN ")
+            line.contains(" ERROR ")
                 && line.contains(&format!("actor={alice}"))
-                && line.contains(&format!("filter={}", saved.id))
-                && line.contains("counting quick-filter indicator failed")
+                && line.contains("counting quick filters failed")
         })
         .collect();
     assert_eq!(
-        warned.len(),
+        errored.len(),
         1,
-        "expected one WARN for the indicator: {logs}"
+        "expected one ERROR for the failed batch: {batch_logs}"
     );
     assert!(
-        warned[0].contains(r#"relation "queue.action_roots" does not exist"#),
+        errored[0].contains(r#"relation "queue.action_roots" does not exist"#),
         "error text missing: {}",
-        warned[0]
+        errored[0]
     );
     assert!(
-        warned[0].contains("error.sources="),
+        errored[0].contains("error.sources="),
         "error chain missing: {}",
-        warned[0]
+        errored[0]
     );
+    let _ = saved;
 }
 
 /// Issue #82: when `manage_columns` fails, both `GET /` and `GET /alerts/list` still render 200 OK
