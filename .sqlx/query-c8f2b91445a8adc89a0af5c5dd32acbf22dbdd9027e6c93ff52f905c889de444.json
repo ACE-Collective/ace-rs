@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n               module,\n               count(*) AS \"active_entries!\",\n               COALESCE(sum(pg_column_size(envelope)), 0)::bigint AS \"active_bytes!\"\n           FROM cache.results\n           WHERE expires_at > now()\n           GROUP BY module\n           ORDER BY module",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "module",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cache.results",
+            "name": "module"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "active_entries!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "active_bytes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "c8f2b91445a8adc89a0af5c5dd32acbf22dbdd9027e6c93ff52f905c889de444"
+}

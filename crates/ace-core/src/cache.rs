@@ -49,6 +49,7 @@ use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, NaiveDateTime, Utc
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use sqlx::PgConnection;
 
 use crate::bucket::ALERT_FILES;
 use crate::db::{Db, DbError, Tx};
@@ -769,6 +770,379 @@ async fn ddl(db: &Db, statement: String) -> Result<Result<(), String>, DbError> 
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The most active cache entries returned by one page of [`list_entries`].
+pub const MAX_ENTRIES_PAGE: i64 = 200;
+
+/// Default rows expired in one batch of [`invalidate_batch_in`].
+pub const INVALIDATE_BATCH_SIZE: i64 = 1000;
+
+/// Per-module view of the analysis cache: active entries, cumulative activity, and the pool's last
+/// reported probe versions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleStats {
+    pub module: String,
+    /// Rows with `expires_at > now()`.
+    pub active_entries: i64,
+    /// Approximate on-disk storage size of active envelopes (`pg_column_size(envelope)`).
+    pub active_bytes: i64,
+    /// Cumulative cache hits recorded in `cache.activity`.
+    pub hits: i64,
+    /// Cumulative cache misses recorded in `cache.activity`.
+    pub misses: i64,
+    /// Cumulative cache writes recorded in `cache.activity`.
+    pub writes: i64,
+    /// Cumulative compressed bytes written recorded in `cache.activity`.
+    pub write_bytes: i64,
+    /// Last probe versions reported by a pool for this module (`cache.probes`).
+    pub probes: BTreeMap<String, String>,
+    /// When `probes` were last updated, if ever.
+    pub probes_reported_at: Option<DateTime<Utc>>,
+}
+
+/// One active row in `cache.results`, without its envelope payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntrySummary {
+    pub id: i64,
+    /// Hex-encoded 32-byte cache key.
+    pub key_hex: String,
+    pub module: String,
+    pub observable_type: String,
+    pub observable_value: String,
+    /// Approximate on-disk storage size of `envelope` (`pg_column_size(envelope)`).
+    pub payload_bytes: i64,
+    /// Number of files held by this cached result.
+    pub file_count: i32,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Keyset cursor for paging active entries newest-first (`(created_at DESC, id DESC)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryCursor {
+    pub created_at: DateTime<Utc>,
+    pub id: i64,
+}
+
+/// Filters for [`list_entries`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntryFilter<'a> {
+    pub module: Option<&'a str>,
+    pub observable_type: Option<&'a str>,
+    /// Case-insensitive substring matched against `observable_value`.
+    pub observable_value: Option<&'a str>,
+}
+
+/// One keyset-paged slice of active `cache.results` rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryPage {
+    pub entries: Vec<EntrySummary>,
+    pub next_cursor: Option<EntryCursor>,
+}
+
+/// Which active entries in `cache.results` to expire (`expires_at = now()`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvalidationScope {
+    /// One cached row by its numeric `id`.
+    Entry { id: i64 },
+    /// Every active cached row for one `(module, observable_type, observable_value)` tuple.
+    ModuleObservable {
+        module: String,
+        observable_type: String,
+        observable_value: String,
+    },
+    /// Every active cached row for an `(observable_type, observable_value)` across all modules.
+    Observable {
+        observable_type: String,
+        observable_value: String,
+    },
+    /// Every active cached row for one module/component.
+    Module { module: String },
+}
+
+fn escape_ilike_contains(value: &str) -> String {
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
+/// Per-module cache statistics, cumulative activity, and probe versions, ordered by module name.
+pub async fn summary(conn: &mut PgConnection) -> Result<Vec<ModuleStats>, DbError> {
+    let active = sqlx::query!(
+        r#"SELECT
+               module,
+               count(*) AS "active_entries!",
+               COALESCE(sum(pg_column_size(envelope)), 0)::bigint AS "active_bytes!"
+           FROM cache.results
+           WHERE expires_at > now()
+           GROUP BY module
+           ORDER BY module"#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let activity = sqlx::query!(
+        r#"SELECT
+               module,
+               COALESCE(sum(hits), 0)::bigint AS "hits!",
+               COALESCE(sum(misses), 0)::bigint AS "misses!",
+               COALESCE(sum(writes), 0)::bigint AS "writes!",
+               COALESCE(sum(write_bytes), 0)::bigint AS "write_bytes!"
+           FROM cache.activity
+           GROUP BY module
+           ORDER BY module"#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let probes = sqlx::query!(
+        r#"SELECT module, probes, reported_at
+           FROM cache.probes
+           ORDER BY module"#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut by_module: BTreeMap<String, ModuleStats> = BTreeMap::new();
+    fn entry_for(map: &mut BTreeMap<String, ModuleStats>, module: String) -> &mut ModuleStats {
+        map.entry(module.clone()).or_insert_with(|| ModuleStats {
+            module,
+            active_entries: 0,
+            active_bytes: 0,
+            hits: 0,
+            misses: 0,
+            writes: 0,
+            write_bytes: 0,
+            probes: BTreeMap::new(),
+            probes_reported_at: None,
+        })
+    }
+
+    for row in active {
+        let stats = entry_for(&mut by_module, row.module);
+        stats.active_entries = row.active_entries;
+        stats.active_bytes = row.active_bytes;
+    }
+    for row in activity {
+        let stats = entry_for(&mut by_module, row.module);
+        stats.hits = row.hits;
+        stats.misses = row.misses;
+        stats.writes = row.writes;
+        stats.write_bytes = row.write_bytes;
+    }
+    for row in probes {
+        let parsed = match serde_json::from_value::<BTreeMap<String, String>>(row.probes) {
+            Ok(map) => map,
+            Err(e) => {
+                tracing::warn!(module = %row.module, "stored cache probes didn't decode: {e}");
+                BTreeMap::new()
+            }
+        };
+        let stats = entry_for(&mut by_module, row.module);
+        stats.probes = parsed;
+        stats.probes_reported_at = Some(row.reported_at);
+    }
+
+    Ok(by_module.into_values().collect())
+}
+
+/// Active (`expires_at > now()`) cache entries matching `filter`, ordered newest-first
+/// (`(created_at DESC, id DESC)`) with keyset pagination after `after`.
+pub async fn list_entries(
+    conn: &mut PgConnection,
+    filter: &EntryFilter<'_>,
+    after: Option<EntryCursor>,
+    limit: i64,
+) -> Result<EntryPage, DbError> {
+    let limit = limit.clamp(1, MAX_ENTRIES_PAGE);
+    let fetch = limit + 1;
+    let module = filter.module.filter(|s| !s.is_empty());
+    let observable_type = filter.observable_type.filter(|s| !s.is_empty());
+    let value_pattern = filter
+        .observable_value
+        .filter(|s| !s.is_empty())
+        .map(escape_ilike_contains);
+    let (after_created_at, after_id) = match after {
+        Some(cursor) => (Some(cursor.created_at), Some(cursor.id)),
+        None => (None, None),
+    };
+
+    let mut rows = sqlx::query!(
+        r#"SELECT
+               id,
+               key,
+               module,
+               observable_type,
+               observable_value,
+               pg_column_size(envelope)::bigint AS "payload_bytes!",
+               COALESCE(cardinality(files), 0) AS "file_count!",
+               created_at,
+               expires_at
+           FROM cache.results
+           WHERE expires_at > now()
+             AND ($1::text IS NULL OR module = $1)
+             AND ($2::text IS NULL OR observable_type = $2)
+             AND ($3::text IS NULL OR observable_value ILIKE $3 ESCAPE '\')
+             AND ($4::timestamptz IS NULL OR (created_at, id) < ($4, $5::bigint))
+           ORDER BY created_at DESC, id DESC
+           LIMIT $6"#,
+        module,
+        observable_type,
+        value_pattern,
+        after_created_at,
+        after_id,
+        fetch,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let page_len = usize::try_from(limit).unwrap_or(usize::MAX);
+    let has_more = rows.len() > page_len;
+    if has_more {
+        rows.truncate(page_len);
+    }
+    let next_cursor = has_more
+        .then(|| {
+            rows.last().map(|r| EntryCursor {
+                created_at: r.created_at,
+                id: r.id,
+            })
+        })
+        .flatten();
+    let entries = rows
+        .into_iter()
+        .map(|row| EntrySummary {
+            id: row.id,
+            key_hex: hex(&row.key),
+            module: row.module,
+            observable_type: row.observable_type,
+            observable_value: row.observable_value,
+            payload_bytes: row.payload_bytes,
+            file_count: row.file_count,
+            created_at: row.created_at,
+            expires_at: row.expires_at,
+        })
+        .collect();
+    Ok(EntryPage {
+        entries,
+        next_cursor,
+    })
+}
+
+/// Expires up to `batch_size` active (`expires_at > now()`) rows matching `scope` by setting
+/// `expires_at = now()`, leaving `store.holds` and daily partitions intact. Returns how many rows
+/// were expired; fewer than `batch_size` means no active rows remain for `scope`.
+pub async fn invalidate_batch_in(
+    tx: &mut Tx<'_>,
+    scope: &InvalidationScope,
+    batch_size: i64,
+) -> Result<u64, DbError> {
+    let limit = batch_size.clamp(1, INVALIDATE_BATCH_SIZE);
+    let affected = match scope {
+        InvalidationScope::Entry { id } => sqlx::query!(
+            r#"WITH batch AS (
+                       SELECT key, created_at, id
+                       FROM cache.results
+                       WHERE id = $1 AND expires_at > now()
+                       ORDER BY created_at DESC, id DESC
+                       LIMIT $2
+                       FOR UPDATE
+                   )
+                   UPDATE cache.results r
+                   SET expires_at = now()
+                   FROM batch
+                   WHERE r.key = batch.key
+                     AND r.created_at = batch.created_at
+                     AND r.id = batch.id"#,
+            id,
+            limit,
+        )
+        .execute(tx.conn())
+        .await?
+        .rows_affected(),
+        InvalidationScope::ModuleObservable {
+            module,
+            observable_type,
+            observable_value,
+        } => sqlx::query!(
+            r#"WITH batch AS (
+                       SELECT key, created_at, id
+                       FROM cache.results
+                       WHERE module = $1
+                         AND observable_type = $2
+                         AND observable_value = $3
+                         AND expires_at > now()
+                       ORDER BY created_at DESC, id DESC
+                       LIMIT $4
+                       FOR UPDATE
+                   )
+                   UPDATE cache.results r
+                   SET expires_at = now()
+                   FROM batch
+                   WHERE r.key = batch.key
+                     AND r.created_at = batch.created_at
+                     AND r.id = batch.id"#,
+            module,
+            observable_type,
+            observable_value,
+            limit,
+        )
+        .execute(tx.conn())
+        .await?
+        .rows_affected(),
+        InvalidationScope::Observable {
+            observable_type,
+            observable_value,
+        } => sqlx::query!(
+            r#"WITH batch AS (
+                       SELECT key, created_at, id
+                       FROM cache.results
+                       WHERE observable_type = $1
+                         AND observable_value = $2
+                         AND expires_at > now()
+                       ORDER BY created_at DESC, id DESC
+                       LIMIT $3
+                       FOR UPDATE
+                   )
+                   UPDATE cache.results r
+                   SET expires_at = now()
+                   FROM batch
+                   WHERE r.key = batch.key
+                     AND r.created_at = batch.created_at
+                     AND r.id = batch.id"#,
+            observable_type,
+            observable_value,
+            limit,
+        )
+        .execute(tx.conn())
+        .await?
+        .rows_affected(),
+        InvalidationScope::Module { module } => sqlx::query!(
+            r#"WITH batch AS (
+                       SELECT key, created_at, id
+                       FROM cache.results
+                       WHERE module = $1 AND expires_at > now()
+                       ORDER BY created_at DESC, id DESC
+                       LIMIT $2
+                       FOR UPDATE
+                   )
+                   UPDATE cache.results r
+                   SET expires_at = now()
+                   FROM batch
+                   WHERE r.key = batch.key
+                     AND r.created_at = batch.created_at
+                     AND r.id = batch.id"#,
+            module,
+            limit,
+        )
+        .execute(tx.conn())
+        .await?
+        .rows_affected(),
+    };
+    Ok(affected)
 }
 
 #[cfg(test)]

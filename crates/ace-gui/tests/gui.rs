@@ -12921,6 +12921,419 @@ async fn monitoring_triggers_scheduled_tasks_and_refreshes_live() {
     );
 }
 
+/// Issue #79: `/admin/cache` lists per-module stats, probe versions, and keyset-paged active
+/// entries under `admin:read` + `cache:read`, escapes observable values, and gates entry and
+/// confirmed module invalidations on `cache:write`.
+#[tokio::test]
+async fn admin_cache_inspects_filters_pages_and_invalidates_with_permissions() {
+    let stack = detection_stack().await;
+    let db = stack.test_db.db();
+
+    let reader = user(&stack, "cache-reader").await;
+    grant_to(&stack, &reader, "admin", "read").await;
+    grant_to(&stack, &reader, "cache", "read").await;
+    let operator = user(&stack, "cache-operator").await;
+    grant_to(&stack, &operator, "admin", "read").await;
+    grant_to(&stack, &operator, "cache", "read").await;
+    grant_to(&stack, &operator, "cache", "write").await;
+    let admin_only = user(&stack, "cache-admin-only").await;
+    grant_to(&stack, &admin_only, "admin", "read").await;
+    let no_admin = user(&stack, "cache-no-admin").await;
+    grant_to(&stack, &no_admin, "cache", "read").await;
+    grant_to(&stack, &no_admin, "cache", "write").await;
+
+    let (rd, op, adm, outsider) = (
+        session_of(&stack, "cache-reader").await,
+        session_of(&stack, "cache-operator").await,
+        session_of(&stack, "cache-admin-only").await,
+        session_of(&stack, "cache-no-admin").await,
+    );
+    let get = |session: &str, path: &str| stack.get(path).header("cookie", cookie(session)).send();
+    let post = |session: &str, path: &str, form: &[(&str, &str)]| {
+        stack
+            .post(path, form)
+            .header("cookie", cookie(session))
+            .send()
+    };
+    let text = |response: reqwest::Response| async move { response.text().await.expect("a page") };
+
+    // Hub tile visibility and admin:read / cache:read gates.
+    let adm_hub = text(get(&adm, "/admin").await.expect("answered")).await;
+    assert!(!adm_hub.contains(r#"href="/admin/cache""#), "{adm_hub}");
+    let rd_hub = text(get(&rd, "/admin").await.expect("answered")).await;
+    assert!(
+        rd_hub.contains(r#"<a href="/admin/cache"><b>Analysis Cache</b>"#),
+        "{rd_hub}"
+    );
+    assert_eq!(
+        get(&adm, "/admin/cache").await.expect("answered").status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(&outsider, "/admin/cache")
+            .await
+            .expect("answered")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Seed active entries (one with HTML-hostile value) and probes.
+    let res = ace_results::ResultEnvelope::new(ace_results::types::rdap::RdapAnalysis::default())
+        .with_summary("cached")
+        .to_raw()
+        .expect("raw");
+    let keep = |byte: u8, module: &'static str, kind: &'static str, value: &'static str| {
+        let res = res.clone();
+        async move {
+            let mut tx = db.begin().await.expect("begin");
+            let id = ace_core::cache::keep(
+                &mut tx,
+                &ace_core::cache::Keep {
+                    key: [byte; 32],
+                    module,
+                    observable_type: kind,
+                    observable_value: value,
+                    result: &res,
+                    file_paths: Vec::new(),
+                    ttl: std::time::Duration::from_secs(3600),
+                },
+            )
+            .await
+            .expect("keep");
+            tx.commit().await.expect("commit");
+            id
+        }
+    };
+    let e1 = keep(
+        0x71,
+        "rdap_analyzer",
+        "fqdn",
+        "<script>xss</script>.example",
+    )
+    .await;
+    let _e2 = keep(0x72, "rdap_analyzer", "fqdn", "second.example").await;
+    let _e3 = keep(0x73, "nrd_analyzer", "fqdn", "third.example").await;
+    {
+        let mut tx = db.begin().await.expect("begin");
+        let probes =
+            std::collections::BTreeMap::from([("tool:tesseract".to_owned(), "5.4.1".to_owned())]);
+        ace_core::cache::record_probes(&mut tx, "rdap_analyzer", &probes)
+            .await
+            .expect("probes");
+        tx.commit().await.expect("commit");
+    }
+
+    // Read-only viewer sees summary, probes, escaped value, Next page, and NO write controls.
+    let rd_html = text(get(&rd, "/admin/cache?limit=2").await.expect("answered")).await;
+    assert!(rd_html.contains("rdap_analyzer"), "{rd_html}");
+    assert!(rd_html.contains("5.4.1"), "{rd_html}");
+    assert!(rd_html.contains("Next page"), "{rd_html}");
+    assert!(!rd_html.contains("<script>xss</script>"), "{rd_html}");
+    assert!(!rd_html.contains("/invalidate"), "{rd_html}");
+
+    // Read-only viewer is refused on confirm GET and both invalidate POSTs.
+    let audits_before = stack.audit_count().await;
+    assert_eq!(
+        get(&rd, "/admin/cache/modules/rdap_analyzer/invalidate")
+            .await
+            .expect("answered")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(&rd, &format!("/admin/cache/entries/{e1}/invalidate"), &[])
+            .await
+            .expect("answered")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(
+            &rd,
+            "/admin/cache/modules/rdap_analyzer/invalidate",
+            &[("confirm", "yes")]
+        )
+        .await
+        .expect("answered")
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(stack.audit_count().await, audits_before);
+
+    // Operator sees escaped hostile entry and write controls.
+    let op_html = text(
+        get(&op, "/admin/cache?module=rdap_analyzer")
+            .await
+            .expect("answered"),
+    )
+    .await;
+    assert!(
+        op_html.contains("&#60;script&#62;xss&#60;/script&#62;.example"),
+        "{op_html}"
+    );
+    assert!(
+        op_html.contains(r#"href="/admin/cache/modules/rdap_analyzer/invalidate""#),
+        "{op_html}"
+    );
+    assert!(
+        op_html.contains(&format!(r#"action="/admin/cache/entries/{e1}/invalidate""#)),
+        "{op_html}"
+    );
+
+    // Per-entry invalidation expires e1, redirects preserving filter, and shows status notice.
+    let entry_resp = post(
+        &op,
+        &format!("/admin/cache/entries/{e1}/invalidate"),
+        &[("module", "rdap_analyzer")],
+    )
+    .await
+    .expect("answered");
+    assert_eq!(entry_resp.status(), StatusCode::SEE_OTHER);
+    let loc = location(&entry_resp);
+    assert!(
+        loc.contains("module=rdap_analyzer")
+            && loc.contains("done=entry")
+            && loc.contains("invalidated=1"),
+        "{loc}"
+    );
+    let after_entry = text(get(&op, loc).await.expect("answered")).await;
+    assert!(
+        after_entry.contains("Invalidated 1 active cached entry."),
+        "{after_entry}"
+    );
+    assert!(
+        !after_entry.contains("xss&#60;/script&#62;"),
+        "{after_entry}"
+    );
+    assert_eq!(stack.audit_count().await, audits_before + 1);
+
+    // Per-module invalidation requires confirmation.
+    let unconfirmed = post(&op, "/admin/cache/modules/rdap_analyzer/invalidate", &[])
+        .await
+        .expect("answered");
+    assert_eq!(unconfirmed.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&unconfirmed),
+        "/admin/cache/modules/rdap_analyzer/invalidate"
+    );
+    let confirm_html = text(
+        get(&op, "/admin/cache/modules/rdap_analyzer/invalidate")
+            .await
+            .expect("answered"),
+    )
+    .await;
+    assert!(
+        confirm_html.contains("Invalidate cached results for <code>rdap_analyzer</code>?")
+            && confirm_html.contains("<b>1</b> active cached entry"),
+        "{confirm_html}"
+    );
+
+    let confirmed = post(
+        &op,
+        "/admin/cache/modules/rdap_analyzer/invalidate",
+        &[("confirm", "yes")],
+    )
+    .await
+    .expect("answered");
+    assert_eq!(confirmed.status(), StatusCode::SEE_OTHER);
+    let after_mod = text(get(&op, location(&confirmed)).await.expect("answered")).await;
+    assert!(
+        after_mod.contains("Invalidated 1 active cached entry.")
+            && after_mod.contains("third.example")
+            && !after_mod.contains("second.example"),
+        "{after_mod}"
+    );
+    assert_eq!(stack.audit_count().await, audits_before + 2);
+}
+
+/// Issue #79: alert pages and result pages show an inline "Invalidate cache" control beside the
+/// `cached` badge only when the viewer holds `cache:write`, and posting it expires the matching
+/// `(module, observable_type, observable_value)` cache entry and audits the write.
+#[tokio::test]
+async fn alert_and_result_pages_expose_inline_cache_invalidation_for_cache_write() {
+    let stack = detection_stack().await;
+    let db = stack.test_db.db();
+    let pool = db.pool();
+
+    let viewer = user(&stack, "alert-cache-viewer").await;
+    grant_to(&stack, &viewer, "alert", "read").await;
+    let operator = user(&stack, "alert-cache-operator").await;
+    grant_to(&stack, &operator, "alert", "read").await;
+    grant_to(&stack, &operator, "cache", "write").await;
+
+    let (v_sess, op_sess) = (
+        session_of(&stack, "alert-cache-viewer").await,
+        session_of(&stack, "alert-cache-operator").await,
+    );
+    let get = |session: &str, path: &str| stack.get(path).header("cookie", cookie(session)).send();
+    let post = |session: &str, path: &str, form: &[(&str, &str)]| {
+        stack
+            .post(path, form)
+            .header("cookie", cookie(session))
+            .send()
+    };
+    let text = |response: reqwest::Response| async move { response.text().await.expect("a page") };
+
+    // Create an alert with one fqdn observable, one cached rdap_analyzer result, and one live
+    // nrd_analyzer result, plus a matching active cache.results row.
+    let alert_id = uuid::Uuid::from_u128(0x7901);
+    sqlx::query(
+        "INSERT INTO analysis.roots (id, analysis_mode, description, alerted_at, event_time, event_time_source)
+         VALUES ($1, 'correlation', 'Cached alert', now(), now(), 'now')",
+    )
+    .bind(alert_id)
+    .execute(pool)
+    .await
+    .expect("root");
+    let obs_id: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value)
+         VALUES ($1, 'fqdn', 'inline-cache.example')
+         RETURNING id",
+    )
+    .bind(alert_id)
+    .fetch_one(pool)
+    .await
+    .expect("obs");
+    let cached_result_id: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.results
+             (root_id, observable_id, module, analysis_type, schema_version, summary, details, cached_at)
+         VALUES ($1, $2, 'rdap_analyzer', 'rdap', 1, 'RDAP cached', '{}'::jsonb, now() - interval '5 minutes')
+         RETURNING id",
+    )
+    .bind(alert_id)
+    .bind(obs_id)
+    .fetch_one(pool)
+    .await
+    .expect("cached result");
+    let live_result_id: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.results
+             (root_id, observable_id, module, analysis_type, schema_version, summary, details, cached_at)
+         VALUES ($1, $2, 'nrd_analyzer', 'nrd', 1, 'NRD live', '{}'::jsonb, NULL)
+         RETURNING id",
+    )
+    .bind(alert_id)
+    .bind(obs_id)
+    .fetch_one(pool)
+    .await
+    .expect("live result");
+
+    let res = ace_results::ResultEnvelope::new(ace_results::types::rdap::RdapAnalysis::default())
+        .with_summary("RDAP cached")
+        .to_raw()
+        .expect("raw");
+    {
+        let mut tx = db.begin().await.expect("begin");
+        ace_core::cache::keep(
+            &mut tx,
+            &ace_core::cache::Keep {
+                key: [0x79; 32],
+                module: "rdap_analyzer",
+                observable_type: "fqdn",
+                observable_value: "inline-cache.example",
+                result: &res,
+                file_paths: Vec::new(),
+                ttl: std::time::Duration::from_secs(3600),
+            },
+        )
+        .await
+        .expect("keep");
+        tx.commit().await.expect("commit");
+    }
+
+    let alert_path = format!("/alerts/{alert_id}?tree=full");
+    let result_path = format!("/alerts/{alert_id}/results/{cached_result_id}");
+    let invalidate_path = format!("/alerts/{alert_id}/results/{cached_result_id}/invalidate-cache");
+
+    // Viewer without cache:write sees the cached badge but no invalidation form, and gets 403 on POST.
+    let v_alert = text(get(&v_sess, &alert_path).await.expect("answered")).await;
+    assert!(v_alert.contains(r#"class="cached""#), "{v_alert}");
+    assert!(!v_alert.contains("Invalidate cache"), "{v_alert}");
+    let v_res = text(get(&v_sess, &result_path).await.expect("answered")).await;
+    assert!(v_res.contains(r#"class="cached""#), "{v_res}");
+    assert!(!v_res.contains("Invalidate cache"), "{v_res}");
+    assert_eq!(
+        post(&v_sess, &invalidate_path, &[])
+            .await
+            .expect("answered")
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Operator with alert:read + cache:write (no admin:read) sees the inline button only on the cached result.
+    let op_alert = text(get(&op_sess, &alert_path).await.expect("answered")).await;
+    assert!(op_alert.contains(&invalidate_path), "{op_alert}");
+    assert!(
+        !op_alert.contains(&format!(
+            "/alerts/{alert_id}/results/{live_result_id}/invalidate-cache"
+        )),
+        "non-cached result must not render an invalidation button"
+    );
+    let op_res = text(get(&op_sess, &result_path).await.expect("answered")).await;
+    assert!(op_res.contains(&invalidate_path), "{op_res}");
+
+    // Missing result id returns 404.
+    assert_eq!(
+        post(
+            &op_sess,
+            &format!("/alerts/{alert_id}/results/999999/invalidate-cache"),
+            &[]
+        )
+        .await
+        .expect("answered")
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // Posting from the alert tree expires the cache row, audits the write, and redirects with notice.
+    let audits_before = stack.audit_count().await;
+    let resp = post(&op_sess, &invalidate_path, &[])
+        .await
+        .expect("answered");
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let loc = location(&resp);
+    assert_eq!(
+        loc,
+        format!("/alerts/{alert_id}?cache_invalidated=1#r{cached_result_id}")
+    );
+    assert_eq!(stack.audit_count().await, audits_before + 1);
+    {
+        let mut tx = db.begin().await.expect("begin");
+        assert!(
+            ace_core::cache::find(&mut tx, &[0x79; 32])
+                .await
+                .expect("find")
+                .is_none(),
+            "cache entry must miss after inline invalidation"
+        );
+    }
+    let notice_page = text(
+        get(&op_sess, &format!("/alerts/{alert_id}?cache_invalidated=1"))
+            .await
+            .expect("answered"),
+    )
+    .await;
+    assert!(
+        notice_page.contains("Invalidated 1 cached entry;"),
+        "{notice_page}"
+    );
+
+    // Repeating from the result page returns 0 invalidated and writes no duplicate audit row.
+    let res_post = post(&op_sess, &invalidate_path, &[("return_to", "result")])
+        .await
+        .expect("answered");
+    assert_eq!(res_post.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&res_post),
+        format!("/alerts/{alert_id}/results/{cached_result_id}?cache_invalidated=0")
+    );
+    assert_eq!(stack.audit_count().await, audits_before + 1);
+    let res_notice = text(get(&op_sess, location(&res_post)).await.expect("answered")).await;
+    assert!(
+        res_notice.contains("No active cached entry remained"),
+        "{res_notice}"
+    );
+}
+
 /// PLAN.md 7.6: the Observables page through the server. It needs `admin:read` and `detection:read`,
 /// and the hub offers it to whoever holds `detection:read`; adding, setting an expiry and removing are
 /// this site's posts under `detection:write`, each one audited write that goes back to the page with its

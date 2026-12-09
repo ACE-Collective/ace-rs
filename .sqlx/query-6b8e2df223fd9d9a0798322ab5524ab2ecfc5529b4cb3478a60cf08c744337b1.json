@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT module, probes, reported_at\n           FROM cache.probes\n           ORDER BY module",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "module",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cache.probes",
+            "name": "module"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "probes",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "cache.probes",
+            "name": "probes"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "reported_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "cache.probes",
+            "name": "reported_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6b8e2df223fd9d9a0798322ab5524ab2ecfc5529b4cb3478a60cf08c744337b1"
+}

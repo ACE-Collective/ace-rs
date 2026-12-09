@@ -1733,6 +1733,7 @@ async fn every_write_function_has_an_audit_test_in_turn() {
         signature_tuning_tests::set_signature_tuning_state_records_its_row(db).await,
         signature_tuning_tests::withdraw_signature_tuning_request_records_its_row(db).await,
         trigger_scheduled_task_records_its_row(db).await,
+        invalidate_cache_records_its_row(db).await,
     ]);
     assert_eq!(covered, write_functions(), "{WRITES_NEED_A_TEST}");
 }
@@ -3869,6 +3870,53 @@ async fn trigger_scheduled_task_records_its_row(db: &Db) -> String {
     row.action
 }
 
+async fn invalidate_cache_records_its_row(db: &Db) -> String {
+    let actor = admin(db).await;
+    let mut tx = db.begin().await.expect("begin");
+    let res = ace_results::ResultEnvelope::new(ace_results::types::rdap::RdapAnalysis::default())
+        .with_summary("cached")
+        .to_raw()
+        .expect("raw");
+    let id = ace_core::cache::keep(
+        &mut tx,
+        &ace_core::cache::Keep {
+            key: [0x51; 32],
+            module: "rdap_analyzer",
+            observable_type: "fqdn",
+            observable_value: "audit.example",
+            result: &res,
+            file_paths: Vec::new(),
+            ttl: Duration::from_secs(3600),
+        },
+    )
+    .await
+    .expect("keep");
+    tx.commit().await.expect("commit");
+
+    let out = service(db)
+        .invalidate_cache(&actor, &ace_service::CacheInvalidation::Entry { id })
+        .await
+        .expect("invalidates");
+    assert_eq!(out.invalidated, 1);
+    let row = last_audit(db).await;
+    assert_eq!(
+        row,
+        AuditRow {
+            actor: boss_json(),
+            action: "invalidate_cache".to_owned(),
+            target: ("analysis_cache".to_owned(), format!("entry/{id}")),
+            before: Some(json!({
+                "scope": "entry",
+                "entry_id": id,
+                "invalidated": 1
+            })),
+            after: None,
+            details: json!({}),
+        }
+    );
+    row.action
+}
+
 /// A write whose audit can't be stored fails and leaves no write. The constraint refuses every new row,
 /// whichever way a future bug would: this is the failure, not a stand-in for it.
 #[test]
@@ -4103,6 +4151,31 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
     let sched_due_before = ace_core::scheduler::due_at(db, "rollback_sched_task")
         .await
         .expect("due_at");
+
+    let rollback_cache_id = {
+        let mut tx = db.begin().await.expect("begin");
+        let res =
+            ace_results::ResultEnvelope::new(ace_results::types::rdap::RdapAnalysis::default())
+                .with_summary("rollback")
+                .to_raw()
+                .expect("raw");
+        let id = ace_core::cache::keep(
+            &mut tx,
+            &ace_core::cache::Keep {
+                key: [0x52; 32],
+                module: "rdap_analyzer",
+                observable_type: "fqdn",
+                observable_value: "rollback.example",
+                result: &res,
+                file_paths: Vec::new(),
+                ttl: Duration::from_secs(3600),
+            },
+        )
+        .await
+        .expect("keep");
+        tx.commit().await.expect("commit");
+        id
+    };
 
     sqlx::raw_sql("ALTER TABLE service.audit ADD CONSTRAINT broken CHECK (false) NOT VALID")
         .execute(db.pool())
@@ -5077,6 +5150,19 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
             .map(|_| ())
             .expect_err("refused"),
     ));
+    attempts.push((
+        "invalidate_cache",
+        service
+            .invalidate_cache(
+                &actor,
+                &ace_service::CacheInvalidation::Entry {
+                    id: rollback_cache_id,
+                },
+            )
+            .await
+            .map(|_| ())
+            .expect_err("refused"),
+    ));
     let mut covered = BTreeSet::new();
     for (function, error) in &attempts {
         assert!(error.to_string().contains("broken"), "{function}: {error}");
@@ -5187,6 +5273,16 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
         sched_due_before,
         "scheduled task due_at rolled back when audit failed"
     );
+    {
+        let mut tx = db.begin().await.expect("begin");
+        assert!(
+            ace_core::cache::find(&mut tx, &[0x52; 32])
+                .await
+                .expect("find")
+                .is_some(),
+            "cache invalidation rolled back when audit failed"
+        );
+    }
 }
 
 /// As in ace3, a refusal is a log line and not a record, a failed write rolled its row back, and a
@@ -21352,6 +21448,231 @@ async fn trigger_scheduled_task_checks_permission_state_and_audit() {
         Some(claimed.next_due)
     );
     assert_eq!(audit_rows(db).await.len(), audit_before + 1);
+}
+
+/// Issue #79: `cache_summary`, `cache_entries`, and `invalidate_cache` enforce `cache:read` and
+/// `cache:write`, validate inputs and cursors, audit every non-empty invalidation batch (and no
+/// no-op), and batch module invalidations across >1000 rows without unbounded single-transaction
+/// updates.
+#[tokio::test]
+async fn cache_inspection_and_invalidation_checks_permissions_batching_and_audit() {
+    use ace_service::{CACHE_READ, CACHE_WRITE, CacheEntriesQuery, CacheInvalidation};
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let service = service(db);
+    let nobody = UserId(Uuid::from_u128(0x7E01));
+    let reader = UserId(Uuid::from_u128(0x7E02));
+    let writer = UserId(Uuid::from_u128(0x7E03));
+    let admin_actor = admin(db).await;
+
+    grant(db, &Holder::User(reader), "cache", "read", Effect::Allow).await;
+    grant(db, &Holder::User(writer), "cache", "read", Effect::Allow).await;
+    grant(db, &Holder::User(writer), "cache", "write", Effect::Allow).await;
+    let _ = admin_actor;
+
+    let res = ace_results::ResultEnvelope::new(ace_results::types::rdap::RdapAnalysis::default())
+        .with_summary("cached")
+        .to_raw()
+        .expect("raw");
+    let keep_one = |key_byte: u8, module: &'static str, kind: &'static str, val: &'static str| {
+        let res = res.clone();
+        async move {
+            let mut tx = db.begin().await.expect("begin");
+            let id = ace_core::cache::keep(
+                &mut tx,
+                &ace_core::cache::Keep {
+                    key: [key_byte; 32],
+                    module,
+                    observable_type: kind,
+                    observable_value: val,
+                    result: &res,
+                    file_paths: Vec::new(),
+                    ttl: Duration::from_secs(3600),
+                },
+            )
+            .await
+            .expect("keep");
+            tx.commit().await.expect("commit");
+            id
+        }
+    };
+
+    let e1 = keep_one(1, "rdap_analyzer", "fqdn", "one.example").await;
+    let _e2 = keep_one(2, "nrd_analyzer", "fqdn", "one.example").await;
+    let _e3 = keep_one(3, "rdap_analyzer", "fqdn", "two.example").await;
+
+    // Permission refusals: nobody can't read; reader can read but can't invalidate.
+    assert_eq!(
+        denied(service.cache_summary(&user(nobody)).await),
+        CACHE_READ.to_string(),
+    );
+    assert_eq!(
+        denied(
+            service
+                .cache_entries(&user(nobody), &CacheEntriesQuery::default())
+                .await
+        ),
+        CACHE_READ.to_string(),
+    );
+    let audit_before = audit_rows(db).await.len();
+    assert_eq!(
+        denied(
+            service
+                .invalidate_cache(&user(reader), &CacheInvalidation::Entry { id: e1 })
+                .await
+        ),
+        CACHE_WRITE.to_string(),
+    );
+    assert_eq!(audit_rows(db).await.len(), audit_before);
+
+    // Reader can inspect summary and keyset-paged entries.
+    let summary = service.cache_summary(&user(reader)).await.expect("summary");
+    assert_eq!(summary.total_active_entries, 3);
+    assert_eq!(summary.modules.len(), 2);
+
+    let p1 = service
+        .cache_entries(
+            &user(reader),
+            &CacheEntriesQuery {
+                limit: 2,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("page1");
+    assert_eq!(p1.entries.len(), 2);
+    let cursor = p1.next_cursor.expect("cursor");
+    let p2 = service
+        .cache_entries(
+            &user(reader),
+            &CacheEntriesQuery {
+                after: Some(cursor),
+                limit: 2,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("page2");
+    assert_eq!(p2.entries.len(), 1);
+    assert_eq!(p2.next_cursor, None);
+
+    // Bad cursor and invalid scope return InvalidRequest.
+    assert!(matches!(
+        service
+            .cache_entries(
+                &user(reader),
+                &CacheEntriesQuery {
+                    after: Some("not-a-cursor".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .await,
+        Err(ServiceError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        service
+            .invalidate_cache(&user(writer), &CacheInvalidation::Entry { id: 0 })
+            .await,
+        Err(ServiceError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        service
+            .invalidate_cache(
+                &user(writer),
+                &CacheInvalidation::Module {
+                    module: "bad module!".to_owned()
+                }
+            )
+            .await,
+        Err(ServiceError::InvalidRequest(_))
+    ));
+
+    // Invalidate by entry -> 1 invalidated, 1 audit row, cache::find misses.
+    let r1 = service
+        .invalidate_cache(&user(writer), &CacheInvalidation::Entry { id: e1 })
+        .await
+        .expect("invalidate entry");
+    assert_eq!(r1.invalidated, 1);
+    assert!(!r1.has_more);
+    assert_eq!(audit_rows(db).await.len(), audit_before + 1);
+    {
+        let mut tx = db.begin().await.expect("begin");
+        assert!(
+            ace_core::cache::find(&mut tx, &[1; 32])
+                .await
+                .expect("find")
+                .is_none()
+        );
+    }
+
+    // Repeating is a no-op and writes no audit row.
+    let noop = service
+        .invalidate_cache(&user(writer), &CacheInvalidation::Entry { id: e1 })
+        .await
+        .expect("noop");
+    assert_eq!(noop.invalidated, 0);
+    assert_eq!(audit_rows(db).await.len(), audit_before + 1);
+
+    // Invalidate by observable across modules expires _e2 (nrd_analyzer on one.example).
+    let r2 = service
+        .invalidate_cache(
+            &user(writer),
+            &CacheInvalidation::Observable {
+                observable_type: "fqdn".to_owned(),
+                observable_value: "one.example".to_owned(),
+            },
+        )
+        .await
+        .expect("invalidate obs");
+    assert_eq!(r2.invalidated, 1);
+    assert_eq!(audit_rows(db).await.len(), audit_before + 2);
+
+    // Batched module invalidation across >1000 rows (1005 rows -> 2 batches, 2 audit rows).
+    sqlx::query(
+        "INSERT INTO cache.results
+             (key, module, observable_type, observable_value, envelope, expires_at)
+         SELECT
+             decode(lpad(to_hex(g), 64, '0'), 'hex'),
+             'bulk_module',
+             'fqdn',
+             'host-' || g || '.example',
+             '{\"analysis_type\":\"rdap\",\"schema_version\":1,\"details\":{}}'::jsonb,
+             now() + interval '1 hour'
+         FROM generate_series(1, 1005) AS g",
+    )
+    .execute(db.pool())
+    .await
+    .expect("bulk insert");
+
+    let audits_before_bulk = audit_rows(db).await.len();
+    let bulk = service
+        .invalidate_cache(
+            &user(writer),
+            &CacheInvalidation::Module {
+                module: "bulk_module".to_owned(),
+            },
+        )
+        .await
+        .expect("bulk invalidate");
+    assert_eq!(bulk.invalidated, 1005);
+    assert!(!bulk.has_more);
+    assert_eq!(
+        audit_rows(db).await.len(),
+        audits_before_bulk + 2,
+        "1005 rows expired in 2 bounded batches of <=1000, recording one audit row per batch"
+    );
+    let remaining_bulk = service
+        .cache_entries(
+            &user(reader),
+            &CacheEntriesQuery {
+                module: Some("bulk_module".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("remaining");
+    assert!(remaining_bulk.entries.is_empty());
 }
 
 /// test_capture.py's `test_capture_stores_the_file_and_the_record`.

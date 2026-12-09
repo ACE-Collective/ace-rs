@@ -1,0 +1,127 @@
+{#- Administration's Analysis Cache page (issue #79): per-module statistics, probe versions,
+    keyset-paged active entry search, and invalidation controls (src/cache.rs). -#}
+{% extends "base.html" %}
+{% block title %}Analysis Cache · Administration · ACE{% endblock %}
+{% block content %}
+<section class="admin cache">
+  <p><a href="/admin">Administration</a></p>
+  <h1>Analysis Cache</h1>
+  {%- if let Some(notice) = view.notice %}
+  <p class="notice" role="status">{{ notice }}</p>
+  {%- endif %}
+  {%- if let Some(problem) = view.problem %}
+  <p class="error" role="alert">{{ problem }}</p>
+  {%- endif %}
+
+  <p class="muted">Active cached entries: <b>{{ view.total_active_entries }}</b> ({{ view.total_active_size }}) · Hits: <b>{{ view.total_hits }}</b> · Misses: <b>{{ view.total_misses }}</b> · Hit rate: <b>{{ view.total_hit_rate }}</b></p>
+
+  <h2>Modules</h2>
+  <p class="muted">Active entries (<code>expires_at &gt; now()</code>), cumulative hits and misses from <code>cache.activity</code>, and the latest pool probe versions from <code>cache.probes</code>.</p>
+  <div class="table-wrap"><table class="keys cache-modules">
+    <thead>
+      <tr>
+        <th>Module</th>
+        <th>Active entries</th>
+        <th>Approx. size</th>
+        <th>Hits</th>
+        <th>Misses</th>
+        <th>Hit rate</th>
+        <th>Writes</th>
+        <th>Probe versions</th>
+        {%- if view.can_write %}<th>Action</th>{%- endif %}
+      </tr>
+    </thead>
+    <tbody>
+      {%- for m in view.modules %}
+      <tr>
+        <td><a href="{{ m.filter_href }}">{{ m.module }}</a></td>
+        <td>{{ m.active_entries }}</td>
+        <td><span class="nowrap">{{ m.active_size }}</span></td>
+        <td>{{ m.hits }}</td>
+        <td>{{ m.misses }}</td>
+        <td>{{ m.hit_rate }}</td>
+        <td>{{ m.writes }}</td>
+        <td>
+          {%- if m.probes.is_empty() %}
+          <span class="muted">none</span>
+          {%- else %}
+          {%- for p in m.probes %}<div><code>{{ p.name }}</code> = <code>{{ p.version }}</code></div>{%- endfor %}
+          {%- if !m.probes_reported.is_empty() %}<div class="muted nowrap">{{ m.probes_reported }}</div>{%- endif %}
+          {%- endif %}
+        </td>
+        {%- if view.can_write %}
+        <td>
+          {%- if m.active_entries > 0 %}
+          <a href="{{ m.invalidate_href }}">Invalidate</a>
+          {%- else %}
+          <span class="muted">none active</span>
+          {%- endif %}
+        </td>
+        {%- endif %}
+      </tr>
+      {%- else %}
+      <tr><td colspan="{% if view.can_write %}9{% else %}8{% endif %}" class="muted">No cache activity, entries, or probes recorded yet.</td></tr>
+      {%- endfor %}
+    </tbody>
+  </table></div>
+
+  <h2>Active entries</h2>
+  <form method="get" action="/admin/cache" class="inline">
+    <label for="cache-module">Module</label>
+    <input id="cache-module" name="module" value="{{ view.filter_module }}" placeholder="rdap_analyzer">
+    <label for="cache-type">Observable type</label>
+    <input id="cache-type" name="observable_type" value="{{ view.filter_observable_type }}" placeholder="fqdn">
+    <label for="cache-value">Observable value</label>
+    <input id="cache-value" name="observable_value" value="{{ view.filter_observable_value }}" placeholder="contains...">
+    <button type="submit">Filter</button>
+    <a href="/admin/cache">Clear</a>
+  </form>
+
+  <div class="table-wrap"><table class="keys cache-entries">
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>Module</th>
+        <th>Type</th>
+        <th>Value</th>
+        <th>Size</th>
+        <th>Files</th>
+        <th>Created</th>
+        <th>Expires</th>
+        {%- if view.can_write %}<th>Action</th>{%- endif %}
+      </tr>
+    </thead>
+    <tbody>
+      {%- for entry in view.entries %}
+      <tr>
+        <td>{{ entry.id }}</td>
+        <td>{{ entry.module }}</td>
+        <td><code>{{ entry.observable_type }}</code></td>
+        <td><code>{{ entry.observable_value }}</code></td>
+        <td><span class="nowrap">{{ entry.payload_size }}</span></td>
+        <td>{{ entry.file_count }}</td>
+        <td><span class="nowrap">{{ entry.created }}</span></td>
+        <td><span class="nowrap">{{ entry.expires }}</span></td>
+        {%- if view.can_write %}
+        <td>
+          <form method="post" action="{{ entry.invalidate_action }}" class="inline">
+            {%- if !view.filter_module.is_empty() %}<input type="hidden" name="module" value="{{ view.filter_module }}">{%- endif %}
+            {%- if !view.filter_observable_type.is_empty() %}<input type="hidden" name="observable_type" value="{{ view.filter_observable_type }}">{%- endif %}
+            {%- if !view.filter_observable_value.is_empty() %}<input type="hidden" name="observable_value" value="{{ view.filter_observable_value }}">{%- endif %}
+            {%- if view.limit != 50 %}<input type="hidden" name="limit" value="{{ view.limit }}">{%- endif %}
+            <button type="submit" class="quiet">Invalidate</button>
+          </form>
+        </td>
+        {%- endif %}
+      </tr>
+      {%- else %}
+      <tr><td colspan="{% if view.can_write %}9{% else %}8{% endif %}" class="muted">No active cached entries match.</td></tr>
+      {%- endfor %}
+    </tbody>
+  </table></div>
+
+  {%- if let Some(next_href) = view.next_href %}
+  <p class="pager"><a href="{{ next_href }}">Next page</a></p>
+  {%- endif %}
+</section>
+{% endblock %}

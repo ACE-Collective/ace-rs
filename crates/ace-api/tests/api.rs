@@ -1037,6 +1037,9 @@ fn good_body(route: &str) -> Send {
         EVENT_STATUS => Send::Json(json!({"status": "OPEN"})),
         THREAT_TYPES | THREAT_TYPE => Send::Json(json!({"name": "refused"})),
         THREATS => Send::Json(json!({"malware_id": 1, "threat_type_id": 1})),
+        "/api/cache/v1/invalidate" => {
+            Send::Json(json!({"scope": "module", "module": "rdap_analyzer"}))
+        }
         COMMANDS => Send::Json(json!({"command": "--help"})),
         ENTRIES | ENTRY => Send::Json(json!({"match": "exact", "value": "refused"})),
         OBSERVED => Send::Json(json!({"type": "fqdn", "value": "refused.example"})),
@@ -1096,7 +1099,7 @@ async fn refuses_without_a_credential_or_a_permission(
         .map(|(method, route, _)| (method, route))
         .filter(|route| !public.contains(route))
         .collect();
-    assert_eq!(routes.len(), 263, "{routes:?}");
+    assert_eq!(routes.len(), 266, "{routes:?}");
     for (method, route) in routes {
         let method: Method = method.to_uppercase().parse().expect("a method");
         let path = fill(&route, id, file);
@@ -6112,6 +6115,7 @@ async fn every_documented_status_is_tested() {
     lists_router(&mut client).await;
     detection_router(&mut client).await;
     monitoring(&mut client).await;
+    cache(&mut client).await;
     search_router(&mut client).await;
     ai_router(&mut client).await;
     hunts_router(&mut client).await;
@@ -9170,6 +9174,270 @@ async fn monitoring(client: &mut Client<'_>) {
         .await
         .expect("clears");
     sqlx::query("DELETE FROM monitoring.records")
+        .execute(pool)
+        .await
+        .expect("clears");
+}
+
+/// Issue #79: `/api/cache/v1/summary`, `/api/cache/v1/entries`, and `/api/cache/v1/invalidate`.
+async fn cache(client: &mut Client<'_>) {
+    use Method as M;
+    use StatusCode as S;
+    const SUMMARY: &str = "/api/cache/v1/summary";
+    const ENTRIES: &str = "/api/cache/v1/entries";
+    const INVALIDATE: &str = "/api/cache/v1/invalidate";
+
+    let stack = client.stack;
+    let db = stack.test_db.db();
+    let pool = db.pool();
+
+    let nobody = key(stack, &["alert:read"]).await;
+    let reader = key(stack, &["cache:read"]).await;
+    let writer = key(stack, &["cache:read", "cache:write"]).await;
+    let n = Some(nobody.as_str());
+    let r = Some(reader.as_str());
+    let w = Some(writer.as_str());
+
+    // 401 and 403 on all three endpoints.
+    for path in [SUMMARY, ENTRIES] {
+        client
+            .json(M::GET, path, path, None, Send::Nothing, S::UNAUTHORIZED)
+            .await;
+        let refused = client
+            .json(M::GET, path, path, n, Send::Nothing, S::FORBIDDEN)
+            .await;
+        assert_eq!(refused["error"], "this needs cache:read");
+    }
+    client
+        .json(
+            M::POST,
+            INVALIDATE,
+            INVALIDATE,
+            None,
+            Send::Json(json!({"scope": "module", "module": "rdap_analyzer"})),
+            S::UNAUTHORIZED,
+        )
+        .await;
+    let refused = client
+        .json(
+            M::POST,
+            INVALIDATE,
+            INVALIDATE,
+            r,
+            Send::Json(json!({"scope": "module", "module": "rdap_analyzer"})),
+            S::FORBIDDEN,
+        )
+        .await;
+    assert_eq!(refused["error"], "this needs cache:write");
+
+    // Seed three active cache rows and one probe record.
+    let res = ace_results::ResultEnvelope::new(ace_results::types::rdap::RdapAnalysis::default())
+        .with_summary("cached")
+        .to_raw()
+        .expect("raw");
+    let keep = |byte: u8, module: &'static str, kind: &'static str, value: &'static str| {
+        let res = res.clone();
+        async move {
+            let mut tx = db.begin().await.expect("begin");
+            let id = ace_core::cache::keep(
+                &mut tx,
+                &ace_core::cache::Keep {
+                    key: [byte; 32],
+                    module,
+                    observable_type: kind,
+                    observable_value: value,
+                    result: &res,
+                    file_paths: Vec::new(),
+                    ttl: std::time::Duration::from_secs(3600),
+                },
+            )
+            .await
+            .expect("keep");
+            tx.commit().await.expect("commit");
+            id
+        }
+    };
+    let e1 = keep(0x61, "rdap_analyzer", "fqdn", "api-one.example").await;
+    let _e2 = keep(0x62, "nrd_analyzer", "fqdn", "api-one.example").await;
+    let _e3 = keep(0x63, "rdap_analyzer", "fqdn", "api-two.example").await;
+    let _e4 = keep(0x64, "site_tagger", "url", "https://api-three.example/path").await;
+    {
+        let mut tx = db.begin().await.expect("begin");
+        let probes =
+            std::collections::BTreeMap::from([("tool:zbarimg".to_owned(), "0.23.92".to_owned())]);
+        ace_core::cache::record_probes(&mut tx, "rdap_analyzer", &probes)
+            .await
+            .expect("probes");
+        tx.commit().await.expect("commit");
+    }
+
+    // GET /api/cache/v1/summary
+    let sum = client
+        .json(M::GET, SUMMARY, SUMMARY, r, Send::Nothing, S::OK)
+        .await;
+    assert_eq!(sum["total_active_entries"], 4);
+    assert!(sum["total_active_bytes"].as_i64().unwrap_or(0) > 0);
+    let mods = sum["modules"].as_array().expect("modules");
+    assert_eq!(mods.len(), 3);
+    let rdap = mods
+        .iter()
+        .find(|m| m["module"] == "rdap_analyzer")
+        .expect("rdap");
+    assert_eq!(rdap["active_entries"], 2);
+    assert_eq!(rdap["probes"]["tool:zbarimg"], "0.23.92");
+
+    // GET /api/cache/v1/entries: keyset paging and filters.
+    let p1 = client
+        .json(
+            M::GET,
+            ENTRIES,
+            &format!("{ENTRIES}?limit=2"),
+            r,
+            Send::Nothing,
+            S::OK,
+        )
+        .await;
+    assert_eq!(p1["entries"].as_array().expect("entries").len(), 2);
+    let cursor = p1["next_cursor"].as_str().expect("next_cursor");
+    let p2 = client
+        .json(
+            M::GET,
+            ENTRIES,
+            &format!("{ENTRIES}?limit=2&after={cursor}"),
+            r,
+            Send::Nothing,
+            S::OK,
+        )
+        .await;
+    assert_eq!(p2["entries"].as_array().expect("entries").len(), 2);
+    assert!(p2["next_cursor"].is_null());
+
+    let filtered = client
+        .json(
+            M::GET,
+            ENTRIES,
+            &format!(
+                "{ENTRIES}?module=rdap_analyzer&observable_type=fqdn&observable_value=api-one"
+            ),
+            r,
+            Send::Nothing,
+            S::OK,
+        )
+        .await;
+    let items = filtered["entries"].as_array().expect("entries");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], e1);
+
+    // 400 on bad query parameters.
+    for qs in [
+        "limit=0",
+        "limit=201",
+        "after=not-a-cursor",
+        "module=bad%20mod!",
+    ] {
+        client
+            .json(
+                M::GET,
+                ENTRIES,
+                &format!("{ENTRIES}?{qs}"),
+                r,
+                Send::Nothing,
+                S::BAD_REQUEST,
+            )
+            .await;
+    }
+
+    // 400 on bad invalidate payloads.
+    for bad in [
+        json!({"scope": "entry", "id": 0}),
+        json!({"scope": "module", "module": "bad name!"}),
+        json!({"scope": "module", "module": "rdap_analyzer", "extra": 1}),
+    ] {
+        client
+            .json(
+                M::POST,
+                INVALIDATE,
+                INVALIDATE,
+                w,
+                Send::Json(bad),
+                S::BAD_REQUEST,
+            )
+            .await;
+    }
+
+    // 200 across entry, module_observable, observable, and module scopes.
+    let by_entry = client
+        .json(
+            M::POST,
+            INVALIDATE,
+            INVALIDATE,
+            w,
+            Send::Json(json!({"scope": "entry", "id": e1})),
+            S::OK,
+        )
+        .await;
+    assert_eq!(by_entry["invalidated"], 1);
+    assert_eq!(by_entry["has_more"], false);
+
+    let by_obs = client
+        .json(
+            M::POST,
+            INVALIDATE,
+            INVALIDATE,
+            w,
+            Send::Json(json!({
+                "scope": "observable",
+                "observable_type": "fqdn",
+                "observable_value": "api-one.example"
+            })),
+            S::OK,
+        )
+        .await;
+    assert_eq!(by_obs["invalidated"], 1);
+
+    let by_mod_obs = client
+        .json(
+            M::POST,
+            INVALIDATE,
+            INVALIDATE,
+            w,
+            Send::Json(json!({
+                "scope": "module_observable",
+                "module": "rdap_analyzer",
+                "observable_type": "fqdn",
+                "observable_value": "api-two.example"
+            })),
+            S::OK,
+        )
+        .await;
+    assert_eq!(by_mod_obs["invalidated"], 1);
+
+    let by_mod = client
+        .json(
+            M::POST,
+            INVALIDATE,
+            INVALIDATE,
+            w,
+            Send::Json(json!({"scope": "module", "module": "site_tagger"})),
+            S::OK,
+        )
+        .await;
+    assert_eq!(by_mod["invalidated"], 1);
+
+    let after_all = client
+        .json(M::GET, ENTRIES, ENTRIES, r, Send::Nothing, S::OK)
+        .await;
+    assert!(after_all["entries"].as_array().expect("entries").is_empty());
+
+    sqlx::query("DELETE FROM cache.results")
+        .execute(pool)
+        .await
+        .expect("clears");
+    sqlx::query("DELETE FROM cache.probes")
+        .execute(pool)
+        .await
+        .expect("clears");
+    sqlx::query("DELETE FROM cache.activity")
         .execute(pool)
         .await
         .expect("clears");
@@ -20615,7 +20883,7 @@ async fn a_key_scoped_to_the_ai_api_reaches_nothing_else() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 259, "every other route was swept");
+    assert_eq!(checked, 262, "every other route was swept");
     assert_eq!(
         (audit_count(&stack).await, root_count(&stack).await),
         before,

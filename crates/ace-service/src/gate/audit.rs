@@ -123,6 +123,15 @@ impl Target {
         }
     }
 
+    /// Analysis cache entries invalidated in one write, scoped by entry, module+observable,
+    /// observable, or module (issue #79).
+    pub(crate) fn analysis_cache(scope: &str) -> Self {
+        Target {
+            kind: "analysis_cache",
+            id: scope.to_owned(),
+        }
+    }
+
     /// A command run from the GUI, by its id.
     pub(crate) fn command(id: i64) -> Self {
         Target {

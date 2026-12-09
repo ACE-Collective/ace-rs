@@ -578,6 +578,7 @@ mod ai;
 mod alerts;
 mod analysis;
 mod auth;
+mod cache;
 mod cli;
 mod crashes;
 mod detection;
@@ -842,6 +843,12 @@ impl Web {
             .route(
                 "/api/monitoring/v1/tasks/{task}/run",
                 post(monitoring::run_task),
+            )
+            .route("/api/cache/v1/summary", get(cache::summary))
+            .route("/api/cache/v1/entries", get(cache::entries))
+            .route(
+                "/api/cache/v1/invalidate",
+                post(cache::invalidate).layer(json_limit),
             )
             .route(
                 "/api/search/v1/alerts",
@@ -1504,6 +1511,9 @@ impl Web {
         detection::set_expiration,
         monitoring::state,
         monitoring::run_task,
+        cache::summary,
+        cache::entries,
+        cache::invalidate,
         search::alerts,
         search::similar,
         hunts::list,
@@ -1738,6 +1748,7 @@ impl Web {
         (name = "file_collections", description = "Files fetched from hosts for alerts, and their tries"),
         (name = "lists", description = "The analyst-edited lists, such as the observables enabled for detection, which apply to the next task that reads them"),
         (name = "monitoring", description = "What the monitoring checks last found, and the scheduled tasks' runs"),
+        (name = "cache", description = "Analysis cache statistics, active cached entries, and safe invalidation"),
         (name = "search", description = "Search over alerts: exact lookups, the meaning of their text, and alerts like one"),
     )
 )]

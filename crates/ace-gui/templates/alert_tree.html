@@ -42,7 +42,7 @@
 <span class="failure" title="The analysis module failed: {{ error }}">error</span>
 {%- endif %}
 <a class="summary" href="{{ node.href }}" title="{{ node.module }}">{{ node.title }}</a>
-{%- if let Some(when) = node.cached %} <span class="cached" title="From the analysis cache: the module's result from its run at {{ when }}, not run again here">cached</span>{% endif %}
+{%- if let Some(when) = node.cached %} <span class="cached" title="From the analysis cache: the module's result from its run at {{ when }}, not run again here">cached</span>{% if let Some(action) = node.invalidate_cache_href %} <form method="post" action="{{ action }}" class="inline"><button type="submit" class="quiet">Invalidate cache</button></form>{% endif %}{% endif %}
 {%- if let Some(shown) = node.error_shown %} <span class="failure-reason">{{ shown }}</span>{% endif %}
 {%- for tag in node.tags %} <span class="tag">{{ tag }}</span>{% endfor %}
 {%- for link in node.links %} <a class="pivot" href="{{ link.url }}" rel="noreferrer noopener" target="_blank" title="{{ link.text }}">{% if let Some(icon) = link.icon %}<img src="{{ icon }}" alt="{{ link.text }}" width="12" height="12">{% else %}{{ link.text }}{% endif %}</a>{% endfor %}

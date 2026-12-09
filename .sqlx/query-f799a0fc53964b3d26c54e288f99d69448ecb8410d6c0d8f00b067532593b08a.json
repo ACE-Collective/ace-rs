@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH batch AS (\n                       SELECT key, created_at, id\n                       FROM cache.results\n                       WHERE id = $1 AND expires_at > now()\n                       ORDER BY created_at DESC, id DESC\n                       LIMIT $2\n                       FOR UPDATE\n                   )\n                   UPDATE cache.results r\n                   SET expires_at = now()\n                   FROM batch\n                   WHERE r.key = batch.key\n                     AND r.created_at = batch.created_at\n                     AND r.id = batch.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f799a0fc53964b3d26c54e288f99d69448ecb8410d6c0d8f00b067532593b08a"
+}
