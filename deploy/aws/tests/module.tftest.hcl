@@ -168,6 +168,11 @@ run "defaults_enforce_containment_and_0007_invariants" {
     )
     error_message = "By default S3 bucket policies must contain only the DenyInsecureTransport statement"
   }
+
+  assert {
+    condition     = aws_route53_resolver_firewall_rule.isolated_allow.firewall_domain_redirection_action == "TRUST_REDIRECTION_DOMAIN"
+    error_message = "Isolated DNS Firewall allow rule must trust S3 CNAME redirection chains (e.g. s3-r-w.<region>.amazonaws.com)"
+  }
 }
 
 run "collectors_hunts_firehose_and_provisioned_aurora" {

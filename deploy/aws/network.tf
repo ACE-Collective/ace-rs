@@ -350,11 +350,12 @@ resource "aws_route53_resolver_firewall_rule_group" "isolated" {
 }
 
 resource "aws_route53_resolver_firewall_rule" "isolated_allow" {
-  name                    = "allow-core-and-s3"
-  action                  = "ALLOW"
-  firewall_domain_list_id = aws_route53_resolver_firewall_domain_list.isolated_allow.id
-  firewall_rule_group_id  = aws_route53_resolver_firewall_rule_group.isolated.id
-  priority                = 100
+  name                               = "allow-core-and-s3"
+  action                             = "ALLOW"
+  firewall_domain_list_id            = aws_route53_resolver_firewall_domain_list.isolated_allow.id
+  firewall_rule_group_id             = aws_route53_resolver_firewall_rule_group.isolated.id
+  priority                           = 100
+  firewall_domain_redirection_action = "TRUST_REDIRECTION_DOMAIN"
 }
 
 resource "aws_route53_resolver_firewall_rule" "isolated_block_all" {
