@@ -1,0 +1,3 @@
+% Hand-written in the shape of DENIC's port-43 WHOIS not-found reply (whois.denic.de).
+Domain: unregistered-xyz.de
+Status: free

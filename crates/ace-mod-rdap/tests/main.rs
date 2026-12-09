@@ -6,6 +6,7 @@
 
 mod lookups;
 mod reference;
+mod whois;
 
 #[test]
 fn every_test_file_is_declared() {

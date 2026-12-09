@@ -1,0 +1,30 @@
+% Hand-written in the shape of EDUCAUSE's port-43 WHOIS output (whois.educause.edu) for offline tests.
+
+This Registry database contains ONLY .EDU domains.
+The data in the EDUCAUSE Whois database is provided
+by EDUCAUSE for information purposes.
+
+Domain Name: EXAMPLE.EDU
+
+Registrant:
+	Example University
+	100 College Way
+	Anytown, MA 02139
+	USA
+
+Administrative Contact:
+	Network Operations
+	Example University
+	noc@example.edu
+
+Technical Contact:
+	Hostmaster
+	hostmaster@example.edu
+
+Name Servers:
+	NS1.EXAMPLE.EDU
+	NS2.EXAMPLE.EDU
+
+Domain record activated:    23-May-1985
+Domain record last updated: 15-Oct-2024
+Domain expires:             31-Jul-2026

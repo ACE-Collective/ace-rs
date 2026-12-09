@@ -18,7 +18,7 @@ pub struct NrdAnalysis {
     pub datetime_created: Option<String>,
     /// Whole days from the registration to the hit.
     pub age_created_in_days: Option<String>,
-    /// `rdap` when RDAP gave the date; ace3's WHOIS fallback isn't ported. When the date couldn't
+    /// `"rdap"` or `"whois"` when the creation date was verified. When the date couldn't
     /// be found the hit is kept unverified, and why is the result's `error`, as ace3's
     /// `Analysis.error` (its `lookup_error` until 41d44392).
     pub lookup_protocol: Option<String>,
