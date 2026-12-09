@@ -165,6 +165,26 @@ fn resolved_mode(explicit: Option<&str>, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
+/// Whether a parser Lambda needs to fetch and sync a YARA ruleset, and whether it may start
+/// without a pool bearer token (relying on per-task SQS dispatch tokens instead).
+///
+/// - `mode == "yara"` always loads a ruleset (from `ACE_RS_RULESET_S3` or `/ruleset/current`).
+/// - `mode == "parsers"` with YARA registered only loads a ruleset when a source is configured
+///   (`ACE_RS_RULESET_S3` or a pool token for `/ruleset/current`, as in local Compose). On AWS,
+///   isolated `parsers` Lambdas have neither because YARA runs in its own `yara` Lambda.
+fn parser_ruleset_policy(
+    is_yara: bool,
+    has_rulesets: bool,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (bool, bool) {
+    let has_non_empty = |k: &str| env(k).is_some_and(|v| !v.trim().is_empty());
+    let has_ruleset_s3 = has_non_empty(RULESET_S3_VAR);
+    let has_pool_token = has_non_empty(POOL_TOKEN_SECRET_VAR) || has_non_empty("ACE_RS_POOL_TOKEN");
+    let needs_ruleset = is_yara || (has_rulesets && (has_ruleset_s3 || has_pool_token));
+    let allow_empty_token = !needs_ruleset || has_ruleset_s3;
+    (needs_ruleset, allow_empty_token)
+}
+
 /// Loads a YARA ruleset at cold start either directly from `ACE_RS_RULESET_S3` (`s3://bucket/key`)
 /// or through `RulesetWatcher` against `/api/worker/v1/ruleset/current`, and returns an optional
 /// throttled pre-batch refresh hook for warm invocations.
@@ -434,14 +454,8 @@ pub fn parser_lambda_main(pool: &ParserPool, explicit_mode: Option<&str>) -> Exi
     {
         task_args.extend(["--overlay".to_owned(), path.display().to_string()]);
     }
-    let needs_ruleset = is_yara || pool.rulesets.is_some();
-    // Parsers and sandbox Lambdas may run without ACE_RS_POOL_TOKEN when SQS messages carry
-    // per-task dispatch tokens; YARA loading rulesets from /ruleset/current needs a pool token
-    // unless ACE_RS_RULESET_S3 is set.
-    let allow_empty_token = !needs_ruleset
-        || std::env::var(RULESET_S3_VAR)
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty());
+    let (needs_ruleset, allow_empty_token) =
+        parser_ruleset_policy(is_yara, pool.rulesets.is_some(), &|k| std::env::var(k).ok());
     let client = match lambda_client(allow_empty_token) {
         Ok(c) => c,
         Err(e) => return report_init_error(Some(&runtime), &e),
@@ -1915,5 +1929,37 @@ mod tests {
             ""
         );
         assert!(resolve_pool_token(false, &|_| None).is_err());
+    }
+
+    #[test]
+    fn parser_ruleset_policy_keeps_isolated_parsers_tokenless() {
+        // AWS isolated parsers Lambda: no S3 ruleset and no pool token -> skips YARA init and
+        // starts tokenless (YARA runs in its own `yara` Lambda).
+        assert_eq!(parser_ruleset_policy(false, true, &|_| None), (false, true));
+
+        // AWS yara Lambda with S3 ruleset: loads ruleset and stays tokenless.
+        assert_eq!(
+            parser_ruleset_policy(true, true, &|k| {
+                (k == RULESET_S3_VAR).then(|| "s3://bucket/rulesets/current.yara-x".to_owned())
+            }),
+            (true, true)
+        );
+
+        // AWS yara Lambda misconfigured without S3 or pool token: requires a pool token.
+        assert_eq!(parser_ruleset_policy(true, true, &|_| None), (true, false));
+
+        // Local Compose parsers Lambda with pool token: loads ruleset from /ruleset/current.
+        assert_eq!(
+            parser_ruleset_policy(false, true, &|k| {
+                (k == "ACE_RS_POOL_TOKEN").then(|| "tok".to_owned())
+            }),
+            (true, false)
+        );
+
+        // Sandbox Lambda without rulesets: skips YARA init and stays tokenless.
+        assert_eq!(
+            parser_ruleset_policy(false, false, &|_| None),
+            (false, true)
+        );
     }
 }

@@ -183,10 +183,22 @@ variable "parsers_s3_config_read" {
   description = "Grant the parsers and sandbox Lambda roles read-only S3 access to the config bucket. Leave false when non-secret overlay config is baked into the image so parser and sandbox roles stay log-only."
 }
 
+variable "config_write_principal_arns" {
+  type        = list(string)
+  default     = []
+  description = "Optional IAM principal ARNs granted read/write access to the config S3 bucket via its bucket policy (e.g. CI or operator roles syncing overlay.yaml and signatures)."
+}
+
+variable "files_write_principal_arns" {
+  type        = list(string)
+  default     = []
+  description = "Optional IAM principal ARNs granted read/write access to the files S3 bucket via its bucket policy (e.g. CI or operator roles publishing compiled YARA rulesets)."
+}
+
 variable "parsers_overlay_path" {
   type        = string
-  default     = "/etc/ace-rs/overlay.yaml"
-  description = "Path or s3:// URI passed as ACE_RS_OVERLAY to parsers, yara and sandbox Lambdas when parsers_s3_config_read is false."
+  default     = ""
+  description = "Path or s3:// URI passed as ACE_RS_OVERLAY to parsers, yara and sandbox Lambdas when parsers_s3_config_read is false. Empty string uses built-in defaults."
 }
 
 # -----------------------------------------------------------------------------

@@ -77,6 +77,30 @@ data "aws_iam_policy_document" "files_bucket_tls" {
       values   = ["false"]
     }
   }
+
+  dynamic "statement" {
+    for_each = length(var.files_write_principal_arns) > 0 ? [1] : []
+    content {
+      sid    = "AllowFilesWriters"
+      effect = "Allow"
+      actions = [
+        "s3:ListBucket",
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:PutObject",
+      ]
+
+      principals {
+        type        = "AWS"
+        identifiers = var.files_write_principal_arns
+      }
+
+      resources = [
+        aws_s3_bucket.files.arn,
+        "${aws_s3_bucket.files.arn}/*",
+      ]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "files" {
@@ -165,6 +189,31 @@ data "aws_iam_policy_document" "config_bucket_tls" {
       test     = "Bool"
       variable = "aws:SecureTransport"
       values   = ["false"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = length(var.config_write_principal_arns) > 0 ? [1] : []
+    content {
+      sid    = "AllowConfigWriters"
+      effect = "Allow"
+      actions = [
+        "s3:ListBucket",
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:PutObject",
+        "s3:DeleteObject",
+      ]
+
+      principals {
+        type        = "AWS"
+        identifiers = var.config_write_principal_arns
+      }
+
+      resources = [
+        aws_s3_bucket.config.arn,
+        "${aws_s3_bucket.config.arn}/*",
+      ]
     }
   }
 }

@@ -160,6 +160,14 @@ run "defaults_enforce_containment_and_0007_invariants" {
     condition     = length(aws_cloudwatch_metric_alarm.sqs_dlq_depth) == 7
     error_message = "Expected DLQ depth alarms for all 7 built-in SQS queues"
   }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.config_bucket_tls.statement) == 1 &&
+      length(data.aws_iam_policy_document.files_bucket_tls.statement) == 1
+    )
+    error_message = "By default S3 bucket policies must contain only the DenyInsecureTransport statement"
+  }
 }
 
 run "collectors_hunts_firehose_and_provisioned_aurora" {
@@ -172,6 +180,8 @@ run "collectors_hunts_firehose_and_provisioned_aurora" {
     aurora_serverless_v2         = null
     web_alb_certificate_arn      = "arn:aws:acm:us-east-2:123456789012:certificate/11111111-2222-3333-4444-555555555555"
     enable_ecs_exec              = true
+    config_write_principal_arns  = ["arn:aws:iam::123456789012:role/ci-config-sync"]
+    files_write_principal_arns   = ["arn:aws:iam::123456789012:role/ci-ruleset-publish"]
     log_firehose_destination_arn = "arn:aws:firehose:us-east-2:123456789012:deliverystream/ace-rs-logs"
     alarm_sns_topic_arns         = ["arn:aws:sns:us-east-2:123456789012:ace-rs-alerts"]
 
@@ -248,5 +258,15 @@ run "collectors_hunts_firehose_and_provisioned_aurora" {
       contains(keys(aws_vpc_endpoint.interface), "ssmmessages")
     )
     error_message = "enable_ecs_exec = true must enable execute command on core and create the ssmmessages VPC endpoint"
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.config_bucket_tls.statement) == 2 &&
+      length(data.aws_iam_policy_document.files_bucket_tls.statement) == 2 &&
+      data.aws_iam_policy_document.config_bucket_tls.statement[1].sid == "AllowConfigWriters" &&
+      data.aws_iam_policy_document.files_bucket_tls.statement[1].sid == "AllowFilesWriters"
+    )
+    error_message = "config_write_principal_arns and files_write_principal_arns must add Allow statements to the S3 bucket policies"
   }
 }

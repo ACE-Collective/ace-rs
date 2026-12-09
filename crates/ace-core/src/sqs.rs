@@ -46,10 +46,14 @@ pub const SQS_ACCESS_KEY_VAR: &str = "ACE_RS_SQS_ACCESS_KEY";
 pub const SQS_SECRET_KEY_VAR: &str = "ACE_RS_SQS_SECRET_KEY";
 /// Prefix for per-pool SQS queue URLs (`ACE_RS_SQS_QUEUE_<POOL>`).
 pub const SQS_QUEUE_PREFIX: &str = "ACE_RS_SQS_QUEUE_";
+/// Optional SQS queue URL for YARA tasks (`yara_scanner_v3_4`) split off the `parsers` pool.
+pub const SQS_YARA_QUEUE_VAR: &str = "ACE_RS_SQS_QUEUE_YARA";
 /// Optional fallback SQS queue URL for actions (`queue.actions`).
 pub const SQS_ACTIONS_QUEUE_VAR: &str = "ACE_RS_SQS_QUEUE_ACTIONS";
 /// Optional SQS queue URL for GUI commands (`queue.commands`).
 pub const SQS_COMMANDS_QUEUE_VAR: &str = "ACE_RS_SQS_QUEUE_COMMANDS";
+
+const YARA_MODULE: &str = "yara_scanner_v3_4";
 /// Optional resend age in seconds for queued items whose SQS message went missing (default 300 s).
 pub const SQS_RESEND_SECONDS_VAR: &str = "ACE_RS_SQS_RESEND_SECONDS";
 
@@ -116,8 +120,11 @@ impl SqsQueues {
     }
 
     /// Resolves queue URLs from `ACE_RS_SQS_QUEUE_<POOL>` for each pool in `pools`, plus optional
-    /// `ACE_RS_SQS_QUEUE_ACTIONS` and `ACE_RS_SQS_QUEUE_COMMANDS`. Returns `None` when no queue
-    /// URL is configured.
+    /// `ACE_RS_SQS_QUEUE_YARA`, `ACE_RS_SQS_QUEUE_ACTIONS`, and `ACE_RS_SQS_QUEUE_COMMANDS`.
+    /// Returns `None` when no queue URL is configured.
+    ///
+    /// When `ACE_RS_SQS_QUEUE_YARA` is set, `yara_scanner_v3_4` routes to that queue while
+    /// keeping its `module_pools` entry on `parsers` so per-task dispatch tokens stay valid.
     ///
     /// When `ACE_RS_SQS_QUEUE_ACTIONS` is set, actions hosted by a mixed module+action pool (such
     /// as `lookups`, whose Lambda runs `ACE_RS_LAMBDA_MODE=lookups` while a separate action Lambda
@@ -130,6 +137,7 @@ impl SqsQueues {
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty())
         };
+        let yara_queue = non_empty(SQS_YARA_QUEUE_VAR);
         let actions_queue = non_empty(SQS_ACTIONS_QUEUE_VAR);
         let mut queues = SqsQueues::default();
         for pool in pools {
@@ -139,7 +147,12 @@ impl SqsQueues {
                 continue;
             };
             for module in &pool.modules {
-                queues.modules.insert(module.clone(), url.clone());
+                let target = if module == YARA_MODULE {
+                    yara_queue.as_ref().unwrap_or(&url)
+                } else {
+                    &url
+                };
+                queues.modules.insert(module.clone(), target.clone());
                 queues
                     .module_pools
                     .insert(module.clone(), pool.name.clone());
@@ -1176,7 +1189,11 @@ mod tests {
             PoolAccess::new(
                 "parsers",
                 "tok",
-                vec!["file_type".to_owned(), "@commands".to_owned()],
+                vec![
+                    "file_type".to_owned(),
+                    "yara_scanner_v3_4".to_owned(),
+                    "@commands".to_owned(),
+                ],
             ),
             PoolAccess::new(
                 "lookups",
@@ -1192,6 +1209,7 @@ mod tests {
 
         let queues = SqsQueues::from_pools(&pools, &|key| match key {
             "ACE_RS_SQS_QUEUE_PARSERS" => Some("https://sqs.example/parsers".to_owned()),
+            "ACE_RS_SQS_QUEUE_YARA" => Some("https://sqs.example/yara".to_owned()),
             "ACE_RS_SQS_QUEUE_LOOKUPS" => Some("https://sqs.example/lookups".to_owned()),
             "ACE_RS_SQS_QUEUE_DEDICATED" => Some("https://sqs.example/dedicated".to_owned()),
             "ACE_RS_SQS_QUEUE_ACTIONS" => Some("https://sqs.example/actions".to_owned()),
@@ -1202,6 +1220,17 @@ mod tests {
         assert_eq!(
             queues.modules.get("file_type").map(String::as_str),
             Some("https://sqs.example/parsers")
+        );
+        assert_eq!(
+            queues.modules.get("yara_scanner_v3_4").map(String::as_str),
+            Some("https://sqs.example/yara")
+        );
+        assert_eq!(
+            queues
+                .module_pools
+                .get("yara_scanner_v3_4")
+                .map(String::as_str),
+            Some("parsers")
         );
         assert_eq!(
             queues.modules.get("rdap_analyzer").map(String::as_str),
@@ -1228,15 +1257,24 @@ mod tests {
             Some("parsers")
         );
 
-        // Without ACE_RS_SQS_QUEUE_ACTIONS, a mixed pool's actions stay on its own queue.
-        let without_actions = SqsQueues::from_pools(&pools, &|key| match key {
+        // Without ACE_RS_SQS_QUEUE_ACTIONS or ACE_RS_SQS_QUEUE_YARA, a pool's actions and YARA
+        // stay on its own queue.
+        let without_overrides = SqsQueues::from_pools(&pools, &|key| match key {
+            "ACE_RS_SQS_QUEUE_PARSERS" => Some("https://sqs.example/parsers".to_owned()),
             "ACE_RS_SQS_QUEUE_LOOKUPS" => Some("https://sqs.example/lookups".to_owned()),
             _ => None,
         })
         .expect("queues");
         assert_eq!(
-            without_actions.queue_for_action("remediation", "mailbox"),
+            without_overrides.queue_for_action("remediation", "mailbox"),
             Some("https://sqs.example/lookups")
+        );
+        assert_eq!(
+            without_overrides
+                .modules
+                .get("yara_scanner_v3_4")
+                .map(String::as_str),
+            Some("https://sqs.example/parsers")
         );
     }
 
