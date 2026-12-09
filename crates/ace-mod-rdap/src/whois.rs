@@ -1433,9 +1433,11 @@ expires:     20260512
         let mut text = String::from("Domain Name: MANY.EDU\n");
         for i in 0..150 {
             text.push_str(&format!("Name Server: NS{i:03}.MANY.EDU\n"));
+            if i == 1 {
+                // Mixed-case duplicates before the cap must not consume slots or duplicate entries.
+                text.push_str("Name Server: ns000.many.edu\nName Server: ns001.many.edu\n");
+            }
         }
-        // Mixed-case duplicates should not consume extra slots or duplicate entries.
-        text.push_str("Name Server: ns000.many.edu\nName Server: ns001.many.edu\n");
         for i in 0..30 {
             text.push_str(&format!(
                 "Contact: user{i:02}@many.edu user{i:02}@many.edu\n"
@@ -1445,6 +1447,7 @@ expires:     20260512
         let parsed = parse_whois_text(&text);
         assert_eq!(parsed.name_servers.len(), 100);
         assert_eq!(parsed.name_servers[0], "NS000.MANY.EDU");
+        assert_eq!(parsed.name_servers[2], "NS002.MANY.EDU");
         assert_eq!(parsed.name_servers[99], "NS099.MANY.EDU");
         assert_eq!(parsed.emails.len(), MAX_EMAILS);
         assert_eq!(parsed.emails[0], "user00@many.edu");
