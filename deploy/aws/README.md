@@ -83,6 +83,62 @@ Before starting tasks/Lambdas, populate each secret out of band:
   (referencing an `aws_lb_trust_store` backed by your CA chain PEM in S3) to enforce ALB-native
   mTLS (`mode = "verify"`) on HTTPS port 443.
 
+## Developer and operator workflow
+
+### Retrieve or set the initial admin password
+
+When using `ACE_RS_BOOTSTRAP_ADMIN_SECRET`:
+
+```sh
+# Read a Terraform-generated or pre-populated bootstrap admin secret:
+aws secretsmanager get-secret-value \
+  --region <region> \
+  --secret-id <name_prefix>/bootstrap-admin \
+  --query SecretString --output text
+
+# Or populate it out of band before first boot (for production):
+aws secretsmanager put-secret-value \
+  --region <region> \
+  --secret-id <name_prefix>/bootstrap-admin \
+  --secret-string '{"username":"admin","password":"<strong-password>"}'
+```
+
+Once you log in and create permanent accounts (or change the admin password), clear the bootstrap
+secret value or remove `ACE_RS_BOOTSTRAP_ADMIN_SECRET`.
+
+### Upload the mTLS CA bundle and compiled YARA ruleset
+
+```sh
+# Concatenate intermediate + root public CA certs (never upload private .p12 client certs):
+cat intermediate.crt ca.crt \
+  | aws s3 cp - s3://<config-bucket>/mtls/ca-bundle.pem --region <region>
+
+# Publish a compiled yara-x ruleset for the yara Lambda:
+aws s3 cp ruleset.data s3://<files-bucket>/rulesets/current.yara-x --region <region>
+```
+
+### Check ECS services, Lambda logs, and SQS DLQs
+
+```sh
+# Service rollout and running task counts:
+aws ecs describe-services --region <region> \
+  --cluster <name_prefix>-cluster \
+  --services <name_prefix>-core <name_prefix>-web \
+  --query 'services[].{name:serviceName,running:runningCount,rollout:deployments[0].rolloutState}'
+
+# Tail core, web, or any pool Lambda (parsers, yara, sandbox, lookups, scanners, scheduler):
+aws logs tail /ecs/<name_prefix>/core --region <region> --since 10m --follow
+aws logs tail /aws/lambda/<name_prefix>-parsers --region <region> --since 10m --follow
+
+# Check every DLQ for failed messages:
+for q in parsers yara sandbox lookups scanners actions commands; do
+  url=$(aws sqs get-queue-url --region <region> --queue-name "<name_prefix>-${q}-dlq" --query QueueUrl --output text)
+  depth=$(aws sqs get-queue-attributes --region <region> --queue-url "$url" \
+    --attribute-names ApproximateNumberOfMessages --query 'Attributes.ApproximateNumberOfMessages' --output text)
+  echo "${q}-dlq: ${depth}"
+done
+```
+
 ## Example site instantiation
 
 ```hcl
