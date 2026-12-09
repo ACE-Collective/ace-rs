@@ -269,6 +269,14 @@ def dev_running(repo_path: str) -> bool:
     return result.returncode == 0
 
 
+def dev_git_version(repo_path: str) -> str:
+    if not has_dev_service(repo_path):
+        return ""
+    result = subprocess.run(["docker", "compose", "exec", "-T", "dev", "git", "--version"],
+                            cwd=repo_path, capture_output=True, text=True, timeout=30)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
 def dev_container_mounts(repo_path: str) -> list[tuple[str, str]] | None:
     """(host_source, container_dest) bind mounts of repo_path's running dev container, or None."""
     if not has_dev_service(repo_path):
@@ -720,10 +728,24 @@ def post_comment(ctx: Context, ref: str, kind: str, body: str, repo_name: str | 
 
 # ---------------------------------------------------------------- worktrees
 
-def supports_relative_worktrees(repo_path: str) -> bool:
-    out = run(["git", "--version"], cwd=repo_path, check=False)
+def parse_git_version(out: str) -> tuple[int, int] | None:
     match = re.search(r"(\d+)\.(\d+)", out)
-    return bool(match and (int(match.group(1)), int(match.group(2))) >= (2, 48))
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def git_version_str(out: str) -> str:
+    match = re.search(r"\d+\.\d+(?:\.\d+)?", out)
+    return match.group(0) if match else (out.strip() or "unknown")
+
+
+def supports_relative_worktrees(repo_path: str) -> bool:
+    host_ver = parse_git_version(run(["git", "--version"], cwd=repo_path, check=False))
+    if not (host_ver and host_ver >= (2, 48)):
+        return False
+    if dev_running(repo_path):
+        dev_ver = parse_git_version(dev_git_version(repo_path))
+        return bool(dev_ver and dev_ver >= (2, 48))
+    return True
 
 
 def find_worktree(repo_main: str, name: str) -> str | None:
@@ -1403,9 +1425,21 @@ def doctor(ctx: Context) -> dict:
         seen = in_container(probe, mounts)
         add("worktree root in dev", bool(seen), seen or f"{root} is not mounted in dev",
             "use default .claude/worktrees/ or mount ACE_RS_FACTORY_WORKTREES in compose.override.yaml")
-        add("git relative worktrees", supports_relative_worktrees(ctx.main),
-            "supported" if supports_relative_worktrees(ctx.main) else "git < 2.48; host .git paths may not resolve inside dev",
-            warning="" if supports_relative_worktrees(ctx.main) else "upgrade git to 2.48+ for --relative-paths")
+        host_git_raw = run(["git", "--version"], cwd=ctx.main, check=False)
+        dev_git_raw = dev_git_version(ctx.main)
+        host_ok = bool((v := parse_git_version(host_git_raw)) and v >= (2, 48))
+        dev_ok = bool((v := parse_git_version(dev_git_raw)) and v >= (2, 48))
+        if host_ok and dev_ok:
+            add("git relative worktrees", True,
+                f"supported (host {git_version_str(host_git_raw)}, dev {git_version_str(dev_git_raw)})")
+        elif not host_ok:
+            add("git relative worktrees", False,
+                f"host git {git_version_str(host_git_raw)} < 2.48; host .git paths may not resolve inside dev",
+                "upgrade host git to 2.48+ for --relative-paths")
+        else:
+            add("git relative worktrees", False,
+                f"dev container git {git_version_str(dev_git_raw)} < 2.48; cannot read extensions.relativeworktrees",
+                f"docker compose up -d --build dev (in {ctx.main})")
 
     sites = public_text.site_repos(ctx.main)
     for name, path in sorted(sites.items()):
@@ -1415,9 +1449,17 @@ def doctor(ctx: Context) -> dict:
             f"config {'found' if has_config else 'missing'}, denylist {'found' if has_denylist else 'missing'}",
             f"commit {CONFIG} and {public_text.DENYLIST} in {name}")
         if has_dev_service(path):
-            add(f"{name} dev container", dev_running(path),
-                "running" if dev_running(path) else "not running",
+            running = dev_running(path)
+            add(f"{name} dev container", running,
+                "running" if running else "not running",
                 f"docker compose up -d --wait dev (in {path})")
+            if running:
+                site_dev_git = dev_git_version(path)
+                site_dev_ok = bool((v := parse_git_version(site_dev_git)) and v >= (2, 48))
+                add(f"{name} dev git relative worktrees", site_dev_ok,
+                    f"supported (dev {git_version_str(site_dev_git)})" if site_dev_ok else
+                    f"dev container git {git_version_str(site_dev_git)} < 2.48; cannot read extensions.relativeworktrees",
+                    f"rebuild ace-rs-dev and run docker compose up -d --force-recreate dev (in {path})")
 
     try:
         terms = public_text.load_terms(ctx.main, required_denylists(ctx))

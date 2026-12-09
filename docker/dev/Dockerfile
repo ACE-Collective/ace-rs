@@ -249,6 +249,14 @@ RUN rustup component add llvm-tools \
 # PLAN.md 8.8: Node 26 and js-deobfuscator in the sandbox tools, at the end so earlier layers stay cached.
 COPY --from=js-deobfuscator /usr/local/bin/node /usr/local/bin/node
 COPY --from=js-deobfuscator /opt/js-deobfuscator /opt/js-deobfuscator
+# Git 2.48+ from trixie-backports so git inside dev understands extensions.relativeworktrees=true,
+# written when the host creates worktrees with `git worktree add --relative-paths`. At the end so
+# earlier layers stay cached.
+RUN printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie-backports\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n' \
+        > /etc/apt/sources.list.d/trixie-backports.sources \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t trixie-backports git \
+    && rm -rf /var/lib/apt/lists/*
 
 # OpenCV's hardware layer differs by architecture, as the wheel's does: KleidiCV and carotene
 # (tegra_hal) on arm64, Intel's IPP on amd64. So OPENCV_LINK_LIBS, which names every static library
