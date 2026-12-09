@@ -1288,14 +1288,19 @@ expires:     20260512
 
     #[tokio::test]
     async fn slow_whois_server_times_out_cleanly() {
-        // Accept a connection and never write anything until the test drops the task.
+        // Accept a connection and never write anything until the test drops the sender.
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
         let addr = listener.local_addr().expect("addr");
-        let (hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
+        let (hold_tx, mut hold_rx) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
-            let (_socket, _) = listener.accept().await.expect("accepts");
-            // Wait until the client finishes timing out and drops the sender.
-            let _closed = hold_rx.await.err();
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let (_socket, _) = accepted.expect("accepts");
+                    // Wait until the client finishes timing out and drops the sender.
+                    let _closed = hold_rx.await.err();
+                }
+                _ = &mut hold_rx => {}
+            }
         });
 
         let client = WhoisClient::new(
@@ -1305,7 +1310,10 @@ expires:     20260512
         );
         let outcome = client.query("example.edu").await;
         drop(hold_tx);
-        server.await.expect("server stops");
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("stub server stops in time")
+            .expect("server stops");
 
         match outcome {
             WhoisQuery::Failed(err) => {
@@ -1354,8 +1362,6 @@ expires:     20260512
         let logs = ace_testkit::LogCapture::this_thread();
         let outcome = client.query("big.edu").await;
         let log_text = logs.text();
-        iana_task.await.expect("iana");
-        tld_task.await.expect("tld");
 
         match outcome {
             WhoisQuery::Found(parsed) => {
@@ -1378,6 +1384,14 @@ expires:     20260512
                 && log_text.contains("WHOIS response reached size cap; truncating"),
             "expected truncation warning in logs, got:\n{log_text}"
         );
+        tokio::time::timeout(Duration::from_secs(5), iana_task)
+            .await
+            .expect("iana stub stops in time")
+            .expect("iana");
+        tokio::time::timeout(Duration::from_secs(5), tld_task)
+            .await
+            .expect("tld stub stops in time")
+            .expect("tld");
     }
 
     #[test]
