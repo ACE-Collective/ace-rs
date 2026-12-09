@@ -62242,7 +62242,12 @@ async fn alert_counts_matches_alert_list_and_isolates_failures_and_permissions()
     // Non-zero budget <= 9s enters the savepoint timeout-tightening branch and still returns
     // accurate counts.
     let tightened = svc
-        .alert_counts_with_budget(&actor, &[&f_open, &f_phish], Tz::UTC, Duration::from_secs(5))
+        .alert_counts_with_budget(
+            &actor,
+            &[&f_open, &f_phish],
+            Tz::UTC,
+            Duration::from_secs(5),
+        )
         .await
         .expect("tightened budget counts");
     assert_eq!(tightened.len(), 2);
@@ -62344,9 +62349,9 @@ async fn alert_counts_tightened_savepoint_does_not_leak_timeout_to_outer_tx() {
     use chrono_tz::Tz;
     let test_db = TestDb::new().await;
     let db = test_db.db();
-    let svc = service(&db);
-    let actor = admin(&db).await;
-    let _ = list_fixtures(&db).await;
+    let svc = service(db);
+    let actor = admin(db).await;
+    let _ = list_fixtures(db).await;
 
     // Wrap `service.permissions` so any permission check that runs under a tightened timeout
     // (neither the pool's default '1min'/'0' before SET_LIST_TIMEOUT nor '10s' on the outer tx)
@@ -62452,9 +62457,9 @@ async fn alert_counts_caps_observable_pattern_lookups_to_batch_budget() {
     use chrono_tz::Tz;
     let test_db = TestDb::new().await;
     let db = test_db.db();
-    let svc = service(&db);
-    let actor = admin(&db).await;
-    let (a, _, _, _) = list_fixtures(&db).await;
+    let svc = service(db);
+    let actor = admin(db).await;
+    let (a, _, _, _) = list_fixtures(db).await;
     sqlx::query(
         "INSERT INTO analysis.observables (root_id, type, value)
          VALUES ($1, 'fqdn', 'cap-probe.example'),
