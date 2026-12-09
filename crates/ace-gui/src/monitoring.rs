@@ -395,7 +395,12 @@ pub(crate) async fn live(
         Ok(view) => render(&MonitoringLiveFragment { view }),
         Err(ServiceError::PermissionDenied { .. }) => StatusCode::FORBIDDEN.into_response(),
         Err(error) => {
-            tracing::error!("a monitoring refresh failed: {error}");
+            tracing::error!(
+                actor = %viewer.actor,
+                task,
+                error = &error as &dyn std::error::Error,
+                "a monitoring refresh failed",
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }

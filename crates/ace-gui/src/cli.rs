@@ -359,7 +359,12 @@ pub(crate) async fn output(
         Err(ServiceError::PermissionDenied { .. }) => StatusCode::FORBIDDEN.into_response(),
         Err(ServiceError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => {
-            tracing::error!("a run's refresh failed: {error}");
+            tracing::error!(
+                actor = %viewer.actor,
+                run = id,
+                error = &error as &dyn std::error::Error,
+                "a run's refresh failed",
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
