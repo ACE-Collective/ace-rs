@@ -298,8 +298,18 @@ impl WhoisClient {
             .exchange(&self.root_server, &format!("{tld}\r\n"), deadline)
             .await?;
 
-        let referred = if let Some(target) = extract_referral(&response, true) {
-            self.validate_referral(&target)
+        let referred = if let Some(raw) = extract_referral(&response, true) {
+            let validated = self.validate_referral(&raw);
+            if validated.is_none() {
+                tracing::warn!(
+                    tld,
+                    server = %self.root_server,
+                    referral = %raw,
+                    loopback_mode = self.loopback_mode,
+                    "rejected root WHOIS TLD referral target"
+                );
+            }
+            validated
         } else if is_authoritative_root_no_referral(&response) {
             None
         } else {

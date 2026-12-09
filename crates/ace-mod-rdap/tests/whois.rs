@@ -982,3 +982,44 @@ fn rdap_init_rejects_invalid_whois_server_settings() {
         "whois_server is ignored when whois_fallback is false"
     );
 }
+
+#[tokio::test]
+async fn rejected_root_whois_referral_logs_warning() {
+    let replay = rdap_replay().await;
+    // Loopback root WHOIS returns a DNS hostname referral, which loopback_mode rejects.
+    let iana = FakeWhois::start(HashMap::from([(
+        "edu".to_owned(),
+        "refer: whois.educause.edu\n".to_owned(),
+    )]))
+    .await;
+
+    let harness = Harness::<RdapAnalyzer>::with_settings(json!({
+        "bootstrap_url": replay.local_url("https://data.iana.org/rdap/"),
+        "whois_server": iana.addr_str(),
+    }))
+    .expect("harness");
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let Outcome::Done(result) = harness
+        .run_lookup(harness.observable(ObservableKind::Fqdn, "example.edu"))
+        .await
+        .expect("runs")
+    else {
+        panic!("expected Done");
+    };
+    let text = logs.text();
+
+    let err = result.error.as_deref().expect("error");
+    assert!(
+        err.ends_with("; whois: no WHOIS server for TLD \"edu\""),
+        "{err}"
+    );
+    assert!(
+        text.contains("WARN")
+            && text.contains("rejected root WHOIS TLD referral target")
+            && text.contains("tld=\"edu\"")
+            && text.contains("referral=whois.educause.edu")
+            && text.contains("loopback_mode=true"),
+        "expected WARN log for rejected root referral, got:\n{text}"
+    );
+}
