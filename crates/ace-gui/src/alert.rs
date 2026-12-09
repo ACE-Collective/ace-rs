@@ -2482,7 +2482,12 @@ pub(crate) async fn live(
                 ServiceError::PermissionDenied { .. } => StatusCode::FORBIDDEN,
                 ServiceError::NotFound(_) => StatusCode::NOT_FOUND,
                 error => {
-                    tracing::error!("an alert stream couldn't start: {error}");
+                    tracing::error!(
+                        actor = %viewer.actor,
+                        alert = %id,
+                        error = &error as &dyn std::error::Error,
+                        "an alert stream couldn't start",
+                    );
                     StatusCode::INTERNAL_SERVER_ERROR
                 }
             };

@@ -26673,3 +26673,150 @@ async fn signed_in_actor_keeps_auth_checks_and_builds_layout_on_full_page_error(
         .expect("answered");
     assert_eq!(with_key.status(), StatusCode::SEE_OTHER);
 }
+
+/// Issue #84: fragment and SSE error logs carry searchable `actor`, target identifier, and error
+/// source chain fields so an operator can locate a failing poll or stream by actor or target.
+#[tokio::test]
+async fn fragment_and_sse_error_logs_carry_actor_target_and_error_chain() {
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    for (major, minor) in [
+        ("alert", "read"),
+        ("admin", "read"),
+        ("cli", "execute"),
+        ("monitoring", "read"),
+    ] {
+        grant_to(&stack, &alice, major, minor).await;
+    }
+    let session = session_of(&stack, "alice").await;
+    let alert_id = uuid::Uuid::new_v4();
+    let run_id: i64 = 42;
+
+    // Rename the backing tables queried after auth/permission checks so each handler hits its
+    // internal-error logging branch with a real Postgres error.
+    for sql in [
+        "ALTER TABLE analysis.roots RENAME TO roots_gone",
+        "ALTER TABLE queue.commands RENAME TO commands_gone",
+        "ALTER TABLE scheduler.tasks RENAME TO tasks_gone",
+    ] {
+        sqlx::query(sql)
+            .execute(stack.test_db.db().pool())
+            .await
+            .expect("renames table");
+    }
+
+    // 1. alert::live -> actor + alert + error.sources
+    captured.clear();
+    let live_alert = stack
+        .get(&format!("/alerts/{alert_id}/live?v=&w=&o="))
+        .header("cookie", cookie(&session))
+        .header("datastar-request", "true")
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(live_alert.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let logs = captured.text();
+    let line = logs
+        .lines()
+        .find(|line| line.contains("an alert stream couldn't start"))
+        .unwrap_or_else(|| panic!("no alert::live error log in {logs}"));
+    assert!(line.contains(" ERROR "), "{line}");
+    assert!(line.contains(&format!("actor={alice}")), "{line}");
+    assert!(line.contains(&format!("alert={alert_id}")), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "analysis.roots" does not exist"#),
+        "{line}"
+    );
+
+    // 2. list::refresh -> actor + error.sources
+    captured.clear();
+    let list_refresh = stack
+        .get("/alerts/list")
+        .header("cookie", cookie(&session))
+        .header("datastar-request", "true")
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(list_refresh.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let logs = captured.text();
+    let line = logs
+        .lines()
+        .find(|line| line.contains("a list refresh failed"))
+        .unwrap_or_else(|| panic!("no list::refresh error log in {logs}"));
+    assert!(line.contains(" ERROR "), "{line}");
+    assert!(line.contains(&format!("actor={alice}")), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "analysis.roots" does not exist"#),
+        "{line}"
+    );
+
+    // 3. cli::output -> actor + run + error.sources
+    captured.clear();
+    let cli_output = stack
+        .get(&format!("/admin/cli/{run_id}/output"))
+        .header("cookie", cookie(&session))
+        .header("datastar-request", "true")
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(cli_output.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let logs = captured.text();
+    let line = logs
+        .lines()
+        .find(|line| line.contains("a run's refresh failed"))
+        .unwrap_or_else(|| panic!("no cli::output error log in {logs}"));
+    assert!(line.contains(" ERROR "), "{line}");
+    assert!(line.contains(&format!("actor={alice}")), "{line}");
+    assert!(line.contains(&format!("run={run_id}")), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "queue.commands" does not exist"#),
+        "{line}"
+    );
+
+    // 4a. monitoring::live with task filter -> actor + task + error.sources
+    captured.clear();
+    let mon_task = stack
+        .get("/admin/monitoring/live?task=nrd_refresh")
+        .header("cookie", cookie(&session))
+        .header("datastar-request", "true")
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(mon_task.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let logs = captured.text();
+    let line = logs
+        .lines()
+        .find(|line| line.contains("a monitoring refresh failed"))
+        .unwrap_or_else(|| panic!("no monitoring::live error log in {logs}"));
+    assert!(line.contains(" ERROR "), "{line}");
+    assert!(line.contains(&format!("actor={alice}")), "{line}");
+    assert!(line.contains(r#"task="nrd_refresh""#), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "scheduler.tasks" does not exist"#),
+        "{line}"
+    );
+
+    // 4b. monitoring::live without task filter -> actor + error.sources, no task field
+    captured.clear();
+    let mon_all = stack
+        .get("/admin/monitoring/live")
+        .header("cookie", cookie(&session))
+        .header("datastar-request", "true")
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(mon_all.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let logs = captured.text();
+    let line = logs
+        .lines()
+        .find(|line| line.contains("a monitoring refresh failed"))
+        .unwrap_or_else(|| panic!("no monitoring::live error log in {logs}"));
+    assert!(line.contains(" ERROR "), "{line}");
+    assert!(line.contains(&format!("actor={alice}")), "{line}");
+    assert!(!line.contains("task="), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "scheduler.tasks" does not exist"#),
+        "{line}"
+    );
+}

@@ -1451,7 +1451,11 @@ pub(crate) async fn refresh(
         Err(ServiceError::PermissionDenied { .. }) => return StatusCode::FORBIDDEN.into_response(),
         Err(ServiceError::InvalidRequest(_)) => return StatusCode::BAD_REQUEST.into_response(),
         Err(error) => {
-            tracing::error!("a list refresh failed: {error}");
+            tracing::error!(
+                %actor,
+                error = &error as &dyn std::error::Error,
+                "a list refresh failed",
+            );
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };

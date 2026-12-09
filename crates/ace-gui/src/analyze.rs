@@ -278,7 +278,12 @@ pub(crate) async fn row(
         )
             .into_response(),
         Err(error) => {
-            tracing::error!("an observable row couldn't be drawn: {error}");
+            tracing::error!(
+                actor = %viewer.actor,
+                index,
+                error = &error as &dyn std::error::Error,
+                "an observable row couldn't be drawn",
+            );
             (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
         }
     }
