@@ -33,9 +33,9 @@
 //! are classes in the stylesheet.
 
 use ace_service::{
-    ADMIN_READ, DETECTION_PAGE_SIZES, DETECTION_WRITE, Detection, DetectionExpiry, DetectionExport,
-    DetectionFilter, DetectionPage, DetectionStatus, DetectionTypes, NewDetection, ServiceError,
-    clamp_detection_page_size,
+    ADMIN_READ, Actor, DETECTION_PAGE_SIZES, DETECTION_WRITE, Detection, DetectionExpiry,
+    DetectionExport, DetectionFilter, DetectionPage, DetectionStatus, DetectionTypes, NewDetection,
+    ServiceError, clamp_detection_page_size,
 };
 use askama::Template;
 use axum::body::Bytes;
@@ -49,7 +49,7 @@ use serde::Deserialize;
 
 use crate::Gui;
 use crate::list::{one, pairs};
-use crate::session::{Failure, SignedIn, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::templates::Layout;
 
 /// The page's path.
@@ -314,10 +314,10 @@ fn notice(done: Option<&str>) -> Option<&'static str> {
     })
 }
 
-async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
+async fn enter(gui: &Gui, actor: &Actor, parts: &Parts) -> Result<(), Failure> {
     crate::session::require(
         gui,
-        &viewer.actor,
+        actor,
         &ADMIN_READ,
         "gui:detections",
         "The administration area needs admin:read. Ask an administrator.",
@@ -405,7 +405,7 @@ pub(crate) async fn page(
     parts: Parts,
     query: Result<Query<PageQuery>, QueryRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let query = query.map(|Query(q)| q).unwrap_or_default();
@@ -475,11 +475,11 @@ const BAD_EXPIRY: &str =
 /// `POST /admin/detection`: adds a detection.
 pub(crate) async fn add(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = pairs(&body);
@@ -491,11 +491,12 @@ pub(crate) async fn add(
         expires: field("expires"),
         context: field("context"),
     };
-    let redraw = |viewer, problem: String, status, draft: DetectionDraft| {
+    let redraw = |viewer: SignedInActor, problem: String, status, draft: DetectionDraft| {
         let gui = gui.clone();
         let parts = parts.clone();
         let filter = filter.clone();
         async move {
+            let viewer = viewer.into_signed_in(&gui, &parts).await;
             page_with(&gui, viewer, &parts, &filter, status, |view| {
                 view.problem = Some(problem);
                 view.draft = draft;
@@ -545,12 +546,12 @@ fn id_of(id: Result<Path<i64>, PathRejection>) -> Option<i64> {
 /// `POST /admin/detection/{id}/expiration`: sets the expiry typed, or, with `never`, takes it away.
 pub(crate) async fn set_expiration(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<i64>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = id_of(id) else {
@@ -569,6 +570,7 @@ pub(crate) async fn set_expiration(
         match parse_expiry(one(&form, "expires").unwrap_or("")) {
             Some(at) => Some(at),
             None => {
+                let viewer = viewer.into_signed_in(&gui, &parts).await;
                 return page_with(
                     &gui,
                     viewer,
@@ -596,6 +598,7 @@ pub(crate) async fn set_expiration(
         Err(error) => match refused(&error) {
             Some(status) => {
                 let problem = error.to_string();
+                let viewer = viewer.into_signed_in(&gui, &parts).await;
                 page_with(&gui, viewer, &parts, &filter, status, |view| {
                     view.problem = Some(problem);
                 })
@@ -609,12 +612,12 @@ pub(crate) async fn set_expiration(
 /// `POST /admin/detection/{id}/delete`: removes a detection.
 pub(crate) async fn delete(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<i64>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = id_of(id) else {

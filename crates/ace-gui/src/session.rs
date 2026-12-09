@@ -6,8 +6,10 @@
 //! an API key opens no page. Keys are for the API.
 //!
 //! `Viewer` is anyone, signed in or not; `SignedIn` sends a visitor who isn't to `/login`, coming back
-//! afterwards. A Datastar request (`Datastar-Request: true`) gets 401 instead, as ace3's
-//! `reject_unauthenticated_datastar` does, so the page doesn't morph the login form into itself.
+//! afterwards, and builds the page's layout. `SignedInActor` does the same authentication without
+//! building the layout, for fragments, event streams, downloads, and redirect-only posts. A Datastar
+//! request (`Datastar-Request: true`) gets 401 instead, as ace3's `reject_unauthenticated_datastar`
+//! does, so the page doesn't morph the login form into itself.
 
 use std::net::SocketAddr;
 use std::sync::Mutex;
@@ -199,9 +201,21 @@ async fn svs_attention(gui: &Gui, actor: &Actor) -> Option<String> {
     }
 }
 
-/// Anyone: the actor if the request has a live session, and the page's layout.
+/// Authenticates the request's session cookie, returning `None` when no live session is present.
+async fn authenticate(parts: &Parts, gui: &Gui) -> Result<Option<Actor>, Failure> {
+    match gui
+        .service
+        .authenticate_request(&request_parts(parts, gui))
+        .await
+    {
+        Ok(actor) => Ok(Some(actor)),
+        Err(ServiceError::NotAuthenticated) => Ok(None),
+        Err(error) => Err(Failure::from_service(error, parts)),
+    }
+}
+
+/// Anyone, signed in or not: the page's layout for whoever is visiting.
 pub(crate) struct Viewer {
-    pub(crate) actor: Option<Actor>,
     pub(crate) layout: Layout,
 }
 
@@ -209,21 +223,53 @@ impl FromRequestParts<Gui> for Viewer {
     type Rejection = Failure;
 
     async fn from_request_parts(parts: &mut Parts, gui: &Gui) -> Result<Self, Failure> {
-        let actor = match gui
-            .service
-            .authenticate_request(&request_parts(parts, gui))
-            .await
-        {
-            Ok(actor) => Some(actor),
-            Err(ServiceError::NotAuthenticated) => None,
-            Err(error) => return Err(Failure::from_service(error, parts)),
-        };
+        let actor = authenticate(parts, gui).await?;
         let layout = layout_for(gui, actor.as_ref(), parts).await;
-        Ok(Viewer { actor, layout })
+        Ok(Viewer { layout })
     }
 }
 
-/// A signed-in user.
+/// A signed-in user, without the page's layout.
+///
+/// Use for fragment and polling endpoints, SSE streams, downloads, and redirect-only posts so they
+/// skip `layout_for`'s queries before shedding load or redirecting. A handler that draws a full
+/// page only on an uncommon branch can call [`SignedInActor::layout`] or
+/// [`SignedInActor::into_signed_in`] on that branch.
+pub(crate) struct SignedInActor {
+    pub(crate) actor: Actor,
+}
+
+impl SignedInActor {
+    /// Builds the page's layout for this actor.
+    pub(crate) async fn layout(&self, gui: &Gui, parts: &Parts) -> Layout {
+        layout_for(gui, Some(&self.actor), parts).await
+    }
+
+    /// Promotes this actor to a [`SignedIn`] with its layout.
+    pub(crate) async fn into_signed_in(self, gui: &Gui, parts: &Parts) -> SignedIn {
+        let layout = self.layout(gui, parts).await;
+        SignedIn {
+            actor: self.actor,
+            layout,
+        }
+    }
+}
+
+impl FromRequestParts<Gui> for SignedInActor {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, gui: &Gui) -> Result<Self, Response> {
+        match authenticate(parts, gui)
+            .await
+            .map_err(IntoResponse::into_response)?
+        {
+            Some(actor) => Ok(SignedInActor { actor }),
+            None => Err(sign_in(parts)),
+        }
+    }
+}
+
+/// A signed-in user, with the page's layout.
 pub(crate) struct SignedIn {
     pub(crate) actor: Actor,
     pub(crate) layout: Layout,
@@ -233,16 +279,8 @@ impl FromRequestParts<Gui> for SignedIn {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, gui: &Gui) -> Result<Self, Response> {
-        let viewer = Viewer::from_request_parts(parts, gui)
-            .await
-            .map_err(IntoResponse::into_response)?;
-        match viewer.actor {
-            Some(actor) => Ok(SignedIn {
-                actor,
-                layout: viewer.layout,
-            }),
-            None => Err(sign_in(parts)),
-        }
+        let viewer = SignedInActor::from_request_parts(parts, gui).await?;
+        Ok(viewer.into_signed_in(gui, parts).await)
     }
 }
 

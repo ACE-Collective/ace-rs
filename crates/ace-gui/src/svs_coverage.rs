@@ -67,7 +67,7 @@ use crate::Gui;
 use crate::actions::encode;
 use crate::list::{all, one, pairs};
 use crate::remediation::{FilterField, filter_fields, list_request};
-use crate::session::{SignedIn, render, see_other};
+use crate::session::{SignedIn, SignedInActor, render, see_other};
 use crate::svs::{
     Fact, SVS_PER_PAGE, Tabs, bad_request, enter, failed, filter_pairs, maybe, pages, run_href,
     when, with_query,
@@ -1119,7 +1119,7 @@ pub(crate) async fn tests(
     parts: Parts,
     raw: RawQuery,
 ) -> Response {
-    let admin = match enter(&gui, &viewer, &parts).await {
+    let admin = match enter(&gui, &viewer.actor, &parts).await {
         Ok(admin) => admin,
         Err(failure) => return failure.into_response(),
     };
@@ -1176,7 +1176,7 @@ pub(crate) async fn test(
     path: Result<Path<String>, PathRejection>,
     raw: RawQuery,
 ) -> Response {
-    let admin = match enter(&gui, &viewer, &parts).await {
+    let admin = match enter(&gui, &viewer.actor, &parts).await {
         Ok(admin) => admin,
         Err(failure) => return failure.into_response(),
     };
@@ -1237,12 +1237,12 @@ pub(crate) async fn test(
 /// is `set`, with `observation_minutes` (empty for the computed window) and `holds_host`, or `clear`.
 pub(crate) async fn test_settings(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(guid) = guid_of(path) else {
@@ -1293,12 +1293,12 @@ pub(crate) async fn test_settings(
 /// is `exclude`, with `reason`, or `include`.
 pub(crate) async fn test_exclusion(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(guid) = guid_of(path) else {
@@ -1333,12 +1333,12 @@ pub(crate) async fn test_exclusion(
 /// `undecide` (with `platform`), `unignore` or `unignore_globally`; `signature` is the signature.
 pub(crate) async fn test_decide(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(guid) = guid_of(path) else {
@@ -1383,7 +1383,7 @@ pub(crate) async fn coverage(
     parts: Parts,
     raw: RawQuery,
 ) -> Response {
-    let admin = match enter(&gui, &viewer, &parts).await {
+    let admin = match enter(&gui, &viewer.actor, &parts).await {
         Ok(admin) => admin,
         Err(failure) => return failure.into_response(),
     };
@@ -1440,7 +1440,7 @@ pub(crate) async fn technique(
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
 ) -> Response {
-    let admin = match enter(&gui, &viewer, &parts).await {
+    let admin = match enter(&gui, &viewer.actor, &parts).await {
         Ok(admin) => admin,
         Err(failure) => return failure.into_response(),
     };
@@ -1487,7 +1487,7 @@ pub(crate) async fn worklist(
     parts: Parts,
     raw: RawQuery,
 ) -> Response {
-    let admin = match enter(&gui, &viewer, &parts).await {
+    let admin = match enter(&gui, &viewer.actor, &parts).await {
         Ok(admin) => admin,
         Err(failure) => return failure.into_response(),
     };
@@ -1555,7 +1555,7 @@ pub(crate) async fn worklist_signature(
     path: Result<Path<String>, PathRejection>,
     raw: RawQuery,
 ) -> Response {
-    let admin = match enter(&gui, &viewer, &parts).await {
+    let admin = match enter(&gui, &viewer.actor, &parts).await {
         Ok(admin) => admin,
         Err(failure) => return failure.into_response(),
     };
@@ -1597,11 +1597,11 @@ fn back_of(form: &[(String, String)]) -> String {
 /// `<signature>|<technique>`, `resolution` is `keep` or `remove`, with `reason` and `reference`.
 pub(crate) async fn resolve_many(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = pairs(&body);
@@ -1646,12 +1646,12 @@ pub(crate) async fn resolve_many(
 /// and `seen` is the row's `updated_at` as the page showed it.
 pub(crate) async fn resolve(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Ok(Path(signature)) = path else {

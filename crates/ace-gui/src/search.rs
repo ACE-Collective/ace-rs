@@ -321,7 +321,7 @@ pub(crate) async fn page(
         Ok(parsed) => parsed,
         Err(why) => return Failure::new(StatusCode::BAD_REQUEST, why, &parts).into_response(),
     };
-    let tz = viewer_tz(&gui, &viewer).await;
+    let tz = viewer_tz(&gui, &viewer.actor).await;
     let actor = &viewer.actor;
     let offset = (query.page - 1) * query.page_size();
     let response: Result<Option<SearchResponse>, ServiceError> = match query.similar {

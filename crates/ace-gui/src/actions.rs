@@ -38,7 +38,7 @@
 //! page says it wasn't offered (escaped, as every value is); one the observable has already stays
 //! ticked and disabled.
 
-use ace_service::AlertObservable;
+use ace_service::{Actor, AlertObservable};
 use askama::Template;
 use axum::Form;
 use axum::extract::rejection::FormRejection;
@@ -50,7 +50,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::Gui;
-use crate::session::{Failure, SignedIn, local_path, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, local_path, render, see_other};
 use crate::templates::Layout;
 
 /// The observable an action is for.
@@ -260,7 +260,7 @@ pub struct CommentPage {
 /// The alert and the observable of a comment's path, read under `alert:read`.
 async fn comment_target(
     gui: &Gui,
-    viewer: &SignedIn,
+    actor: &Actor,
     parts: &Parts,
     raw: &str,
     observable: &str,
@@ -270,7 +270,7 @@ async fn comment_target(
     let observable: i64 = observable.parse().map_err(|_| missing())?;
     let tree = gui
         .service
-        .alert_tree(&viewer.actor, id)
+        .alert_tree(actor, id)
         .await
         .map_err(|error| Failure::from_service(error, parts))?;
     let title = tree.alert.summary.title.clone();
@@ -294,7 +294,7 @@ pub(crate) async fn comment_page(
     Path((raw, observable)): Path<(String, String)>,
 ) -> Response {
     let (alert_id, alert_title, observable) =
-        match comment_target(&gui, &viewer, &parts, &raw, &observable).await {
+        match comment_target(&gui, &viewer.actor, &parts, &raw, &observable).await {
             Ok(target) => target,
             Err(failure) => return failure.into_response(),
         };
@@ -318,7 +318,7 @@ pub(crate) struct CommentForm {
 /// where the tree draws it. The session's same-origin check ran before this (`session`).
 pub(crate) async fn add_comment(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     Path((raw, observable)): Path<(String, String)>,
     form: Result<Form<CommentForm>, FormRejection>,
@@ -328,7 +328,7 @@ pub(crate) async fn add_comment(
             .into_response();
     };
     let (alert_id, _, observable) =
-        match comment_target(&gui, &viewer, &parts, &raw, &observable).await {
+        match comment_target(&gui, &viewer.actor, &parts, &raw, &observable).await {
             Ok(target) => target,
             Err(failure) => return failure.into_response(),
         };
@@ -447,7 +447,7 @@ pub(crate) async fn directive_page(
     Path((raw, observable)): Path<(String, String)>,
 ) -> Response {
     let (alert_id, alert_title, observable) =
-        match comment_target(&gui, &viewer, &parts, &raw, &observable).await {
+        match comment_target(&gui, &viewer.actor, &parts, &raw, &observable).await {
             Ok(target) => target,
             Err(failure) => return failure.into_response(),
         };
@@ -479,7 +479,7 @@ pub(crate) const MAX_DIRECTIVE_FORM_BYTES: usize = 64 * 1024;
 /// session's same-origin check ran before this (`session`).
 pub(crate) async fn add_directives(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     Path((raw, observable)): Path<(String, String)>,
     body: axum::body::Bytes,

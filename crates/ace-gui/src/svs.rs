@@ -52,7 +52,7 @@
 
 use ace_service::filters::{self, FilterScreen};
 use ace_service::{
-    Association, BulkResult, HostFields, Ignore, IgnoreQuery, Precondition, ReviewBlockers,
+    Actor, Association, BulkResult, HostFields, Ignore, IgnoreQuery, Precondition, ReviewBlockers,
     ReviewOutcome, Run, RunAlert, RunBatch, RunComment, RunEvent, RunHistory, RunQuery, RunResult,
     RunRow, SVS_ADMIN, SVS_RUN_MANAGE, SVS_RUN_READ, ServiceError, SuppressionShare, TestHost,
 };
@@ -69,7 +69,7 @@ use uuid::Uuid;
 use crate::Gui;
 use crate::list::{all, one, pairs};
 use crate::remediation::{FilterField, filter_fields, list_request};
-use crate::session::{Failure, SignedIn, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::templates::Layout;
 
 /// Runs, batches and test hosts on one page.
@@ -1216,10 +1216,10 @@ pub struct HostPage {
 // ---- the gate ----
 
 /// The area's gate, and whether the viewer holds `svs:admin`, which the Test hosts tab needs.
-pub(crate) async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<bool, Failure> {
+pub(crate) async fn enter(gui: &Gui, actor: &Actor, parts: &Parts) -> Result<bool, Failure> {
     crate::session::require(
         gui,
-        &viewer.actor,
+        actor,
         &SVS_RUN_READ,
         "gui:svs",
         "The SVS area needs svs:run_read. Ask an administrator.",
@@ -1227,20 +1227,20 @@ pub(crate) async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result
     )
     .await?;
     gui.service
-        .allowed(&viewer.actor, &SVS_ADMIN)
+        .allowed(actor, &SVS_ADMIN)
         .await
         .map_err(|error| Failure::from_service(error, parts))
 }
 
 /// The Test hosts tab's own gate, on top of the area's.
-async fn enter_hosts(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
-    if enter(gui, viewer, parts).await? {
+async fn enter_hosts(gui: &Gui, actor: &Actor, parts: &Parts) -> Result<(), Failure> {
+    if enter(gui, actor, parts).await? {
         return Ok(());
     }
     // checked again only to refuse, so the refusal is logged as the gate logs it
     crate::session::require(
         gui,
-        &viewer.actor,
+        actor,
         &SVS_ADMIN,
         "gui:svs_test_hosts",
         "The test hosts need svs:admin. Ask an administrator.",
@@ -1297,8 +1297,8 @@ fn notice_of(done: Option<&str>) -> Option<String> {
 // ---- the pages ----
 
 /// `GET /svs`: the runs that need attention.
-pub(crate) async fn home(State(gui): State<Gui>, viewer: SignedIn, parts: Parts) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+pub(crate) async fn home(State(gui): State<Gui>, viewer: SignedInActor, parts: Parts) -> Response {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     see_other(NEEDS_ATTENTION, None)
@@ -1335,7 +1335,7 @@ pub(crate) async fn runs(
     parts: Parts,
     raw: RawQuery,
 ) -> Response {
-    let admin = match enter(&gui, &viewer, &parts).await {
+    let admin = match enter(&gui, &viewer.actor, &parts).await {
         Ok(admin) => admin,
         Err(failure) => return failure.into_response(),
     };
@@ -1394,7 +1394,7 @@ pub(crate) async fn batches(
     parts: Parts,
     raw: RawQuery,
 ) -> Response {
-    let admin = match enter(&gui, &viewer, &parts).await {
+    let admin = match enter(&gui, &viewer.actor, &parts).await {
         Ok(admin) => admin,
         Err(failure) => return failure.into_response(),
     };
@@ -1435,7 +1435,7 @@ pub(crate) async fn run(
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
 ) -> Response {
-    let admin = match enter(&gui, &viewer, &parts).await {
+    let admin = match enter(&gui, &viewer.actor, &parts).await {
         Ok(admin) => admin,
         Err(failure) => return failure.into_response(),
     };
@@ -1519,12 +1519,12 @@ fn back_to_run(uuid: Uuid, done: &str) -> Response {
 /// `unignore_globally`; `signature` is the signature; `reason` is why.
 pub(crate) async fn decide(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(uuid) = run_of(path) else {
@@ -1610,12 +1610,12 @@ pub(crate) async fn decide(
 /// `POST /svs/runs/{run_id}/comments`: a new comment.
 pub(crate) async fn comment(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(uuid) = run_of(path) else {
@@ -1640,12 +1640,12 @@ pub(crate) async fn comment(
 /// `POST /svs/runs/{run_id}/comments/{id}`: its author changes a comment, or with `delete` deletes it.
 pub(crate) async fn change_comment(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<(String, String)>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some((uuid, id)) = path
@@ -1676,12 +1676,12 @@ pub(crate) async fn change_comment(
 /// alert's id; `action` is `associate`, `disassociate`, `not_a_test` or `keep`; `reason` is why.
 pub(crate) async fn associate(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(uuid) = run_of(path) else {
@@ -1736,12 +1736,12 @@ pub(crate) async fn associate(
 /// the viewer agreed to take it from them.
 pub(crate) async fn review(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(uuid) = run_of(path) else {
@@ -1861,11 +1861,11 @@ fn back_of(form: &[(String, String)]) -> String {
 /// take that run from. `back` is the page to return to.
 pub(crate) async fn bulk(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
-    let admin = match enter(&gui, &viewer, &parts).await {
+    let admin = match enter(&gui, &viewer.actor, &parts).await {
         Ok(admin) => admin,
         Err(failure) => return failure.into_response(),
     };
@@ -1924,8 +1924,9 @@ pub(crate) async fn bulk(
         let separator = if back.contains('?') { '&' } else { '?' };
         return see_other(&format!("{back}{separator}done=acted"), None);
     }
+    let layout = viewer.layout(&gui, &parts).await;
     render(&ActedPage {
-        layout: viewer.layout,
+        layout,
         view: acted_view(
             Tabs {
                 open: "runs",
@@ -1946,7 +1947,7 @@ pub(crate) async fn test_hosts(
     parts: Parts,
     raw: RawQuery,
 ) -> Response {
-    if let Err(failure) = enter_hosts(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter_hosts(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = pairs(raw.0.as_deref().unwrap_or("").as_bytes());
@@ -1984,7 +1985,7 @@ pub(crate) async fn test_host(
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter_hosts(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter_hosts(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = host_of(path) else {
@@ -2034,11 +2035,11 @@ fn host_fields(form: &[(String, String)]) -> HostFields {
 /// `POST /svs/test-hosts`: adds a test host.
 pub(crate) async fn add_test_host(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter_hosts(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter_hosts(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = pairs(&body);
@@ -2056,12 +2057,12 @@ pub(crate) async fn add_test_host(
 /// someone else changed since is refused, not written over.
 pub(crate) async fn change_test_host(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter_hosts(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter_hosts(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = host_of(path) else {
@@ -2086,11 +2087,11 @@ pub(crate) async fn change_test_host(
 /// `POST /svs/test-hosts/{id}/delete`: removes a test host.
 pub(crate) async fn remove_test_host(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter_hosts(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter_hosts(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = host_of(path) else {

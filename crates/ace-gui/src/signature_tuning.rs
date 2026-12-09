@@ -47,7 +47,7 @@ use uuid::Uuid;
 use crate::Gui;
 use crate::list::{all, one, pairs};
 use crate::remediation::{FilterField, filter_fields, list_request};
-use crate::session::{Failure, SignedIn, local_path, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, local_path, render, see_other};
 use crate::signatures::enter;
 use crate::svs::{failed, when, with_query};
 use crate::templates::Layout;
@@ -396,7 +396,7 @@ pub(crate) async fn tuning(
     parts: Parts,
     raw: RawQuery,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let screen = FilterScreen::SignatureTuning;
@@ -449,7 +449,7 @@ pub(crate) async fn item(
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = path.ok().and_then(|Path(text)| text.parse::<i64>().ok()) else {
@@ -495,7 +495,7 @@ pub(crate) async fn item(
 /// `POST /signatures/tuning/requests/{id}/withdraw`.
 pub(crate) async fn withdraw(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
     body: Bytes,

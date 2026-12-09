@@ -19,8 +19,8 @@
 //! people typed, such as a module's or a pool's name: the template escapes each.
 
 use ace_service::{
-    ADMIN_READ, MONITORING_WRITE, MonitorRecord, MonitoringState, ScheduledRun, ScheduledTask,
-    ServiceError, valid_task_name,
+    ADMIN_READ, Actor, MONITORING_WRITE, MonitorRecord, MonitoringState, ScheduledRun,
+    ScheduledTask, ServiceError, valid_task_name,
 };
 use askama::Template;
 use axum::body::Bytes;
@@ -34,7 +34,7 @@ use serde::Deserialize;
 
 use crate::Gui;
 use crate::list::{one, pairs};
-use crate::session::{Failure, SignedIn, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::templates::Layout;
 
 /// The page's path.
@@ -288,13 +288,13 @@ fn parse_runs(raw: Option<&str>) -> i64 {
 
 async fn enter(
     gui: &Gui,
-    viewer: &SignedIn,
+    actor: &Actor,
     parts: &Parts,
     action: &'static str,
 ) -> Result<(), Failure> {
     crate::session::require(
         gui,
-        &viewer.actor,
+        actor,
         &ADMIN_READ,
         action,
         "The administration area needs admin:read. Ask an administrator.",
@@ -305,7 +305,7 @@ async fn enter(
 
 async fn load_view(
     gui: &Gui,
-    viewer: &SignedIn,
+    actor: &Actor,
     task: Option<&str>,
     runs: i64,
     done: Option<&str>,
@@ -313,18 +313,13 @@ async fn load_view(
     include_records: bool,
 ) -> Result<MonitoringView, ServiceError> {
     let state = if include_records {
-        gui.service
-            .monitoring_state(&viewer.actor, task, runs)
-            .await?
+        gui.service.monitoring_state(actor, task, runs).await?
     } else {
         gui.service
-            .monitoring_tasks_state(&viewer.actor, task, runs)
+            .monitoring_tasks_state(actor, task, runs)
             .await?
     };
-    let can_run = gui
-        .service
-        .allowed(&viewer.actor, &MONITORING_WRITE)
-        .await?;
+    let can_run = gui.service.allowed(actor, &MONITORING_WRITE).await?;
     let mut view = monitoring_view(state, task);
     view.runs_limit = runs;
     view.can_run = can_run;
@@ -344,14 +339,24 @@ pub(crate) async fn page(
     parts: Parts,
     query: Result<Query<PageQuery>, QueryRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts, "gui:monitoring").await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts, "gui:monitoring").await {
         return failure.into_response();
     }
     let query = query.map(|Query(q)| q).unwrap_or_default();
     // a name that couldn't be a task's lists every task's runs
     let task = parse_task(query.task.as_deref());
     let runs = parse_runs(query.runs.as_deref());
-    match load_view(&gui, &viewer, task, runs, query.done.as_deref(), None, true).await {
+    match load_view(
+        &gui,
+        &viewer.actor,
+        task,
+        runs,
+        query.done.as_deref(),
+        None,
+        true,
+    )
+    .await
+    {
         Ok(view) => render(&MonitoringPage {
             layout: viewer.layout,
             view,
@@ -363,7 +368,7 @@ pub(crate) async fn page(
 /// `GET /admin/monitoring/live`: the tasks and runs fragment for Datastar polling.
 pub(crate) async fn live(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     query: Result<Query<PageQuery>, QueryRejection>,
 ) -> Response {
@@ -386,7 +391,7 @@ pub(crate) async fn live(
     let query = query.map(|Query(q)| q).unwrap_or_default();
     let task = parse_task(query.task.as_deref());
     let runs = parse_runs(query.runs.as_deref());
-    match load_view(&gui, &viewer, task, runs, None, None, false).await {
+    match load_view(&gui, &viewer.actor, task, runs, None, None, false).await {
         Ok(view) => render(&MonitoringLiveFragment { view }),
         Err(ServiceError::PermissionDenied { .. }) => StatusCode::FORBIDDEN.into_response(),
         Err(error) => {
@@ -399,12 +404,12 @@ pub(crate) async fn live(
 /// `POST /admin/monitoring/tasks/{task}/run`: marks a scheduled task due for the next tick.
 pub(crate) async fn run_task(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     task: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts, "gui:monitoring_run").await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts, "gui:monitoring_run").await {
         return failure.into_response();
     }
     let Ok(Path(task)) = task else {
@@ -437,7 +442,7 @@ pub(crate) async fn run_task(
         Err(ServiceError::Conflict(why)) => {
             match load_view(
                 &gui,
-                &viewer,
+                &viewer.actor,
                 selected_task.as_deref(),
                 runs,
                 None,
@@ -447,10 +452,8 @@ pub(crate) async fn run_task(
             .await
             {
                 Ok(view) => {
-                    let mut response = render(&MonitoringPage {
-                        layout: viewer.layout,
-                        view,
-                    });
+                    let layout = viewer.layout(&gui, &parts).await;
+                    let mut response = render(&MonitoringPage { layout, view });
                     *response.status_mut() = StatusCode::CONFLICT;
                     response
                 }

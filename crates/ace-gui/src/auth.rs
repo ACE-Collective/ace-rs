@@ -44,7 +44,8 @@ use serde::Deserialize;
 
 use crate::Gui;
 use crate::session::{
-    Failure, SignedIn, Viewer, layout_for, local_path, render, request_parts, see_other,
+    Failure, SignedIn, SignedInActor, Viewer, layout_for, local_path, render, request_parts,
+    see_other,
 };
 use crate::templates::{ChangePasswordPage, LoginPage};
 
@@ -181,7 +182,7 @@ pub(crate) async fn change_password_page(viewer: SignedIn) -> Response {
 /// cookie and goes to `/login`.
 pub(crate) async fn change_password(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     form: Result<Form<ChangePasswordForm>, FormRejection>,
 ) -> Response {
@@ -189,11 +190,9 @@ pub(crate) async fn change_password(
         return Failure::new(StatusCode::BAD_REQUEST, "The form wasn't complete.", &parts)
             .into_response();
     };
-    let refused = |status: StatusCode, problem: String| {
-        let mut response = render(&ChangePasswordPage::new(
-            viewer.layout.clone(),
-            Some(problem),
-        ));
+    let refused = async |status: StatusCode, problem: String| {
+        let layout = viewer.layout(&gui, &parts).await;
+        let mut response = render(&ChangePasswordPage::new(layout, Some(problem)));
         *response.status_mut() = status;
         response
     };
@@ -201,7 +200,8 @@ pub(crate) async fn change_password(
         return refused(
             StatusCode::BAD_REQUEST,
             "The new passwords don't match.".to_owned(),
-        );
+        )
+        .await;
     }
     match gui
         .service
@@ -216,14 +216,20 @@ pub(crate) async fn change_password(
             tracing::info!(actor = %viewer.actor, source = %source(&parts), "a GUI password change");
             see_other(CHANGED, Some(SessionCookie::new(gui.transport).clear()))
         }
-        Err(ServiceError::NotAuthenticated) => refused(
-            StatusCode::FORBIDDEN,
-            "Current password is incorrect.".to_owned(),
-        ),
-        Err(error @ ServiceError::WeakPassword) => refused(
-            StatusCode::BAD_REQUEST,
-            format!("The new password is refused: {error}."),
-        ),
+        Err(ServiceError::NotAuthenticated) => {
+            refused(
+                StatusCode::FORBIDDEN,
+                "Current password is incorrect.".to_owned(),
+            )
+            .await
+        }
+        Err(error @ ServiceError::WeakPassword) => {
+            refused(
+                StatusCode::BAD_REQUEST,
+                format!("The new password is refused: {error}."),
+            )
+            .await
+        }
         Err(error) => Failure::from_service(error, &parts).into_response(),
     }
 }

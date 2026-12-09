@@ -62,8 +62,8 @@
 
 use ace_service::filters::{self, FilterScreen};
 use ace_service::{
-    MAX_SAVED_FILTER_DESCRIPTION_CHARS, MAX_SAVED_FILTER_NAME_CHARS, NewSavedFilter, SavedFilter,
-    SavedFilterChange, ServiceError,
+    Actor, MAX_SAVED_FILTER_DESCRIPTION_CHARS, MAX_SAVED_FILTER_NAME_CHARS, NewSavedFilter,
+    SavedFilter, SavedFilterChange, ServiceError,
 };
 use askama::Template;
 use axum::body::Bytes;
@@ -75,7 +75,7 @@ use uuid::Uuid;
 
 use crate::Gui;
 use crate::list::{ListQuery, all, one, pairs};
-use crate::session::{Failure, SignedIn, local_path, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, local_path, render, see_other};
 use crate::templates::Layout;
 
 /// The manage page.
@@ -437,7 +437,7 @@ pub(crate) async fn manage_page(
 /// `POST /filters/saved`: saves the list's filters as a named filter.
 pub(crate) async fn save_filter(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
@@ -482,7 +482,7 @@ fn taken(name: &str) -> String {
 /// `POST /filters/saved/{id}/delete`.
 pub(crate) async fn delete_filter(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     Path(raw): Path<String>,
     body: Bytes,
@@ -505,22 +505,22 @@ pub(crate) async fn delete_filter(
 /// permission, and so does the read of the screen's filters.
 async fn own_filters(
     gui: &Gui,
-    viewer: &SignedIn,
+    actor: &Actor,
     id: Uuid,
 ) -> Result<(FilterScreen, Vec<SavedFilter>), ServiceError> {
-    let screen = match gui.service.saved_filter(&viewer.actor, id).await {
+    let screen = match gui.service.saved_filter(actor, id).await {
         Ok(filter) => filter.screen,
         Err(ServiceError::NotFound(_)) => FilterScreen::Alerts,
         Err(error) => return Err(error),
     };
-    let saved = gui.service.saved_filters(&viewer.actor, screen).await?;
+    let saved = gui.service.saved_filters(actor, screen).await?;
     Ok((screen, saved))
 }
 
 /// `POST /filters/saved/{id}/quick`: pins a saved filter as the last quick filter, or unpins it.
 pub(crate) async fn pin_filter(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     Path(raw): Path<String>,
     body: Bytes,
@@ -538,7 +538,7 @@ pub(crate) async fn pin_filter(
                 .into_response();
         }
     };
-    let (screen, saved) = match own_filters(&gui, &viewer, id).await {
+    let (screen, saved) = match own_filters(&gui, &viewer.actor, id).await {
         Ok(found) => found,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
@@ -582,7 +582,7 @@ pub fn moved(quick: &[Uuid], id: Uuid, up: bool) -> Result<Option<Vec<Uuid>>, &'
 /// `POST /filters/saved/{id}/move`: moves a quick filter a place up or down, ace3's arrows.
 pub(crate) async fn move_filter(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     Path(raw): Path<String>,
     body: Bytes,
@@ -600,7 +600,7 @@ pub(crate) async fn move_filter(
                 .into_response();
         }
     };
-    let (screen, saved) = match own_filters(&gui, &viewer, id).await {
+    let (screen, saved) = match own_filters(&gui, &viewer.actor, id).await {
         Ok(found) => found,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
@@ -660,12 +660,12 @@ fn edit_page(
 /// One of the user's saved filters, or the 404 for one that isn't theirs.
 async fn own_filter(
     gui: &Gui,
-    viewer: &SignedIn,
+    actor: &Actor,
     raw: &str,
     parts: &Parts,
 ) -> Result<SavedFilter, Failure> {
     let id = id_of(raw, parts)?;
-    match gui.service.saved_filter(&viewer.actor, id).await {
+    match gui.service.saved_filter(actor, id).await {
         Ok(filter) => Ok(filter),
         Err(ServiceError::NotFound(_)) => Err(no_filter(parts)),
         Err(error) => Err(Failure::from_service(error, parts)),
@@ -681,7 +681,7 @@ pub(crate) async fn edit_filter_page(
     RawQuery(query): RawQuery,
 ) -> Response {
     let query = pairs(query.as_deref().unwrap_or("").as_bytes());
-    match own_filter(&gui, &viewer, &raw, &parts).await {
+    match own_filter(&gui, &viewer.actor, &raw, &parts).await {
         Ok(filter) => {
             let back = back_of(&query, filter.screen);
             edit_page(viewer.layout, &filter, &back, None, None, StatusCode::OK)
@@ -694,13 +694,13 @@ pub(crate) async fn edit_filter_page(
 /// filter shows a count.
 pub(crate) async fn save_edit(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     Path(raw): Path<String>,
     body: Bytes,
 ) -> Response {
     let form = pairs(&body);
-    let filter = match own_filter(&gui, &viewer, &raw, &parts).await {
+    let filter = match own_filter(&gui, &viewer.actor, &raw, &parts).await {
         Ok(filter) => filter,
         Err(failure) => return failure.into_response(),
     };
@@ -737,8 +737,9 @@ pub(crate) async fn save_edit(
         Err(ServiceError::NotFound(_)) => return no_filter(&parts).into_response(),
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
+    let layout = viewer.layout(&gui, &parts).await;
     edit_page(
-        viewer.layout,
+        layout,
         &filter,
         &back,
         Some(draft),

@@ -28,7 +28,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::Gui;
-use crate::session::{Failure, SignedIn, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, see_other};
 
 /// One of a detection's verdict forms: the value it posts and its label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +214,7 @@ fn missing(parts: &Parts) -> Failure {
 /// (`Service::set_detection_verdict`), `inherit` clears it (`Service::clear_detection_verdict`).
 pub(crate) async fn set(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     Path((raw, detection)): Path<(String, String)>,
     form: Result<Form<VerdictForm>, FormRejection>,
@@ -259,7 +259,7 @@ pub(crate) async fn set(
 /// (`Service::confirm_detections`).
 pub(crate) async fn confirm(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     Path(raw): Path<String>,
 ) -> Response {

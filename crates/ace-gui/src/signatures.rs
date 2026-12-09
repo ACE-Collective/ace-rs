@@ -49,9 +49,9 @@
 //! links to the SVS guides (`help`, batch 9).
 
 use ace_service::{
-    MAX_QA_DOWNLOAD_FILES, QaMatch, QaMatchDetail, QaPurge, QaRuleDetail, QaRuleFilter, QaRulePage,
-    QaRuleSummary, QaRuleset, QaSort, QaStatus, QaVersion, SIGNATURE_DOWNLOAD, SIGNATURE_QA_PURGE,
-    SIGNATURE_READ, ServiceError,
+    Actor, MAX_QA_DOWNLOAD_FILES, QaMatch, QaMatchDetail, QaPurge, QaRuleDetail, QaRuleFilter,
+    QaRulePage, QaRuleSummary, QaRuleset, QaSort, QaStatus, QaVersion, SIGNATURE_DOWNLOAD,
+    SIGNATURE_QA_PURGE, SIGNATURE_READ, ServiceError,
 };
 use askama::Template;
 use axum::body::Bytes;
@@ -66,7 +66,7 @@ use crate::Gui;
 use crate::actions::encode;
 use crate::admin::Module;
 use crate::list::{all, one, pairs};
-use crate::session::{Failure, SignedIn, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::templates::Layout;
 
 /// A rule's kept files on one page, as ace3's `QA_MATCH_PAGE_SIZE`.
@@ -749,10 +749,10 @@ pub struct PurgedPage {
 
 /// Whether the viewer may enter the area, or the answer saying they may not.
 /// The area's check: `signature:read`, else 403.
-pub(crate) async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
+pub(crate) async fn enter(gui: &Gui, actor: &Actor, parts: &Parts) -> Result<(), Failure> {
     crate::session::require(
         gui,
-        &viewer.actor,
+        actor,
         &SIGNATURE_READ,
         "gui:signatures",
         "The signatures area needs signature:read. Ask an administrator.",
@@ -788,7 +788,7 @@ fn targets(form: &[(String, String)]) -> Result<(Vec<String>, Vec<i64>), String>
 
 /// `GET /signatures`: the hub.
 pub(crate) async fn hub(State(gui): State<Gui>, viewer: SignedIn, parts: Parts) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     render(&HubPage {
@@ -800,7 +800,7 @@ pub(crate) async fn hub(State(gui): State<Gui>, viewer: SignedIn, parts: Parts) 
 
 /// `GET /signatures/yara-qa`: the rules.
 pub(crate) async fn yara_qa(State(gui): State<Gui>, viewer: SignedIn, parts: Parts) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = match ListForm::parse(parts.uri.query().unwrap_or("")) {
@@ -827,7 +827,7 @@ pub(crate) async fn rule_page(
     parts: Parts,
     uuid: Result<Path<String>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(uuid) = uuid_of(uuid) else {
@@ -876,7 +876,7 @@ pub(crate) async fn match_page(
     parts: Parts,
     id: Result<Path<i64>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Ok(Path(id)) = id else {
@@ -901,11 +901,11 @@ pub(crate) async fn match_page(
 /// API's download of them, which checks `signature:download` and writes the audit row.
 pub(crate) async fn download_selected(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     uuid: Result<Path<String>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(uuid) = uuid_of(uuid) else {
@@ -1013,7 +1013,7 @@ pub(crate) async fn confirm_purge(
     parts: Parts,
     uuid: Result<Path<String>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(uuid) = uuid_of(uuid) else {
@@ -1061,7 +1061,7 @@ pub(crate) async fn purge(
     uuid: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(uuid) = uuid_of(uuid) else {

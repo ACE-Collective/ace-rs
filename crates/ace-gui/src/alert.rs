@@ -144,7 +144,7 @@ use crate::actions::{ActionLink, ObservableActions};
 use crate::analysis::summary::{DrawnSummary, Summaries, SummaryInput};
 use crate::analysis::{DrawnView, Views};
 use crate::places::{Place, Places};
-use crate::session::{Failure, SignedIn, render};
+use crate::session::{Failure, SignedIn, SignedInActor, render};
 use crate::templates::Layout;
 use crate::verdicts::VerdictsView;
 
@@ -2438,7 +2438,7 @@ fn patch_elements(html: &str, version: Option<&str>) -> Event {
 /// `GET /alerts/{id}/live`.
 pub(crate) async fn live(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     Path(raw): Path<String>,
 ) -> Response {

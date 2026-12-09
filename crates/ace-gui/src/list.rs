@@ -133,7 +133,7 @@ use std::collections::HashMap;
 use ace_service::Dispositions;
 use ace_service::filters::{self, FilterKind, FilterScreen};
 use ace_service::{
-    AlertPage, AlertQuery, AlertSort, AlertSummary, AnalysisState, FilterEntry, FilterValue,
+    Actor, AlertPage, AlertQuery, AlertSort, AlertSummary, AnalysisState, FilterEntry, FilterValue,
     MANAGE_COLUMNS, ManageColumn, ManageColumnsPreference, OwnerChoice, OwnershipCheck,
     PreferenceValue, SavedFilter, ServiceError, SkippedAlert, UserId, describe_skipped,
 };
@@ -148,7 +148,7 @@ use chrono_tz::Tz;
 use uuid::Uuid;
 
 use crate::Gui;
-use crate::session::{Failure, SignedIn, holds, local_path, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, holds, local_path, render, see_other};
 use crate::templates::Layout;
 
 /// A page's alerts when the URL doesn't say, ace3's `page_size`.
@@ -1232,8 +1232,8 @@ pub struct OwnedPage {
 }
 
 /// The viewer's timezone, UTC when it can't be read.
-pub(crate) async fn viewer_tz(gui: &Gui, viewer: &SignedIn) -> Tz {
-    match gui.service.own_account(&viewer.actor).await {
+pub(crate) async fn viewer_tz(gui: &Gui, actor: &Actor) -> Tz {
+    match gui.service.own_account(actor).await {
         Ok(user) => user.timezone.parse().unwrap_or(Tz::UTC),
         Err(_) => Tz::UTC,
     }
@@ -1244,8 +1244,7 @@ pub(crate) async fn viewer_tz(gui: &Gui, viewer: &SignedIn) -> Tz {
 /// only reads: a URL's state holds for that view, and only the panel's own controls store one
 /// ([`set_commonalities`]), so a link from elsewhere can't change what an analyst's next visit starts
 /// with. A preference that can't be read is logged and the default applies.
-pub(crate) async fn with_panel_preference(gui: &Gui, viewer: &SignedIn, query: &mut ListQuery) {
-    let actor = &viewer.actor;
+pub(crate) async fn with_panel_preference(gui: &Gui, actor: &Actor, query: &mut ListQuery) {
     let saved = gui
         .service
         .commonalities_preference(actor)
@@ -1275,7 +1274,7 @@ fn list_url(next: &str) -> bool {
 /// logged and holds for the URL alone.
 pub(crate) async fn set_commonalities(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
@@ -1341,8 +1340,8 @@ pub(crate) async fn page(
         return see_other(&parsed.query.at("/"), None);
     }
     let mut query = parsed.query;
-    with_panel_preference(&gui, &viewer, &mut query).await;
-    let tz = viewer_tz(&gui, &viewer).await;
+    with_panel_preference(&gui, &viewer.actor, &mut query).await;
+    let tz = viewer_tz(&gui, &viewer.actor).await;
     let actor = &viewer.actor;
     let listed = gui
         .service
@@ -1423,7 +1422,7 @@ pub(crate) async fn page(
 /// `GET /alerts/list`: the list's fragment, for the page's refresh.
 pub(crate) async fn refresh(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     RawQuery(raw): RawQuery,
 ) -> Response {
     let Some(_place) = gui.refreshes.admit(&viewer.actor) else {
@@ -1435,8 +1434,8 @@ pub(crate) async fn refresh(
         Ok(parsed) if parsed.error.is_none() && !parsed.added => parsed.query,
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
-    with_panel_preference(&gui, &viewer, &mut query).await;
-    let tz = viewer_tz(&gui, &viewer).await;
+    with_panel_preference(&gui, &viewer.actor, &mut query).await;
+    let tz = viewer_tz(&gui, &viewer.actor).await;
     let actor = &viewer.actor;
     let listed = gui
         .service
@@ -1586,7 +1585,7 @@ pub(crate) async fn bulk_disposition(
 /// alerts it names from their owners.
 pub(crate) async fn bulk_owner(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
@@ -1658,8 +1657,9 @@ pub(crate) async fn bulk_owner(
         // nothing was left alone: back where it came from, as ace3 refreshes its list
         return see_other(&next, None);
     };
+    let layout = viewer.layout(&gui, &parts).await;
     render(&OwnedPage {
-        layout: viewer.layout,
+        layout,
         heading,
         message: changed
             .message
@@ -1676,7 +1676,7 @@ pub(crate) async fn bulk_owner(
 /// `manage_columns` preference as ace3's chooser writes it.
 pub(crate) async fn set_columns(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {

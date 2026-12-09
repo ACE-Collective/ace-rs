@@ -24,7 +24,7 @@
 //! commands takes a run; its script's history "Load more", which is the Next link. Nothing else in ace3's
 //! page is left out.
 
-use ace_service::{ADMIN_READ, CommandDetail, CommandRun, CommandState, ServiceError};
+use ace_service::{ADMIN_READ, Actor, CommandDetail, CommandRun, CommandState, ServiceError};
 use askama::Template;
 use axum::body::Bytes;
 use axum::extract::rejection::{PathRejection, QueryRejection};
@@ -36,7 +36,7 @@ use serde::Deserialize;
 
 use crate::Gui;
 use crate::list::{one, pairs};
-use crate::session::{Failure, SignedIn, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::templates::Layout;
 
 /// How often an open run's page reads its output again, as ace3's 1.5-second poll, rounded up.
@@ -178,10 +178,10 @@ pub fn console_view(page: &ace_service::CommandPage, later: bool) -> ConsoleView
     }
 }
 
-async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
+async fn enter(gui: &Gui, actor: &Actor, parts: &Parts) -> Result<(), Failure> {
     crate::session::require(
         gui,
-        &viewer.actor,
+        actor,
         &ADMIN_READ,
         "gui:cli",
         "The administration area needs admin:read. Ask an administrator.",
@@ -228,7 +228,7 @@ pub(crate) async fn console(
     parts: Parts,
     query: Result<Query<ConsoleQuery>, QueryRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Ok(Query(query)) = query else {
@@ -245,11 +245,11 @@ pub(crate) async fn console(
 /// `POST /admin/cli`: starts a command.
 pub(crate) async fn start(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = pairs(&body);
@@ -278,6 +278,7 @@ pub(crate) async fn start(
         Ok(detail) => see_other(&format!("/admin/cli/{}", detail.run.id), None),
         Err(ServiceError::InvalidRequest(why)) => {
             let problem = format!("Nothing ran: {why}.");
+            let viewer = viewer.into_signed_in(&gui, &parts).await;
             console_with(
                 &gui,
                 viewer,
@@ -312,7 +313,7 @@ pub(crate) async fn run_page(
     parts: Parts,
     id: Result<Path<i64>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = id_of(id) else {
@@ -331,7 +332,7 @@ pub(crate) async fn run_page(
 /// `GET /admin/cli/{id}/output`: the run's fragment, for its page's poll.
 pub(crate) async fn output(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<i64>, PathRejection>,
 ) -> Response {
@@ -367,11 +368,11 @@ pub(crate) async fn output(
 /// `POST /admin/cli/{id}/cancel`.
 pub(crate) async fn cancel(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<i64>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = id_of(id) else {
@@ -381,8 +382,9 @@ pub(crate) async fn cancel(
         Ok(_) => see_other(&format!("/admin/cli/{id}"), None),
         Err(ServiceError::Conflict(why)) => match gui.service.command(&viewer.actor, id).await {
             Ok(detail) => {
+                let layout = viewer.layout(&gui, &parts).await;
                 let mut response = render(&RunPage {
-                    layout: viewer.layout,
+                    layout,
                     run: run_view(&detail),
                     problem: Some(format!("Nothing was cancelled: {why}.")),
                 });

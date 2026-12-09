@@ -111,13 +111,13 @@
 //! offers every user (`Service::event_choices`).
 
 use ace_service::{
-    ALERT_WRITE, AddedToEvent, AnalysisState, CLOSED_EVENTS_PAGE, CLOSED_STATUS, CampaignChoice,
-    Dispositions, EVENT_READ, EVENT_WRITE, Event, EventChoice, EventChoices, EventEdit,
-    EventEditChoices, EventFilters, EventListPage, EventOwner, EventOwnerFilter, EventQuery,
-    EventRef, EventSort, EventTimes, EventValue, MAX_CATALOG_NAME_CHARS, MAX_EDIT_MALWARE,
-    MAX_EVENT_COMMENT_CHARS, MAX_EVENT_NAME_CHARS, MAX_EVENT_TAG_CHARS, MAX_EVENT_TAGS,
-    MAX_EVENTS_PAGE, MAX_EXPORT_EVENTS, MalwareChoice, NewEvent, OPEN, PermissionName,
-    ServiceError, UserId,
+    ALERT_WRITE, Actor, AddedToEvent, AnalysisState, CLOSED_EVENTS_PAGE, CLOSED_STATUS,
+    CampaignChoice, Dispositions, EVENT_READ, EVENT_WRITE, Event, EventChoice, EventChoices,
+    EventEdit, EventEditChoices, EventFilters, EventListPage, EventOwner, EventOwnerFilter,
+    EventQuery, EventRef, EventSort, EventTimes, EventValue, MAX_CATALOG_NAME_CHARS,
+    MAX_EDIT_MALWARE, MAX_EVENT_COMMENT_CHARS, MAX_EVENT_NAME_CHARS, MAX_EVENT_TAG_CHARS,
+    MAX_EVENT_TAGS, MAX_EVENTS_PAGE, MAX_EXPORT_EVENTS, MalwareChoice, NewEvent, OPEN,
+    PermissionName, ServiceError, UserId,
 };
 use askama::Template;
 use axum::body::Bytes;
@@ -131,7 +131,7 @@ use uuid::Uuid;
 
 use crate::Gui;
 use crate::list::{MAX_BULK, MAX_BULK_FORM_BYTES, all, one, pairs};
-use crate::session::{Failure, SignedIn, holds, local_path, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, holds, local_path, render, see_other};
 use crate::templates::Layout;
 
 /// The largest add form: `MAX_BULK` ids, and a comment of `MAX_EVENT_COMMENT_CHARS` characters of up to
@@ -351,7 +351,7 @@ pub(crate) async fn add_page(
             Err(_) => return bad_request("closed_after is an event's id.", &parts),
         },
     };
-    if let Err(refused) = may(&gui, &viewer, &EVENT_WRITE, &parts).await {
+    if let Err(refused) = may(&gui, &viewer.actor, &EVENT_WRITE, &parts).await {
         return refused.into_response();
     }
     let next = next_of(&query);
@@ -1114,12 +1114,12 @@ pub struct ClosePage {
 /// Refuses a viewer without `permission` before anything is read.
 async fn may(
     gui: &Gui,
-    viewer: &SignedIn,
+    actor: &Actor,
     permission: &PermissionName,
     parts: &Parts,
 ) -> Result<(), Failure> {
     gui.service
-        .require(&viewer.actor, permission, "gui:events")
+        .require(actor, permission, "gui:events")
         .await
         .map_err(|error| Failure::from_service(error, parts))
 }
@@ -1183,11 +1183,11 @@ pub(crate) async fn list_page(
 /// which takes the session and checks `event:read` again.
 pub(crate) async fn export(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     RawQuery(raw): RawQuery,
 ) -> Response {
-    if let Err(refused) = may(&gui, &viewer, &EVENT_READ, &parts).await {
+    if let Err(refused) = may(&gui, &viewer.actor, &EVENT_READ, &parts).await {
         return refused.into_response();
     }
     let form = pairs(raw.as_deref().unwrap_or("").as_bytes());
@@ -1224,7 +1224,7 @@ pub(crate) async fn export(
 /// The event a path names, read under `event:read`.
 async fn event_of(
     gui: &Gui,
-    viewer: &SignedIn,
+    actor: &Actor,
     event: &Result<Path<String>, PathRejection>,
     parts: &Parts,
 ) -> Result<Event, Failure> {
@@ -1237,7 +1237,7 @@ async fn event_of(
     };
     let event = EventRef::parse(event).map_err(|error| Failure::from_service(error, parts))?;
     gui.service
-        .event(&viewer.actor, event)
+        .event(actor, event)
         .await
         .map_err(|error| Failure::from_service(error, parts))
 }
@@ -1249,7 +1249,7 @@ pub(crate) async fn event_page(
     parts: Parts,
     event: Result<Path<String>, PathRejection>,
 ) -> Response {
-    let event = match event_of(&gui, &viewer, &event, &parts).await {
+    let event = match event_of(&gui, &viewer.actor, &event, &parts).await {
         Ok(event) => event,
         Err(failure) => return failure.into_response(),
     };
@@ -1304,10 +1304,10 @@ pub(crate) async fn confirm_close(
     parts: Parts,
     event: Result<Path<String>, PathRejection>,
 ) -> Response {
-    if let Err(refused) = may(&gui, &viewer, &EVENT_WRITE, &parts).await {
+    if let Err(refused) = may(&gui, &viewer.actor, &EVENT_WRITE, &parts).await {
         return refused.into_response();
     }
-    match event_of(&gui, &viewer, &event, &parts).await {
+    match event_of(&gui, &viewer.actor, &event, &parts).await {
         Ok(event) => render(&ClosePage {
             layout: viewer.layout,
             view: close_view(&event),
@@ -1321,7 +1321,7 @@ pub(crate) async fn confirm_close(
 /// Closing a closed event changes nothing. The answer goes back to the event's page, as ace3's reloads it.
 pub(crate) async fn close(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     event: Result<Path<String>, PathRejection>,
 ) -> Response {
@@ -1777,7 +1777,7 @@ async fn edit_response(
     form: Option<EditForm>,
     error: Option<(StatusCode, String)>,
 ) -> Response {
-    let event = match event_of(gui, &viewer, event, parts).await {
+    let event = match event_of(gui, &viewer.actor, event, parts).await {
         Ok(event) => event,
         Err(failure) => return failure.into_response(),
     };
@@ -1805,7 +1805,7 @@ pub(crate) async fn edit_page(
     parts: Parts,
     event: Result<Path<String>, PathRejection>,
 ) -> Response {
-    if let Err(refused) = may(&gui, &viewer, &EVENT_WRITE, &parts).await {
+    if let Err(refused) = may(&gui, &viewer.actor, &EVENT_WRITE, &parts).await {
         return refused.into_response();
     }
     edit_response(&gui, viewer, &parts, &event, None, None).await
@@ -1817,7 +1817,7 @@ pub(crate) async fn edit_page(
 /// what was typed and why; a conflict says to open the edit again.
 pub(crate) async fn save_edit(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     event: Result<Path<String>, PathRejection>,
     body: Bytes,
@@ -1828,12 +1828,13 @@ pub(crate) async fn save_edit(
         Err(why) => return bad_request(why, &parts),
     };
     if one(&form, "action") == Some("more") {
-        if let Err(refused) = may(&gui, &viewer, &EVENT_WRITE, &parts).await {
+        if let Err(refused) = may(&gui, &viewer.actor, &EVENT_WRITE, &parts).await {
             return refused.into_response();
         }
         if edit_form.malware.len() <= MAX_EDIT_MALWARE {
             edit_form.malware.push(MalwareRow::blank());
         }
+        let viewer = viewer.into_signed_in(&gui, &parts).await;
         return edit_response(&gui, viewer, &parts, &event, Some(edit_form), None).await;
     }
     let Ok(Path(raw)) = &event else {
@@ -1846,10 +1847,11 @@ pub(crate) async fn save_edit(
     let edit = match edit_form.edit() {
         Ok(edit) => edit,
         Err(why) => {
-            if let Err(refused) = may(&gui, &viewer, &EVENT_WRITE, &parts).await {
+            if let Err(refused) = may(&gui, &viewer.actor, &EVENT_WRITE, &parts).await {
                 return refused.into_response();
             }
             let error = Some((StatusCode::BAD_REQUEST, why));
+            let viewer = viewer.into_signed_in(&gui, &parts).await;
             return edit_response(&gui, viewer, &parts, &event, Some(edit_form), error).await;
         }
     };
@@ -1866,6 +1868,7 @@ pub(crate) async fn save_edit(
         ) => {
             let failure = Failure::from_service(error, &parts);
             let error = Some((failure.status(), failure.message().to_owned()));
+            let viewer = viewer.into_signed_in(&gui, &parts).await;
             edit_response(&gui, viewer, &parts, &event, Some(edit_form), error).await
         }
         Err(error) => Failure::from_service(error, &parts).into_response(),
@@ -1893,7 +1896,7 @@ fn ticked_alerts(form: &[(String, String)]) -> Result<Vec<Uuid>, String> {
 /// through `Service::remove_alerts`, back to the event's alerts as ace3 goes back to its page.
 pub(crate) async fn remove_alerts(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     event: Result<Path<String>, PathRejection>,
     body: Bytes,
@@ -1939,7 +1942,7 @@ fn tags_of(form: &[(String, String)]) -> Result<Vec<String>, String> {
 /// through `Service::add_event_tags`, back to the event's page.
 pub(crate) async fn add_tags(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     event: Result<Path<String>, PathRejection>,
     body: Bytes,
