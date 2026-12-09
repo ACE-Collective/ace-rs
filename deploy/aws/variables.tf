@@ -574,20 +574,20 @@ variable "scheduler_schedule_expression" {
 
 variable "scheduler_memory_mb" {
   type        = number
-  default     = 512
-  description = "Memory (MiB) for the scheduler tick Lambda."
+  default     = 1024
+  description = "Memory (MiB) for the scheduler tick Lambda (1024 MiB gives NRD list refreshes RAM and CPU headroom)."
 }
 
 variable "scheduler_timeout_seconds" {
   type        = number
-  default     = 300
-  description = "Timeout (seconds) for the scheduler tick Lambda."
+  default     = 900
+  description = "Timeout (seconds) for the scheduler tick Lambda (up to 900s for initial cold bulk loads such as NRD)."
 }
 
 variable "scheduler_reserved_concurrency" {
   type        = number
-  default     = 1
-  description = "Reserved concurrency cap for the scheduler tick Lambda (1 prevents overlapping ticks)."
+  default     = 3
+  description = "Reserved concurrency cap for the scheduler tick Lambda (allows fast 1-minute ticks to run alongside long tasks; Postgres row locks prevent duplicate runs)."
 }
 
 variable "scheduler_extra_env" {
