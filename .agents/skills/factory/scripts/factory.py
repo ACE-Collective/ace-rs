@@ -1,0 +1,1581 @@
+#!/usr/bin/env python3
+"""Mechanical state, worktree, git, GitHub and Azure DevOps operations for /factory in ace-rs.
+
+Runs on the host with python3 (standard library only), where gh, az and docker are logged in.
+Every command prints JSON and exits 0 on success, 1 on refusal or error.
+
+    factory.py doctor                               check tools, containers, site workspaces, denylists, labels
+    factory.py labels                               create the factory:* labels in ace-rs if missing
+    factory.py ready                                list open tickets labeled factory:ready
+    factory.py ticket TICKET                        read one ticket (N for GitHub, ado:N for Azure DevOps)
+    factory.py state TICKET                         what to run next for TICKET, from live tracker state
+    factory.py claim TICKET                         move TICKET to factory:in-progress and assign to me
+    factory.py release TICKET --to STATE [--body-file F] [--repo NAME]
+                                                    move TICKET to needs-info, needs-human or ready
+    factory.py worktree TICKET [--slug S] [--repo NAME ...] [--internal NAME ...]
+                                                    create or reuse worktree(s) and print dev_exec commands
+    factory.py worktree-remove TICKET               remove TICKET's worktree(s) if clean and pushed
+    factory.py base-check TICKET [--repo NAME]      whether the base branch moved under the patch
+    factory.py checks TICKET --repo NAME            run a site workspace's configured checks in its dev container
+    factory.py push TICKET [--repo NAME]            check public text (for ace-rs) and force-with-lease push
+    factory.py pr-create TICKET --title T --body-file F [--repo NAME]
+                                                    open a draft PR (public-text checked for ace-rs)
+    factory.py pr-body TICKET --body-file F [--repo NAME]
+                                                    replace a draft PR's body
+    factory.py pr-labels TICKET [--repo NAME] [--add L ...] [--remove L ...]
+                                                    list or update a PR's labels (never factory:*)
+    factory.py comment TICKET --kind K (--repo NAME | --on-ticket) --body-file F
+                                                    post a marked comment (reply, question, stop, note)
+    factory.py comments TICKET [--repo NAME]        list human comments since the last factory reply
+    factory.py post-review TICKET --bundle DIR [--repo NAME]
+                                                    post an /ace-review round's report + marker on its PR
+    factory.py backlog TICKET --bundle DIR [--repo NAME]
+                                                    list pre-existing findings and new design flaws + similar issues
+    factory.py file-backlog TICKET --bundle DIR [--repo NAME]
+                                                    file or record each backlog candidate from $B/backlog.json
+    factory.py promote TICKET                       mark all open draft PRs ready for review
+    factory.py issue-create --title T --body-file F [--label L ...]
+                                                    file an ace-rs GitHub issue after public-text checking
+    factory.py retro-data [--since ISO] [--mark]    merged ace-rs factory PRs since the last retro
+    factory.py handoff FILE                         validate a task's handoff JSON against live state
+"""
+
+import argparse
+import fnmatch
+import html
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import public_text
+
+REVIEW_SCRIPTS = os.path.normpath(os.path.join(HERE, "..", "..", "ace-review", "scripts"))
+sys.path.insert(0, REVIEW_SCRIPTS)
+import findings
+
+CORE = "ace-rs"
+CONFIG = os.path.join(".factory", "config.toml")
+TIMEOUT = 120
+CHECK_TIMEOUT = 1800
+MAX_ROUNDS = 4
+ADO_API = "7.1"
+ADO_DESCRIPTION_LIMIT = 4000
+ADO_CLOSED_STATES = ("Closed", "Done", "Removed", "Resolved")
+
+READY = "factory:ready"
+IN_PROGRESS = "factory:in-progress"
+NEEDS_INFO = "factory:needs-info"
+NEEDS_HUMAN = "factory:needs-human"
+
+LABELS = {
+    READY: ("0e8a16", "Ticket is ready for /factory to build"),
+    IN_PROGRESS: ("1d76db", "/factory is actively working this ticket"),
+    NEEDS_INFO: ("fbca04", "/factory asked a question on the ticket and is waiting for an answer"),
+    NEEDS_HUMAN: ("d93f0b", "/factory stopped and needs a human decision"),
+}
+STOP_LABELS = {"needs-info": NEEDS_INFO, "needs-human": NEEDS_HUMAN, "ready": READY}
+TASKS = ("implement", "review", "rework", "promote", "retro")
+NEXT_STATES = ("implement", "review", "rework", "promote", "done", "needs-info", "needs-human", "blocked", "not-ready")
+VERDICTS = ("ship", "fix-first", "rework")
+KINDS = ("review", "reply", "question", "stop", "note")
+
+FLAW_LABEL = "design flaw"
+DIMENSION_LABELS = {"logging": "logging", "performance": "performance", "tests": "tests"}
+BACKLOG_TAG = "factory:backlog"
+SIMILAR_LIMIT = 15
+
+MARKER_RE = re.compile(r"<!--\s*factory:(\w+)\s+(\{.*?\})\s*-->", re.DOTALL)
+
+
+class FactoryError(RuntimeError):
+    """A refusal or command failure that prints as clean JSON."""
+
+
+# ---------------------------------------------------------------- subprocess helpers
+
+def run(cmd: list[str], cwd: str | None = None, stdin: str | None = None,
+        check: bool = True, timeout: int = TIMEOUT) -> str:
+    try:
+        result = subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True, text=True,
+                                errors="replace", timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise FactoryError(f"{cmd[0]} failed: {e}") from e
+    if check and result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise FactoryError(f"{' '.join(cmd[:4])} failed (exit {result.returncode}): {detail}")
+    return result.stdout
+
+
+def git(repo: str, *args: str, check: bool = True) -> str:
+    return run(["git", "-C", repo, *args], check=check)
+
+
+def gh(cwd: str, *args: str, stdin: str | None = None) -> str:
+    return run(["gh", *args], cwd=cwd, stdin=stdin)
+
+
+def az(*args: str):
+    out = run(["az", *args, "--output", "json"])
+    return json.loads(out) if out.strip() else None
+
+
+def read_body(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as fp:
+            return fp.read().strip()
+    except OSError as e:
+        raise FactoryError(f"cannot read {path}: {e}") from e
+
+
+def marker(kind: str, data: dict) -> str:
+    return f"<!-- factory:{kind} {json.dumps(data, sort_keys=True, separators=(',', ':'))} -->"
+
+
+def parse_marker(body: str) -> tuple[str | None, dict]:
+    matches = list(MARKER_RE.finditer(body or ""))
+    if not matches:
+        return None, {}
+    kind, raw = matches[-1].group(1), matches[-1].group(2)
+    try:
+        return kind, json.loads(raw)
+    except json.JSONDecodeError:
+        return None, {}
+
+
+# ---------------------------------------------------------------- repos and context
+
+def main_checkout() -> str:
+    here = os.path.dirname(os.path.abspath(__file__))
+    common = git(here, "rev-parse", "--git-common-dir").strip()
+    common = common if os.path.isabs(common) else os.path.normpath(os.path.join(here, common))
+    if os.path.basename(common) == ".git":
+        return os.path.dirname(common)
+    return git(here, "rev-parse", "--show-toplevel").strip()
+
+
+def github_slug(repo: str) -> str:
+    url = git(repo, "remote", "get-url", "origin").strip()
+    match = re.search(r"github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?$", url)
+    if not match:
+        raise FactoryError(f"origin of {repo} is not a GitHub URL: {url}")
+    return match.group(1)
+
+
+def base_branch(repo: str) -> str:
+    ref = git(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", check=False).strip()
+    if ref.startswith("refs/remotes/origin/"):
+        return ref.removeprefix("refs/remotes/origin/")
+    for candidate in ("main", "master"):
+        if git(repo, "rev-parse", "--verify", "--quiet", f"origin/{candidate}", check=False).strip():
+            return candidate
+    return "main"
+
+
+def load_site_config(repo_path: str) -> dict | None:
+    path = os.path.join(repo_path, CONFIG)
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "rb") as fp:
+            return tomllib.load(fp)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise FactoryError(f"cannot read {path}: {e}") from e
+
+
+def discover_repos(main: str) -> dict[str, dict]:
+    repos: dict[str, dict] = {
+        CORE: {
+            "name": CORE,
+            "path": main,
+            "public": True,
+            "host": "github",
+            "slug": github_slug(main),
+            "config": {},
+        }
+    }
+    for name, path in sorted(public_text.site_repos(main).items()):
+        cfg = load_site_config(path)
+        if cfg is None:
+            continue
+        host = "azure-devops" if "azure_devops" in cfg else "git"
+        repos[name] = {
+            "name": name,
+            "path": path,
+            "public": False,
+            "host": host,
+            "config": cfg,
+        }
+    return repos
+
+
+def ado_args(repo: dict) -> list[str]:
+    org = repo["config"]["azure_devops"]["organization"]
+    return ["--organization", org]
+
+
+def ado_repo_for_ticket(repos: dict[str, dict]) -> dict:
+    for repo in repos.values():
+        if repo["host"] == "azure-devops":
+            return repo
+    raise FactoryError("no site workspace with [azure_devops] in .factory/config.toml is listed in .site-workspaces")
+
+
+def ado_me(repo: dict) -> str:
+    # Azure CLI user or PAT identity
+    try:
+        account = az("account", "show")
+        if account and account.get("user", {}).get("name"):
+            return account["user"]["name"]
+    except FactoryError:
+        pass
+    profile = az("devops", "invoke", *ado_args(repo), "--area", "Location", "--resource", "connectionData",
+                 "--api-version", ADO_API)
+    user = (profile or {}).get("authenticatedUser", {})
+    return user.get("providerDisplayName") or user.get("properties", {}).get("Account", {}).get("$value") or "me"
+
+
+def gh_me(main: str) -> str:
+    return gh(main, "api", "user", "--jq", ".login").strip()
+
+
+def compose_file(repo_path: str) -> str | None:
+    for name in ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"):
+        path = os.path.join(repo_path, name)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def has_dev_service(repo_path: str) -> bool:
+    path = compose_file(repo_path)
+    if not path:
+        return False
+    with open(path, encoding="utf-8", errors="replace") as fp:
+        return re.search(r"(?m)^  dev:\s*$", fp.read()) is not None
+
+
+def dev_running(repo_path: str) -> bool:
+    if not has_dev_service(repo_path):
+        return False
+    result = subprocess.run(["docker", "compose", "exec", "-T", "dev", "true"],
+                            cwd=repo_path, capture_output=True, text=True, timeout=30)
+    return result.returncode == 0
+
+
+def dev_container_mounts(repo_path: str) -> list[tuple[str, str]] | None:
+    """(host_source, container_dest) bind mounts of repo_path's running dev container, or None."""
+    if not has_dev_service(repo_path):
+        return None
+    cid = run(["docker", "compose", "ps", "-q", "dev"], cwd=repo_path, check=False).strip()
+    if not cid:
+        return None
+    info = json.loads(run(["docker", "inspect", cid]))
+    mounts = []
+    for m in info[0].get("Mounts", []):
+        if m.get("Type") == "bind" and m.get("Source") and m.get("Destination"):
+            mounts.append((os.path.realpath(m["Source"]), m["Destination"]))
+    return mounts
+
+
+def in_container(host_path: str, mounts: list[tuple[str, str]]) -> str | None:
+    real = os.path.realpath(host_path)
+    best: tuple[int, str] | None = None
+    for src, dst in mounts:
+        if real == src:
+            cand = (len(src), dst)
+        elif real.startswith(src + os.sep):
+            rel = os.path.relpath(real, src).replace(os.sep, "/")
+            cand = (len(src), dst.rstrip("/") + "/" + rel)
+        else:
+            continue
+        if best is None or cand[0] > best[0]:
+            best = cand
+    return best[1] if best else None
+
+
+def dev_exec_for(repo_main: str, worktree_path: str) -> tuple[str | None, str | None]:
+    """Return (container_path, dev_exec_prefix) for running commands in worktree_path via repo_main's dev container."""
+    cf = compose_file(repo_main)
+    if not cf or not has_dev_service(repo_main):
+        return None, None
+    mounts = dev_container_mounts(repo_main)
+    cpath = in_container(worktree_path, mounts) if mounts else None
+    if not cpath:
+        # Predict /workspace/<rel> when worktree lives under repo_main (e.g. .claude/worktrees/...)
+        real_main = os.path.realpath(repo_main)
+        real_wt = os.path.realpath(worktree_path)
+        if real_wt.startswith(real_main + os.sep):
+            rel = os.path.relpath(real_wt, real_main).replace(os.sep, "/")
+            cpath = f"/workspace/{rel}"
+    if not cpath:
+        return None, None
+    prefix = (f"docker compose -f {shlex.quote(cf)} exec -T -e CI=true "
+              f"-e CARGO_TARGET_DIR=/workspace/target -w {shlex.quote(cpath)} dev")
+    return cpath, prefix
+
+
+def worktree_root(repo_main: str) -> tuple[str, str]:
+    """Where factory worktrees for repo_main live. Defaults to <repo>/.claude/worktrees, which
+    is gitignored and mounted inside the repo's dev container at /workspace/.claude/worktrees."""
+    env = os.environ.get("ACE_RS_FACTORY_WORKTREES")
+    if env:
+        return os.path.abspath(env), "ACE_RS_FACTORY_WORKTREES"
+    return os.path.join(repo_main, ".claude", "worktrees"), "default (.claude/worktrees, mounted in dev)"
+
+
+def parse_ticket(ref: str) -> dict:
+    raw = str(ref).strip()
+    if m := re.fullmatch(r"#?(\d+)", raw):
+        num = int(m.group(1))
+        return {"kind": "github", "id": num, "ref": str(num), "prefix": f"factory/{num}-"}
+    if m := re.fullmatch(r"ado:(\d+)", raw, re.IGNORECASE):
+        num = int(m.group(1))
+        return {"kind": "ado", "id": num, "ref": f"ado:{num}", "prefix": f"factory/ado-{num}-"}
+    raise FactoryError(f"ticket must be <number> (GitHub) or ado:<number> (Azure DevOps), got {ref!r}")
+
+
+def worktree_name(ticket: dict, repo_name: str = CORE) -> str:
+    base = f"factory-{ticket['id']}" if ticket["kind"] == "github" else f"factory-ado-{ticket['id']}"
+    if os.environ.get("ACE_RS_FACTORY_WORKTREES"):
+        return f"{repo_name}-{base}"
+    return base
+
+
+def slugify(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return s[:40].strip("-") or "change"
+
+
+class Context:
+    def __init__(self) -> None:
+        self.main = main_checkout()
+        self.repos = discover_repos(self.main)
+        self.slug = self.repos[CORE]["slug"]
+
+    def read(self, ref: str) -> dict:
+        return read_ticket(self, ref)
+
+    def state(self, ref: str) -> dict:
+        return ticket_state(self, ref)
+
+
+# ---------------------------------------------------------------- public text guard
+
+def required_denylists(ctx: Context) -> list[str]:
+    """Every site workspace listed in .site-workspaces must have a valid denylist before public writes."""
+    return sorted(public_text.site_repos(ctx.main))
+
+
+def publish_text(ctx: Context, repo: dict, text: str) -> None:
+    if not repo["public"]:
+        return
+    terms = public_text.load_terms(ctx.main, required_denylists(ctx))
+    hits = public_text.scan(terms, text, "body")
+    if hits:
+        raise FactoryError("public-text check refused this text: " + public_text.format_hits(hits))
+
+
+def check_public_range(main: str, repo_path: str, rev_range: str, branch: str, required: list[str]) -> None:
+    terms = public_text.load_terms(main, required)
+    hits = public_text.scan_range(terms, repo_path, rev_range, branch)
+    if hits:
+        raise FactoryError("public-text check refused this branch: " + public_text.format_hits(hits))
+
+
+# ---------------------------------------------------------------- reading tickets and comments
+
+def classify(comments: list[dict]) -> list[dict]:
+    out = []
+    for c in comments:
+        kind, data = parse_marker(c.get("body", ""))
+        role = "factory" if kind in KINDS else "human"
+        out.append({**c, "role": role, "kind": kind, "data": data})
+    return out
+
+
+def gh_comments(main: str, slug: str, number: int, include_pr: bool = False) -> list[dict]:
+    issue_comments = json.loads(gh(main, "api", f"repos/{slug}/issues/{number}/comments", "--paginate") or "[]")
+    items = [{
+        "id": c["id"],
+        "author": (c.get("user") or {}).get("login", ""),
+        "at": c.get("created_at", ""),
+        "url": c.get("html_url", ""),
+        "body": c.get("body", ""),
+    } for c in issue_comments]
+    if include_pr:
+        review_comments = json.loads(gh(main, "api", f"repos/{slug}/pulls/{number}/comments", "--paginate") or "[]")
+        for c in review_comments:
+            items.append({
+                "id": c["id"],
+                "author": (c.get("user") or {}).get("login", ""),
+                "at": c.get("created_at", ""),
+                "url": c.get("html_url", ""),
+                "body": f"`{c.get('path', '')}:{c.get('line') or c.get('original_line') or ''}`: {c.get('body', '')}",
+            })
+        reviews = json.loads(gh(main, "api", f"repos/{slug}/pulls/{number}/reviews", "--paginate") or "[]")
+        for r in reviews:
+            if (r.get("body") or "").strip():
+                items.append({
+                    "id": r["id"],
+                    "author": (r.get("user") or {}).get("login", ""),
+                    "at": r.get("submitted_at", ""),
+                    "url": r.get("html_url", ""),
+                    "body": r.get("body", ""),
+                })
+    items.sort(key=lambda x: x["at"])
+    return items
+
+
+def ado_work_item_comments(repo: dict, wi_id: int) -> list[dict]:
+    ado = repo["config"]["azure_devops"]
+    data = az("devops", "invoke", *ado_args(repo), "--area", "wit", "--resource", "comments",
+              "--route-parameters", f"project={ado['project']}", f"workItemId={wi_id}",
+              "--api-version", f"{ADO_API}-preview.4") or {}
+    items = [{
+        "id": c["id"],
+        "author": (c.get("createdBy") or {}).get("uniqueName") or (c.get("createdBy") or {}).get("displayName", ""),
+        "at": c.get("createdDate", ""),
+        "url": "",
+        "body": c.get("text", ""),
+    } for c in data.get("comments", [])]
+    items.sort(key=lambda x: x["at"])
+    return items
+
+
+def ado_pr_comments(repo: dict, pr_id: int) -> list[dict]:
+    ado = repo["config"]["azure_devops"]
+    data = az("devops", "invoke", *ado_args(repo), "--area", "git", "--resource", "threads",
+              "--route-parameters", f"project={ado['project']}", f"repositoryId={ado['repository']}",
+              f"pullRequestId={pr_id}", "--api-version", ADO_API) or {}
+    items = []
+    for thread in data.get("value", []):
+        if thread.get("isDeleted"):
+            continue
+        for c in thread.get("comments", []):
+            if c.get("isDeleted") or c.get("commentType") == "system":
+                continue
+            items.append({
+                "id": c["id"],
+                "author": (c.get("author") or {}).get("uniqueName") or (c.get("author") or {}).get("displayName", ""),
+                "at": c.get("publishedDate", ""),
+                "url": "",
+                "body": c.get("content", ""),
+            })
+    items.sort(key=lambda x: x["at"])
+    return items
+
+
+def ado_set_tags(repo: dict, wi_id: int, add: set[str], remove: set[str],
+                 assign: str | None = None, unassign: bool = False) -> None:
+    item = az("boards", "work-item", "show", "--id", str(wi_id), *ado_args(repo))
+    raw_tags = (item.get("fields") or {}).get("System.Tags", "")
+    tags = {t.strip() for t in raw_tags.split(";") if t.strip()}
+    tags = (tags | add) - remove
+    args = ["boards", "work-item", "update", "--id", str(wi_id), *ado_args(repo),
+            "--fields", f"System.Tags={'; '.join(sorted(tags))}"]
+    if assign:
+        args += ["--assigned-to", assign]
+    elif unassign:
+        args += ["--assigned-to", ""]
+    az(*args)
+
+
+def read_ticket(ctx: Context, ref: str) -> dict:
+    ticket = parse_ticket(ref)
+    if ticket["kind"] == "github":
+        raw = json.loads(gh(ctx.main, "issue", "view", str(ticket["id"]), "--repo", ctx.slug,
+                            "--json", "number,title,body,state,labels,assignees,url"))
+        comments = classify(gh_comments(ctx.main, ctx.slug, ticket["id"]))
+        return {
+            "ticket": ticket["ref"],
+            "kind": "github",
+            "id": ticket["id"],
+            "title": raw["title"],
+            "body": raw.get("body", ""),
+            "state": raw["state"].lower(),
+            "closed": raw["state"] != "OPEN",
+            "labels": sorted(l["name"] for l in raw.get("labels", [])),
+            "assignees": [a["login"] for a in raw.get("assignees", [])],
+            "url": raw["url"],
+            "comments": comments,
+        }
+    repo = ado_repo_for_ticket(ctx.repos)
+    item = az("boards", "work-item", "show", "--id", str(ticket["id"]), *ado_args(repo))
+    fields = item.get("fields") or {}
+    tags = sorted(t.strip() for t in fields.get("System.Tags", "").split(";") if t.strip())
+    assignee = (fields.get("System.AssignedTo") or {}).get("uniqueName")
+    comments = classify(ado_work_item_comments(repo, ticket["id"]))
+    state = fields.get("System.State", "")
+    return {
+        "ticket": ticket["ref"],
+        "kind": "ado",
+        "id": ticket["id"],
+        "title": fields.get("System.Title", ""),
+        "body": fields.get("System.Description", ""),
+        "state": state,
+        "closed": state in ADO_CLOSED_STATES,
+        "labels": tags,
+        "assignees": [assignee] if assignee else [],
+        "url": item.get("_links", {}).get("html", {}).get("href", ""),
+        "comments": comments,
+    }
+
+
+def remote_branches(repo_path: str, prefix: str) -> list[str]:
+    out = git(repo_path, "ls-remote", "--heads", "origin", f"refs/heads/{prefix}*", check=False)
+    branches = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].startswith("refs/heads/"):
+            branches.append(parts[1].removeprefix("refs/heads/"))
+    return sorted(branches)
+
+
+def pr_progress(comments: list[dict], head: str) -> dict:
+    reviews = [c for c in comments if c["role"] == "factory" and c["kind"] == "review"]
+    stops = [c for c in comments if c["role"] == "factory" and c["kind"] == "stop"]
+    last_stop_at = stops[-1]["at"] if stops else ""
+    recent_reviews = [r for r in reviews if r["at"] > last_stop_at]
+    last_review = reviews[-1]["data"] if reviews else None
+    last_reply_at = max([c["at"] for c in comments if c["role"] == "factory" and c["kind"] in ("reply", "review")], default="")
+    human_comments = [{"author": c["author"], "at": c["at"], "url": c["url"], "body": c["body"]}
+                      for c in comments if c["role"] == "human" and c["at"] > last_reply_at]
+    return {
+        "rounds_since_stop": len(recent_reviews),
+        "last_review": last_review,
+        "reviewed_head": last_review.get("head") if last_review else None,
+        "head_reviewed": bool(last_review and last_review.get("head") == head),
+        "human_comments": human_comments,
+    }
+
+
+def list_ticket_prs(ctx: Context, ticket: dict) -> list[dict]:
+    prs = []
+    # GitHub PRs in ace-rs
+    gh_prs = json.loads(gh(ctx.main, "pr", "list", "--repo", ctx.slug, "--state", "all",
+                           "--search", f"head:{ticket['prefix']}",
+                           "--json", "number,title,state,isDraft,headRefName,headRefOid,url,labels", "--limit", "50"))
+    for p in gh_prs:
+        if not p["headRefName"].startswith(ticket["prefix"]):
+            continue
+        state = p["state"].lower()
+        comments = classify(gh_comments(ctx.main, ctx.slug, p["number"], include_pr=True)) if state == "open" else []
+        prs.append({
+            "repo": CORE,
+            "id": p["number"],
+            "title": p["title"],
+            "state": state,
+            "draft": bool(p["isDraft"]),
+            "branch": p["headRefName"],
+            "head": p["headRefOid"],
+            "url": p["url"],
+            "labels": sorted(l["name"] for l in p.get("labels", [])),
+            "progress": pr_progress(comments, p["headRefOid"]) if state == "open" else {},
+        })
+    # Azure DevOps PRs in configured site workspaces
+    for name, repo in ctx.repos.items():
+        if repo["host"] != "azure-devops":
+            continue
+        ado = repo["config"]["azure_devops"]
+        found = az("repos", "pr", "list", *ado_args(repo), "--project", ado["project"],
+                   "--repository", ado["repository"], "--status", "all") or []
+        for p in found:
+            branch = (p.get("sourceRefName") or "").removeprefix("refs/heads/")
+            if not branch.startswith(ticket["prefix"]):
+                continue
+            status = (p.get("status") or "").lower()
+            state = "open" if status == "active" else "merged" if status == "completed" else "closed"
+            head = (p.get("lastMergeSourceCommit") or {}).get("commitId", "")
+            comments = classify(ado_pr_comments(repo, p["pullRequestId"])) if state == "open" else []
+            prs.append({
+                "repo": name,
+                "id": p["pullRequestId"],
+                "title": p.get("title", ""),
+                "state": state,
+                "draft": bool(p.get("isDraft")),
+                "branch": branch,
+                "head": head,
+                "url": f"{p.get('repository', {}).get('webUrl', '')}/pullrequest/{p['pullRequestId']}",
+                "labels": sorted(ado_pr_labels(repo, p["pullRequestId"])) if state == "open" else [],
+                "progress": pr_progress(comments, head) if state == "open" else {},
+            })
+    return prs
+
+
+def ticket_state(ctx: Context, ref: str) -> dict:
+    ticket = parse_ticket(ref)
+    info = read_ticket(ctx, ref)
+    me = gh_me(ctx.main) if ticket["kind"] == "github" else ado_me(ado_repo_for_ticket(ctx.repos))
+    branches = {name: b for name, repo in ctx.repos.items() if (b := remote_branches(repo["path"], ticket["prefix"]))}
+    prs = list_ticket_prs(ctx, ticket)
+    open_prs = [p for p in prs if p["state"] == "open"]
+    labels = set(info["labels"])
+
+    def result(nxt: str, why: str, repo: str | None = None) -> dict:
+        return {
+            "ticket": info["ticket"],
+            "title": info["title"],
+            "me": me,
+            "labels": info["labels"],
+            "branches": branches,
+            "prs": prs,
+            "next": nxt,
+            "repo": repo,
+            "why": why,
+        }
+
+    if info["closed"]:
+        return result("done", f"ticket is {info['state']}")
+    if NEEDS_HUMAN in labels:
+        return result("needs-human", f"labeled {NEEDS_HUMAN}")
+    if NEEDS_INFO in labels:
+        questions = [c for c in info["comments"] if c["role"] == "factory" and c["kind"] == "question"]
+        last_q = questions[-1]["at"] if questions else ""
+        answers = [c for c in info["comments"] if c["role"] == "human" and c["at"] > last_q]
+        if not answers:
+            return result("needs-info", f"labeled {NEEDS_INFO} with no human answer since the last question")
+    if not open_prs:
+        if prs and all(p["state"] == "merged" for p in prs):
+            return result("done", "all factory PRs are merged")
+        if READY not in labels and IN_PROGRESS not in labels and NEEDS_INFO not in labels:
+            return result("not-ready", f"ticket is not labeled {READY}")
+        return result("implement", "no open draft PR yet")
+
+    # Inspect open PRs in deterministic order (ace-rs first, then site workspaces)
+    ordered = sorted(open_prs, key=lambda p: (p["repo"] != CORE, p["repo"]))
+    for pr in ordered:
+        prog = pr["progress"]
+        if prog["human_comments"]:
+            return result("rework", f"{pr['repo']} PR has {len(prog['human_comments'])} unanswered human comment(s)", pr["repo"])
+        if not prog["head_reviewed"]:
+            return result("review", f"{pr['repo']} PR head {pr['head'][:12]} has not been reviewed yet", pr["repo"])
+        lr = prog["last_review"] or {}
+        if lr.get("held") == "rules":
+            return result("needs-human", f"{pr['repo']} PR is held on pending rule changes", pr["repo"])
+        if lr.get("verdict") != "ship":
+            if prog["rounds_since_stop"] >= MAX_ROUNDS:
+                return result("needs-human", f"{pr['repo']} PR reached {MAX_ROUNDS} rounds without shipping", pr["repo"])
+            return result("rework", f"{pr['repo']} PR review verdict is {lr.get('verdict')}", pr["repo"])
+
+    if any(p["draft"] for p in open_prs):
+        return result("promote", "every open draft PR shipped with no unanswered comments")
+    return result("done", "every open PR is already ready for review")
+
+
+def find_pr(ctx: Context, ref: str, repo_name: str) -> dict:
+    state = ctx.state(ref)
+    for pr in state["prs"]:
+        if pr["repo"] == repo_name and pr["state"] == "open":
+            return pr
+    raise FactoryError(f"{ref} has no open {repo_name} PR")
+
+
+# ---------------------------------------------------------------- commenting
+
+def post_comment(ctx: Context, ref: str, kind: str, body: str, repo_name: str | None) -> dict:
+    ticket = parse_ticket(ref)
+    if kind != "review" and not MARKER_RE.search(body):
+        body = f"{body}\n\n{marker(kind, {'ticket': ticket['ref']})}"
+    if repo_name is None:
+        if ticket["kind"] == "github":
+            publish_text(ctx, ctx.repos[CORE], body)
+            url = gh(ctx.main, "issue", "comment", str(ticket["id"]), "--repo", ctx.slug, "--body-file", "-", stdin=body).strip()
+            return {"posted": url}
+        repo = ado_repo_for_ticket(ctx.repos)
+        ado = repo["config"]["azure_devops"]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fp:
+            json.dump({"text": ado_html(body)}, fp)
+        try:
+            az("devops", "invoke", *ado_args(repo), "--area", "wit", "--resource", "comments",
+               "--route-parameters", f"project={ado['project']}", f"workItemId={ticket['id']}",
+               "--http-method", "POST", "--in-file", fp.name, "--api-version", f"{ADO_API}-preview.4")
+        finally:
+            os.unlink(fp.name)
+        return {"posted": ticket["ref"]}
+
+    repo = ctx.repos[repo_name]
+    pr = find_pr(ctx, ref, repo_name)
+    if repo["public"]:
+        publish_text(ctx, repo, body)
+        url = gh(ctx.main, "pr", "comment", str(pr["id"]), "--repo", ctx.slug, "--body-file", "-", stdin=body).strip()
+        return {"posted": url}
+    ado = repo["config"]["azure_devops"]
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fp:
+        json.dump({"comments": [{"parentCommentId": 0, "content": body, "commentType": 1}], "status": 1}, fp)
+    try:
+        az("devops", "invoke", *ado_args(repo), "--area", "git", "--resource", "threads",
+           "--route-parameters", f"project={ado['project']}", f"repositoryId={ado['repository']}",
+           f"pullRequestId={pr['id']}", "--http-method", "POST", "--in-file", fp.name, "--api-version", ADO_API)
+    finally:
+        os.unlink(fp.name)
+    return {"posted": pr["url"]}
+
+
+# ---------------------------------------------------------------- worktrees
+
+def supports_relative_worktrees(repo_path: str) -> bool:
+    out = run(["git", "--version"], cwd=repo_path, check=False)
+    match = re.search(r"(\d+)\.(\d+)", out)
+    return bool(match and (int(match.group(1)), int(match.group(2))) >= (2, 48))
+
+
+def find_worktree(repo_main: str, name: str) -> str | None:
+    out = git(repo_main, "worktree", "list", "--porcelain", check=False)
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            path = line.removeprefix("worktree ").strip()
+            if os.path.basename(path) == name:
+                return path
+    return None
+
+
+def ensure_one_worktree(repo: dict, ticket: dict, slug: str | None) -> dict:
+    repo_main = repo["path"]
+    name = worktree_name(ticket, repo["name"])
+    existing = find_worktree(repo_main, name)
+    if existing:
+        branch = git(existing, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        cpath, dexec = dev_exec_for(repo_main, existing)
+        return {"repo": repo["name"], "path": existing, "container_path": cpath, "branch": branch, "dev_exec": dexec, "reused": True}
+
+    base = base_branch(repo_main)
+    git(repo_main, "fetch", "--quiet", "origin", base)
+    existing_remote = remote_branches(repo_main, ticket["prefix"])
+    root, _ = worktree_root(repo_main)
+    os.makedirs(root, exist_ok=True)
+    target = os.path.join(root, name)
+    rel_flag = ["--relative-paths"] if supports_relative_worktrees(repo_main) else []
+
+    if existing_remote:
+        branch = existing_remote[0]
+        git(repo_main, "fetch", "--quiet", "origin", f"{branch}:refs/remotes/origin/{branch}")
+        git(repo_main, "worktree", "add", *rel_flag, "-B", branch, target, f"origin/{branch}")
+    else:
+        branch = f"{ticket['prefix']}{slugify(slug or 'work')}"
+        git(repo_main, "worktree", "add", *rel_flag, "-b", branch, target, f"origin/{base}")
+    cpath, dexec = dev_exec_for(repo_main, target)
+    return {"repo": repo["name"], "path": target, "container_path": cpath, "branch": branch, "dev_exec": dexec, "reused": False}
+
+
+def create_worktree(ctx: Context, ref: str, slug: str | None, repo_names: list[str]) -> dict:
+    ticket = parse_ticket(ref)
+    if not slug:
+        slug = ctx.read(ref)["title"]
+    targets = list(dict.fromkeys(repo_names)) if repo_names else [CORE]
+    unknown = [r for r in targets if r not in ctx.repos]
+    if unknown:
+        raise FactoryError(f"unknown repo(s): {', '.join(unknown)}; known: {', '.join(sorted(ctx.repos))}")
+    created = {name: ensure_one_worktree(ctx.repos[name], ticket, slug) for name in targets}
+    return {"ticket": ticket["ref"], "worktrees": created}
+
+
+def unpushed(repo_path: str) -> list[str]:
+    problems = []
+    if git(repo_path, "status", "--porcelain").strip():
+        problems.append(f"{repo_path} has uncommitted changes")
+    branch = git(repo_path, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    if branch.startswith("factory/"):
+        remote = git(repo_path, "rev-parse", "--verify", "--quiet", f"origin/{branch}", check=False).strip()
+        head = git(repo_path, "rev-parse", "HEAD").strip()
+        if remote != head:
+            problems.append(f"{repo_path}: {branch} is not pushed at {head[:12]}")
+    return problems
+
+
+def remove_worktree(ctx: Context, ref: str) -> dict:
+    ticket = parse_ticket(ref)
+    found: list[tuple[str, dict, str]] = []
+    for name, repo in ctx.repos.items():
+        wt = find_worktree(repo["path"], worktree_name(ticket, name))
+        if wt:
+            found.append((name, repo, wt))
+    if not found:
+        return {"removed": False, "why": "no worktree"}
+    problems = []
+    for _, _, wt in found:
+        problems += unpushed(wt)
+    if problems:
+        raise FactoryError("not removing worktree(s): " + "; ".join(problems))
+    removed = []
+    for name, repo, wt in found:
+        git(repo["path"], "worktree", "remove", "--force", wt)
+        removed.append({"repo": name, "path": wt})
+    return {"removed": True, "worktrees": removed}
+
+
+# ---------------------------------------------------------------- pushing, checks, PRs
+
+def base_check(repo_path: str, head: str, base: str) -> dict:
+    """Whether the base moved under the patch: files both sides changed, or a merge that conflicts."""
+    git(repo_path, "fetch", "--quiet", "origin", base)
+    upstream = f"origin/{base}"
+    merge_base = git(repo_path, "merge-base", head, upstream).strip()
+    ours = set(git(repo_path, "diff", "--name-only", merge_base, head).split())
+    theirs = set(git(repo_path, "diff", "--name-only", merge_base, upstream).split())
+    behind = int(git(repo_path, "rev-list", "--count", f"{head}..{upstream}").strip())
+    merge = subprocess.run(["git", "-C", repo_path, "merge-tree", "--write-tree", "--name-only", "--no-messages", upstream, head],
+                           capture_output=True, text=True, timeout=TIMEOUT)
+    if merge.returncode not in (0, 1):
+        raise FactoryError(f"git merge-tree failed: {merge.stderr.strip()}")
+    conflicts = merge.stdout.splitlines()[1:] if merge.returncode == 1 else []
+    overlap = sorted(ours & theirs)
+    return {"behind": behind, "overlap": overlap, "conflicts": conflicts, "rebase": bool(overlap or conflicts)}
+
+
+def ticket_base_check(ctx: Context, ref: str, repo_name: str) -> dict:
+    ticket = parse_ticket(ref)
+    repo = ctx.repos[repo_name]
+    wt = find_worktree(repo["path"], worktree_name(ticket, repo_name))
+    if wt:
+        path, head = wt, "HEAD"
+    else:
+        branch = (remote_branches(repo["path"], ticket["prefix"]) or [None])[0]
+        if not branch:
+            raise FactoryError(f"{ref} has no {repo_name} branch")
+        git(repo["path"], "fetch", "--quiet", "origin", f"{branch}:refs/remotes/origin/{branch}")
+        path, head = repo["path"], f"origin/{branch}"
+    return {"repo": repo_name, **base_check(path, head, base_branch(repo["path"]))}
+
+
+def changed_files(repo_path: str, base: str) -> list[str]:
+    merge_base = git(repo_path, "merge-base", "HEAD", f"origin/{base}").strip()
+    changed = set(git(repo_path, "diff", "--name-only", "--diff-filter=d", merge_base).split())
+    changed |= set(git(repo_path, "ls-files", "--others", "--exclude-standard").split())
+    return sorted(changed)
+
+
+def check_commands(checks: list[dict], changed: list[str]) -> list[dict]:
+    planned = []
+    for check in checks:
+        files = [f for f in changed if any(fnmatch.fnmatch(f, p) for p in check["paths"])] if check.get("paths") else changed
+        if check.get("paths") and not files:
+            planned.append({"name": check["name"], "skipped": "it changes none of " + ", ".join(check["paths"])})
+            continue
+        planned.append({"name": check["name"], "command": check["command"].replace("{changed}", " ".join(shlex.quote(f) for f in files))})
+    return planned
+
+
+def run_checks(ctx: Context, ref: str, repo_name: str) -> dict:
+    repo = ctx.repos.get(repo_name)
+    if not repo or repo["public"]:
+        raise FactoryError(f"{repo_name} is not a site workspace with a {CONFIG}")
+    ticket = parse_ticket(ref)
+    wt = find_worktree(repo["path"], worktree_name(ticket, repo_name))
+    if not wt:
+        raise FactoryError(f"{ref} has no {repo_name} worktree")
+    _, dexec = dev_exec_for(repo["path"], wt)
+    if not dexec:
+        raise FactoryError(f"{repo_name} has no running dev container with {wt} mounted")
+    git(wt, "fetch", "--quiet", "origin", base_branch(repo["path"]))
+    results = []
+    for check in check_commands(repo["config"].get("check", []), changed_files(wt, base_branch(repo["path"]))):
+        if "skipped" in check:
+            results.append(check)
+            continue
+        cmd = shlex.split(dexec) + ["sh", "-c", check["command"]]
+        try:
+            result = subprocess.run(cmd, cwd=repo["path"], capture_output=True, text=True, timeout=CHECK_TIMEOUT)
+            results.append({**check, "exit": result.returncode, "output": (result.stdout + result.stderr)[-4000:]})
+        except subprocess.TimeoutExpired:
+            results.append({**check, "exit": None, "output": f"timed out after {CHECK_TIMEOUT}s"})
+    return {"ok": all(r.get("exit", 0) == 0 for r in results), "checks": results}
+
+
+def push(ctx: Context, ref: str, repo_name: str) -> dict:
+    ticket = parse_ticket(ref)
+    repo = ctx.repos[repo_name]
+    wt = find_worktree(repo["path"], worktree_name(ticket, repo_name))
+    if not wt:
+        raise FactoryError(f"{ref} has no {repo_name} worktree")
+    branch = git(wt, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    if not branch.startswith(ticket["prefix"]):
+        raise FactoryError(f"{wt} is on {branch}, not a {ticket['prefix']}* branch")
+    base = base_branch(repo["path"])
+    git(wt, "fetch", "--quiet", "origin", base)
+    if repo["public"]:
+        try:
+            check_public_range(ctx.main, wt, f"origin/{base}..HEAD", branch, required_denylists(ctx))
+        except public_text.CheckError as e:
+            raise FactoryError(f"refusing to push: {e}") from e
+    git(wt, "push", "--quiet", "--force-with-lease", "-u", "origin", f"HEAD:refs/heads/{branch}")
+    return {"pushed": branch, "repo": repo_name, "head": git(wt, "rev-parse", "HEAD").strip()}
+
+
+def closing(ticket: dict, body: str) -> str:
+    if ticket["kind"] != "github" or re.search(rf"\b(fix(e[sd])?|close[sd]?|resolve[sd]?) #{ticket['id']}\b", body, re.IGNORECASE):
+        return body
+    return f"{body}\n\nFixes #{ticket['id']}"
+
+
+def check_ado_description(body: str) -> None:
+    if len(body) > ADO_DESCRIPTION_LIMIT:
+        raise FactoryError(f"the description is {len(body)} characters; Azure DevOps takes {ADO_DESCRIPTION_LIMIT}")
+
+
+def pr_create(ctx: Context, ref: str, repo_name: str, title: str, body: str) -> dict:
+    ticket = parse_ticket(ref)
+    state = ctx.state(ref)
+    branch = (state["branches"].get(repo_name) or [None])[0]
+    if not branch:
+        raise FactoryError(f"push {repo_name}'s branch before opening its PR")
+    if any(pr["repo"] == repo_name and pr["state"] == "open" for pr in state["prs"]):
+        raise FactoryError(f"{ref} already has an open {repo_name} PR")
+    repo = ctx.repos[repo_name]
+    if repo["public"]:
+        body = closing(ticket, body)
+        publish_text(ctx, repo, f"{title}\n{body}")
+        url = gh(ctx.main, "pr", "create", "--repo", ctx.slug, "--draft", "--head", branch, "--base", base_branch(ctx.main),
+                 "--title", title, "--body-file", "-", stdin=body).strip()
+        return {"pr": url}
+    check_ado_description(body)
+    ado = repo["config"]["azure_devops"]
+    pr = az("repos", "pr", "create", *ado_args(repo), "--project", ado["project"], "--repository", ado["repository"],
+            "--source-branch", branch, "--target-branch", base_branch(repo["path"]), "--title", title,
+            "--description", body, "--draft", "true")
+    if ticket["kind"] == "ado":
+        az("repos", "pr", "work-item", "add", *ado_args(repo), "--id", str(pr["pullRequestId"]), "--work-items", str(ticket["id"]))
+    return {"pr": f"{pr.get('repository', {}).get('webUrl', '')}/pullrequest/{pr['pullRequestId']}"}
+
+
+def pr_body(ctx: Context, ref: str, repo_name: str, body: str) -> dict:
+    repo = ctx.repos[repo_name]
+    pr = find_pr(ctx, ref, repo_name)
+    if repo["public"]:
+        body = closing(parse_ticket(ref), body)
+        publish_text(ctx, repo, body)
+        gh(ctx.main, "pr", "edit", str(pr["id"]), "--repo", ctx.slug, "--body-file", "-", stdin=body)
+    else:
+        check_ado_description(body)
+        az("repos", "pr", "update", "--id", str(pr["id"]), *ado_args(repo), "--description", body)
+    return {"updated": pr["url"]}
+
+
+def ado_pr_labels(repo: dict, pr_id: int, method: str = "GET", name: str | None = None) -> list[str]:
+    ado = repo["config"]["azure_devops"]
+    route = ["--route-parameters", f"project={ado['project']}", f"repositoryId={ado['repository']}", f"pullRequestId={pr_id}"]
+    if method == "DELETE":
+        route.append(f"labelIdOrName={name}")
+    args = ["devops", "invoke", *ado_args(repo), "--area", "git", "--resource", "pullRequestLabels", *route,
+            "--http-method", method, "--api-version", ADO_API]
+    if method != "POST":
+        result = az(*args)
+        return [l["name"] for l in (result or {}).get("value", [])]
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fp:
+        json.dump({"name": name}, fp)
+    try:
+        az(*args, "--in-file", fp.name)
+    finally:
+        os.unlink(fp.name)
+    return []
+
+
+def pr_labels(ctx: Context, ref: str, repo_name: str, add: list[str], remove: list[str]) -> dict:
+    repo = ctx.repos[repo_name]
+    pr = find_pr(ctx, ref, repo_name)
+    if bad := sorted(l for l in add + remove if l in LABELS):
+        raise FactoryError(f"{', '.join(bad)} label the ticket's state, not a PR")
+    if repo["host"] == "github":
+        existing = label_names(ctx)
+        if unknown := sorted(set(add) - existing):
+            raise FactoryError(f"the repo has no label {', '.join(unknown)}; pick from: {', '.join(sorted(existing - set(LABELS)))}")
+        if add or remove:
+            args = ["pr", "edit", str(pr["id"]), "--repo", ctx.slug]
+            for label in add:
+                args += ["--add-label", label]
+            for label in remove:
+                args += ["--remove-label", label]
+            gh(ctx.main, *args)
+        labels = json.loads(gh(ctx.main, "pr", "view", str(pr["id"]), "--repo", ctx.slug, "--json", "labels"))["labels"]
+        return {"pr": pr["url"], "labels": sorted(l["name"] for l in labels), "available": sorted(existing - set(LABELS))}
+    for label in add:
+        ado_pr_labels(repo, pr["id"], "POST", label)
+    for label in remove:
+        ado_pr_labels(repo, pr["id"], "DELETE", label)
+    return {"pr": pr["url"], "labels": sorted(ado_pr_labels(repo, pr["id"]))}
+
+
+def post_review(ctx: Context, ref: str, repo_name: str, bundle: str) -> dict:
+    with open(os.path.join(bundle, "factory.json")) as fp:
+        result = json.load(fp)
+    report = read_body(os.path.join(bundle, "report.md"))
+    report = re.sub(r"\s*Bundle: [^<\n]*", "", report)
+    pr = find_pr(ctx, ref, repo_name)
+    if result.get("head") != pr["head"]:
+        raise FactoryError(f"the review is of {str(result.get('head'))[:12]}, but the PR's head is {str(pr['head'])[:12]}; push, then review again")
+    data = {key: result[key] for key in ("round", "head", "verdict", "open", "bundle")}
+    if result.get("held"):
+        data["held"] = result["held"]
+    body = f"{report}\n\n{marker('review', {**data, 'ticket': parse_ticket(ref)['ref']})}"
+    posted = post_comment(ctx, ref, "review", body, repo_name)
+    return {**posted, "verdict": result["verdict"], "round": result["round"]}
+
+
+def promote(ctx: Context, ref: str) -> dict:
+    state = ctx.state(ref)
+    if state["next"] != "promote":
+        raise FactoryError(f"{ref} is not ready to promote: {state['why']}")
+    done = []
+    for pr in state["prs"]:
+        if pr["state"] != "open" or not pr["draft"]:
+            continue
+        repo = ctx.repos[pr["repo"]]
+        if repo["host"] == "github":
+            gh(ctx.main, "pr", "ready", str(pr["id"]), "--repo", ctx.slug)
+        else:
+            az("repos", "pr", "update", "--id", str(pr["id"]), *ado_args(repo), "--draft", "false")
+        done.append(pr["url"])
+    set_labels(ctx, ref, add=set(), remove={IN_PROGRESS, READY})
+    return {"ready": done}
+
+
+# ---------------------------------------------------------------- labels and claiming
+
+def set_labels(ctx: Context, ref: str, add: set[str], remove: set[str], assign: bool = False, unassign: bool = False) -> None:
+    ticket = parse_ticket(ref)
+    if ticket["kind"] == "github":
+        args = ["issue", "edit", str(ticket["id"]), "--repo", ctx.slug]
+        for label in sorted(add):
+            args += ["--add-label", label]
+        for label in sorted(remove):
+            args += ["--remove-label", label]
+        if assign:
+            args += ["--add-assignee", "@me"]
+        if unassign:
+            args += ["--remove-assignee", "@me"]
+        gh(ctx.main, *args)
+    else:
+        repo = ado_repo_for_ticket(ctx.repos)
+        ado_set_tags(repo, ticket["id"], add, remove, assign=ado_me(repo) if assign else None, unassign=unassign)
+
+
+def claim(ctx: Context, ref: str) -> dict:
+    state = ctx.state(ref)
+    if state["next"] in ("blocked", "not-ready", "done", "needs-info", "needs-human"):
+        raise FactoryError(f"cannot claim {ref}: {state['why']}")
+    set_labels(ctx, ref, add={IN_PROGRESS}, remove={READY, NEEDS_INFO}, assign=True)
+    return {"claimed": ref, "by": state["me"], "next": state["next"]}
+
+
+def release(ctx: Context, ref: str, to: str, body: str | None, repo_name: str | None = None) -> dict:
+    label = STOP_LABELS[to]
+    if body:
+        state = ctx.state(ref)
+        open_repos = [pr["repo"] for pr in state["prs"] if pr["state"] == "open"]
+        target = None
+        if to == "needs-human" and open_repos:
+            target = next((r for r in (repo_name, state.get("repo")) if r in open_repos), open_repos[0])
+        post_comment(ctx, ref, "question" if to == "needs-info" else "stop" if to == "needs-human" else "note", body, target)
+    set_labels(ctx, ref, add={label}, remove=set(STOP_LABELS.values()) - {label} | {IN_PROGRESS},
+               unassign=to in ("needs-info", "ready"))
+    return {"released": ref, "to": label}
+
+
+def label_names(ctx: Context) -> set[str]:
+    return {l["name"] for l in json.loads(gh(ctx.main, "label", "list", "--repo", ctx.slug, "--limit", "500", "--json", "name"))}
+
+
+def ensure_labels(ctx: Context) -> dict:
+    existing = label_names(ctx)
+    made = []
+    for name, (color, description) in LABELS.items():
+        if name not in existing:
+            gh(ctx.main, "label", "create", name, "--repo", ctx.slug, "--color", color, "--description", description)
+            made.append(name)
+    return {"created": made, "existing": sorted(set(LABELS) & existing)}
+
+
+def ready(ctx: Context) -> dict:
+    issues = json.loads(gh(ctx.main, "issue", "list", "--repo", ctx.slug, "--label", READY, "--state", "open",
+                           "--json", "number,title,labels,assignees,url", "--limit", "100"))
+    tickets = [{"ticket": str(i["number"]), "title": i["title"], "url": i["url"],
+                "assignees": [a["login"] for a in i["assignees"]]} for i in issues]
+    seen_projects: set[tuple[str, str]] = set()
+    for repo in ctx.repos.values():
+        if repo["host"] != "azure-devops":
+            continue
+        ado = repo["config"]["azure_devops"]
+        key = (ado["organization"], ado["project"])
+        if key in seen_projects:
+            continue
+        seen_projects.add(key)
+        wiql = (f"SELECT [System.Id], [System.Title] FROM workitems WHERE [System.TeamProject] = '{ado['project']}' "
+                f"AND [System.Tags] CONTAINS '{READY}' AND [System.State] NOT IN ({', '.join(repr(s) for s in ADO_CLOSED_STATES)})")
+        for item in az("boards", "query", *ado_args(repo), "--project", ado["project"], "--wiql", wiql) or []:
+            tickets.append({"ticket": f"ado:{item['id']}", "title": item.get("fields", {}).get("System.Title", ""), "url": "", "assignees": []})
+    return {"ready": tickets}
+
+
+# ---------------------------------------------------------------- retro and issues
+
+def retro_state_path(main: str) -> str:
+    return os.path.join(main, "local", "factory", "retro.json")
+
+
+def issue_create(ctx: Context, title: str, body: str, labels: list[str]) -> dict:
+    publish_text(ctx, ctx.repos[CORE], f"{title}\n{body}")
+    args = ["issue", "create", "--repo", ctx.slug, "--title", title, "--body-file", "-"]
+    for label in labels:
+        args += ["--label", label]
+    return {"issue": gh(ctx.main, *args, stdin=body).strip()}
+
+
+# ---------------------------------------------------------------- backlog
+
+def load_bundle_json(bundle: str, name: str, default=None):
+    try:
+        with open(os.path.join(bundle, name)) as fp:
+            return json.load(fp)
+    except FileNotFoundError:
+        return default
+
+
+def dump_bundle_json(bundle: str, name: str, data) -> None:
+    with open(os.path.join(bundle, name), "w") as fp:
+        json.dump(data, fp, indent=2)
+
+
+def backlog_candidates(bundle: str) -> list[dict]:
+    summary = load_bundle_json(bundle, "summary.json")
+    if summary is None:
+        raise FactoryError(f"{bundle} is not finished: run findings.py finish first")
+    flaws = {f["fid"]: f for f in load_bundle_json(bundle, "flaws.json", [])}
+    keys = ("title", "file", "line", "dimension", "severity", "evidence", "impact", "fix", "risks")
+    found = [{"id": f["id"], "kind": "finding", **{k: f.get(k) for k in keys}}
+             for f in load_bundle_json(bundle, "verified.json", []) if f.get("origin") == "pre-existing"]
+    keys = ("title", "file", "line", "area", "flaw", "workaround", "fix_size", "fix", "risks")
+    found += [{"id": s["id"], "kind": "flaw", **{k: flaws[s["id"]].get(k) for k in keys}}
+              for s in summary.get("flaws", []) if s.get("new") and s["id"] in flaws]
+    return found
+
+
+def backlog_trackers(ctx: Context, repo_name: str, candidate: dict) -> list[str]:
+    if candidate["kind"] == "finding" or ctx.repos[repo_name]["public"]:
+        return [repo_name if candidate["kind"] == "finding" else CORE]
+    return [CORE, repo_name]
+
+
+def backlog_home(ctx: Context, repo_name: str, candidate: dict, decision: dict) -> dict:
+    trackers = backlog_trackers(ctx, repo_name, candidate)
+    if len(trackers) == 1:
+        return ctx.repos[trackers[0]]
+    if decision.get("tracker") not in trackers:
+        raise FactoryError(f"{candidate['id']} is a design flaw found in {repo_name}: its decision names its tracker, "
+                           f"{CORE} (a flaw in ace-rs) or {repo_name} (one in {repo_name}'s own code)")
+    return ctx.repos[decision["tracker"]]
+
+
+def similar_issues(ctx: Context, repo_name: str, candidate: dict, home: dict) -> list[dict]:
+    named = candidate.get("file") and (ctx.repos[repo_name]["public"] or not home["public"])
+    term = os.path.basename(candidate["file"]) if named else candidate.get("area") or candidate["title"]
+    if home["host"] == "github":
+        rows = json.loads(gh(ctx.main, "issue", "list", "--repo", ctx.slug, "--state", "all", "--search", f'"{term}"',
+                             "--json", "number,title,state,url", "--limit", str(SIMILAR_LIMIT)) or "[]")
+        return [{"ref": f"#{r['number']}", "title": r["title"], "state": r["state"].lower(), "url": r["url"]} for r in rows]
+    ado = home["config"]["azure_devops"]
+    term = term.replace("'", "''")
+    wiql = (f"SELECT [System.Id], [System.Title], [System.State] FROM workitems WHERE [System.TeamProject] = '{ado['project']}' "
+            f"AND [System.WorkItemType] = 'Bug' AND ([System.Title] CONTAINS '{term}' OR [System.Description] CONTAINS WORDS '{term}')")
+    items = az("boards", "query", *ado_args(home), "--project", ado["project"], "--wiql", wiql) or []
+    return [{"ref": f"ado:{i['id']}", "title": i.get("fields", {}).get("System.Title", ""),
+             "state": i.get("fields", {}).get("System.State", "")} for i in items[:SIMILAR_LIMIT]]
+
+
+def backlog(ctx: Context, ref: str, repo_name: str, bundle: str) -> dict:
+    filed = load_bundle_json(bundle, "filed-backlog.json", {})
+    candidates = []
+    for c in backlog_candidates(bundle):
+        trackers = backlog_trackers(ctx, repo_name, c)
+        found = ({"recorded": filed[c["id"]]} if c["id"] in filed
+                 else {"similar": {t: similar_issues(ctx, repo_name, c, ctx.repos[t]) for t in trackers}})
+        candidates.append({**c, "trackers": trackers, **found})
+    return {"candidates": candidates}
+
+
+def finding_body(candidate: dict, found_in: str) -> str:
+    where = f"`{candidate['file']}:{candidate['line']}`" if candidate.get("line") else f"`{candidate['file']}`"
+    return (f"{candidate['evidence']}\n\n**Impact:** {candidate['impact']}\n\n**Fix:** {candidate['fix']}\n\n"
+            f"{findings.risks_markdown(candidate.get('risks'))}**Where:** {where}\n\n"
+            f"<sub>Found by /ace-review as pre-existing ({candidate['dimension']}, {candidate['severity']}) "
+            f"in code {found_in} touches; filed by /factory.</sub>")
+
+
+def flaw_body(candidate: dict, worked_around: str) -> str:
+    return findings.flaw_issue_body(candidate, worked_around, "<sub>Found by /ace-review; filed by /factory.</sub>")
+
+
+def ado_html(text: str) -> str:
+    return "".join(f"<p>{html.escape(p).replace(chr(10), '<br>')}</p>" for p in text.split("\n\n"))
+
+
+def ado_bug(repo: dict, title: str, body: str, tags: list[str]) -> str:
+    ado = repo["config"]["azure_devops"]
+    item = az("boards", "work-item", "create", *ado_args(repo), "--project", ado["project"], "--type", "Bug",
+              "--title", title, "--description", ado_html(body), "--fields", f"System.Tags={'; '.join([BACKLOG_TAG, *tags])}")
+    return item.get("_links", {}).get("html", {}).get("href") or f"ado:{item['id']}"
+
+
+def file_candidate(ctx: Context, repo_name: str, pr: dict, candidate: dict, decision: dict, home: dict) -> str:
+    title = decision.get("title") or candidate["title"]
+    reviewed = ctx.repos[repo_name]
+    pr_ref = f"#{pr['id']}" if reviewed["public"] else pr["url"] or f"PR {pr['id']}"
+    if candidate["kind"] == "flaw":
+        where = (f"in {pr_ref}, `{candidate['file']}:{candidate['line']}`" if reviewed["public"] or not home["public"]
+                 else "by a change in a site workspace")
+        body = decision.get("body") or flaw_body(candidate, where)
+        if home["public"]:
+            return issue_create(ctx, title, body, [FLAW_LABEL])["issue"]
+        return ado_bug(home, title, body, [FLAW_LABEL, home["name"]])
+    body = decision.get("body") or finding_body(candidate, pr_ref)
+    if home["public"]:
+        return issue_create(ctx, title, body, [DIMENSION_LABELS.get(candidate["dimension"], "bug")])["issue"]
+    return ado_bug(home, title, body, [home["name"]])
+
+
+def flaw_record(ctx: Context, home: dict, ref: str) -> dict:
+    if not home["public"]:
+        return {"id": None, "url": ref}
+    match = re.fullmatch(r"#?(\d+)|.*/issues/(\d+)", str(ref).strip())
+    if not match:
+        raise FactoryError(f"a design flaw kept in {CORE} is an issue of it, not {ref!r}")
+    number = int(match.group(1) or match.group(2))
+    return {"id": number, "url": f"https://github.com/{ctx.slug}/issues/{number}"}
+
+
+def file_backlog(ctx: Context, ref: str, repo_name: str, bundle: str) -> dict:
+    candidates = backlog_candidates(bundle)
+    decisions = {d["id"]: d for d in load_bundle_json(bundle, "backlog.json", [])}
+    if missing := [c["id"] for c in candidates if c["id"] not in decisions]:
+        raise FactoryError(f"backlog.json has no decision for {', '.join(missing)}")
+    if unknown := sorted(set(decisions) - {c["id"] for c in candidates}):
+        raise FactoryError(f"backlog.json decides {', '.join(unknown)}, which this round does not have")
+    homes = {c["id"]: backlog_home(ctx, repo_name, c, decisions[c["id"]]) for c in candidates}
+    pr = find_pr(ctx, ref, repo_name)
+    filed = load_bundle_json(bundle, "filed-backlog.json", {})
+    flaws = load_bundle_json(bundle, "filed-flaws.json", {})
+    refused = []
+    for candidate in candidates:
+        cid, decision = candidate["id"], decisions[candidate["id"]]
+        if cid in filed:
+            continue
+        if decision.get("duplicate"):
+            filed[cid] = {"ref": str(decision["duplicate"]), "filed": False}
+        else:
+            try:
+                filed[cid] = {"ref": file_candidate(ctx, repo_name, pr, candidate, decision, homes[cid]), "filed": True}
+            except FactoryError as e:
+                refused.append({"id": cid, "error": str(e)})
+                continue
+        if candidate["kind"] == "flaw":
+            flaws[cid] = {**flaw_record(ctx, homes[cid], filed[cid]["ref"]), "title": candidate["title"], "status": "open"}
+            dump_bundle_json(bundle, "filed-flaws.json", flaws)
+        dump_bundle_json(bundle, "filed-backlog.json", filed)
+    return {"recorded": filed, "refused": refused}
+
+
+def work_after_ship(repo: str, shipped: str, head: str, merge_commit: str | None) -> str | None:
+    exclude = [f"^{merge_commit}^1"] if merge_commit else []
+    try:
+        commits = git(repo, "rev-list", "--topo-order", "--reverse", "--parents", head, f"^{shipped}", *exclude).split("\n")
+    except FactoryError as e:
+        return f"could not list the commits after ship: {e}"
+    shown = []
+    for line in filter(None, commits):
+        sha, *parents = line.split()
+        remerge = ["--remerge-diff"] if len(parents) > 1 else []
+        shown.append(git(repo, "show", *remerge, "--stat", "--format=%h %s", sha, check=False).strip())
+    return "\n\n".join(shown) or None
+
+
+def retro_data(ctx: Context, since: str | None, mark: bool) -> dict:
+    path = retro_state_path(ctx.main)
+    if since is None and os.path.exists(path):
+        with open(path) as fp:
+            since = json.load(fp).get("last_merged_at")
+    merged = json.loads(gh(ctx.main, "pr", "list", "--repo", ctx.slug, "--state", "merged", "--search", "head:factory/",
+                           "--json", "number,title,headRefName,mergedAt,url,headRefOid,mergeCommit", "--limit", "200"))
+    prs = []
+    for pr in sorted(merged, key=lambda p: p["mergedAt"]):
+        if not pr["headRefName"].startswith("factory/") or (since and pr["mergedAt"] <= since):
+            continue
+        comments = classify(gh_comments(ctx.main, ctx.slug, pr["number"], include_pr=True))
+        reviews = [c["data"] for c in comments if c["role"] == "factory" and c["kind"] == "review"]
+        ships = [r for r in reviews if r.get("verdict") == "ship"]
+        after_ship = None
+        if ships and ships[-1].get("head") and ships[-1]["head"] != pr["headRefOid"]:
+            merge_commit = (pr.get("mergeCommit") or {}).get("oid")
+            git(ctx.main, "fetch", "--quiet", "origin", f"pull/{pr['number']}/head", *([merge_commit] if merge_commit else []))
+            after_ship = work_after_ship(ctx.main, ships[-1]["head"], pr["headRefOid"], merge_commit)
+        prs.append({"pr": pr["url"], "title": pr["title"], "merged_at": pr["mergedAt"],
+                    "rounds": [{"round": r.get("round"), "verdict": r.get("verdict"), "open": r.get("open", [])} for r in reviews],
+                    "stops": sum(1 for c in comments if c["role"] == "factory" and c["kind"] == "stop"),
+                    "maintainer_comments": [{"author": c["author"], "at": c["at"], "url": c["url"], "body": c["body"]}
+                                            for c in comments if c["role"] == "human"],
+                    "changed_after_ship": after_ship})
+    if mark and prs:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fp:
+            json.dump({"last_merged_at": prs[-1]["merged_at"]}, fp)
+    return {"since": since, "prs": prs}
+
+
+# ---------------------------------------------------------------- handoffs
+
+HANDOFF_FIELDS = {"task", "repo", "ticket", "pr_url", "branch", "head_sha", "verdict", "findings_open", "next_state", "stop_reason"}
+
+
+def handoff_problems(result: dict) -> list[str]:
+    problems = []
+    missing, extra = HANDOFF_FIELDS - result.keys(), result.keys() - HANDOFF_FIELDS
+    if missing:
+        problems.append(f"missing {', '.join(sorted(missing))}")
+    if extra:
+        problems.append(f"unknown {', '.join(sorted(extra))}")
+    if missing:
+        return problems
+    if result["task"] not in TASKS:
+        problems.append(f"task is one of {', '.join(TASKS)}")
+    if result["next_state"] not in NEXT_STATES:
+        problems.append(f"next_state is one of {', '.join(NEXT_STATES)}")
+    if result["verdict"] is not None and result["verdict"] not in VERDICTS:
+        problems.append(f"verdict is null or one of {', '.join(VERDICTS)}")
+    if not isinstance(result["findings_open"], list) or not all(isinstance(f, str) for f in result["findings_open"]):
+        problems.append("findings_open is a list of finding ids")
+    if result["head_sha"] is not None and not re.fullmatch(r"[0-9a-f]{40}", str(result["head_sha"])):
+        problems.append("head_sha is null or a full commit sha")
+    try:
+        parse_ticket(str(result["ticket"]))
+    except FactoryError as e:
+        problems.append(str(e))
+    stops = result["next_state"] in ("needs-info", "needs-human")
+    if stops and not result["stop_reason"]:
+        problems.append(f"next_state {result['next_state']} needs a stop_reason")
+    if result["next_state"] == "promote" and result["verdict"] != "ship":
+        problems.append("next_state promote needs verdict ship")
+    if result["task"] == "review" and not stops and result["verdict"] is None:
+        problems.append("a review that did not stop has a verdict")
+    return problems
+
+
+def check_handoff(ctx: Context, path: str) -> dict:
+    with open(path) as fp:
+        result = json.load(fp)
+    problems = handoff_problems(result)
+    if problems:
+        return {"valid": False, "problems": problems}
+    state = ctx.state(str(result["ticket"]))
+    live = state["next"]
+    if live != result["next_state"]:
+        return {"valid": False, "problems": [f"the task says next is {result['next_state']}, but the ticket's state says {live} ({state['why']})"],
+                "state_next": live}
+    return {"valid": True, "next": live, "why": state["why"]}
+
+
+# ---------------------------------------------------------------- doctor
+
+def doctor(ctx: Context) -> dict:
+    checks = []
+
+    def add(name: str, ok: bool, detail: str, fix: str = "", warning: str = "") -> None:
+        checks.append({"check": name, "ok": ok, "detail": detail,
+                       **({"fix": fix} if fix and not ok else {}),
+                       **({"warning": warning} if warning else {})})
+
+    try:
+        add("gh", True, f"logged in as {gh_me(ctx.main)}, repo {ctx.slug}")
+    except FactoryError as e:
+        add("gh", False, str(e), "gh auth login")
+
+    mounts = dev_container_mounts(ctx.main)
+    add("ace-rs dev container", mounts is not None, "running" if mounts is not None else "not running",
+        "make up (in the ace-rs checkout)")
+    root, why = worktree_root(ctx.main)
+    add("worktree root", True, f"{root} ({why})")
+    if mounts is not None:
+        # Check parent of root if root does not exist yet
+        probe = root if os.path.exists(root) else os.path.dirname(root)
+        seen = in_container(probe, mounts)
+        add("worktree root in dev", bool(seen), seen or f"{root} is not mounted in dev",
+            "use default .claude/worktrees/ or mount ACE_RS_FACTORY_WORKTREES in compose.override.yaml")
+        add("git relative worktrees", supports_relative_worktrees(ctx.main),
+            "supported" if supports_relative_worktrees(ctx.main) else "git < 2.48; host .git paths may not resolve inside dev",
+            warning="" if supports_relative_worktrees(ctx.main) else "upgrade git to 2.48+ for --relative-paths")
+
+    sites = public_text.site_repos(ctx.main)
+    for name, path in sorted(sites.items()):
+        has_config = name in ctx.repos
+        has_denylist = os.path.exists(os.path.join(path, public_text.DENYLIST))
+        add(f"{name} factory files", has_config and has_denylist,
+            f"config {'found' if has_config else 'missing'}, denylist {'found' if has_denylist else 'missing'}",
+            f"commit {CONFIG} and {public_text.DENYLIST} in {name}")
+        if has_dev_service(path):
+            add(f"{name} dev container", dev_running(path),
+                "running" if dev_running(path) else "not running",
+                f"docker compose up -d --wait dev (in {path})")
+
+    try:
+        terms = public_text.load_terms(ctx.main, required_denylists(ctx))
+        if sites:
+            add("denylists", True, f"{len(terms)} rules loaded from {', '.join(sorted(sites))}")
+        else:
+            add("denylists", True, "no site workspace listed in .site-workspaces", warning=(
+                "no site workspace is listed in .site-workspaces, so public writes are checked against no terms: "
+                "nothing but the No site detail rule keeps site or vendor names out of ace-rs"))
+    except public_text.CheckError as e:
+        add("denylists", False, str(e), "nothing public can be posted until this passes")
+
+    if any(r["host"] == "azure-devops" for r in ctx.repos.values()):
+        try:
+            add("az", True, f"logged in as {ado_me(ado_repo_for_ticket(ctx.repos))}")
+        except FactoryError as e:
+            add("az", False, str(e), "az login, or set AZURE_DEVOPS_EXT_PAT to a valid PAT")
+
+    try:
+        existing = label_names(ctx)
+        missing = sorted(set(LABELS) - existing)
+        add("factory labels", not missing, f"missing {', '.join(missing)}" if missing else "all present",
+            "factory.py labels")
+        door_missing = sorted({"one-way door", "two-way door", FLAW_LABEL} - existing)
+        add("review labels", not door_missing, f"missing {', '.join(door_missing)}" if door_missing else "all present",
+            "create missing labels in GitHub")
+    except FactoryError as e:
+        add("labels", False, str(e))
+
+    return {"ok": all(c["ok"] for c in checks), "warnings": [c["check"] for c in checks if "warning" in c], "checks": checks}
+
+
+# ---------------------------------------------------------------- main
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("doctor")
+    sub.add_parser("labels")
+    sub.add_parser("ready")
+    for name in ("ticket", "state", "claim", "worktree-remove", "promote"):
+        sub.add_parser(name).add_argument("ticket")
+    command = sub.add_parser("release")
+    command.add_argument("ticket")
+    command.add_argument("--to", required=True, choices=sorted(STOP_LABELS))
+    command.add_argument("--body-file")
+    command.add_argument("--repo", help="the repo whose PR stopped (default: the one the ticket's state names)")
+    command = sub.add_parser("worktree")
+    command.add_argument("ticket")
+    command.add_argument("--slug")
+    command.add_argument("--repo", action="append", default=[], help="repo(s) to create worktrees for (default: ace-rs)")
+    command.add_argument("--internal", action="append", default=[], help="alias for --repo (site workspace name)")
+    command = sub.add_parser("base-check")
+    command.add_argument("ticket")
+    command.add_argument("--repo", default=CORE)
+    command = sub.add_parser("checks")
+    command.add_argument("ticket")
+    command.add_argument("--repo", required=True)
+    command = sub.add_parser("push")
+    command.add_argument("ticket")
+    command.add_argument("--repo", default=CORE)
+    for name in ("pr-create", "pr-body"):
+        command = sub.add_parser(name)
+        command.add_argument("ticket")
+        command.add_argument("--repo", default=CORE)
+        command.add_argument("--body-file", required=True)
+    sub.choices["pr-create"].add_argument("--title", required=True)
+    command = sub.add_parser("pr-labels")
+    command.add_argument("ticket")
+    command.add_argument("--repo", default=CORE)
+    command.add_argument("--add", action="append", default=[])
+    command.add_argument("--remove", action="append", default=[])
+    command = sub.add_parser("comment")
+    command.add_argument("ticket")
+    command.add_argument("--kind", required=True, choices=[k for k in KINDS if k != "review"])
+    where = command.add_mutually_exclusive_group(required=True)
+    where.add_argument("--repo")
+    where.add_argument("--on-ticket", action="store_true")
+    command.add_argument("--body-file", required=True)
+    command = sub.add_parser("post-review")
+    command.add_argument("ticket")
+    command.add_argument("--repo", default=CORE)
+    command.add_argument("--bundle", required=True)
+    for name in ("backlog", "file-backlog"):
+        command = sub.add_parser(name)
+        command.add_argument("ticket")
+        command.add_argument("--repo", default=CORE)
+        command.add_argument("--bundle", required=True)
+    command = sub.add_parser("comments")
+    command.add_argument("ticket")
+    command.add_argument("--repo", default=CORE)
+    sub.add_parser("handoff").add_argument("file")
+    command = sub.add_parser("issue-create")
+    command.add_argument("--title", required=True)
+    command.add_argument("--body-file", required=True)
+    command.add_argument("--label", action="append", default=[])
+    command = sub.add_parser("retro-data")
+    command.add_argument("--since", help="ISO date; default: where the last retro --mark stopped")
+    command.add_argument("--mark", action="store_true", help="record the newest PR seen, so the next retro starts after it")
+    args = parser.parse_args()
+
+    try:
+        ctx = Context()
+        if args.command == "doctor":
+            result = doctor(ctx)
+        elif args.command == "labels":
+            result = ensure_labels(ctx)
+        elif args.command == "ready":
+            result = ready(ctx)
+        elif args.command == "ticket":
+            result = ctx.read(args.ticket)
+        elif args.command == "state":
+            result = ctx.state(args.ticket)
+        elif args.command == "claim":
+            result = claim(ctx, args.ticket)
+        elif args.command == "release":
+            result = release(ctx, args.ticket, args.to, read_body(args.body_file) if args.body_file else None, args.repo)
+        elif args.command == "worktree":
+            repos = args.repo + ([CORE] + args.internal if args.internal and not args.repo else args.internal)
+            result = create_worktree(ctx, args.ticket, args.slug, repos)
+        elif args.command == "worktree-remove":
+            result = remove_worktree(ctx, args.ticket)
+        elif args.command == "base-check":
+            result = ticket_base_check(ctx, args.ticket, args.repo)
+        elif args.command == "checks":
+            result = run_checks(ctx, args.ticket, args.repo)
+        elif args.command == "push":
+            result = push(ctx, args.ticket, args.repo)
+        elif args.command == "pr-create":
+            result = pr_create(ctx, args.ticket, args.repo, args.title, read_body(args.body_file))
+        elif args.command == "pr-body":
+            result = pr_body(ctx, args.ticket, args.repo, read_body(args.body_file))
+        elif args.command == "comment":
+            result = post_comment(ctx, args.ticket, args.kind, read_body(args.body_file), None if args.on_ticket else args.repo)
+        elif args.command == "pr-labels":
+            result = pr_labels(ctx, args.ticket, args.repo, args.add, args.remove)
+        elif args.command == "backlog":
+            result = backlog(ctx, args.ticket, args.repo, args.bundle)
+        elif args.command == "file-backlog":
+            result = file_backlog(ctx, args.ticket, args.repo, args.bundle)
+        elif args.command == "post-review":
+            result = post_review(ctx, args.ticket, args.repo, args.bundle)
+        elif args.command == "comments":
+            result = {"human_comments": find_pr(ctx, args.ticket, args.repo)["progress"]["human_comments"]}
+        elif args.command == "promote":
+            result = promote(ctx, args.ticket)
+        elif args.command == "issue-create":
+            result = issue_create(ctx, args.title, read_body(args.body_file), args.label)
+        elif args.command == "retro-data":
+            result = retro_data(ctx, args.since, args.mark)
+        else:
+            result = check_handoff(ctx, args.file)
+    except (FactoryError, public_text.CheckError) as e:
+        print(json.dumps({"ok": False, "error": str(e)}, indent=2))
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0 if result.get("ok", True) and result.get("valid", True) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

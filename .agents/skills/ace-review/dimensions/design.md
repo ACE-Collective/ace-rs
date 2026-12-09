@@ -53,6 +53,19 @@ on it).**
   every such line in every session, so read the lines about the area the change touches;
   `related-docs.txt` lists the lines that name a changed file.
 
+**One-way doors that could be two-way (fix-first).**
+- Read *Merge danger* in `.agents/skills/pr-description/SKILL.md` for what makes a change a one-way
+  door and the restructurings that turn one into a two-way door.
+- For each step in the change that a revert would not undo (a delete or purge, a migration that drops
+  or rewrites data, a new `ace-results` / JSONB / wire shape old code can't read, a renamed persisted
+  name, an overlay YAML key removed or renamed under `deny_unknown_fields` without an alias, a removed
+  API field or CLI flag, a Terraform change that replaces stateful resources, or an outbound action on
+  a system outside ace-rs), ask whether one of those restructurings fits within this change. Report
+  each one that does, with the restructuring in `fix` and what it costs (a second PR, a release of
+  overlap) in `risks`.
+- Report nothing for a step that has to stay one-way, or whose restructuring would take a second
+  subsystem or a design change: the lead names it in the report's *Merge danger* line.
+
 **Workarounds of a design flaw (a flaw, see rubric.md, not a finding).**
 - Agents rarely stop to question the design they are given; they bend the new code around it. When the
   change is awkward, ask whether it is awkward because of ace-rs. The signs are listed under "Design

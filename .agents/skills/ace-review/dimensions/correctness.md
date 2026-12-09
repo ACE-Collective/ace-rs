@@ -91,6 +91,12 @@ whatever has changed since.
 site's code built on `ace-app`). A cursor or wire format changed with no version, which
 breaks cursors or pools already out there. A CLI flag removed or renamed with no word of it.
 
+**Other code that finds the same things.** When a change alters what a discovery, glob, filter,
+ignore list, crate list, or container/Terraform resource list finds, search the tree for every other
+place that finds the same things, by their marker file or pattern: scripts in `bin/`, `Makefile`,
+`Dockerfile`s, `compose*.yaml`, `deploy/aws/`, `tools/`, `prepare.py`. A place that still finds what
+the change now skips, or skips what it now finds, is a finding.
+
 **Matching ace3.** A port does what ace3 does. A difference from ace3 that isn't listed in
 `differences.md` with a verified reason is a bug in the port, and so is a listed reason that doesn't
 hold. Read ace3's code for the module when the reference dumps don't settle it.

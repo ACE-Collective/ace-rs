@@ -331,7 +331,10 @@ The goal is that a production failure can be diagnosed from the logs alone.
 - **A PLAN.md step is one change**, with its tests, done when its *Done when* holds. A measurement
   records the command, the number of runs, the median and the range, and what else the number could
   include.
-- **Commits** go to `main`. The subject says what is true after the change, as a plain sentence
-  without a type prefix; the body says why and what was checked. Push only when asked.
+- **Commits and PRs:** Work on a branch and open a pull request into `main` (use the
+  `pr-description` skill, label every PR `one-way door` or `two-way door`, and run `/ace-review`
+  before marking it ready). The commit subject says what is true after the change, as a plain
+  sentence without a type prefix; the body says why and what was checked. Push or open a PR only
+  when asked. Never merge a PR without human approval.
 - **Rust:** edition 2024, the toolchain `rust-toolchain.toml` pins, `cargo fmt`, clippy with
   `-D warnings`. Libraries return typed errors (`thiserror`); `anyhow` is for `ace-app`'s commands.

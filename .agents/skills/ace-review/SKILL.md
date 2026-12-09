@@ -1,7 +1,7 @@
 ---
 name: ace-review
-description: "Review an ace-rs branch, PR or commit range against AGENTS.md's engineering values (uptime, logging, tests, performance, keeping it lean) and give a ship / fix-first / rework verdict. Flags where a change works around a flaw in ace-rs's design and tracks those flaws as GitHub issues labeled \"design flaw\". Works for ace-rs and a site's own workspace on any git host. Use when asked to review a PR, a branch, or \"my changes\" in this project."
-argument-hint: "[<repo path>] [PR# | branch | A..B] [--base REF] [--full] [--coverage]"
+description: "Review an ace-rs branch, PR or commit range against AGENTS.md's engineering values (uptime, logging, tests, performance, keeping it lean) and give a ship / fix-first / rework verdict. Rates the change a one-way or two-way door every round, checks the PR's door label against it, and looks for ways to make a one-way door two-way. Flags where a change works around a flaw in ace-rs's design and tracks those flaws as GitHub issues labeled \"design flaw\". Works for ace-rs and a site's own workspace on any git host. Use when asked to review a PR, a branch, or \"my changes\" in this project."
+argument-hint: "[<repo path>] [PR# | branch | A..B] [--base REF] [--full] [--coverage] [--factory TICKET]"
 ---
 
 # /ace-review
@@ -26,9 +26,10 @@ library; the checks run in the dev container, and so does the wall-clock check w
 - **Nothing given and it's unclear what to review.** Run `python3 $S/scripts/prepare.py --list`, which
   lists the ace-rs checkout and its worktrees, and ask which to review, naming the ones ahead of their
   base or with uncommitted work. Never merge two repos into one diff.
-- **A PR number.** Resolve it with `gh pr view N --json number,title,body,headRefName,baseRefName,url`
-  only if `gh` is installed and logged in for that host. Otherwise ask for the branch name. Save the
-  title and body to `$B/pr.md` once prepare.py has made `$B`.
+- **A PR number.** Resolve it with the host's CLI only if that CLI is installed and logged in:
+  `gh pr view N --json number,title,body,labels,headRefName,baseRefName,url` for GitHub,
+  `az repos pr show --id N` for Azure DevOps. Otherwise ask for the branch name. Save the title,
+  labels and body to `$B/pr.md` once prepare.py has made `$B`.
 - **Checkout.** The checks run in the repo's dev container against its working tree, so the change
   must be checked out there. If a different branch is checked out, **ask before switching**, and never
   switch over uncommitted work. A range of commits that aren't checked out can be reviewed without the
@@ -168,7 +169,10 @@ Each finding is judged in a fresh context by a verifier that tries to disprove i
    `bucket` and a one-line `judgment`. Write them, ranked, to `$B/ranked.json`. In `$B/flaws.json`,
    merge flaws that two reviewers both found into one entry, then run `findings.py finish $B`, which
    refuses a bucket the rubric forbids. `summary.json` lists each flaw with the `issue` the verifier
-   matched it to, or null for a new one. finish writes nothing to GitHub.
+   matched it to, or null for a new one. finish writes nothing to GitHub. Finally, rate the whole
+   change (`$B/diff.patch`) a one-way or two-way door by rubric.md's *Merge danger*, and compare it
+   with the PR's door label and *Merge danger* section (`$B/pr.md`, or `factory.py pr-labels` in
+   factory mode) and with the last round's report.
 
 ## 5. Report
 
@@ -232,7 +236,50 @@ Whoever fixes findings follows this, so the next round finds nothing new in the 
 - Ask before a fix that reaches past the finding's function or changes behavior it didn't name.
 - A chain two fixes deep (*Step back* names it) means the fixes share a wrong premise: recommend
   taking them out of the branch, not a third fix.
+- When the round's *Merge danger* line says the PR's door label or its *Merge danger* section is
+  wrong, or a fix moved the change through a door, update both (`pr-description` skill, *Merge danger*).
 - Record each with `findings.py answer $B <id> fixed`, and run `prepare.py --check` until it prints
   nothing but leads the user has accepted. A comment on a lead's line, or the line above, saying why
   it is right (what bounds a wait, why a print or a dropped error is right) clears most leads. Run the
   next round only when the user asks.
+
+## Factory mode
+
+`/factory` runs this review on a ticket's draft PR (`.agents/skills/factory/`), with nobody to answer
+questions. With `--factory TICKET`:
+
+- **Target.** The repo is the PR's branch in the ticket's worktree, which `/factory` names: the ace-rs
+  worktree for ace-rs, or a site workspace's worktree for a site repo. That worktree is the checkout
+  and is never switched. Run `prepare.py` and `findings.py` on the host with `python3`, passing
+  `--repo <worktree path>` and the `--exec` prefix `factory.py worktree` returned (so `checks.sh`
+  runs in the repo's `dev` container against the worktree's mounted path with the shared `target`
+  volume, never against the main checkout). The bundle goes under ace-rs's `local/ace-review/`, so a
+  later round in a recreated worktree finds the earlier ones. Never pass `--full`; a round is a fix
+  round whenever the merge-base hasn't moved. When `unchanged` is true and the only answer recorded
+  since the last round is the decision on the rule changes, don't stop: run `checks.sh`, launch no
+  reviewers, run `collect`, `tally` and `finish`, and report the round as unchanged with the rule
+  changes answered.
+- **Questions.** Ask none. Where a step says to ask, take the default it names, or stop the round and
+  tell `/factory` why.
+- **Rule changes** are never accepted here: while `rule_changes_status` is `pending`, the verdict is
+  at best fix-first, and the report says an owner must answer them on the PR.
+- **Design flaws and pre-existing findings** are filed by `/factory` (`factory.py file-backlog`, after
+  checking for an existing issue; its `tasks/review.md`, *File the backlog*), never with `findings.py
+  file`, whose write skips the public-text check. The report links each one's issue or work item: a
+  flaw under *Design flaws*, with the owner's choices as closing it as not planned (`wrong`) or saying
+  `address` on the PR, and the pre-existing findings under *Pre-existing*, without the "File them as
+  issues?" line.
+- **Ending the round.** After step 5, run `python3 $S/scripts/findings.py factory $B --verdict
+  <ship|fix-first|rework>` with the verdict the report gives, which writes `$B/factory.json`, with
+  the bundle's name under `local/ace-review/` that rework reads its findings from. It refuses a
+  verdict better than the floor (at least fix-first while the rule changes are unaccepted, the checks
+  did not run and pass, or wall-clock leads are missing on added Rust), and a round whose reviewed
+  tree is not the head's. Then post it with `factory.py post-review TICKET --repo <name> --bundle $B`,
+  and set the PR's door label and *Merge danger* section to the round's rating
+  (`factory/tasks/review.md`). `post-review` checks the report for site or vendor detail on a public
+  PR and posts it as one comment with a marker carrying the round, the head, the verdict and the open
+  finding ids, plus `held: rules` when pending rule changes are all that keeps a round from shipping,
+  which sends the ticket to an owner instead of to rework. Nothing else is posted; the label and the
+  section are edits to the PR.
+- **Answers** come from the rework task, which records them with `findings.py answer` in the round's
+  bundle before the next round, as step 6 says.
