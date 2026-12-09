@@ -11,7 +11,7 @@
 //! configured root server is on loopback (for offline tests), only loopback referrals are followed
 //! so tests never reach the internet.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -37,6 +37,9 @@ const MAX_REFERRALS: usize = 2;
 
 /// Maximum number of TLD -> WHOIS server entries cached in memory per client.
 const MAX_TLD_CACHE: usize = 1024;
+
+/// Hard cap on parsed nameservers kept per WHOIS lookup.
+const MAX_NAME_SERVERS: usize = 100;
 
 /// Maximum time to cache an authoritative "no WHOIS server" negative TLD referral.
 const NEGATIVE_TLD_CACHE_TTL: Duration = Duration::from_secs(300);
@@ -92,22 +95,24 @@ impl WhoisParsed {
         if self.expiration_date.is_none() {
             self.expiration_date = other.expiration_date;
         }
-        for ns in other.name_servers {
-            if !self
+        if self.name_servers.len() < MAX_NAME_SERVERS {
+            let mut seen_ns: HashSet<String> = self
                 .name_servers
                 .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(&ns))
-            {
-                self.name_servers.push(ns);
+                .map(|ns| ns.to_ascii_lowercase())
+                .collect();
+            for ns in other.name_servers {
+                if self.name_servers.len() >= MAX_NAME_SERVERS {
+                    break;
+                }
+                if seen_ns.insert(ns.to_ascii_lowercase()) {
+                    self.name_servers.push(ns);
+                }
             }
         }
-        for email in other.emails {
-            if !self.emails.contains(&email) {
-                self.emails.push(email);
-            }
-        }
-        self.emails.sort();
-        self.emails.truncate(MAX_EMAILS);
+        let mut emails: BTreeSet<String> = self.emails.drain(..).collect();
+        emails.extend(other.emails);
+        self.emails = emails.into_iter().take(MAX_EMAILS).collect();
     }
 }
 
@@ -648,6 +653,8 @@ enum Section {
 pub(crate) fn parse_whois_text(text: &str) -> WhoisParsed {
     let mut parsed = WhoisParsed::default();
     let mut section: Option<Section> = None;
+    let mut emails = BTreeSet::new();
+    let mut seen_ns = HashSet::new();
 
     for raw_line in text.lines() {
         let trimmed = raw_line.trim();
@@ -663,14 +670,14 @@ pub(crate) fn parse_whois_text(text: &str) -> WhoisParsed {
         }
 
         // Collect emails from non-comment lines before the footer.
-        extract_emails_from_line(trimmed, &mut parsed.emails);
+        extract_emails_from_line(trimmed, &mut emails);
 
         let indented = raw_line.starts_with(' ') || raw_line.starts_with('\t');
 
         // JPRS `.jp` uses `[Key] value` lines.
         if let Some((key, value)) = split_whois_field(trimmed) {
             let norm = normalize_key(key);
-            if apply_field(&norm, value.trim(), &mut parsed, &mut section) {
+            if apply_field(&norm, value.trim(), &mut parsed, &mut seen_ns, &mut section) {
                 continue;
             }
             // A non-indented header with no inline value (such as `Registrant:`) ends any
@@ -685,7 +692,7 @@ pub(crate) fn parse_whois_text(text: &str) -> WhoisParsed {
             match section {
                 Some(Section::NameServers) => {
                     if let Some(ns) = parse_nameserver_token(trimmed) {
-                        push_unique_ci(&mut parsed.name_servers, ns);
+                        push_unique_ci(&mut parsed.name_servers, &mut seen_ns, ns);
                     }
                 }
                 Some(Section::DomainName) => {
@@ -707,8 +714,7 @@ pub(crate) fn parse_whois_text(text: &str) -> WhoisParsed {
         }
     }
 
-    parsed.emails.sort();
-    parsed.emails.truncate(MAX_EMAILS);
+    parsed.emails = emails.into_iter().take(MAX_EMAILS).collect();
     parsed
 }
 
@@ -730,6 +736,7 @@ fn apply_field(
     key: &str,
     value: &str,
     parsed: &mut WhoisParsed,
+    seen_ns: &mut HashSet<String>,
     section: &mut Option<Section>,
 ) -> bool {
     match key {
@@ -760,7 +767,7 @@ fn apply_field(
                 *section = Some(Section::NameServers);
             } else {
                 if let Some(ns) = parse_nameserver_token(value) {
-                    push_unique_ci(&mut parsed.name_servers, ns);
+                    push_unique_ci(&mut parsed.name_servers, seen_ns, ns);
                 }
                 *section = None;
             }
@@ -772,7 +779,7 @@ fn apply_field(
             } else {
                 for part in value.split([',', ' ', '\t']) {
                     if let Some(ns) = parse_nameserver_token(part) {
-                        push_unique_ci(&mut parsed.name_servers, ns);
+                        push_unique_ci(&mut parsed.name_servers, seen_ns, ns);
                     }
                 }
                 *section = None;
@@ -872,16 +879,16 @@ fn looks_like_hostname(s: &str) -> bool {
     })
 }
 
-fn push_unique_ci(list: &mut Vec<String>, item: String) {
-    if !list
-        .iter()
-        .any(|existing| existing.eq_ignore_ascii_case(&item))
-    {
+fn push_unique_ci(list: &mut Vec<String>, seen: &mut HashSet<String>, item: String) {
+    if list.len() >= MAX_NAME_SERVERS {
+        return;
+    }
+    if seen.insert(item.to_ascii_lowercase()) {
         list.push(item);
     }
 }
 
-fn extract_emails_from_line(line: &str, out: &mut Vec<String>) {
+fn extract_emails_from_line(line: &str, out: &mut BTreeSet<String>) {
     for raw_token in line.split_whitespace() {
         let token = raw_token
             .trim_matches(|c: char| {
@@ -895,8 +902,8 @@ fn extract_emails_from_line(line: &str, out: &mut Vec<String>) {
             .strip_prefix("mailto:")
             .or_else(|| token.strip_prefix("MAILTO:"))
             .unwrap_or(token);
-        if is_plausible_email(token) && !out.contains(&token.to_owned()) {
-            out.push(token.to_owned());
+        if is_plausible_email(token) && !out.contains(token) {
+            out.insert(token.to_owned());
         }
     }
 }
@@ -1349,5 +1356,42 @@ expires:     20260512
             .get("aq")
             .and_then(|(_, server)| server.clone());
         assert_eq!(replaced.as_deref(), Some("whois.aq.example:43"));
+    }
+
+    #[test]
+    fn caps_nameservers_and_deduplicates_emails_across_parse_and_merge() {
+        let mut text = String::from("Domain Name: MANY.EDU\n");
+        for i in 0..150 {
+            text.push_str(&format!("Name Server: NS{i:03}.MANY.EDU\n"));
+        }
+        // Mixed-case duplicates should not consume extra slots or duplicate entries.
+        text.push_str("Name Server: ns000.many.edu\nName Server: ns001.many.edu\n");
+        for i in 0..30 {
+            text.push_str(&format!("Contact: user{i:02}@many.edu user{i:02}@many.edu\n"));
+        }
+
+        let parsed = parse_whois_text(&text);
+        assert_eq!(parsed.name_servers.len(), 100);
+        assert_eq!(parsed.name_servers[0], "NS000.MANY.EDU");
+        assert_eq!(parsed.name_servers[99], "NS099.MANY.EDU");
+        assert_eq!(parsed.emails.len(), MAX_EMAILS);
+        assert_eq!(parsed.emails[0], "user00@many.edu");
+        assert_eq!(parsed.emails[MAX_EMAILS - 1], "user19@many.edu");
+
+        let mut base = WhoisParsed {
+            name_servers: (0..70).map(|i| format!("NS{i:03}.BASE.EDU")).collect(),
+            ..WhoisParsed::default()
+        };
+        let mut other_ns: Vec<String> = (0..10).map(|i| format!("ns{i:03}.base.edu")).collect();
+        other_ns.extend((70..140).map(|i| format!("NS{i:03}.REG.EDU")));
+        let other = WhoisParsed {
+            name_servers: other_ns,
+            ..WhoisParsed::default()
+        };
+        base.merge_from(other);
+        assert_eq!(base.name_servers.len(), 100);
+        assert_eq!(base.name_servers[0], "NS000.BASE.EDU");
+        assert_eq!(base.name_servers[70], "NS070.REG.EDU");
+        assert_eq!(base.name_servers[99], "NS099.REG.EDU");
     }
 }
