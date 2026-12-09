@@ -180,6 +180,7 @@ run "collectors_hunts_firehose_and_provisioned_aurora" {
         secret_arns   = ["arn:aws:secretsmanager:us-east-2:123456789012:secret:mail-api-AbCdEf"]
       }
       feed = {
+        enabled             = false
         sqs_triggered       = false
         schedule_expression = "rate(5 minutes)"
       }
@@ -187,6 +188,7 @@ run "collectors_hunts_firehose_and_provisioned_aurora" {
 
     hunts = {
       default = {
+        enabled             = false
         schedule_expression = "rate(1 minute)"
         hunter_s3_key       = "hunter.json"
       }
@@ -228,5 +230,14 @@ run "collectors_hunts_firehose_and_provisioned_aurora" {
   assert {
     condition     = contains(keys(aws_secretsmanager_secret.pool_token), "remediators") && contains(keys(aws_secretsmanager_secret.db), "collector-email") && contains(keys(aws_secretsmanager_secret.db), "hunt-default")
     error_message = "Extra pools must receive a pool token secret and collectors/hunts must receive scoped DB secrets"
+  }
+
+  assert {
+    condition = (
+      aws_lambda_event_source_mapping.collector_sqs["email"].enabled == true &&
+      aws_cloudwatch_event_rule.collector["feed"].state == "DISABLED" &&
+      aws_cloudwatch_event_rule.hunt["default"].state == "DISABLED"
+    )
+    error_message = "enabled = false must disable EventBridge rules while enabled = true keeps triggers active"
   }
 }

@@ -273,6 +273,7 @@ resource "aws_lambda_function" "collector" {
 resource "aws_lambda_event_source_mapping" "collector_sqs" {
   for_each = local.sqs_collectors
 
+  enabled                            = each.value.enabled
   event_source_arn                   = aws_sqs_queue.main["collector-${each.key}"].arn
   function_name                      = aws_lambda_function.collector[each.key].arn
   batch_size                         = each.value.sqs_batch_size
@@ -292,6 +293,7 @@ resource "aws_cloudwatch_event_rule" "collector" {
   name                = "${var.name_prefix}-collector-${each.key}"
   description         = "Invokes ace-rs collector ${each.key} on schedule"
   schedule_expression = each.value.schedule_expression
+  state               = each.value.enabled ? "ENABLED" : "DISABLED"
 
   tags = local.common_tags
 }
@@ -386,6 +388,7 @@ resource "aws_cloudwatch_event_rule" "hunt" {
   name                = "${var.name_prefix}-hunt-${each.key}"
   description         = "Invokes ace-rs hunt runner ${each.key} on schedule"
   schedule_expression = each.value.schedule_expression
+  state               = each.value.enabled ? "ENABLED" : "DISABLED"
 
   tags = local.common_tags
 }

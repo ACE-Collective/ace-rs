@@ -584,6 +584,7 @@ variable "scheduler_extra_secret_arns" {
 
 variable "collectors" {
   type = map(object({
+    enabled              = optional(bool, true)
     command              = optional(list(string))
     image_uri            = optional(string)
     memory_mb            = optional(number, 1024)
@@ -598,11 +599,12 @@ variable "collectors" {
     secret_arns          = optional(list(string), [])
   }))
   default     = {}
-  description = "Site-defined collector Lambdas. Each collector gets its own IAM role, scoped DB secret, log group, alarms and either an SQS queue + DLQ (when sqs_triggered = true) or an EventBridge schedule."
+  description = "Site-defined collector Lambdas. Each collector gets its own IAM role, scoped DB secret, log group, alarms and either an SQS queue + DLQ (when sqs_triggered = true) or an EventBridge schedule. Set enabled = false to deploy the function for manual testing with its schedule/SQS trigger disabled."
 }
 
 variable "hunts" {
   type = map(object({
+    enabled              = optional(bool, true)
     command              = optional(list(string))
     image_uri            = optional(string)
     memory_mb            = optional(number, 1024)
@@ -615,7 +617,7 @@ variable "hunts" {
     secret_arns          = optional(list(string), [])
   }))
   default     = {}
-  description = "Site-defined hunt runner Lambdas. Each gets its own IAM role, scoped DB secret, log group, EventBridge schedule and CloudWatch alarms."
+  description = "Site-defined hunt runner Lambdas. Each gets its own IAM role, scoped DB secret, log group, EventBridge schedule and CloudWatch alarms. Set enabled = false to deploy the function for manual testing with its EventBridge schedule disabled."
 }
 
 variable "extra_pools" {
