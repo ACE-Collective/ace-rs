@@ -127,6 +127,7 @@ pub struct WhoisClient {
     root_server: String,
     timeout: Duration,
     tld_ttl: Duration,
+    negative_tld_ttl: Duration,
     loopback_mode: bool,
     tld_cache: Mutex<HashMap<String, (Instant, Option<String>)>>,
 }
@@ -141,9 +142,16 @@ impl WhoisClient {
             root_server,
             timeout,
             tld_ttl,
+            negative_tld_ttl: tld_ttl.min(NEGATIVE_TLD_CACHE_TTL),
             loopback_mode,
             tld_cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[cfg(test)]
+    fn with_negative_tld_ttl(mut self, ttl: Duration) -> Self {
+        self.negative_tld_ttl = self.tld_ttl.min(ttl);
+        self
     }
 
     /// Looks up registration data for `domain` (a normalized registrable domain).
@@ -250,7 +258,7 @@ impl WhoisClient {
         if server.is_some() {
             self.tld_ttl
         } else {
-            self.tld_ttl.min(NEGATIVE_TLD_CACHE_TTL)
+            self.negative_tld_ttl
         }
     }
 
@@ -1426,6 +1434,107 @@ expires:     20260512
             .get("aq")
             .and_then(|(_, server)| server.clone());
         assert_eq!(replaced.as_deref(), Some("whois.aq.example:43"));
+
+        // store_tld_cache evicts expired negative entries while keeping unexpired positive ones.
+        let evicting = WhoisClient::new(
+            DEFAULT_WHOIS_SERVER,
+            Duration::from_secs(5),
+            Duration::from_secs(24 * 3600),
+        )
+        .with_negative_tld_ttl(Duration::ZERO);
+        evicting.store_tld_cache("edu", Some("whois.educause.edu:43".to_owned()));
+        evicting.store_tld_cache("aq", None);
+        evicting.store_tld_cache(
+            "org",
+            Some("whois.publicinterestregistry.org:43".to_owned()),
+        );
+        let cache = evicting.tld_cache.lock().expect("lock");
+        assert!(
+            !cache.contains_key("aq"),
+            "store_tld_cache should evict expired negative TLD entry"
+        );
+        assert_eq!(
+            cache.get("edu").and_then(|(_, server)| server.as_deref()),
+            Some("whois.educause.edu:43")
+        );
+        assert_eq!(
+            cache.get("org").and_then(|(_, server)| server.as_deref()),
+            Some("whois.publicinterestregistry.org:43")
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_tld_server_evicts_expired_negative_entry_and_keeps_positive_entry() {
+        let root = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+        let root_addr = root.local_addr().expect("addr");
+        let queries = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let recorded = std::sync::Arc::clone(&queries);
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let replies = vec![
+            "refer: 127.0.0.1:4345\r\n".to_owned(),
+            "% IANA WHOIS server\ndomain: AQ\nstatus: ACTIVE\n".to_owned(),
+            "refer: 127.0.0.1:4346\r\n".to_owned(),
+        ];
+        let server = tokio::spawn(async move {
+            let mut next = replies.into_iter();
+            loop {
+                let (mut sock, _) = tokio::select! {
+                    accepted = root.accept() => accepted.expect("accepts"),
+                    _ = &mut stop_rx => break,
+                };
+                let mut buf = [0u8; 256];
+                let n = sock.read(&mut buf).await.expect("reads");
+                let query = String::from_utf8_lossy(&buf[..n]).trim().to_owned();
+                recorded.lock().expect("lock").push(query);
+                let reply = next.next().unwrap_or_default();
+                sock.write_all(reply.as_bytes()).await.expect("writes");
+            }
+        });
+
+        let client = WhoisClient::new(
+            &root_addr.to_string(),
+            Duration::from_secs(5),
+            Duration::from_secs(24 * 3600),
+        )
+        .with_negative_tld_ttl(Duration::ZERO);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+
+        // Positive referral is cached for tld_ttl.
+        let edu1 = client
+            .resolve_tld_server("edu", deadline)
+            .await
+            .expect("edu lookup 1");
+        assert_eq!(edu1.as_deref(), Some("127.0.0.1:4345"));
+
+        // Authoritative negative reply is stored with negative_tld_ttl (0s here).
+        let aq1 = client
+            .resolve_tld_server("aq", deadline)
+            .await
+            .expect("aq lookup 1");
+        assert_eq!(aq1, None);
+
+        // Next resolve_tld_server evicts the expired negative entry and re-queries root WHOIS.
+        let aq2 = client
+            .resolve_tld_server("aq", deadline)
+            .await
+            .expect("aq lookup 2");
+        assert_eq!(aq2.as_deref(), Some("127.0.0.1:4346"));
+
+        // Positive entry stays cached across the eviction without re-querying root WHOIS.
+        let edu2 = client
+            .resolve_tld_server("edu", deadline)
+            .await
+            .expect("edu lookup 2");
+        assert_eq!(edu2.as_deref(), Some("127.0.0.1:4345"));
+
+        drop(stop_tx);
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("stub server stops in time")
+            .expect("server stops");
+
+        assert_eq!(*queries.lock().expect("lock"), ["edu", "aq", "aq"]);
     }
 
     #[test]
