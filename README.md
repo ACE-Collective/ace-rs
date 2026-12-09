@@ -4,20 +4,25 @@ ace-rs is a rebuild of the Analysis Correlation Engine in Rust. It keeps
 [ace3](https://github.com/ACE-Collective/ace3)'s functionality and changes the language and
 the design underneath it. ace3 continues [the ACE project from 2014](https://github.com/ace-ecosystem/ACE).
 
-For now ace-rs is a proof of concept:
+For now ace-rs is preparing for its first shadow deployment:
 
-- It runs on one machine beside ace3, and ace3 sends it nothing.
+- Locally it runs on one machine beside ace3 (Postgres 18, AWS Emulator and Lambda handler
+  containers), and ace3 sends it nothing.
 - It's checked by running the same sample files through both systems and comparing the analysis
   trees.
-- Moving data out of ace3, comparing against production traffic, production deployment and
-  cutover wait until there's a decision to take it further.
+- AWS deployment is built ([docs/decisions/0007-aws-deployment.md](docs/decisions/0007-aws-deployment.md),
+  [deploy/aws/](deploy/aws/README.md)); moving data out of ace3 and production cutover wait until
+  staging shadow testing completes.
 - Until then, expect breaking changes and no migrations between versions.
 
 - [DESIGN.md](DESIGN.md) is the design: what to build and why.
 - [PLAN.md](PLAN.md) breaks it into steps, each with the check that shows it's done, and records
   the decisions made along the way.
-- [docs/decisions/](docs/decisions/) holds the larger decisions, and
+- [docs/decisions/](docs/decisions/) holds the larger decisions (including
+  [0007-aws-deployment.md](docs/decisions/0007-aws-deployment.md)), and
   [docs/measurements/](docs/measurements/) the numbers behind them.
+- [deploy/aws/](deploy/aws/README.md) is the generic AWS Terraform module a site's repository
+  instantiates.
 - [docs/root-analysis.html](docs/root-analysis.html) explains, with diagrams, how ace3's worker per
   root differs from ace-rs's task queue: per-root time, throughput, costs, and AWS Lambda.
 
@@ -27,8 +32,11 @@ For now ace-rs is a proof of concept:
 docker compose up -d --build
 ```
 
-The first build compiles the whole workspace and takes a while. ace-rs makes no default account,
-so make the first user yourself. It prints a generated password once:
+The first build compiles the whole workspace and takes a while. The Compose stack mirrors the AWS
+topology locally: PostgreSQL 18, AWS Emulator (`aws`, providing S3, SQS, EventBridge, Secrets
+Manager and CloudWatch Logs), `lambda-bridge` (serving the Lambda Runtime API from SQS), split
+`core` and `ace` (web/API) services, the EventBridge `scheduler` and Lambda-mode pools. ace-rs
+makes no default account, so make the first user yourself. It prints a generated password once:
 
 ```bash
 docker compose exec ace ace user create-first analyst
@@ -130,8 +138,9 @@ answers, and 18's nullability metadata differs from 19's on two left-joined colu
 
 ## Testing
 
-The checks and tests run in the Compose stack's dev container, with its Postgres and bucket. There
-is no CI for now: run them before a push.
+The checks and tests run in the Compose stack's dev container, with its Postgres and AWS Emulator
+(`aws`). There is no CI for now: run them before a push. When changing [deploy/aws/](deploy/aws/),
+also run `terraform fmt -check -recursive`, `terraform validate` and `terraform test` there.
 
 ```bash
 make quick      # make test's checks on the crates a change touches and the tests of their dependents,
@@ -212,7 +221,8 @@ storage directories. ace-rs keeps it in Postgres and an S3-compatible bucket.
 Postgres over MySQL, for four things ace3 works around:
 
 - **Transactional DDL.** A failed migration rolls back instead of leaving half a schema.
-- **`LISTEN/NOTIFY`.** Workers wake when there's work, so nothing polls.
+- **`LISTEN/NOTIFY`.** The core wakes when there's work and dispatches to SQS, so nothing polls
+  Postgres in a tight loop.
 - **JSONB with GIN indexes.** Queries can reach into analysis details.
 - **Template databases.** Each test copies a migrated, seeded database instead of running
   migrations.
@@ -230,15 +240,19 @@ so far.
 ### The rest of the design
 
 - **One durable queue.** The analysis tree is rows in Postgres, and every module run is a task.
-  Workers claim tasks with `FOR UPDATE SKIP LOCKED` and hold a lease. If a worker crashes, its
-  lease expires and the task runs again. Modules for one alert run in parallel on different
-  workers, so the per-alert lock goes away.
+  The core dispatches queued task IDs to per-function SQS queues (with `DelaySeconds` for delays up
+  to 15 minutes and Postgres `run_after` released by the scheduler tick for longer ones); Lambda
+  consumers claim by ID (`FOR UPDATE`) and hold a lease. If a worker crashes, its lease expires and
+  the task runs again. Modules for one alert run in parallel on different workers, so the per-alert
+  lock goes away.
 - **A versioned result schema.** Each analysis type's details are a Rust type in `ace-results`,
   checked when written, with bytes kept as bytes. The API, GUI and search read results without
   loading any analyzer code.
-- **Pools.** A pool is a container that hosts a set of modules. Network lookups run as many async
-  tasks in one process. Parsers of hostile files run one process per task, held by rlimits,
-  Landlock and a seccomp filter that blocks fork and exec.
+- **Pools on Lambda.** Each pool is an arm64 container image. Network lookups run concurrent async
+  tasks per SQS batch; parsers and sandbox tools run a fresh child process per task under rlimits
+  (`RLIMIT_NPROC=0`) inside Lambda's microVM, isolated in a peered VPC with a bucket-locked S3
+  gateway endpoint, a Route 53 Resolver DNS Firewall, a log-only IAM role and per-task report
+  tokens (standalone non-Lambda pools still use Landlock and seccomp).
 - **YARA on yara-x.** ACE's two scanner layers, `yara_scanner_v2` and ACE's meta directives, are
   ported to Rust in `ace-yara`, over VirusTotal's yara-x.
 - **A GUI of server-rendered HTML.** askama templates, checked at build time, with Datastar for
@@ -246,7 +260,10 @@ so far.
 - **Site integrations as crates.** A site's integrations live in their own repository and are
   linked into its binaries at build time by `ace-app`, instead of being loaded as Python packages
   at run time.
-- **Docker Compose,** one stack per node, as today.
+- **AWS in production, Compose locally.** Production deploys through [deploy/aws/](deploy/aws/README.md)
+  (Aurora PostgreSQL 18, S3, SQS, Secrets Manager, Fargate for `core` and `web`/API, arm64
+  container-image Lambdas for pools, actions, collectors, hunts and the scheduler tick). Docker
+  Compose runs the same architecture locally against AWS Emulator.
 
 ### Alternatives considered
 
@@ -262,7 +279,8 @@ so far.
 - **A React GUI:** a second language, an npm dependency tree, and client state to merge live
   updates into.
 - **Kubernetes:** per-task cgroups and autoscaling on queue depth, which at ACE's volume aren't
-  worth running a cluster for.
+  worth running a cluster for; AWS Lambda + Fargate ([0007](docs/decisions/0007-aws-deployment.md))
+  gives per-task microVM isolation and SQS-driven scaling without managing a cluster.
 
 ## Malware
 

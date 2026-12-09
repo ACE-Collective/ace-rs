@@ -45,6 +45,8 @@ Your own untracked instructions go in `CLAUDE.local.md` or `AGENTS.local.md`, wh
   - `ace-testkit`: the module test harness, reference dumps, HTTP replay.
   - Ports of Python libraries ace3 used: `ace-pycompat`, `ace-urlfinder`, `ace-lxml`, `ace-xlrd`,
     `ace-xlsb`, `ace-lnkparse`, `ace-dhash`, `ace-x509`.
+- `deploy/aws/`: generic AWS Terraform module (`terraform validate` and `terraform test` in that
+  directory) that a site's private repository instantiates.
 - `docker/`: the dev image (`docker/dev`), the stack's images (`docker/ace-rs`), AWS Emulator
   (`docker/aws-emulator`), Postgres, the scanner images built from ace3's sources, and the dev
   stack's site overlay (`docker/site`).
@@ -243,12 +245,15 @@ DESIGN.md has the design. In short:
   with bytes kept as bytes.
 - **Every module run is a task** in `queue`. Eligibility queues the (observable, module) pairs a new
   result makes eligible, by the module's inputs, its dependencies, the directives, the analysis mode
-  and what the module says it takes. Workers claim with `FOR UPDATE SKIP LOCKED`, wake on
-  `LISTEN/NOTIFY` and hold a lease; the reaper requeues a task whose lease ran out. A delay is a
-  task with a `run_after`.
-- **Pools** lease tasks through the core's lease API and never hold database credentials. Network
-  lookups run as async tasks in one process. A parser of a hostile file runs one process per task,
-  held by rlimits, Landlock and a seccomp filter that blocks fork and exec.
+  and what the module says it takes. The core wakes on `LISTEN/NOTIFY` and dispatches queued IDs to
+  SQS (with `DelaySeconds` for delays up to 15 minutes and Postgres `run_after` released by the
+  scheduler tick past 15 minutes); Lambda consumers claim by ID with `FOR UPDATE` (pull-mode pools
+  still claim with `FOR UPDATE SKIP LOCKED`), and the reaper requeues a task whose lease ran out.
+- **Pools** run as arm64 Lambda handlers (with standalone pull-mode still supported) and never hold
+  database credentials. Network lookups run concurrent async tasks per batch. A parser or sandbox
+  tool runs one child process per task under rlimits (`RLIMIT_NPROC=0`) inside Lambda's microVM
+  (with isolated VPC, DNS Firewall, log-only IAM role and per-task report tokens on AWS; standalone
+  non-Lambda pools also apply Landlock and seccomp).
 - **The service layer** (`ace-service`) holds the logic and the permission checks, with one actor
   type for users, API keys and internal callers. `ace-api` (JSON, OpenAPI from utoipa) and `ace-gui`
   (askama templates, Datastar for live updates) are thin adapters over it.

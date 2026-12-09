@@ -14,7 +14,7 @@ For now the rebuild, ace-rs, is a proof of concept that runs on one laptop besid
 - Postgres and an S3-compatible bucket as the only systems that hold state.
 - A versioned result schema, in a crate of its own, as the contract between the core and the modules.
 - Server-rendered HTML with Datastar for the GUI, over the same service layer as the JSON API.
-- Docker Compose, one stack per node, as today.
+- AWS Lambda (arm64 container images) for pools, actions, collectors, hunts and the scheduler tick, ECS Fargate for the core and API/GUI behind an ALB, and Aurora PostgreSQL 18 (`docs/decisions/0007-aws-deployment.md`, `deploy/aws/`), with Docker Compose and AWS Emulator for local development. (The original 2026-10-29 recommendation was Docker Compose per node; superseded by PLAN.md decision 79 on 2026-12-05.)
 - Site integrations as crates in their own repositories, linked into the site's images at build time.
 
 Most of what has hurt ACE comes from design decisions that would carry over into any language, and most of the design changes below could be made in Python. Rust is the pick because a model writes every change and the compiler checks each one before a person reads it.
@@ -70,7 +70,7 @@ A module that opts into the analysis cache (PLAN.md decision 26, docs/decisions/
 
 Modules for one alert run in parallel on different workers. They don't conflict because each writes its own rows, so the per-root lock goes away. A large email alert that today runs module by module under one worker's lock spreads across every free worker.
 
-Workers claim tasks with `FOR UPDATE SKIP LOCKED` and wake on `LISTEN/NOTIFY`. A pool asks for as many tasks as it has free slots, in one request, and the core answers with the oldest that are due, each leased or held back on its own. A pool never asks for a task it can't start at once, so no task waits in a busy pool while another replica is free, and a pool that dies takes at most its slots' worth of tasks with it until their leases expire. The queue is written on sqlx inside the core rather than taken from a library, because the Rust Postgres queue crates are younger than Go's River and the queue has to fit the eligibility model exactly. Every worker, Rust or Python, leases tasks through the core's API rather than the database, so a parser never holds database credentials.
+Postgres `queue.tasks` remains the durable record and lease authority. The core wakes on `LISTEN/NOTIFY` and dispatches task, action, command and scan IDs to per-function SQS queues (carrying a short-lived per-task report token for parsers and sandbox tools, and using SQS `DelaySeconds` for delays up to 15 minutes while longer `run_after` delays stay in Postgres until the scheduler tick releases them); a sweep resends any unclaimed item whose message went missing. Lambda consumers claim each delivered ID with `FOR UPDATE` (waiting on transient `sqs_sent_at` row locks while still rejecting duplicates). Standalone pull-mode pools remain supported through the same lease API (`FOR UPDATE SKIP LOCKED`, asking for up to their free slots). The queue is written on sqlx inside the core rather than taken from a library, because the Rust Postgres queue crates are younger than Go's River and the queue has to fit the eligibility model exactly. No pool ever holds database credentials: every parser, sandbox tool, scanner and lookup reports through the core's internal API.
 
 ### Modules and pools
 
@@ -82,7 +82,7 @@ A pool is a container image that hosts a set of modules and declares its resourc
 - A module writes a monitor record, ace3's `emit_monitor`, with `TaskContext::monitor(path, value)`: when a lookup gives up after its delays, say, or a vendor's 429 pauses everyone. The record is a log line under the target `ace_monitor`, in the shape of the core's scheduled checks' records, and carries the task's root, task id, component (the module, or its named instance) and observable as its own fields (`ace_sdk::monitor`); a check's record names its check as `check` instead. A parser's task process relays it to its supervisor, which logs it again as a monitor record with the leased task's identifiers, not the ones the process wrote.
 - pcodedmp and XLMMacroDeobfuscator ran on a Python pool until their ports matched, and every module has now moved to a Rust pool. The pool itself went at PLAN.md 4.13.
 - PDFs go through libqpdf, the C++ library under pikepdf, by way of the qpdf crate, in-process inside a contained task. ace3 uses pikepdf to pull annotation URIs, form fields and JavaScript, and runs pdf-parser.py beside it. The Rust module replaces both.
-- phishkit (SeleniumBase's anti-detection) and js_deobfuscator (node:vm) stay as they are, since they are already separate services with narrow interfaces. tshark stays in the sandbox runner.
+- `js_deobfuscator` (Node with `node:vm`) runs as a sandbox tool inside the sandbox pool with no Docker or network (PLAN.md 8.8); `phishkit` (Chrome/ChromeDriver) runs directly inside its own Docker-free scanner Lambda container image (`LocalProcessBackend`), and `tshark` stays in the sandbox runner.
 
 Crates that cover most of the rest: yara-x (VirusTotal's Rust YARA) under ACE's ported scanner layer, described in *The YARA scanner*, mail-parser for MIME, goblin and object for PE/ELF/Mach-O, cfb for OLE containers, zip, sevenz-rust, flate2 and unrar (which binds RARLAB's C++ library) for archives, hickory-dns, ICANN's own RDAP client, and minijinja, by Jinja's author, so hunt templates keep their syntax.
 
@@ -134,15 +134,14 @@ The acceptance test runs before any production traffic depends on the port. Buil
 
 ### Containing hostile tasks
 
-Docker mounts `/sys/fs/cgroup` read-only in an unprivileged container, so a pool can't create a cgroup per task. Within what Compose allows, each hostile task is one single-threaded process with:
+On AWS Lambda (the production target, [`docs/decisions/0007-aws-deployment.md`](docs/decisions/0007-aws-deployment.md) and [`docs/measurements/lambda-containment.md`](docs/measurements/lambda-containment.md)), Lambda's 5.10 kernel lacks Landlock and its own seccomp filter refuses `prctl`, `seccomp`, `unshare`, `chroot` and `ptrace`. Lambda's microVM is therefore the isolation boundary (Q16), reinforced by:
 
-- rlimits on address space and CPU time
-- Landlock rules for files and TCP ports
-- a seccomp filter that blocks fork, clone and exec once the process has started
+- a peered isolated VPC with no internet gateway, no NAT gateway and no interface endpoints, an S3 gateway endpoint policy restricted to ace-rs's buckets, and a Route 53 Resolver DNS Firewall that allows only the internal core ALB and S3 (`BLOCK *` with `NXDOMAIN`);
+- a log-only IAM role (plus VPC ENI and own-queue SQS ESM permissions unreachable from the isolated VPC), with no S3 or Secrets Manager IAM permissions for parsers and sandbox tools;
+- inputs delivered in the SQS message or via core-signed presigned URLs, and a short-lived HMAC report token scoped to one task (`ACE_RS_TASK_TOKEN_KEY`, PLAN.md 8.7);
+- a fresh child process per file under ace-pool's rlimits with `RLIMIT_NPROC=0` so it cannot spawn processes that outlive it, killed at its deadline, with `/tmp` wiped after every task.
 
-Landlock doesn't cover UDP, so a DNS query sent straight to a resolver's address gets out, and it doesn't stop `stat` on any path. Task processes run as a non-root user with no capabilities, so raw sockets aren't open to them either.
-
-A process that can't have children dies completely when its PID is killed, which avoids #981's problem without cgroups. The pool container's `mem_limit` bounds the pool as a whole. External tools run in ACE's sandbox runner, rebuilt on this containment: the tool is contained before it is exec'd, may start threads but not processes, and so still dies with its PID. A mode with children, as ACE's runner has today, waits for a program that needs it ([`docs/modules.md`](docs/modules.md), *External tools*). Workers start by exec, so the at-fork repair hooks behind #982 aren't needed.
+When pools run outside Lambda (standalone containers or hosts), each hostile task also enables Landlock rules for files and TCP ports and a seccomp filter blocking fork, clone and exec once the process has started (in `ContainmentMode::Host`). In either mode, a process that can't have children dies completely when its PID is killed, avoiding #981 without per-task cgroups, and external tools run contained before exec. Workers start by exec, so the at-fork repair hooks behind #982 aren't needed.
 
 A task process builds one module, the one its task names, before it contains itself, so a module's setup can open what the contained process can't, such as a YARA ruleset or libmagic's database, which the type step, the YARA module and the modules that run urlfinderlib map, so a task's libmagic reads only the pages it matches against. The pool's supervisor builds every module once, when the pool starts, which is where a setting that doesn't load stops the pool. It sends each task process the settings block it built the task's module from, so the process reads no overlay and pays for no other module's setup ([`docs/measurements/task-start.md`](docs/measurements/task-start.md)).
 
@@ -213,37 +212,33 @@ ace3 loads integrations at run time as Python packages cloned into [`ace3/integr
 
 In the rebuild an integration is a set of crates in its own repository. An `ace-app` crate builds the `ace` binary and each pool binary from a list of crates. The open-source binaries call it with the open-source crates, and a site repository calls it with those crates, pinned by tag, plus its own. The list takes analysis modules, collectors, detection exports, hunt query sources and command types, alert routers, API routes, alert toolbar buttons, observable actions, alert page cards and templates, which is what an ace3 integration can add today ([`ace3/docs/INTEGRATIONS.md`](../ace3/docs/INTEGRATIONS.md)). It also takes observable types. ace3 accepts any type name it doesn't know through a generic `DefaultObservable` class, but the rebuild's types are a fixed list, so a site's types join that list when its binary is built. The site's CI also builds against the open-source main branch, so a breaking change shows up before a tag.
 
-## Deployment with Docker Compose
+## Deployment on AWS and local Docker Compose
 
-Today's [`ace3/docker-compose.yml`](../ace3/docker-compose.yml) has 31 services. The rebuild has:
+Production runs on AWS ([`docs/decisions/0007-aws-deployment.md`](docs/decisions/0007-aws-deployment.md)), provisioned by the generic Terraform module in [`deploy/aws/`](deploy/aws/README.md) that each site instantiates with its own settings:
 
-- `postgres`
-- `bucket`, SeaweedFS's S3 server, for dev and single-node installs; production in AWS uses S3. MinIO stopped publishing community images in October 2025.
-- `ace`, one binary for the API, GUI, orchestrator and scheduler, or an engine container and an API container if they should restart separately
-- one container per module pool, scaled with `replicas`: Rust parsers and network lookups
-- `phishkit` and `js-deobfuscator`, unchanged
-- `fluent-bit`, if logs still ship to Splunk
-- a TLS proxy, or rustls inside the `ace` binary
+- **Aurora PostgreSQL 18** (`aurora-postgresql`, Serverless v2 or Graviton provisioned, forced SSL, AWS-managed master secret) in private subnets, reachable only by `core`, `web`, `scheduler`, collectors and hunts (Q31).
+- **S3** for content-addressed files and compiled YARA rulesets, plus a versioned config bucket (`overlay.yaml`, `observable_types.yaml`, module settings, signatures data) read at cold start and polled every minute in long-running services.
+- **ECS Fargate (arm64)** for two services from one image: `core` (`ace serve --mode core`, internal ALB, SQS dispatch and per-task token signing) and `web` (`ace serve --mode web`, ALB with raised idle timeout and SSE keepalives).
+- **AWS Lambda (arm64 container images)** for `parsers`, `yara` (loading the compiled ruleset from S3 at cold start), `sandbox`, `lookups`, `scanners` (Docker-free phishkit), `actions`, `commands`, `scheduler` (EventBridge 1-minute tick), and site-defined collectors and hunts, each with SQS `ReportBatchItemFailures` (or EventBridge schedule), concurrency caps, per-queue DLQs, least-privilege IAM roles, `aws-secret:` Secrets Manager bindings, 30-day `STANDARD` CloudWatch Logs (with optional Firehose subscription filters) and CloudWatch alarms.
+- **Two peered VPCs:** a main VPC (`public`, `private` with PrivateLink interface endpoints, and NAT-routed `egress` subnets) peered to an isolated VPC for hostile-file `parsers`, `yara` and `sandbox` Lambdas (bucket-locked S3 gateway endpoint and allowlist-only Route 53 Resolver DNS Firewall).
 
-Multi-node is one Compose stack per node, as today. Every node points at the same Postgres and bucket and runs only the pools it should host. Node-to-node calls go away. Draining a node means stopping its pools, which release their leases.
+The AWS clients (`ace_store::aws::Access`) sign with static keys when explicitly set (local dev and e2e), and otherwise use the AWS SDK's default credential chain (ECS task role, Lambda execution role, web identity token, profile). Only processes that need S3, SQS or Secrets Manager receive those IAM permissions; parsers and sandbox Lambdas receive none.
 
-The bucket's client signs with static keys when `ACE_RS_BUCKET_ACCESS_KEY` and `ACE_RS_BUCKET_SECRET_KEY` are both set, as the dev and e2e stacks set them. On AWS both are left out, and it signs with the AWS SDK's default credential chain: the environment, the shared config and profile, a web identity token, the ECS container endpoint, then the EC2 instance role from the metadata service. Its region is `ACE_RS_BUCKET_REGION`, or else the region chain's (the environment, the profile, the metadata service), or else `us-east-1`. Only the processes that hold the bucket build that client: `ace serve`, `ace hunter`, `ace collect` and `ace svs yara validate`. The pools reach the bucket through URLs the core signs, and the AI API never does. An instance role, though, is there for any process on the instance that can reach the metadata service, so a deployment keeps the pools' and the AI API's containers from it, with a firewall rule on `169.254.169.254` for those containers. An IMDSv2 hop limit of 1 shuts out every container, the core's too. A site's own AWS clients (a queue, another bucket) make the same choice with `ace_store::aws::Access`.
+On a developer's machine, [`compose.yaml`](compose.yaml) runs the same architecture beside ace3 using PostgreSQL 18, AWS Emulator (`aws`, replacing SeaweedFS for S3, SQS, EventBridge, Secrets Manager and CloudWatch Logs), `lambda-bridge` (polling SQS and serving the Lambda Runtime API with `ReportBatchItemFailures`), split `core` and `ace`, and the Lambda handler containers. ace-rs uses its own Compose project name (`ace-rs`) and `ACE_RS_`-prefixed variables, fixes one host port (`ACE_RS_PORT_HTTPS`, 7443), names its images `ace-rs-*`, and avoids Docker's fluentd log driver (which needs fixed host port 24224 held by ace3). [PLAN.md](PLAN.md) has the full list under *Running beside ace3*.
 
-On a developer's machine, the ace-rs stack runs beside ace3's. ace-rs uses its own Compose project name (`ace-rs`) and `ACE_RS_`-prefixed variables. It fixes one host port, which ace3 doesn't use, and names its images `ace-rs-*`. Its dev stack doesn't use Docker's fluentd log driver, because that driver needs a fixed host port and ace3 already holds 24224. [PLAN.md](PLAN.md) has the full list under *Running beside ace3*.
-
-Kubernetes would add per-task cgroups and autoscaling on queue depth. At ACE's volume neither is worth running a cluster for.
+Kubernetes would add per-task cgroups and autoscaling on queue depth, at the cost of operating a cluster; AWS Lambda + Fargate provides microVM isolation and SQS-driven scaling without one.
 ## What it replaces
 
 | Today | In the rebuild |
 |---|---|
-| `workload` table, polled | the task queue, woken by `LISTEN/NOTIFY` |
-| `delayed_analysis` table | a task with `run_after` |
+| `workload` table, polled | Postgres `queue.tasks` + SQS delivery, woken by `LISTEN/NOTIFY` |
+| `delayed_analysis` table | a task with `run_after` (SQS `DelaySeconds` up to 15 min; scheduler tick past 15 min) |
 | `locks` table with a keepalive per root | leases on tasks; no root lock |
-| node manager, `nodes` table, drain state machine | workers lease from one queue; draining a node means it stops leasing |
-| `/api/v2/engine/download` and `upload` tarball transfer | files in the shared bucket |
-| Celery, RabbitMQ and Redis for phishkit and js_deobfuscator | scans on the same queue, run by one scanner pool, the only process with the Docker socket (PLAN.md 7.7) |
-| the remediation, external remediation check and file collection services, three copies of one queue-service scaffold | actions on the same queue, leased by the network pools that host their handlers (PLAN.md 7.9) |
-| yara service's unix socket and shared-path rule | a YARA pool that loads a serialized ruleset from the bucket and switches generations once the new one loads |
+| node manager, `nodes` table, drain state machine | stateless Fargate services and SQS-driven Lambda pools |
+| `/api/v2/engine/download` and `upload` tarball transfer | files in the shared S3 bucket |
+| Celery, RabbitMQ and Redis for phishkit and js_deobfuscator | `js_deobfuscator` in the sandbox Lambda (`node:vm`) and `phishkit` in a Docker-free scanner Lambda (PLAN.md 8.8) |
+| the remediation, external remediation check and file collection services, three copies of one queue-service scaffold | actions on the same queue, dispatched to SQS and run by dedicated action/pool Lambdas (PLAN.md 7.9, 8.9) |
+| yara service's unix socket and shared-path rule | a YARA Lambda that loads a serialized ruleset from S3 at cold start (or via the core's ruleset API) |
 | `yara_scanner_v2` over yara-python | the `ace-yara` crate over yara-x |
 | a `file -b --mime-type` subprocess per scan | libmagic, once per file, in its contained type step |
 | the YARA QA spool directory and its hardlinks | a QA task; the file is already in the bucket |
