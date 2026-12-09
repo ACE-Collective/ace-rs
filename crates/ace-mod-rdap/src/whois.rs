@@ -1338,8 +1338,10 @@ expires:     20260512
             let _n = sock.read(&mut buf).await.expect("reads");
             let mut reply =
                 String::from("Domain Name: BIG.EDU\r\nDomain record activated: 23-May-1985\r\n");
-            // Send well over MAX_RESPONSE_BYTES of padding after the header.
+            // Send well over MAX_RESPONSE_BYTES of padding after the header, followed by fields
+            // that must be truncated away.
             reply.push_str(&"% comment line\r\n".repeat(30_000));
+            reply.push_str("Registrar: Past Cap\r\nName Server: NS-PAST-CAP.EDU\r\n");
             // The client stops reading at MAX_RESPONSE_BYTES and closes early, so broken pipe is expected.
             drop(sock.write_all(reply.as_bytes()).await);
         });
@@ -1349,7 +1351,9 @@ expires:     20260512
             Duration::from_secs(5),
             Duration::from_secs(60),
         );
+        let logs = ace_testkit::LogCapture::this_thread();
         let outcome = client.query("big.edu").await;
+        let log_text = logs.text();
         iana_task.await.expect("iana");
         tld_task.await.expect("tld");
 
@@ -1360,9 +1364,20 @@ expires:     20260512
                     parsed.creation_date.map(|d| d.isoformat()).as_deref(),
                     Some("1985-05-23 00:00:00")
                 );
+                assert_eq!(parsed.registrar, None);
+                assert!(
+                    parsed.name_servers.is_empty(),
+                    "past-cap nameserver must be truncated away, got {:?}",
+                    parsed.name_servers
+                );
             }
             other => panic!("expected Found despite oversized tail, got {other:?}"),
         }
+        assert!(
+            log_text.contains("WARN")
+                && log_text.contains("WHOIS response reached size cap; truncating"),
+            "expected truncation warning in logs, got:\n{log_text}"
+        );
     }
 
     #[test]
