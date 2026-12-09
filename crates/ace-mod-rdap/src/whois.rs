@@ -60,14 +60,10 @@ pub struct WhoisParsed {
 }
 
 impl WhoisParsed {
-    fn is_empty(&self) -> bool {
-        self.domain_name.is_none()
-            && self.registrar.is_none()
-            && self.name_servers.is_empty()
-            && self.emails.is_empty()
-            && self.creation_date.is_none()
-            && self.updated_date.is_none()
-            && self.expiration_date.is_none()
+    fn has_structured_fields(&self) -> bool {
+        self.has_registration_record()
+            || self.domain_name.is_some()
+            || self.updated_date.is_some()
     }
 
     fn has_registration_record(&self) -> bool {
@@ -221,7 +217,7 @@ impl WhoisClient {
                     if !more_parsed.has_registration_record()
                         && detect_not_found(&more_raw).is_some()
                     {
-                        if parsed.is_empty()
+                        if !parsed.has_structured_fields()
                             && let Some(line) = detect_not_found(&more_raw)
                         {
                             return WhoisQuery::NotFound(line);
@@ -243,7 +239,7 @@ impl WhoisClient {
             }
         }
 
-        if parsed.is_empty() {
+        if !parsed.has_structured_fields() {
             let reason = first_meaningful_line(&current_raw)
                 .unwrap_or_else(|| "empty WHOIS response".to_owned());
             return WhoisQuery::Failed(truncate_chars(&reason, 200));

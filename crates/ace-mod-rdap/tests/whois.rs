@@ -863,3 +863,83 @@ async fn root_whois_empty_eof_and_rate_limit_do_not_poison_tld_cache() {
         "authoritative no-referral reply should be cached"
     );
 }
+
+#[tokio::test]
+async fn whois_error_banner_or_referral_disclaimer_with_email_is_not_found_result() {
+    let replay = rdap_replay_with(Recording::new().answer(
+        "GET",
+        "https://rdap.verisign.com/com/v1/domain/missing-after-refer.com",
+        json_answer(500, &json!({"errorCode": 500})),
+    ))
+    .await;
+
+    let educause = FakeWhois::start(HashMap::from([(
+        "example.edu".to_owned(),
+        "Query rate limit exceeded. Contact abuse@registry.example.\n".to_owned(),
+    )]))
+    .await;
+    let registrar = FakeWhois::start(HashMap::from([(
+        "missing-after-refer.com".to_owned(),
+        "No match for \"MISSING-AFTER-REFER.COM\".\n".to_owned(),
+    )]))
+    .await;
+    let registry = FakeWhois::start(HashMap::from([(
+        "missing-after-refer.com".to_owned(),
+        format!(
+            "Questions? Contact help@registry.example.\nRegistrar WHOIS Server: {}\n",
+            registrar.addr_str()
+        ),
+    )]))
+    .await;
+    let iana = FakeWhois::start(HashMap::from([
+        (
+            "edu".to_owned(),
+            format!("refer: {}\n", educause.addr_str()),
+        ),
+        (
+            "com".to_owned(),
+            format!("refer: {}\n", registry.addr_str()),
+        ),
+    ]))
+    .await;
+
+    let harness = Harness::<RdapAnalyzer>::with_settings(json!({
+        "bootstrap_url": replay.local_url("https://data.iana.org/rdap/"),
+        "whois_server": iana.addr_str(),
+    }))
+    .expect("harness");
+
+    // Rate-limit reply mentioning an email must be recorded as a failure, not a cached Found.
+    let Outcome::Done(rate_limited) = harness
+        .run_lookup(harness.observable(ObservableKind::Fqdn, "example.edu"))
+        .await
+        .expect("runs")
+    else {
+        panic!("expected Done");
+    };
+    assert_eq!(rate_limited.details.lookup_protocol, None);
+    assert_eq!(rate_limited.details.not_found, None);
+    let err = rate_limited
+        .error
+        .as_deref()
+        .expect("rate-limit banner with email must fail");
+    assert!(
+        err.ends_with("; whois: Query rate limit exceeded. Contact abuse@registry.example."),
+        "{err}"
+    );
+
+    // Referral disclaimer email followed by registrar No match must be recorded as NotFound.
+    let Outcome::Done(not_found) = harness
+        .run_lookup(harness.observable(ObservableKind::Fqdn, "missing-after-refer.com"))
+        .await
+        .expect("runs")
+    else {
+        panic!("expected Done");
+    };
+    assert_eq!(not_found.error, None);
+    assert_eq!(not_found.details.lookup_protocol, None);
+    assert_eq!(
+        not_found.details.not_found.as_deref(),
+        Some("whois: domain not found: No match for \"MISSING-AFTER-REFER.COM\".")
+    );
+}
