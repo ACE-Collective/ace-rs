@@ -118,12 +118,19 @@ impl SqsQueues {
     /// Resolves queue URLs from `ACE_RS_SQS_QUEUE_<POOL>` for each pool in `pools`, plus optional
     /// `ACE_RS_SQS_QUEUE_ACTIONS` and `ACE_RS_SQS_QUEUE_COMMANDS`. Returns `None` when no queue
     /// URL is configured.
+    ///
+    /// When `ACE_RS_SQS_QUEUE_ACTIONS` is set, actions hosted by a mixed module+action pool (such
+    /// as `lookups`, whose Lambda runs `ACE_RS_LAMBDA_MODE=lookups` while a separate action Lambda
+    /// runs `ACE_RS_LAMBDA_MODE=actions`) route to `ACE_RS_SQS_QUEUE_ACTIONS`, matching how
+    /// `ACE_RS_SQS_QUEUE_COMMANDS` routes commands off `parsers`. Action-only pools
+    /// (`pool.modules.is_empty()`) keep their own `ACE_RS_SQS_QUEUE_<POOL>` queue.
     pub fn from_pools(pools: &[PoolAccess], env: &dyn Fn(&str) -> Option<String>) -> Option<Self> {
         let non_empty = |key: &str| {
             env(key)
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty())
         };
+        let actions_queue = non_empty(SQS_ACTIONS_QUEUE_VAR);
         let mut queues = SqsQueues::default();
         for pool in pools {
             let suffix = pool.name.to_ascii_uppercase().replace('-', "_");
@@ -138,9 +145,14 @@ impl SqsQueues {
                     .insert(module.clone(), pool.name.clone());
             }
             for (kind, handler) in &pool.actions {
+                let target = if !pool.modules.is_empty() {
+                    actions_queue.as_ref().unwrap_or(&url)
+                } else {
+                    &url
+                };
                 queues
                     .actions
-                    .insert(format!("@{}/{handler}", kind.as_str()), url.clone());
+                    .insert(format!("@{}/{handler}", kind.as_str()), target.clone());
             }
             for scanner in &pool.scanners {
                 queues.scans.insert(scanner.clone(), url.clone());
@@ -149,7 +161,7 @@ impl SqsQueues {
                 queues.commands_queue = Some(url);
             }
         }
-        if let Some(url) = non_empty(SQS_ACTIONS_QUEUE_VAR) {
+        if let Some(url) = actions_queue {
             queues.default_actions_queue = Some(url);
         }
         if let Some(url) = non_empty(SQS_COMMANDS_QUEUE_VAR) {
@@ -1174,12 +1186,14 @@ mod tests {
                     "@remediation/mailbox".to_owned(),
                 ],
             ),
+            PoolAccess::new("dedicated", "tok", vec!["@remediation/isolated".to_owned()]),
         ];
         assert!(SqsQueues::from_pools(&pools, &|_| None).is_none());
 
         let queues = SqsQueues::from_pools(&pools, &|key| match key {
             "ACE_RS_SQS_QUEUE_PARSERS" => Some("https://sqs.example/parsers".to_owned()),
             "ACE_RS_SQS_QUEUE_LOOKUPS" => Some("https://sqs.example/lookups".to_owned()),
+            "ACE_RS_SQS_QUEUE_DEDICATED" => Some("https://sqs.example/dedicated".to_owned()),
             "ACE_RS_SQS_QUEUE_ACTIONS" => Some("https://sqs.example/actions".to_owned()),
             _ => None,
         })
@@ -1195,7 +1209,11 @@ mod tests {
         );
         assert_eq!(
             queues.queue_for_action("remediation", "mailbox"),
-            Some("https://sqs.example/lookups")
+            Some("https://sqs.example/actions")
+        );
+        assert_eq!(
+            queues.queue_for_action("remediation", "isolated"),
+            Some("https://sqs.example/dedicated")
         );
         assert_eq!(
             queues.queue_for_action("file_collection", "other"),
@@ -1208,6 +1226,17 @@ mod tests {
         assert_eq!(
             queues.module_pools.get("file_type").map(String::as_str),
             Some("parsers")
+        );
+
+        // Without ACE_RS_SQS_QUEUE_ACTIONS, a mixed pool's actions stay on its own queue.
+        let without_actions = SqsQueues::from_pools(&pools, &|key| match key {
+            "ACE_RS_SQS_QUEUE_LOOKUPS" => Some("https://sqs.example/lookups".to_owned()),
+            _ => None,
+        })
+        .expect("queues");
+        assert_eq!(
+            without_actions.queue_for_action("remediation", "mailbox"),
+            Some("https://sqs.example/lookups")
         );
     }
 

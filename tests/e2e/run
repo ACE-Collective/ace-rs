@@ -282,7 +282,7 @@ COMPOSE = ["docker", "compose", "-f", str(COMPOSE_FILE), "--profile", "e2e"]
 SERVICES = ["postgres", "bucket", "ace", "ai", "parsers", "sandbox", "lookups", "scanners", "responder"]
 AWS_SERVICES = [
     "postgres", "aws", "lambda-bridge", "core", "ace", "ai",
-    "parsers", "commands", "sandbox", "lookups", "scanners", "scheduler", "responder",
+    "parsers", "commands", "sandbox", "lookups", "actions", "scanners", "scheduler", "responder",
 ]
 _COMPOSE_SERVICES = None
 
@@ -2655,18 +2655,13 @@ def check_aws_stack(failures):
     expect(not has_pool_token,
            "the sandbox Lambda holds no shared ACE_RS_POOL_TOKEN (per-task dispatch tokens only)")
 
-    dlqs = [
-        "ace-rs-parsers-dlq",
-        "ace-rs-sandbox-dlq",
-        "ace-rs-lookups-dlq",
-        "ace-rs-scanners-dlq",
-        "ace-rs-commands-dlq",
-        "ace-rs-actions-dlq",
-    ]
+    queue_urls = aws_sqs_request("ListQueues", {}).get("QueueUrls", [])
+    dlq_urls = sorted(url for url in queue_urls if url.endswith("-dlq"))
+    expect(bool(dlq_urls), f"AWS Emulator has SQS dead-letter queues: {dlq_urls}")
     non_empty = {}
-    for dlq in dlqs:
+    for url in dlq_urls:
         attrs = aws_sqs_request("GetQueueAttributes", {
-            "QueueUrl": f"http://aws:4566/000000000000/{dlq}",
+            "QueueUrl": url,
             "AttributeNames": [
                 "ApproximateNumberOfMessages",
                 "ApproximateNumberOfMessagesNotVisible",
@@ -2675,7 +2670,7 @@ def check_aws_stack(failures):
         total = (int(attrs.get("ApproximateNumberOfMessages", "0"))
                  + int(attrs.get("ApproximateNumberOfMessagesNotVisible", "0")))
         if total:
-            non_empty[dlq] = total
+            non_empty[url.rsplit("/", 1)[-1]] = total
     expect(not non_empty, f"every SQS dead-letter queue in AWS Emulator is empty: {non_empty}")
 
     sched_logs = compose("logs", "--no-color", "scheduler", capture=True)
@@ -2806,7 +2801,7 @@ def main(argv):
         if failures or keep:
             log_services = (
                 ("aws", "lambda-bridge", "core", "ace", "parsers", "commands", "sandbox",
-                 "lookups", "scanners", "scheduler", "responder")
+                 "lookups", "actions", "scanners", "scheduler", "responder")
                 if is_aws_stack()
                 else ("ace", "parsers", "sandbox", "lookups", "scanners", "responder")
             )

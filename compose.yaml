@@ -16,6 +16,7 @@
 #   commands       Lambda container (`ace-parsers lambda commands` for GUI/RTR commands)
 #   sandbox        Lambda container (`ace-sandbox`, per-task report tokens only, no pool token)
 #   lookups        Lambda container (`ace-lookups`)
+#   actions        Lambda container (`ace-lookups` with `ACE_RS_LAMBDA_MODE=actions`)
 #   scanners       Docker-free phishkit Lambda container (`ace-scanners`, LocalProcessBackend)
 #   scheduler      EventBridge-triggered Lambda container (`ace lambda scheduler`, DB URL via
 #                  AWS Secrets Manager)
@@ -594,6 +595,39 @@ services:
     volumes:
       - ${ACE_RS_SITE:-./docker/site}:/etc/ace-rs:ro
     mem_limit: ${ACE_RS_LOOKUPS_MEM_LIMIT:-1g}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(find /tmp/ace-rs-health -newermt '-20 seconds')\""]
+      interval: 5s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+
+  # The remediation/probe/action Lambda container (PLAN.md 8.9 & 8.11): runs the `lookups` pool's
+  # action handlers (`ACE_RS_LAMBDA_MODE=actions`) for SQS deliveries on `ACE_RS_SQS_QUEUE_ACTIONS`.
+  actions:
+    image: ace-rs-lookups:latest
+    depends_on:
+      core:
+        condition: service_healthy
+      lambda-bridge:
+        condition: service_healthy
+      lookups:
+        condition: service_started
+    init: true
+    environment:
+      AWS_LAMBDA_RUNTIME_API: lambda-bridge:9000/fn/actions
+      ACE_RS_LAMBDA_MODE: actions
+      ACE_RS_API_URL: http://core:8080
+      ACE_RS_POOL_TOKEN: ${ACE_RS_POOL_TOKEN_LOOKUPS:-ace-rs-dev-lookups-token}
+      ACE_RS_OVERLAY: /etc/ace-rs/overlay.yaml
+      ACE_RS_BUCKET_ENDPOINT: http://aws:4566
+      ACE_RS_LOG: ${ACE_RS_LOG:-info}
+      NO_PROXY: localhost,127.0.0.1,core,aws,lambda-bridge,collector,responder
+      no_proxy: localhost,127.0.0.1,core,aws,lambda-bridge,collector,responder
+    volumes:
+      - ${ACE_RS_SITE:-./docker/site}:/etc/ace-rs:ro
+    mem_limit: ${ACE_RS_ACTIONS_MEM_LIMIT:-512m}
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "test -n \"$$(find /tmp/ace-rs-health -newermt '-20 seconds')\""]
