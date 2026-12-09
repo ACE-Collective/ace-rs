@@ -79,11 +79,12 @@ RUN if [ "$(dpkg --print-architecture)" = "arm64" ]; then \
     fi \
     && /opt/venv/bin/python -c 'import os, shutil, seleniumbase; from seleniumbase.undetected.patcher import Patcher; d = os.path.join(os.path.dirname(seleniumbase.__file__), "drivers"); cd = os.path.join(d, "chromedriver"); uc = os.path.join(d, "uc_driver"); shutil.copy2(cd, uc); os.chmod(uc, 0o755); p = Patcher(executable_path=uc); p.patch_exe(); assert p.is_binary_patched(), "uc_driver patch failed"'
 
-# AWS Lambda's Firecracker microVM has no writable /dev/shm, no GPU, and restricted process
-# namespaces that cause Chromium's Zygote/GPU renderer to crash (`Unable to receive message from
-# renderer`). Inject Lambda-safe Chrome flags for non-version invocations so both scanner.py's
-# import-time GREASE probe and SeleniumBase run reliably on Lambda and local Docker alike.
-RUN python3 -c 'p = "/opt/google/chrome/google-chrome"; s = open(p).read(); old = "exec -a \"$0\" \"$HERE/chrome\" \"$@\""; flags = "--no-sandbox --disable-setuid-sandbox --disable-dev-shm-usage --disable-gpu --no-zygote --disable-software-rasterizer"; new = f"case \" $* \" in *\" --version \"*|*\" --product-version \"*) exec -a \"$0\" \"$HERE/chrome\" \"$@\" ;; *) exec -a \"$0\" \"$HERE/chrome\" {flags} \"$@\" ;; esac"; assert old in s, "wrapper line not found"; open(p, "w").write(s.replace(old, new, 1))'
+# AWS Lambda's Firecracker microVM has no writable /dev/shm and no GPU (SeleniumBase passes
+# --no-sandbox and --disable-dev-shm-usage, but omits --disable-gpu, which crashes Chromium's
+# renderer on Lambda). Avoid --no-zygote and --disable-software-rasterizer: on Chromium 147 in
+# Lambda they make scanner.py's import-time `--headless=new --dump-dom` GREASE probe hang until its
+# 15s timeout twice in a row.
+RUN python3 -c 'p = "/opt/google/chrome/google-chrome"; s = open(p).read(); old = "exec -a \"$0\" \"$HERE/chrome\" \"$@\""; flags = "--no-sandbox --disable-setuid-sandbox --disable-dev-shm-usage --disable-gpu"; new = f"case \" $* \" in *\" --version \"*|*\" --product-version \"*) exec -a \"$0\" \"$HERE/chrome\" \"$@\" ;; *) exec -a \"$0\" \"$HERE/chrome\" {flags} \"$@\" ;; esac"; assert old in s, "wrapper line not found"; open(p, "w").write(s.replace(old, new, 1))'
 
 RUN mkdir -p /export
 COPY phishkit/scanner.py /opt/app/scanner.py

@@ -1,0 +1,34 @@
+# AWS Lambda parity override for local testing of parsers, sandbox, and scanners:
+#   docker compose -f compose.yaml -f compose.lambda-parity.yaml up -d --build
+#
+# Applies the same kernel/filesystem constraints measured on AWS Lambda's Firecracker
+# microVM (docs/measurements/lambda-containment.md): read-only rootfs, writable /tmp,
+# read-only /dev/shm, empty capabilities, no-new-privileges, and docker/lambda-seccomp.json
+# (ENOSYS on openat2 + landlock_*, EPERM on prctl/seccomp/unshare/chroot/ptrace), plus
+# the real ace-rs-phishkit:latest base image and 1.75 vCPU / 3008 MiB limits on scanners.
+
+x-lambda-parity: &lambda-parity
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+    - seccomp=./docker/lambda-seccomp.json
+  tmpfs:
+    - /tmp:rw,exec,size=512m
+    - /dev/shm:ro
+
+services:
+  parsers:
+    <<: *lambda-parity
+
+  sandbox:
+    <<: *lambda-parity
+
+  scanners:
+    <<: *lambda-parity
+    build:
+      args:
+        PHISHKIT_BASE: ${ACE_RS_PHISHKIT_BASE:-ace-rs-phishkit:latest}
+    cpus: 1.75
+    mem_limit: 3008m

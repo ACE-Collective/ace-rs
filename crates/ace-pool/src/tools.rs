@@ -1587,6 +1587,10 @@ fn open_beneath(dir: &OwnedFd, relative: &Path) -> Result<OwnedFd, String> {
 }
 
 /// `open_beneath` with `flags`, such as `O_RDONLY` to read the file.
+///
+/// Uses `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)` when the kernel
+/// and seccomp filter allow it, and falls back on `ENOSYS` (such as AWS Lambda's Firecracker
+/// microVM) to walking each path component with `openat(..., O_NOFOLLOW | O_CLOEXEC)`.
 fn open_beneath_with(dir: &OwnedFd, relative: &Path, flags: i32) -> Result<OwnedFd, String> {
     let path = c_string(&relative.display().to_string())?;
     let mut how: libc::open_how = unsafe_zeroed();
@@ -1603,15 +1607,84 @@ fn open_beneath_with(dir: &OwnedFd, relative: &Path, flags: i32) -> Result<Owned
         )
     };
     if fd < 0 {
-        return Err(format!(
-            "the task's {}: {}",
-            relative.display(),
-            io::Error::last_os_error()
-        ));
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOSYS) {
+            return open_beneath_via_openat(dir, relative, flags);
+        }
+        return Err(format!("the task's {}: {err}", relative.display()));
     }
     let fd = RawFd::try_from(fd).map_err(|e| e.to_string())?;
     // SAFETY: openat2 returned a new descriptor, which nothing else owns.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Fallback for [`open_beneath_with`] when `openat2` returns `ENOSYS`: walks only `Normal`
+/// components beneath `dir` with `O_NOFOLLOW | O_CLOEXEC` at every step, refusing `..`, absolute
+/// paths, empty paths, and symlinks (including an `O_PATH` leaf, where Linux allows `O_NOFOLLOW`
+/// to open the symlink itself).
+fn open_beneath_via_openat(dir: &OwnedFd, relative: &Path, flags: i32) -> Result<OwnedFd, String> {
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(part) => parts.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!(
+                    "the task's {}: path escapes its directory",
+                    relative.display()
+                ));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("the task's {}: empty path", relative.display()));
+    }
+
+    let mut current: Option<OwnedFd> = None;
+    let last = parts.len() - 1;
+    for (idx, part) in parts.into_iter().enumerate() {
+        let parent_fd = current.as_ref().map_or(dir.as_raw_fd(), OwnedFd::as_raw_fd);
+        let segment = part
+            .to_str()
+            .ok_or_else(|| format!("the task's {}: non-UTF-8 path", relative.display()))?;
+        let c_segment = c_string(segment)?;
+        let step_flags = if idx == last {
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC
+        } else {
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC
+        };
+        // SAFETY: parent_fd is a live directory fd and c_segment is a NUL-terminated path segment.
+        let fd = unsafe { libc::openat(parent_fd, c_segment.as_ptr(), step_flags) };
+        if fd < 0 {
+            return Err(format!(
+                "the task's {}: {}",
+                relative.display(),
+                io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: openat returned a new descriptor owned by this function.
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        if idx == last && (flags & libc::O_PATH) != 0 {
+            let mut stat: libc::stat = unsafe_zeroed();
+            // SAFETY: owned is a live descriptor and stat is valid writable memory.
+            if unsafe { libc::fstat(owned.as_raw_fd(), &mut stat) } != 0 {
+                return Err(format!(
+                    "the task's {}: {}",
+                    relative.display(),
+                    io::Error::last_os_error()
+                ));
+            }
+            if (stat.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                return Err(format!(
+                    "the task's {}: {}",
+                    relative.display(),
+                    io::Error::from_raw_os_error(libc::ELOOP)
+                ));
+            }
+        }
+        current = Some(owned);
+    }
+    current.ok_or_else(|| format!("the task's {}: empty path", relative.display()))
 }
 
 /// Opening with `O_PATH`, which needs no read permission and opens directories too.
@@ -1799,6 +1872,58 @@ mod tests {
             "input",
         ] {
             assert!(host.task_path(Path::new(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn open_beneath_via_openat_reads_plain_files_and_refuses_symlinks_and_escapes() {
+        use std::io::Read as _;
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("secret.txt");
+        fs::write(&outside_file, b"secret").unwrap();
+
+        fs::write(root.path().join("input"), b"payload").unwrap();
+        fs::create_dir_all(root.path().join("sub/nested")).unwrap();
+        fs::write(root.path().join("sub/nested/item"), b"deep").unwrap();
+        symlink(&outside_file, root.path().join("leaf_link")).unwrap();
+        symlink(outside.path(), root.path().join("dir_link")).unwrap();
+
+        let dir = open_path(root.path()).unwrap();
+
+        // Direct and nested reads succeed through both open_beneath_with and the ENOSYS fallback.
+        for (rel, expected) in [("input", "payload"), ("sub/nested/item", "deep")] {
+            for fd in [
+                open_beneath_via_openat(&dir, Path::new(rel), libc::O_RDONLY).unwrap(),
+                open_beneath_with(&dir, Path::new(rel), libc::O_RDONLY).unwrap(),
+            ] {
+                let mut text = String::new();
+                fs::File::from(fd).read_to_string(&mut text).unwrap();
+                assert_eq!(text, expected);
+            }
+            assert!(open_beneath_via_openat(&dir, Path::new(rel), libc::O_PATH).is_ok());
+            assert!(open_beneath(&dir, Path::new(rel)).is_ok());
+        }
+
+        // Leaf symlinks, intermediate symlink dirs, parent escapes, absolute and empty paths fail.
+        for bad in [
+            "leaf_link",
+            "dir_link/secret.txt",
+            "../secret.txt",
+            "/etc/hosts",
+            "",
+            ".",
+        ] {
+            assert!(
+                open_beneath_via_openat(&dir, Path::new(bad), libc::O_RDONLY).is_err(),
+                "O_RDONLY should refuse {bad}"
+            );
+            assert!(
+                open_beneath_via_openat(&dir, Path::new(bad), libc::O_PATH).is_err(),
+                "O_PATH should refuse {bad}"
+            );
         }
     }
 }

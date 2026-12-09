@@ -34,6 +34,7 @@ pub const SCANNER_TMP_DIR_VAR: &str = "ACE_RS_SCANNER_TMP_DIR";
 
 const PIPE_TIMEOUT: Duration = Duration::from_secs(10);
 const KILL_REAP_TIMEOUT: Duration = Duration::from_secs(10);
+const LOG_TAIL_BYTES: usize = 512;
 
 /// Runs each scan directly as a child process with no Docker socket.
 #[derive(Debug, Clone, Default)]
@@ -321,8 +322,45 @@ impl ScanBackend for LocalProcessBackend {
             }
             let output_tar = work.join(OUTPUT_ARCHIVE);
             let tar_bytes = pack_output_dir(&output_root, &output_tar, limit.saturating_sub(used))?;
+            match outcome {
+                ScanOutcome::TimedOut { exit_code } => {
+                    let stdout_tail = read_log_tail(&stdout_path, LOG_TAIL_BYTES);
+                    let stderr_tail = read_log_tail(&stderr_path, LOG_TAIL_BYTES);
+                    tracing::warn!(
+                        scan = scan.id,
+                        scanner = spec.name,
+                        ?exit_code,
+                        stdout_bytes,
+                        stderr_bytes,
+                        tar_bytes,
+                        stdout_tail = %stdout_tail,
+                        stderr_tail = %stderr_tail,
+                        "local scanner timed out"
+                    );
+                }
+                ScanOutcome::Completed { exit_code } if exit_code != 0 => {
+                    let stdout_tail = read_log_tail(&stdout_path, LOG_TAIL_BYTES);
+                    let stderr_tail = read_log_tail(&stderr_path, LOG_TAIL_BYTES);
+                    tracing::warn!(
+                        scan = scan.id,
+                        scanner = spec.name,
+                        exit_code,
+                        stdout_bytes,
+                        stderr_bytes,
+                        tar_bytes,
+                        stdout_tail = %stdout_tail,
+                        stderr_tail = %stderr_tail,
+                        "local scanner exited non-zero"
+                    );
+                }
+                _ => {}
+            }
             tracing::info!(
                 scan = scan.id,
+                scanner = spec.name,
+                stdout_bytes,
+                stderr_bytes,
+                tar_bytes,
                 bytes = used.saturating_add(tar_bytes),
                 "packed local scanner output"
             );
@@ -336,6 +374,25 @@ impl ScanBackend for LocalProcessBackend {
             })
         })
     }
+}
+
+fn read_log_tail(path: &Path, max_bytes: usize) -> String {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return String::new();
+    };
+    let start = len.saturating_sub(max_bytes as u64);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::with_capacity(max_bytes.min(len as usize));
+    if file.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf).trim().to_owned()
 }
 
 fn exit_code_of(status: std::process::ExitStatus) -> i32 {
@@ -614,5 +671,54 @@ mod tests {
         let expected_cwd = work.join("tmp").canonicalize().expect("canonical tmp");
         assert_eq!(cwd, expected_cwd);
         assert_eq!(lines.next(), Some("1"));
+    }
+
+    #[tokio::test]
+    async fn failed_scan_logs_stdout_and_stderr_tails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = dir.path();
+        let backend = LocalProcessBackend::new().with_command(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "echo 'step-before-failure'; echo 'stderr-warning' >&2; exit 2".into(),
+        ]);
+        let scan = LeasedScan {
+            id: 42,
+            scanner: "phishkit".into(),
+            args: vec![],
+            inputs: vec![],
+            timeout_seconds: 10,
+            deadline_seconds: 10.0,
+            lease_seconds: 30.0,
+            proxy: false,
+        };
+        let cancel = CancellationToken::new();
+        let stop = CancellationToken::new();
+        let logs = ace_testkit::LogCapture::this_thread();
+        let exec = backend
+            .execute(
+                &ace_sdk::scanners::PHISHKIT,
+                &scan,
+                &[],
+                None,
+                work,
+                &cancel,
+                &stop,
+            )
+            .await
+            .expect("execute");
+        let captured = logs.text();
+        assert!(matches!(
+            exec.outcome,
+            ScanOutcome::Completed { exit_code: 2 }
+        ));
+        assert!(
+            captured.contains("local scanner exited non-zero")
+                && captured.contains("scan=42")
+                && captured.contains("scanner=\"phishkit\"")
+                && captured.contains("step-before-failure")
+                && captured.contains("stderr-warning"),
+            "{captured}"
+        );
     }
 }
