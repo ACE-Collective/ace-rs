@@ -608,7 +608,7 @@ variable "hunts" {
     command              = optional(list(string))
     image_uri            = optional(string)
     memory_mb            = optional(number, 1024)
-    timeout_seconds      = optional(number, 900)
+    timeout_seconds      = optional(number, 1800)
     ephemeral_storage_mb = optional(number, 1024)
     reserved_concurrency = optional(number, 1)
     schedule_expression  = optional(string, "rate(1 minute)")
