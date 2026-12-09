@@ -128,6 +128,15 @@ resource "aws_lb_listener" "web_https" {
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
   certificate_arn   = var.web_alb_certificate_arn
 
+  dynamic "mutual_authentication" {
+    for_each = var.web_alb_trust_store_arn != null ? [1] : []
+    content {
+      mode                             = "verify"
+      trust_store_arn                  = var.web_alb_trust_store_arn
+      ignore_client_certificate_expiry = false
+    }
+  }
+
   default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.web.arn

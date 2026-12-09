@@ -150,6 +150,11 @@ output "web_alb_dns_name" {
   description = "DNS name of the web/API Application Load Balancer."
 }
 
+output "web_alb_zone_id" {
+  value       = aws_lb.web.zone_id
+  description = "Route 53 hosted zone ID of the web/API Application Load Balancer (for ALIAS records)."
+}
+
 output "web_alb_arn" {
   value       = aws_lb.web.arn
   description = "ARN of the web/API Application Load Balancer."

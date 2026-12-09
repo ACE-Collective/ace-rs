@@ -428,6 +428,12 @@ variable "web_alb_certificate_arn" {
   description = "Optional ACM certificate ARN for HTTPS (443) on the web/API ALB. Serves HTTP (80) when null."
 }
 
+variable "web_alb_trust_store_arn" {
+  type        = string
+  default     = null
+  description = "Optional ALB trust store ARN to enforce mutual TLS (mode = verify) on the HTTPS (443) web/API listener."
+}
+
 variable "web_alb_idle_timeout" {
   type        = number
   default     = 300

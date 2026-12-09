@@ -179,6 +179,7 @@ run "collectors_hunts_firehose_and_provisioned_aurora" {
     aurora_instance_class        = "db.r8g.large"
     aurora_serverless_v2         = null
     web_alb_certificate_arn      = "arn:aws:acm:us-east-2:123456789012:certificate/11111111-2222-3333-4444-555555555555"
+    web_alb_trust_store_arn      = "arn:aws:elasticloadbalancing:us-east-2:123456789012:truststore/ace-rs-mtls/1111111111111111"
     enable_ecs_exec              = true
     config_write_principal_arns  = ["arn:aws:iam::123456789012:role/ci-config-sync"]
     files_write_principal_arns   = ["arn:aws:iam::123456789012:role/ci-ruleset-publish"]
@@ -229,8 +230,11 @@ run "collectors_hunts_firehose_and_provisioned_aurora" {
   }
 
   assert {
-    condition     = length(aws_lb_listener.web_https) == 1
-    error_message = "Setting web_alb_certificate_arn must create the HTTPS 443 listener"
+    condition = (
+      length(aws_lb_listener.web_https) == 1 &&
+      aws_lb_listener.web_https[0].mutual_authentication[0].mode == "verify"
+    )
+    error_message = "Setting web_alb_certificate_arn and web_alb_trust_store_arn must create the HTTPS 443 listener with mTLS verify mode"
   }
 
   assert {
