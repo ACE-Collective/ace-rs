@@ -478,6 +478,9 @@ async fn serve_with(
             app.directive_list()
                 .map_err(|e| anyhow::anyhow!("the binary's directives: {e}"))?,
         );
+    if mode.runs_core() {
+        crate::user::bootstrap_first_user_from_env(&service).await?;
+    }
     // the AI investigation API (PLAN.md 7.15) is `ace serve-ai`'s, a process of its own
     crate::ai::custody::not_ace_serve_s(&overlay).map_err(anyhow::Error::msg)?;
     // search (PLAN.md 7.11): the index in Postgres, with the embedding model the image carries. The

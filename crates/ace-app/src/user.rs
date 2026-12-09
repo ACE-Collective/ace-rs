@@ -14,11 +14,17 @@ use std::process::ExitCode;
 use ace_core::db::{Db, DbConfig};
 use ace_core::eligibility::Catalog;
 use ace_core::orchestrator::Orchestrator;
-use ace_service::{Actor, Component, Password, PermissionPattern, Service, Username};
+use ace_sdk::overlay::SecretSource;
+use ace_service::{Actor, Component, Password, PermissionPattern, Service, ServiceError, Username};
 use anyhow::{Context, Result};
 use clap::Subcommand;
 
 use crate::App;
+
+/// Optional secret reference (`aws-secret:<name-or-arn>`, `file:<path>`, or `env:<VAR>`) holding
+/// JSON `{"username":"...","password":"..."}` to create the initial superuser on `core` startup
+/// when `service.users` is empty. Once any user exists, `core` skips it without modifying users.
+pub const BOOTSTRAP_ADMIN_SECRET_VAR: &str = "ACE_RS_BOOTSTRAP_ADMIN_SECRET";
 
 #[derive(Subcommand)]
 pub enum UserCommand {
@@ -132,4 +138,154 @@ fn create_first(app: &App, username: &str, password_stdin: bool, force: bool) ->
         writeln!(out, "password (shown once): {password}")?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootstrapAdmin {
+    username: String,
+    password: String,
+}
+
+/// Creates the initial superuser from [`BOOTSTRAP_ADMIN_SECRET_VAR`] if the variable is set and
+/// `service.users` is currently empty. Returns `Ok(())` without modifying anything when the variable
+/// is unset, the resolved secret is empty, or at least one user already exists.
+pub(crate) async fn bootstrap_first_user_from_env(service: &Service) -> Result<()> {
+    let Some(raw_source) = std::env::var(BOOTSTRAP_ADMIN_SECRET_VAR)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(());
+    };
+    let source = SecretSource::try_from(raw_source.clone())
+        .map_err(|e| anyhow::anyhow!("{BOOTSTRAP_ADMIN_SECRET_VAR}: {e}"))?;
+    let secret = tokio::task::spawn_blocking(move || {
+        ace_pool::secrets::resolve_source(&source, &ace_pool::secrets::process_env)
+    })
+    .await
+    .context("joining bootstrap admin secret lookup")?
+    .map_err(|e| anyhow::anyhow!("resolving {BOOTSTRAP_ADMIN_SECRET_VAR}: {e}"))?;
+    let _ = bootstrap_first_user_from_json(service, secret.expose()).await?;
+    Ok(())
+}
+
+async fn bootstrap_first_user_from_json(service: &Service, raw: &str) -> Result<bool> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        tracing::info!(
+            "{BOOTSTRAP_ADMIN_SECRET_VAR} resolved to an empty value; skipping admin bootstrap"
+        );
+        return Ok(false);
+    }
+    let creds: BootstrapAdmin = serde_json::from_str(trimmed).map_err(|e| {
+        anyhow::anyhow!(
+            "{BOOTSTRAP_ADMIN_SECRET_VAR} must be JSON {{\"username\":\"...\",\"password\":\"...\"}} (line {}, column {})",
+            e.line(),
+            e.column()
+        )
+    })?;
+    let username = Username::new(creds.username.trim())
+        .context("invalid username in bootstrap admin secret")?;
+    let password = Password::new(creds.password.trim_end_matches(['\r', '\n']));
+    match service.create_first_user(&username, password, false).await {
+        Ok(id) => {
+            tracing::info!(
+                user_id = %id.0,
+                username = username.as_str(),
+                "bootstrapped initial admin user"
+            );
+            Ok(true)
+        }
+        Err(ServiceError::UsersExist) => {
+            tracing::info!(
+                username = username.as_str(),
+                "skipping initial admin bootstrap: users already exist"
+            );
+            Ok(false)
+        }
+        Err(e) => Err(anyhow::anyhow!("bootstrapping initial admin user: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ace_core::modes::Modes;
+    use ace_core::testing::TestDb;
+
+    fn test_service(db: &TestDb) -> Service {
+        let orchestrator = Orchestrator::new(Catalog::of(Vec::new()), Modes::ace3());
+        Service::new(db.db().clone(), orchestrator)
+    }
+
+    #[tokio::test]
+    async fn bootstrap_creates_first_user_once_and_skips_when_users_exist() {
+        let db = TestDb::new().await;
+        let svc = test_service(&db);
+
+        // Empty secret is a clean no-op.
+        assert!(
+            !bootstrap_first_user_from_json(&svc, "  \n ")
+                .await
+                .expect("empty noop")
+        );
+
+        // First call creates the break-glass admin with full permissions.
+        let created = bootstrap_first_user_from_json(
+            &svc,
+            r#"{"username":"breakglass","password":"correct-horse-battery-staple"}"#,
+        )
+        .await
+        .expect("bootstrap first user");
+        assert!(created);
+
+        // Login succeeds with the bootstrapped password.
+        let login = svc
+            .login(
+                "breakglass",
+                Password::new("correct-horse-battery-staple"),
+                None,
+            )
+            .await
+            .expect("login succeeds");
+        assert!(matches!(login.actor, Actor::User { ref name, .. } if name == "breakglass"));
+
+        // Second call (even with a different user/password) is a safe no-op.
+        let second = bootstrap_first_user_from_json(
+            &svc,
+            r#"{"username":"other","password":"another-very-long-password"}"#,
+        )
+        .await
+        .expect("second call skips");
+        assert!(!second);
+
+        // Second user was NOT created.
+        assert!(
+            svc.login("other", Password::new("another-very-long-password"), None)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn bootstrap_rejects_malformed_secret_without_leaking_password() {
+        let db = TestDb::new().await;
+        let svc = test_service(&db);
+        let secret_marker = "super-secret-password-never-log-me";
+
+        let err = bootstrap_first_user_from_json(
+            &svc,
+            &format!(r#"{{"username":"admin","password":"{secret_marker}","extra":1}}"#),
+        )
+        .await
+        .expect_err("unknown field rejected");
+        assert!(!err.to_string().contains(secret_marker));
+
+        let err =
+            bootstrap_first_user_from_json(&svc, r#"{"username":"admin","password":"short"}"#)
+                .await
+                .expect_err("short password rejected");
+        assert!(!err.to_string().contains("short"));
+    }
 }

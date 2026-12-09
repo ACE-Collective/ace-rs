@@ -72,6 +72,17 @@ Before starting tasks/Lambdas, populate each secret out of band:
 - `<name_prefix>/pool-token/<pool>`: random bearer tokens for `parsers`, `sandbox`, `lookups`,
   `scanners`.
 
+### Initial admin user & mutual TLS
+
+- **First admin user:** set `enable_ecs_exec = true` to run `ace user create-first <username>` over
+  ECS Exec on `core`, or pass `ACE_RS_BOOTSTRAP_ADMIN_SECRET = "aws-secret:<arn>"` in
+  `core_extra_env` (with `<arn>` in `core_extra_secret_arns`) pointing to JSON
+  `{"username":"...","password":"..."}`. `core` creates that superuser once when `service.users` is
+  empty and skips it on subsequent boots once any user exists.
+- **Mutual TLS on the web/API ALB:** set `web_alb_certificate_arn` and `web_alb_trust_store_arn`
+  (referencing an `aws_lb_trust_store` backed by your CA chain PEM in S3) to enforce ALB-native
+  mTLS (`mode = "verify"`) on HTTPS port 443.
+
 ## Example site instantiation
 
 ```hcl
