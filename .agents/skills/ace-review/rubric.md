@@ -73,6 +73,31 @@ adds Rust: the tests reviewer had no wall-clock leads, so say "fix-first: wall-c
 with the why. Likewise, while `rule_changes_status` is `pending` say "fix-first: rule changes need your
 decision", and when it is `rejected` the rule changes are a fix-first finding of their own.
 
+## Merge danger
+
+Every round, fix rounds included, the lead rates the whole change (`diff.patch`, not only the delta) a
+one-way or two-way door, with its blast radius, by the definitions under *Merge danger* in
+`.agents/skills/pr-description/SKILL.md`. A fix can move a change through a door either way: a rework
+that adds a purge, or one that puts a rename behind an alias. So rate it again from the code, never by
+copying the last round's rating.
+
+- **One-way** when any step in the change is, and name each such step with its `file:line`.
+- Compare the rating with the PR's door label and *Merge danger* section in `pr.md` (in factory mode,
+  `factory.py pr-labels TICKET --repo <name>` prints the labels), and with the last round's report
+  (`$B/../round-<N-1>/report.md`). Say when the PR is missing the label or the section, when either
+  disagrees with the rating, and when the rating changed since the last round and which commit moved it.
+- A disagreement with the PR is not a finding and never changes the verdict. The fixer updates the label
+  and the section (SKILL.md step 7).
+
+The design reviewer reports a one-way step that the change could make two-way as a finding: dimension
+`design`, severity fix-first, `fix` naming the restructuring (expand then contract, readers before
+writers, quarantine then purge, off by default, backfill outside the migration, alias the old name). Its
+bucket follows *Lead judgment*: act on when the irreversible step loses or rewrites data that has no
+other copy, destroys stateful cloud infrastructure, or acts outside ace-rs, on a path the change makes
+run in production, and the restructuring fits in this change; consider otherwise. A step that has to
+stay one-way (purging data is the point) is no finding: the report names it in the *Merge danger* line
+instead.
+
 ## Design flaws worked around
 
 Sometimes a change is shaped by a flaw in ace-rs's design rather than by a mistake of its own. The owner
@@ -164,10 +189,22 @@ Each reviewer writes a JSON array to `$B/findings-<dim>.json`:
     "title": "one line, the claim (<= 80 chars)",
     "evidence": "what the code does, quoting or citing file:line, including the caller/input that triggers it",
     "impact": "what happens in production because of it",
-    "fix": "the smallest change that resolves it; name the existing helper to use if there is one"
+    "fix": "the smallest change that resolves it; name the existing helper to use if there is one",
+    "risks": [{"level": "high | medium | low | none", "risk": "what making the fix could break, for whom, what triggers it and how often, and how anyone would find out", "guard": "what guards against it, or null when nothing does"}]
   }
 ]
 ```
+
+`risks` are the risks of making the `fix`, not of leaving the problem, which `impact` covers. Each one
+says what breaks and for whom, what triggers it and how often that happens, and how anyone would find
+out, and `guard` names what guards against it (a test, a default that keeps today's behavior), or is
+null. Its `level` rates the harm if it happens, not how likely it is, by the levels under *Risks* in
+`.agents/skills/issue-authoring/SKILL.md`: high is blocker-class harm, medium a wrong result or failure
+with limited blast radius that something notices, low extra work or noise. Check the fix against that
+section's list and write only what applies. A fix that can't break anything gets one entry with level
+`none` saying why ("changes one log call; no behavior changes"). A pre-existing finding and a design
+flaw are filed as issues with their risks, so a flaw's risks are written in ace-rs's terms like the flaw
+itself.
 
 In a fix round, `answers` names the earlier finding whose fix put the code there. Write `[]` if there's
 nothing. Don't pad.
@@ -186,6 +223,7 @@ A reviewer that finds a design flaw also writes `$B/flaws-<dim>.json`, an array 
     "line": 123,
     "fix_size": "small | medium | large",
     "fix": "a sketch of the real fix",
+    "risks": [{"level": "high | medium | low | none", "risk": "what making the real fix could break, what triggers it and how often", "guard": "what guards against it, or null"}],
     "recommendation": "stop | keep going",
     "why": "one line: why stop or keep going",
     "known": "the issue number when known-flaws.json already has it, else omit"
@@ -236,6 +274,8 @@ Write no file when there are none.
 **Verdict: <SHIP | FIX-FIRST | REWORK>**: <2-4 sentences: the one or two things that decide it>
 
 **Step back:** <when a chain in summary.json is 2 or more deep: its ids, and that its fixes share a wrong premise, so take them out of this branch and give the first finding its own change rather than a third fix. Otherwise only from round 4 on, when the verdict isn't ship: the new findings per round from target.json's history, and the part of the change that keeps producing them.>
+
+**Merge danger:** <one-way | two-way> door, blast radius <what breaks if it is wrong>. <for one-way: each irreversible step, `file:line`>. <PR: label and section agree | missing the label | missing the section | labeled <door>, should be <door> | section says <door>, should be <door>>. <"Changed since round N-1: <door> to <door>, by <commit>" when it did>
 
 **Intent:** <intent.md in one or two lines (a fix round with no correctness reviewer reuses the last round's): the stated problem, whether the change solves it at its cause, and whether that cause is shown or argued>
 

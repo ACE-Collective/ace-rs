@@ -11,6 +11,8 @@ counted here, not judged.
     findings.py coverage BUNDLE            changed-line coverage from coverage.lcov and diff.patch
     findings.py known BUNDLE               snapshot the design flaw issues into known-flaws.json
     findings.py file BUNDLE FID            file a new design flaw as a GitHub issue
+    findings.py factory BUNDLE --verdict VERDICT
+                                           write factory.json after finish, enforcing the floor
     findings.py stats [STATE_DIR] [--since YYYY-MM-DD]
                                            what became of the findings of every finished round
 
@@ -90,9 +92,13 @@ ORIGINS = ("new", "pre-existing")
 BUCKETS = ("act on", "consider", "noted")
 ANSWERS = ("fixed", "wrong", "intentional", "didn't matter")
 RULE_ANSWERS = ("accepted", "rejected")
+# best first, so a verdict may never come before the floor
+VERDICTS = ("ship", "fix-first", "rework")
 FLAW_SIZES = ("small", "medium", "large")
 FLAW_RECOMMENDATIONS = ("stop", "keep going")
 FLAW_LABEL = "design flaw"
+# worst first, the order an issue lists its risks in; none is a fix that can't break anything
+RISK_LEVELS = ("high", "medium", "low", "none")
 # named, not read from a checkout's remote, so gh runs the same from any checkout, worktree or site workspace
 FLAW_REPO = "ACE-Collective/ace-rs"
 GH_TIMEOUT = 60
@@ -130,7 +136,43 @@ def problems(finding: dict) -> list[str]:
     found = [f"{field}={finding.get(field)!r}" for field, allowed in
              (("severity", SEVERITIES), ("origin", ORIGINS), ("dimension", DIMENSIONS)) if finding.get(field) not in allowed]
     found += [f"no {field}" for field in ("file", "title", "evidence") if not finding.get(field)]
-    return found
+    return found + risks_problems(finding)
+
+
+def risks_problems(item: dict) -> list[str]:
+    """A finding or flaw lists what its fix could break: the issue the backlog files for it carries
+    them as its Risks. Each risk has a level and names its guard, or null when nothing guards it."""
+    risks = item.get("risks")
+    if not risks:
+        return ["no risks"]
+    if not isinstance(risks, list):
+        return [f"risks={risks!r}"]
+    return [f"risks[{i}]={risk!r}" for i, risk in enumerate(risks) if not risk_ok(risk)]
+
+
+def risk_ok(risk) -> bool:
+    def text(value) -> bool:
+        return isinstance(value, str) and bool(value.strip())
+    return (isinstance(risk, dict) and risk.get("level") in RISK_LEVELS and text(risk.get("risk"))
+            and (risk["level"] == "none" or "guard" in risk) and (risk.get("guard") is None or text(risk["guard"])))
+
+
+def risks_markdown(risks: list | None) -> str:
+    """An issue's Risks section, worst first. A bundle from before reviewers recorded risks has none,
+    and one from before risks had levels has plain strings, listed as the reviewer wrote them."""
+    if not risks:
+        return "**Risks:** not assessed by the review\n\n"
+    lines = []
+    for risk in sorted(risks, key=lambda r: RISK_LEVELS.index(r["level"]) if isinstance(r, dict) else 0):
+        if isinstance(risk, str):
+            lines.append(f"- {risk}")
+        elif risk["level"] == "none":
+            lines.append(f"- **None.** {risk['risk']}")
+        elif risk.get("guard"):
+            lines.append(f"- **{risk['level'].capitalize()}.** {risk['risk']} *Guard:* {risk['guard']}")
+        else:
+            lines.append(f"- **{risk['level'].capitalize()}, unguarded.** {risk['risk']}")
+    return "**Risks:**\n\n" + "\n".join(lines) + "\n\n"
 
 
 def judgment_problems(finding: dict, previous: dict[str, dict]) -> list[str]:
@@ -163,7 +205,7 @@ def chain_depth(answers: str | None, previous: dict[str, dict]) -> int:
 def flaw_problems(flaw: dict) -> list[str]:
     found = [f"{field}={flaw.get(field)!r}" for field, allowed in
              (("fix_size", FLAW_SIZES), ("recommendation", FLAW_RECOMMENDATIONS)) if flaw.get(field) not in allowed]
-    return found + [f"no {field}" for field in ("title", "flaw", "workaround", "file") if not flaw.get(field)]
+    return found + [f"no {field}" for field in ("title", "flaw", "workaround", "file") if not flaw.get(field)] + risks_problems(flaw)
 
 
 def dismissal_problems(dismissal: dict) -> list[str]:
@@ -487,17 +529,24 @@ def flaw_issues(bundle: str, flaws: list[dict]) -> list[dict]:
     return recorded
 
 
+def flaw_issue_body(flaw: dict, worked_around: str, footer: str) -> str:
+    """A design flaw's issue body, for both /ace-review and /factory. Where the flaw was worked around
+    is the caller's to say: /factory files an ace-rs flaw found in a site workspace without its path."""
+    return (f"{flaw['flaw']}\n\n**Real fix** ({flaw['fix_size']}): {flaw.get('fix') or 'not sketched yet'}\n\n"
+            f"{risks_markdown(flaw.get('risks'))}"
+            f"**Area:** {flaw.get('area') or 'unknown'}\n\n"
+            f"**Worked around** {worked_around}:\n\n{flaw['workaround']}\n\n"
+            f"{footer}")
+
+
 def issue_body(target: dict, flaw: dict) -> str:
     where = f"{flaw['file']}:{flaw['line']}" if flaw.get("line") else flaw["file"]
     if target.get("kind") == "site":
         # the issue is public, and a site workspace's name or branch may name the site
-        place = "a site workspace"
+        place = "in a site workspace"
     else:
-        place = f"`ace-rs` branch `{target.get('branch', '')}`, `{where}`"
-    return (f"{flaw['flaw']}\n\n**Real fix** ({flaw['fix_size']}): {flaw.get('fix') or 'not sketched yet'}\n\n"
-            f"**Area:** {flaw.get('area') or 'unknown'}\n\n"
-            f"**Worked around** in {place}:\n\n{flaw['workaround']}\n\n"
-            "<sub>Filed by /ace-review.</sub>\n")
+        place = f"in `ace-rs` branch `{target.get('branch', '')}`, `{where}`"
+    return flaw_issue_body(flaw, place, "<sub>Filed by /ace-review.</sub>\n")
 
 
 def file_flaw(bundle: str, fid: str) -> dict:
@@ -581,6 +630,81 @@ def finish(bundle: str) -> dict:
     dump(os.path.join(bundle, "verified.json"), verified)
     dump(os.path.join(bundle, "summary.json"), summary)
     return summary
+
+
+def has_added_rust(bundle: str) -> bool:
+    """Whether the round adds or modifies any Rust file."""
+    path = os.path.join(bundle, "files.txt")
+    if not os.path.exists(path):
+        return False
+    with open(path) as fp:
+        for line in fp:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 2 and not parts[0].startswith("D") and parts[-1].endswith(".rs"):
+                return True
+    return False
+
+
+def checks_passed(bundle: str, target: dict) -> tuple[bool, str]:
+    """Whether the round's checks ran and passed, and why not when they didn't."""
+    scope = target.get("test_scope") or {}
+    docs_only = not scope.get("packages") and not scope.get("outside")
+    if has_added_rust(bundle) and target.get("wall_clock_leads") != "ok":
+        return False, f"wall-clock leads are missing ({target.get('wall_clock_leads')})"
+    script = os.path.join(bundle, "checks.sh")
+    if not os.path.exists(script):
+        if docs_only:
+            return True, ""
+        return False, f"checks did not run ({target.get('checks', 'no checks.sh')})"
+    checks_txt = os.path.join(bundle, "checks.txt")
+    try:
+        with open(checks_txt) as fp:
+            text = fp.read()
+    except OSError:
+        return False, "checks.txt is missing"
+    if not re.search(r"(?m)^== done$", text):
+        return False, "checks did not finish (no '== done' in checks.txt)"
+    exits = re.findall(r"(?m)^exit\[([^\]]+)\]=(\d+)", text)
+    if not exits:
+        return False, "no step exit codes in checks.txt"
+    failed = [f"{name}={code}" for name, code in exits if code != "0"]
+    if failed:
+        return False, f"checks failed ({', '.join(failed)})"
+    return True, ""
+
+
+def factory_result(bundle: str, verdict: str) -> dict:
+    summary = load(os.path.join(bundle, "summary.json"))
+    if summary is None:
+        sys.exit(f"{bundle} is not finished: run finish first")
+    if verdict not in VERDICTS:
+        sys.exit(f"the verdict is one of {', '.join(VERDICTS)}")
+    target = load(os.path.join(bundle, "target.json"), {})
+    floor, why = summary["verdict_floor"], "its findings"
+    passed, checks_why = checks_passed(bundle, target)
+    # a round whose only hold is rule changes waiting for an owner gives rework nothing to do
+    held = floor == "ship" and passed and target.get("rule_changes_status") == "pending"
+    # the rubric's other reasons a round may not ship, which the findings alone don't count
+    if floor == "ship" and target.get("rule_changes_status") in ("pending", "rejected"):
+        floor, why = "fix-first", f"its rule changes are {target['rule_changes_status']}"
+    if floor == "ship" and not passed:
+        floor, why = "fix-first", checks_why
+    if VERDICTS.index(verdict) < VERDICTS.index(floor):
+        sys.exit(f"the verdict {verdict} is better than this round's floor, {floor} ({why})")
+    # prepare.py snapshots the working tree; a clean worktree's snapshot is the head's own tree
+    if target.get("tree") != tree_of(target.get("repo", ""), target.get("head")):
+        sys.exit("this round reviewed uncommitted work; commit and push, then review the PR's head")
+    verified = load(os.path.join(bundle, "verified.json"), [])
+    still_open = [f["id"] for f in summary["still_open"]]
+    result = {"round": target.get("round"), "head": target.get("head"), "branch": target.get("branch"),
+              "verdict": verdict, "floor": floor,
+              "open": [f["id"] for f in verified if f["origin"] == "new" and f.get("bucket") == "act on"] + still_open,
+              # where rework finds the round: local/ace-review/<this>
+              "bundle": f"{os.path.basename(os.path.dirname(os.path.abspath(bundle)))}/{os.path.basename(os.path.abspath(bundle))}"}
+    if held:
+        result["held"] = "rules"
+    dump(os.path.join(bundle, "factory.json"), result)
+    return result
 
 
 def answer(bundle: str, fid: str, value: str, note: str | None = None) -> dict:
@@ -724,6 +848,9 @@ def main() -> None:
     command = sub.add_parser("file")
     command.add_argument("bundle")
     command.add_argument("id")
+    command = sub.add_parser("factory")
+    command.add_argument("bundle")
+    command.add_argument("--verdict", required=True, choices=VERDICTS)
     command = sub.add_parser("stats")
     command.add_argument("state", nargs="?", default=None)
     command.add_argument("--since", help="only rounds finished on or after this date, YYYY-MM-DD")
@@ -744,6 +871,8 @@ def main() -> None:
             result = known(args.bundle)
         elif args.command == "file":
             result = file_flaw(args.bundle, args.id)
+        elif args.command == "factory":
+            result = factory_result(args.bundle, args.verdict)
         else:
             result = answer(args.bundle, args.id, args.answer, args.note)
     except RuntimeError as e:

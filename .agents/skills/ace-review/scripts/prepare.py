@@ -334,8 +334,8 @@ def wall_clock_step(repo: str, run: str, packages: dict, rust_files: list[str]) 
     ace_rs = mount.group(1)
     files = " ".join(shlex.quote(f) for f in rust_files)
     return (f"# a site's workspace: the change's Rust files only, as its make quick checks them\n"
-            f"step wall-clock {run} cargo run --locked --quiet --manifest-path {shlex.quote(ace_rs + '/Cargo.toml')} "
-            f"-p ace-wall-clock --target-dir target/ace-wall-clock -- {files}")
+            f"step wall-clock {run} sh -c 'cargo run --locked --quiet --manifest-path {shlex.quote(ace_rs + '/Cargo.toml')} "
+            f"-p ace-wall-clock --target-dir \"${{CARGO_TARGET_DIR:-target}}/ace-wall-clock\" -- {files}'")
 
 
 def checks_script(repo: str, out: str, number: int, exec_prefix: str, scope: dict, packages: dict,
@@ -352,7 +352,7 @@ def checks_script(repo: str, out: str, number: int, exec_prefix: str, scope: dic
         f"cd {q(repo)} || exit 2",
         'step() { name=$1; shift; echo "== $name: $*"; "$@"; echo "exit[$name]=$?"; }',
         f"if ! {run} true; then echo 'exit[container]=1: the dev container is not running (make up)'; exit 3; fi",
-        f"step disk {run} df -h target",
+        f"step disk {run} sh -c 'df -h \"${{CARGO_TARGET_DIR:-target}}\"'",
         f"step fmt {run} cargo fmt --all --check",
     ]
     if args:
@@ -374,7 +374,7 @@ def checks_script(repo: str, out: str, number: int, exec_prefix: str, scope: dic
         # as make coverage builds it: no sccache, which can't cache instrumented builds, and no debug info
         cov_run = run.replace(" exec -T ", " exec -T -e RUSTC_WRAPPER= -e CARGO_PROFILE_DEV_DEBUG=false ", 1)
         lines += [
-            f"free=$({run} df -Pk target | awk 'NR==2 {{print int($4 / 1048576)}}')",
+            f"free=$({run} sh -c 'df -Pk \"${{CARGO_TARGET_DIR:-target}}\"' | awk 'NR==2 {{print int($4 / 1048576)}}')",
             f"if [ \"${{free:-0}}\" -lt {COVERAGE_MIN_FREE_GB} ]; then",
             f"  echo \"exit[coverage]=2: Docker has ${{free}} GB free; coverage needs {COVERAGE_MIN_FREE_GB} GB\"",
             "else",
