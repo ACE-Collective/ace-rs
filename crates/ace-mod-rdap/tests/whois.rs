@@ -13,7 +13,7 @@ use ace_mod_rdap::{CreationDates, MANIFEST, RdapAnalyzer};
 use ace_results::ObservableKind;
 use ace_sdk::http::HttpClient;
 use ace_sdk::{ModuleError, Outcome, Sandbox};
-use ace_testkit::Harness;
+use ace_testkit::{Harness, HarnessError};
 use ace_testkit::reference::dumps_dir;
 use ace_testkit::replay::{Answer, HttpReplay, Recording};
 use chrono::{DateTime, Utc};
@@ -1189,5 +1189,235 @@ async fn whois_stops_on_referral_cycle_and_enforces_max_referral_hops() {
         hop3.queries().is_empty(),
         "3rd referral hop must not be queried, got {:?}",
         hop3.queries()
+    );
+}
+
+#[tokio::test]
+async fn public_ip_skips_whois_on_rdap_failure_and_unavailability() {
+    let iana = FakeWhois::start(HashMap::new()).await;
+
+    // Failing RDAP: ipv4 bootstrap has no matching service for 93.184.216.34.
+    let replay = rdap_replay_with(Recording::new().answer(
+        "GET",
+        "https://data.iana.org/rdap/ipv4.json",
+        json_answer(
+            200,
+            &json!({"version": "1.0", "publication": "2026-01-01T00:00:00Z", "services": []}),
+        ),
+    ))
+    .await;
+    let failing_harness = Harness::<RdapAnalyzer>::with_settings(json!({
+        "bootstrap_url": replay.local_url("https://data.iana.org/rdap/"),
+        "whois_server": iana.addr_str(),
+    }))
+    .expect("harness");
+    let Outcome::Done(failed) = failing_harness
+        .run_lookup(failing_harness.observable(ObservableKind::Ip, "93.184.216.34"))
+        .await
+        .expect("runs")
+    else {
+        panic!("expected Done on missing IP RDAP service");
+    };
+    let err = failed.error.as_deref().expect("RDAP IP error");
+    assert!(err.starts_with("rdap: no RDAP service for address:"), "{err}");
+    assert!(!err.contains("; whois:"), "IP must not fall back to WHOIS: {err}");
+
+    // Unavailable RDAP: unreachable bootstrap returns Unavailable without touching WHOIS.
+    let unavail_harness = Harness::<RdapAnalyzer>::with_settings(json!({
+        "bootstrap_url": "http://127.0.0.1:9/rdap/",
+        "whois_server": iana.addr_str(),
+    }))
+    .expect("harness");
+    let err = unavail_harness
+        .run_lookup(unavail_harness.observable(ObservableKind::Ip, "93.184.216.34"))
+        .await
+        .expect_err("unreachable RDAP bootstrap should fail as Unavailable");
+    assert!(
+        matches!(err, HarnessError::Module(ModuleError::Unavailable(_))),
+        "{err}"
+    );
+
+    assert!(
+        iana.queries().is_empty(),
+        "public IP lookups must never query WHOIS, got {:?}",
+        iana.queries()
+    );
+}
+
+#[tokio::test]
+async fn creation_dates_handles_rdap_503_via_whois_and_whois_not_found() {
+    let replay = rdap_replay_with(Recording::new().answer(
+        "GET",
+        "https://rdap.verisign.com/com/v1/domain/fallback-503.com",
+        json_answer(503, &json!({"errorCode": 503, "title": "service unavailable"})),
+    ))
+    .await;
+    let com_whois = FakeWhois::start(HashMap::from([(
+        "fallback-503.com".to_owned(),
+        "Domain Name: FALLBACK-503.COM\nCreation Date: 2026-10-15T12:00:00Z\n".to_owned(),
+    )]))
+    .await;
+    let denic = FakeWhois::start(HashMap::from([(
+        "unregistered-xyz.de".to_owned(),
+        recording("denic_not_found.txt"),
+    )]))
+    .await;
+    let iana = FakeWhois::start(HashMap::from([
+        (
+            "com".to_owned(),
+            format!("refer: {}\n", com_whois.addr_str()),
+        ),
+        ("de".to_owned(), format!("refer: {}\n", denic.addr_str())),
+    ]))
+    .await;
+
+    let client = HttpClient::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .expect("client");
+    let dates = CreationDates::new(
+        client,
+        &replay.local_url("https://data.iana.org/rdap/"),
+        Duration::from_secs(60),
+    )
+    .with_whois(&iana.addr_str(), Duration::from_secs(5));
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let ok = dates
+        .lookup("fallback-503.com")
+        .await
+        .expect("WHOIS answers when RDAP returns 503");
+    let log_text = logs.text();
+    assert_eq!(ok.protocol, Some("whois"));
+    assert_eq!(ok.error, None);
+    assert_eq!(
+        ok.created.map(|d| d.isoformat()).as_deref(),
+        Some("2026-10-15 12:00:00+00:00")
+    );
+    assert!(
+        log_text.contains("INFO")
+            && log_text.contains("verified domain creation date via WHOIS fallback"),
+        "expected CreationDates fallback INFO log, got:\n{log_text}"
+    );
+
+    let not_found = dates
+        .lookup("unregistered-xyz.de")
+        .await
+        .expect("WHOIS not-found returns CreationLookup");
+    assert_eq!(not_found.created, None);
+    assert_eq!(not_found.protocol, None);
+    let err = not_found.error.as_deref().expect("error");
+    assert!(err.starts_with("rdap: no RDAP service for TLD:"), "{err}");
+    assert!(
+        err.ends_with("; whois: Domain: unregistered-xyz.de"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn whois_fallback_and_retry_logs_are_emitted() {
+    let replay = rdap_replay_with(Recording::new().answer(
+        "GET",
+        "https://rdap.verisign.com/com/v1/domain/example-thin.com",
+        json_answer(503, &json!({"errorCode": 503})),
+    ))
+    .await;
+    let educause = FakeWhois::start(HashMap::from([(
+        "example.edu".to_owned(),
+        recording("educause_example_edu.txt"),
+    )]))
+    .await;
+    let verisign = FakeWhois::start(HashMap::from([(
+        "example-thin.com".to_owned(),
+        recording("verisign_thin_com.txt").replace("{{REGISTRAR_WHOIS}}", "127.0.0.1:9"),
+    )]))
+    .await;
+    let iana = FakeWhois::start(HashMap::from([
+        (
+            "edu".to_owned(),
+            format!("refer: {}\n", educause.addr_str()),
+        ),
+        (
+            "com".to_owned(),
+            format!("refer: {}\n", verisign.addr_str()),
+        ),
+    ]))
+    .await;
+
+    let harness = Harness::<RdapAnalyzer>::with_settings(json!({
+        "bootstrap_url": replay.local_url("https://data.iana.org/rdap/"),
+        "whois_server": iana.addr_str(),
+    }))
+    .expect("harness")
+    .at(fixed_now());
+
+    // 1. RDAP failed -> WHOIS answered INFO log.
+    let logs = ace_testkit::LogCapture::this_thread();
+    let _ = harness
+        .run_lookup(harness.observable(ObservableKind::Fqdn, "example.edu"))
+        .await
+        .expect("edu runs");
+    let text = logs.text();
+    assert!(
+        text.contains("INFO") && text.contains("RDAP failed; answered via WHOIS fallback"),
+        "expected RDAP-failed WHOIS fallback INFO log, got:\n{text}"
+    );
+
+    // 2. RDAP unavailable -> WHOIS answered INFO log + thin referral failure WARN log.
+    logs.clear();
+    let _ = harness
+        .run_lookup(harness.observable(ObservableKind::Fqdn, "example-thin.com"))
+        .await
+        .expect("thin runs");
+    let text = logs.text();
+    assert!(
+        text.contains("WARN")
+            && text.contains("WHOIS referral query failed; keeping registry response"),
+        "expected referral-failure WARN log, got:\n{text}"
+    );
+    assert!(
+        text.contains("INFO") && text.contains("RDAP unavailable; answered via WHOIS fallback"),
+        "expected RDAP-unavailable WHOIS fallback INFO log, got:\n{text}"
+    );
+
+    // 3. RDAP unavailable + WHOIS failed WARN log in RdapAnalyzer and CreationDates.
+    let failing_harness = Harness::<RdapAnalyzer>::with_settings(json!({
+        "bootstrap_url": "http://127.0.0.1:9/rdap/",
+        "whois_server": "127.0.0.1:9",
+    }))
+    .expect("harness");
+    logs.clear();
+    let err = failing_harness
+        .run_lookup(failing_harness.observable(ObservableKind::Fqdn, "example.com"))
+        .await
+        .expect_err("both unavailable");
+    assert!(
+        matches!(err, HarnessError::Module(ModuleError::Unavailable(_))),
+        "{err}"
+    );
+    let text = logs.text();
+    assert!(
+        text.contains("WARN")
+            && text.contains("RDAP unavailable and WHOIS fallback failed; retrying task later"),
+        "expected RdapAnalyzer retry WARN log, got:\n{text}"
+    );
+
+    let client = HttpClient::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .expect("client");
+    let dates = CreationDates::new(client, "http://127.0.0.1:9/rdap/", Duration::from_secs(60))
+        .with_whois("127.0.0.1:9", Duration::from_secs(5));
+    logs.clear();
+    let err = dates
+        .lookup("example.com")
+        .await
+        .expect_err("both unavailable");
+    assert!(matches!(err, ModuleError::Unavailable(_)), "{err}");
+    let text = logs.text();
+    assert!(
+        text.contains("WARN")
+            && text.contains("RDAP unavailable and WHOIS fallback failed; retrying task later"),
+        "expected CreationDates retry WARN log, got:\n{text}"
     );
 }
