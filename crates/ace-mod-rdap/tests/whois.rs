@@ -13,9 +13,9 @@ use ace_mod_rdap::{CreationDates, MANIFEST, RdapAnalyzer};
 use ace_results::ObservableKind;
 use ace_sdk::http::HttpClient;
 use ace_sdk::{ModuleError, Outcome, Sandbox};
-use ace_testkit::{Harness, HarnessError};
 use ace_testkit::reference::dumps_dir;
 use ace_testkit::replay::{Answer, HttpReplay, Recording};
+use ace_testkit::{Harness, HarnessError};
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -796,7 +796,10 @@ async fn root_whois_empty_eof_and_rate_limit_do_not_poison_tld_cache() {
         // 2nd query: rate-limit banner from root WHOIS.
         "% Connection limit exceeded. Please try again later.\n".to_owned(),
         // 3rd query: healthy referral.
-        format!("% IANA WHOIS server\nrefer:        {}\n", educause.addr_str()),
+        format!(
+            "% IANA WHOIS server\nrefer:        {}\n",
+            educause.addr_str()
+        ),
         // 4th query (for `.aq`): authoritative IANA domain record without a `refer:` line.
         "% IANA WHOIS server\ndomain:       AQ\nstatus:       ACTIVE\n".to_owned(),
     ])
@@ -1219,8 +1222,14 @@ async fn public_ip_skips_whois_on_rdap_failure_and_unavailability() {
         panic!("expected Done on missing IP RDAP service");
     };
     let err = failed.error.as_deref().expect("RDAP IP error");
-    assert!(err.starts_with("rdap: no RDAP service for address:"), "{err}");
-    assert!(!err.contains("; whois:"), "IP must not fall back to WHOIS: {err}");
+    assert!(
+        err.starts_with("rdap: no RDAP service for address:"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("; whois:"),
+        "IP must not fall back to WHOIS: {err}"
+    );
 
     // Unavailable RDAP: unreachable bootstrap returns Unavailable without touching WHOIS.
     let unavail_harness = Harness::<RdapAnalyzer>::with_settings(json!({
@@ -1249,7 +1258,10 @@ async fn creation_dates_handles_rdap_503_via_whois_and_whois_not_found() {
     let replay = rdap_replay_with(Recording::new().answer(
         "GET",
         "https://rdap.verisign.com/com/v1/domain/fallback-503.com",
-        json_answer(503, &json!({"errorCode": 503, "title": "service unavailable"})),
+        json_answer(
+            503,
+            &json!({"errorCode": 503, "title": "service unavailable"}),
+        ),
     ))
     .await;
     let com_whois = FakeWhois::start(HashMap::from([(

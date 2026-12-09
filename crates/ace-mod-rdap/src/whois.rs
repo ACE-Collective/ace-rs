@@ -61,9 +61,7 @@ pub struct WhoisParsed {
 
 impl WhoisParsed {
     fn has_structured_fields(&self) -> bool {
-        self.has_registration_record()
-            || self.domain_name.is_some()
-            || self.updated_date.is_some()
+        self.has_registration_record() || self.domain_name.is_some() || self.updated_date.is_some()
     }
 
     fn has_registration_record(&self) -> bool {
@@ -1439,7 +1437,9 @@ expires:     20260512
         // Mixed-case duplicates should not consume extra slots or duplicate entries.
         text.push_str("Name Server: ns000.many.edu\nName Server: ns001.many.edu\n");
         for i in 0..30 {
-            text.push_str(&format!("Contact: user{i:02}@many.edu user{i:02}@many.edu\n"));
+            text.push_str(&format!(
+                "Contact: user{i:02}@many.edu user{i:02}@many.edu\n"
+            ));
         }
 
         let parsed = parse_whois_text(&text);
