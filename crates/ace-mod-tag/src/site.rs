@@ -17,9 +17,10 @@
 //! container has no site directory to watch, and the overlay is the site's. ace3 reloads the file
 //! when it changes; ace-rs reads the overlay when the pool starts. A row ace3 can't load is logged and
 //! skipped, as in ace3: one without five fields, an unknown match type, a regex that doesn't compile
-//! and a CIDR that isn't a network. ace3 compiles a regex with Python's `re`; here it's the `regex`
-//! crate, so a pattern using what only `re` has, such as a look-around or a backreference, is
-//! skipped, with the reason in the log.
+//! and a CIDR that isn't a network. ace3 compiles a regex with Python's `re`; here it goes through
+//! `ace_pycompat::re::translate` (stripping `(?#...)` inline comments and escaping literal `{`)
+//! before the `regex` crate, so a pattern using what only `re` has, such as a look-around or a
+//! backreference, is skipped, with the reason in the log.
 //!
 //! ace3 enables the module, and needs `data/etc/site_tags.csv`, which it doesn't ship: without the
 //! file the module doesn't load. Here it's off until the site's overlay gives it a section, as for a
@@ -193,14 +194,17 @@ impl Rule {
                 };
                 Matcher::Glob(Regex::new(&ace_pycompat::fnmatch::translate(&pattern)).ok())
             }
-            "regex" => Matcher::Regex(
-                RegexBuilder::new(value)
-                    .case_insensitive(ignore_case)
-                    .size_limit(REGEX_SIZE_LIMIT)
-                    .dfa_size_limit(REGEX_SIZE_LIMIT)
-                    .build()
-                    .map_err(|e| format!("the regex doesn't compile: {e}"))?,
-            ),
+            "regex" => {
+                let translated = ace_pycompat::re::translate(value);
+                Matcher::Regex(
+                    RegexBuilder::new(&translated)
+                        .case_insensitive(ignore_case)
+                        .size_limit(REGEX_SIZE_LIMIT)
+                        .dfa_size_limit(REGEX_SIZE_LIMIT)
+                        .build()
+                        .map_err(|e| format!("the regex doesn't compile: {e}"))?,
+                )
+            }
             "cidr" => Matcher::Cidr(Network::parse(value)?),
             "subdomain" => Matcher::Subdomain(value.to_owned()),
             other => return Err(format!("invalid match type: {other}")),
@@ -431,6 +435,26 @@ mod tests {
         assert_eq!(t.tags_for("fqdn", "a,b"), ["x", "y"]);
         assert_eq!(t.tags_for("url", "a,b"), ["x", "y"]);
         assert_eq!(t.tags_for("fqdn", "c"), ["z"]);
+    }
+
+    #[test]
+    fn python_inline_regex_comments_and_literal_braces_compile_and_match() {
+        let t = tagger(
+            "hostname,regex,true,^WORKSTATION01$(?#Analyst A),infosec:analyst_workstation\n\
+             email_address|user,regex,true,@contractor\\.example$(?#IT contractor. Ref: https://example.test/case?id=1),vendor:contractor\n\
+             fqdn,regex,false,{tag},braced\n\
+             hostname,regex,true,^BROKEN$(?#unclosed,skipped\n",
+        );
+        assert_eq!(
+            t.tags_for("hostname", "workstation01"),
+            ["infosec:analyst_workstation"]
+        );
+        assert_eq!(
+            t.tags_for("email_address", "USER@CONTRACTOR.EXAMPLE"),
+            ["vendor:contractor"]
+        );
+        assert_eq!(t.tags_for("fqdn", "{tag}"), ["braced"]);
+        assert!(t.tags_for("hostname", "BROKEN").is_empty());
     }
 
     #[test]
