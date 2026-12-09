@@ -62238,6 +62238,102 @@ async fn alert_counts_matches_alert_list_and_isolates_failures_and_permissions()
         p1 - p0,
         "counting 5 filters must check permissions the same number of times as counting 1"
     );
+
+    // Non-zero budget <= 9s enters the savepoint timeout-tightening branch and still returns
+    // accurate counts.
+    let tightened = svc
+        .alert_counts_with_budget(&actor, &[&f_open, &f_phish], Tz::UTC, Duration::from_secs(5))
+        .await
+        .expect("tightened budget counts");
+    assert_eq!(tightened.len(), 2);
+    assert_eq!(tightened[0].as_ref().ok().copied(), Some(2));
+    assert_eq!(tightened[1].as_ref().ok().copied(), Some(1));
+
+    // A non-isolated DB error inside a savepoint propagates out of `alert_counts` as a DB error
+    // rather than being masked as a per-filter failure.
+    sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
+        .execute(single_db.pool())
+        .await
+        .expect("renames action_roots");
+    let db_err = svc
+        .alert_counts(&actor, &[&f_open, &f_rem1, &f_phish], Tz::UTC)
+        .await;
+    assert!(
+        matches!(
+            &db_err,
+            Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
+        ),
+        "expected non-isolated DB error to propagate, got {db_err:?}"
+    );
+
+    // Deterministic SQL-level checks inside savepoints:
+    // (a) `assert_tightened` proves `set_config('statement_timeout', ...)` actually tightened
+    //     below 10s when budget <= 9s;
+    // (b) `raise_timeout` raises Postgres SQLSTATE 57014 inside the middle savepoint, proving
+    //     `timed_out` converts it to InvalidRequest and `sp.rollback()` clears the aborted
+    //     subtransaction so the outer snapshot still counts the following filter.
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION analysis.remediation_matches(sources text[], states text[])
+           RETURNS TABLE (root_id uuid, matched boolean)
+           LANGUAGE plpgsql VOLATILE STRICT AS $$
+           BEGIN
+               IF sources = ARRAY['assert_tightened'] THEN
+                   IF current_setting('statement_timeout') = '10s' THEN
+                       RAISE EXCEPTION 'expected tightened statement_timeout, got 10s';
+                   END IF;
+               ELSIF sources = ARRAY['raise_timeout'] THEN
+                   RAISE EXCEPTION 'canceling statement due to statement timeout'
+                       USING ERRCODE = '57014';
+               END IF;
+               RETURN;
+           END;
+           $$"#,
+    )
+    .execute(single_db.pool())
+    .await
+    .expect("overrides remediation_matches");
+    let f_assert_tightened = vec![FilterEntry::new(
+        "Remediation",
+        false,
+        vec![FilterValue::Pair(
+            "assert_tightened".to_owned(),
+            "remediated".to_owned(),
+        )],
+    )];
+    let tightened_sql = svc
+        .alert_counts_with_budget(
+            &actor,
+            &[&f_open, &f_assert_tightened, &f_phish],
+            Tz::UTC,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("set_config tightens savepoint statement_timeout below 10s");
+    assert_eq!(tightened_sql.len(), 3);
+    assert_eq!(tightened_sql[0].as_ref().ok().copied(), Some(2));
+    assert_eq!(tightened_sql[1].as_ref().ok().copied(), Some(0));
+    assert_eq!(tightened_sql[2].as_ref().ok().copied(), Some(1));
+
+    let f_raise_timeout = vec![FilterEntry::new(
+        "Remediation",
+        false,
+        vec![FilterValue::Pair(
+            "raise_timeout".to_owned(),
+            "remediated".to_owned(),
+        )],
+    )];
+    let rolled_back = svc
+        .alert_counts(&actor, &[&f_open, &f_raise_timeout, &f_phish], Tz::UTC)
+        .await
+        .expect("57014 inside savepoint rolls back and isolates middle filter");
+    assert_eq!(rolled_back.len(), 3);
+    assert_eq!(rolled_back[0].as_ref().ok().copied(), Some(2));
+    assert!(
+        matches!(&rolled_back[1], Err(ServiceError::InvalidRequest(_))),
+        "expected SQLSTATE 57014 to become InvalidRequest, got {:?}",
+        rolled_back[1]
+    );
+    assert_eq!(rolled_back[2].as_ref().ok().copied(), Some(1));
 }
 
 /// Regression test for R1-1: tightening `statement_timeout` inside one filter's savepoint must
