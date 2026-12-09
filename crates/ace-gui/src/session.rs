@@ -406,7 +406,12 @@ impl Failure {
             | ServiceError::AlertOwned { .. }
             | ServiceError::UsersExist => StatusCode::CONFLICT,
             _ => {
-                tracing::error!("a page failed: {error}");
+                tracing::error!(
+                    method = %parts.method,
+                    path = %parts.uri.path(),
+                    error = &error as &dyn std::error::Error,
+                    "a page failed",
+                );
                 return Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error", parts);
             }
         };

@@ -27206,9 +27206,22 @@ async fn admin_grant_logs_and_aborts_when_pre_confirm_allowed_check_fails() {
     assert!(body.contains("internal error"), "{body}");
 
     let logs = captured.text();
+    let line = logs
+        .lines()
+        .find(|line| {
+            line.contains("a page failed") && line.contains("simulated transient permission error")
+        })
+        .unwrap_or_else(|| panic!("expected ERROR log for a page failed, got: {logs}"));
+    assert!(line.contains(" ERROR "), "{line}");
+    assert!(line.contains("method=POST"), "{line}");
+    assert!(line.contains("path=/admin/grants"), "{line}");
+    assert!(line.contains(&format!("actor={boss}")), "{line}");
+    assert!(line.contains(r#"holder_kind="user""#), "{line}");
+    assert!(line.contains(&format!("holder={carol_id}")), "{line}");
+    assert!(line.contains("pattern=user:write"), "{line}");
     assert!(
-        logs.contains("ERROR") && logs.contains("simulated transient permission error"),
-        "expected ERROR log with DB failure detail, got: {logs}"
+        line.contains("error.sources=[simulated transient permission error"),
+        "{line}"
     );
     assert_eq!(
         stack.audit_count().await,
