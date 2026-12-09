@@ -1233,9 +1233,27 @@ pub struct OwnedPage {
 
 /// The viewer's timezone, UTC when it can't be read.
 pub(crate) async fn viewer_tz(gui: &Gui, actor: &Actor) -> Tz {
+    if !matches!(actor, Actor::User { .. }) {
+        return Tz::UTC;
+    }
     match gui.service.own_account(actor).await {
-        Ok(user) => user.timezone.parse().unwrap_or(Tz::UTC),
-        Err(_) => Tz::UTC,
+        Ok(user) => user.timezone.parse().unwrap_or_else(|error| {
+            tracing::warn!(
+                %actor,
+                timezone = %user.timezone,
+                error = &error as &dyn std::error::Error,
+                "parsing the viewer's timezone failed, so UTC applies"
+            );
+            Tz::UTC
+        }),
+        Err(error) => {
+            tracing::warn!(
+                %actor,
+                error = &error as &dyn std::error::Error,
+                "reading the viewer's timezone failed, so UTC applies"
+            );
+            Tz::UTC
+        }
     }
 }
 
@@ -1258,6 +1276,21 @@ pub(crate) async fn with_panel_preference(gui: &Gui, actor: &Actor, query: &mut 
         query.ignore = saved.ignore.clone();
     }
     query.panel_saved = !saved.is_default();
+}
+
+/// The viewer's `manage_columns` preference, or the default when it can't be read.
+async fn list_columns(gui: &Gui, actor: &Actor) -> ManageColumnsPreference {
+    gui.service
+        .manage_columns(actor)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                %actor,
+                error = &error as &dyn std::error::Error,
+                "reading manage_columns failed, so the list has the default"
+            );
+            ManageColumnsPreference::default()
+        })
 }
 
 /// A list URL a panel control may send the viewer back to: the alert list, `/` or `/?...`, as text a
@@ -1356,10 +1389,7 @@ pub(crate) async fn page(
         Ok(listed) => listed,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
-    let columns = gui.service.manage_columns(actor).await.unwrap_or_else(|error| {
-        tracing::warn!(%actor, "reading manage_columns failed, so the list has the default: {error}");
-        ManageColumnsPreference::default()
-    });
+    let columns = list_columns(&gui, actor).await;
     // a person new to the list gets ace3's Last 24h and Last 7d: here, where the page is drawn, and never
     // in the refresh, which writes nothing
     if let Err(error) = gui
@@ -1395,7 +1425,14 @@ pub(crate) async fn page(
             Err(ServiceError::FilterRefused(why)) => {
                 counts.insert(filter.id, Err(why));
             }
-            Err(_) => {}
+            Err(error) => {
+                tracing::warn!(
+                    %actor,
+                    filter = %filter.id,
+                    error = &error as &dyn std::error::Error,
+                    "counting quick-filter indicator failed, so the indicator is omitted"
+                );
+            }
         }
     }
     let owners = owner_options(&gui, &viewer).await;
@@ -1459,7 +1496,7 @@ pub(crate) async fn refresh(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    let columns = gui.service.manage_columns(actor).await.unwrap_or_default();
+    let columns = list_columns(&gui, actor).await;
     let mut list = alert_list(&page, &query, &columns, tz, gui.service.dispositions());
     list.refused = refused;
     remediation_column(&gui, actor, &page, &columns, &mut list).await;
