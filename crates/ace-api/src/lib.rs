@@ -840,6 +840,10 @@ impl Web {
             )
             .route("/api/monitoring/v1/state", get(monitoring::state))
             .route(
+                "/api/monitoring/v1/tasks/{task}/run",
+                post(monitoring::run_task),
+            )
+            .route(
                 "/api/search/v1/alerts",
                 post(search::alerts).layer(json_limit),
             )
@@ -1499,6 +1503,7 @@ impl Web {
         detection::delete,
         detection::set_expiration,
         monitoring::state,
+        monitoring::run_task,
         search::alerts,
         search::similar,
         hunts::list,

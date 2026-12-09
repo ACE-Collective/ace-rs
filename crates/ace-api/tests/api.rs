@@ -972,6 +972,7 @@ fn fill(route: &str, id: Uuid, observable: i64) -> String {
         .replace("{event}", &id.to_string())
         .replace("{backend}", "fake")
         .replace("{comment}", &observable.to_string())
+        .replace("{task}", "bucket_gc")
 }
 
 /// A route with `{id}` and `{user}` filled.
@@ -1095,7 +1096,7 @@ async fn refuses_without_a_credential_or_a_permission(
         .map(|(method, route, _)| (method, route))
         .filter(|route| !public.contains(route))
         .collect();
-    assert_eq!(routes.len(), 262, "{routes:?}");
+    assert_eq!(routes.len(), 263, "{routes:?}");
     for (method, route) in routes {
         let method: Method = method.to_uppercase().parse().expect("a method");
         let path = fill(&route, id, file);
@@ -9060,6 +9061,106 @@ async fn monitoring(client: &mut Client<'_>) {
             .await;
         assert!(refused["error"].is_string(), "{query}: {refused}");
     }
+
+    // Issue #77: POST /api/monitoring/v1/tasks/{task}/run under monitoring:write.
+    let run_url = "/api/monitoring/v1/tasks/{task}/run";
+    let writer = key(stack, &["monitoring:write"]).await;
+    let w = Some(writer.as_str());
+    // Unauthenticated -> 401
+    client
+        .json(
+            M::POST,
+            run_url,
+            "/api/monitoring/v1/tasks/bucket_gc/run",
+            None,
+            Send::Nothing,
+            S::UNAUTHORIZED,
+        )
+        .await;
+    // monitoring:read alone -> 403
+    let refused = client
+        .json(
+            M::POST,
+            run_url,
+            "/api/monitoring/v1/tasks/bucket_gc/run",
+            r,
+            Send::Nothing,
+            S::FORBIDDEN,
+        )
+        .await;
+    assert_eq!(refused["error"], "this needs monitoring:write");
+    // Invalid task name -> 400
+    client
+        .json(
+            M::POST,
+            run_url,
+            "/api/monitoring/v1/tasks/Bad-Name/run",
+            w,
+            Send::Nothing,
+            S::BAD_REQUEST,
+        )
+        .await;
+    // Unknown task -> 404
+    client
+        .json(
+            M::POST,
+            run_url,
+            "/api/monitoring/v1/tasks/no_such_task/run",
+            w,
+            Send::Nothing,
+            S::NOT_FOUND,
+        )
+        .await;
+    // Future task -> 200 with already_due=false
+    let triggered = client
+        .json(
+            M::POST,
+            run_url,
+            "/api/monitoring/v1/tasks/bucket_gc/run",
+            w,
+            Send::Nothing,
+            S::OK,
+        )
+        .await;
+    assert_eq!(triggered["task"], "bucket_gc");
+    assert_eq!(triggered["already_due"], false);
+    assert!(triggered["due_at"].is_string());
+    // Already-due task -> 200 with already_due=true and same due_at
+    let again = client
+        .json(
+            M::POST,
+            run_url,
+            "/api/monitoring/v1/tasks/bucket_gc/run",
+            w,
+            Send::Nothing,
+            S::OK,
+        )
+        .await;
+    assert_eq!(again["already_due"], true);
+    assert_eq!(again["due_at"], triggered["due_at"]);
+    // Running task -> 409 Conflict
+    let future = |now: chrono::DateTime<chrono::Utc>| Some(now + chrono::TimeDelta::minutes(30));
+    ace_core::scheduler::claim(
+        stack.test_db.db(),
+        "bucket_gc",
+        "node/1",
+        std::time::Duration::from_secs(300),
+        &future,
+    )
+    .await
+    .expect("claim")
+    .expect("claimed");
+    client
+        .json(
+            M::POST,
+            run_url,
+            "/api/monitoring/v1/tasks/bucket_gc/run",
+            w,
+            Send::Nothing,
+            S::CONFLICT,
+        )
+        .await;
+
     sqlx::query("DELETE FROM scheduler.runs")
         .execute(pool)
         .await
@@ -20514,7 +20615,7 @@ async fn a_key_scoped_to_the_ai_api_reaches_nothing_else() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 258, "every other route was swept");
+    assert_eq!(checked, 259, "every other route was swept");
     assert_eq!(
         (audit_count(&stack).await, root_count(&stack).await),
         before,

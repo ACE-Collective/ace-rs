@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT due_at,\n                  (run_id IS NOT NULL AND lease_until >= now()) AS \"running!\",\n                  now() AS \"now!\"\n           FROM scheduler.tasks\n           WHERE name = $1\n           FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "due_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "scheduler.tasks",
+            "name": "due_at"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "running!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "now!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "644aa85a83222977a393fdffbba8cb1698bf1c6719af2fc7066f4a13e1235877"
+}

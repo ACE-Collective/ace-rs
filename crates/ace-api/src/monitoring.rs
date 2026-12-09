@@ -2,10 +2,10 @@
 //! (PLAN.md 7.12, `ace_service`'s `monitoring` docs). It needs `monitoring:read`. A record's value and a
 //! run's error and summary are returned as they were stored: show them as text.
 
-use ace_service::{MonitorRecord, MonitoringState, ScheduledRun, ScheduledTask};
+use ace_service::{MonitorRecord, MonitoringState, ScheduledRun, ScheduledTask, TriggeredTask};
 use axum::Json;
-use axum::extract::rejection::QueryRejection;
-use axum::extract::{Query, State};
+use axum::extract::rejection::{PathRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -192,11 +192,54 @@ pub(crate) async fn state(
     Ok(Json(MonitoringStateBody::from(state)))
 }
 
+/// Result of marking a scheduled task immediately due for the next scheduler tick.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct TriggeredTaskBody {
+    task: String,
+    /// When the task is due (now, or its earlier overdue timestamp when already due).
+    due_at: DateTime<Utc>,
+    /// True when the task was already due before this call, so nothing changed.
+    already_due: bool,
+}
+
+impl From<TriggeredTask> for TriggeredTaskBody {
+    fn from(triggered: TriggeredTask) -> Self {
+        TriggeredTaskBody {
+            task: triggered.task,
+            due_at: triggered.due_at,
+            already_due: triggered.already_due,
+        }
+    }
+}
+
+/// Mark a scheduled task immediately due so the next scheduler tick runs it.
+#[utoipa::path(
+    post,
+    path = "/api/monitoring/v1/tasks/{task}/run",
+    tag = "monitoring",
+    params(
+        ("task" = String, Path, description = "Scheduled task name (lowercase letters, digits and _)")
+    ),
+    responses(
+        (status = 200, description = "The task is marked due (or was already due)", body = TriggeredTaskBody),
+        (status = 400, description = "The task's name isn't valid", body = ErrorBody),
+        (status = 401, description = "No credential, or one that isn't valid", body = ErrorBody),
+        (status = 403, description = "The actor doesn't hold monitoring:write", body = ErrorBody),
+        (status = 404, description = "No scheduled task with that name exists", body = ErrorBody),
+        (status = 409, description = "A run of the task is already in progress", body = ErrorBody),
+    )
+)]
+pub(crate) async fn run_task(
+    Authenticated(actor): Authenticated,
+    State(web): State<Web>,
+    task: Result<Path<String>, PathRejection>,
+) -> Result<Json<TriggeredTaskBody>, ApiError> {
+    let Path(task) = task?;
+    let triggered = web.service.trigger_scheduled_task(&actor, &task).await?;
+    Ok(Json(TriggeredTaskBody::from(triggered)))
+}
+
 /// Whether `name` could be a scheduled task's: lowercase letters, digits and `_`, at most 64.
 pub(crate) fn task_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    ace_service::valid_task_name(name)
 }

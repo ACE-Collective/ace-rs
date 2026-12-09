@@ -115,6 +115,14 @@ impl Target {
         }
     }
 
+    /// A scheduled maintenance task, by its name (issue #77).
+    pub(crate) fn scheduled_task(name: &str) -> Self {
+        Target {
+            kind: "scheduled_task",
+            id: name.to_owned(),
+        }
+    }
+
     /// A command run from the GUI, by its id.
     pub(crate) fn command(id: i64) -> Self {
         Target {

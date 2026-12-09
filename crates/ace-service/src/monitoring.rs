@@ -16,11 +16,41 @@
 
 use ace_core::bucket::{Bucket, Retention};
 use ace_core::monitoring::{self, Found};
+use ace_core::scheduler::TriggerOutcome;
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use serde_json::Value;
 
-use crate::permission::{MONITORING_READ, MONITORING_REPORT};
+use crate::gate::{Audited, Change, Recorded, Target};
+use crate::permission::{MONITORING_READ, MONITORING_REPORT, MONITORING_WRITE};
 use crate::{Actor, Service, ServiceError};
+
+/// Whether `name` is a syntactically valid scheduled task name: 1 to 64 lowercase ASCII letters,
+/// digits, or underscores.
+pub fn valid_task_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Result of requesting an immediate run of a scheduled task ([`Service::trigger_scheduled_task`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggeredTask {
+    pub task: String,
+    /// When the task is due (now, or its earlier overdue timestamp if already due).
+    pub due_at: DateTime<Utc>,
+    /// True when the task was already due before this call, so nothing changed.
+    pub already_due: bool,
+}
+
+#[derive(Serialize)]
+struct ScheduledTaskDue {
+    due_at: DateTime<Utc>,
+}
+
+impl Recorded for ScheduledTaskDue {}
 
 /// The most monitor records one read returns: what every check emits in one run, with room.
 pub const MAX_MONITOR_RECORDS_READ: i64 = 5000;
@@ -173,27 +203,110 @@ impl Service {
         task: Option<&str>,
         runs: i64,
     ) -> Result<MonitoringState, ServiceError> {
+        self.monitoring_state_inner(actor, "monitoring_state", task, runs, true)
+            .await
+    }
+
+    /// The scheduled tasks' state and their runs (`task`'s, or every task's), newest first and at
+    /// most `runs` of them, without querying `monitoring.records` (`records` is empty). Used by
+    /// live refreshes that render only tasks and runs. Needs `monitoring:read`.
+    pub async fn monitoring_tasks_state(
+        &self,
+        actor: &Actor,
+        task: Option<&str>,
+        runs: i64,
+    ) -> Result<MonitoringState, ServiceError> {
+        self.monitoring_state_inner(actor, "monitoring_tasks_state", task, runs, false)
+            .await
+    }
+
+    async fn monitoring_state_inner(
+        &self,
+        actor: &Actor,
+        action: &'static str,
+        task: Option<&str>,
+        runs: i64,
+        include_records: bool,
+    ) -> Result<MonitoringState, ServiceError> {
         self.gate
-            .read(actor, "monitoring_state", &MONITORING_READ, &|tx| {
+            .read(actor, action, &MONITORING_READ, &|tx| {
                 Box::pin(async move {
                     let tasks = ace_core::monitoring::task_states_with(tx.conn()).await?;
                     let runs = ace_core::scheduler::recent_runs(tx.conn(), task, runs).await?;
-                    let records = ace_core::monitoring::stored(tx.conn(), MAX_MONITOR_RECORDS_READ)
-                        .await?
-                        .into_iter()
-                        .map(|record| MonitorRecord {
-                            task: record.task,
-                            path: record.path,
-                            identifier: record.identifier,
-                            value: record.value,
-                            emitted_at: record.emitted_at,
-                        })
-                        .collect();
+                    let records = if include_records {
+                        ace_core::monitoring::stored(tx.conn(), MAX_MONITOR_RECORDS_READ)
+                            .await?
+                            .into_iter()
+                            .map(|record| MonitorRecord {
+                                task: record.task,
+                                path: record.path,
+                                identifier: record.identifier,
+                                value: record.value,
+                                emitted_at: record.emitted_at,
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     Ok(MonitoringState {
                         tasks,
                         runs,
                         records,
                     })
+                })
+            })
+            .await
+    }
+
+    /// Marks a scheduled task immediately due (`due_at = now()`) so the next scheduler tick runs
+    /// it, without executing the task inline. Needs `monitoring:write` and records an audit row
+    /// when `due_at` moves. Returns `NotFound` for unknown tasks, `InvalidRequest` for invalid
+    /// names, and `Conflict` when a run currently holds an active lease.
+    pub async fn trigger_scheduled_task(
+        &self,
+        actor: &Actor,
+        task: &str,
+    ) -> Result<TriggeredTask, ServiceError> {
+        self.gate
+            .write(actor, "trigger_scheduled_task", &MONITORING_WRITE, &|tx| {
+                Box::pin(async move {
+                    if !valid_task_name(task) {
+                        return Err(ServiceError::InvalidRequest(
+                            "a task's name is lowercase letters, digits and _".to_owned(),
+                        ));
+                    }
+                    match ace_core::scheduler::trigger_now(tx.conn(), task).await? {
+                        TriggerOutcome::NotFound => Err(ServiceError::NotFound(format!(
+                            "no scheduled task {task:?}"
+                        ))),
+                        TriggerOutcome::Running => Err(ServiceError::Conflict(format!(
+                            "scheduled task {task:?} is already running"
+                        ))),
+                        TriggerOutcome::AlreadyDue { due_at } => {
+                            Ok(Audited::unchanged(TriggeredTask {
+                                task: task.to_owned(),
+                                due_at,
+                                already_due: true,
+                            }))
+                        }
+                        TriggerOutcome::Due {
+                            due_at,
+                            previous_due_at,
+                        } => Ok(Audited::changed(
+                            TriggeredTask {
+                                task: task.to_owned(),
+                                due_at,
+                                already_due: false,
+                            },
+                            Change::updated(
+                                Target::scheduled_task(task),
+                                &ScheduledTaskDue {
+                                    due_at: previous_due_at,
+                                },
+                                &ScheduledTaskDue { due_at },
+                            )?,
+                        )),
+                    }
                 })
             })
             .await

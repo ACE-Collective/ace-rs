@@ -12477,6 +12477,269 @@ async fn monitoring_is_read_through_the_admin_area() {
     assert_eq!(stack.audit_count().await, rows, "the page writes nothing");
 }
 
+/// Issue #77: operators with `monitoring:write` see Run now controls on `/admin/monitoring`,
+/// can trigger idle tasks via same-origin POST (redirecting with a status notice and enabling
+/// live Datastar polling via `/admin/monitoring/live`), and get 409 on running tasks while
+/// read-only viewers see no buttons and are refused on POST.
+#[tokio::test]
+async fn monitoring_triggers_scheduled_tasks_and_refreshes_live() {
+    let stack = detection_stack().await;
+    let pool = stack.test_db.db().pool();
+
+    let reader = user(&stack, "mon-reader").await;
+    grant_to(&stack, &reader, "admin", "read").await;
+    grant_to(&stack, &reader, "monitoring", "read").await;
+    let operator = user(&stack, "mon-operator").await;
+    grant_to(&stack, &operator, "admin", "read").await;
+    grant_to(&stack, &operator, "monitoring", "read").await;
+    grant_to(&stack, &operator, "monitoring", "write").await;
+    let admin_only = user(&stack, "mon-admin-only").await;
+    grant_to(&stack, &admin_only, "admin", "read").await;
+    let no_admin = user(&stack, "mon-no-admin").await;
+    grant_to(&stack, &no_admin, "monitoring", "read").await;
+    grant_to(&stack, &no_admin, "monitoring", "write").await;
+    let (rd, op, adm, outsider) = (
+        session_of(&stack, "mon-reader").await,
+        session_of(&stack, "mon-operator").await,
+        session_of(&stack, "mon-admin-only").await,
+        session_of(&stack, "mon-no-admin").await,
+    );
+    let get = |session: &str, path: &str| stack.get(path).header("cookie", cookie(session)).send();
+    let post_same_origin = |session: &str, path: &str, form: &[(&str, &str)]| {
+        stack
+            .post(path, form)
+            .header("cookie", cookie(session))
+            .send()
+    };
+    let text = |response: reqwest::Response| async move { response.text().await.expect("a page") };
+
+    let future = |now: chrono::DateTime<chrono::Utc>| Some(now + chrono::TimeDelta::minutes(30));
+    ace_core::scheduler::ensure(stack.test_db.db(), "nrd_refresh", "*/30 * * * *", &future)
+        .await
+        .expect("ensures nrd_refresh");
+    ace_core::scheduler::ensure(stack.test_db.db(), "bucket_gc", "0 * * * *", &future)
+        .await
+        .expect("ensures bucket_gc");
+
+    // Users without admin:read (even with monitoring:read + monitoring:write) are refused on both
+    // the live fragment and the trigger POST, without changing due_at or writing an audit row.
+    let due_before_outsider: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT due_at FROM scheduler.tasks WHERE name = 'nrd_refresh'")
+            .fetch_one(pool)
+            .await
+            .expect("due_at");
+    let audit_before_outsider = stack.audit_count().await;
+    let outsider_live = get(&outsider, "/admin/monitoring/live")
+        .await
+        .expect("answered");
+    assert_eq!(outsider_live.status(), StatusCode::FORBIDDEN);
+    let outsider_run = post_same_origin(&outsider, "/admin/monitoring/tasks/nrd_refresh/run", &[])
+        .await
+        .expect("answered");
+    assert_eq!(outsider_run.status(), StatusCode::FORBIDDEN);
+    let due_after_outsider: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT due_at FROM scheduler.tasks WHERE name = 'nrd_refresh'")
+            .fetch_one(pool)
+            .await
+            .expect("due_at");
+    assert_eq!(due_after_outsider, due_before_outsider);
+    assert_eq!(stack.audit_count().await, audit_before_outsider);
+
+    // Reader sees no Action column or Run now button and is refused on POST.
+    let reader_html = text(get(&rd, "/admin/monitoring").await.expect("answered")).await;
+    assert!(!reader_html.contains("Run now"), "{reader_html}");
+    assert!(
+        !reader_html.contains("data-on-interval"),
+        "idle tasks should not poll: {reader_html}"
+    );
+    let refused = post_same_origin(&rd, "/admin/monitoring/tasks/nrd_refresh/run", &[])
+        .await
+        .expect("answered");
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(text(refused).await.contains("monitoring:write"));
+
+    // Cross-site POST is refused even for operator.
+    let cross_site = stack
+        .http
+        .post(format!(
+            "{}/admin/monitoring/tasks/nrd_refresh/run",
+            stack.url
+        ))
+        .header("cookie", cookie(&op))
+        .header("origin", "https://evil.example")
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+
+    // Operator sees Run now buttons.
+    let op_html = text(get(&op, "/admin/monitoring").await.expect("answered")).await;
+    assert!(
+        op_html.contains(r#"action="/admin/monitoring/tasks/nrd_refresh/run""#)
+            && op_html.contains(">Run now</button>"),
+        "{op_html}"
+    );
+
+    // Unknown task -> 404; invalid name -> 400.
+    let missing = post_same_origin(&op, "/admin/monitoring/tasks/no_such_task/run", &[])
+        .await
+        .expect("answered");
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let invalid = post_same_origin(&op, "/admin/monitoring/tasks/Bad-Name/run", &[])
+        .await
+        .expect("answered");
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
+    // Triggering nrd_refresh redirects with done=triggered, preserves query params, and audits.
+    let audit_before = stack.audit_count().await;
+    let triggered = post_same_origin(
+        &op,
+        "/admin/monitoring/tasks/nrd_refresh/run",
+        &[("task", "nrd_refresh"), ("runs", "25")],
+    )
+    .await
+    .expect("answered");
+    assert_eq!(triggered.status(), StatusCode::SEE_OTHER);
+    let loc = location(&triggered);
+    assert_eq!(
+        loc, "/admin/monitoring?task=nrd_refresh&runs=25&done=triggered",
+        "{loc}"
+    );
+    assert_eq!(stack.audit_count().await, audit_before + 1);
+
+    // Following redirect shows status notice and activates Datastar live polling.
+    let after_html = text(get(&op, loc).await.expect("answered")).await;
+    assert!(
+        after_html.contains("Scheduled task marked due; the next scheduler tick will run it.")
+            && after_html.contains(r#"id="monitoring-live""#)
+            && after_html
+                .contains(r#"data-refresh="/admin/monitoring/live?task=nrd_refresh&#38;runs=25""#)
+            && after_html.contains("data-on-interval__duration.5s"),
+        "{after_html}"
+    );
+
+    // Repeating while already due redirects with done=already_due and writes no extra audit row.
+    let again = post_same_origin(&op, "/admin/monitoring/tasks/nrd_refresh/run", &[])
+        .await
+        .expect("answered");
+    assert_eq!(again.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&again), "/admin/monitoring?done=already_due");
+    assert_eq!(stack.audit_count().await, audit_before + 1);
+
+    // While nrd_refresh is overdue (not yet claimed), /admin/monitoring/live keeps polling active
+    // even without done=triggered.
+    sqlx::query(
+        "UPDATE scheduler.tasks SET due_at = now() - interval '5 seconds' WHERE name = 'nrd_refresh'",
+    )
+    .execute(pool)
+    .await
+    .expect("moves due_at into the past");
+    let overdue_live = get(&op, "/admin/monitoring/live?task=nrd_refresh&runs=25")
+        .await
+        .expect("answered");
+    assert_eq!(overdue_live.status(), StatusCode::OK);
+    let overdue_html = text(overdue_live).await;
+    assert!(
+        overdue_html.contains("data-on-interval__duration.5s")
+            && overdue_html.contains(r#"action="/admin/monitoring/tasks/nrd_refresh/run""#)
+            && !overdue_html.contains(">Running</button>"),
+        "{overdue_html}"
+    );
+
+    // Claim nrd_refresh so it is actively running.
+    let claimed = ace_core::scheduler::claim(
+        stack.test_db.db(),
+        "nrd_refresh",
+        "node/1",
+        std::time::Duration::from_secs(300),
+        &future,
+    )
+    .await
+    .expect("claim")
+    .expect("claimed");
+
+    // Live fragment requires monitoring:read (admin-only gets 403) and shows disabled Running button.
+    let live_denied = get(&adm, "/admin/monitoring/live").await.expect("answered");
+    assert_eq!(live_denied.status(), StatusCode::FORBIDDEN);
+    let live_ok = get(&op, "/admin/monitoring/live?task=nrd_refresh&runs=25")
+        .await
+        .expect("answered");
+    assert_eq!(live_ok.status(), StatusCode::OK);
+    let live_html = text(live_ok).await;
+    assert!(
+        live_html.contains(r#"id="monitoring-live""#)
+            && live_html.contains("data-on-interval__duration.5s")
+            && live_html.contains(r#"<button type="button" disabled>Running</button>"#)
+            && live_html.contains(r#"action="/admin/monitoring/tasks/bucket_gc/run""#),
+        "{live_html}"
+    );
+
+    // POST on a running task returns 409 Conflict with an alert banner and does not overwrite due_at.
+    let due_while_running: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT due_at FROM scheduler.tasks WHERE name = 'nrd_refresh'")
+            .fetch_one(pool)
+            .await
+            .expect("due_at");
+    let conflict = post_same_origin(&op, "/admin/monitoring/tasks/nrd_refresh/run", &[])
+        .await
+        .expect("answered");
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    let conflict_html = text(conflict).await;
+    assert!(
+        conflict_html.contains(r#"class="error" role="alert""#)
+            && conflict_html.contains("already running"),
+        "{conflict_html}"
+    );
+    let due_after: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT due_at FROM scheduler.tasks WHERE name = 'nrd_refresh'")
+            .fetch_one(pool)
+            .await
+            .expect("due_at");
+    assert_eq!(due_after, due_while_running);
+
+    // Finishing the run makes every task idle again, so /admin/monitoring/live drops polling and
+    // restores the Run now button for nrd_refresh.
+    assert!(
+        ace_core::scheduler::finish(
+            stack.test_db.db(),
+            "nrd_refresh",
+            claimed.run,
+            ace_core::scheduler::Outcome::Succeeded,
+            None,
+            None,
+        )
+        .await
+        .expect("finish")
+    );
+    let idle_live = get(&op, "/admin/monitoring/live?task=nrd_refresh&runs=25")
+        .await
+        .expect("answered");
+    assert_eq!(idle_live.status(), StatusCode::OK);
+    let idle_html = text(idle_live).await;
+    assert!(
+        !idle_html.contains("data-on-interval")
+            && !idle_html.contains(">Running</button>")
+            && idle_html.contains(r#"action="/admin/monitoring/tasks/nrd_refresh/run""#)
+            && idle_html.contains(">Run now</button>"),
+        "{idle_html}"
+    );
+
+    // /admin/monitoring/live must not query monitoring.records (R116-2), while the full page does.
+    sqlx::query("ALTER TABLE monitoring.records RENAME TO records_gone")
+        .execute(pool)
+        .await
+        .expect("renames monitoring.records");
+    let live_without_records = get(&op, "/admin/monitoring/live?task=nrd_refresh&runs=25")
+        .await
+        .expect("answered");
+    assert_eq!(live_without_records.status(), StatusCode::OK);
+    let page_without_records = get(&op, "/admin/monitoring").await.expect("answered");
+    assert_eq!(
+        page_without_records.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
+
 /// PLAN.md 7.6: the Observables page through the server. It needs `admin:read` and `detection:read`,
 /// and the hub offers it to whoever holds `detection:read`; adding, setting an expiry and removing are
 /// this site's posts under `detection:write`, each one audited write that goes back to the page with its

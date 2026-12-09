@@ -6256,6 +6256,88 @@
         }
       }
     },
+    "/api/monitoring/v1/tasks/{task}/run": {
+      "post": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Mark a scheduled task immediately due so the next scheduler tick runs it.",
+        "operationId": "run_task",
+        "parameters": [
+          {
+            "name": "task",
+            "in": "path",
+            "description": "Scheduled task name (lowercase letters, digits and _)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The task is marked due (or was already due)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggeredTaskBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The task's name isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold monitoring:write",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No scheduled task with that name exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A run of the task is already in progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/observables/v1/comments": {
       "get": {
         "tags": [
@@ -32181,6 +32263,29 @@
             "items": {
               "$ref": "#/components/schemas/ThreatBody"
             }
+          }
+        }
+      },
+      "TriggeredTaskBody": {
+        "type": "object",
+        "description": "Result of marking a scheduled task immediately due for the next scheduler tick.",
+        "required": [
+          "task",
+          "due_at",
+          "already_due"
+        ],
+        "properties": {
+          "already_due": {
+            "type": "boolean",
+            "description": "True when the task was already due before this call, so nothing changed."
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the task is due (now, or its earlier overdue timestamp when already due)."
+          },
+          "task": {
+            "type": "string"
           }
         }
       },

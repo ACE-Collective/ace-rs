@@ -260,6 +260,68 @@ pub async fn due_at(db: &Db, task: &str) -> Result<Option<DateTime<Utc>>, DbErro
     )
 }
 
+/// Outcome of asking for a scheduled task to run on the next scheduler tick ([`trigger_now`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerOutcome {
+    /// Moved `due_at` from `previous_due_at` to `due_at` (the database's `now()`) so the next
+    /// scheduler tick claims the task.
+    Due {
+        due_at: DateTime<Utc>,
+        previous_due_at: DateTime<Utc>,
+    },
+    /// The task's `due_at` is already at or before `now()`, so nothing was changed.
+    AlreadyDue { due_at: DateTime<Utc> },
+    /// A run currently holds an active lease on the task.
+    Running,
+    /// No scheduled task row exists with this name.
+    NotFound,
+}
+
+/// Marks a scheduled task immediately due (`due_at = now()`) within the caller's transaction so
+/// the next scheduler tick (in-process or external) claims it, without running the task inline.
+///
+/// Leaves the row untouched when a run holds an active lease (`lease_until >= now()`) or when
+/// `due_at` is already at or before `now()` (preserving overdue timestamps). A stale run whose
+/// lease has expired (`lease_until < now()`) is treated as not running, matching [`claim`], so the
+/// next claim abandons the stale run and starts a fresh one.
+pub async fn trigger_now(
+    conn: &mut sqlx::PgConnection,
+    task: &str,
+) -> Result<TriggerOutcome, DbError> {
+    let Some(row) = sqlx::query!(
+        r#"SELECT due_at,
+                  (run_id IS NOT NULL AND lease_until >= now()) AS "running!",
+                  now() AS "now!"
+           FROM scheduler.tasks
+           WHERE name = $1
+           FOR UPDATE"#,
+        task,
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(TriggerOutcome::NotFound);
+    };
+    if row.running {
+        return Ok(TriggerOutcome::Running);
+    }
+    if row.due_at <= row.now {
+        return Ok(TriggerOutcome::AlreadyDue { due_at: row.due_at });
+    }
+    let due_at = sqlx::query_scalar!(
+        "UPDATE scheduler.tasks SET due_at = now(), updated_at = now()
+         WHERE name = $1
+         RETURNING due_at",
+        task,
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(TriggerOutcome::Due {
+        due_at,
+        previous_due_at: row.due_at,
+    })
+}
+
 /// Releases expired `run_after` delays and notifies the SQS dispatcher of long-delayed rows that
 /// have entered SQS's 15-minute `DelaySeconds` window (PLAN.md 8.10, 0007 *How work moves*).
 ///

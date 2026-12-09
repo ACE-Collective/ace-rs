@@ -1732,6 +1732,7 @@ async fn every_write_function_has_an_audit_test_in_turn() {
         signature_tuning_tests::request_signature_tuning_records_its_row(db).await,
         signature_tuning_tests::set_signature_tuning_state_records_its_row(db).await,
         signature_tuning_tests::withdraw_signature_tuning_request_records_its_row(db).await,
+        trigger_scheduled_task_records_its_row(db).await,
     ]);
     assert_eq!(covered, write_functions(), "{WRITES_NEED_A_TEST}");
 }
@@ -3838,6 +3839,36 @@ async fn revoke_records_its_row(db: &Db) -> String {
     row.action
 }
 
+async fn trigger_scheduled_task_records_its_row(db: &Db) -> String {
+    let actor = admin(db).await;
+    let future = |now: chrono::DateTime<chrono::Utc>| Some(now + chrono::TimeDelta::minutes(30));
+    ace_core::scheduler::ensure(db, "audit_trigger_task", "*/30 * * * *", &future)
+        .await
+        .expect("ensures");
+    let before = ace_core::scheduler::due_at(db, "audit_trigger_task")
+        .await
+        .expect("due_at")
+        .expect("row");
+    let triggered = service(db)
+        .trigger_scheduled_task(&actor, "audit_trigger_task")
+        .await
+        .expect("triggers");
+    assert!(!triggered.already_due);
+    let row = last_audit(db).await;
+    assert_eq!(
+        row,
+        AuditRow {
+            actor: boss_json(),
+            action: "trigger_scheduled_task".to_owned(),
+            target: ("scheduled_task".to_owned(), "audit_trigger_task".to_owned()),
+            before: Some(json!({"due_at": before})),
+            after: Some(json!({"due_at": triggered.due_at})),
+            details: json!({}),
+        }
+    );
+    row.action
+}
+
 /// A write whose audit can't be stored fails and leaves no write. The constraint refuses every new row,
 /// whichever way a future bug would: this is the failure, not a stand-in for it.
 #[test]
@@ -4063,6 +4094,15 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
     let directed = other_alert;
     let directed_observable = observable_id(db, directed, "evil.example.com").await;
     let directed_before = directive_state(db, directed, directed_observable).await;
+
+    let future_sched =
+        |now: chrono::DateTime<chrono::Utc>| Some(now + chrono::TimeDelta::minutes(30));
+    ace_core::scheduler::ensure(db, "rollback_sched_task", "*/30 * * * *", &future_sched)
+        .await
+        .expect("ensures scheduled task");
+    let sched_due_before = ace_core::scheduler::due_at(db, "rollback_sched_task")
+        .await
+        .expect("due_at");
 
     sqlx::raw_sql("ALTER TABLE service.audit ADD CONSTRAINT broken CHECK (false) NOT VALID")
         .execute(db.pool())
@@ -5029,6 +5069,14 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
     attempts.extend(
         signature_tuning_tests::attempts_with_the_audit_broken(&service, &actor, tuning).await,
     );
+    attempts.push((
+        "trigger_scheduled_task",
+        service
+            .trigger_scheduled_task(&actor, "rollback_sched_task")
+            .await
+            .map(|_| ())
+            .expect_err("refused"),
+    ));
     let mut covered = BTreeSet::new();
     for (function, error) in &attempts {
         assert!(error.to_string().contains("broken"), "{function}: {error}");
@@ -5131,6 +5179,13 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
         directive_state(db, directed, directed_observable).await,
         directed_before,
         "no directive was added, and the alert's mode and tasks are as they were"
+    );
+    assert_eq!(
+        ace_core::scheduler::due_at(db, "rollback_sched_task")
+            .await
+            .expect("due_at"),
+        sched_due_before,
+        "scheduled task due_at rolled back when audit failed"
     );
 }
 
@@ -21149,6 +21204,154 @@ async fn monitoring_needs_its_permissions_and_keeps_what_each_check_last_found()
         .await
         .expect("reads");
     assert!(none.runs.is_empty());
+
+    // Live-fragment read enforces monitoring:read and omits stored monitor records.
+    denied(
+        service
+            .monitoring_tasks_state(&user(UserId(Uuid::from_u128(0x7B))), None, 50)
+            .await
+            .expect_err("refuses without monitoring:read"),
+        &MONITORING_READ,
+    );
+    assert!(!one.records.is_empty());
+    let tasks_only = service
+        .monitoring_tasks_state(&user(reader), Some("bucket_gc"), 1)
+        .await
+        .expect("reads tasks and runs without records");
+    assert_eq!(tasks_only.tasks, one.tasks);
+    assert_eq!(tasks_only.runs, one.runs);
+    assert!(tasks_only.records.is_empty());
+}
+
+/// Issue #77: `trigger_scheduled_task` enforces `monitoring:write`, validates the task name,
+/// rejects unknown or running tasks, is idempotent when already due (writing no duplicate audit
+/// row), and records an audit row when moving a future task's `due_at` to `now()`.
+#[tokio::test]
+async fn trigger_scheduled_task_checks_permission_state_and_audit() {
+    use ace_service::{MONITORING_READ, MONITORING_WRITE};
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let service = service(db);
+    let reader = UserId(Uuid::from_u128(0x7C));
+    let operator = UserId(Uuid::from_u128(0x7D));
+    grant(
+        db,
+        &Holder::User(reader),
+        "monitoring",
+        "read",
+        Effect::Allow,
+    )
+    .await;
+    grant(
+        db,
+        &Holder::User(operator),
+        "monitoring",
+        "write",
+        Effect::Allow,
+    )
+    .await;
+
+    let future = |now: chrono::DateTime<chrono::Utc>| Some(now + chrono::TimeDelta::minutes(30));
+    ace_core::scheduler::ensure(db, "nrd_refresh", "*/30 * * * *", &future)
+        .await
+        .expect("ensures");
+    let before = ace_core::scheduler::due_at(db, "nrd_refresh")
+        .await
+        .expect("due_at")
+        .expect("row");
+    let audit_before = audit_rows(db).await.len();
+
+    // monitoring:read alone is refused before inspecting anything and writes no audit row.
+    assert_eq!(
+        denied(
+            service
+                .trigger_scheduled_task(&user(reader), "nrd_refresh")
+                .await
+        ),
+        MONITORING_WRITE.to_string(),
+    );
+    assert_eq!(
+        ace_core::scheduler::due_at(db, "nrd_refresh")
+            .await
+            .expect("due_at"),
+        Some(before)
+    );
+    assert_eq!(audit_rows(db).await.len(), audit_before);
+    // Ensure reader can still read monitoring_state with MONITORING_READ.
+    assert_eq!(
+        service
+            .monitoring_state(&user(reader), None, 10)
+            .await
+            .expect("reads")
+            .tasks
+            .len(),
+        1
+    );
+    let _ = MONITORING_READ;
+
+    // Invalid names are rejected with InvalidRequest.
+    for bad in ["", "Bad_Name", "../etc", &"a".repeat(65)] {
+        assert!(
+            matches!(
+                service.trigger_scheduled_task(&user(operator), bad).await,
+                Err(ServiceError::InvalidRequest(_))
+            ),
+            "{bad:?}"
+        );
+    }
+
+    // Unknown task returns NotFound.
+    assert!(matches!(
+        service
+            .trigger_scheduled_task(&user(operator), "no_such_task")
+            .await,
+        Err(ServiceError::NotFound(_))
+    ));
+
+    // Triggering a future task moves due_at to now() and records one audit row.
+    let first = service
+        .trigger_scheduled_task(&user(operator), "nrd_refresh")
+        .await
+        .expect("triggers");
+    assert_eq!(first.task, "nrd_refresh");
+    assert!(!first.already_due);
+    assert!(first.due_at < before);
+    assert_eq!(audit_rows(db).await.len(), audit_before + 1);
+
+    // Repeating while already due is idempotent and writes no second audit row.
+    let second = service
+        .trigger_scheduled_task(&user(operator), "nrd_refresh")
+        .await
+        .expect("idempotent");
+    assert!(second.already_due);
+    assert_eq!(second.due_at, first.due_at);
+    assert_eq!(audit_rows(db).await.len(), audit_before + 1);
+
+    // Once claimed and actively running, triggering returns Conflict and leaves due_at alone.
+    let claimed = ace_core::scheduler::claim(
+        db,
+        "nrd_refresh",
+        "node/1",
+        Duration::from_secs(300),
+        &future,
+    )
+    .await
+    .expect("claim")
+    .expect("claimed");
+    assert!(matches!(
+        service
+            .trigger_scheduled_task(&user(operator), "nrd_refresh")
+            .await,
+        Err(ServiceError::Conflict(_))
+    ));
+    assert_eq!(
+        ace_core::scheduler::due_at(db, "nrd_refresh")
+            .await
+            .expect("due_at"),
+        Some(claimed.next_due)
+    );
+    assert_eq!(audit_rows(db).await.len(), audit_before + 1);
 }
 
 /// test_capture.py's `test_capture_stores_the_file_and_the_record`.

@@ -179,6 +179,7 @@ pub struct Gui {
     icons: std::sync::Arc<icons::PivotIcons>,
     refreshes: std::sync::Arc<places::Places>,
     cli_refreshes: std::sync::Arc<places::Places>,
+    monitoring_refreshes: std::sync::Arc<places::Places>,
     svs_attention: std::sync::Arc<session::NavCount>,
     limits: analyze::SubmissionLimits,
 }
@@ -206,6 +207,10 @@ impl Gui {
             cli_refreshes: std::sync::Arc::new(places::Places::new(
                 cli::REFRESH_LIMITS.0,
                 cli::REFRESH_LIMITS.1,
+            )),
+            monitoring_refreshes: std::sync::Arc::new(places::Places::new(
+                monitoring::REFRESH_LIMITS.0,
+                monitoring::REFRESH_LIMITS.1,
             )),
             svs_attention: std::sync::Arc::new(session::NavCount::new(
                 session::SVS_ATTENTION_FRESH,
@@ -412,6 +417,11 @@ impl Gui {
             )
             .route("/admin/detection/{id}/delete", post(detection::delete))
             .route("/admin/monitoring", get(monitoring::page))
+            .route("/admin/monitoring/live", get(monitoring::live))
+            .route(
+                "/admin/monitoring/tasks/{task}/run",
+                post(monitoring::run_task),
+            )
             .route("/admin/cli", get(cli::console).post(cli::start))
             .route("/admin/cli/{id}", get(cli::run_page))
             .route("/admin/cli/{id}/output", get(cli::output))

@@ -185,6 +185,8 @@ pub const MONITORING_REPORT: PermissionName = PermissionName::known("monitoring"
 /// Read what the monitoring checks last found and how the scheduled tasks ran (PLAN.md 7.12). ace3 has
 /// no such permission: its records go to fluent-bit and it shows them nowhere.
 pub const MONITORING_READ: PermissionName = PermissionName::known("monitoring", "read");
+/// Trigger scheduled tasks to run on the next scheduler tick (issue #77).
+pub const MONITORING_WRITE: PermissionName = PermissionName::known("monitoring", "write");
 /// Index an alert's text for search (PLAN.md 7.11): read the alert and replace its chunks. ace3's
 /// indexer service runs with the database's and Qdrant's credentials, under no permission. Only ACE's
 /// indexer, the component `search_indexer`, holds it.
@@ -495,6 +497,10 @@ pub static CATALOG: &[CatalogEntry] = &[
         name: MONITORING_REPORT,
         description: "Run a monitoring check: read the state it reports on and replace its records. The \
                       scheduler holds it.",
+    },
+    CatalogEntry {
+        name: MONITORING_WRITE,
+        description: "Mark a scheduled task immediately due so the next scheduler tick runs it (audited).",
     },
     CatalogEntry {
         name: NRD_REFRESH,

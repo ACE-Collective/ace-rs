@@ -1,0 +1,63 @@
+{#- Scheduled tasks and runs tables for Administration's Monitoring page (src/monitoring.rs).
+    While any task is running or due to run, Datastar polls `/admin/monitoring/live` and morphs
+    this element in by its id; once all tasks are idle with future due times, the interval drops
+    and polling stops. -#}
+<div id="monitoring-live"{% if view.live_refresh %} data-refresh="{{ view.refresh_href }}"
+     data-on-interval__duration.{{ view.refresh_seconds }}s="!document.hidden && @get(el.dataset.refresh)"{% endif %}>
+  <h2>Scheduled tasks</h2>
+  <div class="table-wrap"><table class="keys monitoring-tasks">
+    <thead><tr><th>Task</th><th>Schedule (UTC)</th><th>Due</th><th>Last run</th><th>Ended</th><th>Failures since a success</th><th>Error</th>{% if view.can_run %}<th>Action</th>{% endif %}</tr></thead>
+    <tbody>
+      {%- for task in view.tasks %}
+      <tr>
+        <td><a href="{{ task.href }}">{{ task.name }}</a></td>
+        <td><code>{{ task.schedule }}</code></td>
+        <td><span class="nowrap">{{ task.due }}</span>{% if task.running %} <span class="badge">running</span>{% endif %}{% if let Some(overdue) = task.overdue %} <span class="badge">overdue {{ overdue }}</span>{% endif %}</td>
+        <td>{% if task.last_failed %}<span class="badge">{{ task.last_outcome }}</span>{% else %}{{ task.last_outcome }}{% endif %}</td>
+        <td><span class="nowrap">{{ task.last_ended }}</span></td>
+        <td>{{ task.failures }}</td>
+        <td>{{ task.last_error }}</td>
+        {%- if view.can_run %}
+        <td>
+          {%- if task.running %}
+          <button type="button" disabled>Running</button>
+          {%- else %}
+          <form method="post" action="/admin/monitoring/tasks/{{ task.name }}/run" class="inline">
+            {%- if !view.selected_task.is_empty() %}<input type="hidden" name="task" value="{{ view.selected_task }}">{% endif %}
+            {%- if view.runs_limit != 50 %}<input type="hidden" name="runs" value="{{ view.runs_limit }}">{% endif %}
+            <button type="submit">Run now</button>
+          </form>
+          {%- endif %}
+        </td>
+        {%- endif %}
+      </tr>
+      {%- else %}
+      <tr><td colspan="{% if view.can_run %}8{% else %}7{% endif %}" class="muted">No task has been scheduled yet.</td></tr>
+      {%- endfor %}
+    </tbody>
+  </table></div>
+
+  <h2>Runs{% if !view.selected_task.is_empty() %} of {{ view.selected_task }}{% endif %}</h2>
+  {%- if !view.selected_task.is_empty() %}
+  <p><a href="/admin/monitoring">Every task's runs</a></p>
+  {%- endif %}
+  <div class="table-wrap"><table class="keys monitoring-runs">
+    <thead><tr><th>Task</th><th>Due</th><th>Started</th><th>Ended</th><th>Outcome</th><th>Node</th><th>Summary</th><th>Error</th></tr></thead>
+    <tbody>
+      {%- for run in view.runs %}
+      <tr>
+        <td>{{ run.task }}</td>
+        <td><span class="nowrap">{{ run.scheduled_for }}</span></td>
+        <td><span class="nowrap">{{ run.started }}</span></td>
+        <td><span class="nowrap">{{ run.ended }}</span></td>
+        <td>{% if run.failed %}<span class="badge">{{ run.outcome }}</span>{% else %}{{ run.outcome }}{% endif %}</td>
+        <td>{{ run.node }}</td>
+        <td><code>{{ run.summary }}</code></td>
+        <td>{{ run.error }}</td>
+      </tr>
+      {%- else %}
+      <tr><td colspan="8" class="muted">No runs.</td></tr>
+      {%- endfor %}
+    </tbody>
+  </table></div>
+</div>

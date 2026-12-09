@@ -22,6 +22,7 @@ mod rate_limits;
 mod root_plans;
 mod rulesets;
 mod scans;
+mod scheduler;
 mod sqs;
 mod submissions;
 mod task_tokens;
