@@ -1452,4 +1452,37 @@ expires:     20260512
         assert_eq!(base.name_servers[70], "NS070.REG.EDU");
         assert_eq!(base.name_servers[99], "NS099.REG.EDU");
     }
+
+    #[tokio::test]
+    async fn non_loopback_exchange_rejects_disallowed_port_and_non_global_ip() {
+        let bad_port = WhoisClient::new(
+            "whois.example.test:8080",
+            Duration::from_secs(5),
+            Duration::from_secs(60),
+        );
+        match bad_port.query("example.edu").await {
+            WhoisQuery::Failed(err) => {
+                assert!(
+                    err.contains("disallowed port 8080"),
+                    "expected disallowed port error, got: {err}"
+                );
+            }
+            other => panic!("expected Failed for non-43 port, got {other:?}"),
+        }
+
+        let metadata_ip = WhoisClient::new(
+            "169.254.169.254:43",
+            Duration::from_secs(5),
+            Duration::from_secs(60),
+        );
+        match metadata_ip.query("example.edu").await {
+            WhoisQuery::Failed(err) => {
+                assert!(
+                    err.contains("no allowed address resolved"),
+                    "expected non-global IP rejection, got: {err}"
+                );
+            }
+            other => panic!("expected Failed for link-local metadata IP, got {other:?}"),
+        }
+    }
 }

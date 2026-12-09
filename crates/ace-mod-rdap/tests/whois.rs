@@ -1023,3 +1023,171 @@ async fn rejected_root_whois_referral_logs_warning() {
         "expected WARN log for rejected root referral, got:\n{text}"
     );
 }
+
+#[tokio::test]
+async fn whois_rejects_domain_injection_before_contacting_server() {
+    let replay = rdap_replay().await;
+    let iana = FakeWhois::start(HashMap::new()).await;
+
+    let harness = Harness::<RdapAnalyzer>::with_settings(json!({
+        "bootstrap_url": replay.local_url("https://data.iana.org/rdap/"),
+        "whois_server": iana.addr_str(),
+    }))
+    .expect("harness");
+
+    for bad_domain in [
+        "example.not-a-tld\r\nINJECTED",
+        "example.not-a-tld\0null",
+        "example.not-a-tld extra",
+    ] {
+        let Outcome::Done(result) = harness
+            .run_lookup(harness.observable(ObservableKind::Fqdn, bad_domain))
+            .await
+            .expect("runs")
+        else {
+            panic!("expected Done for {bad_domain:?}");
+        };
+        let err = result.error.as_deref().expect("injection error");
+        assert!(
+            err.contains("; whois: invalid domain for WHOIS query:"),
+            "expected invalid domain rejection for {bad_domain:?}, got: {err}"
+        );
+    }
+    assert!(
+        iana.queries().is_empty(),
+        "invalid domains must be rejected before contacting WHOIS, got {:?}",
+        iana.queries()
+    );
+}
+
+#[tokio::test]
+async fn whois_stops_on_referral_cycle_and_enforces_max_referral_hops() {
+    let replay = rdap_replay().await;
+
+    // Cycle: A -> B -> A. Bind both listeners first so each server knows the other's address.
+    let a_listener = TcpListener::bind("127.0.0.1:0").await.expect("binds a");
+    let a_addr = a_listener.local_addr().expect("a addr");
+    let b_listener = TcpListener::bind("127.0.0.1:0").await.expect("binds b");
+    let b_addr = b_listener.local_addr().expect("b addr");
+    let a_queries = Arc::new(Mutex::new(Vec::new()));
+    let b_queries = Arc::new(Mutex::new(Vec::new()));
+
+    let a_q = Arc::clone(&a_queries);
+    let a_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = a_listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.is_err() {
+                continue;
+            }
+            a_q.lock().expect("lock").push(line.trim().to_owned());
+            let mut stream = reader.into_inner();
+            let reply = format!("Domain Name: LOOP.CYCLE\nRegistrar WHOIS Server: {b_addr}\n");
+            drop(stream.write_all(reply.as_bytes()).await);
+            drop(stream.shutdown().await);
+        }
+    });
+    let b_q = Arc::clone(&b_queries);
+    let b_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = b_listener.accept().await {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.is_err() {
+                continue;
+            }
+            b_q.lock().expect("lock").push(line.trim().to_owned());
+            let mut stream = reader.into_inner();
+            let reply = format!("Registrar: Cycle Registrar\nRegistrar WHOIS Server: {a_addr}\n");
+            drop(stream.write_all(reply.as_bytes()).await);
+            drop(stream.shutdown().await);
+        }
+    });
+
+    // 3-hop chain: hop0 -> hop1 -> hop2 -> hop3 (hop3 exceeds MAX_REFERRALS = 2 and must not run).
+    let hop3 = FakeWhois::start(HashMap::from([(
+        "deep.chain".to_owned(),
+        "Creation Date: 2020-01-01T00:00:00Z\n".to_owned(),
+    )]))
+    .await;
+    let hop2 = FakeWhois::start(HashMap::from([(
+        "deep.chain".to_owned(),
+        format!(
+            "Registrar: Hop Two Registrar\nRegistrar WHOIS Server: {}\n",
+            hop3.addr_str()
+        ),
+    )]))
+    .await;
+    let hop1 = FakeWhois::start(HashMap::from([(
+        "deep.chain".to_owned(),
+        format!(
+            "Name Server: NS1.DEEP.CHAIN\nRegistrar WHOIS Server: {}\n",
+            hop2.addr_str()
+        ),
+    )]))
+    .await;
+    let hop0 = FakeWhois::start(HashMap::from([(
+        "deep.chain".to_owned(),
+        format!(
+            "Domain Name: DEEP.CHAIN\nRegistrar WHOIS Server: {}\n",
+            hop1.addr_str()
+        ),
+    )]))
+    .await;
+
+    let iana = FakeWhois::start(HashMap::from([
+        ("cycle".to_owned(), format!("refer: {a_addr}\n")),
+        ("chain".to_owned(), format!("refer: {}\n", hop0.addr_str())),
+    ]))
+    .await;
+
+    let harness = Harness::<RdapAnalyzer>::with_settings(json!({
+        "bootstrap_url": replay.local_url("https://data.iana.org/rdap/"),
+        "whois_server": iana.addr_str(),
+    }))
+    .expect("harness");
+
+    let Outcome::Done(cycle_res) = harness
+        .run_lookup(harness.observable(ObservableKind::Fqdn, "loop.cycle"))
+        .await
+        .expect("cycle runs")
+    else {
+        panic!("expected Done for cycle");
+    };
+    a_task.abort();
+    b_task.abort();
+    assert_eq!(cycle_res.error, None);
+    assert_eq!(cycle_res.details.domain_name.as_deref(), Some("LOOP.CYCLE"));
+    assert_eq!(
+        cycle_res.details.registrar.as_deref(),
+        Some("Cycle Registrar")
+    );
+    assert_eq!(*a_queries.lock().expect("lock"), ["loop.cycle"]);
+    assert_eq!(*b_queries.lock().expect("lock"), ["loop.cycle"]);
+
+    let Outcome::Done(chain_res) = harness
+        .run_lookup(harness.observable(ObservableKind::Fqdn, "deep.chain"))
+        .await
+        .expect("chain runs")
+    else {
+        panic!("expected Done for chain");
+    };
+    assert_eq!(chain_res.error, None);
+    assert_eq!(chain_res.details.domain_name.as_deref(), Some("DEEP.CHAIN"));
+    assert_eq!(
+        chain_res.details.name_servers.as_deref(),
+        Some(&["NS1.DEEP.CHAIN".to_owned()][..])
+    );
+    assert_eq!(
+        chain_res.details.registrar.as_deref(),
+        Some("Hop Two Registrar")
+    );
+    assert_eq!(chain_res.details.datetime_created, None);
+    assert_eq!(hop0.queries(), ["deep.chain"]);
+    assert_eq!(hop1.queries(), ["deep.chain"]);
+    assert_eq!(hop2.queries(), ["deep.chain"]);
+    assert!(
+        hop3.queries().is_empty(),
+        "3rd referral hop must not be queried, got {:?}",
+        hop3.queries()
+    );
+}
