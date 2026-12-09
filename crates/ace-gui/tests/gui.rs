@@ -27237,3 +27237,274 @@ async fn admin_grant_logs_and_aborts_when_pre_confirm_allowed_check_fails() {
         "escalating grant must not be applied without confirmation"
     );
 }
+
+/// Regression test for #86: `GET /` counts all indicator-enabled quick filters in one batched
+/// count-only read instead of running a separate full `alerts` query and row hydration per badge.
+#[tokio::test]
+async fn quick_filter_indicators_do_not_run_one_full_alerts_query_per_badge() {
+    let test_db = TestDb::new().await;
+    // One pooled connection so every query from the GUI shares one Postgres backend and
+    // `pg_stat_force_next_flush()` reports its exact transaction and table scan counts.
+    let single_db = ace_core::Db::connect(&test_db.config().clone().max_connections(1))
+        .await
+        .expect("single-connection db");
+    let orchestrator = Orchestrator::new(Catalog::new(vec![]), Modes::ace3());
+    let service = Service::new(single_db.clone(), orchestrator);
+    let gui = Gui::with_limits(service.clone(), Transport::Plain, LiveLimits::default());
+    let router = gui.router();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let url = format!("http://{}", listener.local_addr().expect("an address"));
+    let task = tokio::spawn(async move {
+        let served = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+        if let Err(e) = served {
+            eprintln!("the GUI stopped: {e}");
+        }
+    });
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client");
+    let stack = Stack {
+        test_db,
+        service,
+        gui,
+        url,
+        http,
+        task,
+    };
+
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let session = session_of(&stack, "alice").await;
+    // Insert alerts through `single_db` (not `test_db.db()`) so only one backend touches this DB
+    // and `pg_stat_force_next_flush()` sees every transaction and scan deterministically.
+    for (title, alerted, disposition) in [
+        ("open alpha", "2026-01-01T10:00:00Z", None),
+        ("open beta", "2026-01-02T10:00:00Z", None),
+        ("ignored one", "2026-01-03T10:00:00Z", Some("IGNORE")),
+    ] {
+        let root = ace_core::tree::NewRoot {
+            description: title.to_owned(),
+            ..ace_core::tree::NewRoot::new("correlation")
+        };
+        let mut tx = single_db.begin().await.expect("begins");
+        ace_core::tree::create_root(&mut tx, &root)
+            .await
+            .expect("creates");
+        tx.commit().await.expect("commits");
+        sqlx::query(
+            "UPDATE analysis.roots SET alerted_at = $2::timestamptz, disposition = $3,
+                    dispositioned_at = CASE WHEN $3 IS NULL THEN NULL ELSE now() END,
+                    dispositioned_by = CASE WHEN $3 IS NULL THEN NULL
+                                       ELSE '{\"kind\": \"internal\", \"id\": \"test\"}'::jsonb END
+             WHERE id = $1",
+        )
+        .bind(root.id)
+        .bind(alerted)
+        .bind(disposition)
+        .execute(single_db.pool())
+        .await
+        .expect("an alert");
+    }
+
+    let save_indicator = |name: &str, filters: Vec<ace_service::FilterEntry>| {
+        let svc = stack.service.clone();
+        let actor = alice.clone();
+        let name = name.to_owned();
+        async move {
+            svc.create_saved_filter(
+                &actor,
+                ace_service::FilterScreen::Alerts,
+                &ace_service::NewSavedFilter {
+                    name,
+                    description: None,
+                    filters,
+                    quick_filter: true,
+                    quick_filter_indicator: true,
+                },
+            )
+            .await
+            .expect("saves filter");
+        }
+    };
+
+    save_indicator(
+        "Open",
+        vec![ace_service::FilterEntry::text(
+            "Disposition",
+            false,
+            &["OPEN"],
+        )],
+    )
+    .await;
+
+    // Warm up once so seeding marker and prepared statements are settled.
+    let warm = stack
+        .get("/")
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(warm.status(), StatusCode::OK);
+
+    let read_stats = || {
+        let pool = single_db.pool().clone();
+        async move {
+            let mut conn = pool.acquire().await.expect("acquires");
+            sqlx::query("SELECT pg_stat_force_next_flush()")
+                .execute(&mut *conn)
+                .await
+                .expect("flushes stats");
+            sqlx::query("SELECT pg_stat_clear_snapshot()")
+                .execute(&mut *conn)
+                .await
+                .expect("clears snapshot");
+            let perm_scans: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)
+                 FROM pg_stat_user_tables
+                 WHERE schemaname = 'service' AND relname = 'permissions'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads permissions scans");
+            let comment_scans: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)
+                 FROM pg_stat_user_tables
+                 WHERE schemaname = 'analysis' AND relname = 'alert_comments'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads alert_comments scans");
+            (perm_scans, comment_scans)
+        }
+    };
+
+    // Measure `GET /` with 1 indicator-enabled quick filter.
+    let (perms_before_one, comments_before_one) = read_stats().await;
+    let one_html = stack
+        .get("/")
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("body");
+    let (perms_after_one, comments_after_one) = read_stats().await;
+    assert!(
+        one_html.contains(r#">Open <span class="count">2</span></a>"#),
+        "{one_html}"
+    );
+    let perms_one = perms_after_one - perms_before_one;
+    let comments_one = comments_after_one - comments_before_one;
+
+    // Add 4 more indicator-enabled quick filters (5 total).
+    save_indicator(
+        "Ignored",
+        vec![ace_service::FilterEntry::text(
+            "Disposition",
+            false,
+            &["IGNORE"],
+        )],
+    )
+    .await;
+    save_indicator(
+        "Alpha",
+        vec![ace_service::FilterEntry::text(
+            "Description",
+            false,
+            &["alpha"],
+        )],
+    )
+    .await;
+    save_indicator(
+        "Beta",
+        vec![ace_service::FilterEntry::text(
+            "Description",
+            false,
+            &["beta"],
+        )],
+    )
+    .await;
+    save_indicator(
+        "All",
+        vec![ace_service::FilterEntry::text(
+            "Disposition",
+            false,
+            &["OPEN", "IGNORE"],
+        )],
+    )
+    .await;
+
+    let (perms_before_five, comments_before_five) = read_stats().await;
+    let five_html = stack
+        .get("/")
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("body");
+    let (perms_after_five, comments_after_five) = read_stats().await;
+
+    for expected in [
+        r#">Open <span class="count">2</span></a>"#,
+        r#">Ignored <span class="count">1</span></a>"#,
+        r#">Alpha <span class="count">1</span></a>"#,
+        r#">Beta <span class="count">1</span></a>"#,
+        r#">All <span class="count">3</span></a>"#,
+    ] {
+        assert!(
+            five_html.contains(expected),
+            "missing {expected} in {five_html}"
+        );
+    }
+
+    let perms_five = perms_after_five - perms_before_five;
+    let comments_five = comments_after_five - comments_before_five;
+    // Main list hydrates comments for its 3 alerts (3 lateral scans); indicator counts must add 0
+    // alert_comments scans and 0 extra permission checks as more indicator filters are added.
+    assert_eq!(
+        (perms_five, comments_one, comments_five),
+        (perms_one, 3, 3),
+        "adding 4 more quick-filter indicators must not repeat permission checks or hydrate alert rows \
+         (permissions scans: 1={perms_one} 5={perms_five}; alert_comments scans: 1={comments_one} 5={comments_five})"
+    );
+
+    // Without `remediation:read`, a Remediation quick-filter indicator omits its count while the
+    // non-Remediation badges still render theirs.
+    save_indicator(
+        "Remediated",
+        vec![ace_service::FilterEntry::new(
+            "Remediation",
+            false,
+            vec![ace_service::FilterValue::Pair(
+                "Any".to_owned(),
+                "remediated".to_owned(),
+            )],
+        )],
+    )
+    .await;
+    let with_rem = stack
+        .get("/")
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("body");
+    assert!(
+        with_rem.contains(r#">Open <span class="count">2</span></a>"#)
+            && with_rem.contains(r#">Remediated</a>"#)
+            && !with_rem.contains(r#">Remediated <span class="count">"#),
+        "{with_rem}"
+    );
+}

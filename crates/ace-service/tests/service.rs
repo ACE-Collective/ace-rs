@@ -61920,3 +61920,322 @@ mod alert_observable_tests {
         }
     }
 }
+
+/// Guard against SQL predicate drift: `alert_counts` and `alert_page` must carry the exact same
+/// filter WHERE block between their start and end markers.
+#[test]
+fn alert_count_and_alert_page_share_identical_filter_where_clause() {
+    let source = include_str!("../src/alerts.rs");
+    let start = "-- ALERT_FILTER_WHERE_START";
+    let end = "-- ALERT_FILTER_WHERE_END";
+    let mut blocks = Vec::new();
+    let mut cursor = source;
+    while let Some(s) = cursor.find(start) {
+        let after_start = &cursor[s + start.len()..];
+        if after_start.starts_with('"') || after_start.starts_with('`') {
+            cursor = after_start;
+            continue;
+        }
+        let e = after_start
+            .find(end)
+            .expect("every start marker has an end marker");
+        let normalized: Vec<&str> = after_start[..e]
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        blocks.push(normalized);
+        cursor = &after_start[e + end.len()..];
+    }
+    assert_eq!(
+        blocks.len(),
+        2,
+        "expected exactly two filter WHERE blocks (alert_counts and alert_page)"
+    );
+    assert!(
+        !blocks[0].is_empty(),
+        "filter WHERE block must not be empty"
+    );
+    assert_eq!(
+        blocks[0], blocks[1],
+        "alert_counts and alert_page filter WHERE blocks must stay identical"
+    );
+}
+
+/// `Service::alert_counts` matches `Service::alerts` totals across filter families, enforces
+/// `alert:read` once and `remediation:read` at most once per batch, isolates per-filter failures
+/// (refused observable patterns, invalid filters, missing remediation permission, batch budget
+/// cutoff), and counts without hydrating rows.
+#[tokio::test(flavor = "current_thread")]
+async fn alert_counts_matches_alert_list_and_isolates_failures_and_permissions() {
+    use chrono_tz::Tz;
+    let test_db = TestDb::new().await;
+    let single_db = Db::connect(&test_db.config().clone().max_connections(1))
+        .await
+        .expect("single-connection db");
+    let svc = service(&single_db);
+    let actor = admin(&single_db).await;
+    let (a, b, c, d) = list_fixtures(&single_db).await;
+    set_queues(&single_db, &[(b, "triage"), (c, "external")]).await;
+    sqlx::query("UPDATE service.users SET queue = 'triage' WHERE id = $1")
+        .bind(Uuid::from_u128(0xAD))
+        .execute(single_db.pool())
+        .await
+        .expect("sets viewer queue");
+    sqlx::query(
+        "UPDATE analysis.roots SET tags = '{intel.feed:news}', owner_id = $2 WHERE id = $1",
+    )
+    .bind(d)
+    .bind(Uuid::from_u128(0xAD))
+    .execute(single_db.pool())
+    .await
+    .expect("tags and owns root");
+
+    // Empty batch returns Ok(vec![]) for an authorized actor and PermissionDenied without alert:read.
+    assert!(
+        svc.alert_counts(&actor, &[], Tz::UTC)
+            .await
+            .expect("empty batch")
+            .is_empty()
+    );
+    let nobody = holding(&svc, &single_db, "counts_nobody", &[]).await;
+    let logs = ace_testkit::LogCapture::this_thread();
+    let denied = svc.alert_counts(&nobody, &[], Tz::UTC).await;
+    let log_text = logs.text();
+    drop(logs);
+    assert!(
+        matches!(
+            &denied,
+            Err(ServiceError::PermissionDenied { permission, .. })
+                if permission.to_string() == "alert:read"
+        ),
+        "{denied:?}"
+    );
+    assert!(
+        log_text.contains("permission denied")
+            && log_text.contains("action=\"alert_counts\"")
+            && log_text.contains("permission=alert:read"),
+        "{log_text}"
+    );
+
+    // Batch cap check.
+    let too_many: Vec<&[FilterEntry]> = vec![&[]; ace_service::MAX_ALERT_COUNTS + 1];
+    assert!(matches!(
+        svc.alert_counts(&actor, &too_many, Tz::UTC).await,
+        Err(ServiceError::InvalidRequest(_))
+    ));
+
+    // Parity with `Service::alerts` across filter families.
+    let filter_lists: Vec<Vec<FilterEntry>> = vec![
+        vec![],
+        vec![text("Disposition", false, &["OPEN"])],
+        vec![text("Disposition", true, &["OPEN"])],
+        vec![text("Disposition By", false, &["alice"])],
+        vec![text("Disposition By", false, &["None"])],
+        vec![text("Description", false, &["PHISH"])],
+        vec![text("Description", false, &["%"])],
+        vec![pair(false, "fqdn", "evil.example.com")],
+        vec![pair(true, "fqdn", "evil.example.com")],
+        vec![text("Tag", false, &["phish*"])],
+        vec![text("Tag", false, &["intel.feed:*"])],
+        vec![text("Queue", false, &["$USER_QUEUE"])],
+        vec![text("Analysis", false, &["rdap_analyzer"])],
+        vec![text("Detection Point", false, &[SIGNATURE_ONE])],
+        vec![text("Owner", false, &["$USER"])],
+        vec![text("Owner", false, &["None"])],
+        vec![FilterEntry::new(
+            "Observable Pattern",
+            false,
+            vec![FilterValue::Pair(
+                "fqdn".to_owned(),
+                "*.example.com".to_owned(),
+            )],
+        )],
+        vec![FilterEntry::new(
+            "Remediation",
+            false,
+            vec![FilterValue::Pair("Any".to_owned(), "none".to_owned())],
+        )],
+        vec![FilterEntry::new(
+            "Remediation",
+            true,
+            vec![FilterValue::Pair("Any".to_owned(), "remediated".to_owned())],
+        )],
+        vec![text("Unconfirmed Detections", false, &["False"])],
+    ];
+    let refs: Vec<&[FilterEntry]> = filter_lists.iter().map(Vec::as_slice).collect();
+    let batched = svc
+        .alert_counts(&actor, &refs, Tz::UTC)
+        .await
+        .expect("batched counts");
+    assert_eq!(batched.len(), filter_lists.len());
+    for (filters, outcome) in filter_lists.iter().zip(batched) {
+        let count = outcome.unwrap_or_else(|e| panic!("filter {filters:?} failed: {e}"));
+        let page = svc
+            .alerts(
+                &actor,
+                &AlertQuery {
+                    filters: filters.clone(),
+                    tz: Tz::UTC,
+                    ..AlertQuery::default()
+                },
+                Some(1),
+                None,
+            )
+            .await
+            .expect("alerts page");
+        assert_eq!(count, page.total, "mismatch for filter {filters:?}");
+    }
+
+    // `remediation:read` checked at most once per batch: Remediation entries fail with
+    // PermissionDenied while non-Remediation entries still succeed, and only one denial is logged.
+    let alert_only = holding(&svc, &single_db, "counts_alert_only", &[("alert", "read")]).await;
+    let f_open = vec![text("Disposition", false, &["OPEN"])];
+    let f_rem1 = vec![FilterEntry::new(
+        "Remediation",
+        false,
+        vec![FilterValue::Pair("Any".to_owned(), "remediated".to_owned())],
+    )];
+    let f_rem2 = vec![FilterEntry::new(
+        "Remediation",
+        false,
+        vec![FilterValue::Pair("Any".to_owned(), "none".to_owned())],
+    )];
+    let f_phish = vec![text("Description", false, &["PHISH"])];
+    let mixed: [&[FilterEntry]; 4] = [&f_open, &f_rem1, &f_rem2, &f_phish];
+    let logs = ace_testkit::LogCapture::this_thread();
+    let results = svc
+        .alert_counts(&alert_only, &mixed, Tz::UTC)
+        .await
+        .expect("batch succeeds with per-entry remediation denials");
+    let log_text = logs.text();
+    drop(logs);
+    assert_eq!(results.len(), 4);
+    assert_eq!(results[0].as_ref().ok().copied(), Some(2));
+    assert!(matches!(
+        &results[1],
+        Err(ServiceError::PermissionDenied { permission, .. })
+            if permission.to_string() == "remediation:read"
+    ));
+    assert!(matches!(
+        &results[2],
+        Err(ServiceError::PermissionDenied { permission, .. })
+            if permission.to_string() == "remediation:read"
+    ));
+    assert_eq!(results[3].as_ref().ok().copied(), Some(1));
+    let rem_denials: Vec<&str> = log_text
+        .lines()
+        .filter(|line| line.contains("permission denied") && line.contains("remediation:read"))
+        .collect();
+    assert_eq!(
+        rem_denials.len(),
+        1,
+        "expected exactly one remediation:read denial log for two remediation filters: {log_text}"
+    );
+
+    // Per-filter failure isolation: a refused Observable Pattern (>500 distinct observables) and
+    // an invalid filter fail only their own entries while entries before and after still count.
+    sqlx::query(
+        "INSERT INTO analysis.observables (root_id, type, value)
+         SELECT $1, 'fqdn', 'h' || n || '.overflow.example' FROM generate_series(1, 501) n",
+    )
+    .bind(a)
+    .execute(single_db.pool())
+    .await
+    .expect("inserts 501 observables");
+    let f_refused = vec![FilterEntry::new(
+        "Observable Pattern",
+        false,
+        vec![FilterValue::Pair(
+            "fqdn".to_owned(),
+            "*.overflow.example".to_owned(),
+        )],
+    )];
+    let f_invalid = vec![text("No Such Filter", false, &["x"])];
+    let isolated: [&[FilterEntry]; 4] = [&f_open, &f_refused, &f_invalid, &f_phish];
+    let outcomes = svc
+        .alert_counts(&actor, &isolated, Tz::UTC)
+        .await
+        .expect("isolated batch");
+    assert_eq!(outcomes.len(), 4);
+    assert_eq!(outcomes[0].as_ref().ok().copied(), Some(2));
+    assert!(
+        matches!(&outcomes[1], Err(ServiceError::FilterRefused(_))),
+        "{:?}",
+        outcomes[1]
+    );
+    assert!(
+        matches!(&outcomes[2], Err(ServiceError::InvalidRequest(_))),
+        "{:?}",
+        outcomes[2]
+    );
+    assert_eq!(outcomes[3].as_ref().ok().copied(), Some(1));
+
+    // Batch budget cutoff: a zero budget stops before running count queries.
+    let timed = svc
+        .alert_counts_with_budget(&actor, &[&f_open, &f_phish], Tz::UTC, Duration::ZERO)
+        .await
+        .expect("budget returns per-entry timeout");
+    assert_eq!(timed.len(), 2);
+    assert!(matches!(&timed[0], Err(ServiceError::InvalidRequest(_))));
+    assert!(matches!(&timed[1], Err(ServiceError::InvalidRequest(_))));
+
+    // Count-only and single-permission-check proof on the single-connection pool:
+    // 5 filters run 0 `analysis.alert_comments` scans and the same `service.permissions` scans
+    // as 1 filter.
+    let read_scans = || {
+        let pool = single_db.pool().clone();
+        async move {
+            let mut conn = pool.acquire().await.expect("acquires");
+            sqlx::query("SELECT pg_stat_force_next_flush()")
+                .execute(&mut *conn)
+                .await
+                .expect("flushes");
+            sqlx::query("SELECT pg_stat_clear_snapshot()")
+                .execute(&mut *conn)
+                .await
+                .expect("clears");
+            let perms: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)
+                 FROM pg_stat_user_tables
+                 WHERE schemaname = 'service' AND relname = 'permissions'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads permissions scans");
+            let comments: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)
+                 FROM pg_stat_user_tables
+                 WHERE schemaname = 'analysis' AND relname = 'alert_comments'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads alert_comments scans");
+            (perms, comments)
+        }
+    };
+    let (p0, c0) = read_scans().await;
+    let one = svc
+        .alert_counts(&actor, &[&f_open], Tz::UTC)
+        .await
+        .expect("one");
+    let (p1, c1) = read_scans().await;
+    let five = svc
+        .alert_counts(
+            &actor,
+            &[&f_open, &f_phish, &f_open, &f_phish, &f_open],
+            Tz::UTC,
+        )
+        .await
+        .expect("five");
+    let (p2, c2) = read_scans().await;
+    assert_eq!(one.len(), 1);
+    assert_eq!(five.len(), 5);
+    assert_eq!(c1 - c0, 0, "alert_counts must not hydrate alert comments");
+    assert_eq!(c2 - c1, 0, "alert_counts must not hydrate alert comments");
+    assert_eq!(
+        p2 - p1,
+        p1 - p0,
+        "counting 5 filters must check permissions the same number of times as counting 1"
+    );
+}

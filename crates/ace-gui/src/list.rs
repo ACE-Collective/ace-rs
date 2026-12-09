@@ -1408,29 +1408,45 @@ pub(crate) async fn page(
         }
     };
     let mut counts = HashMap::new();
-    for filter in saved
+    let indicator_filters: Vec<&SavedFilter> = saved
         .iter()
         .filter(|filter| filter.quick_filter_order.is_some() && filter.quick_filter_indicator)
-    {
-        let counted = AlertQuery {
-            filters: filter.filters.clone(),
-            tz,
-            ..AlertQuery::default()
-        };
-        match gui.service.alerts(actor, &counted, Some(1), None).await {
-            Ok(found) => {
-                counts.insert(filter.id, Ok(found.total));
+        .collect();
+    if !indicator_filters.is_empty() {
+        let lists: Vec<&[FilterEntry]> = indicator_filters
+            .iter()
+            .map(|filter| filter.filters.as_slice())
+            .collect();
+        match gui.service.alert_counts(actor, &lists, tz).await {
+            Ok(results) => {
+                for (filter, outcome) in indicator_filters.iter().zip(results) {
+                    match outcome {
+                        Ok(total) => {
+                            counts.insert(filter.id, Ok(total));
+                        }
+                        // the analyst's to fix, not an operator's, so nothing is logged, as in ace3
+                        Err(ServiceError::FilterRefused(why)) => {
+                            counts.insert(filter.id, Err(why));
+                        }
+                        // `gate::require` already logged the permission refusal once for the batch
+                        Err(ServiceError::PermissionDenied { .. }) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                %actor,
+                                filter_id = %filter.id,
+                                error = &error as &dyn std::error::Error,
+                                "counting a quick filter failed, so its badge has no count"
+                            );
+                        }
+                    }
+                }
             }
-            // the analyst's to fix, not an operator's, so nothing is logged, as in ace3
-            Err(ServiceError::FilterRefused(why)) => {
-                counts.insert(filter.id, Err(why));
-            }
+            Err(ServiceError::PermissionDenied { .. }) => {}
             Err(error) => {
-                tracing::warn!(
+                tracing::error!(
                     %actor,
-                    filter = %filter.id,
                     error = &error as &dyn std::error::Error,
-                    "counting quick-filter indicator failed, so the indicator is omitted"
+                    "counting quick filters failed, so badges have no counts"
                 );
             }
         }
