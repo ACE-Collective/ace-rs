@@ -202,6 +202,11 @@ locals {
   isolated_s3_object_arns = [for arn in local.isolated_s3_bucket_arns : "${arn}/*"]
 
   # Private-DNS AWS VPC interface endpoints to create in the main VPC.
-  # Add xray automatically when enable_xray is true unless explicitly listed.
-  interface_endpoints = var.enable_xray ? setunion(var.interface_endpoints, toset(["xray"])) : var.interface_endpoints
+  # Add xray automatically when enable_xray is true, and ssmmessages when ECS Exec is enabled on
+  # private subnets without NAT egress.
+  interface_endpoints = setunion(
+    var.interface_endpoints,
+    var.enable_xray ? toset(["xray"]) : toset([]),
+    var.enable_ecs_exec && !var.private_subnets_nat_egress ? toset(["ssmmessages"]) : toset([]),
+  )
 }

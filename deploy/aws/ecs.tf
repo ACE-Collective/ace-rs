@@ -302,6 +302,9 @@ resource "aws_ecs_task_definition" "core" {
       ]
       environment = [for k in sort(keys(local.core_base_env)) : { name = k, value = local.core_base_env[k] }]
       secrets     = local.core_container_secrets
+      linuxParameters = {
+        initProcessEnabled = true
+      }
       logConfiguration = {
         logDriver = "awslogs"
         options = {
@@ -324,6 +327,7 @@ resource "aws_ecs_service" "core" {
   task_definition                    = aws_ecs_task_definition.core.arn
   desired_count                      = var.core_desired_count
   launch_type                        = "FARGATE"
+  enable_execute_command             = var.enable_ecs_exec
   deployment_minimum_healthy_percent = 50
   deployment_maximum_percent         = 200
   health_check_grace_period_seconds  = 60

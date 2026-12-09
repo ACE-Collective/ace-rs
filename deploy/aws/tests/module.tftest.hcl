@@ -171,6 +171,7 @@ run "collectors_hunts_firehose_and_provisioned_aurora" {
     aurora_instance_class        = "db.r8g.large"
     aurora_serverless_v2         = null
     web_alb_certificate_arn      = "arn:aws:acm:us-east-2:123456789012:certificate/11111111-2222-3333-4444-555555555555"
+    enable_ecs_exec              = true
     log_firehose_destination_arn = "arn:aws:firehose:us-east-2:123456789012:deliverystream/ace-rs-logs"
     alarm_sns_topic_arns         = ["arn:aws:sns:us-east-2:123456789012:ace-rs-alerts"]
 
@@ -239,5 +240,13 @@ run "collectors_hunts_firehose_and_provisioned_aurora" {
       aws_cloudwatch_event_rule.hunt["default"].state == "DISABLED"
     )
     error_message = "enabled = false must disable EventBridge rules while enabled = true keeps triggers active"
+  }
+
+  assert {
+    condition = (
+      aws_ecs_service.core.enable_execute_command == true &&
+      contains(keys(aws_vpc_endpoint.interface), "ssmmessages")
+    )
+    error_message = "enable_ecs_exec = true must enable execute command on core and create the ssmmessages VPC endpoint"
   }
 }

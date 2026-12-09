@@ -374,6 +374,12 @@ variable "core_extra_secret_arns" {
   description = "Optional additional Secrets Manager ARNs the core ECS task role may read."
 }
 
+variable "enable_ecs_exec" {
+  type        = bool
+  default     = false
+  description = "Enable AWS ECS Exec (SSM Session Manager) on the core Fargate service for audited operator commands such as `user create-first` and `user create-key`. Adds ssmmessages permissions on the core task role and a VPC interface endpoint when private subnets have no NAT egress."
+}
+
 variable "web_cpu" {
   type        = number
   default     = 1024

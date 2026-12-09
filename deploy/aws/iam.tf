@@ -170,6 +170,21 @@ data "aws_iam_policy_document" "ecs_core" {
   }
 
   dynamic "statement" {
+    for_each = var.enable_ecs_exec ? [1] : []
+    content {
+      sid    = "SsmExecChannels"
+      effect = "Allow"
+      actions = [
+        "ssmmessages:CreateControlChannel",
+        "ssmmessages:CreateDataChannel",
+        "ssmmessages:OpenControlChannel",
+        "ssmmessages:OpenDataChannel",
+      ]
+      resources = ["*"]
+    }
+  }
+
+  dynamic "statement" {
     for_each = var.enable_xray ? [1] : []
     content {
       sid    = "XRayTraces"
