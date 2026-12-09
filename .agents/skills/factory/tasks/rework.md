@@ -18,8 +18,11 @@ off to `review`.
    owner's decision, release to `needs-human`.
 5. Run `$F worktree TICKET --repo <name>` to get `path` and `dev_exec`.
 6. Check `$F base-check TICKET --repo <name>`. Rebase onto `origin/<base>` only if `rebase` is true
-   (overlapping files or merge conflicts), because moving the merge-base triggers a full review round.
-   If rebasing hits a non-trivial conflict, abort the rebase and release to `needs-human`.
+   (overlapping files, merge conflicts, or a migration collision), because moving the merge-base
+   triggers a full review round. Resolve mechanical conflicts (adjacent test or module additions,
+   `Cargo.lock`, `.sqlx/` regeneration, migration renumbering) while keeping both `origin/<base>`'s
+   changes and this PR's intent; if rebasing hits a semantic or design conflict with `origin/<base>`,
+   abort the rebase (`git rebase --abort`) and release to `needs-human`.
 
 ## 2. Fix findings and answer comments
 
