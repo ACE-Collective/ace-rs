@@ -21675,6 +21675,504 @@ async fn cache_inspection_and_invalidation_checks_permissions_batching_and_audit
     assert!(remaining_bulk.entries.is_empty());
 }
 
+/// Rework tests for R1-3, R1-5, R1-10, R1-11, R1-19: malformed cursors, >8 KiB URL invalidation,
+/// NUL-byte validation, validation refusals across scopes, audit truncation & payloads, INFO log on
+/// invalidation, and ERROR log with identifiers on mid-batch failure.
+#[tokio::test]
+async fn cache_validation_audit_payloads_long_urls_and_failure_logging() {
+    use ace_service::{CacheEntriesQuery, CacheInvalidation, MAX_CACHE_VALUE_BYTES};
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let service = service(db);
+    let reader = UserId(Uuid::from_u128(0x7E12));
+    let writer = UserId(Uuid::from_u128(0x7E13));
+    grant(db, &Holder::User(reader), "cache", "read", Effect::Allow).await;
+    grant(db, &Holder::User(writer), "cache", "read", Effect::Allow).await;
+    grant(db, &Holder::User(writer), "cache", "write", Effect::Allow).await;
+
+    // R1-3: malformed cursor rejections exercised through Service::cache_entries.
+    let overflow_cursor = format!("{}.1", i64::MAX);
+    for bad in [
+        "123.0",
+        "123.-5",
+        "abc.1",
+        "123.abc",
+        overflow_cursor.as_str(),
+    ] {
+        assert!(
+            matches!(
+                service
+                    .cache_entries(
+                        &user(reader),
+                        &CacheEntriesQuery {
+                            after: Some(bad.to_owned()),
+                            ..Default::default()
+                        },
+                    )
+                    .await,
+                Err(ServiceError::InvalidRequest(_))
+            ),
+            "expected InvalidRequest for cursor {bad:?}"
+        );
+    }
+
+    // R1-11 + R1-19: cache_entries rejects bad observable_type, >MAX_CACHE_VALUE_BYTES, and NUL.
+    assert!(matches!(
+        service
+            .cache_entries(
+                &user(reader),
+                &CacheEntriesQuery {
+                    observable_type: Some("bad type!".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .await,
+        Err(ServiceError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        service
+            .cache_entries(
+                &user(reader),
+                &CacheEntriesQuery {
+                    observable_value: Some("a".repeat(MAX_CACHE_VALUE_BYTES + 1)),
+                    ..Default::default()
+                },
+            )
+            .await,
+        Err(ServiceError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        service
+            .cache_entries(
+                &user(reader),
+                &CacheEntriesQuery {
+                    observable_value: Some("a\0b".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .await,
+        Err(ServiceError::InvalidRequest(_))
+    ));
+
+    // R1-11 + R1-19: ModuleObservable and Observable reject invalid module/type, empty, and NUL.
+    for bad_scope in [
+        CacheInvalidation::ModuleObservable {
+            module: "bad mod!".to_owned(),
+            observable_type: "fqdn".to_owned(),
+            observable_value: "a.example".to_owned(),
+        },
+        CacheInvalidation::ModuleObservable {
+            module: "rdap_analyzer".to_owned(),
+            observable_type: "bad type!".to_owned(),
+            observable_value: "a.example".to_owned(),
+        },
+        CacheInvalidation::ModuleObservable {
+            module: "rdap_analyzer".to_owned(),
+            observable_type: "fqdn".to_owned(),
+            observable_value: String::new(),
+        },
+        CacheInvalidation::ModuleObservable {
+            module: "rdap_analyzer".to_owned(),
+            observable_type: "fqdn".to_owned(),
+            observable_value: "a\0b".to_owned(),
+        },
+        CacheInvalidation::Observable {
+            observable_type: "bad type!".to_owned(),
+            observable_value: "a.example".to_owned(),
+        },
+        CacheInvalidation::Observable {
+            observable_type: "fqdn".to_owned(),
+            observable_value: String::new(),
+        },
+        CacheInvalidation::Observable {
+            observable_type: "fqdn".to_owned(),
+            observable_value: "a\0b".to_owned(),
+        },
+    ] {
+        assert!(
+            matches!(
+                service.invalidate_cache(&user(writer), &bad_scope).await,
+                Err(ServiceError::InvalidRequest(_))
+            ),
+            "expected InvalidRequest for {bad_scope:?}"
+        );
+    }
+
+    // R1-10 + R1-19: >8 KiB URL invalidates cleanly under both ModuleObservable and Observable,
+    // truncates the audited observable_value to 1024 chars, records scope payloads, and logs INFO.
+    let long_url = format!(
+        "https://long.example/{}",
+        "x".repeat(MAX_CACHE_VALUE_BYTES + 200)
+    );
+    let res = ace_results::ResultEnvelope::new(ace_results::types::rdap::RdapAnalysis::default())
+        .with_summary("cached")
+        .to_raw()
+        .expect("raw");
+    for (byte, module) in [(0x81u8, "nrd_analyzer"), (0x82u8, "phishkit_analyzer")] {
+        let mut tx = db.begin().await.expect("begin");
+        ace_core::cache::keep(
+            &mut tx,
+            &ace_core::cache::Keep {
+                key: [byte; 32],
+                module,
+                observable_type: "url",
+                observable_value: &long_url,
+                result: &res,
+                file_paths: Vec::new(),
+                ttl: Duration::from_secs(3600),
+            },
+        )
+        .await
+        .expect("keep");
+        tx.commit().await.expect("commit");
+    }
+
+    let captured = LogCapture::this_thread();
+    let r_mod_obs = service
+        .invalidate_cache(
+            &user(writer),
+            &CacheInvalidation::ModuleObservable {
+                module: "nrd_analyzer".to_owned(),
+                observable_type: "url".to_owned(),
+                observable_value: long_url.clone(),
+            },
+        )
+        .await
+        .expect("invalidate >8 KiB url by module_observable");
+    assert_eq!(r_mod_obs.invalidated, 1);
+    let audit_mod_obs = last_audit(db).await;
+    let before = audit_mod_obs.before.expect("before json");
+    assert_eq!(before["scope"], "module_observable");
+    assert_eq!(before["module"], "nrd_analyzer");
+    assert_eq!(before["observable_type"], "url");
+    assert_eq!(before["invalidated"], 1);
+    let audited_val = before["observable_value"].as_str().expect("audited value");
+    assert_eq!(audited_val.chars().count(), 1024);
+    assert!(long_url.starts_with(audited_val));
+
+    let r_obs = service
+        .invalidate_cache(
+            &user(writer),
+            &CacheInvalidation::Observable {
+                observable_type: "url".to_owned(),
+                observable_value: long_url.clone(),
+            },
+        )
+        .await
+        .expect("invalidate >8 KiB url by observable");
+    assert_eq!(r_obs.invalidated, 1);
+    let audit_obs = last_audit(db).await;
+    let before_obs = audit_obs.before.expect("before json");
+    assert_eq!(before_obs["scope"], "observable");
+    assert_eq!(before_obs["observable_type"], "url");
+    assert_eq!(
+        before_obs["observable_value"]
+            .as_str()
+            .expect("audited value")
+            .chars()
+            .count(),
+        1024
+    );
+
+    let info_logs = captured.text();
+    assert!(
+        info_logs.lines().any(
+            |line| line.contains("INFO") && line.contains("invalidated analysis cache entries")
+        ),
+        "expected INFO log for invalidation, got: {info_logs}"
+    );
+
+    // Verify Module audit payload too.
+    {
+        let mut tx = db.begin().await.expect("begin");
+        ace_core::cache::keep(
+            &mut tx,
+            &ace_core::cache::Keep {
+                key: [0x83; 32],
+                module: "audit_mod",
+                observable_type: "fqdn",
+                observable_value: "audit.example",
+                result: &res,
+                file_paths: Vec::new(),
+                ttl: Duration::from_secs(3600),
+            },
+        )
+        .await
+        .expect("keep");
+        tx.commit().await.expect("commit");
+    }
+    let r_mod = service
+        .invalidate_cache(
+            &user(writer),
+            &CacheInvalidation::Module {
+                module: "audit_mod".to_owned(),
+            },
+        )
+        .await
+        .expect("invalidate module");
+    assert_eq!(r_mod.invalidated, 1);
+    let audit_mod = last_audit(db).await;
+    let before_mod = audit_mod.before.expect("before json");
+    assert_eq!(before_mod["scope"], "module");
+    assert_eq!(before_mod["module"], "audit_mod");
+    assert_eq!(before_mod["invalidated"], 1);
+
+    // R1-5: mid-batch invalidation failure logs ERROR with actor, scope, target, batch, and
+    // already-committed invalidated count.
+    sqlx::query(
+        "INSERT INTO cache.results
+             (key, module, observable_type, observable_value, envelope, expires_at)
+         SELECT
+             decode(lpad(to_hex(g + 10000), 64, '0'), 'hex'),
+             'failing_bulk_mod',
+             'fqdn',
+             'fail-' || g || '.example',
+             '{\"analysis_type\":\"rdap\",\"schema_version\":1,\"details\":{}}'::jsonb,
+             now() + interval '1 hour'
+         FROM generate_series(1, 1005) AS g",
+    )
+    .execute(db.pool())
+    .await
+    .expect("seed failing bulk");
+
+    // Fail the second batch's audit write after the first 1,000-row batch commits.
+    sqlx::raw_sql(
+        "CREATE FUNCTION service.fail_second_cache_audit() RETURNS trigger AS $$
+         BEGIN
+             IF NEW.action = 'invalidate_cache' AND NEW.target_id = 'module/failing_bulk_mod'
+                AND (SELECT count(*) FROM service.audit
+                     WHERE action = 'invalidate_cache' AND target_id = 'module/failing_bulk_mod') >= 1
+             THEN
+                 RAISE EXCEPTION 'simulated mid-batch failure';
+             END IF;
+             RETURN NEW;
+         END;
+         $$ LANGUAGE plpgsql;
+         CREATE TRIGGER fail_second_cache_audit_trg
+             BEFORE INSERT ON service.audit
+             FOR EACH ROW EXECUTE FUNCTION service.fail_second_cache_audit();",
+    )
+    .execute(db.pool())
+    .await
+    .expect("create trigger");
+
+    let err_capture = LogCapture::this_thread();
+    let err = service
+        .invalidate_cache(
+            &user(writer),
+            &CacheInvalidation::Module {
+                module: "failing_bulk_mod".to_owned(),
+            },
+        )
+        .await
+        .expect_err("second batch must fail");
+    assert!(matches!(err, ServiceError::Orchestrator(_)), "{err:?}");
+    let err_logs = err_capture.text();
+    assert!(
+        err_logs.lines().any(|line| {
+            line.contains("ERROR")
+                && line.contains("analysis cache invalidation failed")
+                && line.contains("scope=\"module\"")
+                && line.contains("target=module/failing_bulk_mod")
+                && line.contains("batch=1")
+                && line.contains("invalidated=1000")
+        }),
+        "expected structured ERROR log on mid-batch failure, got: {err_logs}"
+    );
+}
+
+/// R1-7: `cache_summary` caches in memory within its TTL (still requiring `cache:read`), clears on
+/// `invalidate_cache`, and `cache_module_active_stats` reads one module without scanning others.
+#[tokio::test]
+async fn cache_summary_caches_and_module_active_stats_checks_permission() {
+    use ace_service::{CACHE_READ, CacheInvalidation};
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let service = service(db);
+    let nobody = UserId(Uuid::from_u128(0x7E21));
+    let reader = UserId(Uuid::from_u128(0x7E22));
+    let writer = UserId(Uuid::from_u128(0x7E23));
+    grant(db, &Holder::User(reader), "cache", "read", Effect::Allow).await;
+    grant(db, &Holder::User(writer), "cache", "read", Effect::Allow).await;
+    grant(db, &Holder::User(writer), "cache", "write", Effect::Allow).await;
+
+    let res = ace_results::ResultEnvelope::new(ace_results::types::rdap::RdapAnalysis::default())
+        .with_summary("cached")
+        .to_raw()
+        .expect("raw");
+    let keep = |byte: u8, module: &'static str, value: &'static str| {
+        let res = res.clone();
+        async move {
+            let mut tx = db.begin().await.expect("begin");
+            let id = ace_core::cache::keep(
+                &mut tx,
+                &ace_core::cache::Keep {
+                    key: [byte; 32],
+                    module,
+                    observable_type: "fqdn",
+                    observable_value: value,
+                    result: &res,
+                    file_paths: Vec::new(),
+                    ttl: Duration::from_secs(3600),
+                },
+            )
+            .await
+            .expect("keep");
+            tx.commit().await.expect("commit");
+            id
+        }
+    };
+
+    let id1 = keep(0x91, "rdap_analyzer", "one.example").await;
+    let first = service.cache_summary(&user(reader)).await.expect("first");
+    assert_eq!(first.total_active_entries, 1);
+
+    // Direct insert does not bypass the short-TTL cache, and unauthorized callers are still refused.
+    let _id2 = keep(0x92, "rdap_analyzer", "two.example").await;
+    assert_eq!(
+        denied(service.cache_summary(&user(nobody)).await),
+        CACHE_READ.to_string()
+    );
+    let cached = service.cache_summary(&user(reader)).await.expect("cached");
+    assert_eq!(cached.total_active_entries, 1);
+
+    // Single-module active stats always reads Postgres directly via the module index and checks
+    // permission and module name syntax.
+    assert_eq!(
+        denied(
+            service
+                .cache_module_active_stats(&user(nobody), "rdap_analyzer")
+                .await
+        ),
+        CACHE_READ.to_string()
+    );
+    assert!(matches!(
+        service
+            .cache_module_active_stats(&user(reader), "bad mod!")
+            .await,
+        Err(ServiceError::InvalidRequest(_))
+    ));
+    let mod_stats = service
+        .cache_module_active_stats(&user(reader), "rdap_analyzer")
+        .await
+        .expect("mod stats");
+    assert_eq!(mod_stats.active_entries, 2);
+    assert!(mod_stats.active_bytes > 0);
+
+    // Invalidation clears the in-memory summary cache so the next read sees fresh counts (1 left).
+    let inv = service
+        .invalidate_cache(&user(writer), &CacheInvalidation::Entry { id: id1 })
+        .await
+        .expect("invalidate");
+    assert_eq!(inv.invalidated, 1);
+    let refreshed = service
+        .cache_summary(&user(reader))
+        .await
+        .expect("refreshed");
+    assert_eq!(refreshed.total_active_entries, 1);
+}
+
+/// R1-9: `alert_result_cache_target` fetches one result's `(module, observable_type, observable_value)`
+/// under `alert:read`, rejecting non-alert roots, missing results, and unpermitted actors.
+#[tokio::test]
+async fn alert_result_cache_target_checks_alert_read_and_non_alert_roots() {
+    use ace_service::ALERT_READ;
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let pool = db.pool();
+    let service = service(db);
+    let nobody = UserId(Uuid::from_u128(0x7E31));
+    let reader = UserId(Uuid::from_u128(0x7E32));
+    grant(db, &Holder::User(reader), "alert", "read", Effect::Allow).await;
+
+    let alert_id = Uuid::from_u128(0x7E40);
+    let non_alert_id = Uuid::from_u128(0x7E41);
+    sqlx::query(
+        "INSERT INTO analysis.roots (id, analysis_mode, description, alerted_at, event_time, event_time_source)
+         VALUES ($1, 'correlation', 'Alert root', now(), now(), 'now'),
+                ($2, 'analysis', 'Non-alert root', NULL, now(), 'now')",
+    )
+    .bind(alert_id)
+    .bind(non_alert_id)
+    .execute(pool)
+    .await
+    .expect("roots");
+
+    let alert_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value)
+         VALUES ($1, 'fqdn', 'target.example') RETURNING id",
+    )
+    .bind(alert_id)
+    .fetch_one(pool)
+    .await
+    .expect("alert obs");
+    let alert_res: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.results
+             (root_id, observable_id, module, analysis_type, schema_version, summary, details)
+         VALUES ($1, $2, 'rdap_analyzer', 'rdap', 1, 'RDAP', '{}'::jsonb) RETURNING id",
+    )
+    .bind(alert_id)
+    .bind(alert_obs)
+    .fetch_one(pool)
+    .await
+    .expect("alert res");
+
+    let non_alert_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value)
+         VALUES ($1, 'fqdn', 'non-alert.example') RETURNING id",
+    )
+    .bind(non_alert_id)
+    .fetch_one(pool)
+    .await
+    .expect("non-alert obs");
+    let non_alert_res: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.results
+             (root_id, observable_id, module, analysis_type, schema_version, summary, details)
+         VALUES ($1, $2, 'rdap_analyzer', 'rdap', 1, 'RDAP', '{}'::jsonb) RETURNING id",
+    )
+    .bind(non_alert_id)
+    .bind(non_alert_obs)
+    .fetch_one(pool)
+    .await
+    .expect("non-alert res");
+
+    // Unauthorized actor is refused with alert:read.
+    assert_eq!(
+        denied(
+            service
+                .alert_result_cache_target(&user(nobody), alert_id, alert_res)
+                .await
+        ),
+        ALERT_READ.to_string()
+    );
+
+    // Authorized actor reads the alert's result target.
+    let target = service
+        .alert_result_cache_target(&user(reader), alert_id, alert_res)
+        .await
+        .expect("target");
+    assert_eq!(target.module, "rdap_analyzer");
+    assert_eq!(target.observable_type, "fqdn");
+    assert_eq!(target.observable_value, "target.example");
+
+    // Non-alert root and missing result both return NotFound.
+    assert!(matches!(
+        service
+            .alert_result_cache_target(&user(reader), non_alert_id, non_alert_res)
+            .await,
+        Err(ServiceError::NotFound(_))
+    ));
+    assert!(matches!(
+        service
+            .alert_result_cache_target(&user(reader), alert_id, non_alert_res)
+            .await,
+        Err(ServiceError::NotFound(_))
+    ));
+}
+
 /// test_capture.py's `test_capture_stores_the_file_and_the_record`.
 #[tokio::test]
 async fn capture_stores_the_file_and_the_record() {

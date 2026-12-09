@@ -246,9 +246,10 @@ pub use commands::{
 pub use crashes::{Crash, CrashDetail, CrashFilter, CrashInput, CrashPage, MAX_CRASHES_PAGE};
 // a page of the crash list with no permission checked, for this crate's tests to count its rows
 pub use cache::{
-    CacheEntriesPage, CacheEntriesQuery, CacheEntry, CacheInvalidation, CacheInvalidationResult,
-    CacheModuleStats, CacheSummary, DEFAULT_CACHE_ENTRIES_PAGE, MAX_CACHE_ENTRIES_PAGE,
-    MAX_CACHE_VALUE_BYTES, valid_cache_module, valid_cache_observable_type,
+    AlertResultCacheTarget, CacheEntriesPage, CacheEntriesQuery, CacheEntry, CacheInvalidation,
+    CacheInvalidationResult, CacheModuleActiveStats, CacheModuleStats, CacheSummary,
+    DEFAULT_CACHE_ENTRIES_PAGE, MAX_CACHE_ENTRIES_PAGE, MAX_CACHE_VALUE_BYTES, valid_cache_module,
+    valid_cache_observable_type,
 };
 #[cfg(feature = "testing")]
 pub use crashes::failed_tasks;
@@ -684,6 +685,8 @@ pub struct Service {
     /// The types the Commonalities panel lists first (PLAN.md 7.23), the overlay's
     /// `gui.commonalities_priority_types`.
     ranking: std::sync::Arc<commonalities::Ranking>,
+    /// Short-TTL in-memory cache of `CacheSummary`, cleared on `invalidate_cache`.
+    cache_summary: std::sync::Arc<cache::SummaryCache>,
 }
 
 impl Service {
@@ -710,6 +713,9 @@ impl Service {
             pattern_refusals: std::sync::Arc::default(),
             automation: std::sync::Arc::default(),
             ranking: std::sync::Arc::default(),
+            cache_summary: std::sync::Arc::new(cache::SummaryCache::new(
+                cache::CACHE_SUMMARY_FRESH,
+            )),
         }
     }
 

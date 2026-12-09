@@ -6,15 +6,20 @@
 //! entry. A no-op invalidation writes no audit row.
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use ace_core::cache::{
     self, EntryCursor, EntryFilter, INVALIDATE_BATCH_SIZE, InvalidationScope, MAX_ENTRIES_PAGE,
 };
+use ace_core::db::DbError;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use uuid::Uuid;
 
+use crate::alerts::{LIST_TIMEOUT, SET_LIST_TIMEOUT, cancelled, timed_out};
 use crate::gate::{Audited, Change, Recorded, TITLE_LIMIT, Target};
-use crate::permission::{CACHE_READ, CACHE_WRITE};
+use crate::permission::{ALERT_READ, CACHE_READ, CACHE_WRITE};
 use crate::{Actor, Service, ServiceError};
 
 /// Default page size for [`Service::cache_entries`].
@@ -45,6 +50,78 @@ pub fn valid_cache_observable_type(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// How long an in-memory `CacheSummary` stays fresh before re-reading Postgres.
+pub(crate) const CACHE_SUMMARY_FRESH: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Default)]
+struct SummaryCacheState {
+    generation: u64,
+    cached: Option<(Instant, CacheSummary)>,
+}
+
+/// Short-TTL in-memory cache of [`CacheSummary`], invalidated whenever [`Service::invalidate_cache`]
+/// expires rows on this process.
+#[derive(Debug)]
+pub(crate) struct SummaryCache {
+    fresh: Duration,
+    state: Mutex<SummaryCacheState>,
+}
+
+impl SummaryCache {
+    pub(crate) fn new(fresh: Duration) -> Self {
+        SummaryCache {
+            fresh,
+            state: Mutex::new(SummaryCacheState::default()),
+        }
+    }
+
+    fn get(&self) -> Option<CacheSummary> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .cached
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < self.fresh)
+            .map(|(_, summary)| summary.clone())
+    }
+
+    fn generation(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
+    }
+
+    fn set_if_generation(&self, expected: u64, summary: CacheSummary) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation == expected {
+            state.cached = Some((Instant::now(), summary));
+        }
+    }
+
+    pub(crate) fn invalidate(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.generation = state.generation.wrapping_add(1);
+        state.cached = None;
+    }
+}
+
+/// Active entry count and approximate envelope size for one module
+/// (`Service::cache_module_active_stats`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheModuleActiveStats {
+    pub active_entries: i64,
+    pub active_bytes: i64,
+}
+
+/// The `(module, observable_type, observable_value)` tuple for one result in an alert
+/// (`Service::alert_result_cache_target`), without loading the rest of the alert tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertResultCacheTarget {
+    pub module: String,
+    pub observable_type: String,
+    pub observable_value: String,
 }
 
 /// Per-module statistics, cumulative activity, and last reported pool probe versions.
@@ -185,10 +262,15 @@ impl CacheInvalidation {
                             .to_owned(),
                     ));
                 }
-                if observable_value.is_empty() || observable_value.len() > MAX_CACHE_VALUE_BYTES {
-                    return Err(ServiceError::InvalidRequest(format!(
-                        "observable_value must be 1 to {MAX_CACHE_VALUE_BYTES} bytes"
-                    )));
+                if observable_value.is_empty() {
+                    return Err(ServiceError::InvalidRequest(
+                        "observable_value cannot be empty".to_owned(),
+                    ));
+                }
+                if observable_value.contains('\0') {
+                    return Err(ServiceError::InvalidRequest(
+                        "observable_value cannot contain a NUL byte".to_owned(),
+                    ));
                 }
                 Ok(InvalidationScope::ModuleObservable {
                     module: module.clone(),
@@ -206,10 +288,15 @@ impl CacheInvalidation {
                             .to_owned(),
                     ));
                 }
-                if observable_value.is_empty() || observable_value.len() > MAX_CACHE_VALUE_BYTES {
-                    return Err(ServiceError::InvalidRequest(format!(
-                        "observable_value must be 1 to {MAX_CACHE_VALUE_BYTES} bytes"
-                    )));
+                if observable_value.is_empty() {
+                    return Err(ServiceError::InvalidRequest(
+                        "observable_value cannot be empty".to_owned(),
+                    ));
+                }
+                if observable_value.contains('\0') {
+                    return Err(ServiceError::InvalidRequest(
+                        "observable_value cannot contain a NUL byte".to_owned(),
+                    ));
                 }
                 Ok(InvalidationScope::Observable {
                     observable_type: observable_type.clone(),
@@ -281,14 +368,36 @@ fn decode_cursor(raw: &str) -> Result<EntryCursor, ServiceError> {
     Ok(EntryCursor { created_at, id })
 }
 
+fn summary_timed_out(error: DbError) -> ServiceError {
+    match error {
+        DbError::Sqlx(ref sqlx_err) if cancelled(sqlx_err) => {
+            tracing::warn!("reading the analysis cache summary timed out after {LIST_TIMEOUT}");
+            ServiceError::Unavailable(format!(
+                "reading the analysis cache summary took longer than {LIST_TIMEOUT}: try again later"
+            ))
+        }
+        other => other.into(),
+    }
+}
+
 impl Service {
     /// Per-module and aggregate analysis cache stats, cumulative activity, and probe versions.
-    /// Requires `cache:read`.
+    /// Requires `cache:read`. Cached in memory for [`CACHE_SUMMARY_FRESH`] and invalidated when
+    /// [`Service::invalidate_cache`] expires rows.
     pub async fn cache_summary(&self, actor: &Actor) -> Result<CacheSummary, ServiceError> {
-        self.gate
+        if let Some(cached) = self.cache_summary.get() {
+            self.gate
+                .require(actor, &CACHE_READ, "cache_summary")
+                .await?;
+            return Ok(cached);
+        }
+        let generation = self.cache_summary.generation();
+        let summary = self
+            .gate
             .read(actor, "cache_summary", &CACHE_READ, &|tx| {
                 Box::pin(async move {
-                    let rows = cache::summary(tx.conn()).await?;
+                    sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
+                    let rows = cache::summary(tx.conn()).await.map_err(summary_timed_out)?;
                     let mut total_active_entries = 0i64;
                     let mut total_active_bytes = 0i64;
                     let mut total_hits = 0i64;
@@ -320,6 +429,80 @@ impl Service {
                         total_active_bytes,
                         total_hits,
                         total_misses,
+                    })
+                })
+            })
+            .await?;
+        self.cache_summary
+            .set_if_generation(generation, summary.clone());
+        Ok(summary)
+    }
+
+    /// Active entry count and approximate envelope size for one module, using the per-module index
+    /// rather than scanning all modules and `cache.activity`. Requires `cache:read`.
+    pub async fn cache_module_active_stats(
+        &self,
+        actor: &Actor,
+        module: &str,
+    ) -> Result<CacheModuleActiveStats, ServiceError> {
+        self.gate
+            .read(actor, "cache_module_active_stats", &CACHE_READ, &|tx| {
+                Box::pin(async move {
+                    if !valid_cache_module(module) {
+                        return Err(ServiceError::InvalidRequest(
+                            "a module name is 1 to 128 ASCII letters, digits, _, -, . or :"
+                                .to_owned(),
+                        ));
+                    }
+                    sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
+                    let stats = cache::module_active_stats(tx.conn(), module)
+                        .await
+                        .map_err(summary_timed_out)?;
+                    Ok(CacheModuleActiveStats {
+                        active_entries: stats.active_entries,
+                        active_bytes: stats.active_bytes,
+                    })
+                })
+            })
+            .await
+    }
+
+    /// The `(module, observable_type, observable_value)` tuple for one result in an alert, without
+    /// loading the whole alert tree. Requires `alert:read` and returns `NotFound` when the root is
+    /// not an alert or does not hold `result_id`.
+    pub async fn alert_result_cache_target(
+        &self,
+        actor: &Actor,
+        alert_id: Uuid,
+        result_id: i64,
+    ) -> Result<AlertResultCacheTarget, ServiceError> {
+        self.gate
+            .read(actor, "alert_result_cache_target", &ALERT_READ, &|tx| {
+                Box::pin(async move {
+                    let row = sqlx::query!(
+                        r#"SELECT r.module,
+                                  o.type AS "observable_type!",
+                                  o.value AS "observable_value!"
+                           FROM analysis.results r
+                           JOIN analysis.observables o
+                             ON o.root_id = r.root_id AND o.id = r.observable_id
+                           JOIN analysis.roots rt
+                             ON rt.id = r.root_id
+                           WHERE r.root_id = $1 AND r.id = $2 AND rt.alerted_at IS NOT NULL"#,
+                        alert_id,
+                        result_id,
+                    )
+                    .fetch_optional(tx.conn())
+                    .await?;
+                    let Some(row) = row else {
+                        return Err(ServiceError::NotFound(format!(
+                            "no result {result_id} in alert {alert_id}"
+                        )));
+                    };
+                    Ok(AlertResultCacheTarget {
+                        module: row.module,
+                        observable_type: row.observable_type,
+                        observable_value: row.observable_value,
                     })
                 })
             })
@@ -357,18 +540,27 @@ impl Service {
                     }
                     let observable_value =
                         query.observable_value.as_deref().filter(|s| !s.is_empty());
-                    if let Some(value) = observable_value
-                        && value.len() > MAX_CACHE_VALUE_BYTES
-                    {
-                        return Err(ServiceError::InvalidRequest(format!(
-                            "observable_value must be at most {MAX_CACHE_VALUE_BYTES} bytes"
-                        )));
+                    if let Some(value) = observable_value {
+                        if value.contains('\0') {
+                            return Err(ServiceError::InvalidRequest(
+                                "observable_value cannot contain a NUL byte".to_owned(),
+                            ));
+                        }
+                        if value.len() > MAX_CACHE_VALUE_BYTES {
+                            return Err(ServiceError::InvalidRequest(format!(
+                                "observable_value must be at most {MAX_CACHE_VALUE_BYTES} bytes"
+                            )));
+                        }
                     }
                     let after = match query.after.as_deref().filter(|s| !s.is_empty()) {
                         Some(raw) => Some(decode_cursor(raw)?),
                         None => None,
                     };
                     let limit = query.limit.clamp(1, MAX_CACHE_ENTRIES_PAGE);
+                    sqlx::raw_sql("SET LOCAL plan_cache_mode = force_custom_plan")
+                        .execute(tx.conn())
+                        .await?;
+                    sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
                     let page = cache::list_entries(
                         tx.conn(),
                         &EntryFilter {
@@ -379,7 +571,11 @@ impl Service {
                         after,
                         limit,
                     )
-                    .await?;
+                    .await
+                    .map_err(|error| match error {
+                        DbError::Sqlx(sqlx_err) => timed_out(sqlx_err),
+                        other => other.into(),
+                    })?;
                     Ok(CacheEntriesPage {
                         entries: page
                             .entries
@@ -416,7 +612,7 @@ impl Service {
         let batch_limit = u64::try_from(INVALIDATE_BATCH_SIZE).unwrap_or(u64::MAX);
 
         for batch in 0..MAX_INVALIDATE_BATCHES {
-            let expired = self
+            let expired = match self
                 .gate
                 .write(actor, "invalidate_cache", &CACHE_WRITE, &|tx| {
                     Box::pin(async move {
@@ -473,7 +669,31 @@ impl Service {
                         Ok(Audited::changed(count, change))
                     })
                 })
-                .await?;
+                .await
+            {
+                Ok(expired) => expired,
+                Err(error) => {
+                    if total_invalidated > 0 {
+                        self.cache_summary.invalidate();
+                    }
+                    if total_invalidated > 0
+                        || !matches!(
+                            error,
+                            ServiceError::PermissionDenied { .. } | ServiceError::InvalidRequest(_)
+                        )
+                    {
+                        tracing::error!(
+                            %actor,
+                            scope = scope.scope_name(),
+                            target = %scope.target_id(),
+                            batch,
+                            invalidated = total_invalidated,
+                            "analysis cache invalidation failed: {error}"
+                        );
+                    }
+                    return Err(error);
+                }
+            };
             total_invalidated = total_invalidated.saturating_add(expired);
             if expired < batch_limit {
                 break;
@@ -484,6 +704,7 @@ impl Service {
         }
 
         if total_invalidated > 0 {
+            self.cache_summary.invalidate();
             tracing::info!(
                 %actor,
                 scope = scope.scope_name(),
@@ -497,25 +718,5 @@ impl Service {
             invalidated: total_invalidated,
             has_more,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cursor_round_trips_and_rejects_malformed_input() {
-        let now = DateTime::from_timestamp_micros(1_765_308_395_123_456).expect("ts");
-        let cursor = EntryCursor {
-            created_at: now,
-            id: 42,
-        };
-        let encoded = encode_cursor(cursor);
-        assert_eq!(encoded, "1765308395123456.42");
-        assert_eq!(decode_cursor(&encoded).expect("decodes"), cursor);
-        for bad in ["", "notacursor", "123.0", "123.-5", "abc.1", "123.abc"] {
-            assert!(decode_cursor(bad).is_err(), "{bad:?}");
-        }
     }
 }
