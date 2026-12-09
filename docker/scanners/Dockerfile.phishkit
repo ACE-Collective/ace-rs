@@ -66,7 +66,9 @@ RUN /opt/venv/bin/pip install --no-cache-dir -U pip \
 RUN /opt/venv/bin/seleniumbase install chromedriver
 
 # seleniumbase installs the x86-64 chromedriver on every Linux host, so on arm64 replace it with
-# the Chrome for Testing linux-arm64 build matching the installed Chrome version.
+# the Chrome for Testing linux-arm64 build matching the installed Chrome version. Then pre-create
+# and pre-patch `uc_driver` at build time so `undetectable=True` never tries to download or write
+# into `/opt/venv` at runtime on read-only container filesystems (e.g. AWS Lambda).
 RUN if [ "$(dpkg --print-architecture)" = "arm64" ]; then \
         VERSION=$(google-chrome --version | grep -oE '[0-9]+(\.[0-9]+){3}') && \
         DRIVERS=$(/opt/venv/bin/python -c 'import os, seleniumbase; print(os.path.join(os.path.dirname(seleniumbase.__file__), "drivers"))') && \
@@ -74,7 +76,12 @@ RUN if [ "$(dpkg --print-architecture)" = "arm64" ]; then \
         /opt/venv/bin/python -c "import zipfile; zipfile.ZipFile('/tmp/chromedriver.zip').extractall('/tmp/chromedriver')" && \
         install -m 755 /tmp/chromedriver/chromedriver-linux-arm64/chromedriver "${DRIVERS}/chromedriver" && \
         rm -rf /tmp/chromedriver /tmp/chromedriver.zip; \
-    fi
+    fi \
+    && /opt/venv/bin/python -c 'import os, shutil, seleniumbase; from seleniumbase.undetected.patcher import Patcher; d = os.path.join(os.path.dirname(seleniumbase.__file__), "drivers"); cd = os.path.join(d, "chromedriver"); uc = os.path.join(d, "uc_driver"); shutil.copy2(cd, uc); os.chmod(uc, 0o755); p = Patcher(executable_path=uc); p.patch_exe(); assert p.is_binary_patched(), "uc_driver patch failed"'
+
+# AWS Lambda has no writable /dev/shm; inject `--disable-dev-shm-usage` for non-version Chrome
+# invocations so both scanner.py's import-time GREASE probe and SeleniumBase avoid /dev/shm.
+RUN python3 -c 'p = "/opt/google/chrome/google-chrome"; s = open(p).read(); old = "exec -a \"$0\" \"$HERE/chrome\" \"$@\""; new = "case \" $* \" in *\" --version \"*|*\" --product-version \"*) exec -a \"$0\" \"$HERE/chrome\" \"$@\" ;; *) exec -a \"$0\" \"$HERE/chrome\" --disable-dev-shm-usage \"$@\" ;; esac"; assert old in s, "wrapper line not found"; open(p, "w").write(s.replace(old, new, 1))'
 
 RUN mkdir -p /export
 COPY phishkit/scanner.py /opt/app/scanner.py

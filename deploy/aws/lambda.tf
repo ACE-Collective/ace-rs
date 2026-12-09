@@ -39,6 +39,10 @@ locals {
       k == "lookups" ? {
         ACE_RS_CONCURRENCY = tostring(var.lambda_pools[k].batch_size)
       } : {},
+      k == "scanners" ? {
+        ACE_RS_SCANNER_IMAGE_ID = local.image_uris[spec.image_key]
+        ACE_RS_SCANNER_TMP_DIR  = "/tmp/ace-rs-scanner-tmp"
+      } : {},
       spec.needs_token ? {
         ACE_RS_POOL_TOKEN_SECRET = "aws-secret:${aws_secretsmanager_secret.pool_token[local.lambda_pool_token_secret_key[k]].name}"
       } : {},
@@ -155,9 +159,11 @@ resource "aws_lambda_function" "scheduler" {
     command = [var.binary_names.ace, "lambda", "scheduler"]
   }
 
+  # Egress subnets give scheduled tasks (such as NRD list refreshes) outbound internet access via
+  # the NAT Gateway while retaining Aurora access via `db_egress_lambdas`.
   vpc_config {
-    subnet_ids         = aws_subnet.private[*].id
-    security_group_ids = [aws_security_group.db_private_lambdas.id]
+    subnet_ids         = aws_subnet.egress[*].id
+    security_group_ids = [aws_security_group.db_egress_lambdas.id]
   }
 
   environment {

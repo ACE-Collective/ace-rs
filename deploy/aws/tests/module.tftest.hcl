@@ -173,6 +173,17 @@ run "defaults_enforce_containment_and_0007_invariants" {
     condition     = aws_route53_resolver_firewall_rule.isolated_allow.firewall_domain_redirection_action == "TRUST_REDIRECTION_DOMAIN"
     error_message = "Isolated DNS Firewall allow rule must trust S3 CNAME redirection chains (e.g. s3-r-w.<region>.amazonaws.com)"
   }
+
+  # Core disables its in-process scheduler (the EventBridge scheduler Lambda runs in egress
+  # subnets for outbound feed refreshes) and scanners receive their image ID and scratch dir.
+  assert {
+    condition = (
+      local.core_base_env["ACE_RS_SCHEDULER"] == "false" &&
+      contains(keys(aws_lambda_function.pool["scanners"].environment[0].variables), "ACE_RS_SCANNER_IMAGE_ID") &&
+      aws_lambda_function.pool["scanners"].environment[0].variables["ACE_RS_SCANNER_TMP_DIR"] == "/tmp/ace-rs-scanner-tmp"
+    )
+    error_message = "Expected core ACE_RS_SCHEDULER=false and scanners image ID / tmp dir environment variables"
+  }
 }
 
 run "collectors_hunts_firehose_and_provisioned_aurora" {

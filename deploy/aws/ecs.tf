@@ -197,6 +197,10 @@ locals {
       ACE_RS_SQS_QUEUE_COMMANDS  = aws_sqs_queue.main["commands"].url
       ACE_RS_OVERLAY             = local.overlay_s3_uri
       ACE_RS_CONFIG_POLL_SECONDS = tostring(var.config_poll_seconds)
+      # Scheduled ticks run in the dedicated EventBridge scheduler Lambda (`lambda.tf`), which sits
+      # in egress subnets with NAT access for feed refreshes (e.g. NRD); disable the duplicate
+      # in-process scheduler in `core`.
+      ACE_RS_SCHEDULER = "false"
     },
     {
       for k in keys(var.extra_pools) :

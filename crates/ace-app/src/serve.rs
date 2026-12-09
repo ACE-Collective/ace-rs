@@ -69,6 +69,10 @@ const CORE_POOL: u32 = 5;
 pub const SERVE_MODE_VAR: &str = "ACE_RS_SERVE_MODE";
 /// Environment variable overriding the GUI's SSE keepalive interval in seconds (default 15 s).
 pub const SSE_KEEPALIVE_VAR: &str = "ACE_RS_SSE_KEEPALIVE_SECONDS";
+/// Environment variable controlling whether `ace serve` runs the in-process scheduler (`true` by
+/// default). Set to `false` when an external scheduler trigger (e.g. AWS EventBridge + Lambda)
+/// runs scheduled ticks instead.
+pub const SCHEDULER_VAR: &str = "ACE_RS_SCHEDULER";
 
 /// Which surfaces `ace serve` runs from the one `ace` image (PLAN.md 8.5, 0007 *Fargate*).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
@@ -121,6 +125,23 @@ fn sse_keepalive() -> Duration {
         .filter(|&secs| secs > 0)
         .map(Duration::from_secs)
         .unwrap_or(ace_gui::alert::DEFAULT_SSE_KEEPALIVE)
+}
+
+fn scheduler_enabled() -> Result<bool, String> {
+    scheduler_enabled_opt(std::env::var(SCHEDULER_VAR).ok().as_deref())
+}
+
+pub(crate) fn scheduler_enabled_opt(raw: Option<&str>) -> Result<bool, String> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(true);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Ok(true),
+        "false" | "0" | "no" => Ok(false),
+        other => Err(format!(
+            "{SCHEDULER_VAR} must be a boolean (`true` or `false`, got {other:?})"
+        )),
+    }
 }
 
 pub fn run(
@@ -537,11 +558,24 @@ async fn serve_with(
             })
         })
         .transpose()?;
-    let scheduler = mode.runs_core().then(|| {
-        crate::scheduler::Scheduler::new(db.clone(), service.clone(), bucket.clone(), scheduled)
+    let run_scheduler = scheduler_enabled().map_err(anyhow::Error::msg)?;
+    let scheduler = if mode.runs_core() && run_scheduler {
+        Some(
+            crate::scheduler::Scheduler::new(
+                db.clone(),
+                service.clone(),
+                bucket.clone(),
+                scheduled,
+            )
             .with_overlay(overlay.clone())
-            .with_archive(archive_config)
-    });
+            .with_archive(archive_config),
+        )
+    } else {
+        if mode.runs_core() {
+            tracing::info!("in-process scheduler disabled via {SCHEDULER_VAR}");
+        }
+        None
+    };
     let routing_service = service.clone();
     let indexing_service = service.clone();
     let hooks_orchestrator = orchestrator.clone();
@@ -1084,5 +1118,17 @@ mod tests {
             .expect("web task did not panic")
             .expect("web returned Ok");
         assert_eq!(code, ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn scheduler_enabled_opt_defaults_true_and_parses_booleans() {
+        assert_eq!(scheduler_enabled_opt(None), Ok(true));
+        assert_eq!(scheduler_enabled_opt(Some("")), Ok(true));
+        assert_eq!(scheduler_enabled_opt(Some("true")), Ok(true));
+        assert_eq!(scheduler_enabled_opt(Some("1")), Ok(true));
+        assert_eq!(scheduler_enabled_opt(Some("FALSE")), Ok(false));
+        assert_eq!(scheduler_enabled_opt(Some("0")), Ok(false));
+        assert_eq!(scheduler_enabled_opt(Some("no")), Ok(false));
+        assert!(scheduler_enabled_opt(Some("maybe")).is_err());
     }
 }

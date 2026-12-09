@@ -119,9 +119,9 @@ const SCAN_PREFIX: &str = "@scan/";
 pub const WORKER_HEADER: &str = "x-ace-rs-worker";
 
 /// A held task waits half as long again as its file has, within these bounds, so a quick root
-/// goes on at once and a slow one isn't polled for nothing.
+/// goes on at once and a slow one isn't polled (or re-dispatched through SQS) for nothing.
 const PATH_HOLD_MIN: Duration = Duration::from_millis(100);
-const PATH_HOLD_MAX: Duration = Duration::from_secs(2);
+const PATH_HOLD_MAX: Duration = Duration::from_secs(10);
 
 /// Whether reading a file task's record settles the file's path (`Api::task_file`).
 #[derive(Debug, Clone, Copy)]

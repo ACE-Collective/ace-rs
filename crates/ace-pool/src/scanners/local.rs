@@ -193,10 +193,17 @@ impl ScanBackend for LocalProcessBackend {
             let mut command = tokio::process::Command::new(program);
             command
                 .args(&argv)
+                // Run in the writable per-scan scratch directory so scanners (e.g. SeleniumBase
+                // writing `downloaded_files/` or lock files relative to cwd) work on read-only
+                // container root filesystems such as AWS Lambda.
+                .current_dir(&child_tmp)
                 .env("TMPDIR", &child_tmp)
                 .env("TEMP", &child_tmp)
                 .env("TMP", &child_tmp)
                 .env("HOME", &child_tmp)
+                // Flush Python stdout line-by-line into the captured pipe so diagnostics survive
+                // deadline termination.
+                .env("PYTHONUNBUFFERED", "1")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -559,5 +566,53 @@ mod tests {
                 "/opt/app/scanner.py".into()
             ])
         );
+    }
+
+    #[tokio::test]
+    async fn execute_runs_in_writable_tmp_cwd_with_unbuffered_python() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = dir.path();
+        let backend = LocalProcessBackend::new().with_command(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            r#"printf '%s\n%s\n' "$(pwd)" "$PYTHONUNBUFFERED" > "$1/env.txt""#.into(),
+            "sh".into(),
+        ]);
+        let scan = LeasedScan {
+            id: 1,
+            scanner: "phishkit".into(),
+            args: vec!["/phishkit/output".into()],
+            inputs: vec![],
+            timeout_seconds: 10,
+            deadline_seconds: 10.0,
+            lease_seconds: 30.0,
+            proxy: false,
+        };
+        let cancel = CancellationToken::new();
+        let stop = CancellationToken::new();
+        let exec = backend
+            .execute(
+                &ace_sdk::scanners::PHISHKIT,
+                &scan,
+                &[],
+                None,
+                work,
+                &cancel,
+                &stop,
+            )
+            .await
+            .expect("execute");
+        assert!(matches!(
+            exec.outcome,
+            ScanOutcome::Completed { exit_code: 0 }
+        ));
+        let recorded = std::fs::read_to_string(work.join("output/env.txt")).expect("read env.txt");
+        let mut lines = recorded.lines();
+        let cwd = PathBuf::from(lines.next().expect("cwd line"))
+            .canonicalize()
+            .expect("canonical cwd");
+        let expected_cwd = work.join("tmp").canonicalize().expect("canonical tmp");
+        assert_eq!(cwd, expected_cwd);
+        assert_eq!(lines.next(), Some("1"));
     }
 }
