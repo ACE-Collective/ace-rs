@@ -444,11 +444,15 @@ pub(crate) async fn confirm_module(
 
     let (active_entries, active_size) = match gui.service.allowed(&viewer.actor, &CACHE_READ).await
     {
-        Ok(true) => match gui.service.cache_summary(&viewer.actor).await {
-            Ok(summary) => match summary.modules.into_iter().find(|m| m.module == module) {
-                Some(m) => (Some(m.active_entries), Some(format_bytes(m.active_bytes))),
-                None => (Some(0), Some(format_bytes(0))),
-            },
+        Ok(true) => match gui
+            .service
+            .cache_module_active_stats(&viewer.actor, &module)
+            .await
+        {
+            Ok(stats) => (
+                Some(stats.active_entries),
+                Some(format_bytes(stats.active_bytes)),
+            ),
             Err(error) => return Failure::from_service(error, &parts).into_response(),
         },
         Ok(false) => (None, None),

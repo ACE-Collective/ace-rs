@@ -2281,35 +2281,32 @@ pub(crate) async fn invalidate_result_cache(
     let Ok(result_id) = result.parse::<i64>() else {
         return missing().into_response();
     };
-    let tree = match gui.service.alert_tree(&viewer.actor, id).await {
-        Ok(tree) => tree,
+    let target = match gui
+        .service
+        .alert_result_cache_target(&viewer.actor, id, result_id)
+        .await
+    {
+        Ok(target) => target,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
-    let Some((observable, found)) = tree.observables.iter().find_map(|observable| {
-        observable
-            .results
-            .iter()
-            .find(|r| r.id == result_id)
-            .map(|r| (observable, r))
-    }) else {
-        return missing().into_response();
-    };
     let scope = CacheInvalidation::ModuleObservable {
-        module: found.module.clone(),
-        observable_type: observable.kind.clone(),
-        observable_value: observable.value.clone(),
+        module: target.module,
+        observable_type: target.observable_type,
+        observable_value: target.observable_value,
     };
     let invalidated = match gui.service.invalidate_cache(&viewer.actor, &scope).await {
         Ok(out) => out.invalidated,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
     let form = pairs(&body);
-    let target = if one(&form, "return_to") == Some("result") {
+    let redirect = if one(&form, "return_to") == Some("result") {
         format!("/alerts/{id}/results/{result_id}?cache_invalidated={invalidated}")
+    } else if one(&form, "tree") == Some("full") {
+        format!("/alerts/{id}?tree=full&cache_invalidated={invalidated}#r{result_id}")
     } else {
         format!("/alerts/{id}?cache_invalidated={invalidated}#r{result_id}")
     };
-    see_other(&target, None)
+    see_other(&redirect, None)
 }
 
 /// `/alerts/{id}/graph` (5.13): the alert's relationship graph, ace3's vis.js network. The page holds the
@@ -2514,17 +2511,17 @@ impl Streaming {
                             .service
                             .alert_observable_comments(&self.actor, root)
                             .await?;
-                        let can_invalidate_cache =
-                            self.gui.service.allowed(&self.actor, &CACHE_WRITE).await?;
-                        Ok::<_, ServiceError>((tree, comments, can_invalidate_cache))
+                        Ok::<_, ServiceError>((tree, comments))
                     };
-                    let (tree, comments, can_invalidate_cache) = match read.await {
+                    let (tree, comments) = match read.await {
                         Ok(read) => read,
                         Err(error) => {
                             tracing::info!(actor = %self.actor, %root, "an alert stream ends: {error}");
                             return None;
                         }
                     };
+                    let can_invalidate_cache =
+                        crate::session::holds(&self.gui, &self.actor, &CACHE_WRITE).await;
                     let fragment = AlertTreeFragment {
                         tree: tree_view_drawn_with(
                             &tree,
