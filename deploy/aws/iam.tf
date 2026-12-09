@@ -329,7 +329,7 @@ resource "aws_iam_role" "lambda_pool" {
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 
   tags = merge(local.common_tags, {
-    Component = each.key
+    "app.kubernetes.io/component" = each.key
   })
 }
 
@@ -448,7 +448,7 @@ resource "aws_iam_role" "lambda_scheduler" {
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 
   tags = merge(local.common_tags, {
-    Component = "scheduler"
+    "app.kubernetes.io/component" = "scheduler"
   })
 }
 
@@ -549,7 +549,7 @@ resource "aws_iam_role" "lambda_collector" {
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 
   tags = merge(local.common_tags, {
-    Component = "collector-${each.key}"
+    "app.kubernetes.io/component" = "collector-${each.key}"
   })
 }
 
@@ -676,7 +676,7 @@ resource "aws_iam_role" "lambda_hunt" {
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 
   tags = merge(local.common_tags, {
-    Component = "hunt-${each.key}"
+    "app.kubernetes.io/component" = "hunt-${each.key}"
   })
 }
 
@@ -788,7 +788,7 @@ resource "aws_iam_role" "lambda_extra_pool" {
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 
   tags = merge(local.common_tags, {
-    Component = each.key
+    "app.kubernetes.io/component" = each.key
   })
 }
 

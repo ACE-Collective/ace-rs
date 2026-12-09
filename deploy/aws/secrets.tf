@@ -30,8 +30,8 @@ resource "aws_secretsmanager_secret" "db" {
   recovery_window_in_days = var.secret_recovery_window_in_days
 
   tags = merge(local.common_tags, {
-    Name      = "${var.name_prefix}/db/${each.value}"
-    Component = each.value
+    Name                          = "${var.name_prefix}/db/${each.value}"
+    "app.kubernetes.io/component" = each.value
   })
 }
 

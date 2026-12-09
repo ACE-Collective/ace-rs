@@ -100,8 +100,8 @@ resource "aws_lambda_function" "pool" {
   ]
 
   tags = merge(local.common_tags, {
-    Name      = "${var.name_prefix}-${each.key}"
-    Component = each.key
+    Name                          = "${var.name_prefix}-${each.key}"
+    "app.kubernetes.io/component" = each.key
   })
 }
 
@@ -179,8 +179,8 @@ resource "aws_lambda_function" "scheduler" {
   ]
 
   tags = merge(local.common_tags, {
-    Name      = "${var.name_prefix}-scheduler"
-    Component = "scheduler"
+    Name                          = "${var.name_prefix}-scheduler"
+    "app.kubernetes.io/component" = "scheduler"
   })
 }
 
@@ -265,8 +265,8 @@ resource "aws_lambda_function" "collector" {
   ]
 
   tags = merge(local.common_tags, {
-    Name      = "${var.name_prefix}-collector-${each.key}"
-    Component = "collector-${each.key}"
+    Name                          = "${var.name_prefix}-collector-${each.key}"
+    "app.kubernetes.io/component" = "collector-${each.key}"
   })
 }
 
@@ -377,8 +377,8 @@ resource "aws_lambda_function" "hunt" {
   ]
 
   tags = merge(local.common_tags, {
-    Name      = "${var.name_prefix}-hunt-${each.key}"
-    Component = "hunt-${each.key}"
+    Name                          = "${var.name_prefix}-hunt-${each.key}"
+    "app.kubernetes.io/component" = "hunt-${each.key}"
   })
 }
 
@@ -474,8 +474,8 @@ resource "aws_lambda_function" "extra_pool" {
   ]
 
   tags = merge(local.common_tags, {
-    Name      = "${var.name_prefix}-${each.key}"
-    Component = each.key
+    Name                          = "${var.name_prefix}-${each.key}"
+    "app.kubernetes.io/component" = each.key
   })
 }
 
