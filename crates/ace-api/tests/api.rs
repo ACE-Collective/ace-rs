@@ -9298,7 +9298,7 @@ async fn cache(client: &mut Client<'_>) {
         )
         .await;
     assert_eq!(p1["entries"].as_array().expect("entries").len(), 2);
-    let cursor = p1["next_cursor"].as_str().expect("next_cursor");
+    let cursor = p1["next"].as_str().expect("next");
     let p2 = client
         .json(
             M::GET,
@@ -9310,7 +9310,7 @@ async fn cache(client: &mut Client<'_>) {
         )
         .await;
     assert_eq!(p2["entries"].as_array().expect("entries").len(), 2);
-    assert!(p2["next_cursor"].is_null());
+    assert!(p2["next"].is_null());
 
     let filtered = client
         .json(
@@ -9347,7 +9347,18 @@ async fn cache(client: &mut Client<'_>) {
             .await;
     }
 
-    // 400 on bad invalidate payloads.
+    // 400 on bad invalidate payloads (including malformed body from a caller without cache:write,
+    // matching every other JSON write route where ace-service enforces the permission once).
+    client
+        .json(
+            M::POST,
+            INVALIDATE,
+            INVALIDATE,
+            r,
+            Send::Json(json!({"scope": "module", "module": "rdap_analyzer", "extra": 1})),
+            S::BAD_REQUEST,
+        )
+        .await;
     for bad in [
         json!({"scope": "entry", "id": 0}),
         json!({"scope": "module", "module": "bad name!"}),

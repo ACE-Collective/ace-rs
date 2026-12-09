@@ -2209,7 +2209,7 @@
           {
             "name": "after",
             "in": "query",
-            "description": "Keyset cursor returned as `next_cursor` by the previous page.",
+            "description": "Keyset cursor returned as `next` by the previous page.",
             "required": false,
             "schema": {
               "type": "string"
@@ -22645,7 +22645,7 @@
               "$ref": "#/components/schemas/CacheEntryBody"
             }
           },
-          "next_cursor": {
+          "next": {
             "type": [
               "string",
               "null"

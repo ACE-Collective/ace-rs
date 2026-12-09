@@ -6,9 +6,8 @@
 use std::collections::BTreeMap;
 
 use ace_service::{
-    CACHE_WRITE, CacheEntriesPage, CacheEntriesQuery, CacheEntry, CacheInvalidation,
-    CacheInvalidationResult, CacheModuleStats, CacheSummary, DEFAULT_CACHE_ENTRIES_PAGE,
-    MAX_CACHE_ENTRIES_PAGE,
+    CacheEntriesPage, CacheEntriesQuery, CacheEntry, CacheInvalidation, CacheInvalidationResult,
+    CacheModuleStats, CacheSummary, DEFAULT_CACHE_ENTRIES_PAGE, MAX_CACHE_ENTRIES_PAGE,
 };
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -138,14 +137,14 @@ impl From<CacheEntry> for CacheEntryBody {
 pub(crate) struct CacheEntriesPageBody {
     entries: Vec<CacheEntryBody>,
     /// Opaque keyset cursor to pass as `after` for the next page, or null when no more rows match.
-    next_cursor: Option<String>,
+    next: Option<String>,
 }
 
 impl From<CacheEntriesPage> for CacheEntriesPageBody {
     fn from(page: CacheEntriesPage) -> Self {
         CacheEntriesPageBody {
             entries: page.entries.into_iter().map(Into::into).collect(),
-            next_cursor: page.next_cursor,
+            next: page.next_cursor,
         }
     }
 }
@@ -163,7 +162,7 @@ pub(crate) struct EntriesQuery {
     observable_type: Option<String>,
     /// Case-insensitive substring matched against `observable_value`.
     observable_value: Option<String>,
-    /// Keyset cursor returned as `next_cursor` by the previous page.
+    /// Keyset cursor returned as `next` by the previous page.
     after: Option<String>,
     /// Page size: 1 to 200.
     #[serde(default = "default_limit")]
@@ -295,9 +294,6 @@ pub(crate) async fn invalidate(
     State(web): State<Web>,
     body: Result<Json<InvalidateCacheRequest>, JsonRejection>,
 ) -> Result<Json<InvalidateCacheResponse>, ApiError> {
-    web.service
-        .require(&actor, &CACHE_WRITE, "api:invalidate_cache")
-        .await?;
     let Json(body) = body?;
     let scope = CacheInvalidation::from(body);
     let result = web.service.invalidate_cache(&actor, &scope).await?;
