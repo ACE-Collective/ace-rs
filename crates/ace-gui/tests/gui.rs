@@ -26820,3 +26820,327 @@ async fn fragment_and_sse_error_logs_carry_actor_target_and_error_chain() {
         "{line}"
     );
 }
+
+/// Issue #82: when `own_account` fails in `list::viewer_tz`, `GET /`, `GET /alerts/list`, and
+/// `GET /search` still render 200 OK with UTC timestamps and log a WARN with the actor and error
+/// chain.
+#[tokio::test]
+async fn viewer_tz_failure_logs_warn_and_falls_back_to_utc() {
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    sqlx::query("UPDATE service.users SET timezone = 'America/New_York' WHERE username = 'alice'")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("sets timezone");
+    let (alert, _) = splunk_alert(&stack).await;
+    sqlx::query("UPDATE analysis.roots SET alerted_at = '2026-01-15T17:00:00Z' WHERE id = $1")
+        .bind(alert)
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("sets alerted_at");
+    let session = session_of(&stack, "alice").await;
+    let get = |path: &'static str| stack.get(path).header("cookie", cookie(&session)).send();
+
+    // Control: with `own_account` working, timestamps use America/New_York and no warning is logged.
+    captured.clear();
+    for path in ["/", "/alerts/list"] {
+        let response = get(path).await.expect("answered");
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let html = response.text().await.expect("html");
+        assert!(
+            html.contains("2026-01-15 12:00:00"),
+            "{path} should render in America/New_York: {html}"
+        );
+    }
+    let search = get("/search").await.expect("answered");
+    assert_eq!(search.status(), StatusCode::OK);
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && (line.contains("reading the viewer's timezone failed")
+                    || line.contains("parsing the viewer's timezone failed"))
+        })
+        .collect();
+    assert!(
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
+    );
+
+    // Unparseable stored timezone falls back to UTC and logs a WARN naming the actor and timezone.
+    sqlx::query("UPDATE service.users SET timezone = 'Not/A_Zone' WHERE username = 'alice'")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("sets invalid timezone");
+    captured.clear();
+    let bad_tz = get("/").await.expect("answered");
+    assert_eq!(bad_tz.status(), StatusCode::OK);
+    let bad_tz_html = bad_tz.text().await.expect("html");
+    assert!(
+        bad_tz_html.contains("2026-01-15 17:00:00"),
+        "unparseable timezone should fall back to UTC: {bad_tz_html}"
+    );
+    let bad_tz_logs = captured.text();
+    let parse_warned: Vec<&str> = bad_tz_logs
+        .lines()
+        .filter(|line| {
+            line.contains(" WARN ")
+                && line.contains(&format!("actor={alice}"))
+                && line.contains("timezone=Not/A_Zone")
+                && line.contains("parsing the viewer's timezone failed")
+                && line.contains("error=")
+        })
+        .collect();
+    assert_eq!(
+        parse_warned.len(),
+        1,
+        "expected one WARN for unparseable timezone: {bad_tz_logs}"
+    );
+
+    // Restore valid timezone, then rename `service.api_keys` so `own_account`'s subquery fails
+    // while session auth and alert reads keep working.
+    sqlx::query("UPDATE service.users SET timezone = 'America/New_York' WHERE username = 'alice'")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("restores timezone");
+    sqlx::query("ALTER TABLE service.api_keys RENAME TO api_keys_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames api_keys");
+
+    captured.clear();
+    for path in ["/", "/alerts/list", "/search"] {
+        let response = get(path).await.expect("answered");
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let html = response.text().await.expect("html");
+        if path != "/search" {
+            assert!(
+                html.contains("2026-01-15 17:00:00"),
+                "{path} should fall back to UTC: {html}"
+            );
+        }
+    }
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(" WARN ")
+                && line.contains(&format!("actor={alice}"))
+                && line.contains("reading the viewer's timezone failed")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        3,
+        "one WARN per caller (list::page, list::refresh, search::page): {logs}"
+    );
+    for line in warned {
+        assert!(
+            line.contains(r#"relation "service.api_keys" does not exist"#),
+            "error text missing: {line}"
+        );
+        assert!(
+            line.contains("error.sources="),
+            "error chain missing: {line}"
+        );
+    }
+}
+
+/// Issue #82: when counting a quick-filter indicator fails with a non-`FilterRefused` error on
+/// `GET /`, the page still renders 200 OK with the count omitted and logs a WARN naming the actor,
+/// filter id, and error chain.
+#[tokio::test]
+async fn quick_filter_indicator_failure_logs_warn_and_omits_count() {
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "remediation", "read").await;
+    let _ = remediated_alert(&stack, "a phish").await;
+    let saved = stack
+        .service
+        .create_saved_filter(
+            &alice,
+            FilterScreen::Alerts,
+            &NewSavedFilter {
+                name: "Remediated".to_owned(),
+                filters: vec![FilterEntry::new(
+                    "Remediation",
+                    false,
+                    vec![ace_service::FilterValue::Pair(
+                        "Any".to_owned(),
+                        "remediated".to_owned(),
+                    )],
+                )],
+                quick_filter: true,
+                quick_filter_indicator: true,
+                ..NewSavedFilter::default()
+            },
+        )
+        .await
+        .expect("creates saved filter");
+    let session = session_of(&stack, "alice").await;
+    let get = || stack.get("/").header("cookie", cookie(&session)).send();
+
+    // Control: before breaking `queue.action_roots`, the indicator shows its count and logs no WARN.
+    captured.clear();
+    let before = get().await.expect("answered");
+    assert_eq!(before.status(), StatusCode::OK);
+    let before_html = before.text().await.expect("html");
+    assert!(
+        before_html.contains(r#">Remediated <span class="count">1</span></a>"#),
+        "expected indicator count before failure: {before_html}"
+    );
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("counting quick-filter indicator failed")
+        })
+        .collect();
+    assert!(
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
+    );
+
+    // Rename `queue.action_roots` so the Remediation quick-filter indicator fails while the bare
+    // alert list query keeps working.
+    sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames action_roots");
+
+    captured.clear();
+    let after = get().await.expect("answered");
+    assert_eq!(after.status(), StatusCode::OK);
+    let after_html = after.text().await.expect("html");
+    assert!(
+        after_html.contains(">Remediated</a>"),
+        "quick filter link should still render without a count: {after_html}"
+    );
+    assert!(
+        !after_html.contains(r#"Remediated <span class="count">"#),
+        "count span should be omitted on failure: {after_html}"
+    );
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(" WARN ")
+                && line.contains(&format!("actor={alice}"))
+                && line.contains(&format!("filter={}", saved.id))
+                && line.contains("counting quick-filter indicator failed")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one WARN for the indicator: {logs}"
+    );
+    assert!(
+        warned[0].contains(r#"relation "queue.action_roots" does not exist"#),
+        "error text missing: {}",
+        warned[0]
+    );
+    assert!(
+        warned[0].contains("error.sources="),
+        "error chain missing: {}",
+        warned[0]
+    );
+}
+
+/// Issue #82: when `manage_columns` fails, both `GET /` and `GET /alerts/list` still render 200 OK
+/// with default columns and log a WARN with the actor and error chain.
+#[tokio::test]
+async fn list_refresh_manage_columns_failure_logs_warn_and_uses_defaults() {
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let _ = splunk_alert(&stack).await;
+    stack
+        .service
+        .set_preference(
+            &alice,
+            &ace_service::PreferenceValue::ManageColumns(
+                ace_service::ManageColumnsPreference {
+                    hidden: vec!["date".to_owned()],
+                    ..ace_service::ManageColumnsPreference::default()
+                }
+                .normalized(),
+            ),
+        )
+        .await
+        .expect("hides date column");
+    let session = session_of(&stack, "alice").await;
+    let get = |path: &'static str| stack.get(path).header("cookie", cookie(&session)).send();
+
+    // Control: before breaking `service.user_preferences`, the date column stays hidden and no WARN
+    // is logged.
+    captured.clear();
+    for path in ["/", "/alerts/list"] {
+        let response = get(path).await.expect("answered");
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let html = response.text().await.expect("html");
+        assert!(
+            !html.contains(r#"<th data-col-id="date">"#),
+            "{path} should honor hidden date column before failure: {html}"
+        );
+    }
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading manage_columns failed")
+        })
+        .collect();
+    assert!(
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
+    );
+
+    sqlx::query("ALTER TABLE service.user_preferences RENAME TO user_preferences_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames user_preferences");
+
+    captured.clear();
+    for path in ["/", "/alerts/list"] {
+        let response = get(path).await.expect("answered");
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let html = response.text().await.expect("html");
+        assert!(
+            html.contains(r#"<th data-col-id="date">"#),
+            "{path} should fall back to default columns: {html}"
+        );
+    }
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(" WARN ")
+                && line.contains(&format!("actor={alice}"))
+                && line.contains("reading manage_columns failed")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        2,
+        "one WARN for list::page and one for list::refresh: {logs}"
+    );
+    for line in warned {
+        assert!(
+            line.contains(r#"relation "service.user_preferences" does not exist"#),
+            "error text missing: {line}"
+        );
+        assert!(
+            line.contains("error.sources="),
+            "error chain missing: {line}"
+        );
+    }
+}
