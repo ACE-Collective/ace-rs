@@ -62347,3 +62347,144 @@ async fn alert_counts_tightened_savepoint_does_not_leak_timeout_to_outer_tx() {
     assert_eq!(probe_results[0].as_ref().ok().copied(), Some(0));
     assert_eq!(probe_results[1].as_ref().ok().copied(), Some(0));
 }
+
+/// Regression test for R1-2: Observable Pattern lookups inside `alert_counts` must honor the
+/// remaining batch budget instead of resetting `statement_timeout` to 1s per pattern, and a
+/// cancellation under a batch-capped timeout shorter than 1s must not poison `Refusals`.
+#[tokio::test(flavor = "current_thread")]
+async fn alert_counts_caps_observable_pattern_lookups_to_batch_budget() {
+    use chrono_tz::Tz;
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let svc = service(&db);
+    let actor = admin(&db).await;
+    let (a, _, _, _) = list_fixtures(&db).await;
+    sqlx::query(
+        "INSERT INTO analysis.observables (root_id, type, value)
+         VALUES ($1, 'fqdn', 'cap-probe.example'),
+                ($1, 'fqdn', 'full-timeout-probe.example')",
+    )
+    .bind(a)
+    .execute(db.pool())
+    .await
+    .expect("inserts probe observables");
+
+    // Slow the pattern lookup (`plan_cache_mode = 'force_custom_plan'`) for `cap-probe.example`
+    // to 700ms: faster than the 1s `PATTERN_LOOKUP_TIMEOUT` (so unfixed code succeeds past a
+    // 400ms batch budget), slower than the 400ms batch cap (so fixed code cancels with 57014).
+    // For `full-timeout-probe.example`, raise 57014 directly to check that a cancellation under
+    // the full 1s pattern timeout still returns FilterRefused.
+    sqlx::query(
+        r#"CREATE FUNCTION analysis.probe_pattern_lookup(val text) RETURNS boolean
+           LANGUAGE plpgsql VOLATILE AS $$
+           BEGIN
+               IF current_setting('plan_cache_mode') = 'force_custom_plan' THEN
+                   IF val = 'cap-probe.example' THEN
+                       PERFORM pg_sleep(0.7);
+                   ELSIF val = 'full-timeout-probe.example' THEN
+                       RAISE EXCEPTION 'canceling statement due to statement timeout'
+                           USING ERRCODE = '57014';
+                   END IF;
+               END IF;
+               RETURN true;
+           END;
+           $$"#,
+    )
+    .execute(db.pool())
+    .await
+    .expect("creates pattern probe function");
+    sqlx::query("ALTER TABLE analysis.observables RENAME TO observables_base")
+        .execute(db.pool())
+        .await
+        .expect("renames observables");
+    sqlx::query(
+        "CREATE VIEW analysis.observables AS
+         SELECT * FROM analysis.observables_base WHERE analysis.probe_pattern_lookup(value)",
+    )
+    .execute(db.pool())
+    .await
+    .expect("creates observables view");
+
+    let f_cap_probe = vec![FilterEntry::new(
+        "Observable Pattern",
+        false,
+        vec![FilterValue::Pair(
+            "fqdn".to_owned(),
+            "cap-probe.*".to_owned(),
+        )],
+    )];
+    let f_full_timeout = vec![FilterEntry::new(
+        "Observable Pattern",
+        false,
+        vec![FilterValue::Pair(
+            "fqdn".to_owned(),
+            "full-timeout-probe.*".to_owned(),
+        )],
+    )];
+    let f_open = vec![text("Disposition", false, &["OPEN"])];
+
+    // Under a 400ms batch budget (< 1s PATTERN_LOOKUP_TIMEOUT), the 700ms pattern lookup must be
+    // capped to the batch budget and return InvalidRequest (timeout), not Ok(1) and not
+    // FilterRefused; the following filter sees the exhausted budget and also times out.
+    let capped = svc
+        .alert_counts_with_budget(
+            &actor,
+            &[&f_cap_probe, &f_open],
+            Tz::UTC,
+            Duration::from_millis(400),
+        )
+        .await
+        .expect("batch returns per-entry timeout");
+    assert_eq!(capped.len(), 2);
+    assert!(
+        matches!(&capped[0], Err(ServiceError::InvalidRequest(_))),
+        "expected batch-capped pattern lookup to time out as InvalidRequest, got {:?}",
+        capped[0]
+    );
+    assert!(
+        matches!(&capped[1], Err(ServiceError::InvalidRequest(_))),
+        "expected following filter to stop once batch budget expired, got {:?}",
+        capped[1]
+    );
+
+    // Under a 5s budget (>= 1s PATTERN_LOOKUP_TIMEOUT), a 57014 cancellation ran with the full 1s
+    // timeout and is still refused as FilterRefused.
+    let full = svc
+        .alert_counts_with_budget(&actor, &[&f_full_timeout], Tz::UTC, Duration::from_secs(5))
+        .await
+        .expect("batch returns FilterRefused");
+    assert_eq!(full.len(), 1);
+    assert!(
+        matches!(&full[0], Err(ServiceError::FilterRefused(_))),
+        "expected full-timeout pattern cancellation to return FilterRefused, got {:?}",
+        full[0]
+    );
+
+    // Restore `analysis.observables` and verify `cap-probe.*` was NOT cached in Refusals, while
+    // `full-timeout-probe.*` WAS cached in Refusals.
+    sqlx::query("DROP VIEW analysis.observables")
+        .execute(db.pool())
+        .await
+        .expect("drops view");
+    sqlx::query("ALTER TABLE analysis.observables_base RENAME TO observables")
+        .execute(db.pool())
+        .await
+        .expect("restores observables");
+
+    let after = svc
+        .alert_counts(&actor, &[&f_cap_probe, &f_full_timeout], Tz::UTC)
+        .await
+        .expect("follow-up alert_counts");
+    assert_eq!(after.len(), 2);
+    assert_eq!(
+        after[0].as_ref().ok().copied(),
+        Some(1),
+        "batch-capped cancellation must not poison Refusals: {:?}",
+        after[0]
+    );
+    assert!(
+        matches!(&after[1], Err(ServiceError::FilterRefused(_))),
+        "full-timeout cancellation should stay refused in Refusals: {:?}",
+        after[1]
+    );
+}

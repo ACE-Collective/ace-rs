@@ -600,7 +600,7 @@ const LIST_TIMEOUT_DURATION: Duration = Duration::from_secs(10);
 /// `LIST_TIMEOUT` for the rest of a read's transaction.
 pub(crate) const SET_LIST_TIMEOUT: &str = "SET LOCAL statement_timeout = '10s'";
 
-fn list_timed_out() -> ServiceError {
+pub(crate) fn list_timed_out() -> ServiceError {
     ServiceError::InvalidRequest(format!(
         "the list took longer than {LIST_TIMEOUT} to read: narrow its filters"
     ))
@@ -770,6 +770,7 @@ impl AlertFilterParams {
         &self,
         tx: &mut ace_core::db::Tx<'_>,
         refusals: &crate::filters::patterns::Refusals,
+        deadline: Option<Instant>,
     ) -> Result<MatchedPatterns, ServiceError> {
         let mut matched = [None, None];
         for (at, patterns) in [&self.patterned, &self.not_patterned]
@@ -777,8 +778,9 @@ impl AlertFilterParams {
             .enumerate()
         {
             if let Some(patterns) = patterns {
-                matched[at] =
-                    Some(crate::filters::patterns::matches(tx, refusals, patterns).await?);
+                matched[at] = Some(
+                    crate::filters::patterns::matches(tx, refusals, patterns, deadline).await?,
+                );
             }
         }
         let [matched, not_matched] = matched;
@@ -1011,6 +1013,16 @@ impl Service {
                         // leaves the outer read-only snapshot intact for the remaining filters.
                         let mut sp = tx.savepoint().await?;
                         let count = async {
+                            // Resolve patterns before tightening `sp`'s timeout so `with_settings`
+                            // enters under the outer 10s timeout while capping each lookup to
+                            // `min(1s, remaining)`.
+                            let matched = params
+                                .resolve_patterns(&mut sp, refusals, Some(deadline))
+                                .await?;
+                            let remaining = deadline.saturating_duration_since(Instant::now());
+                            if remaining.is_zero() {
+                                return Err(list_timed_out());
+                            }
                             if remaining <= tighten_below {
                                 let ms = format!("{}ms", remaining.as_millis().max(1));
                                 // Only runs once >1s of the batch budget has elapsed, to cap this
@@ -1021,7 +1033,6 @@ impl Service {
                                     .await
                                     .map_err(timed_out)?;
                             }
-                            let matched = params.resolve_patterns(&mut sp, refusals).await?;
                             let total = bind_alert_filters!(
                                 query_scalar,
                                 r#"WITH remediation_in AS MATERIALIZED (
@@ -1280,7 +1291,7 @@ impl Service {
                         crate::gate::require(tx.conn(), actor, &REMEDIATION_READ, "alerts").await?;
                     }
                     sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
-                    let matched = params.resolve_patterns(tx, refusals).await?;
+                    let matched = params.resolve_patterns(tx, refusals, None).await?;
                     if let Some(after) = after_id {
                         let known = sqlx::query_scalar!(
                             r#"SELECT EXISTS (SELECT FROM analysis.roots
