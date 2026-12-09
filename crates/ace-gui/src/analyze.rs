@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ace_results::{AlertPath, ObservableKind};
 use ace_service::{
-    ALERT_CREATE, ManualAlert, ManualAlerts, ManualObservable, ManualValue, ServiceError,
+    ALERT_CREATE, Actor, ManualAlert, ManualAlerts, ManualObservable, ManualValue, ServiceError,
     SubmittedFile,
 };
 use askama::Template;
@@ -40,7 +40,7 @@ use futures_util::TryStreamExt;
 use serde::Deserialize;
 
 use crate::Gui;
-use crate::session::{Failure, SignedIn, render};
+use crate::session::{Failure, SignedIn, SignedInActor, render};
 use crate::templates::Layout;
 
 /// The most observable rows a form can hold, and the highest row number `GET /analyze/row` draws.
@@ -192,10 +192,10 @@ pub struct AnalyzeRowFragment {
     pub choices: RowChoices,
 }
 
-async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
+async fn enter(gui: &Gui, actor: &Actor, parts: &Parts) -> Result<(), Failure> {
     crate::session::require(
         gui,
-        &viewer.actor,
+        actor,
         &ALERT_CREATE,
         "gui:analyze",
         "Manual analysis needs alert:create. Ask an administrator.",
@@ -206,8 +206,8 @@ async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failur
 
 /// The form as it first shows: now in UTC, ace3's description, the viewer's own queue, Automatic, and
 /// one file row.
-async fn blank(gui: &Gui, viewer: &SignedIn) -> Result<AnalyzeView, ServiceError> {
-    let queue = gui.service.own_account(&viewer.actor).await?.queue;
+async fn blank(gui: &Gui, actor: &Actor) -> Result<AnalyzeView, ServiceError> {
+    let queue = gui.service.own_account(actor).await?.queue;
     Ok(AnalyzeView {
         date: Utc::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
         timezone: "UTC".to_owned(),
@@ -224,10 +224,10 @@ async fn blank(gui: &Gui, viewer: &SignedIn) -> Result<AnalyzeView, ServiceError
 
 /// `GET /analyze`.
 pub(crate) async fn page(State(gui): State<Gui>, viewer: SignedIn, parts: Parts) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
-    match blank(&gui, &viewer).await {
+    match blank(&gui, &viewer.actor).await {
         Ok(view) => render(&AnalyzePage {
             layout: viewer.layout,
             choices: RowChoices::of(&gui),
@@ -246,11 +246,11 @@ pub(crate) struct RowQuery {
 /// form's rows.
 pub(crate) async fn row(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     query: Result<Query<RowQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let index = match query {
@@ -566,11 +566,11 @@ fn manual_alert(
 /// `POST /analyze`: the alert, or one per observable, and then the alert made, or the last of several.
 pub(crate) async fn submit(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     form: Result<Multipart, axum::extract::multipart::MultipartRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = match form {
@@ -633,13 +633,13 @@ pub(crate) async fn submit(
 /// The form again, as it was typed, with why it was refused.
 async fn again(
     gui: &Gui,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: &Parts,
     posted: &Posted,
     rows: Vec<AnalyzeRow>,
     problem: String,
 ) -> Response {
-    let mut view = match blank(gui, &viewer).await {
+    let mut view = match blank(gui, &viewer.actor).await {
         Ok(view) => view,
         Err(error) => return Failure::from_service(error, parts).into_response(),
     };
@@ -653,8 +653,9 @@ async fn again(
         view.rows = rows;
     }
     view.problem = Some(problem);
+    let layout = viewer.layout(gui, parts).await;
     let mut response = render(&AnalyzePage {
-        layout: viewer.layout,
+        layout,
         choices: RowChoices::of(gui),
         view,
     });

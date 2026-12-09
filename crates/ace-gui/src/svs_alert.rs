@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::Gui;
 use crate::list::{one, pairs};
-use crate::session::{Failure, SignedIn, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, see_other};
 
 /// What a status means, for the banner and the list's title.
 pub fn status_meaning(status: SvsStatus) -> &'static str {
@@ -161,7 +161,7 @@ pub(crate) async fn read(
 /// that holds it, with `reason`, or `not_a_test`, for an alert held by context alone.
 pub(crate) async fn release(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     Path(raw): Path<String>,
     body: Bytes,

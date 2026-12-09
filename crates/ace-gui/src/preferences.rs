@@ -47,9 +47,9 @@
 //! page loaded is kept.
 
 use ace_service::{
-    AlertSectionsPreference, ApiKey, ApiKeyId, CatalogEntry, Effect, ManageColumnsPreference,
-    PermissionPattern, PreferenceValue, Profile, ServiceError, Theme, ThemePreference, User,
-    is_section_id,
+    Actor, AlertSectionsPreference, ApiKey, ApiKeyId, CatalogEntry, Effect,
+    ManageColumnsPreference, PermissionPattern, PreferenceValue, Profile, ServiceError, Theme,
+    ThemePreference, User, is_section_id,
 };
 use askama::Template;
 use axum::Form;
@@ -65,7 +65,7 @@ use uuid::Uuid;
 
 use crate::Gui;
 use crate::list::{ColumnChoice, all, column_choices, one, pairs};
-use crate::session::{Failure, SignedIn, local_path, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, local_path, render, see_other};
 use crate::templates::Layout;
 
 /// Where the page's forms come back to.
@@ -332,7 +332,7 @@ pub(crate) struct ProfileForm {
 /// `POST /preferences/profile`: the user's own display name, timezone and default queue.
 pub(crate) async fn save_profile(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     form: Result<Form<ProfileForm>, FormRejection>,
 ) -> Response {
@@ -353,6 +353,7 @@ pub(crate) async fn save_profile(
     {
         Ok(_) => see_other("/preferences?done=profile", None),
         Err(ServiceError::InvalidRequest(problem)) => {
+            let viewer = viewer.into_signed_in(&gui, &parts).await;
             page_with(&gui, viewer, &parts, StatusCode::BAD_REQUEST, |view| {
                 view.profile_problem = Some(format!("Not saved: {problem}."));
             })
@@ -463,7 +464,7 @@ pub(crate) async fn create_key(
 /// One of the user's own keys, or the answer saying they have none such.
 async fn own_key(
     gui: &Gui,
-    viewer: &SignedIn,
+    actor: &Actor,
     id: Result<Path<Uuid>, PathRejection>,
     parts: &Parts,
 ) -> Result<ApiKey, Failure> {
@@ -476,7 +477,7 @@ async fn own_key(
     };
     let keys = gui
         .service
-        .own_api_keys(&viewer.actor)
+        .own_api_keys(actor)
         .await
         .map_err(|error| Failure::from_service(error, parts))?;
     keys.into_iter()
@@ -559,7 +560,7 @@ pub(crate) async fn key_page(
     if let Err(failure) = may_manage(&gui, &viewer, &parts).await {
         return failure.into_response();
     }
-    let key = match own_key(&gui, &viewer, id, &parts).await {
+    let key = match own_key(&gui, &viewer.actor, id, &parts).await {
         Ok(key) => key,
         Err(failure) => return failure.into_response(),
     };
@@ -577,7 +578,7 @@ pub(crate) async fn key_page(
 /// `POST /preferences/keys/{id}`: renames one of the user's keys and replaces its scope.
 pub(crate) async fn save_key(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<Uuid>, PathRejection>,
     body: Bytes,
@@ -604,10 +605,11 @@ pub(crate) async fn save_key(
         }
         Err(problem) => problem,
     };
-    let key = match own_key(&gui, &viewer, Ok(Path(id)), &parts).await {
+    let key = match own_key(&gui, &viewer.actor, Ok(Path(id)), &parts).await {
         Ok(key) => key,
         Err(failure) => return failure.into_response(),
     };
+    let viewer = viewer.into_signed_in(&gui, &parts).await;
     key_page_with(
         &gui,
         viewer,
@@ -623,7 +625,7 @@ pub(crate) async fn save_key(
 /// `POST /preferences/keys/{id}/revoke`: deletes one of the user's keys.
 pub(crate) async fn revoke_key(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<Uuid>, PathRejection>,
 ) -> Response {
@@ -651,7 +653,7 @@ pub(crate) struct ThemeForm {
 /// `POST /preferences/theme`.
 pub(crate) async fn set_theme(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     form: Result<Form<ThemeForm>, FormRejection>,
 ) -> Response {
@@ -683,7 +685,7 @@ pub(crate) struct SectionForm {
 /// `POST /preferences/alert-section`: whether one section of the alert page starts open.
 pub(crate) async fn set_alert_section(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     form: Result<Form<SectionForm>, FormRejection>,
 ) -> Response {

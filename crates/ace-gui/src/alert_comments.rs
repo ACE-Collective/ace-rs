@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::Gui;
 use crate::list::{MAX_BULK, all, one, pairs};
-use crate::session::{Failure, SignedIn, local_path, render, see_other};
+use crate::session::{Failure, SignedInActor, local_path, render, see_other};
 use crate::templates::Layout;
 
 /// The largest comment form: `MAX_BULK` ids and a comment of `MAX_COMMENT_CHARS` characters of up to
@@ -48,7 +48,7 @@ fn alert_page(id: Uuid) -> String {
 /// `POST /alerts/{id}/comments`.
 pub(crate) async fn add(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<String>, PathRejection>,
     body: Bytes,
@@ -71,7 +71,7 @@ pub(crate) async fn add(
 /// `POST /alerts/{id}/comments/{comment}`: `comment`'s new text, or `delete`.
 pub(crate) async fn change(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<(String, String)>, PathRejection>,
     body: Bytes,
@@ -111,7 +111,7 @@ pub(crate) async fn change(
 /// `POST /alerts/comment`: `alert` for each ticked alert, `comment` and `next`.
 pub(crate) async fn bulk(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
@@ -151,12 +151,15 @@ pub(crate) async fn bulk(
         .await
     {
         Ok(added) if added.not_alerts.is_empty() => see_other(&next, None),
-        Ok(added) => render(&CommentedPage {
-            layout: viewer.layout,
-            added: added.added.iter().map(|(alert, _)| *alert).collect(),
-            not_alerts: added.not_alerts,
-            next,
-        }),
+        Ok(added) => {
+            let layout = viewer.layout(&gui, &parts).await;
+            render(&CommentedPage {
+                layout,
+                added: added.added.iter().map(|(alert, _)| *alert).collect(),
+                not_alerts: added.not_alerts,
+                next,
+            })
+        }
         Err(error) => Failure::from_service(error, &parts).into_response(),
     }
 }

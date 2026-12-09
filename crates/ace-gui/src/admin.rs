@@ -48,8 +48,8 @@
 use std::collections::BTreeMap;
 
 use ace_service::{
-    ADMIN_READ, ApiKey, ApiKeyId, CATALOG, CLI_EXECUTE, DETECTION_READ, Effect, Grant, Group,
-    GroupId, Holder, MONITORING_READ, Password, PermissionPattern, Profile, ServiceError,
+    ADMIN_READ, Actor, ApiKey, ApiKeyId, CATALOG, CLI_EXECUTE, DETECTION_READ, Effect, Grant,
+    Group, GroupId, Holder, MONITORING_READ, Password, PermissionPattern, Profile, ServiceError,
     USER_READ, USER_SELF, USER_WRITE, User, UserDetail, UserId, Username,
 };
 use askama::Template;
@@ -65,7 +65,7 @@ use uuid::Uuid;
 use crate::Gui;
 use crate::list::{one, pairs};
 use crate::preferences::{KeyDraft, Offered, draft_of, inherits, scope_of, timezones};
-use crate::session::{Failure, SignedIn, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::templates::Layout;
 
 /// A page the hub offers, and the permission that shows it.
@@ -648,10 +648,10 @@ pub fn group_view(group: &Group, users: &[User], can_write: bool) -> GroupView {
 // ---- the gate, the reads and the answers every handler shares ----
 
 /// Whether the viewer may enter the area, or the answer saying they may not.
-async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
+async fn enter(gui: &Gui, actor: &Actor, parts: &Parts) -> Result<(), Failure> {
     crate::session::require(
         gui,
-        &viewer.actor,
+        actor,
         &ADMIN_READ,
         "gui:admin",
         "The administration area needs admin:read. Ask an administrator.",
@@ -861,7 +861,7 @@ pub(crate) struct PageQuery {
 
 /// `GET /admin`: the hub.
 pub(crate) async fn hub(State(gui): State<Gui>, viewer: SignedIn, parts: Parts) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let mut modules = Vec::new();
@@ -890,7 +890,7 @@ pub(crate) async fn users_page(
     parts: Parts,
     query: Result<Query<PageQuery>, QueryRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let (done, hide) = match &query {
@@ -915,7 +915,7 @@ pub(crate) async fn user_page(
     id: Result<Path<Uuid>, PathRejection>,
     query: Result<Query<PageQuery>, QueryRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = uuid_of(id) else {
@@ -941,7 +941,7 @@ pub(crate) async fn group_page(
     id: Result<Path<Uuid>, PathRejection>,
     query: Result<Query<PageQuery>, QueryRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = uuid_of(id) else {
@@ -979,7 +979,7 @@ pub(crate) async fn create_user(
     parts: Parts,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = pairs(&body);
@@ -1081,7 +1081,7 @@ async fn new_key_refused(
 /// The page again after a refused form on a user's page, or the error page.
 async fn user_refused(
     gui: &Gui,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: &Parts,
     id: Uuid,
     error: ServiceError,
@@ -1090,6 +1090,7 @@ async fn user_refused(
     match refused(&error) {
         Some(status) => {
             let problem = format!("{what}: {error}.");
+            let viewer = viewer.into_signed_in(gui, parts).await;
             user_page_with(gui, viewer, parts, id, status, |view| {
                 view.problem = Some(problem);
             })
@@ -1102,12 +1103,12 @@ async fn user_refused(
 /// `POST /admin/users/{id}/profile`: a user's display name, email, timezone and default queue.
 pub(crate) async fn save_profile(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<Uuid>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = uuid_of(id) else {
@@ -1135,12 +1136,12 @@ pub(crate) async fn save_profile(
 /// `POST /admin/users/{id}/enabled`: turns a user on or off.
 pub(crate) async fn set_enabled(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<Uuid>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = uuid_of(id) else {
@@ -1169,12 +1170,12 @@ pub(crate) async fn set_enabled(
 /// `POST /admin/users/{id}/password`: sets a user's password without the old one.
 pub(crate) async fn reset_password(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<Uuid>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = uuid_of(id) else {
@@ -1199,9 +1200,10 @@ pub(crate) async fn reset_password(
                     .await
                     .map(|detail| detail.user.username)
                     .unwrap_or_default();
+                let layout = viewer.layout(&gui, &parts).await;
                 shown_once(
                     &SecretPage {
-                        layout: viewer.layout,
+                        layout,
                         title: "Password reset",
                         what: format!("The new password for {name}"),
                         secret,
@@ -1222,11 +1224,11 @@ pub(crate) async fn reset_password(
 /// `POST /admin/groups`: makes a group with no members or grants.
 pub(crate) async fn create_group(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = pairs(&body);
@@ -1236,6 +1238,7 @@ pub(crate) async fn create_group(
         Err(error) => match refused(&error) {
             Some(status) => {
                 let problem = format!("No group was made: {error}.");
+                let viewer = viewer.into_signed_in(&gui, &parts).await;
                 users_page_with(&gui, viewer, &parts, false, status, |view| {
                     view.problem = Some(problem);
                     view.group_draft = name;
@@ -1250,11 +1253,11 @@ pub(crate) async fn create_group(
 /// `POST /admin/groups/{id}/delete`.
 pub(crate) async fn delete_group(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<Uuid>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = uuid_of(id) else {
@@ -1271,7 +1274,7 @@ pub(crate) async fn delete_group(
 
 async fn group_refused(
     gui: &Gui,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: &Parts,
     id: Uuid,
     error: ServiceError,
@@ -1280,6 +1283,7 @@ async fn group_refused(
     match refused(&error) {
         Some(status) => {
             let problem = format!("{what}: {error}.");
+            let viewer = viewer.into_signed_in(gui, parts).await;
             group_page_with(gui, viewer, parts, id, status, |view| {
                 view.problem = Some(problem);
             })
@@ -1318,7 +1322,7 @@ impl Back {
     async fn refused(
         self,
         gui: &Gui,
-        viewer: SignedIn,
+        viewer: SignedInActor,
         parts: &Parts,
         error: ServiceError,
         what: &str,
@@ -1333,12 +1337,12 @@ impl Back {
 /// `POST /admin/groups/{id}/members`: puts the form's `user` in the group.
 pub(crate) async fn add_member(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<Uuid>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = pairs(&body);
@@ -1361,12 +1365,12 @@ pub(crate) async fn add_member(
 /// `POST /admin/users/{id}/groups`: puts the user in the form's `group`.
 pub(crate) async fn join_group(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<Uuid>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = pairs(&body);
@@ -1389,12 +1393,12 @@ pub(crate) async fn join_group(
 /// `POST /admin/groups/{id}/members/{user}/remove`.
 pub(crate) async fn remove_member(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     ids: Result<Path<(Uuid, Uuid)>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Ok(Path((group, user))) = ids else {
@@ -1460,11 +1464,11 @@ fn pattern_of(form: &[(String, String)]) -> Result<PermissionPattern, String> {
 /// is confirmed first.
 pub(crate) async fn grant(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = pairs(&body);
@@ -1521,8 +1525,9 @@ pub(crate) async fn grant(
             Ok(name) => name,
             Err(error) => return Failure::from_service(error, &parts).into_response(),
         };
+        let layout = viewer.layout(&gui, &parts).await;
         return render(&ConfirmGrantPage {
-            layout: viewer.layout,
+            layout,
             holder_kind,
             holder_id,
             holder_name,
@@ -1549,11 +1554,11 @@ pub(crate) async fn grant(
 /// `effect`.
 pub(crate) async fn revoke(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let form = pairs(&body);
@@ -1612,7 +1617,7 @@ pub(crate) async fn create_key(
     id: Result<Path<Uuid>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = uuid_of(id) else {
@@ -1648,14 +1653,9 @@ pub(crate) async fn create_key(
 }
 
 /// A key the service lists, or the answer saying there's none such.
-async fn find_key(
-    gui: &Gui,
-    viewer: &SignedIn,
-    id: Uuid,
-    parts: &Parts,
-) -> Result<ApiKey, Failure> {
+async fn find_key(gui: &Gui, actor: &Actor, id: Uuid, parts: &Parts) -> Result<ApiKey, Failure> {
     gui.service
-        .api_keys(&viewer.actor, None)
+        .api_keys(actor, None)
         .await
         .map_err(|error| Failure::from_service(error, parts))?
         .into_iter()
@@ -1738,13 +1738,13 @@ pub(crate) async fn key_page(
     parts: Parts,
     id: Result<Path<Uuid>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = uuid_of(id) else {
         return bad_request("A key's id is a uuid.", &parts);
     };
-    let key = match find_key(&gui, &viewer, id, &parts).await {
+    let key = match find_key(&gui, &viewer.actor, id, &parts).await {
         Ok(key) => key,
         Err(failure) => return failure.into_response(),
     };
@@ -1754,18 +1754,18 @@ pub(crate) async fn key_page(
 /// `POST /admin/keys/{id}`: renames a key and replaces its allows, keeping its token.
 pub(crate) async fn save_key(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<Uuid>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = uuid_of(id) else {
         return bad_request("A key's id is a uuid.", &parts);
     };
-    let key = match find_key(&gui, &viewer, id, &parts).await {
+    let key = match find_key(&gui, &viewer.actor, id, &parts).await {
         Ok(key) => key,
         Err(failure) => return failure.into_response(),
     };
@@ -1790,6 +1790,7 @@ pub(crate) async fn save_key(
         },
         Err(problem) => problem,
     };
+    let viewer = viewer.into_signed_in(&gui, &parts).await;
     key_page_with(
         &gui,
         viewer,
@@ -1805,12 +1806,12 @@ pub(crate) async fn save_key(
 /// `POST /admin/keys/{id}/revoke`: deletes a key. The form's `owner` is the page to go back to.
 pub(crate) async fn revoke_key(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     id: Result<Path<Uuid>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some(id) = uuid_of(id) else {

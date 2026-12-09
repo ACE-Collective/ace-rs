@@ -26142,3 +26142,353 @@ async fn live_alert_stream_sends_sse_keepalive_comments_on_quiet_connections() {
         "no tree patches expected on a quiet alert: {body:?}"
     );
 }
+
+/// Issue #78: fragment/polling handlers (`monitoring::live`, `cli::output`, `list::refresh`,
+/// `alert::live`, `analyze::row`), non-page GETs (`help::set_home`, `help::image`, `svs::home`,
+/// `events::export`), and redirect-only POSTs (`monitoring::run_task` on 303, `alert_comments::add`)
+/// authenticate through `SignedInActor` without calling `layout_for`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fragment_and_redirect_handlers_skip_layout_queries() {
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack_of_db(Catalog::new(vec![]), |service, _| {
+        // Keep any svs_attention read cached for the test so a stray layout_for call is visible.
+        Gui::new(service, Transport::Plain)
+            .with_svs_attention_fresh(std::time::Duration::from_secs(3600))
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    for (major, minor) in [
+        ("admin", "read"),
+        ("monitoring", "read"),
+        ("monitoring", "write"),
+        ("cli", "execute"),
+        ("alert", "read"),
+        ("alert", "write"),
+        ("alert", "create"),
+        ("event", "read"),
+        ("svs", "run_read"),
+    ] {
+        grant_to(&stack, &alice, major, minor).await;
+    }
+    let boss = user(&stack, "boss").await;
+    for minor in ["admin", "run_register"] {
+        grant_to(&stack, &boss, "svs", minor).await;
+    }
+    let session = session_of(&stack, "alice").await;
+
+    let future = |now: chrono::DateTime<chrono::Utc>| Some(now + chrono::TimeDelta::minutes(30));
+    ace_core::scheduler::ensure(stack.test_db.db(), "nrd_refresh", "*/30 * * * *", &future)
+        .await
+        .expect("ensures nrd_refresh");
+    let command = stack
+        .service
+        .start_command(&alice, "ace --help", Some(60))
+        .await
+        .expect("starts a command");
+    let (root, _) = splunk_alert(&stack).await;
+
+    let cli_output = format!("/admin/cli/{}/output", command.run.id);
+    let alert_live = format!("/alerts/{root}/live?v=&w=&o=");
+    let alert_comment = format!("/alerts/{root}/comments");
+
+    // Part 1: none of the fragment, non-page GET, or redirect-only POST handlers prime
+    // `svs_attention` (which `layout_for` populates when the viewer holds `svs:run_read`).
+    for (path, expected) in [
+        ("/admin/monitoring/live", StatusCode::OK),
+        (cli_output.as_str(), StatusCode::OK),
+        ("/alerts/list", StatusCode::OK),
+        ("/analyze/row?index=1", StatusCode::OK),
+        ("/help/svs", StatusCode::SEE_OTHER),
+        ("/svs", StatusCode::SEE_OTHER),
+        ("/events/export?id=1", StatusCode::SEE_OTHER),
+    ] {
+        let response = stack
+            .get(path)
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(response.status(), expected, "GET {path}");
+    }
+    let live_stream = stack.open_stream(&alert_live, &session).await;
+    assert_eq!(live_stream.status(), StatusCode::OK);
+    drop(live_stream);
+
+    let triggered = stack
+        .post("/admin/monitoring/tasks/nrd_refresh/run", &[])
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(triggered.status(), StatusCode::SEE_OTHER);
+
+    // Now create an SVS run needing attention. If any call above had run `layout_for`,
+    // `svs_attention` would still be cached at 0 and `/help` would omit the `(1)` badge.
+    gui_run(&stack, &boss).await;
+    let help = stack
+        .get("/help")
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(help.status(), StatusCode::OK);
+    let help_html = help.text().await.expect("a page");
+    assert!(
+        help_html.contains(
+            r#"<a href="/svs">SVS<span class="count" id="svs-nav-count" title="runs that need attention">(1)</span></a>"#
+        ),
+        "a layout-free handler must not have cached svs_attention=0: {help_html}"
+    );
+
+    // Part 2: rename `service.user_preferences` so any `layout_for` call logs a theme warning,
+    // proving each endpoint individually skips `layout_for`.
+    sqlx::query("ALTER TABLE service.user_preferences RENAME TO user_preferences_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames user_preferences");
+
+    // Control: a full page does run `layout_for` and logs the theme warning.
+    captured.clear();
+    let control = stack
+        .get("/help")
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(control.status(), StatusCode::OK);
+    assert!(
+        captured.text().contains("reading the theme failed"),
+        "expected full page to run layout_for: {}",
+        captured.text()
+    );
+
+    for (path, expected) in [
+        ("/admin/monitoring/live", StatusCode::OK),
+        (cli_output.as_str(), StatusCode::OK),
+        ("/alerts/list", StatusCode::OK),
+        ("/analyze/row?index=1", StatusCode::OK),
+        ("/help/svs", StatusCode::SEE_OTHER),
+        ("/svs", StatusCode::SEE_OTHER),
+        ("/events/export?id=1", StatusCode::SEE_OTHER),
+    ] {
+        captured.clear();
+        let response = stack
+            .get(path)
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(response.status(), expected, "GET {path}");
+        assert!(
+            !captured.text().contains("reading the theme failed"),
+            "GET {path} called layout_for: {}",
+            captured.text()
+        );
+    }
+
+    captured.clear();
+    let live_stream = stack.open_stream(&alert_live, &session).await;
+    assert_eq!(live_stream.status(), StatusCode::OK);
+    drop(live_stream);
+    assert!(
+        !captured.text().contains("reading the theme failed"),
+        "GET {alert_live} called layout_for: {}",
+        captured.text()
+    );
+
+    for (path, form) in [
+        ("/admin/monitoring/tasks/nrd_refresh/run", &[][..]),
+        (alert_comment.as_str(), &[("comment", "noted")][..]),
+    ] {
+        captured.clear();
+        let response = stack
+            .post(path, form)
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "POST {path}");
+        assert!(
+            !captured.text().contains("reading the theme failed"),
+            "POST {path} called layout_for: {}",
+            captured.text()
+        );
+    }
+}
+
+/// Issue #78: when `Places::admit` or `Live::admit` sheds load with 503, the request must not have
+/// run `layout_for`'s theme or permission queries beforehand.
+#[tokio::test]
+async fn fragment_load_shedding_returns_503_before_layout_or_permission_queries() {
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack_from(|service| {
+        Gui::with_limits(
+            service,
+            Transport::Plain,
+            LiveLimits {
+                streams: 0,
+                per_user: 0,
+                ..LiveLimits::default()
+            },
+        )
+        .with_refresh_limits(0, 0)
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let (root, _) = splunk_alert(&stack).await;
+    let session = session_of(&stack, "alice").await;
+
+    // Rename both tables that `layout_for` queries; only `service.sessions` / `service.users`
+    // are needed for `authenticate_request`.
+    sqlx::query("ALTER TABLE service.user_preferences RENAME TO user_preferences_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames user_preferences");
+    sqlx::query("ALTER TABLE service.permissions RENAME TO permissions_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames permissions");
+
+    for path in [
+        "/alerts/list".to_owned(),
+        format!("/alerts/{root}/live?v=&w=&o="),
+    ] {
+        captured.clear();
+        let response = stack
+            .get(&path)
+            .header("cookie", cookie(&session))
+            .header("datastar-request", "true")
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        let logs = captured.text();
+        assert!(
+            !logs.contains("reading the theme failed") && !logs.contains("checking "),
+            "{path} queried layout before shedding load: {logs}"
+        );
+    }
+}
+
+/// Issue #78: a redirect-only POST that falls back to a full page on conflict (`monitoring::run_task`
+/// on 409) still builds the viewer's full layout (theme and navigation links), and `SignedInActor`
+/// enforces the same authentication, Datastar 401, API-key rejection, and CSRF rules as `SignedIn`.
+#[tokio::test]
+async fn signed_in_actor_keeps_auth_checks_and_builds_layout_on_full_page_error() {
+    let stack = detection_stack().await;
+    let alice = user(&stack, "alice").await;
+    for (major, minor) in [
+        ("admin", "read"),
+        ("monitoring", "read"),
+        ("monitoring", "write"),
+        ("signature", "read"),
+    ] {
+        grant_to(&stack, &alice, major, minor).await;
+    }
+    stack
+        .service
+        .set_preference(
+            &alice,
+            &ace_service::PreferenceValue::Theme(ace_service::ThemePreference {
+                mode: Theme::Dark,
+            }),
+        )
+        .await
+        .expect("sets dark theme");
+    let session = session_of(&stack, "alice").await;
+
+    let future = |now: chrono::DateTime<chrono::Utc>| Some(now + chrono::TimeDelta::minutes(30));
+    ace_core::scheduler::ensure(stack.test_db.db(), "nrd_refresh", "*/30 * * * *", &future)
+        .await
+        .expect("ensures nrd_refresh");
+    stack
+        .service
+        .trigger_scheduled_task(&alice, "nrd_refresh")
+        .await
+        .expect("makes nrd_refresh due");
+    let _claimed = ace_core::scheduler::claim(
+        stack.test_db.db(),
+        "nrd_refresh",
+        "node/1",
+        std::time::Duration::from_secs(300),
+        &future,
+    )
+    .await
+    .expect("claim")
+    .expect("claimed");
+
+    // 409 Conflict branch draws MonitoringPage with the viewer's dark theme and nav links.
+    let conflict = stack
+        .post("/admin/monitoring/tasks/nrd_refresh/run", &[])
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    let html = conflict.text().await.expect("a page");
+    assert!(
+        html.contains(r#"data-theme="dark""#)
+            && html.contains(r#"<a href="/signatures">"#)
+            && html.contains("already running"),
+        "{html}"
+    );
+
+    // Unauthenticated browser GET -> 303 to /login?next=...
+    let anon_get = stack
+        .get("/admin/monitoring/live")
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(anon_get.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&anon_get),
+        "/login?next=%2Fadmin%2Fmonitoring%2Flive"
+    );
+
+    // Unauthenticated Datastar GET -> 401 Unauthorized.
+    let anon_datastar = stack
+        .get("/admin/monitoring/live")
+        .header("datastar-request", "true")
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(anon_datastar.status(), StatusCode::UNAUTHORIZED);
+
+    // Unauthenticated POST -> 303 to /login (no next= for non-GET).
+    let anon_post = stack
+        .post("/admin/monitoring/tasks/nrd_refresh/run", &[])
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(anon_post.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&anon_post), "/login");
+
+    // Cross-site POST with a live session cookie -> 403 Forbidden.
+    let cross_site = stack
+        .http
+        .post(format!(
+            "{}/admin/monitoring/tasks/nrd_refresh/run",
+            stack.url
+        ))
+        .header("cookie", cookie(&session))
+        .header("sec-fetch-site", "cross-site")
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+
+    // API key Bearer token opens no GUI fragment endpoint.
+    let key = stack
+        .service
+        .create_api_key(&bootstrap(), "a key", None, &[])
+        .await
+        .expect("a key");
+    let with_key = stack
+        .get("/admin/monitoring/live")
+        .bearer_auth(key.token.expose())
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(with_key.status(), StatusCode::SEE_OTHER);
+}

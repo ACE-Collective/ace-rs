@@ -29,8 +29,8 @@
 
 use ace_service::filters::FilterScreen;
 use ace_service::{
-    ALERT_WRITE, LabelChange, MissingCount, SIGNATURE_DOWNLOAD, SIGNATURE_READ, SVS_ADMIN, Sample,
-    SampleDetail, SampleLabel, SampleQuery, SampleSort, ServiceError, Verdict,
+    ALERT_WRITE, Actor, LabelChange, MissingCount, SIGNATURE_DOWNLOAD, SIGNATURE_READ, SVS_ADMIN,
+    Sample, SampleDetail, SampleLabel, SampleQuery, SampleSort, ServiceError, Verdict,
 };
 use askama::Template;
 use axum::body::Bytes;
@@ -45,7 +45,7 @@ use crate::Gui;
 use crate::actions::encode;
 use crate::list::{one, pairs};
 use crate::remediation::{FilterField, filter_fields, list_request};
-use crate::session::{Failure, SignedIn, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::signatures::size;
 use crate::templates::Layout;
 
@@ -424,10 +424,10 @@ pub struct DeletedPage {
 
 // ---- the gate and the answers every handler shares ----
 
-async fn enter(gui: &Gui, viewer: &SignedIn, parts: &Parts) -> Result<(), Failure> {
+async fn enter(gui: &Gui, actor: &Actor, parts: &Parts) -> Result<(), Failure> {
     crate::session::require(
         gui,
-        &viewer.actor,
+        actor,
         &SIGNATURE_READ,
         "gui:svs_samples",
         "The signatures area needs signature:read. Ask an administrator.",
@@ -457,7 +457,7 @@ pub(crate) async fn samples(
     parts: Parts,
     raw: RawQuery,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let request = match list_request(FilterScreen::SvsSamples, raw.0.as_deref()) {
@@ -533,7 +533,7 @@ pub(crate) async fn sample(
     parts: Parts,
     path: Result<Path<(String, String)>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some((sha256, rule_uuid)) = key_of(path) else {
@@ -582,12 +582,12 @@ fn label_done(change: &LabelChange, done: &'static str) -> &'static str {
 /// `POST /signatures/samples/{sha256}/{rule_uuid}/label`: `verdict` is `tp`, `fp`, or `reset`.
 pub(crate) async fn label(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<(String, String)>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some((sha256, rule_uuid)) = key_of(path) else {
@@ -620,11 +620,11 @@ pub(crate) async fn label(
 /// `POST /signatures/samples/{sha256}/{rule_uuid}/confirm`.
 pub(crate) async fn confirm(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<(String, String)>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some((sha256, rule_uuid)) = key_of(path) else {
@@ -643,12 +643,12 @@ pub(crate) async fn confirm(
 /// `POST /signatures/samples/{sha256}/{rule_uuid}/retire`, with a reason.
 pub(crate) async fn retire(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<(String, String)>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some((sha256, rule_uuid)) = key_of(path) else {
@@ -669,11 +669,11 @@ pub(crate) async fn retire(
 /// `POST /signatures/samples/{sha256}/{rule_uuid}/unretire`.
 pub(crate) async fn unretire(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<(String, String)>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Some((sha256, rule_uuid)) = key_of(path) else {
@@ -750,7 +750,7 @@ pub(crate) async fn confirm_delete(
     parts: Parts,
     sha256: Result<Path<String>, PathRejection>,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Ok(Path(sha256)) = sha256 else {
@@ -777,7 +777,7 @@ pub(crate) async fn delete(
     sha256: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = enter(&gui, &viewer, &parts).await {
+    if let Err(failure) = enter(&gui, &viewer.actor, &parts).await {
         return failure.into_response();
     }
     let Ok(Path(sha256)) = sha256 else {

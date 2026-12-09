@@ -63,7 +63,7 @@ use pulldown_cmark::{
     Alignment, BlockQuoteKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd, html,
 };
 
-use crate::session::{Failure, SignedIn, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::templates::Layout;
 
 /// How long a browser may keep a guide's image: ace3's `IMAGE_MAX_AGE_SECONDS`. An image changes
@@ -572,7 +572,7 @@ pub(crate) async fn index(viewer: SignedIn) -> Response {
 
 /// `GET /help/{set}` and `GET /help/{set}/`: the set's first guide.
 pub(crate) async fn set_home(
-    _viewer: SignedIn,
+    _viewer: SignedInActor,
     parts: Parts,
     set: Result<Path<String>, PathRejection>,
 ) -> Response {
@@ -612,7 +612,7 @@ pub(crate) async fn guide(
 
 /// `GET /help/{set}/images/{file}`: an image of the set.
 pub(crate) async fn image(
-    _viewer: SignedIn,
+    _viewer: SignedInActor,
     parts: Parts,
     path: Result<Path<(String, String)>, PathRejection>,
 ) -> Response {

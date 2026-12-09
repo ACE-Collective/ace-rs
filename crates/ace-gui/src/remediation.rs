@@ -43,7 +43,7 @@ use uuid::Uuid;
 
 use crate::Gui;
 use crate::list::{all, one, pairs};
-use crate::session::{Failure, SignedIn, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::templates::Layout;
 
 /// A page of either list.
@@ -514,7 +514,7 @@ fn back_of(form: &[(String, String)], list: &str, done: &str) -> String {
 /// `POST /remediations/{id}/{cancel,retry,restore,delete}`.
 pub(crate) async fn remediation_write(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     Path((id, what)): Path<(String, String)>,
     body: Bytes,
@@ -704,7 +704,7 @@ pub(crate) async fn targets(
 /// `POST /remediations`: queues a removal or a restore of each ticked target.
 pub(crate) async fn queue(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
@@ -956,7 +956,7 @@ pub(crate) async fn request_form(
 /// `POST /file-collections`: asks the collector for the file, for the alerts listed.
 pub(crate) async fn request(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     body: Bytes,
 ) -> Response {
@@ -1067,7 +1067,7 @@ pub(crate) async fn collection(
 /// `POST /file-collections/{id}/{cancel,retry,delete}`.
 pub(crate) async fn collection_write(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    viewer: SignedInActor,
     parts: Parts,
     Path((id, what)): Path<(String, String)>,
     body: Bytes,
