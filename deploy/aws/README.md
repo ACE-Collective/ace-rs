@@ -1,0 +1,106 @@
+# ace-rs AWS Terraform Module (`deploy/aws`)
+
+Generic Terraform module deploying `ace-rs` on AWS following
+[docs/decisions/0007-aws-deployment.md](../../docs/decisions/0007-aws-deployment.md) (PLAN.md 8.12).
+It contains no site names, account IDs, or vendor-specific settings; a site's private repository
+instantiates it with its own images, overlay S3 paths, secrets, collectors, hunts and alarms.
+
+## Architecture
+
+### Network isolation (two peered VPCs)
+
+- **Main VPC (`vpc_cidr`, default `10.100.0.0/16`):**
+  - **Public subnets:** NAT Gateways (`single_nat_gateway` optional for non-production) and the
+    web/API ALB when `web_alb_internal = false`.
+  - **Private subnets:** `core` ECS Fargate (`ace serve --mode core`), `web` ECS Fargate
+    (`ace serve --mode web`), internal core ALB, Aurora PostgreSQL 18, `scheduler` Lambda,
+    `commands` Lambda, and PrivateLink interface endpoints (`sqs`, `secretsmanager`, `ecr.api`,
+    `ecr.dkr`, `logs`, `sts`, `xray`). No internet route by default.
+  - **Egress subnets:** `lookups`, `scanners` (phishkit), `actions`, `collectors` and `hunts`
+    Lambdas with outbound internet access through NAT Gateways.
+- **Isolated VPC (`isolated_vpc_cidr`, default `10.101.0.0/16`):**
+  - Hosts hostile-file `parsers`, `yara` and `sandbox` Lambdas.
+  - **No IGW, no NAT Gateway, no interface endpoints.**
+  - Peered to the main VPC solely to reach the internal core ALB (`core_alb`).
+  - **S3 Gateway VPC Endpoint** restricted by endpoint policy to ace-rs's own S3 buckets (plus any
+    explicit `isolated_allowed_s3_bucket_arns`).
+  - **Route 53 Resolver DNS Firewall** attached to the isolated VPC (`ALLOW` internal core ALB +
+    S3 endpoints + `isolated_dns_allowlist_domains`; `BLOCK *` with `NXDOMAIN`). Using a peered
+    isolated VPC enforces allowlist-only DNS on hostile-file functions without blocking arbitrary
+    external DNS resolution required by `lookups` and `scanners` (AWS associates DNS Firewall rule
+    groups per VPC, not per subnet).
+
+### Compute, data and least-privilege IAM
+
+- **Aurora PostgreSQL 18:** `aurora-postgresql` (18.x, `rds.force_ssl = 1`), supporting both
+  Serverless v2 (`db.serverless`, default) and Graviton provisioned instances (`db.r8g.*`). Master
+  credentials are managed automatically by Aurora in Secrets Manager; only `core`, `web`,
+  `scheduler`, `collectors` and `hunts` can reach TCP 5432.
+- **S3 buckets:** encrypted, public-access-blocked, TLS-only `files` bucket (content-addressed
+  bytes and compiled YARA rulesets) and versioned `config` bucket (`overlay.yaml`,
+  `observable_types.yaml`, `settings_file`s, signatures data).
+- **ECR repositories:** `ace`, `parsers`, `sandbox`, `lookups`, `scanners` (plus
+  `extra_ecr_repositories`), scan-on-push and lifecycle policies.
+- **SQS queues + per-queue DLQs:** standard queues with `ReportBatchItemFailures` event source
+  mappings (`maximum_batching_window_in_seconds = 0`, `scaling_config.maximum_concurrency`) for
+  `parsers`, `yara`, `sandbox`, `lookups`, `scanners`, `actions`, `commands` and any
+  `sqs_triggered` site collectors.
+- **Least-privilege IAM:**
+  - `parsers` and `sandbox` hold no `ACE_RS_POOL_TOKEN`, no Secrets Manager permissions, no S3 IAM
+    permissions (presigned URLs only, unless `parsers_s3_config_read = true`) and no Aurora network
+    path.
+  - `yara` adds read-only `s3:GetObject` scoped strictly to `ruleset_s3_key`.
+  - Every other function, collector and hunt gets its own role scoped to its own log group, its own
+    Secrets Manager secrets and its own SQS queue or EventBridge trigger.
+- **Observability:** 30-day `STANDARD` CloudWatch log groups, JSON logging, optional Kinesis Data
+  Firehose subscription filters (`log_firehose_destination_arn`), optional X-Ray tracing, and
+  CloudWatch alarms for Lambda `Errors`, Lambda `Throttles` and SQS DLQ depth.
+
+## Populating Secrets Manager secrets
+
+The module creates empty Secrets Manager secret shells so no credentials ever enter Terraform state.
+Before starting tasks/Lambdas, populate each secret out of band:
+
+- `<name_prefix>/db/<component>`: PostgreSQL URL (`postgres://user:pass@<aurora_endpoint>:5432/<db>?sslmode=require`)
+  or JSON (`{"host":"...","port":5432,"username":"...","password":"...","dbname":"ace_rs","sslmode":"require"}`)
+  for each scoped role (`core`, `web`, `scheduler`, `collector-*`, `hunt-*`).
+- `<name_prefix>/task-token-key`: 64 lowercase hex characters (32 random bytes) for
+  `ACE_RS_TASK_TOKEN_KEY`.
+- `<name_prefix>/admin-token`: random bearer token for `ACE_RS_ADMIN_TOKEN`.
+- `<name_prefix>/encryption-key`: 64 lowercase hex characters for `ACE_RS_ENCRYPTION_KEY` (when
+  `enable_encryption_key_secret = true`).
+- `<name_prefix>/pool-token/<pool>`: random bearer tokens for `parsers`, `sandbox`, `lookups`,
+  `scanners`.
+
+## Example site instantiation
+
+```hcl
+module "ace_rs" {
+  source = "git::https://github.com/ACE-Collective/ace-rs.git//deploy/aws?ref=<tag-or-commit>"
+
+  name_prefix        = "ace-rs-staging"
+  vpc_cidr           = "10.100.0.0/16"
+  isolated_vpc_cidr  = "10.101.0.0/16"
+  single_nat_gateway = true
+
+  observable_types_s3_key = "observable_types.yaml"
+  signatures_s3_prefix    = "signatures"
+
+  collectors = {
+    email = {
+      sqs_triggered = true
+      secret_arns   = []
+    }
+  }
+
+  hunts = {
+    default = {
+      schedule_expression = "rate(1 minute)"
+      hunter_s3_key       = "hunter.json"
+      secret_arns         = []
+    }
+  }
+
+  alarm_sns_topic_arns = []
+}
+```

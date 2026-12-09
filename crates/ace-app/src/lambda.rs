@@ -57,6 +57,11 @@ pub const RULESET_S3_VAR: &str = "ACE_RS_RULESET_S3";
 /// `/tmp`, or `/tmp/ace-rs-task-tmp` for YARA so cached rulesets survive warm reuse).
 pub const TASK_TMP_DIR_VAR: &str = "ACE_RS_TASK_TMP_DIR";
 
+/// Optional secret reference (`aws-secret:<name>`, `file:<path>`, `env:<VAR>`) resolving the
+/// pool's lease API bearer token at cold start without storing a plaintext secret in Lambda
+/// environment variables (PLAN.md 8.12). Falls back to `ACE_RS_POOL_TOKEN` when unset.
+pub const POOL_TOKEN_SECRET_VAR: &str = "ACE_RS_POOL_TOKEN_SECRET";
+
 /// Optional number of concurrent Lambda runtime loops inside one container (defaults to 1,
 /// matching AWS Lambda's single-invocation microVM; set higher in local Compose so `parsers` and
 /// `sandbox` process parallel batches cleanly with isolated per-worker scratch directories).
@@ -91,6 +96,34 @@ pub fn is_lambda_env() -> bool {
         .is_some_and(|v| !v.trim().is_empty())
 }
 
+/// Resolves the Lambda pool bearer token from `ACE_RS_POOL_TOKEN_SECRET` (`aws-secret:`, `file:`,
+/// or `env:` via [`ace_pool::secrets::resolve_source`]) or `ACE_RS_POOL_TOKEN`.
+fn resolve_pool_token(
+    allow_empty_token: bool,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    let token = if let Some(raw_source) = env(POOL_TOKEN_SECRET_VAR)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    {
+        let source = ace_sdk::SecretSource::try_from(raw_source)
+            .map_err(|e| format!("{POOL_TOKEN_SECRET_VAR}: {e}"))?;
+        ace_pool::secrets::resolve_source(&source, env)
+            .map_err(|e| format!("{POOL_TOKEN_SECRET_VAR}: {e:#}"))?
+            .expose()
+            .trim()
+            .to_owned()
+    } else {
+        env("ACE_RS_POOL_TOKEN").unwrap_or_default()
+    };
+    if !allow_empty_token && token.trim().is_empty() {
+        return Err(format!(
+            "neither {POOL_TOKEN_SECRET_VAR} nor ACE_RS_POOL_TOKEN is set"
+        ));
+    }
+    Ok(token)
+}
+
 /// Builds a `LeaseClient` for Lambda, optionally allowing an empty `ACE_RS_POOL_TOKEN` (for parser
 /// and sandbox Lambdas whose SQS messages carry per-task `report_token`s, PLAN.md 8.7).
 fn lambda_client(allow_empty_token: bool) -> Result<LeaseClient, String> {
@@ -98,10 +131,7 @@ fn lambda_client(allow_empty_token: bool) -> Result<LeaseClient, String> {
         .ok()
         .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| "ACE_RS_API_URL isn't set".to_owned())?;
-    let token = std::env::var("ACE_RS_POOL_TOKEN").ok().unwrap_or_default();
-    if !allow_empty_token && token.trim().is_empty() {
-        return Err("ACE_RS_POOL_TOKEN isn't set".to_owned());
-    }
+    let token = resolve_pool_token(allow_empty_token, &|k| std::env::var(k).ok())?;
     LeaseClient::new(&base, &token, &pools::worker_name()).map_err(|e| e.to_string())
 }
 
@@ -1856,5 +1886,34 @@ mod tests {
         assert!(notified.contains("mod_expired"), "{notified:?}");
         assert!(notified.contains("mod_soon"), "{notified:?}");
         assert!(notified.contains(&spec.pool_entry()), "{notified:?}");
+    }
+
+    #[test]
+    fn pool_token_resolves_from_secret_source_or_env() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let token_file = dir.path().join("token");
+        std::fs::write(&token_file, "secret-pool-token\n").expect("write token");
+        let file_ref = format!("file:{}", token_file.display());
+
+        let from_secret = resolve_pool_token(false, &|k| match k {
+            POOL_TOKEN_SECRET_VAR => Some(file_ref.clone()),
+            "ACE_RS_POOL_TOKEN" => Some("fallback-ignored".to_owned()),
+            _ => None,
+        })
+        .expect("secret source");
+        assert_eq!(from_secret, "secret-pool-token");
+
+        let from_env = resolve_pool_token(false, &|k| match k {
+            "ACE_RS_POOL_TOKEN" => Some("plain-token".to_owned()),
+            _ => None,
+        })
+        .expect("plain env");
+        assert_eq!(from_env, "plain-token");
+
+        assert_eq!(
+            resolve_pool_token(true, &|_| None).expect("empty allowed"),
+            ""
+        );
+        assert!(resolve_pool_token(false, &|_| None).is_err());
     }
 }

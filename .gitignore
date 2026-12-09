@@ -26,3 +26,7 @@ AGENTS.local.md
 
 # Python bytecode the tools/ scripts and tests/e2e/run leave beside themselves
 __pycache__/
+
+# Local Terraform init artifacts inside the reusable deploy/aws module
+/deploy/aws/.terraform/
+/deploy/aws/.terraform.lock.hcl
