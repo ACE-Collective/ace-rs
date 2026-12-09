@@ -62239,3 +62239,111 @@ async fn alert_counts_matches_alert_list_and_isolates_failures_and_permissions()
         "counting 5 filters must check permissions the same number of times as counting 1"
     );
 }
+
+/// Regression test for R1-1: tightening `statement_timeout` inside one filter's savepoint must
+/// not leak that timeout onto the outer transaction (`remediation:read` runs before the loop at
+/// the outer 10s timeout, and the read-only savepoint rolls back on `Ok` to revert `SET LOCAL`).
+#[tokio::test(flavor = "current_thread")]
+async fn alert_counts_tightened_savepoint_does_not_leak_timeout_to_outer_tx() {
+    use chrono_tz::Tz;
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let svc = service(&db);
+    let actor = admin(&db).await;
+    let _ = list_fixtures(&db).await;
+
+    // Wrap `service.permissions` so any permission check that runs under a tightened timeout
+    // (neither the pool's default '1min'/'0' before SET_LIST_TIMEOUT nor '10s' on the outer tx)
+    // fails with 57014.
+    sqlx::query(
+        r#"CREATE FUNCTION service.assert_no_leaked_timeout() RETURNS boolean LANGUAGE plpgsql AS $$
+           DECLARE
+               t text := current_setting('statement_timeout');
+           BEGIN
+               IF t NOT IN ('0', '1min', '10s') THEN
+                   RAISE EXCEPTION 'leaked statement_timeout on outer tx: %', t
+                       USING ERRCODE = '57014';
+               END IF;
+               RETURN true;
+           END;
+           $$"#,
+    )
+    .execute(db.pool())
+    .await
+    .expect("creates timeout assertion function");
+    sqlx::query("ALTER TABLE service.permissions RENAME TO permissions_base")
+        .execute(db.pool())
+        .await
+        .expect("renames permissions");
+    sqlx::query(
+        "CREATE VIEW service.permissions AS
+         SELECT * FROM service.permissions_base WHERE service.assert_no_leaked_timeout()",
+    )
+    .execute(db.pool())
+    .await
+    .expect("creates permissions view");
+
+    // First filter tightens its savepoint (5s <= 9s); the following Remediation filter must not
+    // see that tightened timeout during its `remediation:read` permission check.
+    let f_open = vec![text("Disposition", false, &["OPEN"])];
+    let f_rem = vec![FilterEntry::new(
+        "Remediation",
+        false,
+        vec![FilterValue::Pair("Any".to_owned(), "none".to_owned())],
+    )];
+    let results = svc
+        .alert_counts_with_budget(&actor, &[&f_open, &f_rem], Tz::UTC, Duration::from_secs(5))
+        .await
+        .expect("tightened savepoint must not leak timeout to outer permission check");
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].as_ref().ok().copied(), Some(2));
+    assert!(results[1].is_ok(), "{:?}", results[1]);
+
+    // Also prove `sp.rollback()` reverts `SET LOCAL statement_timeout` on `Ok` even with a full
+    // 10s budget (where the next filter does not tighten `statement_timeout` itself): filter 1
+    // sets a local timeout inside its savepoint, and filter 2 asserts `statement_timeout` is back
+    // to '10s'.
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION analysis.remediation_matches(sources text[], states text[])
+           RETURNS TABLE (root_id uuid, matched boolean)
+           LANGUAGE plpgsql VOLATILE STRICT AS $$
+           BEGIN
+               IF sources = ARRAY['probe_set'] THEN
+                   PERFORM set_config('statement_timeout', '7777ms', true);
+               ELSIF sources = ARRAY['probe_check'] THEN
+                   IF current_setting('statement_timeout') <> '10s' THEN
+                       RAISE EXCEPTION 'savepoint statement_timeout leaked to next filter: %',
+                           current_setting('statement_timeout');
+                   END IF;
+               END IF;
+               RETURN;
+           END;
+           $$"#,
+    )
+    .execute(db.pool())
+    .await
+    .expect("overrides remediation_matches");
+    let f_probe_set = vec![FilterEntry::new(
+        "Remediation",
+        false,
+        vec![FilterValue::Pair(
+            "probe_set".to_owned(),
+            "remediated".to_owned(),
+        )],
+    )];
+    let f_probe_check = vec![FilterEntry::new(
+        "Remediation",
+        false,
+        vec![FilterValue::Pair(
+            "probe_check".to_owned(),
+            "remediated".to_owned(),
+        )],
+    )];
+    let probe_results = svc
+        .alert_counts(&actor, &[&f_probe_set, &f_probe_check], Tz::UTC)
+        .await
+        .expect("savepoint rollback must revert SET LOCAL statement_timeout on Ok");
+    assert_eq!(probe_results.len(), 2);
+    assert_eq!(probe_results[0].as_ref().ok().copied(), Some(0));
+    assert_eq!(probe_results[1].as_ref().ok().copied(), Some(0));
+}

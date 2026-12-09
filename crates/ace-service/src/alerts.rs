@@ -958,50 +958,48 @@ impl Service {
                     }
                     sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
                     let now = Utc::now();
+                    let resolved: Vec<Result<AlertFilterParams, ServiceError>> = filters
+                        .iter()
+                        .map(|entries| AlertFilterParams::resolve(entries, now, tz))
+                        .collect();
+                    // Check `remediation:read` once before opening any savepoint, while the outer
+                    // transaction still has `SET_LIST_TIMEOUT` (10s).
+                    let remediation_allowed = if resolved
+                        .iter()
+                        .any(|entry| matches!(entry, Ok(params) if params.uses_remediation()))
+                    {
+                        match crate::gate::require(
+                            tx.conn(),
+                            actor,
+                            &REMEDIATION_READ,
+                            "alert_counts",
+                        )
+                        .await
+                        {
+                            Ok(()) => true,
+                            Err(ServiceError::PermissionDenied { .. }) => false,
+                            Err(err) => return Err(err),
+                        }
+                    } else {
+                        true
+                    };
                     let deadline = Instant::now() + budget;
                     let tighten_below = LIST_TIMEOUT_DURATION.saturating_sub(Duration::from_secs(1));
-                    let mut remediation_allowed: Option<bool> = None;
                     let mut out = Vec::with_capacity(filters.len());
-                    for entries in filters {
-                        let params = match AlertFilterParams::resolve(entries, now, tz) {
+                    for entry in resolved {
+                        let params = match entry {
                             Ok(params) => params,
                             Err(err) => {
                                 out.push(Err(err));
                                 continue;
                             }
                         };
-                        if params.uses_remediation() {
-                            let allowed = match remediation_allowed {
-                                Some(allowed) => allowed,
-                                None => {
-                                    match crate::gate::require(
-                                        tx.conn(),
-                                        actor,
-                                        &REMEDIATION_READ,
-                                        "alert_counts",
-                                    )
-                                    .await
-                                    {
-                                        Ok(()) => {
-                                            remediation_allowed = Some(true);
-                                            true
-                                        }
-                                        Err(err @ ServiceError::PermissionDenied { .. }) => {
-                                            remediation_allowed = Some(false);
-                                            out.push(Err(err));
-                                            continue;
-                                        }
-                                        Err(err) => return Err(err),
-                                    }
-                                }
-                            };
-                            if !allowed {
-                                out.push(Err(ServiceError::PermissionDenied {
-                                    actor: actor.to_string(),
-                                    permission: REMEDIATION_READ.clone(),
-                                }));
-                                continue;
-                            }
+                        if params.uses_remediation() && !remediation_allowed {
+                            out.push(Err(ServiceError::PermissionDenied {
+                                actor: actor.to_string(),
+                                permission: REMEDIATION_READ.clone(),
+                            }));
+                            continue;
                         }
                         let remaining = deadline.saturating_duration_since(Instant::now());
                         if remaining.is_zero() {
@@ -1225,13 +1223,15 @@ impl Service {
                             Ok::<i64, ServiceError>(total)
                         }
                         .await;
+                        // Roll back the read-only savepoint on both `Ok` and `Err` so PostgreSQL
+                        // reverts any `SET LOCAL statement_timeout` tightened inside `sp` back to
+                        // the outer transaction's 10s instead of promoting it via RELEASE SAVEPOINT.
+                        sp.rollback().await?;
                         match count {
                             Ok(total) => {
-                                sp.commit().await?;
                                 out.push(Ok(total));
                             }
                             Err(err) => {
-                                sp.rollback().await?;
                                 if matches!(
                                     err,
                                     ServiceError::FilterRefused(_)
