@@ -395,20 +395,46 @@ pub struct AlertObservable {
     pub detections: Vec<AlertDetection>,
 }
 
+/// What the alert view calls an observable's type, as ace3's `Observable.display_type`: the label a
+/// module gave it, else its type's default label, either followed by the type's name in parentheses,
+/// else the type's name alone. So the Splunk module's `src_ip` reads `Source IP (ip)`.
+fn observable_display_label(kind: &str, display_type: Option<&str>) -> String {
+    let default = kind
+        .parse::<ace_results::ObservableKind>()
+        .ok()
+        .and_then(|kind| kind.default_display_type());
+    match display_type.or(default) {
+        Some(label) => format!("{label} ({kind})"),
+        None => kind.to_owned(),
+    }
+}
+
 impl AlertObservable {
     /// What the alert view calls its type, as ace3's `Observable.display_type`: the label a module gave
     /// it, else its type's default label, either followed by the type's name in parentheses, else the
     /// type's name alone. So the Splunk module's `src_ip` reads `Source IP (ip)`.
     pub fn display_label(&self) -> String {
-        let default = self
-            .kind
-            .parse::<ace_results::ObservableKind>()
-            .ok()
-            .and_then(|kind| kind.default_display_type());
-        match self.display_type.as_deref().or(default) {
-            Some(label) => format!("{label} ({})", self.kind),
-            None => self.kind.clone(),
-        }
+        observable_display_label(&self.kind, self.display_type.as_deref())
+    }
+}
+
+/// One observable of an alert and its alert's title, without the observable's files, results,
+/// relationships or detections (`Service::alert_observable`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertObservableSummary {
+    pub alert_title: String,
+    pub id: i64,
+    pub kind: String,
+    pub value: String,
+    pub directives: Vec<String>,
+    /// The label a module gave it in place of its type's name, such as `Source IP`, or None.
+    pub display_type: Option<String>,
+}
+
+impl AlertObservableSummary {
+    /// What the alert view calls its type, as [`AlertObservable::display_label`].
+    pub fn display_label(&self) -> String {
+        observable_display_label(&self.kind, self.display_type.as_deref())
     }
 }
 
@@ -1219,6 +1245,46 @@ pub struct FileHead {
 }
 
 impl Service {
+    /// One observable of an alert and the alert's title, without loading the rest of the alert's
+    /// tree, for pages that act on a single observable. It needs `alert:read`, writes no audit row,
+    /// and returns `NotFound` when the root isn't an alert or doesn't hold the observable.
+    pub async fn alert_observable(
+        &self,
+        actor: &crate::Actor,
+        id: Uuid,
+        observable: i64,
+    ) -> Result<AlertObservableSummary, ServiceError> {
+        self.gate
+            .read(actor, "alert_observable", &ALERT_READ, &|tx| {
+                Box::pin(async move {
+                    let row = sqlx::query!(
+                        r#"SELECT r.description, o.id, o.type, o.value, o.directives, o.display_type
+                           FROM analysis.observables o
+                           JOIN analysis.roots r ON r.id = o.root_id
+                           WHERE o.root_id = $1 AND o.id = $2 AND r.alerted_at IS NOT NULL"#,
+                        id,
+                        observable,
+                    )
+                    .fetch_optional(tx.conn())
+                    .await?;
+                    let Some(row) = row else {
+                        return Err(ServiceError::NotFound(format!(
+                            "no observable {observable} in alert {id}"
+                        )));
+                    };
+                    Ok(AlertObservableSummary {
+                        alert_title: row.description,
+                        id: row.id,
+                        kind: row.r#type,
+                        value: row.value,
+                        directives: row.directives,
+                        display_type: row.display_type,
+                    })
+                })
+            })
+            .await
+    }
+
     /// The first `max` bytes of a file observable of an alert, from the node's bucket, for a page that
     /// shows a file's text inline, such as an email's body in its alert's summary (PLAN.md decision 55).
     /// It needs `alert:read`, as the page does, and writes no audit row: it's the page's read, as ace3's

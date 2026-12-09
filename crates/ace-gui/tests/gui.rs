@@ -4668,6 +4668,187 @@ async fn add_comment_comments_on_the_observable() {
     assert_eq!(stack.audit_count().await, audits + 1);
 }
 
+/// Comment and directive forms read one observable directly rather than loading the whole alert
+/// tree: an observable past `MAX_TREE_OBSERVABLES` is still found with its alert title, display
+/// type and directives, a non-alert root stays 404, and a viewer without `alert:read` gets 403.
+#[tokio::test]
+async fn comment_and_directive_pages_read_one_observable_past_tree_limit() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let Actor::User { id: alice_id, .. } = &alice else {
+        panic!("a user")
+    };
+    stack
+        .service
+        .grant(
+            &bootstrap(),
+            &Holder::User(*alice_id),
+            &PermissionPattern::new("observable", "write").expect("a pattern"),
+            Effect::Allow,
+        )
+        .await
+        .expect("granted");
+    let _bob = user(&stack, "bob").await;
+    let alice_session = session_of(&stack, "alice").await;
+    let bob_session = session_of(&stack, "bob").await;
+
+    let db = stack.test_db.db();
+    let alert_root = ace_core::tree::NewRoot {
+        description: "Oversized <alert>".to_owned(),
+        ..ace_core::tree::NewRoot::new("correlation")
+    };
+    let non_alert_root = ace_core::tree::NewRoot {
+        description: "Not an alert".to_owned(),
+        ..ace_core::tree::NewRoot::new("correlation")
+    };
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::tree::create_root(&mut tx, &alert_root)
+        .await
+        .expect("creates alert root");
+    ace_core::tree::create_root(&mut tx, &non_alert_root)
+        .await
+        .expect("creates non-alert root");
+    let non_alert_obs = ace_core::tree::upsert_observable(
+        &mut tx,
+        non_alert_root.id,
+        &ace_results::NewObservable::new(
+            ace_results::ObservableKind::Fqdn,
+            "unalerted.example.com",
+        ),
+    )
+    .await
+    .expect("adds non-alert observable")
+    .id;
+    tx.commit().await.expect("commits");
+
+    sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+        .bind(alert_root.id)
+        .execute(db.pool())
+        .await
+        .expect("marks alerted");
+    sqlx::query(
+        "INSERT INTO analysis.observables (root_id, type, value)
+         SELECT $1, 'fqdn', 'o' || g || '.example.com'
+         FROM generate_series(1, $2) AS g",
+    )
+    .bind(alert_root.id)
+    .bind(ace_service::MAX_TREE_OBSERVABLES)
+    .execute(db.pool())
+    .await
+    .expect("inserts filler observables");
+    let tail_id: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, display_type, directives)
+         VALUES ($1, 'ipv4', '198.51.100.7', 'Source IP', ARRAY['crawl'])
+         RETURNING id",
+    )
+    .bind(alert_root.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("inserts tail observable");
+
+    let comment_path = format!("/alerts/{}/observables/{tail_id}/comment", alert_root.id);
+    let directive_path = format!("/alerts/{}/observables/{tail_id}/directives", alert_root.id);
+
+    let comment_form = stack
+        .get(&comment_path)
+        .header("cookie", cookie(&alice_session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(comment_form.status(), StatusCode::OK);
+    let comment_html = comment_form.text().await.expect("a page");
+    contains_all(
+        &comment_html,
+        &[
+            "<h1>Oversized &#60;alert&#62;</h1>",
+            r#"<b class="type">Source IP (ipv4)</b> : <span class="value">198.51.100.7</span>"#,
+        ],
+    );
+
+    let directive_form = stack
+        .get(&directive_path)
+        .header("cookie", cookie(&alice_session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(directive_form.status(), StatusCode::OK);
+    let directive_html = directive_form.text().await.expect("a page");
+    contains_all(
+        &directive_html,
+        &[
+            "<h1>Oversized &#60;alert&#62;</h1>",
+            r#"<b class="type">Source IP (ipv4)</b> : <span class="value">198.51.100.7</span>"#,
+            r#"value="crawl" checked disabled> <code>crawl</code>"#,
+        ],
+    );
+
+    let audits = stack.audit_count().await;
+    let posted = stack
+        .post(&comment_path, &[("comment", "tail observable comment")])
+        .header("cookie", cookie(&alice_session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(posted.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&posted),
+        format!("/alerts/{}?tree=full#o{tail_id}", alert_root.id)
+    );
+    assert_eq!(stack.audit_count().await, audits + 1);
+
+    // Non-alert roots must return 404 even to a viewer with alert:read and observable:write.
+    let non_alert_comment = format!(
+        "/alerts/{}/observables/{}/comment",
+        non_alert_root.id, non_alert_obs.0
+    );
+    let non_alert_directive = format!(
+        "/alerts/{}/observables/{}/directives",
+        non_alert_root.id, non_alert_obs.0
+    );
+    for path in [&non_alert_comment, &non_alert_directive] {
+        let response = stack
+            .get(path)
+            .header("cookie", cookie(&alice_session))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "GET {path}");
+    }
+    let response = stack
+        .post(&non_alert_comment, &[("comment", "should not work")])
+        .header("cookie", cookie(&alice_session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // A viewer without alert:read gets 403 on both alerts and non-alert roots.
+    for path in [
+        &comment_path,
+        &directive_path,
+        &non_alert_comment,
+        &non_alert_directive,
+    ] {
+        let response = stack
+            .get(path)
+            .header("cookie", cookie(&bob_session))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "GET {path}");
+    }
+    for path in [&comment_path, &non_alert_comment] {
+        let response = stack
+            .post(path, &[("comment", "forbidden")])
+            .header("cookie", cookie(&bob_session))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "POST {path}");
+    }
+}
+
 /// A site's directive, such as `locate_file` (PLAN.md decision 31).
 const LOCATE_FILE: ace_service::Directive = ace_service::Directive::new(
     "locate_file",
@@ -4867,7 +5048,7 @@ fn the_directive_form_names_what_it_does_not_offer() {
     let mut observable = tree.observables[0].clone();
     observable.directives = vec!["crawl".to_owned(), "original_email".to_owned()];
     let only = ace_service::DirectiveList::builtin();
-    let (choices, others) = ace_gui::actions::directive_choices(&only, &observable);
+    let (choices, others) = ace_gui::actions::directive_choices(&only, &observable.directives);
     assert_eq!(others, ["original_email"]);
     assert_eq!(choices.iter().filter(|c| c.set).count(), 1);
     let page = |choices: Vec<ace_gui::actions::DirectiveChoice>| {

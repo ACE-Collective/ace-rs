@@ -38,7 +38,7 @@
 //! page says it wasn't offered (escaped, as every value is); one the observable has already stays
 //! ticked and disabled.
 
-use ace_service::{Actor, AlertObservable};
+use ace_service::{Actor, AlertObservable, AlertObservableSummary};
 use askama::Template;
 use axum::Form;
 use axum::extract::rejection::FormRejection;
@@ -257,29 +257,23 @@ pub struct CommentPage {
     pub value: String,
 }
 
-/// The alert and the observable of a comment's path, read under `alert:read`.
+/// The alert and the observable of a comment or directive path, read under `alert:read`.
 async fn comment_target(
     gui: &Gui,
     actor: &Actor,
     parts: &Parts,
     raw: &str,
     observable: &str,
-) -> Result<(Uuid, String, AlertObservable), Failure> {
+) -> Result<(Uuid, AlertObservableSummary), Failure> {
     let missing = || Failure::new(StatusCode::NOT_FOUND, "There's no such observable.", parts);
     let id: Uuid = raw.parse().map_err(|_| missing())?;
     let observable: i64 = observable.parse().map_err(|_| missing())?;
-    let tree = gui
+    let found = gui
         .service
-        .alert_tree(actor, id)
+        .alert_observable(actor, id, observable)
         .await
         .map_err(|error| Failure::from_service(error, parts))?;
-    let title = tree.alert.summary.title.clone();
-    let found = tree
-        .observables
-        .into_iter()
-        .find(|o| o.id == observable)
-        .ok_or_else(missing)?;
-    Ok((id, title, found))
+    Ok((id, found))
 }
 
 /// The largest comment form: `ace_service::MAX_COMMENT_CHARS` characters of up to 4 bytes, each byte
@@ -293,17 +287,18 @@ pub(crate) async fn comment_page(
     parts: Parts,
     Path((raw, observable)): Path<(String, String)>,
 ) -> Response {
-    let (alert_id, alert_title, observable) =
+    let (alert_id, observable) =
         match comment_target(&gui, &viewer.actor, &parts, &raw, &observable).await {
             Ok(target) => target,
             Err(failure) => return failure.into_response(),
         };
+    let label = observable.display_label();
     render(&CommentPage {
         layout: viewer.layout,
         alert_id,
-        alert_title,
+        alert_title: observable.alert_title,
         observable_id: observable.id,
-        label: observable.display_label(),
+        label,
         value: observable.value,
     })
 }
@@ -327,7 +322,7 @@ pub(crate) async fn add_comment(
         return Failure::new(StatusCode::BAD_REQUEST, "The form wasn't complete.", &parts)
             .into_response();
     };
-    let (alert_id, _, observable) =
+    let (alert_id, observable) =
         match comment_target(&gui, &viewer.actor, &parts, &raw, &observable).await {
             Ok(target) => target,
             Err(failure) => return failure.into_response(),
@@ -390,22 +385,21 @@ impl DirectivePage {
     }
 }
 
-/// The page for an observable, from the binary's list.
+/// The page for an observable's current directives, from the binary's list.
 pub fn directive_choices(
     directives: &ace_service::DirectiveList,
-    observable: &AlertObservable,
+    current: &[String],
 ) -> (Vec<DirectiveChoice>, Vec<String>) {
     let choices = directives
         .iter()
         .map(|directive| DirectiveChoice {
             name: directive.name,
             description: directive.description,
-            set: observable.directives.iter().any(|d| d == directive.name),
+            set: current.iter().any(|d| d == directive.name),
             ticked: false,
         })
         .collect();
-    let others = observable
-        .directives
+    let others = current
         .iter()
         .filter(|d| !directives.contains(d))
         .cloned()
@@ -446,23 +440,24 @@ pub(crate) async fn directive_page(
     parts: Parts,
     Path((raw, observable)): Path<(String, String)>,
 ) -> Response {
-    let (alert_id, alert_title, observable) =
+    let (alert_id, observable) =
         match comment_target(&gui, &viewer.actor, &parts, &raw, &observable).await {
             Ok(target) => target,
             Err(failure) => return failure.into_response(),
         };
-    let (mut choices, others) = directive_choices(gui.service.directives(), &observable);
+    let (mut choices, others) = directive_choices(gui.service.directives(), &observable.directives);
     let asked = crate::list::all(
         &crate::list::pairs(parts.uri.query().unwrap_or_default().as_bytes()),
         "directive",
     );
     let refused = tick(&mut choices, &asked);
+    let label = observable.display_label();
     render(&DirectivePage {
         layout: viewer.layout,
         alert_id,
-        alert_title,
+        alert_title: observable.alert_title,
         observable_id: observable.id,
-        label: observable.display_label(),
+        label,
         value: observable.value,
         choices,
         others,
