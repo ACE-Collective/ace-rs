@@ -2371,3 +2371,223 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
         "concluding write must update persisted coverage once"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn try_hit_defers_locked_email_delivery_and_land_kept_persists_coverage() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let cat = catalog();
+    let delivery = "<msg-try-hit@example.com>|frank@example.com";
+    let fqdn = "cached-mail.example";
+
+    let component = ace_sdk::Component {
+        cache_ttl: Some(Duration::from_secs(600)),
+        ..ace_sdk::Component::of(ace_sdk::Manifest::lookup::<crate::common::stubs::Cached>())
+    };
+    let modes = ace_core::modes::Modes::ace3().with_mode(ace_core::modes::AnalysisMode {
+        name: "cached_email".to_owned(),
+        module_groups: Vec::new(),
+        enabled_modules: vec!["test_cached".to_owned()],
+        disabled_modules: Vec::new(),
+    });
+    let orchestrator = ace_core::orchestrator::Orchestrator::new(
+        ace_core::eligibility::Catalog::of(vec![component.clone()]),
+        modes,
+    );
+
+    // Seed the analysis cache with a kept result that emits `delivery`.
+    let mut kept_env =
+        ace_results::ResultEnvelope::new(ace_results::types::sandbox::QrCodeAnalysis::default());
+    kept_env
+        .observables
+        .push(NewObservable::new(ObservableKind::EmailDelivery, delivery));
+    let kept_raw = kept_env.to_raw().expect("encodes kept result");
+    {
+        let mut tx = db.begin().await.expect("begins cache seed");
+        let extended = ace_core::cache::extended(&mut tx, &component, fqdn, None)
+            .await
+            .expect("reads extended")
+            .expect("extended available");
+        let key = ace_core::cache::key(&component, "fqdn", fqdn, &extended).expect("cache key");
+        ace_core::cache::keep(
+            &mut tx,
+            &ace_core::cache::Keep {
+                key,
+                module: &component.key,
+                observable_type: "fqdn",
+                observable_value: fqdn,
+                result: &kept_raw,
+                file_paths: Vec::new(),
+                ttl: Duration::from_secs(600),
+            },
+        )
+        .await
+        .expect("keeps result");
+        tx.commit().await.expect("commits cache seed");
+    }
+
+    // Create an alerted root whose only observable is `fqdn`.
+    let root = NewRoot::new("cached_email");
+    {
+        let mut tx = db.begin().await.expect("begins root");
+        tree::create_root(&mut tx, &root)
+            .await
+            .expect("creates root");
+        sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+            .bind(root.id)
+            .execute(tx.conn())
+            .await
+            .expect("alerts root");
+        tree::upsert_observable(
+            &mut tx,
+            root.id,
+            &NewObservable::new(ObservableKind::Fqdn, fqdn),
+        )
+        .await
+        .expect("upserts fqdn");
+        tx.commit().await.expect("commits root");
+    }
+
+    // Hold the level-1 exclusive delivery lock via a real uncommitted remediation transaction.
+    let mut tx_rem = db.begin().await.expect("begins tx_rem");
+    let requester = json!({"kind": "internal", "id": "test"});
+    queue_remediation(
+        &mut tx_rem,
+        &cat,
+        &NewRemediation {
+            handler: "email_remediator",
+            observable_type: "email_delivery",
+            observable_value: delivery,
+            action: RemediationAction::Remove,
+            restore_key: None,
+            requested_by: &requester,
+            user: None,
+        },
+    )
+    .await
+    .expect("queues remediation under exclusive delivery lock");
+
+    // Start the root while `tx_rem` holds the exclusive delivery lock: `try_hit` must log INFO
+    // and fall back to queueing the task instead of blocking or landing stale coverage.
+    let logs = ace_testkit::LogCapture::all_threads();
+    let start_db = db.clone();
+    let start_orch = orchestrator.clone();
+    let start_root = root.id;
+    let start_handle = tokio::spawn(async move {
+        let mut tx = start_db.begin().await.expect("begins start");
+        start_orch.start(&mut tx, start_root).await.expect("starts");
+        tx.commit().await.expect("commits start");
+    });
+    // hang guard: try_hit uses non-blocking try_lock and commits immediately
+    tokio::time::timeout(Duration::from_secs(10), start_handle)
+        .await
+        .expect("try_hit did not block on exclusive delivery lock")
+        .expect("join start");
+
+    let task_states: Vec<(String, String)> = sqlx::query_as(
+        "SELECT module, state::text FROM queue.tasks WHERE root_id = $1 ORDER BY id",
+    )
+    .bind(root.id)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads tasks");
+    assert_eq!(
+        task_states,
+        vec![("test_cached".to_owned(), "queued".to_owned())],
+        "try_hit must fall back to queueing the task when email_delivery is locked"
+    );
+    let delivery_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM analysis.observables
+         WHERE root_id = $1 AND type = 'email_delivery'",
+    )
+    .bind(root.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("counts email_delivery observables");
+    assert_eq!(
+        delivery_count, 0,
+        "deferred cache hit must not land email_delivery before lease recovery"
+    );
+    let captured = logs.text();
+    assert!(
+        captured.contains("INFO")
+            && captured.contains("email_delivery is locked by a remediation write"),
+        "try_hit must log INFO when deferring a locked email_delivery cache hit:\n{captured}"
+    );
+
+    // Lease the queued task and run `land_kept` while `tx_rem` still holds the exclusive delivery
+    // lock: `land_kept` must wait on level-1 `lock_delivery_values_shared_in` until `tx_rem`
+    // commits, then persist `remediating` coverage.
+    let worker = crate::common::worker(
+        &test_db,
+        "kept-worker",
+        &["test_cached"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let task = crate::common::recording::claim_on(db, &worker, root.id, fqdn).await;
+    let kept = {
+        let mut tx = db.begin().await.expect("begins kept lookup");
+        let kept = orchestrator
+            .kept_for(&mut tx, &component, ObservableKind::Fqdn, fqdn)
+            .await
+            .expect("looks up kept")
+            .expect("kept exists");
+        tx.commit().await.expect("commits kept lookup");
+        kept
+    };
+    let envelope = ace_core::cache::for_path(&component, &kept, None).expect("envelope");
+
+    let land_db = db.clone();
+    let land_orch = orchestrator.clone();
+    let land_handle = tokio::spawn(async move {
+        let mut tx = land_db.begin().await.expect("begins land_kept");
+        land_orch
+            .land_kept(&mut tx, &worker, &task, &envelope, kept.created_at)
+            .await
+            .expect("lands kept result");
+        tx.commit().await.expect("commits land_kept");
+    });
+
+    let started = std::time::Instant::now();
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT l.pid) FROM pg_locks l
+             JOIN pg_stat_activity a ON a.pid = l.pid
+             WHERE NOT l.granted AND a.datname = current_database()",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("reads pg_locks");
+        if waiting >= 1 {
+            break;
+        }
+        assert!(
+            !land_handle.is_finished(),
+            "land_kept finished without waiting for tx_rem's exclusive delivery lock"
+        );
+        // hang guard: land_kept reaches lock_delivery_values_shared_in within milliseconds
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "land_kept never waited on tx_rem's exclusive delivery lock"
+        );
+        // polls pg_locks for the wait, the state this waits for
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    tx_rem.commit().await.expect("commits tx_rem");
+    // hang guard: land_kept finishes immediately once tx_rem releases the delivery lock
+    tokio::time::timeout(Duration::from_secs(30), land_handle)
+        .await
+        .expect("land_kept finishes after tx_rem commits")
+        .expect("join land_kept");
+
+    assert_eq!(read_coverage(db, root.id).await.filter_value(), "remediating");
+    assert_eq!(
+        stored_states(db, root.id).await,
+        vec![
+            ("Any".to_owned(), "remediating".to_owned()),
+            ("email_remediator".to_owned(), "remediating".to_owned()),
+        ]
+    );
+}
