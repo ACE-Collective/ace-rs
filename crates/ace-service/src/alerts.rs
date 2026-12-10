@@ -25,7 +25,7 @@
 
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Timelike, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -630,6 +630,43 @@ struct MatchedPatterns {
     not_matched: Option<(Vec<String>, Vec<String>)>,
 }
 
+/// Lowest UTC second PostgreSQL `timestamptz` accepts (`4714-11-24 00:00:00+00 BC`, Julian day 0).
+const PG_TIMESTAMPTZ_MIN_SECS: i64 = -210_866_803_200;
+
+/// Format a UTC timestamp in syntax PostgreSQL's `::timestamptz` cast accepts across its full
+/// `4714-11-24 BC..=294276-12-31` range. `chrono`'s RFC 3339 serializer emits year `0000` and
+/// signed years (`-0974`, `+12026`), which PostgreSQL rejects with SQLSTATE 22008 / 22009.
+fn pg_timestamptz(dt: DateTime<Utc>) -> Result<String, ServiceError> {
+    let year = dt.year();
+    if dt.timestamp() < PG_TIMESTAMPTZ_MIN_SECS || year > 294_276 {
+        return Err(ServiceError::InvalidRequest(
+            "date filter is outside PostgreSQL's timestamptz range (4714-11-24 BC to 294276-12-31)"
+                .to_owned(),
+        ));
+    }
+    let micros = dt.timestamp_subsec_micros().min(999_999);
+    if year <= 0 {
+        let bc_year = 1_i64 - i64::from(year);
+        Ok(format!(
+            "{bc_year:04}-{:02}-{:02} {:02}:{:02}:{:02}.{micros:06}+00 BC",
+            dt.month(),
+            dt.day(),
+            dt.hour(),
+            dt.minute(),
+            dt.second(),
+        ))
+    } else {
+        Ok(format!(
+            "{year:04}-{:02}-{:02} {:02}:{:02}:{:02}.{micros:06}+00",
+            dt.month(),
+            dt.day(),
+            dt.hour(),
+            dt.minute(),
+            dt.second(),
+        ))
+    }
+}
+
 impl AlertFilterParams {
     fn resolve(filters: &[FilterEntry], now: DateTime<Utc>, tz: Tz) -> Result<Self, ServiceError> {
         let f = Resolved::new(FilterScreen::Alerts, filters, now, tz)?;
@@ -646,6 +683,14 @@ impl AlertFilterParams {
         for inverted in [false, true] {
             for slug in ["alert_date", "event_date", "disposition_date"] {
                 if let Some((starts, ends)) = f.windows(slug, inverted)? {
+                    let starts = starts
+                        .into_iter()
+                        .map(pg_timestamptz)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let ends = ends
+                        .into_iter()
+                        .map(pg_timestamptz)
+                        .collect::<Result<Vec<_>, _>>()?;
                     base.insert(
                         key(slug, inverted),
                         json!({ "starts": starts, "ends": ends }),

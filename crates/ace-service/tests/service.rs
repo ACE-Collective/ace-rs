@@ -62985,6 +62985,101 @@ async fn filtered_alerts_function_handles_null_non_array_and_ai_role() {
     }
 }
 
+/// Date filters outside years `0001..=9999` (`01-01-0000 00:00`, `-3000y`, `+10000y`) format as
+/// PostgreSQL `timestamptz` literals rather than failing `::timestamptz` parsing, and dates
+/// outside PostgreSQL's `4714-11-24 BC..=294276-12-31` range fail as `InvalidRequest` (isolated
+/// per filter in `Service::alert_counts`).
+#[tokio::test]
+async fn alert_date_filters_outside_four_digit_years_work_and_isolate_out_of_range() {
+    use chrono_tz::Tz;
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let svc = service(db);
+    let actor = admin(db).await;
+    let _fixtures = list_fixtures(db).await;
+
+    let year_zero = vec![text("Alert Date", false, &["01-01-0000 00:00"])];
+    let year_zero_window = vec![text(
+        "Alert Date",
+        false,
+        &["01-01-0000 00:00 - 01-02-0000 00:00"],
+    )];
+    let bc_relative = vec![text("Alert Date", false, &["-3000y"])];
+    let five_digit_year = vec![text("Alert Date", false, &["+10000y"])];
+    let five_digit_inverted = vec![text("Alert Date", true, &["+10000y"])];
+    let before_pg_min = vec![text("Alert Date", false, &["-10000y"])];
+
+    for (filters, expected) in [
+        (&year_zero, 4_i64),
+        (&year_zero_window, 0_i64),
+        (&bc_relative, 4_i64),
+        (&five_digit_year, 0_i64),
+        (&five_digit_inverted, 4_i64),
+    ] {
+        let page = svc
+            .alerts(
+                &actor,
+                &AlertQuery {
+                    filters: filters.clone(),
+                    tz: Tz::UTC,
+                    ..AlertQuery::default()
+                },
+                None,
+                None,
+            )
+            .await
+            .unwrap_or_else(|err| panic!("Service::alerts failed for {filters:?}: {err:?}"));
+        assert_eq!(
+            page.total, expected,
+            "Service::alerts total for {filters:?}"
+        );
+    }
+
+    let err = svc
+        .alerts(
+            &actor,
+            &AlertQuery {
+                filters: before_pg_min.clone(),
+                tz: Tz::UTC,
+                ..AlertQuery::default()
+            },
+            None,
+            None,
+        )
+        .await
+        .expect_err("date before PostgreSQL timestamptz lower bound must fail");
+    assert!(
+        matches!(err, ServiceError::InvalidRequest(_)),
+        "expected InvalidRequest for -10000y, got {err:?}"
+    );
+
+    let batch: Vec<&[FilterEntry]> = vec![
+        year_zero.as_slice(),
+        year_zero_window.as_slice(),
+        bc_relative.as_slice(),
+        five_digit_year.as_slice(),
+        five_digit_inverted.as_slice(),
+        before_pg_min.as_slice(),
+        &[],
+    ];
+    let counts = svc
+        .alert_counts(&actor, &batch, Tz::UTC)
+        .await
+        .expect("alert_counts must not abort batch on wide or out-of-range dates");
+    assert_eq!(counts.len(), 7);
+    assert_eq!(counts[0].as_ref().expect("year_zero"), &4);
+    assert_eq!(counts[1].as_ref().expect("year_zero_window"), &0);
+    assert_eq!(counts[2].as_ref().expect("bc_relative"), &4);
+    assert_eq!(counts[3].as_ref().expect("five_digit_year"), &0);
+    assert_eq!(counts[4].as_ref().expect("five_digit_inverted"), &4);
+    assert!(
+        matches!(counts[5], Err(ServiceError::InvalidRequest(_))),
+        "expected isolated InvalidRequest for -10000y, got {:?}",
+        counts[5]
+    );
+    assert_eq!(counts[6].as_ref().expect("sibling unfiltered"), &4);
+}
+
 /// `Service::alert_counts` matches `Service::alerts` totals across filter families, enforces
 /// `alert:read` once and `remediation:read` at most once per batch, isolates per-filter failures
 /// (refused observable patterns, invalid filters, missing remediation permission, batch budget
