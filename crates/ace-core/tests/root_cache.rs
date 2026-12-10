@@ -908,3 +908,33 @@ async fn claim_with_lease_owner_rejects_ended_wrong_owner_or_expired_task() {
         RootCacheClaim::Claimed
     );
 }
+
+/// Regression test for R1-3: NUL bytes in a cached JSON value's strings or object keys are
+/// replaced with U+FFFD (matching `api::without_nul`) instead of failing with Postgres 22P05.
+#[tokio::test]
+async fn put_replaces_nul_bytes_in_json_strings_and_object_keys() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (root, tasks) = root_with_tasks(db, MODULE, &["a.example.com", "b.example.com"]).await;
+    let c1 = caller(root, MODULE, tasks[0]);
+    let c2 = caller(root, MODULE, tasks[1]);
+
+    let raw = json!({
+        "subject": "hello\0world",
+        "bad\0key": ["a\0b", 42, null]
+    });
+    put(db, c1, "msg:nul", &raw, MINUTE)
+        .await
+        .expect("put sanitizes NUL bytes instead of returning 22P05");
+
+    match claim(db, c2, "msg:nul", MINUTE).await.expect("hits") {
+        RootCacheClaim::Hit(hit) => assert_eq!(
+            hit.value,
+            json!({
+                "subject": "hello\u{fffd}world",
+                "bad\u{fffd}key": ["a\u{fffd}b", 42, null]
+            })
+        ),
+        other => panic!("expected Hit, got {other:?}"),
+    }
+}

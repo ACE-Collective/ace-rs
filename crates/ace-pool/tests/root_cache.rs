@@ -230,6 +230,24 @@ async fn root_cache_reads_go_through_the_lease_api_and_refusals_hold() {
         json!({"released": true})
     );
 
+    // NUL bytes in a put value are sanitized to U+FFFD rather than returning 503.
+    let nul_put = client
+        .read(
+            task.id,
+            PUT_READ,
+            &put_req("msg:nul", json!({"subject": "hello\0world"}), 25.0),
+            false,
+        )
+        .await
+        .expect("puts value containing NUL");
+    assert!(nul_put["expires_at"].is_string(), "{nul_put}");
+    let nul_hit = client
+        .read(task.id, CLAIM_READ, &claim_req("msg:nul", 45.0), false)
+        .await
+        .expect("reads sanitized value");
+    assert_eq!(nul_hit["state"], "hit");
+    assert_eq!(nul_hit["value"], json!({"subject": "hello\u{fffd}world"}));
+
     // 400 on invalid keys, TTLs, oversized payloads, or unknown fields.
     let too_long_key = "k".repeat(MAX_KEY_LEN + 1);
     let oversized_value = json!("x".repeat(MAX_VALUE_BYTES));

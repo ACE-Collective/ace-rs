@@ -253,8 +253,20 @@ pub async fn claim(
     Ok(outcome)
 }
 
+fn contains_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(contains_nul),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, val)| key.contains('\0') || contains_nul(val)),
+        _ => false,
+    }
+}
+
 /// Stores `value` under `(caller.root, caller.module, key)` for `ttl` from now (by the database's
-/// clock), clearing any in-flight claim on that key.
+/// clock), clearing any in-flight claim on that key. NUL bytes in JSON strings or object keys are
+/// replaced with U+FFFD (`crate::api::without_nul`) because Postgres rejects `\u0000` in `jsonb`.
 pub async fn put(
     db: &Db,
     caller: Caller<'_>,
@@ -269,6 +281,13 @@ pub async fn put(
         worker,
         lease_owner: _,
     } = caller;
+    let sanitized;
+    let value = if contains_nul(value) {
+        sanitized = crate::api::without_nul(value.clone());
+        &sanitized
+    } else {
+        value
+    };
     let ttl_secs = ttl.as_secs_f64();
     let expires_at = db
         .transaction(Isolation::ReadCommitted, |tx| {
