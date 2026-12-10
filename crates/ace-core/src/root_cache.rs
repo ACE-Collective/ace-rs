@@ -96,17 +96,11 @@ fn live_hit_or_in_flight(
         return None;
     }
     if let Some(value) = value {
-        let remaining = (expires_at - now)
-            .to_std()
-            .unwrap_or_default()
-            .max(MIN_TTL);
+        let remaining = (expires_at - now).to_std().unwrap_or_default().max(MIN_TTL);
         return Some(RootCacheClaim::Hit(RootCacheHit { value, remaining }));
     }
     if claim_task_id != Some(task.0) {
-        let wait = (expires_at - now)
-            .to_std()
-            .unwrap_or_default()
-            .max(MIN_TTL);
+        let wait = (expires_at - now).to_std().unwrap_or_default().max(MIN_TTL);
         return Some(RootCacheClaim::InFlight { wait });
     }
     None

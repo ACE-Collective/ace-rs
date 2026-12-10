@@ -815,7 +815,12 @@ async fn claim_racing_task_end_or_reap_returns_409_without_orphaned_row() {
     let admin = ace_pool::client::LeaseClient::new(&core.url, common::ADMIN_TOKEN, "replay")
         .expect("admin client");
     let replayed = admin
-        .read(t1.id, CLAIM_READ, &claim_req("replay-after-end", 60.0), true)
+        .read(
+            t1.id,
+            CLAIM_READ,
+            &claim_req("replay-after-end", 60.0),
+            true,
+        )
         .await
         .expect("admin replay succeeds on ended task");
     assert_eq!(replayed, json!({"state": "claimed"}));

@@ -676,7 +676,11 @@ async fn concurrent_claim_while_ending_waits_for_root_lock_is_still_released() {
     let (root, _) = root_with_tasks(
         db,
         "rdap_analyzer",
-        &["cancel.example.com", "done.example.com", "sibling.example.com"],
+        &[
+            "cancel.example.com",
+            "done.example.com",
+            "sibling.example.com",
+        ],
     )
     .await;
 
@@ -1016,10 +1020,11 @@ async fn hit_and_in_flight_claims_do_not_lock_root_or_cache_row() {
     .expect("locks cache rows FOR UPDATE");
 
     // hang guard: non-locking primary-key SELECT must not wait on FOR UPDATE locks
-    let in_flight = tokio::time::timeout(Duration::from_secs(15), claim(db, c2, "k-inflight", MINUTE))
-        .await
-        .expect("InFlight fast path did not block on FOR UPDATE")
-        .expect("in-flight succeeds");
+    let in_flight =
+        tokio::time::timeout(Duration::from_secs(15), claim(db, c2, "k-inflight", MINUTE))
+            .await
+            .expect("InFlight fast path did not block on FOR UPDATE")
+            .expect("in-flight succeeds");
     assert!(matches!(in_flight, RootCacheClaim::InFlight { .. }));
 
     // hang guard: non-locking primary-key SELECT must not wait on FOR UPDATE locks
