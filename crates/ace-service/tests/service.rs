@@ -58261,6 +58261,75 @@ mod alert_automation_tests {
             );
         }
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn alert_automation_defers_remediate_when_new_delivery_arrives_after_prelock() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let root = confirmed_alert(db, &[ALICE], ALICE).await;
+
+        let yaml = rule("enforce", "[{type: remediate, targets: same_message}]");
+        let svc = automated(db, &yaml, true);
+        let svc_followup = automated(db, &yaml, true);
+
+        let mut tx_a = db.begin().await.expect("begins tx_a");
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(root)
+            .fetch_one(tx_a.conn())
+            .await
+            .expect("locks root FOR UPDATE");
+
+        let handle = tokio::spawn(async move { sweep(&svc).await });
+
+        let started = std::time::Instant::now();
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT l.pid) FROM pg_locks l
+                 JOIN pg_stat_activity a ON a.pid = l.pid
+                 WHERE NOT l.granted AND a.datname = current_database()",
+            )
+            .fetch_one(db.pool())
+            .await
+            .expect("reads pg_locks");
+            if waiting >= 1 {
+                break;
+            }
+            // hang guard: sweep pre-locks ALICE and reaches the root lock within milliseconds
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "alert_automation sweep never waited on root"
+            );
+            // polls pg_locks for the wait, the state this waits for
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Insert a second email_delivery for the same message after prelock already ran on ALICE.
+        tree::upsert_observable(
+            &mut tx_a,
+            root,
+            &NewObservable::new(ObservableKind::EmailDelivery, BOB),
+        )
+        .await
+        .expect("inserts BOB email_delivery");
+        tx_a.commit().await.expect("commits tx_a");
+
+        // hang guard: sweep finishes immediately once tx_a commits
+        let swept = tokio::time::timeout(Duration::from_secs(30), handle)
+            .await
+            .expect("sweep completes")
+            .expect("join");
+        assert_eq!(swept.actions_deferred, 1, "{swept:?}");
+        assert_eq!(swept.actions_finished, 0, "{swept:?}");
+        assert!(
+            removals(db).await.is_empty(),
+            "deferred sweep must not queue removals before pre-locking BOB"
+        );
+
+        let second = sweep(&svc_followup).await;
+        assert_eq!(second.actions_deferred, 0, "{second:?}");
+        assert_eq!(second.actions_finished, 1, "{second:?}");
+        assert_eq!(removals(db).await, by_automation(&[ALICE, BOB]));
+    }
 }
 
 mod commonalities_tests {
