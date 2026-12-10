@@ -291,6 +291,8 @@ services:
       - ${ACE_RS_SIGNATURES:-./docker/site}:/signatures:ro
     mem_limit: ${ACE_RS_CORE_MEM_LIMIT:-1g}
     restart: unless-stopped
+    # 25s lease API drain + 15s concurrent worker join + 5s runtime shutdown + margin.
+    stop_grace_period: 60s
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 5s
@@ -334,6 +336,8 @@ services:
       - "${ACE_RS_BIND_ADDRESS:-127.0.0.1}:${ACE_RS_PORT_HTTPS:-7443}:8000"
     mem_limit: ${ACE_RS_ACE_MEM_LIMIT:-1g}
     restart: unless-stopped
+    # 5s web server drain + 5s concurrent watcher join + 5s runtime shutdown + margin.
+    stop_grace_period: 30s
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8000/api/health/v1/ping"]
       interval: 5s
