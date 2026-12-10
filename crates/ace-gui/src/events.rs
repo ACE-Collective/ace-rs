@@ -1273,7 +1273,7 @@ pub(crate) async fn event_page(
         }
     }
     // ace3 shows the badges to whoever sees the event; here they read remediations, which need their own
-    if holds(&gui, &viewer.actor, &ace_service::REMEDIATION_READ).await {
+    if !view.alerts.is_empty() {
         let alerts: Vec<Uuid> = view
             .alerts
             .iter()
@@ -1282,12 +1282,18 @@ pub(crate) async fn event_page(
             .collect();
         match gui
             .service
-            .remediation_coverage(&viewer.actor, &alerts)
+            .remediation_coverage_if_allowed(&viewer.actor, &alerts)
             .await
         {
-            Ok(coverage) => view = with_coverage(view, &coverage),
+            Ok(Some(coverage)) => view = with_coverage(view, &coverage),
+            Ok(None) => {}
             Err(error) => {
-                tracing::warn!(actor = %viewer.actor, "reading the alerts' remediation coverage failed: {error}");
+                tracing::warn!(
+                    actor = %viewer.actor,
+                    event = event.id,
+                    error = &error as &dyn std::error::Error,
+                    "reading the alerts' remediation coverage failed",
+                );
             }
         }
     }

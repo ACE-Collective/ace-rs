@@ -532,4 +532,18 @@ impl Service {
             })
             .await
     }
+
+    /// [`Service::remediation_timeline`] for an optional panel: returns `Ok(None)` without logging
+    /// a refusal when `actor` does not hold `remediation:read`.
+    pub async fn remediation_timeline_if_allowed(
+        &self,
+        actor: &Actor,
+        alert: Uuid,
+    ) -> Result<Option<RemediationTimeline>, ServiceError> {
+        self.gate
+            .read_if_allowed(actor, &REMEDIATION_READ, &|tx| {
+                Box::pin(async move { timeline_in(tx, alert).await })
+            })
+            .await
+    }
 }

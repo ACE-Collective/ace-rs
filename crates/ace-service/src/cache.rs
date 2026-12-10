@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use ace_core::cache::{
     self, EntryCursor, EntryFilter, INVALIDATE_BATCH_SIZE, InvalidationScope, MAX_ENTRIES_PAGE,
 };
-use ace_core::db::DbError;
+use ace_core::db::{DbError, Tx};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
@@ -464,22 +464,21 @@ impl Service {
     ) -> Result<CacheModuleActiveStats, ServiceError> {
         self.gate
             .read(actor, "cache_module_active_stats", &CACHE_READ, &|tx| {
-                Box::pin(async move {
-                    if !valid_cache_module(module) {
-                        return Err(ServiceError::InvalidRequest(
-                            "a module name is 1 to 128 ASCII letters, digits, _, -, . or :"
-                                .to_owned(),
-                        ));
-                    }
-                    sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
-                    let stats = cache::module_active_stats(tx.conn(), module)
-                        .await
-                        .map_err(|error| summary_timed_out(error, actor, Some(module)))?;
-                    Ok(CacheModuleActiveStats {
-                        active_entries: stats.active_entries,
-                        active_bytes: stats.active_bytes,
-                    })
-                })
+                Box::pin(async move { module_active_stats_in(tx, actor, module).await })
+            })
+            .await
+    }
+
+    /// [`Service::cache_module_active_stats`] for an optional panel: returns `Ok(None)` without
+    /// logging a refusal when `actor` does not hold `cache:read`.
+    pub async fn cache_module_active_stats_if_allowed(
+        &self,
+        actor: &Actor,
+        module: &str,
+    ) -> Result<Option<CacheModuleActiveStats>, ServiceError> {
+        self.gate
+            .read_if_allowed(actor, &CACHE_READ, &|tx| {
+                Box::pin(async move { module_active_stats_in(tx, actor, module).await })
             })
             .await
     }
@@ -736,4 +735,24 @@ impl Service {
             has_more,
         })
     }
+}
+
+async fn module_active_stats_in(
+    tx: &mut Tx<'_>,
+    actor: &Actor,
+    module: &str,
+) -> Result<CacheModuleActiveStats, ServiceError> {
+    if !valid_cache_module(module) {
+        return Err(ServiceError::InvalidRequest(
+            "a module name is 1 to 128 ASCII letters, digits, _, -, . or :".to_owned(),
+        ));
+    }
+    sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
+    let stats = cache::module_active_stats(tx.conn(), module)
+        .await
+        .map_err(|error| summary_timed_out(error, actor, Some(module)))?;
+    Ok(CacheModuleActiveStats {
+        active_entries: stats.active_entries,
+        active_bytes: stats.active_bytes,
+    })
 }

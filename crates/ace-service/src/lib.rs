@@ -24,7 +24,9 @@
 //! `tests/service.rs`, which read this crate's source and fail until both cover it.
 //!
 //! Reads go through `Gate::read`, which checks a permission the same way and writes no row: `alerts` and
-//! `observables`. A read ace3 audits, such as a file's download, goes through `Gate::write` with a row
+//! `observables`. Optional reads wanted only when the actor holds a permission go through
+//! `Gate::read_if_allowed`, which returns `Ok(None)` without logging when the actor doesn't. A read
+//! ace3 audits, such as a file's download, goes through `Gate::write` with a row
 //! that says what was read. A row records the request's source address when an adapter gives one
 //! (`source`). Nothing reads `service.audit` yet. ace3's reader is Splunk searching log lines, and
 //! `Gate::write`'s log line keeps that search working.

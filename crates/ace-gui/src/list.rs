@@ -123,7 +123,7 @@
 //!
 //! The Remediation column and filter are ace3's (PLAN.md 5.16). The column is each alert's email
 //! remediation coverage, `Coverage::status_label` with a line per email in its title, read for the
-//! whole page at once by `Service::remediation_coverage` and drawn by the page and its refresh in the
+//! whole page at once by `Service::remediation_coverage_if_allowed` and drawn by the page and its refresh in the
 //! event page's badges (`with_remediation`); like those badges it needs `remediation:read`, and a viewer
 //! without it sees the column empty. The filter is a [source, state] pair, which the editor takes as
 //! the type (the source, `Any` when left empty) and the value (the state, which it suggests).
@@ -148,7 +148,7 @@ use chrono_tz::Tz;
 use uuid::Uuid;
 
 use crate::Gui;
-use crate::session::{Failure, SignedIn, SignedInActor, holds, local_path, render, see_other};
+use crate::session::{Failure, SignedIn, SignedInActor, local_path, render, see_other};
 use crate::templates::Layout;
 
 /// A page's alerts when the URL doesn't say, ace3's `page_size`.
@@ -686,14 +686,18 @@ pub struct OwnerOption {
 /// The users Assign offers, and whether the viewer may assign at all: None for one without
 /// `alert:write`.
 pub(crate) async fn owner_options(gui: &Gui, viewer: &SignedIn) -> Option<Vec<OwnerChoice>> {
-    // checked first: a read the gate refuses logs a denial, which every load and refresh would repeat
-    if !holds(gui, &viewer.actor, &ace_service::ALERT_WRITE).await {
-        return None;
-    }
-    match gui.service.alert_owner_choices(&viewer.actor).await {
-        Ok(choices) => Some(choices),
+    match gui
+        .service
+        .alert_owner_choices_if_allowed(&viewer.actor)
+        .await
+    {
+        Ok(choices) => choices,
         Err(error) => {
-            tracing::warn!(actor = %viewer.actor, "reading who an alert can be assigned to failed: {error}");
+            tracing::warn!(
+                actor = %viewer.actor,
+                error = &error as &dyn std::error::Error,
+                "reading who an alert can be assigned to failed",
+            );
             None
         }
     }
@@ -929,10 +933,11 @@ pub fn with_remediation(
     }
 }
 
-/// Reads the page's coverage, every alert's at once (`Service::remediation_coverage`, a few queries
-/// for the page, never one per row), and draws the Remediation cells, when the column is shown. A
-/// viewer without `remediation:read` gets empty cells, as the event page leaves out its badges. A read
-/// that fails leaves them empty too, logged at ERROR, and the list is drawn without them.
+/// Reads the page's coverage, every alert's at once (`Service::remediation_coverage_if_allowed`, a
+/// few queries for the page, never one per row), and draws the Remediation cells, when the column is
+/// shown. A viewer without `remediation:read` gets empty cells without logging a refusal, as the
+/// event page leaves out its badges. A read that fails leaves them empty too, logged at ERROR, and
+/// the list is drawn without them.
 async fn remediation_column(
     gui: &Gui,
     actor: &ace_service::Actor,
@@ -943,13 +948,14 @@ async fn remediation_column(
     if page.alerts.is_empty() || !columns.visible().iter().any(|c| c.id == "remediation") {
         return;
     }
-    // checked first: a read the gate refuses logs a denial, which every load and refresh would repeat
-    if !holds(gui, actor, &ace_service::REMEDIATION_READ).await {
-        return;
-    }
     let alerts: Vec<Uuid> = page.alerts.iter().map(|alert| alert.id).collect();
-    match gui.service.remediation_coverage(actor, &alerts).await {
-        Ok(coverage) => with_remediation(list, &coverage),
+    match gui
+        .service
+        .remediation_coverage_if_allowed(actor, &alerts)
+        .await
+    {
+        Ok(Some(coverage)) => with_remediation(list, &coverage),
+        Ok(None) => {}
         Err(error) => {
             tracing::error!(
                 %actor,
