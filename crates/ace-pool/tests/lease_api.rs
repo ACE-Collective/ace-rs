@@ -6550,10 +6550,12 @@ async fn a_rate_limit_pauses_its_probe_everywhere_without_spending_a_try() {
 // ---- a site module's remediation-check write (PLAN.md decision 32) ----
 
 /// Lookups that declare `remediation-check`, which no module of ace-rs's does: the first alone, the
-/// second with `smtp-log` too, so a test can send a write that may not come with a delay.
+/// second with `smtp-log` too, so a test can send a write that may not come with a delay, and the
+/// third declaring the immediate `remediation-check` read.
 mod checks {
     use ace_results::ObservableKind;
     use ace_sdk::example::LineStats;
+    use ace_sdk::reads::{Read, ReadKind, RemediationCheck as RemediationCheckRead};
     use ace_sdk::writes::{RemediationCheck, SmtpLog, Write, WriteKind};
     use ace_sdk::{Lookup, Module, ModuleError, Outcome, TaskContext};
 
@@ -6596,6 +6598,60 @@ mod checks {
             Err(ModuleError::other("the tests end its tasks themselves"))
         }
     }
+
+    pub struct ReadsACheck;
+
+    impl Module for ReadsACheck {
+        const NAME: &'static str = "test_remediation_check_read";
+        const INPUTS: &'static [ObservableKind] = &[ObservableKind::EmailDelivery];
+        const READS: &'static [Read] = &[RemediationCheckRead::READ];
+        type Output = LineStats;
+        type Settings = ();
+        fn init(_: &()) -> Result<Self, ModuleError> {
+            Ok(ReadsACheck)
+        }
+    }
+
+    impl Lookup for ReadsACheck {
+        const TCP_PORTS: &'static [u16] = &[];
+        async fn analyze(&self, ctx: &TaskContext<()>) -> Result<Outcome<LineStats>, ModuleError> {
+            let outcome = match ctx.delayed() {
+                None => ace_sdk::actions::ProbeOutcome::Pending {
+                    message: Some("initial check".to_owned()),
+                },
+                Some(_) => ace_sdk::actions::ProbeOutcome::NotFound {
+                    message: Some("safe verdict".to_owned()),
+                },
+            };
+            let answer = ctx
+                .read::<RemediationCheckRead>(&ace_sdk::reads::RemediationCheckRequest {
+                    probe: "fake_vendor".to_owned(),
+                    context: None,
+                    outcome: Some(outcome),
+                    create_if_missing: ctx.delayed().is_none(),
+                })
+                .await?;
+            if !answer.recorded && answer.check.as_ref().is_some_and(|c| c.leased) {
+                return Ok(Outcome::Delay(
+                    ace_sdk::Delay::new(
+                        std::time::Duration::ZERO,
+                        std::time::Duration::from_secs(3600),
+                    )
+                    .with_state(&serde_json::json!({"retrying": true}))?,
+                ));
+            }
+            if ctx.delayed().is_none() {
+                return Ok(Outcome::Delay(
+                    ace_sdk::Delay::new(
+                        std::time::Duration::ZERO,
+                        std::time::Duration::from_secs(3600),
+                    )
+                    .with_state(&serde_json::json!({"queued": true}))?,
+                ));
+            }
+            Ok(Outcome::Skipped(format!("recorded={}", answer.recorded)))
+        }
+    }
 }
 
 /// A core whose catalog has the test modules that ask for a check and the fake probe.
@@ -6603,6 +6659,7 @@ async fn check_core() -> Core {
     let names = [
         "test_remediation_check",
         "test_remediation_check_and_log",
+        "test_remediation_check_read",
         "archive",
     ];
     let mut entries: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
@@ -6615,12 +6672,20 @@ async fn check_core() -> Core {
         ace_core::eligibility::Catalog::new([
             ace_sdk::Manifest::lookup::<checks::AsksForACheck>(),
             ace_sdk::Manifest::lookup::<checks::AlsoLogs>(),
+            ace_sdk::Manifest::lookup::<checks::ReadsACheck>(),
             ace_mod_archive::MANIFEST,
         ]),
         ace_core::modes::Modes::ace3(),
         &entries,
         Duration::from_secs(30),
-        move |config| config.actions(catalog),
+        move |mut config| {
+            config.pools.push(ace_core::api::PoolAccess::new(
+                "other",
+                OTHER_TOKEN,
+                names.iter().map(|m| (*m).to_owned()).collect(),
+            ));
+            config.actions(catalog)
+        },
     )
     .await
 }
@@ -7009,6 +7074,829 @@ async fn a_remediation_check_is_refused_as_the_contract_says() {
         "{lost:?}"
     );
     assert!(checks_of(&core, root).await.is_empty());
+}
+
+/// Ticket #69: a module calling the immediate `remediation-check` read learns whether the core
+/// queued a check, recorded its outcome, or refused the try because a probe pool holds the lease
+/// or the check already ended.
+#[tokio::test]
+async fn a_remediation_check_read_answers_whether_the_try_was_recorded_and_why() {
+    let core = check_core().await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let root = root_of(
+        &core,
+        ace_results::ObservableKind::EmailDelivery,
+        &[DELIVERY],
+        "test_remediation_check_read",
+    )
+    .await;
+    let task = lease_one(&client, "test_remediation_check_read").await;
+
+    // With create_if_missing = false and no check yet, nothing is queued.
+    let missing: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "outcome": {"outcome": "not_found"},
+                    "create_if_missing": false,
+                }),
+                false,
+            )
+            .await
+            .expect("missing check read succeeds"),
+    )
+    .expect("parses");
+    assert_eq!(
+        missing,
+        ace_sdk::reads::RemediationCheckAnswer {
+            check: None,
+            created: false,
+            recorded: false,
+        }
+    );
+    assert!(checks_of(&core, root).await.is_empty());
+
+    // Creating a check with outcome = None queues it with 0 tries and frozen context.
+    let context = serde_json::json!({"event_time": "2026-12-10T10:00:00+00:00"});
+    let queued: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "context": context,
+                }),
+                false,
+            )
+            .await
+            .expect("queue-only read succeeds"),
+    )
+    .expect("parses");
+    assert!(queued.created);
+    assert!(!queued.recorded);
+    let check = queued.check.expect("a check");
+    assert_eq!(check.status, "NEW");
+    assert_eq!(check.result, None);
+    assert_eq!(check.attempts, 0);
+    assert_eq!(check.max_attempts, Some(5));
+    assert!(!check.leased);
+
+    // A second call in the same task reuses the pending check, keeps its original context, and
+    // records a Pending outcome as try 1.
+    let first_try: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "context": {"event_time": "later"},
+                    "outcome": {"outcome": "pending", "message": "not seen yet"},
+                }),
+                false,
+            )
+            .await
+            .expect("first try succeeds"),
+    )
+    .expect("parses");
+    assert!(!first_try.created);
+    assert!(first_try.recorded);
+    let state = first_try.check.expect("the check");
+    assert_eq!(state.id, check.id);
+    assert_eq!(state.status, "NEW");
+    assert_eq!(state.result, None);
+    assert_eq!(state.result_message.as_deref(), Some("not seen yet"));
+    assert_eq!(state.attempts, 1);
+    assert!(!state.leased);
+    assert_eq!(
+        checks_of(&core, root).await[0].4,
+        Some(context),
+        "pending check keeps its original context"
+    );
+
+    // TransientError and RateLimited are recorded without spending a try, and RateLimited pauses
+    // the handler.
+    let transient: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "outcome": {
+                        "outcome": "transient_error",
+                        "error": "503",
+                        "message": "vendor down",
+                    },
+                    "create_if_missing": false,
+                }),
+                false,
+            )
+            .await
+            .expect("transient error succeeds"),
+    )
+    .expect("parses");
+    assert!(transient.recorded);
+    let state = transient.check.expect("the check");
+    assert_eq!((state.status.as_str(), state.attempts), ("NEW", 1));
+    assert_eq!(streak_and_wait(&core, check.id).await.0, 1);
+
+    let limited: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "outcome": {
+                        "outcome": "rate_limited",
+                        "seconds": 30.0,
+                        "message": "429",
+                    },
+                    "create_if_missing": false,
+                }),
+                false,
+            )
+            .await
+            .expect("rate limit succeeds"),
+    )
+    .expect("parses");
+    assert!(limited.recorded);
+    let state = limited.check.expect("the check");
+    assert_eq!((state.status.as_str(), state.attempts), ("NEW", 1));
+    assert_eq!(state.result_message.as_deref(), Some("429"));
+    let paused: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM queue.action_pauses
+                        WHERE kind = 'remediation_check' AND handler = 'fake_vendor'
+                          AND paused_until > now())",
+    )
+    .fetch_one(core.test_db.db().pool())
+    .await
+    .expect("reads pause");
+    assert!(paused, "rate limit pauses the probe");
+    // Clear the pause and make the check due so the probe pool can lease it.
+    sqlx::query("DELETE FROM queue.action_pauses WHERE handler = 'fake_vendor'")
+        .execute(core.test_db.db().pool())
+        .await
+        .expect("clears pause");
+    make_due(&core, check.id).await;
+
+    // A probe pool leases the check: the module's verdict is refused with leased = true.
+    let probe = client.as_worker("probe");
+    let leased = probe
+        .lease_action(Duration::ZERO)
+        .await
+        .expect("leases")
+        .expect("the check");
+    assert_eq!(leased.id, check.id);
+
+    let refused: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "outcome": {"outcome": "not_found", "message": "safe verdict"},
+                    "create_if_missing": false,
+                }),
+                false,
+            )
+            .await
+            .expect("refused try still answers 200 with recorded=false"),
+    )
+    .expect("parses");
+    assert!(!refused.created);
+    assert!(!refused.recorded);
+    let state = refused.check.expect("the leased check");
+    assert_eq!(state.id, check.id);
+    assert_eq!(state.status, "NEW");
+    assert_eq!(state.result, None);
+    assert_eq!(state.attempts, 1);
+    assert!(state.leased);
+
+    // An expired lease does not block recording: simulate an expired lease, then restore active
+    // lease behavior by letting a fresh lease end first.
+    sqlx::query(
+        "UPDATE queue.actions SET lease_expires_at = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(check.id)
+    .execute(core.test_db.db().pool())
+    .await
+    .expect("expires action lease");
+    let after_expiry: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "outcome": {"outcome": "pending", "message": "after expired lease"},
+                    "create_if_missing": false,
+                }),
+                false,
+            )
+            .await
+            .expect("expired lease allows recording"),
+    )
+    .expect("parses");
+    assert!(after_expiry.recorded);
+    let state = after_expiry.check.expect("the check");
+    assert_eq!(state.attempts, 2);
+    assert!(!state.leased);
+
+    // Probe leases again and finishes with Pending (try 3), then the module records NotFound (try 4).
+    make_due(&core, check.id).await;
+    let leased = probe
+        .lease_action(Duration::ZERO)
+        .await
+        .expect("leases")
+        .expect("the check");
+    probe
+        .end_action(
+            leased.id,
+            &ace_sdk::actions::ActionEnd::RemediationCheck {
+                outcome: ace_sdk::actions::ProbeOutcome::Pending { message: None },
+            },
+        )
+        .await
+        .expect("probe ends");
+    let retried: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "outcome": {"outcome": "not_found", "message": "safe verdict"},
+                    "create_if_missing": false,
+                }),
+                false,
+            )
+            .await
+            .expect("retry succeeds"),
+    )
+    .expect("parses");
+    assert!(!retried.created);
+    assert!(retried.recorded);
+    let state = retried.check.expect("the completed check");
+    assert_eq!(state.id, check.id);
+    assert_eq!(state.status, "COMPLETED");
+    assert_eq!(state.result.as_deref(), Some("NOT_FOUND"));
+    assert_eq!(state.attempts, 4);
+    assert!(!state.leased);
+
+    // A late verdict with create_if_missing = false leaves the ended check alone and queues no
+    // second check.
+    let late: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "outcome": {"outcome": "not_found", "message": "late verdict"},
+                    "create_if_missing": false,
+                }),
+                false,
+            )
+            .await
+            .expect("late read succeeds"),
+    )
+    .expect("parses");
+    assert!(!late.created);
+    assert!(!late.recorded);
+    let state = late.check.expect("the ended check");
+    assert_eq!(state.id, check.id);
+    assert_eq!(state.status, "COMPLETED");
+    assert_eq!(state.result.as_deref(), Some("NOT_FOUND"));
+    assert_eq!(state.attempts, 4);
+    assert!(!state.leased);
+    assert_eq!(checks_of(&core, root).await.len(), 1);
+
+    // With create_if_missing = true after completion, a new check is queued (matching request_check).
+    let fresh: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "create_if_missing": true,
+                }),
+                false,
+            )
+            .await
+            .expect("fresh check succeeds"),
+    )
+    .expect("parses");
+    assert!(fresh.created);
+    assert!(!fresh.recorded);
+    assert_ne!(fresh.check.expect("new check").id, check.id);
+    assert_eq!(checks_of(&core, root).await.len(), 2);
+}
+
+/// Ticket #69 end-to-end: a lookup module calling `TaskContext::read::<RemediationCheck>` delays
+/// when a probe pool holds the check's lease and records its verdict once the probe releases it.
+#[tokio::test]
+async fn a_lookup_module_retries_a_refused_remediation_check_verdict_until_the_probe_releases_it() {
+    let core = check_core().await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let root = root_of(
+        &core,
+        ace_results::ObservableKind::EmailDelivery,
+        &[DELIVERY],
+        "test_remediation_check_read",
+    )
+    .await;
+    let modules = ace_pool::modules::Modules::new().with_lookup(
+        ace_pool::modules::Entry::<checks::ReadsACheck>::lookup(None, &ace_sdk::Secrets::new())
+            .expect("the module"),
+    );
+    let run_once = || {
+        let client = client.clone();
+        let modules = &modules;
+        async move {
+            let task = lease_one(&client, "test_remediation_check_read").await;
+            let dir = tempfile::tempdir().expect("tempdir");
+            let outputs = std::sync::Arc::new(
+                ace_sdk::LocalFileStore::new(dir.path().join("outputs")).expect("store"),
+            );
+            let run = ace_pool::modules::Run {
+                task: &task,
+                input: None,
+                email_parts: &[],
+                tree_files: None,
+                outputs,
+                cancel: tokio_util::sync::CancellationToken::new(),
+                contained: false,
+                reader: Some(std::sync::Arc::new(client.reads())),
+                tools: None,
+                scan_output: None,
+                task_dir: None,
+            };
+            let end = modules
+                .lookup("test_remediation_check_read")
+                .expect("module")
+                .run(run)
+                .await
+                .end;
+            client.end(task.id, &end).await.expect("ends task");
+            end
+        }
+    };
+
+    // Run 1: queues the check with Pending and delays.
+    let end1 = run_once().await;
+    assert!(
+        matches!(end1, ace_sdk::wire::TaskEnd::Delay { .. }),
+        "{end1:?}"
+    );
+    let checks = checks_of(&core, root).await;
+    assert_eq!(checks.len(), 1);
+    let check_id = checks[0].0;
+    assert_eq!((checks[0].1.as_str(), checks[0].3), ("NEW", 1));
+
+    // Probe leases the check.
+    make_due(&core, check_id).await;
+    let probe = client.as_worker("probe");
+    let leased = probe
+        .lease_action(Duration::ZERO)
+        .await
+        .expect("leases")
+        .expect("the check");
+    assert_eq!(leased.id, check_id);
+
+    // Run 2: module sees recorded=false, leased=true and delays to retry.
+    let end2 = run_once().await;
+    assert!(
+        matches!(end2, ace_sdk::wire::TaskEnd::Delay { .. }),
+        "{end2:?}"
+    );
+    assert_eq!(checks_of(&core, root).await[0].3, 1);
+
+    // Probe releases its lease with Pending (try 2).
+    probe
+        .end_action(
+            leased.id,
+            &ace_sdk::actions::ActionEnd::RemediationCheck {
+                outcome: ace_sdk::actions::ProbeOutcome::Pending { message: None },
+            },
+        )
+        .await
+        .expect("probe ends");
+
+    // Run 3: module retries, records NotFound (try 3), and finishes.
+    let end3 = run_once().await;
+    assert!(
+        matches!(&end3, ace_sdk::wire::TaskEnd::Skipped { reason, .. } if reason == "recorded=true"),
+        "{end3:?}"
+    );
+    let checks = checks_of(&core, root).await;
+    assert_eq!(checks.len(), 1);
+    assert_eq!(
+        (
+            checks[0].0,
+            checks[0].1.as_str(),
+            checks[0].2.as_deref(),
+            checks[0].3
+        ),
+        (check_id, "COMPLETED", Some("NOT_FOUND"), 3)
+    );
+}
+
+/// The `remediation-check` read obeys the read contract's refusals (401, 409, 400, 403) and
+/// validates probe, observable type, context size, event count, and rate-limit pause, writing
+/// nothing on any refusal.
+#[tokio::test]
+async fn a_remediation_check_read_is_refused_as_the_contract_says() {
+    let core = check_core().await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let root = root_of(
+        &core,
+        ace_results::ObservableKind::EmailDelivery,
+        &[DELIVERY],
+        "test_remediation_check_read",
+    )
+    .await;
+    let undeclared_root = root_of(
+        &core,
+        ace_results::ObservableKind::EmailDelivery,
+        &[DELIVERY],
+        "archive",
+    )
+    .await;
+    let task = lease_one(&client, "test_remediation_check_read").await;
+    let undeclared = lease_one(&client, "archive").await;
+
+    assert_refusals(
+        &core,
+        task.id,
+        "remediation-check",
+        serde_json::json!({"probe": "fake_vendor", "create_if_missing": false}),
+        serde_json::json!({"probe": "no_such_vendor"}),
+        undeclared.id,
+    )
+    .await;
+    assert!(checks_of(&core, root).await.is_empty());
+    assert!(checks_of(&core, undeclared_root).await.is_empty());
+
+    // Fresh task for body and bound refusals.
+    let root2 = root_of(
+        &core,
+        ace_results::ObservableKind::EmailDelivery,
+        &[DELIVERY],
+        "test_remediation_check_read",
+    )
+    .await;
+    let task2 = lease_one(&client, "test_remediation_check_read").await;
+    let big = "x".repeat(ace_sdk::writes::MAX_CHECK_CONTEXT_BYTES);
+    let too_many_events: Vec<serde_json::Value> = (0..=ace_sdk::actions::MAX_EVENTS)
+        .map(|i| {
+            serde_json::json!({
+                "source": "Fake Vendor",
+                "event_type": "moved",
+                "timestamp": "2026-12-10T10:00:00Z",
+                "description": format!("e{i}"),
+                "target": "bob@example.com",
+            })
+        })
+        .collect();
+    let refusals = [
+        (serde_json::json!({"probe": 5}), 400),
+        (
+            serde_json::json!({"probe": "fake_vendor", "context": [1]}),
+            400,
+        ),
+        (
+            serde_json::json!({"probe": "fake_vendor", "unknown": true}),
+            400,
+        ),
+        (serde_json::json!({"probe": "test"}), 403),
+        (
+            serde_json::json!({"probe": "fake_vendor", "context": {"big": big}}),
+            403,
+        ),
+        (
+            serde_json::json!({
+                "probe": "fake_vendor",
+                "outcome": {"outcome": "found_events", "events": too_many_events},
+            }),
+            403,
+        ),
+        (
+            serde_json::json!({
+                "probe": "fake_vendor",
+                "outcome": {"outcome": "rate_limited", "seconds": 0},
+            }),
+            403,
+        ),
+        (
+            serde_json::json!({
+                "probe": "fake_vendor",
+                "outcome": {"outcome": "rate_limited", "seconds": -1.5},
+            }),
+            403,
+        ),
+    ];
+    for (body, expected) in refusals {
+        let got = status(
+            &client
+                .read(task2.id, "remediation-check", &body, false)
+                .await,
+        );
+        assert_eq!(got, Some(expected), "{body}");
+    }
+    assert!(checks_of(&core, root2).await.is_empty());
+
+    // Wrong observable type is refused (403).
+    let fqdn_root = root_of(
+        &core,
+        ace_results::ObservableKind::Fqdn,
+        &["example.com"],
+        "test_remediation_check_read",
+    )
+    .await;
+    let fqdn_task = lease_one(&client, "test_remediation_check_read").await;
+    assert_eq!(
+        status(
+            &client
+                .read(
+                    fqdn_task.id,
+                    "remediation-check",
+                    &serde_json::json!({"probe": "fake_vendor"}),
+                    false,
+                )
+                .await
+        ),
+        Some(403)
+    );
+    assert!(checks_of(&core, fqdn_root).await.is_empty());
+
+    // A missing root is refused cleanly as ActionError::Invalid rather than a foreign-key error.
+    let catalog = ace_core::actions::ActionCatalog::new(&[&FAKE_PROBE]).expect("catalog");
+    let mut tx = core.test_db.db().begin().await.expect("begins");
+    let err = ace_core::actions::record_check_try(
+        &mut tx,
+        &catalog,
+        &ace_core::actions::NewCheck {
+            handler: "fake_vendor",
+            observable_type: "email_delivery",
+            observable_value: DELIVERY,
+            root: uuid::Uuid::new_v4(),
+            context: None,
+        },
+        None,
+        true,
+    )
+    .await
+    .expect_err("missing root is refused");
+    assert!(
+        matches!(err, ace_core::actions::ActionError::Invalid(_)),
+        "{err:?}"
+    );
+    tx.rollback().await.expect("rolls back");
+}
+
+/// On `ace task replay` (`/api/admin/v1/tasks/{id}/reads/remediation-check`), validation still
+/// runs, but no check is created, updated, or paused; the root's current check state is returned
+/// read-only with `created = false` and `recorded = false`.
+#[tokio::test]
+async fn a_remediation_check_read_skips_mutations_on_replay_and_validates_requests() {
+    let core = check_core().await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let admin = ace_pool::client::LeaseClient::new(&core.url, common::ADMIN_TOKEN, "replay")
+        .expect("admin");
+    let root = root_of(
+        &core,
+        ace_results::ObservableKind::EmailDelivery,
+        &[DELIVERY],
+        "test_remediation_check_read",
+    )
+    .await;
+    let task = lease_one(&client, "test_remediation_check_read").await;
+
+    // Without admin token, the replay route returns 401.
+    assert_eq!(
+        status(
+            &client
+                .read(
+                    task.id,
+                    "remediation-check",
+                    &serde_json::json!({"probe": "fake_vendor"}),
+                    true,
+                )
+                .await
+        ),
+        Some(401)
+    );
+
+    // Replay with no existing check and create_if_missing = true mutates nothing.
+    let empty: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        admin
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "context": {"event_time": "2026-12-10T10:00:00+00:00"},
+                    "outcome": {"outcome": "not_found"},
+                    "create_if_missing": true,
+                }),
+                true,
+            )
+            .await
+            .expect("replay succeeds"),
+    )
+    .expect("parses");
+    assert_eq!(
+        empty,
+        ace_sdk::reads::RemediationCheckAnswer {
+            check: None,
+            created: false,
+            recorded: false,
+        }
+    );
+    assert!(checks_of(&core, root).await.is_empty());
+
+    // Replay still validates bad bodies (400) and bad probes / bounds (403).
+    assert_eq!(
+        status(
+            &admin
+                .read(
+                    task.id,
+                    "remediation-check",
+                    &serde_json::json!({"probe": "no_such_vendor"}),
+                    true,
+                )
+                .await
+        ),
+        Some(403)
+    );
+    assert_eq!(
+        status(
+            &admin
+                .read(
+                    task.id,
+                    "remediation-check",
+                    &serde_json::json!({"probe": "fake_vendor", "unknown": 1}),
+                    true,
+                )
+                .await
+        ),
+        Some(400)
+    );
+
+    // Create a real check via the worker route, then replay a RateLimited and a NotFound outcome:
+    // neither updates the row, writes an attempt, nor pauses the handler.
+    let created: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({"probe": "fake_vendor"}),
+                false,
+            )
+            .await
+            .expect("creates check"),
+    )
+    .expect("parses");
+    let check_id = created.check.expect("check").id;
+
+    let replayed: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        admin
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "outcome": {"outcome": "rate_limited", "seconds": 60.0, "message": "429"},
+                }),
+                true,
+            )
+            .await
+            .expect("replay succeeds"),
+    )
+    .expect("parses");
+    assert!(!replayed.created);
+    assert!(!replayed.recorded);
+    let state = replayed.check.expect("existing check");
+    assert_eq!(state.id, check_id);
+    assert_eq!(state.status, "NEW");
+    assert_eq!(state.attempts, 0);
+    assert!(!state.leased);
+    assert_eq!(tries_on_history(&core, check_id).await, 0);
+    let paused: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM queue.action_pauses WHERE handler = 'fake_vendor')",
+    )
+    .fetch_one(core.test_db.db().pool())
+    .await
+    .expect("reads pauses");
+    assert!(!paused, "replay must not pause the probe");
+}
+
+/// Issue #54 lock order: `remediation-check` read locks the root (`FOR KEY SHARE`) before
+/// `lock_target`, matching a task end landing a `remediation-check` write in the same root, so the
+/// two never deadlock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remediation_check_read_and_a_landing_in_the_same_root_both_commit() {
+    let core = check_core().await;
+    let db = core.test_db.db();
+    let root = root_of(
+        &core,
+        ace_results::ObservableKind::EmailDelivery,
+        &[DELIVERY],
+        "test_remediation_check_read",
+    )
+    .await;
+    // Also queue a task of `test_remediation_check` on the same root and observable.
+    let obs_id: i64 =
+        sqlx::query_scalar("SELECT id FROM analysis.observables WHERE root_id = $1 AND value = $2")
+            .bind(root)
+            .bind(DELIVERY)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observable");
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::queue::enqueue(
+        &mut tx,
+        root,
+        ace_core::tree::ObservableId(obs_id),
+        "test_remediation_check",
+    )
+    .await
+    .expect("queues second module");
+    tx.commit().await.expect("commits");
+
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let read_task = lease_one(&client, "test_remediation_check_read").await;
+    let write_task = lease_one(&client, "test_remediation_check").await;
+
+    let deadlocks = deadlocks_counted(db).await;
+    let holder = hold_root(db, root).await;
+
+    let read_client = client.clone();
+    let read_fut = tokio::spawn(async move {
+        read_client
+            .read(
+                read_task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "outcome": {"outcome": "pending", "message": "from read"},
+                }),
+                false,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 1, "the remediation-check read").await;
+
+    let write_client = client.clone();
+    let write_fut = tokio::spawn(async move {
+        write_client
+            .end(
+                write_task.id,
+                &ace_sdk::wire::TaskEnd::Skipped {
+                    reason: "asked".to_owned(),
+                    writes: vec![check_write(serde_json::json!({
+                        "probe": "fake_vendor",
+                        "outcome": {"outcome": "not_found", "message": "from write"},
+                    }))],
+                },
+            )
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 2, "the task end").await;
+
+    holder.rollback().await.expect("releases root lock");
+    // hang guard: both go on once the root's row is released, or Postgres's deadlock detector
+    // aborts one within deadlock_timeout; this only stops a lost wake hanging the run
+    let (read_res, write_res) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(read_fut, write_fut)
+    })
+    .await
+    .expect("both end");
+    assert_eq!(read_res.expect("doesn't panic"), Ok(()));
+    assert_eq!(write_res.expect("doesn't panic"), Ok(()));
+    assert_eq!(
+        deadlocks_counted(db).await,
+        deadlocks,
+        "the two waited in a cycle"
+    );
+    let checks = checks_of(&core, root).await;
+    assert_eq!(checks.len(), 1, "both operated on the single check");
 }
 
 // ---- svs_yara_sample_capture: the svs-capture-state read and the svs-capture write (PLAN.md 7.10

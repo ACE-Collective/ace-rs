@@ -287,6 +287,7 @@ SITE_READS = {
     "recorded-message-ids": "site_thread_recovery",
     "file-collection": "site_file_collector",
     "sandbox-submission": "site_sandbox_analyzer",
+    "remediation-check": "site_email_remediation",
 }
 SERVED = {"lease", "ruleset", "end", "core"}
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)

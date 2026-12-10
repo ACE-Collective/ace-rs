@@ -24,7 +24,8 @@ use ace_sdk::reads::{
     EmailThreadRequest, EstablishedDomain, FileCollectionStateAnswer, FileCollectionStateRequest,
     MAX_OBSERVABLE_TAGS, MAX_RECORDED_MESSAGE_IDS, MAX_SVS_DETECTIONS, MessageParticipant,
     NewlyRegisteredAnswer, NewlyRegisteredRequest, ObservableTagsAnswer, ObservableTagsRequest,
-    RecordedMessageIdsAnswer, RecordedMessageIdsRequest, SandboxSubmissionAnswer,
+    RecordedMessageIdsAnswer, RecordedMessageIdsRequest, RemediationCheckAnswer,
+    RemediationCheckRequest, RemediationCheckState, SandboxSubmissionAnswer,
     SandboxSubmissionRequest, SandboxSubmissionRow, SmtpCountsAnswer, SmtpCountsRequest,
     SnortSignatureAnswer, SnortSignatureRequest, SvsCaptureRow, SvsCaptureStateAnswer,
     SvsCaptureStateRequest, SvsDetection, SvsFilePath,
@@ -110,7 +111,9 @@ impl ReadStores {
     }
 }
 
-/// Answers read `read` for `task`, whose lease and module were checked.
+/// Answers read `read` for `task`, whose lease and module were checked. `worker` is `<pool>/<worker>`
+/// or `replay`, and `replay` is true when called through the admin replay route.
+#[allow(clippy::too_many_arguments)]
 pub async fn answer(
     db: &Db,
     stores: &ReadStores,
@@ -119,8 +122,16 @@ pub async fn answer(
     task: &Task,
     read: &str,
     request: Value,
+    worker: &str,
+    replay: bool,
 ) -> Result<Value, ReadFailure> {
     let answer = match read {
+        "remediation-check" => {
+            let request: RemediationCheckRequest = parse(request)?;
+            serde_json::to_value(
+                remediation_check(db, actions, task, request, worker, replay).await?,
+            )
+        }
         "sandbox-submission" => {
             let request: SandboxSubmissionRequest = parse(request)?;
             serde_json::to_value(sandbox_submission(db, task, request).await?)
@@ -1146,6 +1157,119 @@ async fn sandbox_submission(
             completed_at: row.completed_at,
         }),
         submitted_today,
+    })
+}
+
+fn check_state(state: crate::actions::CheckState) -> RemediationCheckState {
+    RemediationCheckState {
+        id: state.id,
+        status: state.status,
+        result: state.result,
+        result_message: state.result_message,
+        attempts: state.attempts,
+        max_attempts: state.max_attempts,
+        leased: state.leased,
+    }
+}
+
+/// `remediation-check` (ticket #69): atomically queues or reuses a remediation check of the task's
+/// own observable for the task's root and optionally records the module's own outcome under
+/// `FOR UPDATE`, returning the resulting check state so the module knows immediately whether its
+/// try was recorded, refused because a probe pool holds the lease, or left alone because the check
+/// already completed.
+///
+/// On `ace task replay` (`replay == true`), all validation runs as usual, mutations are skipped,
+/// and the root's latest check state is returned read-only with `created: false, recorded: false`.
+async fn remediation_check(
+    db: &Db,
+    actions: &crate::actions::ActionCatalog,
+    task: &Task,
+    request: RemediationCheckRequest,
+    worker: &str,
+    replay: bool,
+) -> Result<RemediationCheckAnswer, ReadFailure> {
+    let (probe, context) = crate::writes::validate_remediation_check(
+        actions,
+        task,
+        &request.probe,
+        request.context,
+        request.outcome.as_ref(),
+    )
+    .map_err(ReadFailure::Forbidden)?;
+
+    if replay {
+        let check = crate::actions::latest_check(
+            db.pool(),
+            probe,
+            task.observable.kind.as_str(),
+            &task.observable.value,
+            task.root,
+        )
+        .await?
+        .map(check_state);
+        tracing::info!(
+            task = task.id.0,
+            root = %task.root,
+            read = "remediation-check",
+            probe,
+            worker,
+            replay = true,
+            check = check.as_ref().map(|c| c.id),
+            leased = check.as_ref().map(|c| c.leased),
+            status = check.as_ref().map(|c| c.status.as_str()),
+            result = check.as_ref().and_then(|c| c.result.as_deref()),
+            "skipped remediation-check mutation during replay"
+        );
+        return Ok(RemediationCheckAnswer {
+            check,
+            created: false,
+            recorded: false,
+        });
+    }
+
+    let mut tx = db.begin().await?;
+    let outcome = crate::actions::record_check_try(
+        &mut tx,
+        actions,
+        &crate::actions::NewCheck {
+            handler: probe,
+            observable_type: task.observable.kind.as_str(),
+            observable_value: &task.observable.value,
+            root: task.root,
+            context: context.as_ref(),
+        },
+        request.outcome.as_ref(),
+        request.create_if_missing,
+    )
+    .await
+    .map_err(|e| match e {
+        crate::actions::ActionError::Db(e) => ReadFailure::from(e),
+        crate::actions::ActionError::Invalid(why) => ReadFailure::Forbidden(why),
+        crate::actions::ActionError::LeaseLost(id) => {
+            ReadFailure::Unavailable(format!("action {id} lease lost"))
+        }
+    })?;
+    tx.commit().await?;
+
+    let check = outcome.check.map(check_state);
+    tracing::info!(
+        task = task.id.0,
+        root = %task.root,
+        read = "remediation-check",
+        probe,
+        worker,
+        check = check.as_ref().map(|c| c.id),
+        created = outcome.created,
+        recorded = outcome.recorded,
+        leased = check.as_ref().map(|c| c.leased),
+        status = check.as_ref().map(|c| c.status.as_str()),
+        result = check.as_ref().and_then(|c| c.result.as_deref()),
+        "read"
+    );
+    Ok(RemediationCheckAnswer {
+        check,
+        created: outcome.created,
+        recorded: outcome.recorded,
     })
 }
 
