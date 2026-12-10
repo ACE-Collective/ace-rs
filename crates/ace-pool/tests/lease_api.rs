@@ -7452,6 +7452,92 @@ async fn a_remediation_check_read_answers_whether_the_try_was_recorded_and_why()
         (fresh_id, "NEW", true, fresh_id, "NEW", 1),
         "replay and create_if_missing=false must pick the active check over the completed one"
     );
+
+    // Another root on the same DELIVERY observable does not see or reuse the first root's pending
+    // check: create_if_missing = false and replay return check = None, and create_if_missing = true
+    // queues a distinct check attached only to the second root.
+    let other_root = root_of(
+        &core,
+        ace_results::ObservableKind::EmailDelivery,
+        &[DELIVERY],
+        "test_remediation_check_read",
+    )
+    .await;
+    let other_task = lease_one(&client, "test_remediation_check_read").await;
+    let other_missing: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                other_task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "outcome": {"outcome": "not_found"},
+                    "create_if_missing": false,
+                }),
+                false,
+            )
+            .await
+            .expect("second root create_if_missing=false succeeds"),
+    )
+    .expect("parses");
+    assert_eq!(
+        other_missing,
+        ace_sdk::reads::RemediationCheckAnswer {
+            check: None,
+            created: false,
+            recorded: false,
+        }
+    );
+    let other_replayed: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        admin
+            .read(
+                other_task.id,
+                "remediation-check",
+                &serde_json::json!({"probe": "fake_vendor"}),
+                true,
+            )
+            .await
+            .expect("second root replay succeeds"),
+    )
+    .expect("parses");
+    assert_eq!(
+        other_replayed,
+        ace_sdk::reads::RemediationCheckAnswer {
+            check: None,
+            created: false,
+            recorded: false,
+        }
+    );
+    assert!(checks_of(&core, other_root).await.is_empty());
+
+    let other_created: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                other_task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "create_if_missing": true,
+                }),
+                false,
+            )
+            .await
+            .expect("second root create_if_missing=true succeeds"),
+    )
+    .expect("parses");
+    assert!(other_created.created);
+    assert!(!other_created.recorded);
+    let other_check_id = other_created.check.expect("distinct check").id;
+    assert_ne!(other_check_id, check.id);
+    assert_ne!(other_check_id, fresh_id);
+    let other_checks = checks_of(&core, other_root).await;
+    assert_eq!(other_checks.len(), 1);
+    assert_eq!(other_checks[0].0, other_check_id);
+    assert_eq!(
+        checks_of(&core, root).await.len(),
+        2,
+        "second root's check is not attached to the first root"
+    );
 }
 
 /// Ticket #69 end-to-end: a lookup module calling `TaskContext::read::<RemediationCheck>` delays
@@ -7854,6 +7940,38 @@ async fn a_remediation_check_read_skips_mutations_on_replay_and_validates_reques
     .await
     .expect("reads pauses");
     assert!(!paused, "replay must not pause the probe");
+
+    // A second root on the same DELIVERY observable sees check = None on replay rather than the
+    // first root's pending check.
+    let other_root = root_of(
+        &core,
+        ace_results::ObservableKind::EmailDelivery,
+        &[DELIVERY],
+        "test_remediation_check_read",
+    )
+    .await;
+    let other_task = lease_one(&client, "test_remediation_check_read").await;
+    let other_replayed: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        admin
+            .read(
+                other_task.id,
+                "remediation-check",
+                &serde_json::json!({"probe": "fake_vendor"}),
+                true,
+            )
+            .await
+            .expect("second root replay succeeds"),
+    )
+    .expect("parses");
+    assert_eq!(
+        other_replayed,
+        ace_sdk::reads::RemediationCheckAnswer {
+            check: None,
+            created: false,
+            recorded: false,
+        }
+    );
+    assert!(checks_of(&core, other_root).await.is_empty());
 }
 
 /// Issue #54 lock order: `remediation-check` read locks the root (`FOR KEY SHARE`) before
