@@ -2675,4 +2675,206 @@ mod tests {
         assert_eq!(superseding_source(Some("something else")), None);
         assert_eq!(superseding_source(None), None);
     }
+
+    #[test]
+    fn end_completes_coverage_matches_decide_completion() {
+        let tries_cases = [
+            Tries {
+                attempts: 0,
+                error_streak: 0,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 1,
+                error_streak: 0,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 2,
+                error_streak: 0,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 3,
+                error_streak: 0,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 0,
+                error_streak: 1,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 0,
+                error_streak: 2,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 0,
+                error_streak: 3,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 5,
+                error_streak: 2,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 0,
+                error_streak: 0,
+                max_attempts: Some(1),
+            },
+            Tries {
+                attempts: 0,
+                error_streak: 0,
+                max_attempts: None,
+            },
+            Tries {
+                attempts: 100,
+                error_streak: 100,
+                max_attempts: None,
+            },
+        ];
+
+        for &status in RemediatorStatus::ALL {
+            let end = ActionEnd::Remediation {
+                result: RemediatorResult::new(status, "msg"),
+            };
+            for before in tries_cases {
+                let expected = matches!(
+                    decide(&end, before, &Retry::REMEDIATION),
+                    Ok(Decision::Tried(d)) if d.status == COMPLETED
+                );
+                assert_eq!(
+                    end_completes_coverage(&end, before),
+                    expected,
+                    "remediation parity mismatch for {status:?} with {before:?}"
+                );
+            }
+        }
+
+        let probe_outcomes = [
+            ProbeOutcome::FoundEvents {
+                events: vec![RemediationEvent {
+                    source: "Vendor".to_owned(),
+                    event_type: "removed".to_owned(),
+                    timestamp: Utc::now(),
+                    description: "removed".to_owned(),
+                    event_time: None,
+                    actor: None,
+                    target: None,
+                    folder: None,
+                    portal_url: None,
+                    metadata: serde_json::Map::new(),
+                }],
+                message: None,
+            },
+            ProbeOutcome::NotFound { message: None },
+            ProbeOutcome::PermanentError {
+                error: "400".to_owned(),
+                message: None,
+            },
+            ProbeOutcome::Pending { message: None },
+            ProbeOutcome::TransientError {
+                error: "503".to_owned(),
+                message: None,
+            },
+            ProbeOutcome::RateLimited {
+                seconds: 30.0,
+                message: Some("429".to_owned()),
+            },
+        ];
+        for outcome in &probe_outcomes {
+            let end = ActionEnd::RemediationCheck {
+                outcome: outcome.clone(),
+            };
+            for before in tries_cases {
+                let expected = matches!(
+                    decide(&end, before, &Retry::REMEDIATION_CHECK),
+                    Ok(Decision::Tried(d)) if d.status == COMPLETED
+                );
+                assert_eq!(
+                    end_completes_coverage(&end, before),
+                    expected,
+                    "remediation check parity mismatch for {outcome:?} with {before:?}"
+                );
+                if matches!(outcome, ProbeOutcome::RateLimited { .. }) {
+                    assert!(!end_completes_coverage(&end, before));
+                }
+            }
+        }
+
+        // Pin the concrete exhaustion boundaries for Pending and TransientError.
+        let pending = ActionEnd::RemediationCheck {
+            outcome: ProbeOutcome::Pending { message: None },
+        };
+        let transient = ActionEnd::RemediationCheck {
+            outcome: ProbeOutcome::TransientError {
+                error: "503".to_owned(),
+                message: None,
+            },
+        };
+        assert!(!end_completes_coverage(
+            &pending,
+            Tries {
+                attempts: 1,
+                error_streak: 2,
+                max_attempts: Some(3),
+            }
+        ));
+        assert!(end_completes_coverage(
+            &pending,
+            Tries {
+                attempts: 2,
+                error_streak: 0,
+                max_attempts: Some(3),
+            }
+        ));
+        assert!(!end_completes_coverage(
+            &pending,
+            Tries {
+                attempts: 99,
+                error_streak: 99,
+                max_attempts: None,
+            }
+        ));
+        assert!(!end_completes_coverage(
+            &transient,
+            Tries {
+                attempts: 2,
+                error_streak: 1,
+                max_attempts: Some(3),
+            }
+        ));
+        assert!(end_completes_coverage(
+            &transient,
+            Tries {
+                attempts: 0,
+                error_streak: 2,
+                max_attempts: Some(3),
+            }
+        ));
+        assert!(!end_completes_coverage(
+            &transient,
+            Tries {
+                attempts: 99,
+                error_streak: 99,
+                max_attempts: None,
+            }
+        ));
+
+        for &status in CollectorStatus::ALL {
+            let end = ActionEnd::FileCollection {
+                status,
+                message: None,
+                file: None,
+            };
+            for before in tries_cases {
+                assert!(
+                    !end_completes_coverage(&end, before),
+                    "file collection must never complete coverage ({status:?}, {before:?})"
+                );
+            }
+        }
+    }
 }
