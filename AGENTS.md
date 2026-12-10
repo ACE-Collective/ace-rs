@@ -203,7 +203,9 @@ docker compose exec -T -e CI=true dev cargo nextest run --locked -p ace-core --t
   above it. A poll's deadline passes: an assertion in a poll (a `loop`, a `while` whose condition
   isn't a `let`, or a `while let` whose body sleeps) whose clock started before the loop and isn't
   reset in it.
-- **No CI for now.** The GitHub workflows were removed until ace-rs is more stable: `make test` and
+- **No CI for now.** The test workflows were removed until ace-rs is more stable (only
+  `.github/workflows/tag.yml` runs on GitHub, auto-tagging `main` as `YYYYMMDD-NNN` when code,
+  deployment, or container files change): `make test` and
   the coexistence check (`bin/check-coexistence`) are the checks, run here before a push. This Mac
   is arm64, so nothing checks an x86-64 build (OpenCV's hardware libraries, say) until CI is back.
   The end-to-end test and `tools/library-diff/run` run by hand: the first needs an ace3 checkout at
