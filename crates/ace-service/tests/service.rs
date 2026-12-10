@@ -63008,7 +63008,8 @@ mod require_tests {
     }
 
     /// `Gate::read_if_allowed` never enters `body` when the actor lacks the permission, and
-    /// propagates database errors instead of swallowing them as `None` when the actor holds it.
+    /// propagates database errors from both `body` and `holds()` instead of swallowing them as
+    /// `Ok(None)`.
     #[tokio::test(flavor = "current_thread")]
     async fn read_if_allowed_skips_body_when_denied_and_propagates_errors_when_allowed() {
         let test_db = TestDb::new().await;
@@ -63019,12 +63020,20 @@ mod require_tests {
             &service,
             db,
             "allowed",
-            &[("remediation", "read"), ("cache", "read")],
+            &[
+                ("alert", "write"),
+                ("remediation", "read"),
+                ("cache", "read"),
+            ],
         )
         .await;
         let root = alert(db).await;
 
         // Break the tables that each body queries (without touching `service.permissions`).
+        sqlx::query("ALTER TABLE service.users RENAME TO users_gone")
+            .execute(db.pool())
+            .await
+            .expect("renames service.users");
         sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
             .execute(db.pool())
             .await
@@ -63039,6 +63048,13 @@ mod require_tests {
             .expect("renames cache.results");
 
         let logs = LogCapture::this_thread();
+        assert_eq!(
+            service
+                .alert_owner_choices_if_allowed(&nobody)
+                .await
+                .expect("skips body"),
+            None
+        );
         assert_eq!(
             service
                 .remediation_coverage_if_allowed(&nobody, &[root])
@@ -63064,24 +63080,58 @@ mod require_tests {
         drop(logs);
         assert!(denials(&text).is_empty(), "{text}");
 
-        assert!(
+        assert!(matches!(
+            service.alert_owner_choices_if_allowed(&allowed).await,
+            Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
+        ));
+        assert!(matches!(
             service
                 .remediation_coverage_if_allowed(&allowed, &[root])
-                .await
-                .is_err()
-        );
-        assert!(
+                .await,
+            Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
+        ));
+        assert!(matches!(
             service
                 .remediation_timeline_if_allowed(&allowed, root)
-                .await
-                .is_err()
-        );
-        assert!(
+                .await,
+            Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
+        ));
+        assert!(matches!(
             service
                 .cache_module_active_stats_if_allowed(&allowed, "rdap_analyzer")
-                .await
-                .is_err()
-        );
+                .await,
+            Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
+        ));
+
+        // Break `service.permissions` so `holds()` itself fails: `Gate::read_if_allowed` must
+        // propagate the database error for both authorized and unauthorized actors rather than
+        // returning `Ok(None)`.
+        sqlx::query("ALTER TABLE service.permissions RENAME TO permissions_gone")
+            .execute(db.pool())
+            .await
+            .expect("renames service.permissions");
+        for actor in [&allowed, &nobody] {
+            assert!(matches!(
+                service.alert_owner_choices_if_allowed(actor).await,
+                Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
+            ));
+            assert!(matches!(
+                service
+                    .remediation_coverage_if_allowed(actor, &[root])
+                    .await,
+                Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
+            ));
+            assert!(matches!(
+                service.remediation_timeline_if_allowed(actor, root).await,
+                Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
+            ));
+            assert!(matches!(
+                service
+                    .cache_module_active_stats_if_allowed(actor, "rdap_analyzer")
+                    .await,
+                Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
+            ));
+        }
     }
 }
 
