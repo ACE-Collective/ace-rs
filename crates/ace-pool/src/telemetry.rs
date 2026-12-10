@@ -603,8 +603,29 @@ mod tests {
         })
     }
 
+    /// Under the filter `var` makes: whether `crate::task_log::TARGET` is on at INFO and DEBUG,
+    /// and whether `crate::task_log::FALLBACK_TARGET` is on at WARN, INFO, and DEBUG.
+    fn task_log_enabled(var: Option<&str>) -> ((bool, bool), (bool, bool, bool)) {
+        let subscriber = tracing_subscriber::registry().with(filter_of(var, "info"));
+        tracing::subscriber::with_default(subscriber, || {
+            (
+                (
+                    tracing::enabled!(target: crate::task_log::TARGET, Level::INFO),
+                    tracing::enabled!(target: crate::task_log::TARGET, Level::DEBUG),
+                ),
+                (
+                    tracing::enabled!(target: crate::task_log::FALLBACK_TARGET, Level::WARN),
+                    tracing::enabled!(target: crate::task_log::FALLBACK_TARGET, Level::INFO),
+                    tracing::enabled!(target: crate::task_log::FALLBACK_TARGET, Level::DEBUG),
+                ),
+            )
+        })
+    }
+
     /// An unset, empty or unreadable `ACE_RS_LOG` logs at the default, where an empty filter would
-    /// log nothing; and per-target directives filter relayed task events by their own target.
+    /// log nothing; per-target directives filter relayed task events by their own target; plain
+    /// `ace_pool::task_log` lines stay filtered by the default level; and fallback events pass up
+    /// to the filter's highest enabled level unless overridden.
     #[test]
     fn the_filter_applies_defaults_and_target_directives() {
         assert_eq!(enabled(None), (true, false, false));
@@ -615,6 +636,33 @@ mod tests {
         assert_eq!(
             enabled(Some("warn,ace_mod_yara=debug")),
             (false, false, true)
+        );
+
+        assert_eq!(
+            task_log_enabled(Some("warn")),
+            ((false, false), (true, false, false))
+        );
+        assert_eq!(
+            task_log_enabled(Some("warn,ace_monitor=info")),
+            ((false, false), (true, true, false))
+        );
+        assert_eq!(
+            task_log_enabled(Some("warn,ace_mod_yara=debug")),
+            ((false, false), (true, true, true))
+        );
+        assert_eq!(
+            task_log_enabled(Some("warn,ace_pool::task_log=info")),
+            ((true, false), (true, true, false))
+        );
+        assert_eq!(
+            task_log_enabled(Some(
+                "warn,ace_monitor=info,ace_pool::task_log::fallback=error"
+            )),
+            ((false, false), (false, false, false))
+        );
+        assert_eq!(
+            task_log_enabled(Some("warn,ace_monitor=info,ace_pool::task_log=error")),
+            ((false, false), (false, false, false))
         );
     }
 

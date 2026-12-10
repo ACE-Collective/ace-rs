@@ -233,9 +233,18 @@ async fn a_modules_log_events_in_a_task_process_reach_the_pools_log_at_their_lev
     wait_until_idle(&core, json_root, Duration::from_secs(60)).await;
     let stderr = pool.stop();
     let id = task_id(&core, json_root, "test_logs").await;
-    let events: Vec<serde_json::Value> = stderr
+    let all_records: Vec<serde_json::Value> = stderr
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    assert!(
+        !all_records
+            .iter()
+            .any(|v| v["level"] == "INFO" || v["target"] == "ace_pool::task_log"),
+        "unexpected INFO or ace_pool::task_log record under warn,ace_pool::testing=debug: {stderr}"
+    );
+    let events: Vec<serde_json::Value> = all_records
+        .into_iter()
         .filter(|v| v["target"] == "ace_pool::testing" && v["fields"]["task"] == id)
         .collect();
     assert_eq!(events.len(), 3, "{stderr}");
