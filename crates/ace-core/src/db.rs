@@ -19,12 +19,14 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgConnection, PgPool, Postgres, SqlSafeStr};
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::notify::Notifications;
@@ -285,6 +287,8 @@ impl DbConfig {
 pub struct Db {
     pool: PgPool,
     notifications: Notifications,
+    /// The component name from `DbConfig::component`, logged on background transaction drain events.
+    component: Arc<str>,
     /// Upper bound on draining a cancelled `BEGIN` (and rolling it back) in a background task.
     begin_drain_timeout: Duration,
 }
@@ -308,6 +312,7 @@ impl Db {
         Ok(Db {
             pool,
             notifications: Notifications::new(config.connect_options()),
+            component: Arc::from(config.component.as_str()),
             begin_drain_timeout,
         })
     }
@@ -374,6 +379,8 @@ impl Db {
         Ok(CancelSafeBegin {
             fut: Some(fut),
             polled: false,
+            component: Arc::clone(&self.component),
+            statement: statement.unwrap_or("BEGIN"),
             drain_timeout: self.begin_drain_timeout,
         }
         .await?)
@@ -458,6 +465,8 @@ type BeginFuture =
 struct CancelSafeBegin {
     fut: Option<BeginFuture>,
     polled: bool,
+    component: Arc<str>,
+    statement: &'static str,
     drain_timeout: Duration,
 }
 
@@ -489,47 +498,67 @@ impl Drop for CancelSafeBegin {
             return;
         };
         let timeout = self.drain_timeout;
+        let component = Arc::clone(&self.component);
+        let statement = self.statement;
         // Outside a tokio runtime (such as during shutdown), no background drain can run;
         // dropping `fut` drops its connection and pool teardown closes it.
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             tracing::warn!(
+                component = %component,
+                statement,
                 "cancelled transaction begin dropped outside a tokio runtime; cannot drain"
             );
             return;
         };
-        runtime.spawn(async move {
-            match tokio::time::timeout(timeout, fut).await {
-                Ok(Ok(tx)) => match tokio::time::timeout(timeout, tx.rollback()).await {
-                    Ok(Ok(())) => {
-                        tracing::debug!("rolled back a transaction whose BEGIN was cancelled");
-                    }
+        let span = tracing::Span::current();
+        runtime.spawn(
+            async move {
+                match tokio::time::timeout(timeout, fut).await {
+                    Ok(Ok(tx)) => match tokio::time::timeout(timeout, tx.rollback()).await {
+                        Ok(Ok(())) => {
+                            tracing::debug!(
+                                component = %component,
+                                statement,
+                                "rolled back a transaction whose BEGIN was cancelled"
+                            );
+                        }
+                        Ok(Err(e)) => {
+                            tracing::warn!(
+                                component = %component,
+                                statement,
+                                error = &e as &dyn std::error::Error,
+                                "rolling back a cancelled transaction begin failed"
+                            );
+                        }
+                        Err(_) => {
+                            tracing::error!(
+                                component = %component,
+                                statement,
+                                timeout_secs = timeout.as_secs(),
+                                "timed out rolling back a cancelled transaction begin"
+                            );
+                        }
+                    },
                     Ok(Err(e)) => {
                         tracing::warn!(
+                            component = %component,
+                            statement,
                             error = &e as &dyn std::error::Error,
-                            "rolling back a cancelled transaction begin failed"
+                            "cancelled transaction begin ended with an error"
                         );
                     }
                     Err(_) => {
                         tracing::error!(
+                            component = %component,
+                            statement,
                             timeout_secs = timeout.as_secs(),
-                            "timed out rolling back a cancelled transaction begin"
+                            "timed out draining a cancelled transaction begin"
                         );
                     }
-                },
-                Ok(Err(e)) => {
-                    tracing::warn!(
-                        error = &e as &dyn std::error::Error,
-                        "cancelled transaction begin ended with an error"
-                    );
-                }
-                Err(_) => {
-                    tracing::error!(
-                        timeout_secs = timeout.as_secs(),
-                        "timed out draining a cancelled transaction begin"
-                    );
                 }
             }
-        });
+            .instrument(span),
+        );
     }
 }
 
@@ -708,6 +737,126 @@ impl Tx<'_> {
 mod tests {
     use super::*;
 
+    async fn wait_for_idle(pool: &sqlx::PgPool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while (pool.size() as usize) > pool.num_idle() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "checked-out connection never returned to pool"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn cancel_on_nth_pending<F: Future>(fut: F, stop_on_pending: usize) -> bool {
+        let mut fut = std::pin::pin!(fut);
+        let mut pendings = 0usize;
+        std::future::poll_fn(|cx| {
+            if fut.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(true);
+            }
+            pendings += 1;
+            if pendings >= stop_on_pending {
+                return Poll::Ready(false);
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn cancelled_begin_drain_preserves_caller_span_and_fields() {
+        let test_db = crate::testing::TestDb::new().await;
+        let mut config = test_db.config().clone().max_connections(1);
+        config.component = "lease-api-test".to_owned();
+        let db = Db::connect(&config).await.expect("connects test pool");
+
+        let logs = ace_testkit::LogCapture::this_thread();
+
+        // Cancel `Db::transaction` mid-BEGIN inside a caller span and check the drain log.
+        let mut saw_tx_drain = false;
+        for stop_on_pending in 1..=16 {
+            let _: i32 = sqlx::query_scalar("SELECT 1")
+                .fetch_one(db.pool())
+                .await
+                .expect("warms pool");
+            wait_for_idle(db.pool()).await;
+            logs.clear();
+
+            let finished = cancel_on_nth_pending(
+                db.transaction(Isolation::RepeatableRead, |tx| {
+                    Box::pin(async move {
+                        let _: i32 = sqlx::query_scalar("SELECT 1").fetch_one(tx.conn()).await?;
+                        Ok::<_, DbError>(())
+                    })
+                }),
+                stop_on_pending,
+            )
+            .instrument(tracing::info_span!("lease_api", task = 42))
+            .await;
+
+            wait_for_idle(db.pool()).await;
+            tokio::task::yield_now().await;
+            if logs
+                .text()
+                .contains("rolled back a transaction whose BEGIN was cancelled")
+            {
+                let text = logs.text();
+                assert!(text.contains("lease_api{task=42}"), "{text}");
+                assert!(text.contains("component=lease-api-test"), "{text}");
+                assert!(
+                    text.contains(r#"statement="BEGIN ISOLATION LEVEL REPEATABLE READ""#),
+                    "{text}"
+                );
+                saw_tx_drain = true;
+                break;
+            }
+            if finished {
+                break;
+            }
+        }
+        assert!(
+            saw_tx_drain,
+            "expected a mid-BEGIN cancellation drain for Db::transaction"
+        );
+
+        // Cancel `Db::begin` mid-BEGIN and check the default `"BEGIN"` statement and span.
+        let mut saw_begin_drain = false;
+        for stop_on_pending in 1..=16 {
+            let _: i32 = sqlx::query_scalar("SELECT 1")
+                .fetch_one(db.pool())
+                .await
+                .expect("warms pool");
+            wait_for_idle(db.pool()).await;
+            logs.clear();
+
+            let finished = cancel_on_nth_pending(db.begin(), stop_on_pending)
+                .instrument(tracing::info_span!("lease_api", task = 43))
+                .await;
+
+            wait_for_idle(db.pool()).await;
+            tokio::task::yield_now().await;
+            if logs
+                .text()
+                .contains("rolled back a transaction whose BEGIN was cancelled")
+            {
+                let text = logs.text();
+                assert!(text.contains("lease_api{task=43}"), "{text}");
+                assert!(text.contains("component=lease-api-test"), "{text}");
+                assert!(text.contains(r#"statement="BEGIN""#), "{text}");
+                saw_begin_drain = true;
+                break;
+            }
+            if finished {
+                break;
+            }
+        }
+        assert!(
+            saw_begin_drain,
+            "expected a mid-BEGIN cancellation drain for Db::begin"
+        );
+    }
+
     #[tokio::test]
     async fn cancelled_begin_logs_warn_when_in_flight_begin_errors() {
         let logs = ace_testkit::LogCapture::this_thread();
@@ -718,11 +867,13 @@ mod tests {
                 Err(sqlx::Error::PoolClosed)
             })),
             polled: false,
+            component: Arc::from("test-component"),
+            statement: "BEGIN ISOLATION LEVEL READ COMMITTED",
             drain_timeout: Duration::from_secs(5),
         };
         let mut cx = Context::from_waker(std::task::Waker::noop());
         assert!(Pin::new(&mut begin).poll(&mut cx).is_pending());
-        drop(begin);
+        tracing::info_span!("lease_api", task = 7).in_scope(|| drop(begin));
 
         tx.send(()).expect("drain task still holds receiver");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -738,7 +889,13 @@ mod tests {
             tokio::task::yield_now().await;
         }
         let text = logs.text();
-        assert!(text.contains("WARN"), "{text}");
+        assert!(
+            text.contains("WARN")
+                && text.contains("lease_api{task=7}")
+                && text.contains("component=test-component")
+                && text.contains(r#"statement="BEGIN ISOLATION LEVEL READ COMMITTED""#),
+            "{text}"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -747,11 +904,13 @@ mod tests {
         let mut begin = CancelSafeBegin {
             fut: Some(Box::pin(std::future::pending())),
             polled: false,
+            component: Arc::from("test-component"),
+            statement: "BEGIN",
             drain_timeout: Duration::from_secs(5),
         };
         let mut cx = Context::from_waker(std::task::Waker::noop());
         assert!(Pin::new(&mut begin).poll(&mut cx).is_pending());
-        drop(begin);
+        tracing::info_span!("lease_api", task = 8).in_scope(|| drop(begin));
 
         // Let the spawned drain task poll once and arm its timeout before advancing paused time.
         tokio::task::yield_now().await;
@@ -761,6 +920,9 @@ mod tests {
         let text = logs.text();
         assert!(
             text.contains("ERROR")
+                && text.contains("lease_api{task=8}")
+                && text.contains("component=test-component")
+                && text.contains(r#"statement="BEGIN""#)
                 && text.contains("timed out draining a cancelled transaction begin")
                 && text.contains("timeout_secs=5"),
             "{text}"
@@ -773,6 +935,8 @@ mod tests {
             let mut begin = CancelSafeBegin {
                 fut: Some(Box::pin(std::future::pending())),
                 polled: false,
+                component: Arc::from("test-component"),
+                statement: "BEGIN",
                 drain_timeout: Duration::from_secs(5),
             };
             let mut cx = Context::from_waker(std::task::Waker::noop());
@@ -781,6 +945,8 @@ mod tests {
         });
         assert!(
             logs.contains("WARN")
+                && logs.contains("component=test-component")
+                && logs.contains(r#"statement="BEGIN""#)
                 && logs.contains("cancelled transaction begin dropped outside a tokio runtime"),
             "{logs}"
         );
