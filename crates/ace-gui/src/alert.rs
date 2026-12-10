@@ -138,6 +138,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::stream;
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::Gui;
@@ -2408,6 +2409,7 @@ struct Streaming {
     actor: Actor,
     credentials: Credentials,
     watch: AlertWatch,
+    shutdown: CancellationToken,
     /// The version the client has.
     version: String,
     /// The tree the client's page drew.
@@ -2482,6 +2484,14 @@ impl Streaming {
     /// The next event, or None to end the stream.
     async fn next(mut self) -> Option<(Result<Event, Infallible>, Self)> {
         loop {
+            if self.shutdown.is_cancelled() {
+                tracing::debug!(
+                    actor = %self.actor,
+                    root = %self.watch.root(),
+                    "an alert stream ended on shutdown",
+                );
+                return None;
+            }
             if let Some(event) = self.pending.pop_front() {
                 return Some((Ok(event), self));
             }
@@ -2489,10 +2499,14 @@ impl Streaming {
                 Next::Draw
             } else {
                 tokio::select! {
+                    () = self.shutdown.cancelled() => continue,
                     () = self.watch.changed() => Next::Draw,
                     _ = self.heartbeat.tick() => Next::Beat,
                 }
             };
+            if self.shutdown.is_cancelled() {
+                continue;
+            }
             match next {
                 Next::Beat => {
                     match self
@@ -2527,7 +2541,11 @@ impl Streaming {
                     self.dirty = false;
                     if let Some(drawn_at) = self.drawn_at {
                         // landings meanwhile wake the watch once, and this read sees them all
-                        tokio::time::sleep_until(drawn_at + MIN_REDRAW).await;
+                        tokio::select! {
+                            biased;
+                            () = self.shutdown.cancelled() => continue,
+                            () = tokio::time::sleep_until(drawn_at + MIN_REDRAW) => {}
+                        }
                     }
                     self.drawn_at = Some(tokio::time::Instant::now());
                     let root = self.watch.root();
@@ -2705,11 +2723,13 @@ pub(crate) async fn live(
     // the first tick is now; the first heartbeat is one period on
     heartbeat.reset();
     let keepalive = gui.live.keepalive;
+    let shutdown = gui.shutdown.clone();
     let state = Streaming {
         credentials: Credentials::from(&parts.headers, gui.transport),
         gui,
         actor: viewer.actor,
         watch,
+        shutdown,
         version,
         mode,
         owner,

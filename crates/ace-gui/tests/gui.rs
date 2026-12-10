@@ -29031,3 +29031,111 @@ async fn live_alert_stream_session_check_failure_logs_warn_with_error_chain() {
         "error chain missing: {line}"
     );
 }
+
+/// Issue #107: cancelling the GUI's shutdown token ends open `/alerts/{id}/live` SSE streams with
+/// EOF and releases their watch and stream admission slots, both while idle and during the redraw
+/// throttle wait.
+#[tokio::test]
+async fn live_alert_stream_ends_on_shutdown() {
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let stack = stack_from(|service| {
+        Gui::with_limits(
+            service,
+            Transport::Plain,
+            LiveLimits {
+                heartbeat: std::time::Duration::from_secs(60),
+                ..LiveLimits::default()
+            },
+        )
+        .with_shutdown(shutdown.clone())
+        .with_sse_keepalive(std::time::Duration::from_millis(100))
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let (root_idle, _) = splunk_alert(&stack).await;
+    let (root_active, fqdn_active) = splunk_alert(&stack).await;
+    let session = session_of(&stack, "alice").await;
+    let version = stack.page_version(root_idle, &session).await;
+    let work = stack.page_work(root_idle, &session).await;
+    let live_idle = format!("/alerts/{root_idle}/live?v={version}&w={work}&o=");
+
+    let mut idle = stack.open_stream(&live_idle, &session).await;
+    assert_eq!(idle.status(), StatusCode::OK);
+    // While the shutdown token is uncancelled, the stream stays open and emits keepalives.
+    // hang guard: one 100 ms keepalive arrives well within 15 s; the timeout only prevents a hang
+    let (keepalive, ended) = read_stream(&mut idle, std::time::Duration::from_secs(15), |text| {
+        text.contains(": \n\n")
+    })
+    .await;
+    assert!(!ended, "uncancelled stream must stay open: {keepalive:?}");
+    assert!(keepalive.contains(": \n\n"), "{keepalive:?}");
+
+    // Open a second stream on a separate alert, behind the page, so it draws immediately and sets
+    // `drawn_at` while `idle` remains parked on `root_idle`.
+    let active_work = stack.page_work(root_active, &session).await;
+    let mut active = stack
+        .open_stream(
+            &format!("/alerts/{root_active}/live?v=none&w={active_work}&o="),
+            &session,
+        )
+        .await;
+    assert_eq!(active.status(), StatusCode::OK);
+    // hang guard: the initial tree patch arrives immediately; 15 s only prevents a hang
+    let (initial, ended) = read_stream(&mut active, std::time::Duration::from_secs(15), |text| {
+        text.contains("datastar-patch-elements") && text.ends_with("\n\n")
+    })
+    .await;
+    assert!(!ended, "active stream must stay open: {initial:?}");
+    assert_eq!(stack.service.watching(), 2);
+    assert_eq!(stack.gui.open_streams(), 2);
+
+    // Land a result on `root_active` only so `active` wakes into the `MIN_REDRAW` wait while
+    // `idle` stays parked in the main `select!`.
+    land(
+        &stack,
+        root_active,
+        fqdn_active,
+        "rdap_analyzer",
+        &stub_result("rdap_analysis", "RDAP shutdown check"),
+    )
+    .await;
+    shutdown.cancel();
+
+    // hang guard: cancelling shutdown ends both streams immediately; 5 s only prevents a hang
+    let (_, idle_ended) =
+        read_stream(&mut idle, std::time::Duration::from_secs(5), |_| false).await;
+    assert!(
+        idle_ended,
+        "idle live stream did not end with EOF on shutdown"
+    );
+    // hang guard: cancelling shutdown ends the woken stream immediately; 5 s only prevents a hang
+    let (_, active_ended) =
+        read_stream(&mut active, std::time::Duration::from_secs(5), |_| false).await;
+    assert!(
+        active_ended,
+        "active live stream did not end with EOF on shutdown"
+    );
+    stack.wait_until_closed().await;
+
+    // A stream opened after shutdown is already cancelled ends immediately with empty EOF.
+    let mut late = stack
+        .open_stream(
+            &format!("/alerts/{root_idle}/live?v=none&w={work}&o="),
+            &session,
+        )
+        .await;
+    assert_eq!(late.status(), StatusCode::OK);
+    // hang guard: already-cancelled stream returns EOF immediately; 5 s only prevents a hang
+    let (late_body, late_ended) =
+        read_stream(&mut late, std::time::Duration::from_secs(5), |_| false).await;
+    assert!(
+        late_ended,
+        "stream opened after shutdown did not end with EOF"
+    );
+    assert_eq!(
+        late_body, "",
+        "stream opened after shutdown must not emit events"
+    );
+    stack.wait_until_closed().await;
+}

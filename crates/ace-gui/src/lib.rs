@@ -183,6 +183,7 @@ pub struct Gui {
     monitoring_refreshes: std::sync::Arc<places::Places>,
     svs_attention: std::sync::Arc<session::NavCount>,
     limits: analyze::SubmissionLimits,
+    shutdown: tokio_util::sync::CancellationToken,
 }
 
 impl Gui {
@@ -217,7 +218,15 @@ impl Gui {
                 session::SVS_ATTENTION_FRESH,
             )),
             limits: analyze::SubmissionLimits::default(),
+            shutdown: tokio_util::sync::CancellationToken::new(),
         }
+    }
+
+    /// The GUI closing open live streams when `shutdown` is cancelled, so graceful server
+    /// shutdown drains them instead of waiting out the shutdown deadline.
+    pub fn with_shutdown(mut self, shutdown: tokio_util::sync::CancellationToken) -> Self {
+        self.shutdown = shutdown;
+        self
     }
 
     /// The GUI sending transport-level SSE keepalive comment bytes (`: \n\n`) on live streams at
