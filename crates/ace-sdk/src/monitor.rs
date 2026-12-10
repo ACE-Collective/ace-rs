@@ -12,9 +12,9 @@
 //! - A module, through `TaskContext::monitor`, whose record also carries the task's identifiers as
 //!   its own fields: `root`, `task` (the queue's id, when the pool gave one), `module` (the task's
 //!   component: the module's name, or a named instance's) and `observable`. A filter on the target
-//!   finds them without the task's span. A parser's task process relays the record to its
-//!   supervisor, which logs it again under `ace_monitor` with the leased task's identifiers in
-//!   place of those the process wrote (`ace_pool::task_log`).
+//!   finds them without the task's span. A parser's task process relays every event to its
+//!   supervisor, which logs each one again under its own target (`ace_monitor` here) with the
+//!   leased task's identifiers in place of those the process wrote (`ace_pool::task_log`).
 //! - The core's scheduled checks (`ace_core::monitoring::emit`), whose records carry `check`, the
 //!   check's scheduled task's name, and an `identifier`. Their records are also rows the
 //!   administration area's Monitoring page lists; a module's are log lines only, as the pool holds
@@ -43,8 +43,8 @@ pub struct TaskIds<'a> {
     pub observable: Option<&'a dyn Display>,
 }
 
-/// Writes a module's record, as `TaskContext::monitor` does and as a pool relays one a task
-/// process wrote. An identifier that is None is left out.
+/// Writes a module's record, as `TaskContext::monitor` does. An identifier that is None is left
+/// out.
 pub fn write_task_record(path: &str, value: &dyn Display, ids: TaskIds<'_>) {
     tracing::info!(
         target: TARGET,

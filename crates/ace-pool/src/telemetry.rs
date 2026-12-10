@@ -11,9 +11,9 @@
 //! `init_task_process` instead, one line of JSON on stderr for each event, which its supervisor
 //! logs again (`crate::task_log`).
 //!
-//! The task process applies `ACE_RS_LOG`, which the supervisor passes it, to its own events, so
-//! the supervisor's filter lets every event it relays through (`filter`): turning a module up in
-//! `ACE_RS_LOG` reaches its lines in a task process too.
+//! The task process and its supervisor both apply `ACE_RS_LOG` (which the supervisor passes to
+//! each task process). Because the supervisor relays each task event under its own target and
+//! level, turning a module up in `ACE_RS_LOG` reaches its lines in a task process too.
 //!
 //! A span carries the identifiers 1.22 gave it: the root, the observable and the module, and
 //! now the task id too. Trace IDs carry a 32-bit Unix epoch second prefix (`XRayIdGenerator`), so
@@ -303,27 +303,43 @@ fn filter(default_filter: &str) -> EnvFilter {
 
 /// The filter `var`, `ACE_RS_LOG`'s value, makes, or `default_filter`'s when it is unset, empty or
 /// doesn't parse. An empty filter would turn every line off, and a supervisor whose own variable
-/// is unset passes its task processes an empty one. Events a task process relays
-/// (`crate::task_log::TARGET`) pass at every level, since the task process filtered them by the
-/// same variable, unless the variable names their target itself.
+/// is unset passes its task processes an empty one. Fallback relayed events
+/// (`crate::task_log::FALLBACK_TARGET`) pass up to the filter's own maximum enabled level unless
+/// `ACE_RS_LOG` explicitly configures `crate::task_log::TARGET` or `FALLBACK_TARGET`.
 fn filter_of(var: Option<&str>, default_filter: &str) -> EnvFilter {
-    let filter = match var.filter(|v| !v.trim().is_empty()) {
-        Some(var) => EnvFilter::try_new(var).unwrap_or_else(|e| {
-            // logging isn't set up yet
-            eprintln!("{LOG_VAR} doesn't parse ({e}); logging at {default_filter}");
-            EnvFilter::new(default_filter)
-        }),
-        None => EnvFilter::new(default_filter),
+    let parsed_var = var.filter(|v| !v.trim().is_empty());
+    let (filter, explicit_fallback) = match parsed_var {
+        Some(var) => match EnvFilter::try_new(var) {
+            Ok(filter) => (
+                filter,
+                var.contains(crate::task_log::TARGET)
+                    || var.contains(crate::task_log::FALLBACK_TARGET),
+            ),
+            Err(e) => {
+                // logging isn't set up yet
+                eprintln!("{LOG_VAR} doesn't parse ({e}); logging at {default_filter}");
+                (EnvFilter::new(default_filter), false)
+            }
+        },
+        None => (EnvFilter::new(default_filter), false),
     };
-    if var.is_some_and(|v| v.contains(crate::task_log::TARGET)) {
+    if explicit_fallback {
         return filter;
     }
-    match format!("{}=trace", crate::task_log::TARGET).parse() {
-        Ok(relayed) => filter.add_directive(relayed),
-        // a constant target, which `the_filter_passes_relayed_events` parses
+    let level = match filter.max_level_hint() {
+        Some(tracing::level_filters::LevelFilter::OFF) => return filter,
+        Some(tracing::level_filters::LevelFilter::ERROR) => "error",
+        Some(tracing::level_filters::LevelFilter::WARN) => "warn",
+        Some(tracing::level_filters::LevelFilter::INFO) => "info",
+        Some(tracing::level_filters::LevelFilter::DEBUG) => "debug",
+        Some(tracing::level_filters::LevelFilter::TRACE) | None => "trace",
+    };
+    match format!("{}={level}", crate::task_log::FALLBACK_TARGET).parse() {
+        Ok(fallback) => filter.add_directive(fallback),
+        // a constant target and level name
         Err(e) => {
             // logging isn't set up yet
-            eprintln!("the relayed events' directive doesn't parse: {e}");
+            eprintln!("the fallback relay directive doesn't parse: {e}");
             filter
         }
     }
@@ -574,32 +590,168 @@ mod tests {
     use super::*;
     use tracing::Level;
 
-    /// Under the filter `var` makes: whether this module's INFO and DEBUG lines are on, and a
-    /// relayed DEBUG line.
+    /// Under the filter `var` makes: whether this module's INFO and DEBUG lines are on, and
+    /// whether a module target (`ace_mod_yara`) is on at DEBUG.
     fn enabled(var: Option<&str>) -> (bool, bool, bool) {
         let subscriber = tracing_subscriber::registry().with(filter_of(var, "info"));
         tracing::subscriber::with_default(subscriber, || {
             (
                 tracing::enabled!(Level::INFO),
                 tracing::enabled!(Level::DEBUG),
-                tracing::enabled!(target: crate::task_log::TARGET, Level::DEBUG),
+                tracing::enabled!(target: "ace_mod_yara", Level::DEBUG),
+            )
+        })
+    }
+
+    /// Under the filter `var` makes: whether `crate::task_log::TARGET` is on at INFO and DEBUG,
+    /// and whether `crate::task_log::FALLBACK_TARGET` is on at WARN, INFO, and DEBUG.
+    fn task_log_enabled(var: Option<&str>) -> ((bool, bool), (bool, bool, bool)) {
+        let subscriber = tracing_subscriber::registry().with(filter_of(var, "info"));
+        tracing::subscriber::with_default(subscriber, || {
+            (
+                (
+                    tracing::enabled!(target: crate::task_log::TARGET, Level::INFO),
+                    tracing::enabled!(target: crate::task_log::TARGET, Level::DEBUG),
+                ),
+                (
+                    tracing::enabled!(target: crate::task_log::FALLBACK_TARGET, Level::WARN),
+                    tracing::enabled!(target: crate::task_log::FALLBACK_TARGET, Level::INFO),
+                    tracing::enabled!(target: crate::task_log::FALLBACK_TARGET, Level::DEBUG),
+                ),
             )
         })
     }
 
     /// An unset, empty or unreadable `ACE_RS_LOG` logs at the default, where an empty filter would
-    /// log nothing; and the events a task process relays pass whatever the filter, since the task
-    /// process applied it, unless the filter names their target.
+    /// log nothing; per-target directives filter relayed task events by their own target; plain
+    /// `ace_pool::task_log` lines stay filtered by the default level; and fallback events pass up
+    /// to the filter's highest enabled level unless overridden.
     #[test]
-    fn the_filter_passes_relayed_events() {
-        assert_eq!(enabled(None), (true, false, true));
-        assert_eq!(enabled(Some("")), (true, false, true));
-        assert_eq!(enabled(Some("info,ace_pool=loud")), (true, false, true));
-        assert_eq!(enabled(Some("warn")), (false, false, true));
+    fn the_filter_applies_defaults_and_target_directives() {
+        assert_eq!(enabled(None), (true, false, false));
+        assert_eq!(enabled(Some("")), (true, false, false));
+        assert_eq!(enabled(Some("info,ace_pool=loud")), (true, false, false));
+        assert_eq!(enabled(Some("warn")), (false, false, false));
         assert_eq!(enabled(Some("debug")), (true, true, true));
         assert_eq!(
-            enabled(Some("warn,ace_pool::task_log=info")),
-            (false, false, false)
+            enabled(Some("warn,ace_mod_yara=debug")),
+            (false, false, true)
+        );
+
+        assert_eq!(
+            task_log_enabled(Some("warn")),
+            ((false, false), (true, false, false))
+        );
+        assert_eq!(
+            task_log_enabled(Some("warn,ace_monitor=info")),
+            ((false, false), (true, true, false))
+        );
+        assert_eq!(
+            task_log_enabled(Some("warn,ace_mod_yara=debug")),
+            ((false, false), (true, true, true))
+        );
+        assert_eq!(
+            task_log_enabled(Some("warn,ace_pool::task_log=info")),
+            ((true, false), (true, true, false))
+        );
+        assert_eq!(
+            task_log_enabled(Some(
+                "warn,ace_monitor=info,ace_pool::task_log::fallback=error"
+            )),
+            ((false, false), (false, false, false))
+        );
+        assert_eq!(
+            task_log_enabled(Some("warn,ace_monitor=info,ace_pool::task_log=error")),
+            ((false, false), (false, false, false))
+        );
+    }
+
+    /// Fallback relayed events (such as events with more than 64 fields) still reach the log under
+    /// target-scoped `ACE_RS_LOG` filters like `info,ace_mod_yara=debug` and `warn,ace_monitor=info`,
+    /// while plain `task process: ...` INFO lines remain filtered by the default level.
+    #[test]
+    fn fallback_events_pass_target_scoped_filters_while_plain_stderr_stays_filtered() {
+        let id = crate::task_log::TaskIdentity {
+            id: 41,
+            root: "0b6f2c1e-7d3a-4f5e-9a8b-1c2d3e4f5a6b".to_owned(),
+            module: "yara".to_owned(),
+            observable: "file:sample.bin".to_owned(),
+        };
+        let too_many_fields: serde_json::Map<String, serde_json::Value> = (0..65)
+            .map(|i| (format!("f{i}"), serde_json::Value::from(i)))
+            .collect();
+
+        // Case 1: `info,ace_mod_yara=debug` with a DEBUG event that falls back.
+        let buf = SharedBuf::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(fmt_layer(LogFormat::Json, buf.clone()))
+            .with(filter_of(Some("info,ace_mod_yara=debug"), "info"));
+        let debug_fallback = crate::task_log::TaskLog {
+            level: "DEBUG".to_owned(),
+            target: "ace_mod_yara".to_owned(),
+            message: "debug fallback event".to_owned(),
+            fields: too_many_fields.clone(),
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            let mut lines = crate::task_log::StderrLines::new(id.clone());
+            lines.push(&debug_fallback.to_line().expect("line"));
+            assert_eq!(lines.finish(), "");
+        });
+        let raw = String::from_utf8(buf.0.lock().expect("lock").clone()).expect("utf8");
+        let records: Vec<serde_json::Value> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid json"))
+            .collect();
+        assert!(
+            records.iter().any(|r| {
+                r["level"] == "DEBUG"
+                    && r["target"] == crate::task_log::FALLBACK_TARGET
+                    && r["fields"]["message"] == "debug fallback event"
+                    && r["fields"]["task_target"] == "ace_mod_yara"
+            }),
+            "DEBUG fallback event was dropped under info,ace_mod_yara=debug: {raw}"
+        );
+
+        // Case 2: `warn,ace_monitor=info` with an INFO monitor event that falls back plus a plain
+        // stderr line that must stay suppressed under `warn`.
+        let buf = SharedBuf::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(fmt_layer(LogFormat::Json, buf.clone()))
+            .with(filter_of(Some("warn,ace_monitor=info"), "info"));
+        let monitor_fallback = crate::task_log::TaskLog {
+            level: "INFO".to_owned(),
+            target: "ace_monitor".to_owned(),
+            message: "monitor fallback event".to_owned(),
+            fields: too_many_fields,
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            let mut lines = crate::task_log::StderrLines::new(id);
+            lines.push(b"plain stderr line\n");
+            lines.push(&monitor_fallback.to_line().expect("line"));
+            assert_eq!(lines.finish(), "plain stderr line");
+        });
+        let raw = String::from_utf8(buf.0.lock().expect("lock").clone()).expect("utf8");
+        let records: Vec<serde_json::Value> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid json"))
+            .collect();
+        assert!(
+            records.iter().any(|r| {
+                r["level"] == "INFO"
+                    && r["target"] == crate::task_log::FALLBACK_TARGET
+                    && r["fields"]["message"] == "monitor fallback event"
+                    && r["fields"]["task_target"] == "ace_monitor"
+            }),
+            "INFO fallback event was dropped under warn,ace_monitor=info: {raw}"
+        );
+        assert!(
+            !records
+                .iter()
+                .any(|r| r["target"] == crate::task_log::TARGET
+                    && r["fields"]["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("plain stderr line"))),
+            "plain stderr INFO line leaked under warn: {raw}"
         );
     }
 

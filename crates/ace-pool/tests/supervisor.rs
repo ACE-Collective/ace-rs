@@ -116,14 +116,13 @@ async fn task_id(core: &Core, root: uuid::Uuid, module: &str) -> i64 {
         .expect("the task")
 }
 
-/// The pool's records of task `id`'s events: those the supervisor relayed from its process.
+/// The pool's records of task `id`'s events: those the supervisor relayed from its process under
+/// the module's own target (`ace_pool::testing`).
 fn relayed(stderr: &str, id: i64) -> Vec<&str> {
     stderr
         .lines()
         .filter(|line| {
-            line.contains(": ace_pool::task_log: ")
-                && line.contains(&format!(" task={id} "))
-                && line.contains("task_target=\"ace_pool::testing\"")
+            line.contains(": ace_pool::testing: ") && line.contains(&format!(" task={id} "))
         })
         .collect()
 }
@@ -155,16 +154,23 @@ async fn a_modules_log_events_in_a_task_process_reach_the_pools_log_at_their_lev
     assert_eq!(records.len(), 2, "the WARN and the ERROR\n{stderr}");
     let warning = records[0];
     assert!(warning.contains(" WARN "), "{warning}");
+    assert!(!warning.contains("ace_pool::task_log"), "{warning}");
     assert!(
         warning.contains("test_logs: a warning about logs.example.com"),
         "{warning}"
     );
-    for field in [r#""path":"/rulesets/aa""#, r#""count":3"#] {
+    for field in [
+        r#"path="/rulesets/aa""#,
+        "count=3",
+        &format!("root={logs}"),
+        "module=test_logs",
+        "observable=fqdn:logs.example.com",
+    ] {
         assert!(warning.contains(field), "{field} in {warning}");
     }
     let error = records[1];
     assert!(error.contains(" ERROR "), "{error}");
-    assert!(error.contains(r#""error":"no space left""#), "{error}");
+    assert!(error.contains(r#"error="no space left""#), "{error}");
     assert!(!stderr.contains("a routine line"), "{stderr}");
     // the process's own line, as it was
     assert!(
@@ -205,6 +211,56 @@ async fn a_modules_log_events_in_a_task_process_reach_the_pools_log_at_their_lev
             && records[1].contains("test_logs: a routine line about debug.example.com"),
         "{stderr}"
     );
+
+    // JSON log format with a target-scoped filter: DEBUG for `ace_pool::testing` arrives as a
+    // structured JSON event under its own target with separate fields, while `warn` keeps
+    // supervisor INFO lines out.
+    let json_root = root_with_tasks(&core, &["json.example.com".to_owned()], "test_logs").await;
+    let mut command = test_pool(
+        &core,
+        &[
+            "parsers",
+            "--task-user",
+            "ace-rs-task",
+            "--concurrency",
+            "1",
+        ],
+    );
+    command
+        .env("ACE_RS_LOG", "warn,ace_pool::testing=debug")
+        .env("ACE_RS_LOG_FORMAT", "json");
+    let mut pool = PoolProcess::start(command);
+    wait_until_idle(&core, json_root, Duration::from_secs(60)).await;
+    let stderr = pool.stop();
+    let id = task_id(&core, json_root, "test_logs").await;
+    let all_records: Vec<serde_json::Value> = stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    assert!(
+        !all_records
+            .iter()
+            .any(|v| v["level"] == "INFO" || v["target"] == "ace_pool::task_log"),
+        "unexpected INFO or ace_pool::task_log record under warn,ace_pool::testing=debug: {stderr}"
+    );
+    let events: Vec<serde_json::Value> = all_records
+        .into_iter()
+        .filter(|v| v["target"] == "ace_pool::testing" && v["fields"]["task"] == id)
+        .collect();
+    assert_eq!(events.len(), 3, "{stderr}");
+    assert_eq!(events[0]["level"], "WARN");
+    assert_eq!(events[0]["fields"]["path"], "/rulesets/aa");
+    assert_eq!(events[0]["fields"]["count"], 3);
+    assert_eq!(events[0]["fields"]["root"], json_root.to_string());
+    assert_eq!(events[0]["fields"]["module"], "test_logs");
+    assert_eq!(events[0]["fields"]["observable"], "fqdn:json.example.com");
+    assert_eq!(events[1]["level"], "DEBUG");
+    assert_eq!(
+        events[1]["fields"]["message"],
+        "test_logs: a routine line about json.example.com"
+    );
+    assert_eq!(events[2]["level"], "ERROR");
+    assert_eq!(events[2]["fields"]["error"], "no space left");
 }
 
 /// #26, PLAN.md decision 66: a task process has the observable types the site's types file added to
