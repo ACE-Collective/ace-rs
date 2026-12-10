@@ -2371,7 +2371,7 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn try_hit_defers_locked_email_delivery_and_land_kept_persists_coverage() {
     let test_db = TestDb::new().await;
     let db = test_db.db();
@@ -2468,7 +2468,7 @@ async fn try_hit_defers_locked_email_delivery_and_land_kept_persists_coverage() 
 
     // Start the root while `tx_rem` holds the exclusive delivery lock: `try_hit` must log INFO
     // and fall back to queueing the task instead of blocking or landing stale coverage.
-    let logs = ace_testkit::LogCapture::all_threads();
+    let logs = ace_testkit::LogCapture::this_thread();
     let start_db = db.clone();
     let start_orch = orchestrator.clone();
     let start_root = root.id;
@@ -2508,6 +2508,7 @@ async fn try_hit_defers_locked_email_delivery_and_land_kept_persists_coverage() 
         "deferred cache hit must not land email_delivery before lease recovery"
     );
     let captured = logs.text();
+    drop(logs);
     assert!(
         captured.contains("INFO")
             && captured.contains("email_delivery is locked by a remediation write"),
