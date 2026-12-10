@@ -893,11 +893,16 @@ mod tests {
             tokio::task::yield_now().await;
         }
         let text = logs.text();
-        assert!(text.contains("lease_api{task=42}"), "{text}");
-        assert!(text.contains("component=lease-api-test"), "{text}");
+        let line = text
+            .lines()
+            .find(|line| line.contains("rolled back a transaction whose BEGIN was cancelled"))
+            .expect("Db::transaction drain debug log line");
         assert!(
-            text.contains(r#"statement="BEGIN ISOLATION LEVEL REPEATABLE READ""#),
-            "{text}"
+            line.contains("DEBUG")
+                && line.contains("lease_api{task=42}")
+                && line.contains("component=lease-api-test")
+                && line.contains(r#"statement="BEGIN ISOLATION LEVEL REPEATABLE READ""#),
+            "{line}"
         );
 
         // Cancel `Db::begin` while `"BEGIN"` is held in flight.
@@ -927,9 +932,17 @@ mod tests {
             tokio::task::yield_now().await;
         }
         let text = logs.text();
-        assert!(text.contains("lease_api{task=43}"), "{text}");
-        assert!(text.contains("component=lease-api-test"), "{text}");
-        assert!(text.contains(r#"statement="BEGIN""#), "{text}");
+        let line = text
+            .lines()
+            .find(|line| line.contains("rolled back a transaction whose BEGIN was cancelled"))
+            .expect("Db::begin drain debug log line");
+        assert!(
+            line.contains("DEBUG")
+                && line.contains("lease_api{task=43}")
+                && line.contains("component=lease-api-test")
+                && line.contains(r#"statement="BEGIN""#),
+            "{line}"
+        );
 
         proxy.shutdown().await;
     }
@@ -966,12 +979,17 @@ mod tests {
             tokio::task::yield_now().await;
         }
         let text = logs.text();
+        let line = text
+            .lines()
+            .find(|line| line.contains("cancelled transaction begin ended with an error"))
+            .expect("begin error warn log line");
         assert!(
-            text.contains("WARN")
-                && text.contains("lease_api{task=7}")
-                && text.contains("component=test-component")
-                && text.contains(r#"statement="BEGIN ISOLATION LEVEL READ COMMITTED""#),
-            "{text}"
+            line.contains("WARN")
+                && line.contains("lease_api{task=7}")
+                && line.contains("component=test-component")
+                && line.contains(r#"statement="BEGIN ISOLATION LEVEL READ COMMITTED""#)
+                && line.contains("error="),
+            "{line}"
         );
     }
 
@@ -995,14 +1013,17 @@ mod tests {
         tokio::task::yield_now().await;
 
         let text = logs.text();
+        let line = text
+            .lines()
+            .find(|line| line.contains("timed out draining a cancelled transaction begin"))
+            .expect("drain timeout error log line");
         assert!(
-            text.contains("ERROR")
-                && text.contains("lease_api{task=8}")
-                && text.contains("component=test-component")
-                && text.contains(r#"statement="BEGIN""#)
-                && text.contains("timed out draining a cancelled transaction begin")
-                && text.contains("timeout_secs=5"),
-            "{text}"
+            line.contains("ERROR")
+                && line.contains("lease_api{task=8}")
+                && line.contains("component=test-component")
+                && line.contains(r#"statement="BEGIN""#)
+                && line.contains("timeout_secs=5"),
+            "{line}"
         );
     }
 
@@ -1020,12 +1041,17 @@ mod tests {
             assert!(Pin::new(&mut begin).poll(&mut cx).is_pending());
             drop(begin);
         });
+        let line = logs
+            .lines()
+            .find(|line| {
+                line.contains("cancelled transaction begin dropped outside a tokio runtime")
+            })
+            .expect("outside-runtime warn log line");
         assert!(
-            logs.contains("WARN")
-                && logs.contains("component=test-component")
-                && logs.contains(r#"statement="BEGIN""#)
-                && logs.contains("cancelled transaction begin dropped outside a tokio runtime"),
-            "{logs}"
+            line.contains("WARN")
+                && line.contains("component=test-component")
+                && line.contains(r#"statement="BEGIN""#),
+            "{line}"
         );
     }
 
@@ -1104,13 +1130,17 @@ mod tests {
             tokio::task::yield_now().await;
         }
         let text = logs.text();
+        let line = text
+            .lines()
+            .find(|line| line.contains("rolling back a cancelled transaction begin failed"))
+            .expect("rollback warn log line");
         assert!(
-            text.contains("WARN")
-                && text.contains("lease_api{task=9}")
-                && text.contains("component=test-component")
-                && text.contains(r#"statement="BEGIN""#)
-                && text.contains("error="),
-            "{text}"
+            line.contains("WARN")
+                && line.contains("lease_api{task=9}")
+                && line.contains("component=test-component")
+                && line.contains(r#"statement="BEGIN""#)
+                && line.contains("error="),
+            "{line}"
         );
     }
 
@@ -1166,13 +1196,17 @@ mod tests {
             poll_tick.tick().await;
         }
         let text = logs.text();
+        let line = text
+            .lines()
+            .find(|line| line.contains("timed out rolling back a cancelled transaction begin"))
+            .expect("rollback timeout error log line");
         assert!(
-            text.contains("ERROR")
-                && text.contains("lease_api{task=10}")
-                && text.contains("component=test-component")
-                && text.contains(r#"statement="BEGIN ISOLATION LEVEL SERIALIZABLE""#)
-                && text.contains("timeout_secs=1"),
-            "{text}"
+            line.contains("ERROR")
+                && line.contains("lease_api{task=10}")
+                && line.contains("component=test-component")
+                && line.contains(r#"statement="BEGIN ISOLATION LEVEL SERIALIZABLE""#)
+                && line.contains("timeout_secs=1"),
+            "{line}"
         );
 
         proxy.shutdown().await;
