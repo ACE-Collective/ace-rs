@@ -48,6 +48,9 @@ pub const MAX_PATTERN_OBSERVABLES: usize = 500;
 /// that isn't selective, such as a pattern for a rare type that only a common type's values match.
 pub const PATTERN_LOOKUP_TIMEOUT: &str = "1s";
 
+/// `PATTERN_LOOKUP_TIMEOUT` as a duration, used to cap a lookup to a caller's tighter batch budget.
+const PATTERN_LOOKUP_TIMEOUT_DURATION: Duration = Duration::from_secs(1);
+
 /// ace3's `PATTERN_REFUSAL_TTL_SECONDS`: how long a refused pattern stays refused without a lookup.
 pub const PATTERN_REFUSAL_TTL: Duration = Duration::from_secs(300);
 
@@ -185,15 +188,17 @@ impl Refusals {
 }
 
 /// The distinct (type, value) pairs one filter's patterns match, as the list's two arrays, or
-/// `FilterRefused`.
+/// `FilterRefused`. When `deadline` is `Some`, each lookup checks it first and caps its
+/// `statement_timeout` to the remaining budget so a batched read never outruns its deadline.
 pub(crate) async fn matches(
     tx: &mut Tx<'_>,
     refusals: &Refusals,
     patterns: &[(String, String)],
+    deadline: Option<Instant>,
 ) -> Result<(Vec<String>, Vec<String>), ServiceError> {
     let mut found: BTreeSet<(String, String)> = BTreeSet::new();
     for (kind, pattern) in patterns {
-        found.extend(matched(tx, refusals, kind, pattern).await?);
+        found.extend(matched(tx, refusals, kind, pattern, deadline).await?);
     }
     // each pattern is bounded, and so is their union, which is what the list's query matches
     if found.len() > MAX_PATTERN_OBSERVABLES {
@@ -211,7 +216,22 @@ async fn matched(
     refusals: &Refusals,
     kind: &str,
     pattern: &str,
+    deadline: Option<Instant>,
 ) -> Result<Vec<(String, String)>, ServiceError> {
+    let (timeout, capped_by_batch) = match deadline {
+        None => (PATTERN_LOOKUP_TIMEOUT.to_owned(), false),
+        Some(deadline) => {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(crate::alerts::list_timed_out());
+            }
+            if remaining < PATTERN_LOOKUP_TIMEOUT_DURATION {
+                (format!("{}ms", remaining.as_millis().max(1)), true)
+            } else {
+                (PATTERN_LOOKUP_TIMEOUT.to_owned(), false)
+            }
+        }
+    };
     let pattern = normalized(
         kind,
         &check_pattern(pattern).map_err(ServiceError::FilterRefused)?,
@@ -239,7 +259,7 @@ async fn matched(
         .with_settings(
             &[
                 ("plan_cache_mode", "force_custom_plan"),
-                ("statement_timeout", PATTERN_LOOKUP_TIMEOUT),
+                ("statement_timeout", timeout.as_str()),
             ],
             |tx| Box::pin(async move { Ok(query.fetch_all(tx.conn()).await?) }),
         )
@@ -252,6 +272,11 @@ async fn matched(
                 .and_then(|error| error.code())
                 .is_some_and(|code| code == QUERY_CANCELED) =>
         {
+            if capped_by_batch {
+                // Cancelled under the caller's shorter batch budget rather than
+                // `PATTERN_LOOKUP_TIMEOUT`; do not cache a refusal in `Refusals`.
+                return Err(crate::alerts::list_timed_out());
+            }
             // the analyst is told why; this is for whoever tunes PATTERN_LOOKUP_TIMEOUT
             tracing::info!(
                 observable_type = kind,

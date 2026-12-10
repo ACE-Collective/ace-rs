@@ -26949,9 +26949,13 @@ async fn viewer_tz_failure_logs_warn_and_falls_back_to_utc() {
     }
 }
 
-/// Issue #82: when counting a quick-filter indicator fails with a non-`FilterRefused` error on
-/// `GET /`, the page still renders 200 OK with the count omitted and logs a WARN naming the actor,
-/// filter id, and error chain.
+/// Issues #82 and #86 (R1-4): quick-filter count error handling and logging on `GET /`.
+/// - A per-filter failure (such as an invalid filter in `service.saved_filters`) renders 200 OK,
+///   keeps valid badges' counts, omits the failing badge's count, and logs a WARN naming the
+///   actor, `filter_id`, and error.
+/// - A batch-level `alert_counts` failure (such as a missing table read by a Remediation filter)
+///   renders 200 OK with all badge counts omitted and logs an ERROR naming the actor, message, and
+///   error chain (`error.sources=`).
 #[tokio::test]
 async fn quick_filter_indicator_failure_logs_warn_and_omits_count() {
     let captured = ace_testkit::LogCapture::all_threads();
@@ -26981,76 +26985,157 @@ async fn quick_filter_indicator_failure_logs_warn_and_omits_count() {
             },
         )
         .await
-        .expect("creates saved filter");
+        .expect("creates remediated saved filter");
+    let broken = stack
+        .service
+        .create_saved_filter(
+            &alice,
+            FilterScreen::Alerts,
+            &NewSavedFilter {
+                name: "Broken".to_owned(),
+                filters: vec![FilterEntry::text("Disposition", false, &["OPEN"])],
+                quick_filter: true,
+                quick_filter_indicator: true,
+                ..NewSavedFilter::default()
+            },
+        )
+        .await
+        .expect("creates second saved filter");
     let session = session_of(&stack, "alice").await;
     let get = || stack.get("/").header("cookie", cookie(&session)).send();
 
-    // Control: before breaking `queue.action_roots`, the indicator shows its count and logs no WARN.
+    // Control: before any failure, both indicators show their counts and neither WARN nor ERROR is
+    // logged for quick-filter counting.
     captured.clear();
     let before = get().await.expect("answered");
     assert_eq!(before.status(), StatusCode::OK);
     let before_html = before.text().await.expect("html");
     assert!(
         before_html.contains(r#">Remediated <span class="count">1</span></a>"#),
-        "expected indicator count before failure: {before_html}"
+        "expected remediated indicator count before failure: {before_html}"
+    );
+    assert!(
+        before_html.contains(r#">Broken <span class="count">1</span></a>"#),
+        "expected second indicator count before failure: {before_html}"
     );
     let control_logs = captured.text();
-    let control_warned: Vec<&str> = control_logs
+    let control_logged: Vec<&str> = control_logs
         .lines()
         .filter(|line| {
             line.contains(&format!("actor={alice}"))
-                && line.contains("counting quick-filter indicator failed")
+                && (line.contains("counting a quick filter failed")
+                    || line.contains("counting quick filters failed"))
         })
         .collect();
     assert!(
-        control_warned.is_empty(),
-        "unexpected warning before failure: {control_warned:#?}"
+        control_logged.is_empty(),
+        "unexpected quick-filter log before failure: {control_logged:#?}"
     );
 
-    // Rename `queue.action_roots` so the Remediation quick-filter indicator fails while the bare
-    // alert list query keeps working.
+    // 1. Per-filter failure: overwrite `broken`'s filters JSONB with an invalid filter name.
+    // `GET /` must still render 200 OK, keep `Remediated`'s count, omit `Broken`'s count, and log
+    // a WARN with actor, filter_id, and the error.
+    let invalid_filters =
+        serde_json::to_value(vec![FilterEntry::text("No Such Filter", false, &["x"])])
+            .expect("serializes invalid filter");
+    sqlx::query("UPDATE service.saved_filters SET filters = $1 WHERE id = $2")
+        .bind(invalid_filters)
+        .bind(broken.id)
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("updates saved filter to invalid name");
+
+    captured.clear();
+    let per_filter = get().await.expect("answered");
+    assert_eq!(per_filter.status(), StatusCode::OK);
+    let per_filter_html = per_filter.text().await.expect("html");
+    assert!(
+        per_filter_html.contains(r#">Remediated <span class="count">1</span></a>"#),
+        "valid badge should keep its count: {per_filter_html}"
+    );
+    assert!(
+        per_filter_html.contains(">Broken</a>"),
+        "failing badge link should still render without a count: {per_filter_html}"
+    );
+    assert!(
+        !per_filter_html.contains(r#"Broken <span class="count">"#),
+        "failing badge count span should be omitted: {per_filter_html}"
+    );
+    let per_filter_logs = captured.text();
+    let warned: Vec<&str> = per_filter_logs
+        .lines()
+        .filter(|line| {
+            line.contains(" WARN ")
+                && line.contains(&format!("actor={alice}"))
+                && line.contains(&format!("filter_id={}", broken.id))
+                && line.contains("counting a quick filter failed")
+                && line.contains("error=")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one WARN for the failing indicator: {per_filter_logs}"
+    );
+    assert!(
+        warned[0].contains("No Such Filter"),
+        "invalid filter error missing: {}",
+        warned[0]
+    );
+    assert!(
+        !per_filter_logs
+            .lines()
+            .any(|line| line.contains(&format!("actor={alice}"))
+                && line.contains("counting quick filters failed")),
+        "per-filter failure must not log a batch ERROR: {per_filter_logs}"
+    );
+
+    // 2. Batch-level failure: rename `queue.action_roots` so `list::page`'s bare `alerts` query
+    // succeeds while `alert_counts` fails with a DB error on the Remediation indicator. `GET /`
+    // must render 200 OK with no badge counts and log an ERROR with actor and error.sources=.
     sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
         .execute(stack.test_db.db().pool())
         .await
         .expect("renames action_roots");
 
     captured.clear();
-    let after = get().await.expect("answered");
-    assert_eq!(after.status(), StatusCode::OK);
-    let after_html = after.text().await.expect("html");
+    let batch = get().await.expect("answered");
+    assert_eq!(batch.status(), StatusCode::OK);
+    let batch_html = batch.text().await.expect("html");
     assert!(
-        after_html.contains(">Remediated</a>"),
-        "quick filter link should still render without a count: {after_html}"
+        batch_html.contains(">Remediated</a>") && batch_html.contains(">Broken</a>"),
+        "quick filter links should still render without counts on batch failure: {batch_html}"
     );
     assert!(
-        !after_html.contains(r#"Remediated <span class="count">"#),
-        "count span should be omitted on failure: {after_html}"
+        !batch_html.contains(r#"Remediated <span class="count">"#)
+            && !batch_html.contains(r#"Broken <span class="count">"#),
+        "count spans should be omitted on batch failure: {batch_html}"
     );
-    let logs = captured.text();
-    let warned: Vec<&str> = logs
+    let batch_logs = captured.text();
+    let errored: Vec<&str> = batch_logs
         .lines()
         .filter(|line| {
-            line.contains(" WARN ")
+            line.contains(" ERROR ")
                 && line.contains(&format!("actor={alice}"))
-                && line.contains(&format!("filter={}", saved.id))
-                && line.contains("counting quick-filter indicator failed")
+                && line.contains("counting quick filters failed")
         })
         .collect();
     assert_eq!(
-        warned.len(),
+        errored.len(),
         1,
-        "expected one WARN for the indicator: {logs}"
+        "expected one ERROR for the failed batch: {batch_logs}"
     );
     assert!(
-        warned[0].contains(r#"relation "queue.action_roots" does not exist"#),
+        errored[0].contains(r#"relation "queue.action_roots" does not exist"#),
         "error text missing: {}",
-        warned[0]
+        errored[0]
     );
     assert!(
-        warned[0].contains("error.sources="),
+        errored[0].contains("error.sources="),
         "error chain missing: {}",
-        warned[0]
+        errored[0]
     );
+    let _ = saved;
 }
 
 /// Issue #82: when `manage_columns` fails, both `GET /` and `GET /alerts/list` still render 200 OK
@@ -27235,5 +27320,276 @@ async fn admin_grant_logs_and_aborts_when_pre_confirm_allowed_check_fails() {
             .await
             .expect("checks"),
         "escalating grant must not be applied without confirmation"
+    );
+}
+
+/// Regression test for #86: `GET /` counts all indicator-enabled quick filters in one batched
+/// count-only read instead of running a separate full `alerts` query and row hydration per badge.
+#[tokio::test]
+async fn quick_filter_indicators_do_not_run_one_full_alerts_query_per_badge() {
+    let test_db = TestDb::new().await;
+    // One pooled connection so every query from the GUI shares one Postgres backend and
+    // `pg_stat_force_next_flush()` reports its exact transaction and table scan counts.
+    let single_db = ace_core::Db::connect(&test_db.config().clone().max_connections(1))
+        .await
+        .expect("single-connection db");
+    let orchestrator = Orchestrator::new(Catalog::new(vec![]), Modes::ace3());
+    let service = Service::new(single_db.clone(), orchestrator);
+    let gui = Gui::with_limits(service.clone(), Transport::Plain, LiveLimits::default());
+    let router = gui.router();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let url = format!("http://{}", listener.local_addr().expect("an address"));
+    let task = tokio::spawn(async move {
+        let served = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+        if let Err(e) = served {
+            eprintln!("the GUI stopped: {e}");
+        }
+    });
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client");
+    let stack = Stack {
+        test_db,
+        service,
+        gui,
+        url,
+        http,
+        task,
+    };
+
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let session = session_of(&stack, "alice").await;
+    // Insert alerts through `single_db` (not `test_db.db()`) so only one backend touches this DB
+    // and `pg_stat_force_next_flush()` sees every transaction and scan deterministically.
+    for (title, alerted, disposition) in [
+        ("open alpha", "2026-01-01T10:00:00Z", None),
+        ("open beta", "2026-01-02T10:00:00Z", None),
+        ("ignored one", "2026-01-03T10:00:00Z", Some("IGNORE")),
+    ] {
+        let root = ace_core::tree::NewRoot {
+            description: title.to_owned(),
+            ..ace_core::tree::NewRoot::new("correlation")
+        };
+        let mut tx = single_db.begin().await.expect("begins");
+        ace_core::tree::create_root(&mut tx, &root)
+            .await
+            .expect("creates");
+        tx.commit().await.expect("commits");
+        sqlx::query(
+            "UPDATE analysis.roots SET alerted_at = $2::timestamptz, disposition = $3,
+                    dispositioned_at = CASE WHEN $3 IS NULL THEN NULL ELSE now() END,
+                    dispositioned_by = CASE WHEN $3 IS NULL THEN NULL
+                                       ELSE '{\"kind\": \"internal\", \"id\": \"test\"}'::jsonb END
+             WHERE id = $1",
+        )
+        .bind(root.id)
+        .bind(alerted)
+        .bind(disposition)
+        .execute(single_db.pool())
+        .await
+        .expect("an alert");
+    }
+
+    let save_indicator = |name: &str, filters: Vec<ace_service::FilterEntry>| {
+        let svc = stack.service.clone();
+        let actor = alice.clone();
+        let name = name.to_owned();
+        async move {
+            svc.create_saved_filter(
+                &actor,
+                ace_service::FilterScreen::Alerts,
+                &ace_service::NewSavedFilter {
+                    name,
+                    description: None,
+                    filters,
+                    quick_filter: true,
+                    quick_filter_indicator: true,
+                },
+            )
+            .await
+            .expect("saves filter");
+        }
+    };
+
+    save_indicator(
+        "Open",
+        vec![ace_service::FilterEntry::text(
+            "Disposition",
+            false,
+            &["OPEN"],
+        )],
+    )
+    .await;
+
+    // Warm up once so seeding marker and prepared statements are settled.
+    let warm = stack
+        .get("/")
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(warm.status(), StatusCode::OK);
+
+    let read_stats = || {
+        let pool = single_db.pool().clone();
+        async move {
+            let mut conn = pool.acquire().await.expect("acquires");
+            sqlx::query("SELECT pg_stat_force_next_flush()")
+                .execute(&mut *conn)
+                .await
+                .expect("flushes stats");
+            sqlx::query("SELECT pg_stat_clear_snapshot()")
+                .execute(&mut *conn)
+                .await
+                .expect("clears snapshot");
+            let perm_scans: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)
+                 FROM pg_stat_user_tables
+                 WHERE schemaname = 'service' AND relname = 'permissions'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads permissions scans");
+            let comment_scans: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)
+                 FROM pg_stat_user_tables
+                 WHERE schemaname = 'analysis' AND relname = 'alert_comments'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads alert_comments scans");
+            (perm_scans, comment_scans)
+        }
+    };
+
+    // Measure `GET /` with 1 indicator-enabled quick filter.
+    let (perms_before_one, comments_before_one) = read_stats().await;
+    let one_html = stack
+        .get("/")
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("body");
+    let (perms_after_one, comments_after_one) = read_stats().await;
+    assert!(
+        one_html.contains(r#">Open <span class="count">2</span></a>"#),
+        "{one_html}"
+    );
+    let perms_one = perms_after_one - perms_before_one;
+    let comments_one = comments_after_one - comments_before_one;
+
+    // Add 4 more indicator-enabled quick filters (5 total).
+    save_indicator(
+        "Ignored",
+        vec![ace_service::FilterEntry::text(
+            "Disposition",
+            false,
+            &["IGNORE"],
+        )],
+    )
+    .await;
+    save_indicator(
+        "Alpha",
+        vec![ace_service::FilterEntry::text(
+            "Description",
+            false,
+            &["alpha"],
+        )],
+    )
+    .await;
+    save_indicator(
+        "Beta",
+        vec![ace_service::FilterEntry::text(
+            "Description",
+            false,
+            &["beta"],
+        )],
+    )
+    .await;
+    save_indicator(
+        "All",
+        vec![ace_service::FilterEntry::text(
+            "Disposition",
+            false,
+            &["OPEN", "IGNORE"],
+        )],
+    )
+    .await;
+
+    let (perms_before_five, comments_before_five) = read_stats().await;
+    let five_html = stack
+        .get("/")
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("body");
+    let (perms_after_five, comments_after_five) = read_stats().await;
+
+    for expected in [
+        r#">Open <span class="count">2</span></a>"#,
+        r#">Ignored <span class="count">1</span></a>"#,
+        r#">Alpha <span class="count">1</span></a>"#,
+        r#">Beta <span class="count">1</span></a>"#,
+        r#">All <span class="count">3</span></a>"#,
+    ] {
+        assert!(
+            five_html.contains(expected),
+            "missing {expected} in {five_html}"
+        );
+    }
+
+    let perms_five = perms_after_five - perms_before_five;
+    let comments_five = comments_after_five - comments_before_five;
+    // Main list hydrates comments for its 3 alerts (3 lateral scans); indicator counts must add 0
+    // alert_comments scans and 0 extra permission checks as more indicator filters are added.
+    assert_eq!(
+        (perms_five, comments_one, comments_five),
+        (perms_one, 3, 3),
+        "adding 4 more quick-filter indicators must not repeat permission checks or hydrate alert rows \
+         (permissions scans: 1={perms_one} 5={perms_five}; alert_comments scans: 1={comments_one} 5={comments_five})"
+    );
+
+    // Without `remediation:read`, a Remediation quick-filter indicator omits its count while the
+    // non-Remediation badges still render theirs.
+    save_indicator(
+        "Remediated",
+        vec![ace_service::FilterEntry::new(
+            "Remediation",
+            false,
+            vec![ace_service::FilterValue::Pair(
+                "Any".to_owned(),
+                "remediated".to_owned(),
+            )],
+        )],
+    )
+    .await;
+    let with_rem = stack
+        .get("/")
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("body");
+    assert!(
+        with_rem.contains(r#">Open <span class="count">2</span></a>"#)
+            && with_rem.contains(r#">Remediated</a>"#)
+            && !with_rem.contains(r#">Remediated <span class="count">"#),
+        "{with_rem}"
     );
 }

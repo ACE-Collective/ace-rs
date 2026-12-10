@@ -229,8 +229,8 @@ pub use alert_work::{AlertWork, MAX_SLOWEST, MAX_WORK_ROWS, ModuleTime, WorkTask
 pub use alerts::{
     Alert, AlertDetection, AlertFile, AlertObservable, AlertObservableSummary, AlertPage,
     AlertQuery, AlertSort, AlertSummary, AnalysisState, FailedModule, FileDownload, FileHead,
-    LIST_TIMEOUT, MAX_ALERTS_PAGE, MAX_OBSERVABLES_PAGE, ModuleResult, ObservablePage,
-    RecordedActor, Relationship,
+    LIST_TIMEOUT, MAX_ALERT_COUNTS, MAX_ALERTS_PAGE, MAX_OBSERVABLES_PAGE, ModuleResult,
+    ObservablePage, RecordedActor, Relationship,
 };
 pub use auth::{
     InvalidUsername, IssuedToken, MAX_PASSWORD_BYTES, MIN_PASSWORD_CHARS, NewApiKey, NewSession,
