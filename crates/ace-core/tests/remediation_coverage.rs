@@ -2022,4 +2022,91 @@ async fn record_check_try_refreshes_coverage_when_created_or_completed() {
             ("fake_probe".to_owned(), "remediated".to_owned()),
         ]
     );
+
+    // Creating a check and recording a non-terminal `Pending` outcome in the same call (run-1
+    // path) must still refresh coverage to `watching`.
+    let delivery_pending = "<msg-try-pending@example.com>|dave@example.com";
+    let root_pending = make_alert_with_deliveries(db, &[(delivery_pending, &[])]).await;
+    let mut tx = db.begin().await.expect("begins");
+    let created_pending = record_check_try(
+        &mut tx,
+        &cat,
+        &NewCheck {
+            handler: "fake_probe",
+            observable_type: "email_delivery",
+            observable_value: delivery_pending,
+            root: root_pending,
+            context: None,
+        },
+        Some(&ProbeOutcome::Pending { message: None }),
+        true,
+    )
+    .await
+    .expect("creates check with pending outcome");
+    tx.commit().await.expect("commits");
+    assert!(created_pending.created);
+    assert!(created_pending.recorded);
+    assert_eq!(
+        read_coverage(db, root_pending).await.filter_value(),
+        "watching"
+    );
+    assert_eq!(
+        stored_states(db, root_pending).await,
+        vec![
+            ("Any".to_owned(), "watching".to_owned()),
+            ("fake_probe".to_owned(), "watching".to_owned()),
+        ]
+    );
+
+    // A follow-up non-terminal `Pending` try on the existing check keeps `watching` without
+    // writing to `queue.remediation_coverage`.
+    let mut tx = db.begin().await.expect("begins");
+    let (ins_before, upd_before): (i64, i64) = sqlx::query_as(
+        "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
+         WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
+    )
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads pg_stat_xact_user_tables before");
+    let repeated_pending = record_check_try(
+        &mut tx,
+        &cat,
+        &NewCheck {
+            handler: "fake_probe",
+            observable_type: "email_delivery",
+            observable_value: delivery_pending,
+            root: root_pending,
+            context: None,
+        },
+        Some(&ProbeOutcome::Pending { message: None }),
+        true,
+    )
+    .await
+    .expect("records follow-up pending try");
+    let (ins_after, upd_after): (i64, i64) = sqlx::query_as(
+        "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
+         WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
+    )
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads pg_stat_xact_user_tables after");
+    tx.commit().await.expect("commits");
+    assert!(!repeated_pending.created);
+    assert!(repeated_pending.recorded);
+    assert_eq!(
+        (ins_after - ins_before, upd_after - upd_before),
+        (0, 0),
+        "follow-up non-terminal Pending try must not refresh persisted coverage"
+    );
+    assert_eq!(
+        read_coverage(db, root_pending).await.filter_value(),
+        "watching"
+    );
+    assert_eq!(
+        stored_states(db, root_pending).await,
+        vec![
+            ("Any".to_owned(), "watching".to_owned()),
+            ("fake_probe".to_owned(), "watching".to_owned()),
+        ]
+    );
 }
