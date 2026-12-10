@@ -582,7 +582,7 @@ def ado_work_item_comments(repo: dict, wi_id: int) -> list[dict]:
 
 def ado_pr_comments(repo: dict, pr_id: int) -> list[dict]:
     ado = repo["config"]["azure_devops"]
-    data = az("devops", "invoke", *ado_args(repo), "--area", "git", "--resource", "threads",
+    data = az("devops", "invoke", *ado_args(repo), "--area", "git", "--resource", "pullRequestThreads",
               "--route-parameters", f"project={ado['project']}", f"repositoryId={ado['repository']}",
               f"pullRequestId={pr_id}", "--api-version", ADO_API) or {}
     items = []
@@ -920,7 +920,7 @@ def post_comment(ctx: Context, ref: str, kind: str, body: str, repo_name: str | 
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fp:
         json.dump({"comments": [{"parentCommentId": 0, "content": body, "commentType": 1}], "status": 1}, fp)
     try:
-        az("devops", "invoke", *ado_args(repo), "--area", "git", "--resource", "threads",
+        az("devops", "invoke", *ado_args(repo), "--area", "git", "--resource", "pullRequestThreads",
            "--route-parameters", f"project={ado['project']}", f"repositoryId={ado['repository']}",
            f"pullRequestId={pr['id']}", "--http-method", "POST", "--in-file", fp.name, "--api-version", ADO_API)
     finally:
