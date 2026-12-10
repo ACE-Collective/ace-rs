@@ -109,9 +109,61 @@ image tests.
    repo has. `design flaw` labels the issue describing a flaw, not the PR fixing one, and `factory:*`
    labels belong on the ticket, not the PR.
 
-## 7. Hand off
+## 7. Check site workspaces for Site operators follow-ups
 
-Leave the clean, pushed worktree in place so `review` reuses it without recreating the checkout
-(remove it with `$F worktree-remove TICKET` only if stopping with `needs-info` or `needs-human`).
-Write the handoff JSON with `task: implement` and `next_state: review`, and validate it with
-`$F handoff <file>`.
+Run this step whenever the ticket changes `ace-rs`, the `ace-rs` PR description includes a
+**Site operators** section (`pr-description` skill), and `state.site_workspaces` (from
+`$F state TICKET` / `.site-workspaces`) is non-empty.
+
+For each configured site workspace `<site>`:
+
+1. Inspect `<site>`'s files (`compose.yaml`, `bin/check-stack`, overlay YAML, Rust code, or
+   Terraform) to see which *Site operators* steps actually apply to it. Skip steps it already
+   satisfies or does not use.
+2. Classify each remaining change for `<site>` as **tag-independent** or **tag-dependent**:
+   - **Tag-independent:** works against `<site>`'s currently pinned `ace-rs` commit without
+     `make live`, and passes `<site>`'s checks (including host `make stack-check` when Compose or
+     Dockerfiles change, passing `<site>`'s `ace-rs` checkout env var if needed inside a worktree
+     that lacks `.env`). Examples: additive Compose fields not rejected by `bin/check-stack`
+     against the pinned commit, or additive config prep that works on both old and new tags.
+   - **Tag-dependent:** requires the `ace-rs` PR to merge and be tagged first. Examples: bumping
+     `Cargo.toml` / `Cargo.lock` to the new `ace-rs` tag, adopting new or changed `ace-app`,
+     `ace-sdk`, or `ace-results` APIs, `compose.yaml` or `Dockerfile` changes that `bin/check-stack`
+     compares against the pinned `ace-rs` commit, overlay keys rejected under `deny_unknown_fields`
+     on the pinned tag, or running `terraform apply` against a new `deploy/aws/` tag.
+3. For **tag-independent** changes in `<site>`:
+   - Create `<site>`'s worktree with `$F worktree TICKET --repo <site>`, apply the change, and run
+     `<site>`'s checks (`$F checks TICKET --repo <site>`, host `make stack-check` if Compose or
+     Dockerfiles changed, and `prepare.py --check --repo <worktree>`).
+   - If a check fails only because the change actually needs the unmerged `ace-rs` commit (for
+     example, `bin/check-stack` comparing against the pinned `ace-rs` commit), discard only
+     `<site>`'s worktree with `$F worktree-remove TICKET --repo <site> --discard` and treat that
+     item as tag-dependent below.
+   - Otherwise commit cleanly, run `$F base-check TICKET --repo <site>`,
+     `$F verify TICKET --repo <site>`, `$F push TICKET --repo <site>`,
+     `$F pr-create TICKET --repo <site> --title <title> --body-file <file>` (link the `ace-rs` PR
+     URL in `<site>`'s PR body; never mention `<site>` or its PR in `ace-rs`), and label it with
+     `$F pr-labels TICKET --repo <site>`.
+4. For **tag-dependent** changes in `<site>` (including the tag-dependent portion of a split
+   change, such as updating `bin/check-stack` or running `terraform apply` after the tag bump):
+   - Write a work item body to a scratch file following `issue-authoring` and `unslop`: link the
+     `ace-rs` PR URL (and any sibling `<site>` PR opened above), list the concrete files, keys, and
+     commands to run once the `ace-rs` PR merges and is tagged, name the checks to run, and include
+     a **Risks** section.
+   - File it in `<site>`'s Azure DevOps tracker with deduplication against the `ace-rs` PR URL:
+     ```bash
+     $F issue-create --repo <site> --type Task --dedupe "<ace-rs PR URL>" \
+       --title "<title>" --body-file <file>
+     ```
+   - `issue-create` tags it `factory:backlog` and `<site>` and refuses `factory:*` state tags; an
+     owner adds `factory:ready` once the `ace-rs` tag exists.
+   - Never mention `<site>`, its sibling PR, or the work item in the public `ace-rs` PR, commits,
+     or comments.
+
+## 8. Hand off
+
+Leave the clean, pushed worktree(s) in place so `review` reuses them without recreating the
+checkout (remove them with `$F worktree-remove TICKET` only if stopping with `needs-info` or
+`needs-human`). Write the handoff JSON with `task: implement` and `next_state: review` (when both
+`ace-rs` and a site workspace have open draft PRs, `$F state TICKET` routes `ace-rs` to `review`
+first and then each site workspace PR), and validate it with `$F handoff <file>`.
