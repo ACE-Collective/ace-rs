@@ -903,6 +903,21 @@ async fn record_decisions(
             .push(decide(tx, run, &decision).await?);
         group_matches.push((group.index, Some(group.group.clone()), None));
     }
+    // Take level-1 shared locks across every kept hit's email_delivery values in ascending order
+    // before the per-hit submit loop, so multiple hits in one transaction cannot acquire delivery
+    // locks out of order against a concurrent batch remediation (`spool_hunt_files` only adds
+    // `file` observables).
+    let mut delivery_values: Vec<String> = Vec::new();
+    for Kept { hit, .. } in &kept {
+        delivery_values.extend(ace_core::submit::delivery_values(
+            &hit.submission,
+            &hit.origin,
+        ));
+    }
+    if !delivery_values.is_empty() {
+        let refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+        ace_core::remediation_coverage::lock_delivery_values_shared_in(tx, &refs).await?;
+    }
     for Kept { hit, key, index } in &kept {
         let seen = match &hit.dedup_key {
             None => None,

@@ -58106,6 +58106,161 @@ mod alert_automation_tests {
             "batch queue_remediations must not trigger PostgreSQL deadlocks"
         );
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn multi_hit_hunt_run_and_queue_remediations_do_not_deadlock() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let v_a = "<hunt-deadlock@example.com>|a@example.com";
+        let v_b = "<hunt-deadlock@example.com>|b@example.com";
+
+        let svc_remediate = Service::new(db.clone(), orchestrator()).with_actions(catalog(true));
+        let svc_hunt = Service::new(db.clone(), orchestrator()).with_actions(catalog(true));
+        let (bkt, _cache) = bucket(db).await;
+        let actor = admin(db).await;
+
+        let mut hit_b = hunt_submission();
+        hit_b
+            .origin
+            .observables
+            .push(NewObservable::new(ObservableKind::EmailDelivery, v_b));
+        let mut hit_a = hunt_submission();
+        hit_a
+            .submission
+            .observables
+            .push(ace_core::submit::SubmittedObservable {
+                kind: ObservableKind::EmailDelivery,
+                value: v_a.to_owned(),
+                time: None,
+                tags: Vec::new(),
+                directives: Vec::new(),
+                exclude_modules: Vec::new(),
+            });
+        // Hit 1 carries v_b and hit 2 carries v_a (v_a < v_b) so per-hit locking without
+        // pre-locking acquires shared locks in descending order (v_b then v_a).
+        let run = hunt_run(HuntState::default(), vec![hit_b, hit_a]);
+
+        let mut tx_hold = db.begin().await.expect("begins tx_hold");
+        ace_core::remediation_coverage::lock_delivery_values_exclusive_in(&mut tx_hold, &[v_a])
+            .await
+            .expect("locks v_a exclusively");
+
+        let actor_for_rem = actor.clone();
+        let rem_handle = tokio::spawn(async move {
+            svc_remediate
+                .queue_remediations(
+                    &actor_for_rem,
+                    RemediationAction::Remove,
+                    &[
+                        ace_service::TargetKey {
+                            remediator: "test_mail".to_owned(),
+                            observable_type: "email_delivery".to_owned(),
+                            observable_value: v_a.to_owned(),
+                        },
+                        ace_service::TargetKey {
+                            remediator: "test_mail".to_owned(),
+                            observable_type: "email_delivery".to_owned(),
+                            observable_value: v_b.to_owned(),
+                        },
+                    ],
+                )
+                .await
+        });
+
+        let started = std::time::Instant::now();
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT l.pid) FROM pg_locks l
+                 JOIN pg_stat_activity a ON a.pid = l.pid
+                 WHERE NOT l.granted AND a.datname = current_database()",
+            )
+            .fetch_one(db.pool())
+            .await
+            .expect("reads pg_locks");
+            if waiting >= 1 {
+                break;
+            }
+            // hang guard: queue_remediations reaches the v_a lock within milliseconds
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "queue_remediations never waited on v_a"
+            );
+            // polls pg_locks for the wait, the state this waits for
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let hunt_handle =
+            tokio::spawn(async move { svc_hunt.record_hunt_run(&hunter(), &bkt, &run).await });
+
+        let started = std::time::Instant::now();
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT l.pid) FROM pg_locks l
+                 JOIN pg_stat_activity a ON a.pid = l.pid
+                 WHERE NOT l.granted AND a.datname = current_database()",
+            )
+            .fetch_one(db.pool())
+            .await
+            .expect("reads pg_locks");
+            if waiting >= 2 {
+                break;
+            }
+            // hang guard: record_hunt_run reaches the v_a lock within milliseconds
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "record_hunt_run never waited on v_a"
+            );
+            // polls pg_locks for the wait, the state this waits for
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        tx_hold.commit().await.expect("commits tx_hold");
+
+        // hang guard: both transactions finish immediately once tx_hold releases v_a
+        let queued = tokio::time::timeout(Duration::from_secs(30), rem_handle)
+            .await
+            .expect("queue_remediations completes")
+            .expect("join")
+            .expect("queue_remediations succeeds");
+        // hang guard: record_hunt_run finishes right after queue_remediations commits
+        let recorded = tokio::time::timeout(Duration::from_secs(30), hunt_handle)
+            .await
+            .expect("record_hunt_run completes")
+            .expect("join")
+            .expect("record_hunt_run succeeds");
+        assert_eq!(queued.len(), 2);
+        assert_eq!(recorded.roots.len(), 2);
+
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(db.pool())
+            .await
+            .expect("flushes pg stats");
+        let deadlocks: i64 = sqlx::query_scalar(
+            "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("reads deadlocks");
+        assert_eq!(
+            deadlocks, 0,
+            "multi-hit record_hunt_run must not deadlock with queue_remediations"
+        );
+
+        let svc_check = Service::new(db.clone(), orchestrator()).with_actions(catalog(true));
+        let coverages = svc_check
+            .remediation_coverage(&actor, &recorded.roots)
+            .await
+            .expect("reads coverage");
+        for root in &recorded.roots {
+            assert_eq!(
+                coverages
+                    .get(root)
+                    .expect("root coverage persisted")
+                    .filter_value(),
+                "remediating"
+            );
+        }
+    }
 }
 
 mod commonalities_tests {
