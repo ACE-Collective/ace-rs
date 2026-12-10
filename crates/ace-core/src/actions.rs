@@ -1083,10 +1083,11 @@ async fn lock_target(
 
 /// Makes the action one of `root`'s. Attaching it again changes nothing.
 ///
-/// The row's foreign key takes a key share on the root, so the caller holds the root before the
-/// target (issue #54): a task's end in the root holds it `FOR UPDATE` (`queue::lock_root`), and
-/// `ask_for_collection` takes its roots' key shares first. A landing that took the key share here
-/// and its own `FOR UPDATE` later waited on another landing's key share, as that one did on its.
+/// The row's foreign key takes a key share on the root, which does not conflict with a task end's
+/// `FOR NO KEY UPDATE` lock (`queue::lock_root`, issue #59), and callers that also take an action's
+/// target lock still lock their root(s) before the target (issue #54): a task end holds the root
+/// `FOR NO KEY UPDATE` first, and `ask_for_collection` takes its roots' key shares in ascending id
+/// order first.
 async fn attach(tx: &mut Tx<'_>, action: i64, root: Uuid) -> Result<(), ActionError> {
     sqlx::query!(
         "INSERT INTO queue.action_roots (action_id, root_id) VALUES ($1, $2)

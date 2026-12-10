@@ -892,8 +892,12 @@ async fn remediation_check_end_and_claim_expiry_do_not_deadlock_with_task_writes
         .expect("claims check")
         .expect("leased check");
 
+    // Hold `analysis.roots(root) FOR UPDATE` so `ActionWorker::end_in`'s `FOR KEY SHARE` prelock
+    // blocks on the root before locking `queue.actions(check_id) FOR UPDATE`.
     let mut tx_a = db.begin().await.expect("begins tx_a");
-    ace_core::queue::lock_root(&mut tx_a, root)
+    sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root)
+        .execute(tx_a.conn())
         .await
         .expect("locks root FOR UPDATE");
 
@@ -981,8 +985,12 @@ async fn remediation_check_end_and_claim_expiry_do_not_deadlock_with_task_writes
         .await
         .expect("expires deadline");
 
+    // Hold `analysis.roots(root_exp) FOR UPDATE` so `ActionWorker::claim`'s `FOR KEY SHARE`
+    // expiry prelock blocks on the root before locking `queue.actions(exp_id) FOR UPDATE`.
     let mut tx_a = db.begin().await.expect("begins tx_a");
-    ace_core::queue::lock_root(&mut tx_a, root_exp)
+    sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root_exp)
+        .execute(tx_a.conn())
         .await
         .expect("locks root_exp FOR UPDATE");
 
@@ -1173,7 +1181,9 @@ async fn non_terminal_probe_try_does_not_lock_root_or_refresh_coverage() {
     // Hold `analysis.roots(root) FOR UPDATE`: a non-terminal Pending try must complete without
     // taking `analysis.roots FOR KEY SHARE` or refreshing coverage.
     let mut tx_root = db.begin().await.expect("begins tx_root");
-    ace_core::queue::lock_root(&mut tx_root, root)
+    sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root)
+        .execute(tx_root.conn())
         .await
         .expect("locks root FOR UPDATE");
 

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT tags FROM analysis.roots WHERE id = $1 FOR UPDATE",
+  "query": "SELECT tags FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE",
   "describe": {
     "columns": [
       {
@@ -24,5 +24,5 @@
       false
     ]
   },
-  "hash": "00551808aa73096d8ec52911f20bdbfde70cfba095fca1c951cb4d9535d66511"
+  "hash": "d4f5f2fd55a8fb527c32ab44268c36e75b4da07950336dd0afbac41abd3862c6"
 }

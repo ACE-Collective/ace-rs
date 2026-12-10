@@ -12,11 +12,14 @@
 //! - a stored answer (`value IS NOT NULL`, `claim_task_id IS NULL`), served to sibling tasks in
 //!   the same root and module until `expires_at` passes, even if the claiming task delays or ends.
 //!
-//! Lock order: `claim` and `put` acquire `FOR KEY SHARE` on `analysis.roots (id)` before touching
-//! `queue.root_cache`, matching the `analysis.roots -> queue.tasks -> queue.root_cache` order that
-//! task endings (`Worker::finish_*`, `Worker::delay_in`, `reap_expired_leases`) use so concurrent
-//! claims and task endings cannot deadlock on the `root_id` foreign key. `reap_expired` deletes
-//! expired rows in bounded batches with `FOR UPDATE SKIP LOCKED`.
+//! Lock order: `claim` acquires `FOR SHARE` and `put` acquires `FOR KEY SHARE` on
+//! `analysis.roots (id)` before touching `queue.root_cache`, matching the
+//! `analysis.roots -> queue.tasks -> queue.root_cache` order that task endings
+//! (`Worker::finish_*`, `Worker::delay_in`, `reap_expired_leases`) use. `claim` takes `FOR SHARE`
+//! (rather than `FOR KEY SHARE`) because task endings lock `analysis.roots` `FOR NO KEY UPDATE`:
+//! `FOR SHARE` still serializes a claim's lease check against a concurrent task end or lease reap,
+//! while allowing concurrent claims and child-row foreign keys. `reap_expired` deletes expired
+//! rows in bounded batches with `FOR UPDATE SKIP LOCKED`.
 
 use std::time::Duration;
 
@@ -131,7 +134,7 @@ pub async fn claim(
     let claim_ttl_secs = claim_ttl.as_secs_f64();
 
     // Fast path: serve live hits and sibling in-flight checks with one non-locking read so
-    // high-fan-out siblings do not serialize behind FOR UPDATE or FOR KEY SHARE locks.
+    // high-fan-out siblings do not serialize behind FOR UPDATE, FOR SHARE, or FOR KEY SHARE locks.
     let fast_path = sqlx::query!(
         r#"SELECT value, claim_task_id, expires_at, now() AS "now!"
            FROM queue.root_cache
@@ -152,7 +155,7 @@ pub async fn claim(
             db.transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
                     let root_exists = sqlx::query_scalar!(
-                        "SELECT 1 FROM analysis.roots WHERE id = $1 FOR KEY SHARE",
+                        "SELECT 1 FROM analysis.roots WHERE id = $1 FOR SHARE",
                         root,
                     )
                     .fetch_optional(tx.conn())
@@ -162,9 +165,10 @@ pub async fn claim(
                         return Err(RootCacheError::NoRoot(root));
                     }
 
-                    // Re-check lease ownership under the root lock so a task end or lease reap
-                    // that committed before `FOR KEY SHARE` cannot be followed by an orphaned
-                    // in-flight row.
+                    // Re-check lease ownership under `FOR SHARE` (which conflicts with a task
+                    // ending's `FOR NO KEY UPDATE` on `analysis.roots`) so a task end or lease
+                    // reap that committed before the lock cannot be followed by an orphaned
+                    // in-flight row, and a task end waiting on this lock sees the inserted claim.
                     if let Some(owner) = lease_owner {
                         let lease_live = sqlx::query_scalar!(
                             "SELECT 1 FROM queue.tasks

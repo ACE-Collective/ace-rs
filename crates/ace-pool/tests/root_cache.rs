@@ -688,7 +688,7 @@ async fn claiming_task_ending_without_put_releases_claim_over_lease_api() {
 }
 
 /// Regression test for R1-2: if a task ends or has its lease reaped after `api::read` checks
-/// `worker.owned` and before `root_cache::claim` acquires `FOR KEY SHARE` on `analysis.roots`,
+/// `worker.owned` and before `root_cache::claim` acquires `FOR SHARE` on `analysis.roots`,
 /// `claim` must reject with HTTP 409 and write no orphaned in-flight row, while admin replay
 /// (`lease_owner = None`) still works on an ended task.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -730,13 +730,13 @@ async fn claim_racing_task_end_or_reap_returns_409_without_orphaned_row() {
         }
     };
 
-    // 1. Task ends (cancelled) while claim waits on FOR KEY SHARE after passing worker.owned.
+    // 1. Task ends (cancelled) while claim waits on FOR SHARE behind a task end's FOR NO KEY UPDATE.
     let mut hold = db.begin().await.expect("begins end hold");
-    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE")
         .bind(root)
         .fetch_one(hold.conn())
         .await
-        .expect("locks root FOR UPDATE");
+        .expect("locks root FOR NO KEY UPDATE");
 
     let claim1 = {
         let c1 = c1.clone();
@@ -766,13 +766,13 @@ async fn claim_racing_task_end_or_reap_returns_409_without_orphaned_row() {
         .expect("claim1 task did not panic");
     assert_eq!(status(&res1), Some(409), "expected 409, got {res1:?}");
 
-    // 2. Task lease expires and is reaped while claim waits on FOR KEY SHARE.
+    // 2. Task lease expires and is reaped while claim waits on FOR SHARE behind FOR NO KEY UPDATE.
     let mut hold = db.begin().await.expect("begins reap hold");
-    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE")
         .bind(root)
         .fetch_one(hold.conn())
         .await
-        .expect("locks root FOR UPDATE");
+        .expect("locks root FOR NO KEY UPDATE");
 
     let claim2 = {
         let c2 = c2.clone();
