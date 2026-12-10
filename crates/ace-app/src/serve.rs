@@ -592,6 +592,7 @@ async fn serve_with(
         }
         let gui = ace_gui::Gui::new(service.clone(), web_config.transport)
             .with_sse_keepalive(sse_keepalive())
+            .with_shutdown(stop.clone())
             .with_views(app.views().clone())
             .with_actions(app.actions().clone())
             .with_alert_actions(alert_actions)
@@ -1118,6 +1119,175 @@ mod tests {
             .expect("web task did not panic")
             .expect("web returned Ok");
         assert_eq!(code, ExitCode::SUCCESS);
+    }
+
+    /// Issue #107: cancelling `stop` closes open `/alerts/{id}/live` SSE streams with EOF so
+    /// `web_server` drains cleanly instead of stalling for the 5-second timeout.
+    #[tokio::test]
+    async fn serve_mode_web_drains_open_live_alert_stream_on_shutdown() {
+        ace_results::install_types(&[]).expect("types");
+        let captured = ace_testkit::LogCapture::this_thread();
+        let test_db = ace_core::testing::TestDb::new().await;
+        let db = test_db.db().clone();
+        let (bucket, _cache) = test_bucket(&db).await;
+
+        let setup_service = ace_service::Service::new(
+            db.clone(),
+            Orchestrator::new(Catalog::new(vec![]), ace_core::modes::Modes::ace3()),
+        );
+        let bootstrap = ace_service::Actor::Internal {
+            id: ace_service::Component::new("bootstrap").expect("component"),
+        };
+        let alice_id = setup_service
+            .create_user(
+                &bootstrap,
+                &ace_service::Username::new("alice").expect("username"),
+                ace_service::Password::new("correct horse battery staple"),
+                &ace_service::Profile::default(),
+            )
+            .await
+            .expect("creates user");
+        setup_service
+            .grant(
+                &bootstrap,
+                &ace_service::Holder::User(alice_id),
+                &ace_service::PermissionPattern::new("alert", "read").expect("pattern"),
+                ace_service::Effect::Allow,
+            )
+            .await
+            .expect("grants alert:read");
+
+        let root = ace_core::tree::NewRoot {
+            description: "Shutdown stream test".to_owned(),
+            ..ace_core::tree::NewRoot::new("correlation")
+        };
+        let mut tx = db.begin().await.expect("begins");
+        ace_core::tree::create_root(&mut tx, &root)
+            .await
+            .expect("creates root");
+        tx.commit().await.expect("commits");
+        sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+            .bind(root.id)
+            .execute(db.pool())
+            .await
+            .expect("marks alerted");
+
+        let web_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind web");
+        let addr = web_listener.local_addr().expect("addr");
+        let origin = format!("http://{addr}");
+        let stop = CancellationToken::new();
+        let stopping = stop.clone();
+
+        let task = tokio::spawn(async move {
+            let app = App::new();
+            serve_with(
+                &app,
+                ServeMode::Web,
+                db,
+                bucket,
+                None,
+                Some(web_listener),
+                stopping,
+            )
+            .await
+        });
+
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("client");
+        // Wait for the web listener to answer /api/health/v1/ping.
+        let started = std::time::Instant::now();
+        loop {
+            if let Ok(resp) = http
+                .get(format!("{origin}/api/health/v1/ping"))
+                .send()
+                .await
+            {
+                assert_eq!(resp.status(), reqwest::StatusCode::OK);
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(15),
+                "web listener did not become ready"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        let login = http
+            .post(format!("{origin}/login"))
+            .header("origin", &origin)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body("username=alice&password=correct+horse+battery+staple")
+            .send()
+            .await
+            .expect("login answered");
+        assert_eq!(login.status(), reqwest::StatusCode::SEE_OTHER);
+        let session_cookie = login
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|raw| {
+                raw.split(';')
+                    .next()
+                    .filter(|s| s.starts_with("ace_rs_session="))
+            })
+            .expect("session cookie")
+            .to_owned();
+
+        let mut stream = http
+            .get(format!("{origin}/alerts/{}/live", root.id))
+            .header("cookie", &session_cookie)
+            .header("datastar-request", "true")
+            .send()
+            .await
+            .expect("live stream answered");
+        assert_eq!(stream.status(), reqwest::StatusCode::OK);
+        // Wait for the initial tree event so the stream is actively parked in `Streaming::next`.
+        let first = tokio::time::timeout(Duration::from_secs(15), stream.chunk())
+            .await
+            .expect("initial SSE chunk arrived")
+            .expect("chunk ok")
+            .expect("non-empty initial chunk");
+        assert!(
+            String::from_utf8_lossy(&first).contains("datastar-patch-elements"),
+            "expected initial tree patch"
+        );
+
+        captured.clear();
+        stop.cancel();
+
+        // Drain any remaining chunks and expect clean EOF.
+        let eof = tokio::time::timeout(Duration::from_secs(15), async {
+            while let Some(_chunk) = stream.chunk().await.expect("chunk ok") {}
+        })
+        .await;
+        assert!(
+            eof.is_ok(),
+            "live alert stream did not end with EOF on shutdown"
+        );
+
+        let code = tokio::time::timeout(Duration::from_secs(15), task)
+            .await
+            .expect("web mode stopped cleanly")
+            .expect("web task did not panic")
+            .expect("web returned Ok");
+        assert_eq!(code, ExitCode::SUCCESS);
+
+        let logs = captured.text();
+        assert!(
+            logs.contains("an alert stream ended on shutdown")
+                && logs.contains(&format!("root={}", root.id)),
+            "expected stream shutdown log for root {} in:\n{logs}",
+            root.id
+        );
+        assert!(
+            !logs.contains("JSON API requests were still open 5 seconds after the deadline"),
+            "web_server stalled on shutdown:\n{logs}"
+        );
     }
 
     #[test]
