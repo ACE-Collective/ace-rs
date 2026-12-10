@@ -29308,11 +29308,35 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
     grant_to(&stack, &alert_writer, "alert", "read").await;
     grant_to(&stack, &alert_writer, "alert", "write").await;
     let alert_writer_session = session_of(&stack, "alert-writer").await;
+    stack
+        .service
+        .add_alert_comment(&alert_writer, &[alert], "triage note")
+        .await
+        .expect("adds comment");
+
+    let empty_event: i64 = sqlx::query_scalar(
+        "INSERT INTO events.events
+             (creation_date, name, status_id, remediation_id, type_id, vector_id, risk_level_id,
+              prevention_tool_id)
+         VALUES ('2026-11-01'::date, 'empty',
+                 (SELECT id FROM events.statuses WHERE value = 'OPEN'),
+                 (SELECT min(id) FROM events.remediations), (SELECT min(id) FROM events.types),
+                 (SELECT min(id) FROM events.vectors), (SELECT min(id) FROM events.risk_levels),
+                 (SELECT min(id) FROM events.prevention_tools))
+         RETURNING id",
+    )
+    .fetch_one(single_db.pool())
+    .await
+    .expect("creates empty event");
 
     let alert_rem_reader = user(&stack, "alert-rem-reader").await;
     grant_to(&stack, &alert_rem_reader, "alert", "read").await;
     grant_to(&stack, &alert_rem_reader, "remediation", "read").await;
     let alert_rem_reader_session = session_of(&stack, "alert-rem-reader").await;
+
+    let event_only_reader = user(&stack, "event-only-reader").await;
+    grant_to(&stack, &event_only_reader, "event", "read").await;
+    let event_only_reader_session = session_of(&stack, "event-only-reader").await;
 
     let event_reader = user(&stack, "event-reader").await;
     grant_to(&stack, &event_reader, "event", "read").await;
@@ -29371,12 +29395,13 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
 
     let alert_path = format!("/alerts/{alert}");
     let event_path = format!("/events/{event}");
+    let empty_event_path = format!("/events/{empty_event}");
     let cache_path = "/admin/cache/modules/rdap_analyzer/invalidate";
 
     // Warm up saved-filter seeding and prepared statements before counting scans.
     let _ = fetch("/", &alert_reader_session).await;
 
-    let cases: [(&str, &str, &Actor, &str, &str, &str); 5] = [
+    let cases: [(&str, &str, &Actor, &str, &str, &str); 6] = [
         (
             "list remediation column",
             "/alerts/list",
@@ -29402,6 +29427,14 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
             "<summary>Remediation ",
         ),
         (
+            "event alert comments",
+            &event_path,
+            &event_only_reader,
+            &event_only_reader_session,
+            &event_reader_session,
+            "triage note",
+        ),
+        (
             "event coverage badges",
             &event_path,
             &event_reader,
@@ -29425,15 +29458,13 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
         let html_without = fetch(path, without_session).await;
         let scans_without = perm_scans().await - before_without;
         let logs = captured.text();
-        let denials: Vec<&str> = logs
+        let warnings: Vec<&str> = logs
             .lines()
-            .filter(|line| {
-                line.contains("permission denied") && line.contains(&without_actor.to_string())
-            })
+            .filter(|line| line.contains(" WARN ") && line.contains(&without_actor.to_string()))
             .collect();
         assert!(
-            denials.is_empty(),
-            "{label}: unauthorized load logged denial: {denials:#?}"
+            warnings.is_empty(),
+            "{label}: unauthorized load logged warning: {warnings:#?}"
         );
         assert!(
             !html_without.contains(marker),
@@ -29452,6 +29483,32 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
             "{label}: authorized load ran extra service.permissions scans ({scans_with} vs {scans_without})"
         );
     }
+
+    // An event with no alerts skips both optional alert reads (comments and remediation coverage),
+    // saving two `service.permissions` scans and logging no warnings.
+    captured.clear();
+    let _ = fetch(&empty_event_path, &event_only_reader_session).await;
+    let empty_logs = captured.text();
+    let empty_warnings: Vec<&str> = empty_logs
+        .lines()
+        .filter(|line| line.contains(" WARN ") && line.contains(&event_only_reader.to_string()))
+        .collect();
+    assert!(
+        empty_warnings.is_empty(),
+        "empty event load logged warning: {empty_warnings:#?}"
+    );
+    let before_non_empty = perm_scans().await;
+    let _ = fetch(&event_path, &event_reader_session).await;
+    let scans_non_empty = perm_scans().await - before_non_empty;
+    let before_empty = perm_scans().await;
+    let _ = fetch(&empty_event_path, &event_reader_session).await;
+    let scans_empty = perm_scans().await - before_empty;
+    assert_eq!(
+        scans_non_empty - scans_empty,
+        2,
+        "empty event should skip both alert_comments and remediation_coverage permission scans \
+         (non-empty={scans_non_empty}, empty={scans_empty})"
+    );
 }
 
 /// When reading remediation coverage fails during `GET /events/{id}`, the page still renders
@@ -29557,6 +29614,93 @@ async fn event_page_remediation_coverage_failure_logs_actor_event_and_error_chai
     assert!(line.contains(&format!("event={event}")), "{line}");
     assert!(
         line.contains(r#"error.sources=[relation "queue.remediation_coverage" does not exist"#),
+        "error chain missing: {line}"
+    );
+}
+
+/// When reading alert comments fails during `GET /events/{id}`, the page still renders 200 OK
+/// without comments and logs a WARN with `actor`, `event`, and the error source chain.
+#[tokio::test]
+async fn event_page_alert_comments_failure_logs_actor_event_and_error_chain() {
+    // The test HTTP server handles requests on a spawned tokio worker thread, so capture all
+    // threads and filter every log assertion by this test's unique `actor={alice}` UUID.
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_to(&stack, &alice, "event", "read").await;
+    grant_to(&stack, &alice, "alert", "read").await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let session = session_of(&stack, "alice").await;
+
+    let (alert, _) = splunk_alert(&stack).await;
+    let event = gui_event(&stack, "commented event", "2026-11-01", "OPEN").await;
+    sqlx::query("INSERT INTO events.event_alerts (event_id, root_id) VALUES ($1, $2)")
+        .bind(event)
+        .bind(alert)
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("attaches alert");
+    stack
+        .service
+        .add_alert_comment(&alice, &[alert], "escalated to tier 2")
+        .await
+        .expect("adds comment");
+
+    let path = format!("/events/{event}");
+    let get = || stack.get(&path).header("cookie", cookie(&session)).send();
+
+    // Control: before breaking `analysis.alert_comments`, the comment renders without warning.
+    captured.clear();
+    let control = get().await.expect("answered");
+    assert_eq!(control.status(), StatusCode::OK);
+    let control_body = control.text().await.expect("a page");
+    assert!(
+        control_body.contains("escalated to tier 2"),
+        "{control_body}"
+    );
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading an event's alerts' comments failed")
+        })
+        .collect();
+    assert!(
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
+    );
+
+    sqlx::query("ALTER TABLE analysis.alert_comments RENAME TO alert_comments_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames analysis.alert_comments");
+
+    captured.clear();
+    let response = get().await.expect("answered");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.text().await.expect("a page");
+    assert!(body.contains("commented event"), "{body}");
+    assert!(!body.contains("escalated to tier 2"), "{body}");
+
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading an event's alerts' comments failed")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one alert comments warning in {logs}"
+    );
+    let line = warned[0];
+    assert!(line.contains(" WARN "), "{line}");
+    assert!(line.contains(&format!("event={event}")), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "analysis.alert_comments" does not exist"#),
         "error chain missing: {line}"
     );
 }

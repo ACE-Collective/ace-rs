@@ -1260,16 +1260,28 @@ pub(crate) async fn event_page(
     let mut view = event_view(&event, may, gui.service.dispositions());
     // ace3 reads the alerts' comments with the page; a failure to read them leaves them out, since the
     // rest of the page is still right
-    let alerts: Vec<Uuid> = view
-        .alerts
-        .iter()
-        .take(ace_service::MAX_COMMENTED_ALERTS)
-        .map(|a| a.id)
-        .collect();
-    match gui.service.alert_comments(&viewer.actor, &alerts).await {
-        Ok(comments) => view = with_comments(view, &comments),
-        Err(error) => {
-            tracing::warn!(actor = %viewer.actor, "reading an event's alerts' comments failed: {error}");
+    if !view.alerts.is_empty() {
+        let alerts: Vec<Uuid> = view
+            .alerts
+            .iter()
+            .take(ace_service::MAX_COMMENTED_ALERTS)
+            .map(|a| a.id)
+            .collect();
+        match gui
+            .service
+            .alert_comments_if_allowed(&viewer.actor, &alerts)
+            .await
+        {
+            Ok(Some(comments)) => view = with_comments(view, &comments),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    actor = %viewer.actor,
+                    event = event.id,
+                    error = &error as &dyn std::error::Error,
+                    "reading an event's alerts' comments failed",
+                );
+            }
         }
     }
     // ace3 shows the badges to whoever sees the event; here they read remediations, which need their own

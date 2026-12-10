@@ -63348,6 +63348,7 @@ mod require_tests {
             db,
             "all",
             &[
+                ("alert", "read"),
                 ("alert", "write"),
                 ("remediation", "read"),
                 ("cache", "read"),
@@ -63362,6 +63363,14 @@ mod require_tests {
         else {
             panic!("user");
         };
+        grant(
+            db,
+            &Holder::User(denied_user_id),
+            "alert",
+            "read",
+            Effect::Deny,
+        )
+        .await;
         grant(
             db,
             &Holder::User(denied_user_id),
@@ -63395,9 +63404,25 @@ mod require_tests {
         let owner_lacks_key = key(key_id, Some(nobody_id));
 
         let root = alert(db).await;
+        sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+            .bind(root)
+            .execute(db.pool())
+            .await
+            .expect("marks alerted");
+        service
+            .add_alert_comment(&all, &[root], "analyst note")
+            .await
+            .expect("adds comment");
 
         let logs = LogCapture::this_thread();
         for actor in [&nobody, &denied_user, &owner_lacks_key] {
+            assert_eq!(
+                service
+                    .alert_comments_if_allowed(actor, &[root])
+                    .await
+                    .expect("quiet"),
+                None
+            );
             assert_eq!(
                 service
                     .alert_owner_choices_if_allowed(actor)
@@ -63441,6 +63466,17 @@ mod require_tests {
 
         // Authorized reads match the strict reads and log no denial.
         let logs = LogCapture::this_thread();
+        let comments = service
+            .alert_comments_if_allowed(&all, &[root])
+            .await
+            .expect("reads")
+            .expect("allowed");
+        assert_eq!(comments[&root].len(), 1);
+        assert_eq!(comments[&root][0].comment, "analyst note");
+        assert_eq!(
+            comments,
+            service.alert_comments(&all, &[root]).await.expect("strict")
+        );
         let choices = service
             .alert_owner_choices_if_allowed(&all)
             .await
@@ -63486,6 +63522,15 @@ mod require_tests {
                 .expect("strict")
         );
         // Validation bounds still hold on the optional paths.
+        let too_many_comments: Vec<Uuid> = (0..=ace_service::MAX_COMMENTED_ALERTS)
+            .map(|_| Uuid::new_v4())
+            .collect();
+        assert!(matches!(
+            service
+                .alert_comments_if_allowed(&nobody, &too_many_comments)
+                .await,
+            Err(ServiceError::InvalidRequest(_))
+        ));
         let too_many: Vec<Uuid> = (0..=ace_service::MAX_TARGET_ALERTS)
             .map(|_| Uuid::new_v4())
             .collect();
@@ -63508,6 +63553,10 @@ mod require_tests {
         // Strict reads still refuse with `PermissionDenied` and log the gate's WARN.
         let logs = LogCapture::this_thread();
         assert!(matches!(
+            service.alert_comments(&nobody, &[root]).await,
+            Err(ServiceError::PermissionDenied { .. })
+        ));
+        assert!(matches!(
             service.alert_owner_choices(&nobody).await,
             Err(ServiceError::PermissionDenied { .. })
         ));
@@ -63527,7 +63576,7 @@ mod require_tests {
         ));
         let text = logs.text();
         drop(logs);
-        assert_eq!(denials(&text).len(), 4, "{text}");
+        assert_eq!(denials(&text).len(), 5, "{text}");
     }
 
     /// `Gate::read_if_allowed` never enters `body` when the actor lacks the permission, and
@@ -63544,6 +63593,7 @@ mod require_tests {
             db,
             "allowed",
             &[
+                ("alert", "read"),
                 ("alert", "write"),
                 ("remediation", "read"),
                 ("cache", "read"),
@@ -63553,6 +63603,10 @@ mod require_tests {
         let root = alert(db).await;
 
         // Break the tables that each body queries (without touching `service.permissions`).
+        sqlx::query("ALTER TABLE analysis.alert_comments RENAME TO alert_comments_gone")
+            .execute(db.pool())
+            .await
+            .expect("renames analysis.alert_comments");
         sqlx::query("ALTER TABLE service.users RENAME TO users_gone")
             .execute(db.pool())
             .await
@@ -63575,6 +63629,13 @@ mod require_tests {
             .expect("renames cache.results");
 
         let logs = LogCapture::this_thread();
+        assert_eq!(
+            service
+                .alert_comments_if_allowed(&nobody, &[root])
+                .await
+                .expect("skips body"),
+            None
+        );
         assert_eq!(
             service
                 .alert_owner_choices_if_allowed(&nobody)
@@ -63608,6 +63669,10 @@ mod require_tests {
         assert!(denials(&text).is_empty(), "{text}");
 
         assert!(matches!(
+            service.alert_comments_if_allowed(&allowed, &[root]).await,
+            Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
+        ));
+        assert!(matches!(
             service.alert_owner_choices_if_allowed(&allowed).await,
             Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
         ));
@@ -63638,6 +63703,10 @@ mod require_tests {
             .await
             .expect("renames service.permissions");
         for actor in [&allowed, &nobody] {
+            assert!(matches!(
+                service.alert_comments_if_allowed(actor, &[root]).await,
+                Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
+            ));
             assert!(matches!(
                 service.alert_owner_choices_if_allowed(actor).await,
                 Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))

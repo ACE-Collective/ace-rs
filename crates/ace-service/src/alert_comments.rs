@@ -342,6 +342,25 @@ impl Service {
             .await
     }
 
+    /// [`Service::alert_comments`] for an optional panel or column: returns `Ok(None)` without
+    /// logging a refusal when `actor` does not hold `alert:read`.
+    pub async fn alert_comments_if_allowed(
+        &self,
+        actor: &Actor,
+        roots: &[Uuid],
+    ) -> Result<Option<HashMap<Uuid, Vec<AlertComment>>>, ServiceError> {
+        if roots.len() > MAX_COMMENTED_ALERTS {
+            return Err(ServiceError::InvalidRequest(format!(
+                "the comments of at most {MAX_COMMENTED_ALERTS} alerts are read at once"
+            )));
+        }
+        self.gate
+            .read_if_allowed(actor, &ALERT_READ, &|tx| {
+                Box::pin(async move { comments_of(tx.conn(), roots).await })
+            })
+            .await
+    }
+
     /// Adds one comment to each of these alerts, as ace3's Add Comment does for the alerts ticked or the
     /// one open. It needs `alert:write`, and the actor has to be a person (the module's docs). An id that
     /// is no alert is left out and returned; none that is one is `NotFound`.
