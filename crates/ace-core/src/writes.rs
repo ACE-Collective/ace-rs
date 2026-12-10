@@ -590,6 +590,7 @@ pub async fn apply(
     let Stores {
         archive, bucket, ..
     } = stores;
+    let mut refresh_coverage = false;
     for write in writes {
         match write {
             Checked::SmtpLog(rows) => {
@@ -652,7 +653,7 @@ pub async fn apply(
                         task.id
                     )),
                 };
-                let (check, new) = crate::actions::request_check(
+                let (check, new) = crate::actions::request_check_unrefreshed(
                     tx,
                     stores.actions,
                     &crate::actions::NewCheck {
@@ -665,11 +666,29 @@ pub async fn apply(
                 )
                 .await
                 .map_err(failed)?;
+                let is_email_delivery =
+                    task.observable.kind.as_str() == crate::remediation_coverage::COVERAGE_TYPE;
+                if new && is_email_delivery {
+                    refresh_coverage = true;
+                }
                 let recorded = match outcome {
                     Some(outcome) => {
-                        crate::actions::record_outcome(tx, stores.actions, check, outcome)
+                        let end = ace_sdk::actions::ActionEnd::RemediationCheck {
+                            outcome: outcome.clone(),
+                        };
+                        let (recorded, completed_target) =
+                            crate::actions::record_outcome_unrefreshed(
+                                tx,
+                                stores.actions,
+                                check,
+                                &end,
+                            )
                             .await
-                            .map_err(failed)?
+                            .map_err(failed)?;
+                        if completed_target.is_some() && is_email_delivery {
+                            refresh_coverage = true;
+                        }
+                        recorded
                     }
                     None => false,
                 };
@@ -753,6 +772,11 @@ pub async fn apply(
                 }
             }
         }
+    }
+    // Defer per-root coverage refresh until all remediation-check writes finish so no coverage
+    // advisory lock (level 4) is held before a later write locks queue.actions (level 3).
+    if refresh_coverage {
+        crate::remediation_coverage::refresh_roots_in(tx, &[task.root]).await?;
     }
     Ok(())
 }

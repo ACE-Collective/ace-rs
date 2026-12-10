@@ -539,6 +539,28 @@ async fn rule<'a>(
     Ok(Ruled { result, unlandable })
 }
 
+/// Email delivery values `result` will insert after observable normalization.
+pub(crate) fn ruled_delivery_values(
+    root: Uuid,
+    module: &str,
+    result: &ResultEnvelope<Value>,
+) -> Vec<String> {
+    if !result
+        .observables
+        .iter()
+        .any(|o| o.kind == ObservableKind::EmailDelivery)
+    {
+        return Vec::new();
+    }
+    let ruled = crate::observable_rules::apply_to_result(root, module, result);
+    ruled
+        .observables
+        .iter()
+        .filter(|o| o.kind == ObservableKind::EmailDelivery)
+        .map(|o| o.value.clone())
+        .collect()
+}
+
 /// What keeping a task's result writes, read before its root's lock (`Orchestrator::plan_keep`).
 struct PlannedKeep<'a> {
     /// The component's key.
@@ -1411,6 +1433,23 @@ impl Orchestrator {
                 return missed(tx, root, &component.key, started).await;
             }
         }
+        let delivery_values = ruled_delivery_values(root, &component.key, &envelope);
+        if !delivery_values.is_empty() {
+            let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+            if !crate::remediation_coverage::try_lock_delivery_values_shared_in(tx, &delivery_refs)
+                .await?
+            {
+                // A remediation write holds the exclusive delivery-value lock; defer the cache hit
+                // to the task lease (`Api::land_kept`) so we never wait on level 1 while holding
+                // `analysis.roots FOR UPDATE` (level 2).
+                tracing::info!(
+                    %root, module = %component.key, observable = observable.0, kept = kept.id,
+                    "a kept result's email_delivery is locked by a remediation write; queueing the \
+                     task so its lease lands the kept result"
+                );
+                return missed(tx, root, &component.key, started).await;
+            }
+        }
         let lookup = started.elapsed();
         cache::count(tx, root, &component.key, cache::Activity::Hit, lookup).await?;
         tracing::debug!(%root, module = %component.key, kept = kept.id, "a kept result stands in for a task");
@@ -1465,6 +1504,11 @@ impl Orchestrator {
         envelope: &ResultEnvelope<Value>,
         cached_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<Landed, OrchestratorError> {
+        let delivery_values = ruled_delivery_values(task.root, &task.module, envelope);
+        if !delivery_values.is_empty() {
+            let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+            crate::remediation_coverage::lock_delivery_values_shared_in(tx, &delivery_refs).await?;
+        }
         let (locked, end) = lock_root_for(tx, task.root, task.id).await?;
         let ruled = rule(tx, task.root, &task.module, envelope).await?;
         let stored = self
@@ -1976,6 +2020,11 @@ impl Orchestrator {
             }
             Ending::DoneNotKept | Ending::Incomplete => None,
         };
+        let delivery_values = ruled_delivery_values(root, &task.module, result);
+        if !delivery_values.is_empty() {
+            let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+            crate::remediation_coverage::lock_delivery_values_shared_in(tx, &delivery_refs).await?;
+        }
         let (locked, end) = lock_root_for(tx, root, task.id).await?;
         let ruled = rule(tx, root, &task.module, result).await?;
         let stored = self
@@ -2224,8 +2273,17 @@ impl Orchestrator {
                     }),
             )
             .unzip();
-        let upserted =
-            tree::add_from_result(tx, root, result_id, replaced, depth, from, &additions).await?;
+        let upserted = tree::add_from_result_locked(
+            tx,
+            root,
+            result_id,
+            replaced,
+            depth,
+            from,
+            &additions,
+            true,
+        )
+        .await?;
         for ((addition, upserted), theirs) in additions.iter().zip(upserted).zip(theirs) {
             let id = added.observable(upserted).id;
             touched.push(id);

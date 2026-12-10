@@ -753,3 +753,396 @@ async fn backfill_rebuilds_missing_and_removes_stale_coverage() {
         .is_err()
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remediation_check_end_and_claim_expiry_do_not_deadlock_with_task_writes() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let cat = catalog();
+    let worker = ActionWorker::new(db.clone(), "worker-1", Duration::from_secs(60), cat.clone());
+
+    let alice = "<r1-1@example.com>|alice@example.com";
+    let root = make_alert_with_deliveries(db, &[(alice, &[])]).await;
+
+    // Part 1: `lock_root` + `record_outcome` (as `Api::land` / `writes::apply` does) vs
+    // `ActionWorker::end_in` on the same leased check must not AB-BA deadlock.
+    let mut tx = db.begin().await.expect("begins");
+    let (check_id, _) = request_check(
+        &mut tx,
+        &cat,
+        &NewCheck {
+            handler: "fake_probe",
+            observable_type: "email_delivery",
+            observable_value: alice,
+            root,
+            context: None,
+        },
+    )
+    .await
+    .expect("requests check");
+    tx.commit().await.expect("commits");
+
+    let _ = worker
+        .claim_by_id(
+            check_id,
+            &[(ActionKind::RemediationCheck, "fake_probe".to_owned())],
+        )
+        .await
+        .expect("claims check")
+        .expect("leased check");
+
+    let mut tx_a = db.begin().await.expect("begins tx_a");
+    ace_core::queue::lock_root(&mut tx_a, root)
+        .await
+        .expect("locks root FOR UPDATE");
+
+    let db_b = db.clone();
+    let worker_b = worker.clone();
+    let handle_b = tokio::spawn(async move {
+        let mut tx_b = db_b.begin().await?;
+        worker_b
+            .end_in(
+                &mut tx_b,
+                check_id,
+                &ActionEnd::RemediationCheck {
+                    outcome: ProbeOutcome::FoundEvents {
+                        events: vec![RemediationEvent {
+                            source: "Vendor".to_owned(),
+                            event_type: "removed".to_owned(),
+                            timestamp: Utc::now(),
+                            description: "removed".to_owned(),
+                            event_time: None,
+                            actor: None,
+                            target: Some("alice@example.com".to_owned()),
+                            folder: None,
+                            portal_url: None,
+                            metadata: serde_json::Map::new(),
+                        }],
+                        message: None,
+                    },
+                },
+            )
+            .await?;
+        tx_b.commit().await?;
+        Ok::<_, ace_core::actions::ActionError>(())
+    });
+
+    crate::common::until_sessions_wait(db, 1, "ActionWorker::end_in waiting on root lock").await;
+
+    // Tx A now locks queue.actions(check_id) FOR UPDATE while holding analysis.roots(root).
+    let recorded = record_outcome(
+        &mut tx_a,
+        &cat,
+        check_id,
+        &ProbeOutcome::NotFound { message: None },
+    )
+    .await
+    .expect("record_outcome must not deadlock with ActionWorker::end_in");
+    assert!(!recorded, "leased check should not accept module outcome");
+    tx_a.commit().await.expect("commits tx_a");
+
+    // hang guard: local single-row transaction finishes immediately once tx_a commits
+    tokio::time::timeout(Duration::from_secs(30), handle_b)
+        .await
+        .expect("end_in completes")
+        .expect("task join")
+        .expect("end_in must not deadlock");
+    assert_eq!(
+        stored_states(db, root).await,
+        vec![
+            ("Any".to_owned(), "remediated".to_owned()),
+            ("fake_probe".to_owned(), "remediated".to_owned()),
+        ]
+    );
+
+    // Part 2: `lock_root` + `record_outcome` vs `ActionWorker::claim` expiring a check must not
+    // deadlock, and if `record_outcome` confirms the check first, expiry must not overwrite it.
+    let bob = "<r1-1@example.com>|bob@example.com";
+    let root_exp = make_alert_with_deliveries(db, &[(bob, &[])]).await;
+    let mut tx = db.begin().await.expect("begins");
+    let (exp_id, _) = request_check(
+        &mut tx,
+        &cat,
+        &NewCheck {
+            handler: "other_probe",
+            observable_type: "email_delivery",
+            observable_value: bob,
+            root: root_exp,
+            context: None,
+        },
+    )
+    .await
+    .expect("requests exp check");
+    tx.commit().await.expect("commits");
+    sqlx::query("UPDATE queue.actions SET deadline_at = now() - interval '1 second' WHERE id = $1")
+        .bind(exp_id)
+        .execute(db.pool())
+        .await
+        .expect("expires deadline");
+
+    let mut tx_a = db.begin().await.expect("begins tx_a");
+    ace_core::queue::lock_root(&mut tx_a, root_exp)
+        .await
+        .expect("locks root_exp FOR UPDATE");
+
+    let worker_c = worker.clone();
+    let handle_c = tokio::spawn(async move {
+        worker_c
+            .claim(&[(ActionKind::RemediationCheck, "other_probe".to_owned())])
+            .await
+    });
+
+    crate::common::until_sessions_wait(db, 1, "ActionWorker::claim expiry waiting on root lock")
+        .await;
+
+    let recorded = record_outcome(
+        &mut tx_a,
+        &cat,
+        exp_id,
+        &ProbeOutcome::FoundEvents {
+            events: vec![RemediationEvent {
+                source: "Vendor".to_owned(),
+                event_type: "removed".to_owned(),
+                timestamp: Utc::now(),
+                description: "removed".to_owned(),
+                event_time: None,
+                actor: None,
+                target: Some("bob@example.com".to_owned()),
+                folder: None,
+                portal_url: None,
+                metadata: serde_json::Map::new(),
+            }],
+            message: None,
+        },
+    )
+    .await
+    .expect("record_outcome must not deadlock with claim expiry");
+    assert!(recorded, "unleased check accepts confirmation");
+    tx_a.commit().await.expect("commits tx_a");
+
+    // hang guard: claim finalization completes immediately once tx_a commits
+    let claimed = tokio::time::timeout(Duration::from_secs(30), handle_c)
+        .await
+        .expect("claim completes")
+        .expect("task join")
+        .expect("claim must not deadlock");
+    assert!(claimed.is_none());
+    assert_eq!(
+        stored_states(db, root_exp).await,
+        vec![
+            ("Any".to_owned(), "remediated".to_owned()),
+            ("other_probe".to_owned(), "remediated".to_owned()),
+        ],
+        "expiry must not overwrite confirmation recorded before it finalized"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_email_delivery_insert_and_remediation_never_leave_stale_coverage() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let cat = catalog();
+    let worker = ActionWorker::new(db.clone(), "worker-1", Duration::from_secs(60), cat.clone());
+    let actor = json!({"kind": "user", "id": "u1", "name": "analyst"});
+
+    // Case 1: ActionWorker::end completes remediation on V while alert R inserts V uncommitted.
+    let v1 = "<r1-3-end@example.com>|alice@example.com";
+    let mut tx = db.begin().await.expect("begins");
+    let rem_id = queue_remediation(
+        &mut tx,
+        &cat,
+        &NewRemediation {
+            handler: "email_remediator",
+            observable_type: "email_delivery",
+            observable_value: v1,
+            action: RemediationAction::Remove,
+            restore_key: None,
+            requested_by: &actor,
+            user: None,
+        },
+    )
+    .await
+    .expect("queues remediation");
+    tx.commit().await.expect("commits");
+    let _ = worker
+        .claim_by_id(
+            rem_id,
+            &[(ActionKind::Remediation, "email_remediator".to_owned())],
+        )
+        .await
+        .expect("claims")
+        .expect("leased");
+
+    let root1 = make_alert_with_deliveries(db, &[]).await;
+    let mut tx_obs = db.begin().await.expect("begins tx_obs");
+    tree::upsert_observable(
+        &mut tx_obs,
+        root1,
+        &NewObservable::new(ObservableKind::EmailDelivery, v1),
+    )
+    .await
+    .expect("inserts email_delivery uncommitted");
+
+    let worker_end = worker.clone();
+    let end_handle = tokio::spawn(async move {
+        worker_end
+            .end(
+                rem_id,
+                &ActionEnd::Remediation {
+                    result: RemediatorResult::new(RemediatorStatus::Success, "deleted"),
+                },
+            )
+            .await
+    });
+
+    // Wait until either end_handle blocks on the delivery lock (expected after fix) or finishes
+    // early without waiting (the R1-3 bug before fix).
+    let started = std::time::Instant::now();
+    loop {
+        if end_handle.is_finished() {
+            let res = end_handle.await.expect("join");
+            tx_obs.commit().await.expect("commits tx_obs");
+            res.expect("end succeeds");
+            break;
+        }
+        if crate::common::sessions_waiting(db).await >= 1 {
+            tx_obs.commit().await.expect("commits tx_obs");
+            // hang guard: remediation end finishes immediately once tx_obs commits
+            tokio::time::timeout(Duration::from_secs(30), end_handle)
+                .await
+                .expect("end completes")
+                .expect("join")
+                .expect("end succeeds");
+            break;
+        }
+        // hang guard: either end blocks on delivery lock or finishes early
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "remediation end neither blocked nor finished"
+        );
+        // polls pg_locks / handle completion for the state this waits for
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(
+        stored_states(db, root1).await,
+        vec![
+            ("Any".to_owned(), "remediated".to_owned()),
+            ("email_remediator".to_owned(), "remediated".to_owned()),
+        ],
+        "overlapping email_delivery insert and remediation end must not leave stale coverage"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn non_terminal_probe_try_does_not_lock_root_or_refresh_coverage() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let cat = catalog();
+    let worker = ActionWorker::new(db.clone(), "worker-1", Duration::from_secs(60), cat.clone());
+
+    let alice = "<r1-7@example.com>|alice@example.com";
+    let root = make_alert_with_deliveries(db, &[(alice, &[])]).await;
+
+    let mut tx = db.begin().await.expect("begins");
+    let (check_id, _) = request_check(
+        &mut tx,
+        &cat,
+        &NewCheck {
+            handler: "fake_probe",
+            observable_type: "email_delivery",
+            observable_value: alice,
+            root,
+            context: None,
+        },
+    )
+    .await
+    .expect("requests check");
+    tx.commit().await.expect("commits");
+
+    let _ = worker
+        .claim_by_id(
+            check_id,
+            &[(ActionKind::RemediationCheck, "fake_probe".to_owned())],
+        )
+        .await
+        .expect("claims")
+        .expect("leased");
+
+    // Hold `analysis.roots(root) FOR UPDATE`: a non-terminal Pending try must complete without
+    // taking `analysis.roots FOR KEY SHARE` or refreshing coverage.
+    let mut tx_root = db.begin().await.expect("begins tx_root");
+    ace_core::queue::lock_root(&mut tx_root, root)
+        .await
+        .expect("locks root FOR UPDATE");
+
+    // hang guard: non-terminal end does not touch analysis.roots, so it returns immediately
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        worker.end(
+            check_id,
+            &ActionEnd::RemediationCheck {
+                outcome: ProbeOutcome::Pending {
+                    message: Some("still checking".to_owned()),
+                },
+            },
+        ),
+    )
+    .await
+    .expect("non-terminal Pending try must not block on analysis.roots lock")
+    .expect("Pending end succeeds");
+
+    tx_root.commit().await.expect("commits tx_root");
+    assert_eq!(
+        stored_states(db, root).await,
+        vec![
+            ("Any".to_owned(), "watching".to_owned()),
+            ("fake_probe".to_owned(), "watching".to_owned()),
+        ]
+    );
+
+    // Subsequent terminal FoundEvents try refreshes coverage to remediated.
+    sqlx::query("UPDATE queue.actions SET run_after = now() WHERE id = $1")
+        .bind(check_id)
+        .execute(db.pool())
+        .await
+        .expect("makes check due");
+    let _ = worker
+        .claim_by_id(
+            check_id,
+            &[(ActionKind::RemediationCheck, "fake_probe".to_owned())],
+        )
+        .await
+        .expect("re-claims")
+        .expect("re-leased");
+    worker
+        .end(
+            check_id,
+            &ActionEnd::RemediationCheck {
+                outcome: ProbeOutcome::FoundEvents {
+                    events: vec![RemediationEvent {
+                        source: "Vendor".to_owned(),
+                        event_type: "removed".to_owned(),
+                        timestamp: Utc::now(),
+                        description: "removed".to_owned(),
+                        event_time: None,
+                        actor: None,
+                        target: Some("alice@example.com".to_owned()),
+                        folder: None,
+                        portal_url: None,
+                        metadata: serde_json::Map::new(),
+                    }],
+                    message: None,
+                },
+            },
+        )
+        .await
+        .expect("terminal end succeeds");
+    assert_eq!(
+        stored_states(db, root).await,
+        vec![
+            ("Any".to_owned(), "remediated".to_owned()),
+            ("fake_probe".to_owned(), "remediated".to_owned()),
+        ]
+    );
+}

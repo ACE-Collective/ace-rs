@@ -201,6 +201,9 @@ pub(crate) async fn action_state(
     kind: ActionKind,
     id: i64,
 ) -> Result<Option<ActionState>, ServiceError> {
+    if kind != ActionKind::FileCollection {
+        core_actions::prelock_action_in(tx, id).await?;
+    }
     let row = sqlx::query!(
         r#"SELECT kind::text AS "kind!", handler, observable_type, observable_value, action, status, result
            FROM queue.actions WHERE id = $1 FOR UPDATE"#,
@@ -498,29 +501,33 @@ impl Service {
                 Box::pin(async move {
                     // after the permission, so an actor without it learns only that
                     let user = person(actor)?;
-                    let mut ids = Vec::with_capacity(targets.len());
+                    let mut restore_keys = Vec::with_capacity(targets.len());
                     for target in targets {
                         let restore_key = match action {
                             RemediationAction::Restore => current_restore_key(tx, target).await?,
                             RemediationAction::Remove => None,
                         };
-                        ids.push(
-                            core_actions::queue_remediation(
-                                tx,
-                                &self.actions,
-                                &NewRemediation {
-                                    handler: &target.remediator,
-                                    observable_type: &target.observable_type,
-                                    observable_value: &target.observable_value,
-                                    action,
-                                    restore_key: restore_key.as_deref(),
-                                    requested_by,
-                                    user: Some(user),
-                                },
-                            )
-                            .await?,
-                        );
+                        restore_keys.push(restore_key);
                     }
+                    let new_remediations: Vec<NewRemediation<'_>> = targets
+                        .iter()
+                        .zip(&restore_keys)
+                        .map(|(target, restore_key)| NewRemediation {
+                            handler: &target.remediator,
+                            observable_type: &target.observable_type,
+                            observable_value: &target.observable_value,
+                            action,
+                            restore_key: restore_key.as_deref(),
+                            requested_by,
+                            user: Some(user),
+                        })
+                        .collect();
+                    let ids = core_actions::queue_remediations_in(
+                        tx,
+                        &self.actions,
+                        &new_remediations,
+                    )
+                    .await?;
                     let mut queued = Vec::with_capacity(ids.len());
                     for id in &ids {
                         queued.push(summary_in(tx, *id).await?);
@@ -621,6 +628,7 @@ impl Service {
             .write(actor, "restore_remediation", &REMEDIATION_WRITE, &|tx| {
                 Box::pin(async move {
                     let user = person(actor)?;
+                    core_actions::prelock_action_in(tx, id).await?;
                     let removal = sqlx::query!(
                         "SELECT handler, observable_type, observable_value, action, status, result,
                                 restore_key

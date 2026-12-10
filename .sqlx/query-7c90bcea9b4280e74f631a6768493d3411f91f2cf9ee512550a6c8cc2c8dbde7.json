@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT pg_advisory_xact_lock_shared(hashtextextended(u.val, $2))\n         FROM unnest($1::text[]) WITH ORDINALITY AS u(val, ord)\n         ORDER BY u.ord",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "pg_advisory_xact_lock_shared",
+        "type_info": "Void",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7c90bcea9b4280e74f631a6768493d3411f91f2cf9ee512550a6c8cc2c8dbde7"
+}

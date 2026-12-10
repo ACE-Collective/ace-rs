@@ -1780,10 +1780,23 @@ impl Api {
         let stores = self.write_stores();
         let (task, files, hold) = (&task, &files, &hold);
         let result = &result;
+        let delivery_values =
+            crate::orchestrator::ruled_delivery_values(task.root, &task.module, result);
+        let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+        let delivery_refs = &delivery_refs;
         self.inner
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
+                    if !delivery_refs.is_empty() {
+                        // Lock email_delivery values (level 1) before locking analysis.roots
+                        // (level 2) so concurrent remediation writes cannot miss new observables.
+                        crate::remediation_coverage::lock_delivery_values_shared_in(
+                            tx,
+                            delivery_refs,
+                        )
+                        .await?;
+                    }
                     for file in files {
                         bucket.put_in(tx, ALERT_FILES, file, Some(hold)).await?;
                     }

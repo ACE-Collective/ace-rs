@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(bool_and(pg_try_advisory_xact_lock_shared(hashtextextended(s.val, $2))), true) AS \"acquired!\"\n           FROM (\n               SELECT u.val\n               FROM unnest($1::text[]) WITH ORDINALITY AS u(val, ord)\n               ORDER BY u.ord\n           ) AS s",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "acquired!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "87f47e9b660dfd6fb3c5910b87d52d29a21a10ddcca18db4c051c3cd1f0f565b"
+}

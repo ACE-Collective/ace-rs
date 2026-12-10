@@ -41,6 +41,15 @@ pub const DEFAULT_BACKFILL_BATCH: usize = 500;
 pub const MAX_BACKFILL_BATCH: usize = 5000;
 /// Advisory lock namespace seed for per-root coverage refresh serialization.
 const COVERAGE_LOCK_SEED: i64 = 8191;
+/// Advisory lock namespace seed serializing `email_delivery` observable inserts (shared) against
+/// remediation writes (exclusive) by delivery value under `READ COMMITTED`.
+///
+/// Global lock order across remediation coverage paths:
+/// 1. Delivery-value advisory locks (`DELIVERY_LOCK_SEED`), sorted ascending by value
+/// 2. `analysis.roots` row locks, sorted ascending by `id`
+/// 3. `queue.actions` row locks (and `actions::lock_target`)
+/// 4. Per-root coverage advisory locks (`COVERAGE_LOCK_SEED`), sorted ascending by `root_id`
+const DELIVERY_LOCK_SEED: i64 = 8193;
 
 /// ace3's `CoverageState`: an alert's targets summed up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,21 +482,128 @@ pub async fn refresh_roots_in(tx: &mut Tx<'_>, roots: &[Uuid]) -> Result<Refresh
     Ok(total)
 }
 
+/// Acquires transaction-scoped exclusive advisory locks for `values` in ascending value order
+/// (level 1 of the coverage lock order, before any `analysis.roots` or `queue.actions` lock) so
+/// concurrent `email_delivery` observable inserts cannot race unseen under `READ COMMITTED`.
+pub async fn lock_delivery_values_exclusive_in(
+    tx: &mut Tx<'_>,
+    values: &[&str],
+) -> Result<(), DbError> {
+    let unique = sorted_unique_values(values);
+    if unique.is_empty() {
+        return Ok(());
+    }
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock(hashtextextended(u.val, $2))
+         FROM unnest($1::text[]) WITH ORDINALITY AS u(val, ord)
+         ORDER BY u.ord",
+        &unique as &[&str],
+        DELIVERY_LOCK_SEED,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    Ok(())
+}
+
+/// Acquires transaction-scoped shared advisory locks for `values` in ascending value order
+/// (level 1 of the coverage lock order, before any `analysis.roots` lock) so concurrent
+/// remediation writes on those delivery values wait for the observable insert to commit.
+pub async fn lock_delivery_values_shared_in(
+    tx: &mut Tx<'_>,
+    values: &[&str],
+) -> Result<(), DbError> {
+    let unique = sorted_unique_values(values);
+    if unique.is_empty() {
+        return Ok(());
+    }
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended(u.val, $2))
+         FROM unnest($1::text[]) WITH ORDINALITY AS u(val, ord)
+         ORDER BY u.ord",
+        &unique as &[&str],
+        DELIVERY_LOCK_SEED,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    Ok(())
+}
+
+/// Non-blocking shared advisory lock for `values`, used by cache hits that already hold
+/// `analysis.roots FOR UPDATE` (`orchestrator::try_hit`) so they never invert the lock order.
+/// Returns `false` when an exclusive remediation write holds any value's lock.
+pub async fn try_lock_delivery_values_shared_in(
+    tx: &mut Tx<'_>,
+    values: &[&str],
+) -> Result<bool, DbError> {
+    let unique = sorted_unique_values(values);
+    if unique.is_empty() {
+        return Ok(true);
+    }
+    let acquired = sqlx::query_scalar!(
+        r#"SELECT COALESCE(bool_and(pg_try_advisory_xact_lock_shared(hashtextextended(s.val, $2))), true) AS "acquired!"
+           FROM (
+               SELECT u.val
+               FROM unnest($1::text[]) WITH ORDINALITY AS u(val, ord)
+               ORDER BY u.ord
+           ) AS s"#,
+        &unique as &[&str],
+        DELIVERY_LOCK_SEED,
+    )
+    .fetch_one(tx.conn())
+    .await?;
+    Ok(acquired)
+}
+
+fn sorted_unique_values<'a>(values: &[&'a str]) -> Vec<&'a str> {
+    let mut unique: Vec<&'a str> = values.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    unique
+}
+
+/// Returns the distinct `root_id`s holding any `email_delivery` observable in `values`, in
+/// ascending `root_id` order.
+pub async fn roots_for_delivery_values_in(
+    tx: &mut Tx<'_>,
+    values: &[&str],
+) -> Result<Vec<Uuid>, DbError> {
+    let unique = sorted_unique_values(values);
+    if unique.is_empty() {
+        return Ok(Vec::new());
+    }
+    let roots = sqlx::query_scalar!(
+        "SELECT DISTINCT o.root_id
+         FROM unnest($2::text[]) AS v(val)
+         JOIN analysis.observables o
+           ON o.type = $1
+          AND o.value_hash = analysis.value_hash(v.val)
+          AND o.value = v.val
+         ORDER BY o.root_id",
+        COVERAGE_TYPE,
+        &unique as &[&str],
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    Ok(roots)
+}
+
+/// Recomputes persisted coverage for every root holding any `email_delivery` observable in
+/// `values`, inside `tx`, locking the deduplicated union of roots once in ascending `id` order.
+pub async fn refresh_for_delivery_values_in(
+    tx: &mut Tx<'_>,
+    values: &[&str],
+) -> Result<RefreshSummary, DbError> {
+    let roots = roots_for_delivery_values_in(tx, values).await?;
+    refresh_roots_in(tx, &roots).await
+}
+
 /// Recomputes persisted coverage for every root holding an `email_delivery` observable with
 /// `value`, inside `tx`.
 pub async fn refresh_for_delivery_value_in(
     tx: &mut Tx<'_>,
     value: &str,
 ) -> Result<RefreshSummary, DbError> {
-    let roots = sqlx::query_scalar!(
-        "SELECT DISTINCT root_id FROM analysis.observables
-         WHERE type = $1 AND value_hash = analysis.value_hash($2) AND value = $2",
-        COVERAGE_TYPE,
-        value,
-    )
-    .fetch_all(tx.conn())
-    .await?;
-    refresh_roots_in(tx, &roots).await
+    refresh_for_delivery_values_in(tx, &[value]).await
 }
 
 /// Recomputes persisted coverage for the roots affected by `action_id`, inside `tx`.

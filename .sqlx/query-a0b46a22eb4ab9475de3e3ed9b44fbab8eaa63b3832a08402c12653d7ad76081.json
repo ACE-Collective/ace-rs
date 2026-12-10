@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO queue.actions\n             (kind, handler, observable_type, observable_value, action, restore_key, max_attempts,\n              requested_by, user_id)\n         VALUES ('remediation', $1, $2, $3, $4, $5, $6, $7::jsonb, $8)\n         RETURNING id",
+  "query": "INSERT INTO queue.actions\n                 (kind, handler, observable_type, observable_value, action, restore_key, max_attempts,\n                  requested_by, user_id)\n             VALUES ('remediation', $1, $2, $3, $4, $5, $6, $7::jsonb, $8)\n             RETURNING id",
   "describe": {
     "columns": [
       {
@@ -31,5 +31,5 @@
       false
     ]
   },
-  "hash": "fea068061b69d4109d5a8255fb3dace36968609ee48aa98b6b8dbf87aa98daf5"
+  "hash": "a0b46a22eb4ab9475de3e3ed9b44fbab8eaa63b3832a08402c12653d7ad76081"
 }

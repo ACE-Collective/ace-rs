@@ -57916,6 +57916,190 @@ mod alert_automation_tests {
             removals(db).await,
         )
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn alert_automation_remediate_on_shared_delivery_does_not_deadlock_with_ascending_root_locks() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let mut ids = [Uuid::new_v4(), Uuid::new_v4()];
+        ids.sort();
+        let (r1, r2) = (ids[0], ids[1]);
+
+        let mut root1 = NewRoot::new("correlation");
+        root1.id = r1;
+        let mut root2 = NewRoot::new("correlation");
+        root2.id = r2;
+        make_root_as(db, root1, &[ALICE], true).await;
+        make_root_as(db, root2, &[ALICE], true).await;
+        confirm(db, r2, ALICE, 0, PROBE).await;
+
+        let yaml = rule("enforce", "[{type: remediate, targets: same_message}]");
+        let svc = automated(db, &yaml, true);
+
+        let mut tx_a = db.begin().await.expect("begins tx_a");
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(r1)
+            .fetch_one(tx_a.conn())
+            .await
+            .expect("locks r1 FOR UPDATE");
+
+        let handle = tokio::spawn(async move { sweep(&svc).await });
+
+        let started = std::time::Instant::now();
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT l.pid) FROM pg_locks l
+                 JOIN pg_stat_activity a ON a.pid = l.pid
+                 WHERE NOT l.granted AND a.datname = current_database()",
+            )
+            .fetch_one(db.pool())
+            .await
+            .expect("reads pg_locks");
+            if waiting >= 1 {
+                break;
+            }
+            // hang guard: sweep reaches the r1 lock within milliseconds
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "alert_automation sweep never waited on r1"
+            );
+            // polls pg_locks for the wait, the state this waits for
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Lock r2 in ascending order (r1 < r2), matching svs_association.
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(r2)
+            .fetch_one(tx_a.conn())
+            .await
+            .expect("locking r2 after r1 must not deadlock with alert_automation");
+        tx_a.commit().await.expect("commits tx_a");
+
+        // hang guard: sweep finishes immediately once tx_a commits
+        let swept = tokio::time::timeout(Duration::from_secs(30), handle)
+            .await
+            .expect("sweep completes")
+            .expect("join");
+        assert_eq!(swept.runs_started, 1, "{swept:?}");
+        assert_eq!(swept.unrecorded, 0, "{swept:?}");
+
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(db.pool())
+            .await
+            .expect("flushes pg stats");
+        let deadlocks: i64 = sqlx::query_scalar(
+            "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("reads deadlocks");
+        assert_eq!(
+            deadlocks, 0,
+            "alert_automation sweep must not trigger PostgreSQL deadlocks"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn queue_remediations_batch_locks_roots_in_ascending_order() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let mut ids = [Uuid::new_v4(), Uuid::new_v4()];
+        ids.sort();
+        let (r1, r2) = (ids[0], ids[1]);
+
+        let v1 = "<batch-order@example.com>|r1@example.com";
+        let v2 = "<batch-order@example.com>|r2@example.com";
+        let mut root1 = NewRoot::new("correlation");
+        root1.id = r1;
+        let mut root2 = NewRoot::new("correlation");
+        root2.id = r2;
+        make_root_as(db, root1, &[v1], true).await;
+        make_root_as(db, root2, &[v2], true).await;
+
+        let svc = Service::new(db.clone(), orchestrator()).with_actions(catalog(true));
+        let actor = admin(db).await;
+
+        let mut tx_a = db.begin().await.expect("begins tx_a");
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(r1)
+            .fetch_one(tx_a.conn())
+            .await
+            .expect("locks r1 FOR UPDATE");
+
+        let handle = tokio::spawn(async move {
+            svc.queue_remediations(
+                &actor,
+                RemediationAction::Remove,
+                &[
+                    // Pass r2's target BEFORE r1's target so per-target refreshing would lock r2
+                    // before r1 and deadlock with ascending (r1, r2) locks.
+                    ace_service::TargetKey {
+                        remediator: "test_mail".to_owned(),
+                        observable_type: "email_delivery".to_owned(),
+                        observable_value: v2.to_owned(),
+                    },
+                    ace_service::TargetKey {
+                        remediator: "test_mail".to_owned(),
+                        observable_type: "email_delivery".to_owned(),
+                        observable_value: v1.to_owned(),
+                    },
+                ],
+            )
+            .await
+        });
+
+        let started = std::time::Instant::now();
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT l.pid) FROM pg_locks l
+                 JOIN pg_stat_activity a ON a.pid = l.pid
+                 WHERE NOT l.granted AND a.datname = current_database()",
+            )
+            .fetch_one(db.pool())
+            .await
+            .expect("reads pg_locks");
+            if waiting >= 1 {
+                break;
+            }
+            // hang guard: queue_remediations reaches the r1 lock within milliseconds
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "queue_remediations never waited on r1"
+            );
+            // polls pg_locks for the wait, the state this waits for
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(r2)
+            .fetch_one(tx_a.conn())
+            .await
+            .expect("locking r2 after r1 must not deadlock with batch queue_remediations");
+        tx_a.commit().await.expect("commits tx_a");
+
+        // hang guard: queue_remediations completes immediately once tx_a commits
+        let queued = tokio::time::timeout(Duration::from_secs(30), handle)
+            .await
+            .expect("queue_remediations completes")
+            .expect("join")
+            .expect("queue_remediations succeeds");
+        assert_eq!(queued.len(), 2);
+
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(db.pool())
+            .await
+            .expect("flushes pg stats");
+        let deadlocks: i64 = sqlx::query_scalar(
+            "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("reads deadlocks");
+        assert_eq!(
+            deadlocks, 0,
+            "batch queue_remediations must not trigger PostgreSQL deadlocks"
+        );
+    }
 }
 
 mod commonalities_tests {
