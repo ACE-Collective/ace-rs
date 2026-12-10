@@ -47,6 +47,7 @@ Every command prints JSON and exits 0 on success, 1 on refusal or error.
 """
 
 import argparse
+import base64
 import fnmatch
 import html
 import json
@@ -57,7 +58,9 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import urllib.error
 import urllib.parse
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -81,6 +84,11 @@ NON_CRATE_NAMES = frozenset({"ace-rs", "ace-review", "ace-ai"})
 MAX_ROUNDS = 4
 MAX_REBASES = 3
 ADO_API = "7.1"
+# az devops invoke parses "<major>.<minor>-preview.<rev>" by stripping "-preview" and calling float(),
+# which fails with "could not convert string to float: '7.1.4'". Omit the preview revision number.
+ADO_COMMENTS_API = f"{ADO_API}-preview"
+# Microsoft's well-known Azure DevOps AAD resource ID for `az rest`.
+ADO_AAD_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798"
 ADO_DESCRIPTION_LIMIT = 4000
 ADO_CLOSED_STATES = ("Closed", "Done", "Removed", "Resolved")
 
@@ -560,7 +568,7 @@ def ado_work_item_comments(repo: dict, wi_id: int) -> list[dict]:
     ado = repo["config"]["azure_devops"]
     data = az("devops", "invoke", *ado_args(repo), "--area", "wit", "--resource", "comments",
               "--route-parameters", f"project={ado['project']}", f"workItemId={wi_id}",
-              "--api-version", f"{ADO_API}-preview.4") or {}
+              "--api-version", ADO_COMMENTS_API) or {}
     items = [{
         "id": c["id"],
         "author": (c.get("createdBy") or {}).get("uniqueName") or (c.get("createdBy") or {}).get("displayName", ""),
@@ -595,19 +603,58 @@ def ado_pr_comments(repo: dict, pr_id: int) -> list[dict]:
     return items
 
 
+def ado_patch_work_item(repo: dict, wi_id: int, patch: list[dict]) -> None:
+    """Send a JSON Patch directly to Azure DevOps work item update.
+
+    `az boards work-item update --fields System.Tags=...` always sends JSON Patch op="add", which
+    appends tags instead of replacing them, and `az devops invoke --area wit --resource workItems`
+    resolves to the create-by-type route (`${type}`) rather than update-by-id (`{id}`).
+    """
+    org = repo["config"]["azure_devops"]["organization"].rstrip("/")
+    url = f"{org}/_apis/wit/workitems/{wi_id}?api-version={ADO_API}"
+    pat = os.environ.get("AZURE_DEVOPS_EXT_PAT")
+    if pat:
+        token = base64.b64encode(f":{pat}".encode()).decode("ascii")
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(patch).encode("utf-8"),
+            method="PATCH",
+            headers={
+                "Content-Type": "application/json-patch+json",
+                "Authorization": f"Basic {token}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT):
+                return
+        except (urllib.error.URLError, TimeoutError) as e:
+            raise FactoryError(f"Azure DevOps work item patch failed for {wi_id}: {e}") from e
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fp:
+        json.dump(patch, fp)
+    try:
+        az("rest", "--method", "patch", "--resource", ADO_AAD_RESOURCE, "--url", url,
+           "--headers", "Content-Type=application/json-patch+json", "--body", f"@{fp.name}")
+    finally:
+        os.unlink(fp.name)
+
+
 def ado_set_tags(repo: dict, wi_id: int, add: set[str], remove: set[str],
                  assign: str | None = None, unassign: bool = False) -> None:
     item = az("boards", "work-item", "show", "--id", str(wi_id), *ado_args(repo))
     raw_tags = (item.get("fields") or {}).get("System.Tags", "")
-    tags = {t.strip() for t in raw_tags.split(";") if t.strip()}
-    tags = (tags | add) - remove
-    args = ["boards", "work-item", "update", "--id", str(wi_id), *ado_args(repo),
-            "--fields", f"System.Tags={'; '.join(sorted(tags))}"]
-    if assign:
-        args += ["--assigned-to", assign]
-    elif unassign:
-        args += ["--assigned-to", ""]
-    az(*args)
+    existing = {t.strip() for t in raw_tags.split(";") if t.strip()}
+    tags = (existing | add) - remove
+    if tags != existing:
+        if not tags:
+            patch = [{"op": "remove", "path": "/fields/System.Tags"}]
+        elif existing:
+            patch = [{"op": "replace", "path": "/fields/System.Tags", "value": "; ".join(sorted(tags))}]
+        else:
+            patch = [{"op": "add", "path": "/fields/System.Tags", "value": "; ".join(sorted(tags))}]
+        ado_patch_work_item(repo, wi_id, patch)
+    if assign or unassign:
+        az("boards", "work-item", "update", "--id", str(wi_id), *ado_args(repo),
+           "--assigned-to", assign if assign else "")
 
 
 def read_ticket(ctx: Context, ref: str) -> dict:
@@ -858,7 +905,7 @@ def post_comment(ctx: Context, ref: str, kind: str, body: str, repo_name: str | 
         try:
             az("devops", "invoke", *ado_args(repo), "--area", "wit", "--resource", "comments",
                "--route-parameters", f"project={ado['project']}", f"workItemId={ticket['id']}",
-               "--http-method", "POST", "--in-file", fp.name, "--api-version", f"{ADO_API}-preview.4")
+               "--http-method", "POST", "--in-file", fp.name, "--api-version", ADO_COMMENTS_API)
         finally:
             os.unlink(fp.name)
         return {"posted": ticket["ref"]}

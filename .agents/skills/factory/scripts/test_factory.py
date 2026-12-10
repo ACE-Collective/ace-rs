@@ -832,6 +832,110 @@ class SiteFollowupTests(unittest.TestCase):
         unpushed_mock.assert_not_called()
         git_mock.assert_called_once_with("/tmp/site-a", "worktree", "remove", "--force", "/tmp/site-a/.claude/worktrees/factory-116")
 
+    def test_ado_work_item_comments_api_version_has_no_dotted_preview_suffix(self) -> None:
+        ctx = self.make_ctx()
+        repo = ctx.repos["site-a"]
+
+        with mock.patch.object(factory, "az", return_value={"comments": []}) as az_mock:
+            factory.ado_work_item_comments(repo, 42)
+        read_args = az_mock.call_args.args
+        self.assertEqual(read_args[read_args.index("--api-version") + 1], f"{factory.ADO_API}-preview")
+
+        with mock.patch.object(factory, "az", return_value={}) as az_mock:
+            factory.post_comment(ctx, "ado:42", "note", "hello", repo_name=None)
+        post_args = az_mock.call_args.args
+        self.assertEqual(post_args[post_args.index("--api-version") + 1], f"{factory.ADO_API}-preview")
+
+    def test_ado_set_tags_uses_json_patch_replace_and_remove(self) -> None:
+        ctx = self.make_ctx()
+        repo = ctx.repos["site-a"]
+        patches: list[tuple[tuple[str, ...], object]] = []
+
+        def fake_az(*args: str):
+            if args[:3] == ("boards", "work-item", "show"):
+                return {"fields": {"System.Tags": "site-a; factory:in-progress; factory:ready"}}
+            if args[:1] == ("rest",):
+                body_arg = args[args.index("--body") + 1]
+                self.assertTrue(body_arg.startswith("@"))
+                with open(body_arg[1:]) as fp:
+                    patches.append((args, __import__("json").load(fp)))
+                return {}
+            patches.append((args, None))
+            return {}
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AZURE_DEVOPS_EXT_PAT", None)
+            with mock.patch.object(factory, "az", side_effect=fake_az):
+                factory.ado_set_tags(
+                    repo,
+                    42,
+                    add={factory.NEEDS_HUMAN},
+                    remove={factory.READY, factory.IN_PROGRESS},
+                    unassign=True,
+                )
+
+        self.assertEqual(len(patches), 2)
+        patch_args, patch_body = patches[0]
+        self.assertEqual(patch_args[:3], ("rest", "--method", "patch"))
+        self.assertIn(factory.ADO_AAD_RESOURCE, patch_args)
+        self.assertIn("https://dev.azure.com/example/_apis/wit/workitems/42?api-version=7.1", patch_args)
+        self.assertIn("Content-Type=application/json-patch+json", patch_args)
+        self.assertEqual(patch_body, [{
+            "op": "replace",
+            "path": "/fields/System.Tags",
+            "value": "factory:needs-human; site-a",
+        }])
+        assign_args, assign_body = patches[1]
+        self.assertEqual(assign_args[:3], ("boards", "work-item", "update"))
+        self.assertIn("--assigned-to", assign_args)
+        self.assertIsNone(assign_body)
+
+        patches.clear()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AZURE_DEVOPS_EXT_PAT", None)
+            with mock.patch.object(factory, "az", side_effect=fake_az):
+                factory.ado_set_tags(
+                    repo,
+                    42,
+                    add=set(),
+                    remove={"site-a", factory.IN_PROGRESS, factory.READY},
+                )
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(patches[0][1], [{"op": "remove", "path": "/fields/System.Tags"}])
+
+        # PAT fallback uses urllib.request with Basic auth and converts transport errors to FactoryError.
+        captured_reqs = []
+
+        class _DummyResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            captured_reqs.append((req, timeout))
+            return _DummyResp()
+
+        with (
+            mock.patch.dict(os.environ, {"AZURE_DEVOPS_EXT_PAT": "secret-pat"}),
+            mock.patch.object(factory.urllib.request, "urlopen", side_effect=fake_urlopen),
+        ):
+            factory.ado_patch_work_item(repo, 42, [{"op": "replace", "path": "/fields/System.Tags", "value": "x"}])
+        self.assertEqual(len(captured_reqs), 1)
+        req, timeout = captured_reqs[0]
+        self.assertEqual(req.get_method(), "PATCH")
+        self.assertEqual(req.full_url, "https://dev.azure.com/example/_apis/wit/workitems/42?api-version=7.1")
+        self.assertTrue(req.get_header("Authorization").startswith("Basic "))
+        self.assertEqual(timeout, factory.TIMEOUT)
+
+        with (
+            mock.patch.dict(os.environ, {"AZURE_DEVOPS_EXT_PAT": "secret-pat"}),
+            mock.patch.object(factory.urllib.request, "urlopen", side_effect=factory.urllib.error.URLError("down")),
+        ):
+            with self.assertRaises(factory.FactoryError):
+                factory.ado_patch_work_item(repo, 42, [{"op": "remove", "path": "/fields/System.Tags"}])
+
 
 if __name__ == "__main__":
     unittest.main()
