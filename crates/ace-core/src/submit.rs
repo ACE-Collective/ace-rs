@@ -208,7 +208,12 @@ fn observable_pairs<'a>(
         .observables
         .iter()
         .map(|o| (o.kind, o.value.as_str()))
-        .chain(origin.observables.iter().map(|o| (o.kind, o.value.as_str())))
+        .chain(
+            origin
+                .observables
+                .iter()
+                .map(|o| (o.kind, o.value.as_str())),
+        )
 }
 
 fn delivery_values_from(

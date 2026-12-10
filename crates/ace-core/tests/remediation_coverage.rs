@@ -2107,13 +2107,12 @@ async fn record_check_try_refreshes_coverage_when_created_or_completed() {
         (0, 0),
         "follow-up non-terminal Pending try must not refresh persisted coverage"
     );
-    let stored_json: serde_json::Value = sqlx::query_scalar(
-        "SELECT coverage FROM queue.remediation_coverage WHERE root_id = $1",
-    )
-    .bind(root_pending)
-    .fetch_one(db.pool())
-    .await
-    .expect("reads raw coverage json");
+    let stored_json: serde_json::Value =
+        sqlx::query_scalar("SELECT coverage FROM queue.remediation_coverage WHERE root_id = $1")
+            .bind(root_pending)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads raw coverage json");
     assert_eq!(
         stored_json, sentinel,
         "follow-up non-terminal Pending try must leave persisted coverage row untouched"
@@ -2582,7 +2581,10 @@ async fn try_hit_defers_locked_email_delivery_and_land_kept_persists_coverage() 
         .expect("land_kept finishes after tx_rem commits")
         .expect("join land_kept");
 
-    assert_eq!(read_coverage(db, root.id).await.filter_value(), "remediating");
+    assert_eq!(
+        read_coverage(db, root.id).await.filter_value(),
+        "remediating"
+    );
     assert_eq!(
         stored_states(db, root.id).await,
         vec![
