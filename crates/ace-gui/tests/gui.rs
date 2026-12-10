@@ -29425,3 +29425,200 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
         );
     }
 }
+
+/// When reading remediation coverage fails during `GET /events/{id}`, the page still renders
+/// 200 OK without coverage badges and logs a WARN with `actor`, `event`, and the error source
+/// chain.
+#[tokio::test]
+async fn event_page_remediation_coverage_failure_logs_actor_event_and_error_chain() {
+    // The test HTTP server handles requests on a spawned tokio worker thread, so capture all
+    // threads and filter every log assertion by this test's unique `actor={alice}` UUID.
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_to(&stack, &alice, "event", "read").await;
+    grant_to(&stack, &alice, "alert", "read").await;
+    grant_to(&stack, &alice, "remediation", "read").await;
+    let session = session_of(&stack, "alice").await;
+
+    let (alert, _) = splunk_alert(&stack).await;
+    let event = gui_event(&stack, "remediated event", "2026-11-01", "OPEN").await;
+    sqlx::query("INSERT INTO events.event_alerts (event_id, root_id) VALUES ($1, $2)")
+        .bind(event)
+        .bind(alert)
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("attaches alert");
+    let mut tx = stack.test_db.db().begin().await.expect("begins");
+    ace_core::tree::upsert_observable(
+        &mut tx,
+        alert,
+        &ace_results::NewObservable::new(
+            ace_results::ObservableKind::EmailDelivery,
+            "<m@x>|bob@example.com",
+        ),
+    )
+    .await
+    .expect("adds delivery");
+    tx.commit().await.expect("commits");
+    sqlx::query(
+        "INSERT INTO queue.actions (kind, handler, observable_type, observable_value, action, status, result)
+         VALUES ('remediation', 'test', 'email_delivery', '<m@x>|bob@example.com', 'remove', 'COMPLETED', 'SUCCESS')",
+    )
+    .execute(stack.test_db.db().pool())
+    .await
+    .expect("adds remediation");
+
+    let path = format!("/events/{event}");
+    let get = || stack.get(&path).header("cookie", cookie(&session)).send();
+
+    // Control: before breaking `queue.action_roots`, the coverage badge renders without warning.
+    captured.clear();
+    let control = get().await.expect("answered");
+    assert_eq!(control.status(), StatusCode::OK);
+    let control_body = control.text().await.expect("a page");
+    assert!(
+        control_body.contains("coverage-remediated"),
+        "{control_body}"
+    );
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading the alerts' remediation coverage failed")
+        })
+        .collect();
+    assert!(
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
+    );
+
+    sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames queue.action_roots");
+
+    captured.clear();
+    let response = get().await.expect("answered");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.text().await.expect("a page");
+    assert!(body.contains("remediated event"), "{body}");
+    assert!(!body.contains("coverage-"), "{body}");
+
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading the alerts' remediation coverage failed")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one remediation coverage warning in {logs}"
+    );
+    let line = warned[0];
+    assert!(line.contains(" WARN "), "{line}");
+    assert!(line.contains(&format!("event={event}")), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "queue.action_roots" does not exist"#),
+        "error chain missing: {line}"
+    );
+}
+
+/// When reading assignable owner choices fails during `GET /`, the alert list still renders
+/// 200 OK without Assign controls and logs a WARN with `actor` and the error source chain.
+#[tokio::test]
+async fn alert_list_owner_options_failure_logs_actor_and_error_chain() {
+    // The test HTTP server handles requests on a spawned tokio worker thread, so capture all
+    // threads and filter every log assertion by this test's unique `actor={alice}` UUID.
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let _ = splunk_alert(&stack).await;
+    let session = session_of(&stack, "alice").await;
+
+    // Wrap `service.users` in a read-only view (safe inside `Gate::read_if_allowed`'s
+    // `SET TRANSACTION READ ONLY` snapshot) gated by a flag table so we can run a control request
+    // and then fail only `owner_choices_in`'s `ORDER BY` query while session auth still works.
+    sqlx::raw_sql(
+        "CREATE TABLE service.fail_owner_choices (armed boolean NOT NULL);
+         INSERT INTO service.fail_owner_choices VALUES (false);
+         ALTER TABLE service.users RENAME TO users_backing;
+         CREATE FUNCTION service.read_users()
+         RETURNS SETOF service.users_backing
+         LANGUAGE plpgsql AS $$
+         BEGIN
+             IF (SELECT armed FROM service.fail_owner_choices)
+                AND current_query() LIKE '%ORDER BY lower(COALESCE(display_name, username::text)), id%'
+             THEN
+                 RAISE EXCEPTION 'simulated owner choices error';
+             END IF;
+             RETURN QUERY SELECT * FROM service.users_backing;
+         END;
+         $$;
+         CREATE VIEW service.users AS SELECT * FROM service.read_users();",
+    )
+    .execute(stack.test_db.db().pool())
+    .await
+    .expect("installs failing users view");
+
+    let get = || stack.get("/").header("cookie", cookie(&session)).send();
+
+    // Control: while disarmed, the Assign controls render without warning.
+    captured.clear();
+    let control = get().await.expect("answered");
+    assert_eq!(control.status(), StatusCode::OK);
+    let control_body = control.text().await.expect("a page");
+    assert!(
+        control_body.contains(r#"formaction="/alerts/owner""#),
+        "{control_body}"
+    );
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading who an alert can be assigned to failed")
+        })
+        .collect();
+    assert!(
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
+    );
+
+    sqlx::query("UPDATE service.fail_owner_choices SET armed = true")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("arms failure");
+
+    captured.clear();
+    let response = get().await.expect("answered");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.text().await.expect("a page");
+    assert!(!body.contains(r#"formaction="/alerts/owner""#), "{body}");
+
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading who an alert can be assigned to failed")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one owner choices warning in {logs}"
+    );
+    let line = warned[0];
+    assert!(line.contains(" WARN "), "{line}");
+    assert!(
+        line.contains("error.sources=[simulated owner choices error"),
+        "error chain missing: {line}"
+    );
+}
