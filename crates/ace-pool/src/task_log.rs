@@ -19,8 +19,8 @@
 //! one task's stderr and says how many lines it left out, only the last `TAIL_BYTES` of the lines
 //! that aren't log events are kept for the task's reason, and the dynamically interned callsites
 //! used for target and field relay are capped per task and across the supervisor, falling back to
-//! `TARGET` when exceeded. The events carry no time: the supervisor reads them as they are written
-//! and its own record has the time.
+//! `FALLBACK_TARGET` when exceeded. The events carry no time: the supervisor reads them as they are
+//! written and its own record has the time.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
@@ -34,10 +34,14 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::Context;
 
-/// The fallback target the supervisor uses when a task process's event has an invalid target or
-/// field name, too many fields, or hits the relay's callsite cap. On the normal path, relayed
-/// events use their own target.
+/// The target for plain stderr lines and relay diagnostics emitted by this module.
 pub const TARGET: &str = "ace_pool::task_log";
+
+/// The dedicated target the supervisor uses when a task process's event falls back from dynamic
+/// callsite relay (invalid target or field name, too many fields, or callsite cap exceeded).
+/// Keeping this separate from `TARGET` lets `telemetry::filter_of` pass fallback events under
+/// target-scoped `ACE_RS_LOG` filters without passing plain `task process: ...` INFO lines.
+pub const FALLBACK_TARGET: &str = "ace_pool::task_log::fallback";
 
 /// Maximum byte length of a relayed event's target to intern as its own callsite.
 const MAX_TARGET_LEN: usize = 256;
@@ -574,7 +578,7 @@ fn relay_fallback(
     macro_rules! emit {
         ($macro:ident) => {
             tracing::$macro!(
-                target: TARGET,
+                target: FALLBACK_TARGET,
                 task_target = target,
                 fields = %fields,
                 root = %root,
@@ -701,7 +705,7 @@ pub fn relay(task: &TaskIdentity, log: &TaskLog) -> Result<(), String> {
             reason = info.reason,
             max_callsites = MAX_CALLSITES,
             max_interned_bytes = MAX_INTERNED_BYTES,
-            "relayed task event fell back to {TARGET}"
+            "relayed task event fell back to {FALLBACK_TARGET}"
         );
     }
     Ok(())
@@ -840,7 +844,7 @@ impl StderrLines {
                                 module = %self.task.module,
                                 observable = %self.task.observable,
                                 reason = info.reason,
-                                "relayed task event fell back to {TARGET}"
+                                "relayed task event fell back to {FALLBACK_TARGET}"
                             );
                         }
                     }
@@ -1512,7 +1516,7 @@ mod tests {
                 ace_testkit::capture_logs(|| relay_with_cache(&cache, &identity(41), event, None));
             let info = res.expect("ok").expect("fallback");
             assert_eq!(info.reason, *expected_reason);
-            assert!(log.contains(TARGET), "{log}");
+            assert!(log.contains(FALLBACK_TARGET), "{log}");
             assert!(log.contains(&format!("root={ROOT}")), "{log}");
             assert!(log.contains("task=41"), "{log}");
             assert!(!log.contains("forged"), "{log}");
@@ -1590,11 +1594,11 @@ mod tests {
         assert!(lines[0].contains("mod_a:"), "{log}");
         assert!(lines[1].contains("mod_b:"), "{log}");
         assert!(
-            lines[2].contains(TARGET) && lines[2].contains("task_target=\"mod_c\""),
+            lines[2].contains(FALLBACK_TARGET) && lines[2].contains("task_target=\"mod_c\""),
             "{log}"
         );
         assert!(
-            lines[3].contains(TARGET) && lines[3].contains("task_target=\"mod_d\""),
+            lines[3].contains(FALLBACK_TARGET) && lines[3].contains("task_target=\"mod_d\""),
             "{log}"
         );
         assert!(lines[4].contains("mod_a:"), "{log}");
@@ -1607,7 +1611,7 @@ mod tests {
         let info = res.expect("ok").expect("byte capped");
         assert_eq!(info.reason, "global callsite byte limit reached");
         assert!(info.first_global_full);
-        assert!(log.contains(TARGET), "{log}");
+        assert!(log.contains(FALLBACK_TARGET), "{log}");
         assert_eq!(tiny.lock().expect("tiny").callsites.len(), 0);
         assert_eq!(tiny.lock().expect("tiny").interned_bytes, 0);
 
@@ -1642,7 +1646,7 @@ mod tests {
         assert!(lines[0].contains("mod_x:"), "{log}");
         assert!(lines[1].contains("mod_x:"), "{log}");
         assert!(
-            lines[2].contains(TARGET) && lines[2].contains("task_target=\"mod_y\""),
+            lines[2].contains(FALLBACK_TARGET) && lines[2].contains("task_target=\"mod_y\""),
             "{log}"
         );
     }
