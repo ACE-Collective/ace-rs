@@ -1554,18 +1554,29 @@ mod tests {
         drop(guard);
 
         // Through StderrLines, multiple fallbacks in one task emit only one fallback warning.
+        let stderr_cache = Arc::new(Mutex::new(CallsiteCache::new(16, 64 * 1024)));
         let ((), log) = ace_testkit::capture_logs(|| {
-            let mut lines = StderrLines::new(identity(41));
+            let mut lines = StderrLines::with_cache(identity(41), Arc::clone(&stderr_cache));
             for (_, event) in &cases {
                 lines.push(&line_of(event));
             }
             assert_eq!(lines.finish(), "");
         });
-        let warnings = log
+        let warnings: Vec<&str> = log
             .lines()
             .filter(|l| l.contains("relayed task event fell back to"))
-            .count();
-        assert_eq!(warnings, 1, "{log}");
+            .collect();
+        assert_eq!(warnings.len(), 1, "{log}");
+        for wanted in [
+            "WARN",
+            "reason=\"invalid target\"",
+            &format!("root={ROOT}"),
+            "task=41",
+            "module=example_line_counter_eu",
+            "observable=file:evil.zip.extracted/notes.txt",
+        ] {
+            assert!(warnings[0].contains(wanted), "{wanted} in {}", warnings[0]);
+        }
     }
 
     /// Global callsite count cap, global byte cap, and per-task cap bound static allocations:
@@ -1754,17 +1765,39 @@ mod tests {
             for i in 0..49 {
                 lines.push(&line_of(&make_heavy(i, "INFO")));
             }
+            // Reusing an already-cached target still relays directly after hitting the byte cap.
+            lines.push(&line_of(&make_heavy(0, "INFO")));
             assert_eq!(lines.finish(), "");
         });
 
         let after_hostile = cache.lock().expect("cache").interned_bytes;
         assert!(
-            after_hostile <= 32 * 1024,
-            "one hostile task interned {after_hostile} bytes (> 32 KiB)"
+            after_hostile <= MAX_NEW_INTERNED_BYTES_PER_TASK,
+            "one hostile task interned {after_hostile} bytes (> {MAX_NEW_INTERNED_BYTES_PER_TASK})"
         );
+        let hostile_warns: Vec<&str> = hostile_log
+            .lines()
+            .filter(|l| l.contains("relayed task event fell back to"))
+            .collect();
+        assert_eq!(hostile_warns.len(), 1, "{hostile_log}");
+        for wanted in [
+            "WARN",
+            "reason=\"per-task callsite byte limit reached\"",
+            &format!("root={ROOT}"),
+            "task=41",
+            "module=example_line_counter_eu",
+            "observable=file:evil.zip.extracted/notes.txt",
+        ] {
+            assert!(
+                hostile_warns[0].contains(wanted),
+                "{wanted} in {}",
+                hostile_warns[0]
+            );
+        }
+        let last_hostile = hostile_log.lines().last().expect("a record");
         assert!(
-            hostile_log.contains("per-task callsite byte limit reached"),
-            "{hostile_log}"
+            last_hostile.contains("hostile_0000_") && !last_hostile.contains(FALLBACK_TARGET),
+            "cached target should still relay directly: {last_hostile}"
         );
 
         // A subsequent legitimate task still interns its own unseen callsite directly.
@@ -1911,6 +1944,73 @@ mod tests {
             relay_warns[0].contains(&format!("max_callsites={MAX_CALLSITES}"))
                 && relay_warns[0].contains(&format!("max_interned_bytes={MAX_INTERNED_BYTES}")),
             "{relay_log}"
+        );
+    }
+
+    /// `StderrLines` enforces `MAX_NEW_CALLSITES_PER_TASK` per task: events past the cap fall back
+    /// to `FALLBACK_TARGET`, already-cached targets still relay directly, and one `WARN` is logged
+    /// with `reason` and all task identifier fields.
+    #[test]
+    fn stderr_lines_enforces_per_task_callsite_cap_and_keeps_cached_targets_working() {
+        let cache = Arc::new(Mutex::new(CallsiteCache::new(
+            MAX_CALLSITES,
+            MAX_INTERNED_BYTES,
+        )));
+        let make = |i: usize| TaskLog {
+            level: "INFO".to_owned(),
+            target: format!("task_mod_{i:03}"),
+            message: format!("event {i}"),
+            fields: Map::new(),
+        };
+
+        let ((), log) = ace_testkit::capture_logs(|| {
+            let mut lines = StderrLines::with_cache(identity(41), Arc::clone(&cache));
+            for i in 0..(MAX_NEW_CALLSITES_PER_TASK + 2) {
+                lines.push(&line_of(&make(i)));
+            }
+            // Already-cached target still relays directly after hitting the per-task cap.
+            lines.push(&line_of(&make(0)));
+            assert_eq!(lines.finish(), "");
+        });
+
+        assert_eq!(
+            cache.lock().expect("cache").callsites.len(),
+            MAX_NEW_CALLSITES_PER_TASK
+        );
+        let warnings: Vec<&str> = log
+            .lines()
+            .filter(|l| l.contains("relayed task event fell back to"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{log}");
+        for wanted in [
+            "WARN",
+            "reason=\"per-task callsite limit reached\"",
+            &format!("root={ROOT}"),
+            "task=41",
+            "module=example_line_counter_eu",
+            "observable=file:evil.zip.extracted/notes.txt",
+        ] {
+            assert!(warnings[0].contains(wanted), "{wanted} in {}", warnings[0]);
+        }
+        let capped_target_1 = format!("task_target=\"task_mod_{MAX_NEW_CALLSITES_PER_TASK:03}\"");
+        let capped_target_2 = format!(
+            "task_target=\"task_mod_{:03}\"",
+            MAX_NEW_CALLSITES_PER_TASK + 1
+        );
+        assert!(
+            log.lines()
+                .any(|l| l.contains(FALLBACK_TARGET) && l.contains(&capped_target_1)),
+            "{log}"
+        );
+        assert!(
+            log.lines()
+                .any(|l| l.contains(FALLBACK_TARGET) && l.contains(&capped_target_2)),
+            "{log}"
+        );
+        let last = log.lines().last().expect("a record");
+        assert!(
+            last.contains("task_mod_000:") && !last.contains(FALLBACK_TARGET),
+            "cached target should still relay directly: {last}"
         );
     }
 }
