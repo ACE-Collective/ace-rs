@@ -5,6 +5,7 @@
 //! checks.
 
 mod bucket;
+mod cache;
 mod cancellation;
 mod cleanup;
 mod common;

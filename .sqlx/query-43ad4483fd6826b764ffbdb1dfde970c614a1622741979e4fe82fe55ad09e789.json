@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ic.relname::text AS \"name!\", idx.indisvalid AS \"indisvalid!\"\n               FROM pg_catalog.pg_index idx\n               JOIN pg_catalog.pg_class ic ON ic.oid = idx.indexrelid\n               JOIN pg_catalog.pg_namespace n ON n.oid = ic.relnamespace\n               WHERE n.nspname = 'cache' AND ic.relname = ANY($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "indisvalid!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "pg_index",
+            "name": "indisvalid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "NameArray"
+      ]
+    },
+    "nullable": [
+      null,
+      false
+    ]
+  },
+  "hash": "43ad4483fd6826b764ffbdb1dfde970c614a1622741979e4fe82fe55ad09e789"
+}

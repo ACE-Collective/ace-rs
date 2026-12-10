@@ -405,6 +405,7 @@ impl Failure {
             | ServiceError::Conflict(_)
             | ServiceError::AlertOwned { .. }
             | ServiceError::UsersExist => StatusCode::CONFLICT,
+            ServiceError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             _ => {
                 tracing::error!(
                     method = %parts.method,

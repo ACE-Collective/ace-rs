@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.module,\n                                  o.type AS \"observable_type!\",\n                                  o.value AS \"observable_value!\"\n                           FROM analysis.results r\n                           JOIN analysis.observables o\n                             ON o.root_id = r.root_id AND o.id = r.observable_id\n                           JOIN analysis.roots rt\n                             ON rt.id = r.root_id\n                           WHERE r.root_id = $1 AND r.id = $2 AND rt.alerted_at IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "module",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.results",
+            "name": "module"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "observable_type!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "type"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "observable_value!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "value"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "689f44ce6624a76877167f6670e50a45e492a2600545f98bb9b67d0b0bcfe481"
+}

@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.relname::text AS \"parent!\", c.relname::text AS \"partition!\"\n               FROM pg_catalog.pg_class p\n               JOIN pg_catalog.pg_namespace pn ON pn.oid = p.relnamespace\n               JOIN pg_catalog.pg_index pi ON pi.indexrelid = p.oid\n               CROSS JOIN pg_catalog.pg_inherits i\n               JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid\n               WHERE pn.nspname = 'cache'\n                 AND p.relname = ANY($1)\n                 AND NOT pi.indisvalid\n                 AND i.inhparent = to_regclass('cache.results')\n                 AND NOT EXISTS (\n                     SELECT 1\n                     FROM pg_catalog.pg_inherits ii\n                     JOIN pg_catalog.pg_index idx ON idx.indexrelid = ii.inhrelid\n                     WHERE ii.inhparent = p.oid\n                       AND idx.indrelid = c.oid\n                 )\n               ORDER BY p.relname, c.relname",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "parent!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "partition!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "NameArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "c772554b39e4548ce749ae519c17fd2cc14bcdbc69b553d0fb21d24691cedb30"
+}

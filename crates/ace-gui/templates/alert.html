@@ -15,6 +15,9 @@
   <header class="alert-header">
   <h1>{{ title }}</h1>
   <p id="owner-notice" hidden></p>
+  {%- if let Some(notice) = cache_notice %}
+  <p class="notice" role="status">{{ notice }}</p>
+  {%- endif %}
   <dl class="meta">
     <div><dt>Disposition</dt><dd><span class="badge disposition-{{ disposition_css }}">{{ disposition }}</span></dd></div>
     <div><dt>Owner</dt><dd>{% if let Some(name) = owner_name %}{{ name }}{% if let Some(since) = owned_since %} <span class="muted">since {{ since }}</span>{% endif %}{% else %}<span class="muted">nobody</span>{% endif %}</dd></div>

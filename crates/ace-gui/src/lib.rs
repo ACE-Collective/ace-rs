@@ -123,6 +123,7 @@ pub mod analysis;
 pub mod analyze;
 mod assets;
 mod auth;
+pub mod cache;
 pub mod cli;
 pub mod commonalities;
 pub mod detection;
@@ -422,6 +423,15 @@ impl Gui {
                 "/admin/monitoring/tasks/{task}/run",
                 post(monitoring::run_task),
             )
+            .route("/admin/cache", get(cache::page))
+            .route(
+                "/admin/cache/modules/{module}/invalidate",
+                get(cache::confirm_module).post(cache::invalidate_module),
+            )
+            .route(
+                "/admin/cache/entries/{id}/invalidate",
+                post(cache::invalidate_entry),
+            )
             .route("/admin/cli", get(cli::console).post(cli::start))
             .route("/admin/cli/{id}", get(cli::run_page))
             .route("/admin/cli/{id}/output", get(cli::output))
@@ -565,6 +575,10 @@ impl Gui {
             .route("/alerts/{id}/live", get(alert::live))
             .route("/alerts/{id}/graph", get(alert::graph_page))
             .route("/alerts/{id}/results/{result}", get(alert::result_page))
+            .route(
+                "/alerts/{id}/results/{result}/invalidate-cache",
+                post(alert::invalidate_result_cache),
+            )
             .route(
                 "/alerts/{id}/detections/{detection}/verdict",
                 post(verdicts::set),

@@ -234,6 +234,10 @@ pub const EMAIL_ARCHIVE_MAINTAIN: PermissionName =
 /// `scheduler:analysis_cache_partitions` holds it.
 pub const ANALYSIS_CACHE_MAINTAIN: PermissionName =
     PermissionName::known("analysis_cache", "maintain");
+/// Inspect analysis cache statistics, probe versions, and active entries (issue #79).
+pub const CACHE_READ: PermissionName = PermissionName::known("cache", "read");
+/// Invalidate active entries in the analysis cache (issue #79).
+pub const CACHE_WRITE: PermissionName = PermissionName::known("cache", "write");
 /// List the observables ACE detects wherever they appear, and the types they're of: ace3's
 /// `detection:read`.
 pub const DETECTION_READ: PermissionName = PermissionName::known("detection", "read");
@@ -402,6 +406,14 @@ pub static CATALOG: &[CatalogEntry] = &[
         name: BUCKET_VERIFY,
         description: "Re-hash a sample of the bucket's objects and record when each was found intact. The \
                       scheduler holds it.",
+    },
+    CatalogEntry {
+        name: CACHE_READ,
+        description: "Inspect analysis cache statistics, probe versions, and active cached entries.",
+    },
+    CatalogEntry {
+        name: CACHE_WRITE,
+        description: "Invalidate active entries in the analysis cache by entry, observable, or module (audited).",
     },
     CatalogEntry {
         name: CLI_EXECUTE,

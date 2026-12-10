@@ -126,10 +126,11 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use ace_service::{
-    Actor, AlertObservable, AlertTree, AlertWatch, ModuleResult, ObservableComment, RequestParts,
-    ServiceError, Transport,
+    Actor, AlertObservable, AlertTree, AlertWatch, CACHE_WRITE, CacheInvalidation, ModuleResult,
+    ObservableComment, RequestParts, ServiceError, Transport,
 };
 use askama::Template;
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -143,8 +144,9 @@ use crate::Gui;
 use crate::actions::{ActionLink, ObservableActions};
 use crate::analysis::summary::{DrawnSummary, Summaries, SummaryInput};
 use crate::analysis::{DrawnView, Views};
+use crate::list::{one, pairs};
 use crate::places::{Place, Places};
-use crate::session::{Failure, SignedIn, SignedInActor, render};
+use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::templates::Layout;
 use crate::verdicts::VerdictsView;
 
@@ -332,6 +334,9 @@ pub struct ResultNode {
     /// For a result the analysis cache wrote in place of a task (`ModuleResult::cached_at`), when
     /// the module's run it was kept from ended, for the `cached` badge's title.
     pub cached: Option<String>,
+    /// Inline invalidation form target (`POST /alerts/{id}/results/{result}/invalidate-cache`)
+    /// when this result came from the cache and the viewer holds `cache:write`.
+    pub invalidate_cache_href: Option<String>,
     /// Its links out of ACE, beside it, as ace3 draws an analysis's pivot links (PLAN.md decision
     /// 32 part (b)).
     pub links: Vec<crate::icons::DrawnLink>,
@@ -498,6 +503,18 @@ pub fn tree_view_drawn(
     icons: &crate::icons::PivotIcons,
     mode: TreeMode,
 ) -> TreeView {
+    tree_view_drawn_with(tree, comments, actions, icons, mode, false)
+}
+
+/// `tree_view_drawn`, with inline cache invalidation controls when `can_invalidate_cache` is true.
+pub fn tree_view_drawn_with(
+    tree: &AlertTree,
+    comments: &[ObservableComment],
+    actions: &ObservableActions,
+    icons: &crate::icons::PivotIcons,
+    mode: TreeMode,
+    can_invalidate_cache: bool,
+) -> TreeView {
     let (kept_observables, kept_results) = detection_branches(tree);
     let prunable = !kept_observables.is_empty();
     let keep = (mode == TreeMode::Detections && prunable).then_some(Keep {
@@ -551,6 +568,7 @@ pub fn tree_view_drawn(
         added_by,
         comments_of,
         keep,
+        can_invalidate_cache,
     };
     let mut drawn: HashSet<i64> = HashSet::new();
     let mut lines = Vec::new();
@@ -589,6 +607,8 @@ struct Context<'a> {
     comments_of: HashMap<(&'a str, &'a str), Vec<CommentView>>,
     /// None for the whole tree.
     keep: Option<Keep>,
+    /// Whether the viewer holds `cache:write` and sees inline invalidation buttons on cached results.
+    can_invalidate_cache: bool,
 }
 
 /// Draws what's on the stack, and everything below it.
@@ -606,8 +626,10 @@ fn walk<'a>(
         added_by,
         comments_of,
         keep,
+        can_invalidate_cache,
     } = context;
     let alert = *alert;
+    let can_invalidate_cache = *can_invalidate_cache;
     let kept_observable = |id: i64| keep.as_ref().is_none_or(|k| k.observables.contains(&id));
     let kept_result = |id: i64| keep.as_ref().is_none_or(|k| k.results.contains(&id));
     while let Some(step) = stack.pop() {
@@ -701,6 +723,8 @@ fn walk<'a>(
                         .filter(|_| result.summary.is_none())
                         .map(failure_shown),
                     cached: result.cached_at.map(when_cached),
+                    invalidate_cache_href: (result.cached_at.is_some() && can_invalidate_cache)
+                        .then(|| invalidate_cache_href(alert, result.id)),
                     links: crate::icons::DrawnLink::of(&result.pivot_links, icons),
                 }));
                 let children: Vec<i64> = added_by
@@ -726,6 +750,29 @@ fn walk<'a>(
 /// A result's page.
 fn result_href(alert: Uuid, result: i64) -> String {
     format!("/alerts/{alert}/results/{result}")
+}
+
+/// Inline cache invalidation endpoint for one cached result on an alert.
+fn invalidate_cache_href(alert: Uuid, result: i64) -> String {
+    format!("/alerts/{alert}/results/{result}/invalidate-cache")
+}
+
+fn cache_invalidated_notice(query: Option<&str>) -> Option<String> {
+    let count = query
+        .and_then(|q| serde_urlencoded::from_str::<Vec<(String, String)>>(q).ok())
+        .and_then(|pairs| {
+            pairs
+                .into_iter()
+                .find(|(k, _)| k == "cache_invalidated")
+                .and_then(|(_, v)| v.parse::<u64>().ok())
+        })?;
+    Some(match count {
+        0 => "No active cached entry remained for this module and observable.".to_owned(),
+        1 => "Invalidated 1 cached entry; the next analysis of this module and observable will run live.".to_owned(),
+        n => format!(
+            "Invalidated {n} cached entries; the next analysis of this module and observable will run live."
+        ),
+    })
 }
 
 fn observable_node(
@@ -1239,6 +1286,8 @@ pub struct PageOptions<'a> {
     /// The links of the site's alert actions this viewer may see, drawn beside the page's own (decision
     /// 55).
     pub alert_actions: &'a [crate::alert_actions::AlertActionLink],
+    /// Whether the viewer holds `cache:write` and sees inline invalidation buttons on cached results.
+    pub can_invalidate_cache: bool,
 }
 
 /// `/alerts/{id}`.
@@ -1316,6 +1365,8 @@ pub struct AlertPage {
     pub comments: Vec<AlertCommentView>,
     /// Where Add Comment posts, for a viewer with `alert:write`; None draws no form.
     pub add_comment: Option<String>,
+    /// Status notice shown after invalidating a cached result from the alert tree.
+    pub cache_notice: Option<String>,
 }
 
 /// ace3's Take Ownership and Assign Ownership buttons of the alert page (`analysis/index.html`): forms
@@ -1477,7 +1528,14 @@ impl AlertPage {
         });
         let builtin = crate::icons::PivotIcons::builtin();
         let icons = options.icons.unwrap_or(&builtin);
-        let view = tree_view_drawn(tree, comments, actions, icons, mode);
+        let view = tree_view_drawn_with(
+            tree,
+            comments,
+            actions,
+            icons,
+            mode,
+            options.can_invalidate_cache,
+        );
         let (_, version) = AlertTreeFragment { tree: view.clone() }.render_versioned()?;
         let time =
             |time: chrono::DateTime<chrono::Utc>| time.format("%Y-%m-%d %H:%M:%S UTC").to_string();
@@ -1654,7 +1712,14 @@ impl AlertPage {
             work_version: String::new(),
             comments: Vec::new(),
             add_comment: None,
+            cache_notice: None,
         })
+    }
+
+    /// Status notice shown after invalidating a cached result.
+    pub fn with_cache_notice(mut self, notice: Option<String>) -> Self {
+        self.cache_notice = notice;
+        self
     }
 
     /// The page with the alert's comments, the viewer's own with their edit and delete when `writes`,
@@ -1888,6 +1953,8 @@ pub(crate) async fn page(
     };
     let bodies = email_bodies(&gui, actor, &tree).await;
     let alert_actions = alert_action_links(&gui, actor, &tree).await;
+    let can_invalidate_cache = crate::session::holds(&gui, actor, &CACHE_WRITE).await;
+    let cache_notice = cache_invalidated_notice(parts.uri.query());
     let options = PageOptions {
         tree: asked,
         summaries: Some(&gui.summaries),
@@ -1896,6 +1963,7 @@ pub(crate) async fn page(
         icons: Some(gui.icons()),
         bodies: &bodies,
         alert_actions: &alert_actions,
+        can_invalidate_cache,
     };
     // the forms that change the alert are for a viewer with `alert:write`, whom Assign has users for
     let writes = ownership.is_some();
@@ -1945,7 +2013,8 @@ pub(crate) async fn page(
                     actor,
                     writes,
                 )
-                .with_work(work),
+                .with_work(work)
+                .with_cache_notice(cache_notice),
         ),
         Err(error) => {
             tracing::error!("an alert page couldn't be drawn: {error}");
@@ -2065,6 +2134,10 @@ pub struct ResultPage {
     pub error: Option<String>,
     /// For a result from the analysis cache, when the run it was kept from ended.
     pub cached: Option<String>,
+    /// Inline cache invalidation form target when cached and viewer holds `cache:write`.
+    pub invalidate_cache_href: Option<String>,
+    /// Status notice shown after invalidating the cached entry.
+    pub cache_notice: Option<String>,
     pub view: DrawnView,
     pub added: Vec<AddedObservable>,
 }
@@ -2119,6 +2192,8 @@ impl ResultPage {
             tags: result.tags.clone(),
             error: result.error.clone(),
             cached: result.cached_at.map(when_cached),
+            invalidate_cache_href: None,
+            cache_notice: None,
             view: views.draw(
                 &result.analysis_type,
                 result.schema_version,
@@ -2126,6 +2201,21 @@ impl ResultPage {
             ),
             added,
         })
+    }
+
+    /// Attaches the inline invalidation control when the result came from cache and the viewer
+    /// holds `cache:write`.
+    pub fn with_cache_invalidation(mut self, result_id: i64, can_invalidate: bool) -> Self {
+        if self.cached.is_some() && can_invalidate {
+            self.invalidate_cache_href = Some(invalidate_cache_href(self.alert_id, result_id));
+        }
+        self
+    }
+
+    /// Status notice shown after invalidating the cached entry.
+    pub fn with_cache_notice(mut self, notice: Option<String>) -> Self {
+        self.cache_notice = notice;
+        self
     }
 }
 
@@ -2149,10 +2239,62 @@ pub(crate) async fn result_page(
         Ok(tree) => tree,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
+    let can_invalidate_cache = crate::session::holds(&gui, &viewer.actor, &CACHE_WRITE).await;
+    let cache_notice = cache_invalidated_notice(parts.uri.query());
     match ResultPage::new(viewer.layout, &tree, result, &gui.views) {
-        Some(page) => render(&page),
+        Some(page) => render(
+            &page
+                .with_cache_invalidation(result, can_invalidate_cache)
+                .with_cache_notice(cache_notice),
+        ),
         None => missing().into_response(),
     }
+}
+
+/// `POST /alerts/{id}/results/{result}/invalidate-cache`: expires active cache entries for the
+/// result's `(module, observable_type, observable_value)` tuple. Requires `cache:write` and
+/// `alert:read`.
+pub(crate) async fn invalidate_result_cache(
+    State(gui): State<Gui>,
+    viewer: SignedInActor,
+    parts: Parts,
+    Path((raw, result)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let id = match alert_id(&raw, &parts) {
+        Ok(id) => id,
+        Err(failure) => return failure.into_response(),
+    };
+    let missing = || Failure::new(StatusCode::NOT_FOUND, "There's no such result.", &parts);
+    let Ok(result_id) = result.parse::<i64>() else {
+        return missing().into_response();
+    };
+    let target = match gui
+        .service
+        .alert_result_cache_target(&viewer.actor, id, result_id)
+        .await
+    {
+        Ok(target) => target,
+        Err(error) => return Failure::from_service(error, &parts).into_response(),
+    };
+    let scope = CacheInvalidation::ModuleObservable {
+        module: target.module,
+        observable_type: target.observable_type,
+        observable_value: target.observable_value,
+    };
+    let invalidated = match gui.service.invalidate_cache(&viewer.actor, &scope).await {
+        Ok(out) => out.invalidated,
+        Err(error) => return Failure::from_service(error, &parts).into_response(),
+    };
+    let form = pairs(&body);
+    let redirect = if one(&form, "return_to") == Some("result") {
+        format!("/alerts/{id}/results/{result_id}?cache_invalidated={invalidated}")
+    } else if one(&form, "tree") == Some("full") {
+        format!("/alerts/{id}?tree=full&cache_invalidated={invalidated}#r{result_id}")
+    } else {
+        format!("/alerts/{id}?cache_invalidated={invalidated}#r{result_id}")
+    };
+    see_other(&redirect, None)
 }
 
 /// `/alerts/{id}/graph` (5.13): the alert's relationship graph, ace3's vis.js network. The page holds the
@@ -2366,13 +2508,16 @@ impl Streaming {
                             return None;
                         }
                     };
+                    let can_invalidate_cache =
+                        crate::session::holds(&self.gui, &self.actor, &CACHE_WRITE).await;
                     let fragment = AlertTreeFragment {
-                        tree: tree_view_drawn(
+                        tree: tree_view_drawn_with(
                             &tree,
                             &comments,
                             &self.gui.actions,
                             self.gui.icons(),
                             self.mode,
+                            can_invalidate_cache,
                         ),
                     };
                     let (html, version) = match fragment.render_versioned() {

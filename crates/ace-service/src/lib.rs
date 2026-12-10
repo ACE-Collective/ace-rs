@@ -126,6 +126,7 @@ mod alert_view;
 mod alert_work;
 mod alerts;
 mod auth;
+mod cache;
 mod collection;
 mod commands;
 pub mod commonalities;
@@ -244,6 +245,12 @@ pub use commands::{
 };
 pub use crashes::{Crash, CrashDetail, CrashFilter, CrashInput, CrashPage, MAX_CRASHES_PAGE};
 // a page of the crash list with no permission checked, for this crate's tests to count its rows
+pub use cache::{
+    AlertResultCacheTarget, CacheEntriesPage, CacheEntriesQuery, CacheEntry, CacheInvalidation,
+    CacheInvalidationResult, CacheModuleActiveStats, CacheModuleStats, CacheSummary,
+    DEFAULT_CACHE_ENTRIES_PAGE, MAX_CACHE_ENTRIES_PAGE, MAX_CACHE_VALUE_BYTES, valid_cache_module,
+    valid_cache_observable_type,
+};
 #[cfg(feature = "testing")]
 pub use crashes::failed_tasks;
 pub use detection::{
@@ -311,16 +318,16 @@ pub use ownership::{
 pub use permission::{
     ADMIN_READ, AI_ALERT, AI_BACKENDS, AI_EVENT, AI_EXPORT, AI_SEARCH, ALERT_AUTOMATION_RUN,
     ALERT_CREATE, ALERT_QUEUE, ALERT_READ, ALERT_WRITE, ANALYSIS_CACHE_MAINTAIN, ANALYSIS_CLEANUP,
-    BUCKET_GC, BUCKET_VERIFY, CATALOG, CLI_EXECUTE, CRASH_READ, CatalogEntry, DETECTION_READ,
-    DETECTION_WRITE, EMAIL_ARCHIVE_MAINTAIN, EMAIL_READ, EVENT_READ, EVENT_WRITE, EXPORT_RECORD,
-    Effect, FILE_COLLECTION_CREATE, FILE_COLLECTION_PRUNE, FILE_COLLECTION_READ,
-    FILE_COLLECTION_WRITE, HUNT_READ, HUNT_WRITE, InvalidPermission, LIST_READ, LIST_WRITE,
-    MONITORING_READ, MONITORING_REPORT, MONITORING_WRITE, NRD_REFRESH, OBSERVABLE_READ,
-    OBSERVABLE_WRITE, PermissionName, PermissionPattern, REMEDIATION_READ, REMEDIATION_WRITE,
-    SEARCH_INDEX, SIGNATURE_DOWNLOAD, SIGNATURE_QA_PURGE, SIGNATURE_READ, SIGNATURE_TUNE,
-    SVS_ADMIN, SVS_COVERAGE_REFRESH, SVS_COVERAGE_SNAPSHOT, SVS_RUN_MANAGE, SVS_RUN_READ,
-    SVS_RUN_REGISTER, SVS_RUN_TIMERS, SVS_VALIDATE, SVS_VALIDATION_PRUNE, USER_READ, USER_SELF,
-    USER_WRITE,
+    BUCKET_GC, BUCKET_VERIFY, CACHE_READ, CACHE_WRITE, CATALOG, CLI_EXECUTE, CRASH_READ,
+    CatalogEntry, DETECTION_READ, DETECTION_WRITE, EMAIL_ARCHIVE_MAINTAIN, EMAIL_READ, EVENT_READ,
+    EVENT_WRITE, EXPORT_RECORD, Effect, FILE_COLLECTION_CREATE, FILE_COLLECTION_PRUNE,
+    FILE_COLLECTION_READ, FILE_COLLECTION_WRITE, HUNT_READ, HUNT_WRITE, InvalidPermission,
+    LIST_READ, LIST_WRITE, MONITORING_READ, MONITORING_REPORT, MONITORING_WRITE, NRD_REFRESH,
+    OBSERVABLE_READ, OBSERVABLE_WRITE, PermissionName, PermissionPattern, REMEDIATION_READ,
+    REMEDIATION_WRITE, SEARCH_INDEX, SIGNATURE_DOWNLOAD, SIGNATURE_QA_PURGE, SIGNATURE_READ,
+    SIGNATURE_TUNE, SVS_ADMIN, SVS_COVERAGE_REFRESH, SVS_COVERAGE_SNAPSHOT, SVS_RUN_MANAGE,
+    SVS_RUN_READ, SVS_RUN_REGISTER, SVS_RUN_TIMERS, SVS_VALIDATE, SVS_VALIDATION_PRUNE, USER_READ,
+    USER_SELF, USER_WRITE,
 };
 pub use preferences::{
     AlertSectionsPreference, CommonalitiesPreference, MANAGE_COLUMNS, MAX_ALERT_SECTIONS,
@@ -678,6 +685,8 @@ pub struct Service {
     /// The types the Commonalities panel lists first (PLAN.md 7.23), the overlay's
     /// `gui.commonalities_priority_types`.
     ranking: std::sync::Arc<commonalities::Ranking>,
+    /// Short-TTL in-memory cache of `CacheSummary`, cleared on `invalidate_cache`.
+    cache_summary: std::sync::Arc<cache::SummaryCache>,
 }
 
 impl Service {
@@ -704,6 +713,9 @@ impl Service {
             pattern_refusals: std::sync::Arc::default(),
             automation: std::sync::Arc::default(),
             ranking: std::sync::Arc::default(),
+            cache_summary: std::sync::Arc::new(cache::SummaryCache::new(
+                cache::CACHE_SUMMARY_FRESH,
+            )),
         }
     }
 

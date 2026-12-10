@@ -48,9 +48,9 @@
 use std::collections::BTreeMap;
 
 use ace_service::{
-    ADMIN_READ, Actor, ApiKey, ApiKeyId, CATALOG, CLI_EXECUTE, DETECTION_READ, Effect, Grant,
-    Group, GroupId, Holder, MONITORING_READ, Password, PermissionPattern, Profile, ServiceError,
-    USER_READ, USER_SELF, USER_WRITE, User, UserDetail, UserId, Username,
+    ADMIN_READ, Actor, ApiKey, ApiKeyId, CACHE_READ, CATALOG, CLI_EXECUTE, DETECTION_READ, Effect,
+    Grant, Group, GroupId, Holder, MONITORING_READ, Password, PermissionPattern, Profile,
+    ServiceError, USER_READ, USER_SELF, USER_WRITE, User, UserDetail, UserId, Username,
 };
 use askama::Template;
 use axum::body::Bytes;
@@ -102,6 +102,13 @@ const MONITORING: Module = Module {
     href: crate::monitoring::PAGE,
     title: "Monitoring",
     description: "See the scheduled tasks, their runs, and what the monitoring checks last found.",
+};
+
+/// The Analysis Cache tile (issue #79, `crate::cache`).
+const CACHE: Module = Module {
+    href: crate::cache::PAGE,
+    title: "Analysis Cache",
+    description: "Inspect cached module results, hit and miss counts, and probe versions, or invalidate entries.",
 };
 
 /// `/admin`.
@@ -870,6 +877,7 @@ pub(crate) async fn hub(State(gui): State<Gui>, viewer: SignedIn, parts: Parts) 
         (&USER_READ, USERS_AND_ROLES),
         (&CLI_EXECUTE, CLI),
         (&MONITORING_READ, MONITORING),
+        (&CACHE_READ, CACHE),
     ] {
         match gui.service.allowed(&viewer.actor, permission).await {
             Ok(true) => modules.push(module),

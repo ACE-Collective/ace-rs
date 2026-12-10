@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n               count(*) AS \"active_entries!\",\n               COALESCE(sum(pg_column_size(envelope)), 0)::bigint AS \"active_bytes!\"\n           FROM cache.results\n           WHERE module = $1 AND expires_at > now()",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "active_entries!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "active_bytes!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "44cb6ffd9443de6e3aa925125a83e5cffa27fd114c933a0714bbccc65894c90f"
+}

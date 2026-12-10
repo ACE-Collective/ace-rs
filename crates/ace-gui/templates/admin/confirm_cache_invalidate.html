@@ -1,0 +1,21 @@
+{#- Confirming per-module cache invalidation on /admin/cache (issue #79, src/cache.rs). -#}
+{% extends "base.html" %}
+{% block title %}Confirm cache invalidation · Administration · ACE{% endblock %}
+{% block content %}
+<section class="preferences admin">
+  <h1>Invalidate cached results for <code>{{ module }}</code>?</h1>
+  <div class="section">
+    {%- if let Some(count) = active_entries %}
+    <p>This will expire <b>{{ count }}</b> active cached entr{% if *count == 1 %}y{% else %}ies{% endif %}{% if let Some(size) = active_size %} ({{ size }}){% endif %} for <code>{{ module }}</code>.</p>
+    {%- else %}
+    <p>This will expire every active cached entry for <code>{{ module }}</code>.</p>
+    {%- endif %}
+    <p class="muted">Matching rows are expired immediately (<code>expires_at = now()</code>) so later analyses run live. Bucket holds and daily partition cleanup remain intact.</p>
+    <form method="post" action="{{ action }}" class="inline">
+      <input type="hidden" name="confirm" value="yes">
+      <button type="submit">Invalidate {{ module }}</button>
+    </form>
+    <p><a href="{{ back }}">Cancel</a></p>
+  </div>
+</section>
+{% endblock %}

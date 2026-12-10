@@ -2171,6 +2171,210 @@
         }
       }
     },
+    "/api/cache/v1/entries": {
+      "get": {
+        "tags": [
+          "cache"
+        ],
+        "summary": "Keyset-paged active entries in the analysis cache, newest first.",
+        "operationId": "entries",
+        "parameters": [
+          {
+            "name": "module",
+            "in": "query",
+            "description": "Exact module or component key filter.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "observable_type",
+            "in": "query",
+            "description": "Exact observable type filter (for example `fqdn`, `url`, `file`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "observable_value",
+            "in": "query",
+            "description": "Case-insensitive substring matched against `observable_value`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Keyset cursor returned as `next` by the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size: 1 to 200.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of active cached entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CacheEntriesPageBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Limit outside 1 to 200, malformed cursor, or invalid filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold cache:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cache/v1/invalidate": {
+      "post": {
+        "tags": [
+          "cache"
+        ],
+        "summary": "Expire active entries in the analysis cache by entry id, module+observable, observable, or\nmodule.",
+        "operationId": "invalidate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvalidateCacheRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Matching active entries expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidateCacheResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body or invalid scope parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold cache:write",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cache/v1/summary": {
+      "get": {
+        "tags": [
+          "cache"
+        ],
+        "summary": "Active analysis cache summary: per-module counts, hit/miss totals, and current probe versions.",
+        "operationId": "summary",
+        "responses": {
+          "200": {
+            "description": "Per-module and aggregate cache statistics and probe versions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CacheSummaryBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold cache:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/cli/v1/commands": {
       "get": {
         "tags": [
@@ -22428,6 +22632,182 @@
         },
         "additionalProperties": false
       },
+      "CacheEntriesPageBody": {
+        "type": "object",
+        "description": "One keyset-paged slice of active cache entries.",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CacheEntryBody"
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Opaque keyset cursor to pass as `after` for the next page, or null when no more rows match."
+          }
+        }
+      },
+      "CacheEntryBody": {
+        "type": "object",
+        "description": "One active analysis cache entry.",
+        "required": [
+          "id",
+          "key",
+          "module",
+          "observable_type",
+          "observable_value",
+          "payload_bytes",
+          "file_count",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "file_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of files held by this cached result."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "key": {
+            "type": "string",
+            "description": "Hex-encoded 32-byte cache key."
+          },
+          "module": {
+            "type": "string"
+          },
+          "observable_type": {
+            "type": "string"
+          },
+          "observable_value": {
+            "type": "string"
+          },
+          "payload_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Approximate on-disk storage size of the cached envelope, in bytes."
+          }
+        }
+      },
+      "CacheModuleStatsBody": {
+        "type": "object",
+        "description": "Per-module cache counts, cumulative activity, and pool probe versions.",
+        "required": [
+          "module",
+          "active_entries",
+          "active_bytes",
+          "hits",
+          "misses",
+          "writes",
+          "write_bytes",
+          "probes"
+        ],
+        "properties": {
+          "active_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Approximate on-disk storage size of active envelopes, in bytes."
+          },
+          "active_entries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rows with `expires_at > now()`."
+          },
+          "hits": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cumulative cache hits recorded in `cache.activity`."
+          },
+          "misses": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cumulative cache misses recorded in `cache.activity`."
+          },
+          "module": {
+            "type": "string"
+          },
+          "probes": {
+            "type": "object",
+            "description": "Last probe versions reported by a pool for this module.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "probes_reported_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When `probes` were last updated, or null if none have been reported."
+          },
+          "write_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cumulative compressed bytes written recorded in `cache.activity`."
+          },
+          "writes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cumulative cache writes recorded in `cache.activity`."
+          }
+        }
+      },
+      "CacheSummaryBody": {
+        "type": "object",
+        "description": "Overall and per-module analysis cache summary.",
+        "required": [
+          "total_active_entries",
+          "total_active_bytes",
+          "total_hits",
+          "total_misses",
+          "modules"
+        ],
+        "properties": {
+          "modules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CacheModuleStatsBody"
+            }
+          },
+          "total_active_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_active_entries": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_hits": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_misses": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "CatalogEntryBody": {
         "type": "object",
         "required": [
@@ -26085,6 +26465,120 @@
           }
         },
         "additionalProperties": false
+      },
+      "InvalidateCacheRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Expire one cached row by its numeric id.",
+            "required": [
+              "id",
+              "scope"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "entry"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Expire all active rows for one `(module, observable_type, observable_value)` tuple.",
+            "required": [
+              "module",
+              "observable_type",
+              "observable_value",
+              "scope"
+            ],
+            "properties": {
+              "module": {
+                "type": "string"
+              },
+              "observable_type": {
+                "type": "string"
+              },
+              "observable_value": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "module_observable"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Expire all active rows for one `(observable_type, observable_value)` across all modules.",
+            "required": [
+              "observable_type",
+              "observable_value",
+              "scope"
+            ],
+            "properties": {
+              "observable_type": {
+                "type": "string"
+              },
+              "observable_value": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "observable"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Expire all active rows for one module/component (batched).",
+            "required": [
+              "module",
+              "scope"
+            ],
+            "properties": {
+              "module": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "module"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Which active analysis cache entries to expire."
+      },
+      "InvalidateCacheResponse": {
+        "type": "object",
+        "description": "Result of invalidating active entries in the analysis cache.",
+        "required": [
+          "invalidated",
+          "has_more"
+        ],
+        "properties": {
+          "has_more": {
+            "type": "boolean",
+            "description": "True when the per-request batch cap was reached and more matching active rows may remain."
+          },
+          "invalidated": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of active cache entries expired by this request.",
+            "minimum": 0
+          }
+        }
       },
       "LabelBody": {
         "type": "string",
@@ -33433,6 +33927,10 @@
     {
       "name": "monitoring",
       "description": "What the monitoring checks last found, and the scheduled tasks' runs"
+    },
+    {
+      "name": "cache",
+      "description": "Analysis cache statistics, active cached entries, and safe invalidation"
     },
     {
       "name": "search",
