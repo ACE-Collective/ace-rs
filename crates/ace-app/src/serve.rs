@@ -814,103 +814,82 @@ async fn serve_with(
             }
         }
     }
-    if let Some(sqs_task) = sqs_task
-        && tokio::time::timeout(Duration::from_secs(5), sqs_task)
-            .await
-            .is_err()
-    {
-        tracing::warn!("the SQS dispatcher didn't stop within 5 seconds");
+    if let Some(sqs_task) = sqs_task {
+        join_worker("SQS dispatcher", Duration::from_secs(5), sqs_task).await;
     }
-    if let Some(reaper) = reaper
-        && tokio::time::timeout(Duration::from_secs(5), reaper)
-            .await
-            .is_err()
-    {
-        tracing::warn!("the reaper didn't stop within 5 seconds");
+    if let Some(reaper) = reaper {
+        join_worker("reaper", Duration::from_secs(5), reaper).await;
     }
-    if let Some(recorder) = recorder
-        && tokio::time::timeout(Duration::from_secs(5), recorder)
-            .await
-            .is_err()
-    {
-        tracing::warn!("the QA recorder didn't stop within 5 seconds");
+    if let Some(recorder) = recorder {
+        join_worker("QA recorder", Duration::from_secs(5), recorder).await;
     }
-    if let Some(watcher) = s3_files_watcher
-        && tokio::time::timeout(Duration::from_secs(5), watcher)
-            .await
-            .is_err()
-    {
-        tracing::warn!("the S3 config files' watcher didn't stop within 5 seconds");
+    if let Some(watcher) = s3_files_watcher {
+        join_worker("S3 config files watcher", Duration::from_secs(5), watcher).await;
     }
-    if let Some(watcher) = s3_signatures_watcher
-        && tokio::time::timeout(Duration::from_secs(5), watcher)
-            .await
-            .is_err()
-    {
-        tracing::warn!("the S3 signatures watcher didn't stop within 5 seconds");
+    if let Some(watcher) = s3_signatures_watcher {
+        join_worker("S3 signatures watcher", Duration::from_secs(5), watcher).await;
     }
-    if let Some(watcher) = rules_watcher
-        && tokio::time::timeout(Duration::from_secs(5), watcher)
-            .await
-            .is_err()
-    {
-        tracing::warn!("the rules file's watcher didn't stop within 5 seconds");
+    if let Some(watcher) = rules_watcher {
+        join_worker("rules file watcher", Duration::from_secs(5), watcher).await;
     }
-    if tokio::time::timeout(Duration::from_secs(5), settings_watcher)
-        .await
-        .is_err()
-    {
-        tracing::warn!("the settings files' watcher didn't stop within 5 seconds");
+    join_worker(
+        "settings files watcher",
+        Duration::from_secs(5),
+        settings_watcher,
+    )
+    .await;
+    if let Some(hook_runner) = hook_runner {
+        join_worker("hooks worker", Duration::from_secs(5), hook_runner).await;
     }
-    if let Some(hook_runner) = hook_runner
-        && tokio::time::timeout(Duration::from_secs(5), hook_runner)
-            .await
-            .is_err()
-    {
-        tracing::warn!("the hooks worker didn't stop within 5 seconds");
-    }
-    if let Some(router) = router
-        && tokio::time::timeout(Duration::from_secs(5), router)
-            .await
-            .is_err()
-    {
-        tracing::warn!("the routing worker didn't stop within 5 seconds");
+    if let Some(router) = router {
+        join_worker("routing worker", Duration::from_secs(5), router).await;
     }
     // an alert the indexer was embedding stays due: its claim lapses, and the next start takes it
-    if let Some(indexer) = indexer
-        && tokio::time::timeout(Duration::from_secs(5), indexer)
-            .await
-            .is_err()
-    {
-        tracing::warn!("the search indexer didn't stop within 5 seconds");
+    if let Some(indexer) = indexer {
+        join_worker("search indexer", Duration::from_secs(5), indexer).await;
     }
     // the scheduler stops its running tasks and waits STOP_WAIT for their ends to be recorded
-    if let Some(scheduler) = scheduler
-        && tokio::time::timeout(
+    if let Some(scheduler) = scheduler {
+        join_worker(
+            "scheduler",
             crate::scheduler::STOP_WAIT + Duration::from_secs(5),
             scheduler,
         )
-        .await
-        .is_err()
-    {
-        tracing::warn!("the scheduler didn't stop in time");
+        .await;
     }
     // a running validation's scan is killed and the validation goes back to the queue
-    if let Some(validators) = validators
-        && tokio::time::timeout(Duration::from_secs(10), validators)
-            .await
-            .is_err()
-    {
-        tracing::warn!("the svs validation workers didn't stop within 10 seconds");
+    if let Some(validators) = validators {
+        join_worker(
+            "svs validation workers",
+            Duration::from_secs(10),
+            validators,
+        )
+        .await;
     }
-    if let Some(builder) = builder
-        && tokio::time::timeout(Duration::from_secs(5), builder)
-            .await
-            .is_err()
-    {
-        tracing::warn!("the ruleset builder didn't stop within 5 seconds");
+    if let Some(builder) = builder {
+        join_worker("ruleset builder", Duration::from_secs(5), builder).await;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Waits up to `timeout` for a background worker task to finish during shutdown.
+///
+/// Logs an `ERROR` record if the task panicked or was aborted, and a `WARN` record if it did not
+/// stop before `timeout`.
+async fn join_worker(name: &str, timeout: Duration, handle: tokio::task::JoinHandle<()>) {
+    match tokio::time::timeout(timeout, handle).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::error!(
+            worker = name,
+            error = &e as &dyn std::error::Error,
+            "worker task failed during shutdown"
+        ),
+        Err(_) => tracing::warn!(
+            worker = name,
+            timeout = ?timeout,
+            "worker task didn't stop within {timeout:?}"
+        ),
+    }
 }
 
 /// Returns at SIGTERM or SIGINT.
@@ -1300,5 +1279,72 @@ mod tests {
         assert_eq!(scheduler_enabled_opt(Some("0")), Ok(false));
         assert_eq!(scheduler_enabled_opt(Some("no")), Ok(false));
         assert!(scheduler_enabled_opt(Some("maybe")).is_err());
+    }
+
+    #[tokio::test]
+    async fn join_worker_logs_nothing_when_worker_stops_cleanly() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let handle = tokio::spawn(async {});
+
+        join_worker("reaper", Duration::from_secs(5), handle).await;
+
+        let logs = captured.text();
+        assert!(logs.is_empty(), "expected no logs, got:\n{logs}");
+    }
+
+    #[tokio::test]
+    async fn join_worker_logs_error_when_worker_panics() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let handle = tokio::spawn(async {
+            panic!("worker exploded");
+        });
+
+        join_worker("reaper", Duration::from_secs(5), handle).await;
+
+        let logs = captured.text();
+        assert!(
+            logs.contains("ERROR")
+                && !logs.contains("WARN")
+                && logs.contains("worker=\"reaper\"")
+                && logs.contains("worker exploded"),
+            "expected ERROR record naming worker and panic reason, got:\n{logs}"
+        );
+    }
+
+    #[tokio::test]
+    async fn join_worker_logs_error_when_worker_is_aborted() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let handle = tokio::spawn(std::future::pending::<()>());
+        handle.abort();
+
+        join_worker("routing worker", Duration::from_secs(5), handle).await;
+
+        let logs = captured.text();
+        assert!(
+            logs.contains("ERROR")
+                && !logs.contains("WARN")
+                && logs.contains("worker=\"routing worker\"")
+                && logs.contains("cancelled"),
+            "expected ERROR record naming worker and cancellation reason, got:\n{logs}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn join_worker_warns_when_worker_exceeds_timeout() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let handle = tokio::spawn(std::future::pending::<()>());
+        let abort = handle.abort_handle();
+
+        join_worker("scheduler", Duration::from_secs(15), handle).await;
+        abort.abort();
+
+        let logs = captured.text();
+        assert!(
+            logs.contains("WARN")
+                && !logs.contains("ERROR")
+                && logs.contains("worker=\"scheduler\"")
+                && logs.contains("15s"),
+            "expected WARN record naming worker and timeout, got:\n{logs}"
+        );
     }
 }
