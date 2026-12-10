@@ -342,7 +342,7 @@ pub(crate) async fn require(
     }
 }
 
-/// Whether `actor` holds a permission, for what a page offers or reads; false when that can't be read,
+/// Whether `actor` holds a permission, for what a page offers; false when that can't be read,
 /// so the page still draws. A page that refuses without it uses `require`, which logs the refusal.
 pub(crate) async fn holds(gui: &Gui, actor: &Actor, permission: &PermissionName) -> bool {
     gui.service

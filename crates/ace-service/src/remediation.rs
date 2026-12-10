@@ -864,6 +864,25 @@ impl Service {
             })
             .await
     }
+
+    /// [`Service::remediation_coverage`] for an optional panel or column: returns `Ok(None)`
+    /// without logging a refusal when `actor` does not hold `remediation:read`.
+    pub async fn remediation_coverage_if_allowed(
+        &self,
+        actor: &Actor,
+        alerts: &[Uuid],
+    ) -> Result<Option<BTreeMap<Uuid, Coverage>>, ServiceError> {
+        if alerts.len() > MAX_TARGET_ALERTS {
+            return Err(ServiceError::InvalidRequest(format!(
+                "coverage reads at most {MAX_TARGET_ALERTS} alerts"
+            )));
+        }
+        self.gate
+            .read_if_allowed(actor, &REMEDIATION_READ, &|tx| {
+                Box::pin(async move { coverage_in(tx, alerts).await })
+            })
+            .await
+    }
 }
 
 #[derive(Serialize)]

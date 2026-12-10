@@ -35,6 +35,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use ace_core::db::Tx;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -447,28 +448,43 @@ impl Service {
     ) -> Result<Vec<OwnerChoice>, ServiceError> {
         self.gate
             .read(actor, "alert_owner_choices", &ALERT_WRITE, &|tx| {
-                Box::pin(async move {
-                    let rows = sqlx::query!(
-                        r#"SELECT id, username::text AS "username!", display_name
-                           FROM service.users WHERE enabled
-                           ORDER BY lower(COALESCE(display_name, username::text)), id
-                           LIMIT $1"#,
-                        MAX_OWNER_CHOICES,
-                    )
-                    .fetch_all(tx.conn())
-                    .await?;
-                    Ok(rows
-                        .into_iter()
-                        .map(|row| OwnerChoice {
-                            id: UserId(row.id),
-                            name: shown(row.display_name, &row.username),
-                            username: row.username,
-                        })
-                        .collect())
-                })
+                Box::pin(async move { owner_choices_in(tx).await })
             })
             .await
     }
+
+    /// [`Service::alert_owner_choices`] for an optional UI control: returns `Ok(None)` without
+    /// logging a refusal when `actor` does not hold `alert:write`.
+    pub async fn alert_owner_choices_if_allowed(
+        &self,
+        actor: &Actor,
+    ) -> Result<Option<Vec<OwnerChoice>>, ServiceError> {
+        self.gate
+            .read_if_allowed(actor, &ALERT_WRITE, &|tx| {
+                Box::pin(async move { owner_choices_in(tx).await })
+            })
+            .await
+    }
+}
+
+async fn owner_choices_in(tx: &mut Tx<'_>) -> Result<Vec<OwnerChoice>, ServiceError> {
+    let rows = sqlx::query!(
+        r#"SELECT id, username::text AS "username!", display_name
+                           FROM service.users WHERE enabled
+                           ORDER BY lower(COALESCE(display_name, username::text)), id
+                           LIMIT $1"#,
+        MAX_OWNER_CHOICES,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| OwnerChoice {
+            id: UserId(row.id),
+            name: shown(row.display_name, &row.username),
+            username: row.username,
+        })
+        .collect())
 }
 
 /// What a disposition does to the alert's owner, decided under the alert's lock: ace3's ownership half

@@ -19,9 +19,11 @@
 //! Whether a user is enabled, and whether an API key is still valid, is decided by authentication
 //! (5.4) before an `Actor` exists, as in ace3.
 //!
-//! A read goes through `Gate::read`, which checks the same way and writes no row. ace3 audits some reads,
-//! such as a download: those go through `Gate::write` with `Change::read`, so they have a row like any
-//! write and the audit tests cover them.
+//! A read goes through `Gate::read`, which checks the same way and writes no row. A read wanted only
+//! when the actor holds the permission goes through `Gate::read_if_allowed`, which returns `Ok(None)`
+//! without logging when the actor doesn't. ace3 audits some reads, such as a download: those go
+//! through `Gate::write` with `Change::read`, so they have a row like any write and the audit tests
+//! cover them.
 //!
 //! Every refusal goes through `require`, which logs it at WARN with the actor, the permission and the
 //! action: `read` and `write` call it, and so does a function that needs a second permission in their
@@ -177,6 +179,34 @@ impl Gate {
                         .await?;
                     require(tx.conn(), actor, permission, action).await?;
                     body(tx).await
+                })
+            })
+            .await
+    }
+
+    /// Runs `body` in a read-only snapshot if `actor` holds `permission`; returns `Ok(None)` without
+    /// logging when `actor` doesn't. For an optional panel or column a caller shows only to actors
+    /// holding the permission, so the permission is checked once in the same snapshot as the read.
+    pub(crate) async fn read_if_allowed<'a, T, F>(
+        &'a self,
+        actor: &'a Actor,
+        permission: &'a PermissionName,
+        body: &'a F,
+    ) -> Result<Option<T>, ServiceError>
+    where
+        T: Send + 'a,
+        F: for<'t> Fn(&'t mut Tx<'a>) -> TxFuture<'t, T, ServiceError> + Sync,
+    {
+        self.db
+            .transaction(Isolation::RepeatableRead, |tx| {
+                Box::pin(async move {
+                    sqlx::raw_sql("SET TRANSACTION READ ONLY")
+                        .execute(tx.conn())
+                        .await?;
+                    if !holds(tx.conn(), actor, permission).await? {
+                        return Ok(None);
+                    }
+                    body(tx).await.map(Some)
                 })
             })
             .await

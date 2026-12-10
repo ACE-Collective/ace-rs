@@ -15057,8 +15057,9 @@ async fn remediated_alert(stack: &Stack, title: &str) -> uuid::Uuid {
     alert
 }
 
-/// The list checks `remediation:read` before it reads coverage, as the event page does, so a viewer
-/// without it gets an empty column and the gate logs no denial on each load and refresh.
+/// The list reads coverage through `remediation_coverage_if_allowed`, as the event page does, so a
+/// viewer without `remediation:read` gets an empty column and the gate logs no denial on each load
+/// and refresh.
 #[tokio::test]
 async fn the_list_reads_no_remediation_for_a_viewer_without_remediation_read() {
     let captured = ace_testkit::LogCapture::all_threads();
@@ -29166,4 +29167,261 @@ async fn live_alert_stream_ends_on_shutdown() {
         "stream opened after shutdown must not emit events"
     );
     stack.wait_until_closed().await;
+}
+
+/// Regression test for #66: each optional panel checks its permission once through the quiet gate
+/// path instead of pre-checking with `holds` / `allowed` and checking again inside the read.
+/// Comparing a viewer without the optional permission against one with it on a single-connection
+/// pool proves both that an unauthorized load logs no WARN denial and that an authorized load runs
+/// no extra `service.permissions` scan.
+#[tokio::test]
+async fn optional_panels_check_permission_once_and_log_no_denial() {
+    // The test HTTP server handles requests on a spawned tokio worker thread, so capture all
+    // threads and filter every log assertion by each test viewer's unique `actor` UUID.
+    let captured = ace_testkit::LogCapture::all_threads();
+    let test_db = TestDb::new().await;
+    // One pooled connection so every GUI query shares one Postgres backend and
+    // `pg_stat_force_next_flush()` reports exact `service.permissions` scan counts.
+    let single_db = ace_core::Db::connect(&test_db.config().clone().max_connections(1))
+        .await
+        .expect("single-connection db");
+    let orchestrator = Orchestrator::new(Catalog::new(vec![]), Modes::ace3());
+    let service = Service::new(single_db.clone(), orchestrator);
+    let gui = Gui::with_limits(service.clone(), Transport::Plain, LiveLimits::default());
+    let router = gui.router();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let url = format!("http://{}", listener.local_addr().expect("an address"));
+    let task = tokio::spawn(async move {
+        let served = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+        if let Err(e) = served {
+            eprintln!("the GUI stopped: {e}");
+        }
+    });
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client");
+    let stack = Stack {
+        test_db,
+        service,
+        gui,
+        url,
+        http,
+        task,
+    };
+
+    // Set up one remediated alert attached to one event, all via `single_db`.
+    let root = ace_core::tree::NewRoot {
+        description: "a phish".to_owned(),
+        ..ace_core::tree::NewRoot::new("correlation")
+    };
+    let alert = root.id;
+    let delivery = format!("<{alert}@x>|alice@example.com");
+    let mut tx = single_db.begin().await.expect("begins");
+    ace_core::tree::create_root(&mut tx, &root)
+        .await
+        .expect("creates root");
+    ace_core::tree::upsert_observable(
+        &mut tx,
+        alert,
+        &ace_results::NewObservable::new(ace_results::ObservableKind::EmailDelivery, &delivery),
+    )
+    .await
+    .expect("adds delivery");
+    tx.commit().await.expect("commits");
+    sqlx::query(
+        "UPDATE analysis.roots SET alerted_at = '2026-11-01T10:00:00Z'::timestamptz WHERE id = $1",
+    )
+    .bind(alert)
+    .execute(single_db.pool())
+    .await
+    .expect("alerts");
+    sqlx::query(
+        "INSERT INTO queue.actions (kind, handler, observable_type, observable_value, action, status, result)
+         VALUES ('remediation', 'test', 'email_delivery', $1, 'remove', 'COMPLETED', 'SUCCESS')",
+    )
+    .bind(&delivery)
+    .execute(single_db.pool())
+    .await
+    .expect("adds remediation");
+    let event: i64 = sqlx::query_scalar(
+        "INSERT INTO events.events
+             (creation_date, name, status_id, remediation_id, type_id, vector_id, risk_level_id,
+              prevention_tool_id)
+         VALUES ('2026-11-01'::date, 'remediated',
+                 (SELECT id FROM events.statuses WHERE value = 'OPEN'),
+                 (SELECT min(id) FROM events.remediations), (SELECT min(id) FROM events.types),
+                 (SELECT min(id) FROM events.vectors), (SELECT min(id) FROM events.risk_levels),
+                 (SELECT min(id) FROM events.prevention_tools))
+         RETURNING id",
+    )
+    .fetch_one(single_db.pool())
+    .await
+    .expect("creates event");
+    sqlx::query("INSERT INTO events.event_alerts (event_id, root_id) VALUES ($1, $2)")
+        .bind(event)
+        .bind(alert)
+        .execute(single_db.pool())
+        .await
+        .expect("attaches alert");
+
+    // Viewers for each (without optional permission, with optional permission) pair.
+    let alert_reader = user(&stack, "alert-reader").await;
+    grant_to(&stack, &alert_reader, "alert", "read").await;
+    let alert_reader_session = session_of(&stack, "alert-reader").await;
+
+    let alert_writer = user(&stack, "alert-writer").await;
+    grant_to(&stack, &alert_writer, "alert", "read").await;
+    grant_to(&stack, &alert_writer, "alert", "write").await;
+    let alert_writer_session = session_of(&stack, "alert-writer").await;
+
+    let alert_rem_reader = user(&stack, "alert-rem-reader").await;
+    grant_to(&stack, &alert_rem_reader, "alert", "read").await;
+    grant_to(&stack, &alert_rem_reader, "remediation", "read").await;
+    let alert_rem_reader_session = session_of(&stack, "alert-rem-reader").await;
+
+    let event_reader = user(&stack, "event-reader").await;
+    grant_to(&stack, &event_reader, "event", "read").await;
+    grant_to(&stack, &event_reader, "alert", "read").await;
+    let event_reader_session = session_of(&stack, "event-reader").await;
+
+    let event_rem_reader = user(&stack, "event-rem-reader").await;
+    grant_to(&stack, &event_rem_reader, "event", "read").await;
+    grant_to(&stack, &event_rem_reader, "alert", "read").await;
+    grant_to(&stack, &event_rem_reader, "remediation", "read").await;
+    let event_rem_reader_session = session_of(&stack, "event-rem-reader").await;
+
+    let cache_writer = user(&stack, "cache-writer").await;
+    grant_to(&stack, &cache_writer, "admin", "read").await;
+    grant_to(&stack, &cache_writer, "cache", "write").await;
+    let cache_writer_session = session_of(&stack, "cache-writer").await;
+
+    let cache_op = user(&stack, "cache-op").await;
+    grant_to(&stack, &cache_op, "admin", "read").await;
+    grant_to(&stack, &cache_op, "cache", "write").await;
+    grant_to(&stack, &cache_op, "cache", "read").await;
+    let cache_op_session = session_of(&stack, "cache-op").await;
+
+    let perm_scans = || {
+        let pool = single_db.pool().clone();
+        async move {
+            let mut conn = pool.acquire().await.expect("acquires");
+            sqlx::query("SELECT pg_stat_force_next_flush()")
+                .execute(&mut *conn)
+                .await
+                .expect("flushes stats");
+            sqlx::query("SELECT pg_stat_clear_snapshot()")
+                .execute(&mut *conn)
+                .await
+                .expect("clears snapshot");
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)
+                 FROM pg_stat_user_tables
+                 WHERE schemaname = 'service' AND relname = 'permissions'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads permissions scans")
+        }
+    };
+
+    let fetch = |path: &str, session: &str| {
+        let req = stack.get(path).header("cookie", cookie(session));
+        let path = path.to_owned();
+        async move {
+            let resp = req.send().await.expect("answered");
+            assert_eq!(resp.status(), StatusCode::OK, "{path}");
+            resp.text().await.expect("body")
+        }
+    };
+
+    let alert_path = format!("/alerts/{alert}");
+    let event_path = format!("/events/{event}");
+    let cache_path = "/admin/cache/modules/rdap_analyzer/invalidate";
+
+    // Warm up saved-filter seeding and prepared statements before counting scans.
+    let _ = fetch("/", &alert_reader_session).await;
+
+    let cases: [(&str, &str, &Actor, &str, &str, &str); 5] = [
+        (
+            "list remediation column",
+            "/alerts/list",
+            &alert_reader,
+            &alert_reader_session,
+            &alert_rem_reader_session,
+            "coverage-remediated",
+        ),
+        (
+            "list owner choices",
+            "/",
+            &alert_reader,
+            &alert_reader_session,
+            &alert_writer_session,
+            r#"formaction="/alerts/owner""#,
+        ),
+        (
+            "alert remediation timeline",
+            &alert_path,
+            &alert_reader,
+            &alert_reader_session,
+            &alert_rem_reader_session,
+            "<summary>Remediation ",
+        ),
+        (
+            "event coverage badges",
+            &event_path,
+            &event_reader,
+            &event_reader_session,
+            &event_rem_reader_session,
+            "coverage-remediated",
+        ),
+        (
+            "cache confirm active stats",
+            cache_path,
+            &cache_writer,
+            &cache_writer_session,
+            &cache_op_session,
+            "<b>0</b> active cached entries",
+        ),
+    ];
+
+    for (label, path, without_actor, without_session, with_session, marker) in cases {
+        captured.clear();
+        let before_without = perm_scans().await;
+        let html_without = fetch(path, without_session).await;
+        let scans_without = perm_scans().await - before_without;
+        let logs = captured.text();
+        let denials: Vec<&str> = logs
+            .lines()
+            .filter(|line| {
+                line.contains("permission denied") && line.contains(&without_actor.to_string())
+            })
+            .collect();
+        assert!(
+            denials.is_empty(),
+            "{label}: unauthorized load logged denial: {denials:#?}"
+        );
+        assert!(
+            !html_without.contains(marker),
+            "{label}: unauthorized page unexpectedly contained {marker:?}"
+        );
+
+        let before_with = perm_scans().await;
+        let html_with = fetch(path, with_session).await;
+        let scans_with = perm_scans().await - before_with;
+        assert!(
+            html_with.contains(marker),
+            "{label}: authorized page missing {marker:?}"
+        );
+        assert_eq!(
+            scans_with, scans_without,
+            "{label}: authorized load ran extra service.permissions scans ({scans_with} vs {scans_without})"
+        );
+    }
 }

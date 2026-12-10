@@ -6,7 +6,7 @@
 //! The admin hub shows the Analysis Cache tile to anyone holding `cache:read`.
 
 use ace_service::{
-    ADMIN_READ, Actor, CACHE_READ, CACHE_WRITE, CacheEntriesQuery, CacheEntry, CacheInvalidation,
+    ADMIN_READ, Actor, CACHE_WRITE, CacheEntriesQuery, CacheEntry, CacheInvalidation,
     CacheModuleStats, CacheSummary, DEFAULT_CACHE_ENTRIES_PAGE, MAX_CACHE_ENTRIES_PAGE,
     ServiceError, valid_cache_module, valid_cache_observable_type,
 };
@@ -442,21 +442,16 @@ pub(crate) async fn confirm_module(
         .into_response();
     }
 
-    let (active_entries, active_size) = match gui.service.allowed(&viewer.actor, &CACHE_READ).await
+    let (active_entries, active_size) = match gui
+        .service
+        .cache_module_active_stats_if_allowed(&viewer.actor, &module)
+        .await
     {
-        Ok(true) => match gui
-            .service
-            .cache_module_active_stats(&viewer.actor, &module)
-            .await
-        {
-            Ok(stats) => (
-                Some(stats.active_entries),
-                Some(format_bytes(stats.active_bytes)),
-            ),
-            Err(ServiceError::Unavailable(_)) => (None, None),
-            Err(error) => return Failure::from_service(error, &parts).into_response(),
-        },
-        Ok(false) => (None, None),
+        Ok(Some(stats)) => (
+            Some(stats.active_entries),
+            Some(format_bytes(stats.active_bytes)),
+        ),
+        Ok(None) | Err(ServiceError::Unavailable(_)) => (None, None),
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
 
