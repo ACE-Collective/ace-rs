@@ -519,6 +519,41 @@ mod tests {
             refused.root_cache_release("k").await,
             Err(ModuleError::Other(_))
         ));
+
+        // Positive release responses deserialize `released` faithfully; bad payloads fail with Other.
+        let release_true = TaskContext::new::<Declared>(Uuid::new_v4(), obs(), Arc::new(()))
+            .with_task_id(5)
+            .with_reader(Some(Arc::new(StubReader(|read| {
+                assert_eq!(read, RELEASE_READ);
+                Ok(json!({"released": true}))
+            }))));
+        assert!(
+            release_true
+                .root_cache_release("k")
+                .await
+                .expect("release true")
+        );
+
+        let release_false = TaskContext::new::<Declared>(Uuid::new_v4(), obs(), Arc::new(()))
+            .with_task_id(6)
+            .with_reader(Some(Arc::new(StubReader(|read| {
+                assert_eq!(read, RELEASE_READ);
+                Ok(json!({"released": false}))
+            }))));
+        assert!(
+            !release_false
+                .root_cache_release("k")
+                .await
+                .expect("release false")
+        );
+
+        let release_bad_wire = TaskContext::new::<Declared>(Uuid::new_v4(), obs(), Arc::new(()))
+            .with_task_id(7)
+            .with_reader(Some(Arc::new(StubReader(|_| Ok(json!({"wrong": true}))))));
+        assert!(matches!(
+            release_bad_wire.root_cache_release("k").await,
+            Err(ModuleError::Other(_))
+        ));
     }
 
     #[test]

@@ -820,3 +820,76 @@ async fn claim_racing_task_end_or_reap_returns_409_without_orphaned_row() {
         .expect("admin replay succeeds on ended task");
     assert_eq!(replayed, json!({"state": "claimed"}));
 }
+
+/// Regression test for R1-5: `TaskContext::root_cache_release` returns `Ok(true)` when releasing
+/// this task's active in-flight claim, and `Ok(false)` when no claim exists, when another sibling
+/// owns the claim, or when the key holds a stored answer.
+#[tokio::test]
+async fn sdk_root_cache_release_reports_true_for_own_claim_and_false_otherwise() {
+    let core = cache_core().await;
+    let root = root_with_siblings(&core, &["a.example.com", "b.example.com"], CACHE_MODULE).await;
+
+    let c1 = ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("w1");
+    let c2 = ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w2").expect("w2");
+    let t1 = lease_one(&c1, CACHE_MODULE).await;
+    let t2 = lease_one(&c2, CACHE_MODULE).await;
+    let ctx1 = context(&c1, root, t1.id, &t1.observable.value);
+    let ctx2 = context(&c2, root, t2.id, &t2.observable.value);
+
+    // Absent key returns Ok(false).
+    assert!(
+        !ctx1
+            .root_cache_release("msg:missing")
+            .await
+            .expect("release absent")
+    );
+
+    // Active claim: sibling gets Ok(false); owning task gets Ok(true), then Ok(false) on repeat.
+    assert_eq!(
+        ctx1.root_cache_claim("msg:active", Duration::from_secs(45))
+            .await
+            .expect("t1 claims"),
+        RootCacheClaim::Claimed
+    );
+    assert!(
+        !ctx2
+            .root_cache_release("msg:active")
+            .await
+            .expect("sibling cannot release")
+    );
+    assert!(
+        ctx1.root_cache_release("msg:active")
+            .await
+            .expect("owner releases")
+    );
+    assert!(
+        !ctx1
+            .root_cache_release("msg:active")
+            .await
+            .expect("second release is false")
+    );
+    // Sibling can immediately claim after owner released.
+    assert_eq!(
+        ctx2.root_cache_claim("msg:active", Duration::from_secs(45))
+            .await
+            .expect("t2 claims after release"),
+        RootCacheClaim::Claimed
+    );
+
+    // Stored answer returns Ok(false) and stays cached.
+    ctx2.root_cache_put("msg:active", &json!({"ok": true}), Duration::from_secs(45))
+        .await
+        .expect("t2 puts");
+    assert!(
+        !ctx2
+            .root_cache_release("msg:active")
+            .await
+            .expect("stored answer is not released")
+    );
+    assert!(matches!(
+        ctx1.root_cache_claim("msg:active", Duration::from_secs(45))
+            .await
+            .expect("hit stays cached"),
+        RootCacheClaim::Hit(hit) if hit.value == json!({"ok": true})
+    ));
+}
