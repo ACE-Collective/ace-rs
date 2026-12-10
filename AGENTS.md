@@ -98,6 +98,11 @@ AWS Emulator (`aws`) and the telemetry collector; run a command there with `dock
 - **macOS file descriptor limit:** `make host-setup` once per macOS host (`tools/setup-macos-maxfiles`).
   Raises `kern.maxfiles` and `kern.maxfilesperproc` to `524288` and persists them across reboots so
   concurrent bind-mounted Docker builds do not hit `ENFILE`.
+- **Parallel Cargo target slots:** `tools/dev-build-slot` serializes builds in `/workspace/target`
+  by default (`ACE_RS_BUILD_SLOTS=1`). Setting `ACE_RS_BUILD_SLOTS=2` lets two concurrent worktrees
+  compile and run `nextest` in parallel in `/workspace/target/slot-0` and `slot-1` (sharing
+  `/sccache`) when Docker's disk has at least `ACE_RS_BUILD_SLOT_MIN_FREE_GB` (35) GB free, falling
+  back automatically to one slot below that threshold.
 
 ## Testing
 

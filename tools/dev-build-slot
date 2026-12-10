@@ -1,0 +1,102 @@
+#!/bin/sh
+# Acquire a Cargo target slot inside the dev container so concurrent builds either
+# serialize cleanly (ACE_RS_BUILD_SLOTS=1, default) or run in parallel across
+# isolated target directories sharing /sccache (ACE_RS_BUILD_SLOTS=2+).
+#
+# Usage:
+#   tools/dev-build-slot <command> [args...]
+#
+# Environment:
+#   ACE_RS_BUILD_SLOTS             Number of target slots (default: 1).
+#   ACE_RS_BUILD_LOCK_TIMEOUT      Seconds to wait for a busy lock (default: 1800).
+#   ACE_RS_BUILD_SLOT_MIN_FREE_GB  Minimum free GB required for multi-slot mode (default: 35).
+#   ACE_RS_TARGET_ROOT             Base target directory (default: /workspace/target).
+set -eu
+
+if [ "$#" -eq 0 ]; then
+    echo "usage: dev-build-slot <command> [args...]" >&2
+    exit 2
+fi
+
+SLOTS="${ACE_RS_BUILD_SLOTS:-1}"
+TIMEOUT="${ACE_RS_BUILD_LOCK_TIMEOUT:-1800}"
+MIN_FREE_GB="${ACE_RS_BUILD_SLOT_MIN_FREE_GB:-35}"
+TARGET_ROOT="${ACE_RS_TARGET_ROOT:-/workspace/target}"
+
+case "$SLOTS" in
+    ''|*[!0-9]*) SLOTS=1 ;;
+esac
+if [ "$SLOTS" -lt 1 ]; then
+    SLOTS=1
+fi
+case "$TIMEOUT" in
+    ''|*[!0-9]*) TIMEOUT=1800 ;;
+esac
+case "$MIN_FREE_GB" in
+    ''|*[!0-9]*) MIN_FREE_GB=35 ;;
+esac
+
+mkdir -p "$TARGET_ROOT"
+
+if ! command -v flock >/dev/null 2>&1; then
+    echo "dev-build-slot: flock not found; running without build lock" >&2
+    export CARGO_TARGET_DIR="$TARGET_ROOT"
+    exec "$@"
+fi
+
+run_single_slot() {
+    lock="$TARGET_ROOT/.ace-build.lock"
+    export CARGO_TARGET_DIR="$TARGET_ROOT"
+    export ACE_RS_BUILD_SLOT_LOCKED=1
+    exec 9>"$lock"
+    if ! flock -w "$TIMEOUT" 9; then
+        echo "dev-build-slot: build lock $lock busy for >${TIMEOUT}s" >&2
+        exit 124
+    fi
+    exec "$@"
+}
+
+if [ "$SLOTS" -eq 1 ]; then
+    run_single_slot "$@"
+fi
+
+# Guard Docker's VM disk before multiplying Cargo target directories.
+free_gb="$(df -Pm "$TARGET_ROOT" 2>/dev/null | awk 'NR==2 { print int($4 / 1024) }')"
+case "$free_gb" in
+    ''|*[!0-9]*) free_gb=0 ;;
+esac
+if [ "$free_gb" -lt "$MIN_FREE_GB" ]; then
+    echo "dev-build-slot: ${free_gb} GB free on $TARGET_ROOT (< ${MIN_FREE_GB} GB); using single target slot" >&2
+    run_single_slot "$@"
+fi
+
+# Probe every slot non-blocking first so a free slot starts immediately.
+i=0
+while [ "$i" -lt "$SLOTS" ]; do
+    lock="$TARGET_ROOT/.ace-build-slot-$i.lock"
+    exec 9>"$lock"
+    if flock -n 9; then
+        slot_dir="$TARGET_ROOT/slot-$i"
+        mkdir -p "$slot_dir"
+        export CARGO_TARGET_DIR="$slot_dir"
+        export ACE_RS_BUILD_SLOT_LOCKED=1
+        exec "$@"
+    fi
+    exec 9>&-
+    i=$((i + 1))
+done
+
+# All slots are occupied; wait bounded on one slot selected by PID.
+chosen=$(( $$ % SLOTS ))
+lock="$TARGET_ROOT/.ace-build-slot-$chosen.lock"
+echo "dev-build-slot: all $SLOTS slots busy; waiting up to ${TIMEOUT}s for slot-$chosen" >&2
+exec 9>"$lock"
+if ! flock -w "$TIMEOUT" 9; then
+    echo "dev-build-slot: slot-$chosen busy for >${TIMEOUT}s" >&2
+    exit 124
+fi
+slot_dir="$TARGET_ROOT/slot-$chosen"
+mkdir -p "$slot_dir"
+export CARGO_TARGET_DIR="$slot_dir"
+export ACE_RS_BUILD_SLOT_LOCKED=1
+exec "$@"

@@ -115,8 +115,12 @@ CHECK_FIXES = {
     "dbg": "remove the dbg!",
     "error-without-chain": "log an anyhow error with {e:#}, which prints its whole chain; {e} prints only the outermost message",
     "error-hides-source": "name the source in the message ({0}, {source}) or use #[error(transparent)], so a log of {e} keeps the chain",
+    "bare-error-log": "pass searchable tracing fields (for example root_id = %id, error = %e) before the message, or note in a comment when an enclosing span already carries the identifiers",
     "dropped-error": "handle or log the error, or say in a comment why dropping it is right",
     "sleep-in-test": "wait for the state the test needs (a row, a count, a log record) with a deadline, not for time to pass",
+    "pg-sleep-in-test": "block on a real lock or deterministic state instead of pg_sleep in a test, or explain in a comment why it is required",
+    "all-threads-log-capture": "prefer LogCapture::current_thread() / capture_logs so shared-process tests do not cross-talk; if a spawned task logs on another thread, filter by a unique token on one line and explain why in a comment",
+    "unbounded-test-accept": "bound test server accept() with tokio::time::timeout or tokio::select! against a cancel signal, or say in a comment what bounds it",
     "wall-clock-assert": "assert on the state, not on how long it took, or let the bound allow for the time the test measured (AGENTS.md, Testing, Time); a bound kept as a hang guard, or tied to a mechanism's interval, says why in a // hang guard: <why> comment on it or above it",
     "ignore-without-reason": "give the reason: #[ignore = \"why\"]",
     "undeclared-test-file": "declare it in tests/main.rs (mod <name>;), or it is never built",
@@ -322,10 +326,15 @@ def dev_exec(repo: str) -> str | None:
 
 
 def strip_exec_lock(exec_prefix: str) -> str:
-    """Remove a trailing `flock [-w N] <lockfile>` from an exec prefix when wrapping a multi-step shell."""
+    """Remove a trailing `flock [-w N] <lockfile>` or `sh /workspace/tools/dev-build-slot`
+    from an exec prefix when wrapping a multi-step shell."""
     parts = shlex.split(exec_prefix)
     for i, tok in enumerate(parts):
         if tok == "flock":
+            return " ".join(shlex.quote(p) for p in parts[:i])
+        if tok == "sh" and i + 1 < len(parts) and parts[i + 1].endswith("/tools/dev-build-slot"):
+            return " ".join(shlex.quote(p) for p in parts[:i])
+        if tok.endswith("/tools/dev-build-slot"):
             return " ".join(shlex.quote(p) for p in parts[:i])
     return exec_prefix
 
@@ -361,11 +370,12 @@ def checks_script(repo: str, out: str, number: int, exec_prefix: str, scope: dic
     args = ["--workspace"] if scope["workspace"] else [a for name in scope["packages"] for a in ("-p", name)]
     doc_args = ["--workspace"] if scope["workspace"] else [a for name in scope["packages"] if packages[name]["lib"] for a in ("-p", name)]
 
+    use_slot_helper = os.path.isfile(os.path.join(repo, "tools", "dev-build-slot"))
     inner = [
         'step() { name=$1; shift; echo "== $name: $*"; "$@"; echo "exit[$name]=$?"; }',
-        'LOCK="${CARGO_TARGET_DIR:-/workspace/target}/.ace-build.lock"',
-        f'TIMEOUT="${{ACE_RS_BUILD_LOCK_TIMEOUT:-{BUILD_LOCK_TIMEOUT}}}"',
-        'if command -v flock >/dev/null 2>&1; then',
+        'if [ -z "${ACE_RS_BUILD_SLOT_LOCKED:-}" ] && command -v flock >/dev/null 2>&1; then',
+        '  LOCK="${CARGO_TARGET_DIR:-/workspace/target}/.ace-build.lock"',
+        f'  TIMEOUT="${{ACE_RS_BUILD_LOCK_TIMEOUT:-{BUILD_LOCK_TIMEOUT}}}"',
         '  mkdir -p "$(dirname "$LOCK")"',
         '  exec 9>"$LOCK"',
         '  if ! flock -n 9; then',
@@ -390,15 +400,18 @@ def checks_script(repo: str, out: str, number: int, exec_prefix: str, scope: dic
     if manifests and "ace-layering" in packages:
         inner.append("step layering cargo run --locked --quiet -p ace-layering")
 
+    shell_entry = f"{base_run} sh /workspace/tools/dev-build-slot sh -s" if use_slot_helper else f"{base_run} sh -s"
     lines = [
         "#!/bin/sh",
         f"# The checks of /ace-review round {number}, written by prepare.py. Run as: sh checks.sh > checks.txt 2>&1",
         "# Each step prints its command, its output and exit[<step>]=<code>; a failed step doesn't stop the rest.",
         f"cd {q(repo)} || exit 2",
         f"if ! {base_run} true; then echo 'exit[container]=1: the dev container is not running (make up)'; exit 3; fi",
-        f"{base_run} sh -s <<'ACE_CHECKS_EOF'",
+        f"{shell_entry} <<'ACE_CHECKS_EOF'",
         *inner,
         "ACE_CHECKS_EOF",
+        'slot_rc=$?',
+        'if [ "$slot_rc" -eq 124 ]; then echo "exit[build-lock]=124"; fi',
     ]
     if coverage and args:
         skips = " ".join(f"--skip {q(t)}" for t in coverage_skips(repo))
@@ -463,18 +476,24 @@ def finished(round_dir: str) -> bool:
     return os.path.exists(os.path.join(round_dir, "summary.json"))
 
 
-def next_round(state: str) -> tuple[int, str, str | None]:
-    """The new round's number and bundle directory, and the last finished round's."""
+def next_round(state: str, *, resume: bool = False, tree: str | None = None,
+               merge_base: str | None = None, force_full: bool = False) -> tuple[int, str, str | None, bool]:
+    """The new round's number, bundle directory, last finished round's path, and whether an
+    unfinished round was resumed in place."""
     rounds = round_dirs(state)
     done = [path for _, path in rounds if finished(path)]
     if rounds and not finished(rounds[-1][1]):
         number, bundle = rounds[-1]
+        if resume and not force_full and tree and merge_base:
+            prev_target = load_json(os.path.join(bundle, "target.json"), {})
+            if prev_target.get("tree") == tree and prev_target.get("merge_base") == merge_base:
+                return number, bundle, done[-1] if done else None, True
         shutil.rmtree(bundle)
     else:
         number = rounds[-1][0] + 1 if rounds else 1
         bundle = os.path.join(state, f"round-{number}")
     os.makedirs(bundle)
-    return number, bundle, done[-1] if done else None
+    return number, bundle, done[-1] if done else None, False
 
 
 def build_previous(state: str) -> tuple[list[dict], dict[str, str], list[dict]]:
@@ -554,7 +573,7 @@ def snapshot_rules(ace_rs: str, repo: str, kind: str, rules_rev: str | None, out
     match the SKILL.md that is running, so rule_changes() reports a change to them instead.
     """
     rules = os.path.join(out, "rules")
-    os.makedirs(rules)
+    os.makedirs(rules, exist_ok=True)
     sources = {}
     if kind == "ace-rs":
         if accepted is not None:
@@ -809,8 +828,12 @@ QUERY_END = re.compile(r"\.(?:fetch\w*|execute)\(|;\s*$")
 PRINT = re.compile(r"(?<![\w:])(?:e?println|e?print)!\(")
 DBG = re.compile(r"(?<![\w:])dbg!\(")
 LOG_ERROR = re.compile(r"\b(?:tracing::)?(?:error|warn)!\(")
+LOG_ERROR_ONLY = re.compile(r"\b(?:tracing::)?error!\(")
 UNCHAINED = re.compile(r"\{(?:e|err|error|source)\}|(?<![?\w])%(?:e|err|error|source)\b")
 SLEEP = re.compile(r"\b(?:tokio::time::sleep|std::thread::sleep|thread::sleep|time::sleep|sleep)\(")
+PG_SLEEP = re.compile(r"\bpg_sleep\s*\(", re.IGNORECASE)
+LOG_ALL_THREADS = re.compile(r"\bLogCapture::all_threads\s*\(")
+TEST_ACCEPT = re.compile(r"\.accept\(\)\s*\.await")
 IGNORE = re.compile(r"#\[ignore\]")
 OFFSET_SQL = re.compile(r"\bOFFSET\b|\boffset\s+(?:\$\d+|\d+|\?)")
 DB_CALL = re.compile(r"\.(?:fetch_one|fetch_optional|fetch_all|fetch|execute)\(")
@@ -888,6 +911,15 @@ def macro_call(lexed, index: int, start: int, limit: int = 12) -> str:
     return " ".join(parts)
 
 
+def bare_log_call(lexed, index: int, start: int) -> bool:
+    """Whether a tracing::error!(...) call opens straight with a message string and no structured fields."""
+    parts = [lexed[index][0][start:]]
+    for k in range(index + 1, min(len(lexed), index + 4)):
+        parts.append(lexed[k][0])
+    head = " ".join(parts).lstrip()
+    return head.startswith('""')
+
+
 def hidden_source(lexed, index: int) -> str | None:
     """For a thiserror #[error("...")] line, the source field its message doesn't name, if any:
     a #[from] or #[source] field, or one named source."""
@@ -957,6 +989,13 @@ def scan_rust(path: str, source: str, added: set[int], kind: str) -> list[dict]:
             # in a loop, a sleep is a poll's interval
             if SLEEP.search(code) and not in_loop(lexed, index) and not commented(lexed, index):
                 lead(index, "sleep-in-test", "tests")
+            if PG_SLEEP.search(strs) and not commented(lexed, index):
+                lead(index, "pg-sleep-in-test", "tests")
+            if LOG_ALL_THREADS.search(code) and not commented(lexed, index):
+                lead(index, "all-threads-log-capture", "tests")
+            if TEST_ACCEPT.search(code) and "timeout(" not in statement(lexed, index, 3, 0) \
+                    and not commented(lexed, index) and not in_select(lexed, index):
+                lead(index, "unbounded-test-accept", "tests")
         else:
             if WAIT.search(code) and lib and "timeout(" not in statement(lexed, index, 3, 0) \
                     and not commented(lexed, index) and not in_select(lexed, index):
@@ -972,6 +1011,9 @@ def scan_rust(path: str, source: str, added: set[int], kind: str) -> list[dict]:
             if uses_anyhow and (m := LOG_ERROR.search(code)) and UNCHAINED.search(macro_call(lexed, index, m.end())) \
                     and not commented(lexed, index, 1):
                 lead(index, "error-without-chain", "logging")
+            if lib and (m := LOG_ERROR_ONLY.search(code)) and bare_log_call(lexed, index, m.end()) \
+                    and not commented(lexed, index, 1):
+                lead(index, "bare-error-log", "logging")
             if "#[error(" in code and "transparent" not in code and hidden_source(lexed, index):
                 lead(index, "error-hides-source", "logging")
             if re.search(r"\.ok\(\)\s*;\s*$", code) and not assigned(lexed, index) and not commented(lexed, index):
@@ -1610,6 +1652,123 @@ def lookup_verified_checks(state_dir: str, tree: str, merge_base: str, kind: str
     return None
 
 
+PERF_DIFF_HINT = re.compile(
+    r"\b(?:sqlx::|SELECT\b|INSERT\b|UPDATE\b|DELETE\b|OFFSET\b|LIMIT\b|JOIN\b|CREATE\s+INDEX|for\s+\w+\s+in\b|while\b|loop\s*\{|\.fetch_(?:all|one|optional)|\.execute\(|page_limit|keyset|cache|Arc<Mutex|RwLock)",
+    re.IGNORECASE,
+)
+CORE_DIMENSIONS = ("uptime", "logging", "performance", "design", "correctness")
+
+
+def count_diff_lines(patch: str) -> int:
+    """Count added and removed content lines in a unified diff."""
+    return sum(
+        1 for line in patch.splitlines()
+        if line[:1] in "+-" and not line.startswith(("+++", "---"))
+    )
+
+
+def plan_review_fanout(patch: str, changed: list[tuple[str, str, str]], leads: list[dict],
+                       force_full: bool) -> dict:
+    """Choose compact or standard reviewer fan-out based on active diff size and changed paths.
+
+    Small diffs (<= 60 lines and <= 3 files) collapse into 1 grouped reviewer; medium diffs
+    (<= 150 lines and <= 5 files) split into 2 groups; larger diffs or --full keep 1 subagent per
+    dimension. Each group still writes separate findings-<dim>.json files so findings.py is
+    unchanged.
+    """
+    diff_lines = count_diff_lines(patch)
+    review_files = len(changed)
+    skip_dimensions: list[str] = []
+    if not force_full:
+        has_perf_lead = any(item.get("dimension") == "performance" for item in leads)
+        touches_sql_file = any(
+            p.endswith(".sql") or MIGRATION.search(p)
+            for _, old, new in changed for p in (old, new)
+        )
+        has_perf_code = any(
+            PERF_DIFF_HINT.search(line[1:])
+            for line in patch.splitlines()
+            if line[:1] in "+-" and not line.startswith(("+++", "---"))
+        )
+        if not (has_perf_lead or touches_sql_file or has_perf_code):
+            skip_dimensions.append("performance")
+
+    active_dims = [d for d in CORE_DIMENSIONS if d not in skip_dimensions]
+    if force_full or diff_lines > 150 or review_files > 5:
+        mode = "standard"
+        groups = [[d] for d in active_dims]
+    elif diff_lines <= 60 and review_files <= 3:
+        mode = "compact"
+        groups = [active_dims] if active_dims else []
+    else:
+        mode = "compact"
+        g1 = [d for d in ("uptime", "correctness", "performance") if d in active_dims]
+        g2 = [d for d in ("logging", "design") if d in active_dims]
+        groups = [g for g in (g1, g2) if g]
+
+    return {
+        "review_diff_lines": diff_lines,
+        "review_mode": mode,
+        "review_groups": groups,
+        "skip_dimensions": skip_dimensions,
+    }
+
+
+def list_preserved_artifacts(bundle: str) -> list[str]:
+    """List reusable review artifacts already present in a resumed unfinished round directory."""
+    found = []
+    if not os.path.isdir(bundle):
+        return found
+    for name in sorted(os.listdir(bundle)):
+        path = os.path.join(bundle, name)
+        if name == "checks.txt" and checks_text_passed(read_file(path) or ""):
+            found.append(name)
+        elif name in ("pr.md", "known-flaws.json", "changed-coverage.json", "changed-coverage.md"):
+            found.append(name)
+        elif re.fullmatch(r"(?:findings|flaws|dismissed)-[a-z0-9-]+\.json", name):
+            found.append(name)
+    verify_dir = os.path.join(bundle, "verify")
+    if os.path.isdir(verify_dir):
+        for name in sorted(os.listdir(verify_dir)):
+            if name.endswith(".json"):
+                found.append(f"verify/{name}")
+    return found
+
+
+def record_bundle_checks(bundle: str, state_dir: str | None = None) -> dict | None:
+    """Save a bundle's passing checks.txt into verified-checks/ so future rounds on the same tree
+    reuse it automatically."""
+    target = load_json(os.path.join(bundle, "target.json"), None)
+    checks_text = read_file(os.path.join(bundle, "checks.txt"))
+    if not target or not checks_text or not checks_text_passed(checks_text):
+        return None
+    if target.get("coverage"):
+        return None
+    # state_dir is the parent of <branch-state>/round-N unless passed explicitly
+    resolved_state_dir = state_dir or os.path.dirname(os.path.dirname(os.path.abspath(bundle)))
+    tree = target.get("tree")
+    merge_base = target.get("merge_base")
+    kind = target.get("kind")
+    scope = target.get("test_scope")
+    if not (tree and merge_base and kind and isinstance(scope, dict)):
+        return None
+    sql = bool(target.get("checks_touches_sql", target.get("touches_sql", False)))
+    manifests = bool(target.get("checks_touches_manifests", target.get("touches_manifests", False)))
+    rust_files = list(target.get("checks_rust_files", []))
+    return save_verified_checks(
+        resolved_state_dir,
+        tree=tree,
+        merge_base=merge_base,
+        kind=kind,
+        scope=scope,
+        sql=sql,
+        manifests=manifests,
+        rust_files=rust_files,
+        checks_text=checks_text,
+        head=target.get("head"),
+    )
+
+
 def run_verify(repo: str, state_dir: str, kind: str, tree: str, merge_base: str, head: str,
                exec_prefix: str | None, scope: dict, packages: dict, touches_sql: bool,
                touches_manifests: bool, rust_files: list[str], no_cache: bool) -> int:
@@ -1682,6 +1841,10 @@ def main() -> None:
                         help="print what the mechanical checks find in the lines the change adds, with their fixes; write no bundle")
     parser.add_argument("--verify", action="store_true",
                         help="run the generated checks.sh for this worktree and cache the passing result for /ace-review reuse")
+    parser.add_argument("--record-checks", metavar="BUNDLE", default=None,
+                        help="record a finished bundle's passing checks.txt into verified-checks/ and exit")
+    parser.add_argument("--resume", action="store_true",
+                        help="resume an unfinished round when (tree, merge_base) match, preserving checks.txt and findings-*.json")
     parser.add_argument("--no-cache", action="store_true",
                         help="ignore cached verified checks and run checks.sh fresh")
     args = parser.parse_args()
@@ -1689,6 +1852,10 @@ def main() -> None:
     if args.list:
         list_repos()
         return
+    if args.record_checks:
+        saved = record_bundle_checks(args.record_checks, args.state_dir)
+        print(json.dumps({"ok": bool(saved), "recorded": saved}, indent=2))
+        sys.exit(0 if saved else 1)
     if args.base and args.range:
         parser.error("--base and --range don't go together")
 
@@ -1749,7 +1916,8 @@ def main() -> None:
 
     label = f"range-{args.range}" if args.range else (branch if branch != "HEAD" else head[:12])
     state = os.path.join(state_dir, safe_name(f"{os.path.basename(repo)}-{label}"))
-    number, out, previous_dir = next_round(state)
+    number, out, previous_dir, resumed = next_round(
+        state, resume=args.resume, tree=tree, merge_base=merge_base, force_full=args.full)
     previous_target = load_json(os.path.join(previous_dir, "target.json"), {}) if previous_dir else {}
 
     write(out, "diff.patch", diff)
@@ -1790,7 +1958,17 @@ def main() -> None:
     if exec_prefix and testable:
         write(out, "checks.sh", checks_script(repo, out, number, exec_prefix, scope, packages, checks_sql,
                                               checks_manifests, args.coverage, checks_rust))
-        if not args.coverage and not args.no_cache:
+        existing_checks_path = os.path.join(out, "checks.txt")
+        if resumed and not args.coverage and not args.no_cache:
+            existing_checks = read_file(existing_checks_path) or ""
+            if checks_text_passed(existing_checks):
+                saved = save_verified_checks(
+                    state_dir, tree, merge_base, kind, scope,
+                    checks_sql, checks_manifests, checks_rust, existing_checks, head=head,
+                )
+                checks_reused = True
+                checks_verified_at = saved["verified_at"] if saved else None
+        if not checks_reused and not args.coverage and not args.no_cache:
             # Accept an exact match for this round's scope or a verified full-scope run on the same tree.
             hit = lookup_verified_checks(state_dir, tree, merge_base, kind, [scope],
                                          checks_sql, checks_manifests, checks_rust)
@@ -1823,12 +2001,21 @@ def main() -> None:
     leads, wall_clock_skipped = find_leads(repo, tree, merge_base, base, changed, head_text, packages, diff,
                                            full_added, added_lines(delta_diff) if delta else full_added, out)
     write(out, "leads.json", leads)
+    fanout = plan_review_fanout(
+        delta_diff if delta else diff,
+        delta_changed if delta else changed,
+        leads,
+        args.full,
+    )
+    existing_artifacts = list_preserved_artifacts(out) if resumed else []
 
     target = {
         "repo": repo,
         "kind": kind,
         "bundle": out,
         "round": number,
+        "resumed": resumed,
+        "existing_artifacts": existing_artifacts,
         "base": base,
         "merge_base": merge_base,
         "head": head,
@@ -1848,6 +2035,10 @@ def main() -> None:
         "rule_changes_digest": digest,
         "rule_changes_status": rule_status,
         "changed_files": len(changed),
+        "review_diff_lines": fanout["review_diff_lines"],
+        "review_mode": fanout["review_mode"],
+        "review_groups": fanout["review_groups"],
+        "skip_dimensions": fanout["skip_dimensions"],
         "test_scope": scope,
         "full_test_scope": full_scope,
         "checks_scope_kind": checks_scope_kind,
@@ -1856,6 +2047,9 @@ def main() -> None:
                    "none: the range isn't checked out" if exec_prefix else "none: no dev service found; pass --exec"),
         "checks_reused": checks_reused,
         "checks_verified_at": checks_verified_at,
+        "checks_touches_sql": checks_sql,
+        "checks_touches_manifests": checks_manifests,
+        "checks_rust_files": checks_rust,
         "dev_exec": exec_prefix,
         "coverage": bool(args.coverage and exec_prefix and testable and (scope["packages"] or scope["workspace"])),
         "leads": len(leads),

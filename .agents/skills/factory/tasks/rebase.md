@@ -58,7 +58,7 @@ host (or `$F checks TICKET --repo <name>` for a site workspace).
   (`git -C <path> reset --hard origin/<branch>`), release to `needs-human` with a concise
   explanation, remove the worktree, and hand off with `next_state: needs-human`.
 
-## 5. Push, record the rebase, clean up, and hand off
+## 5. Push, record the rebase, and hand off
 
 1. Push the rebased branch with `$F push TICKET --repo <name>` (which runs the public-text check for
    `ace-rs` and force-with-lease pushes).
@@ -69,7 +69,8 @@ host (or `$F checks TICKET --repo <name>` for a site workspace).
    ```bash
    $F comment TICKET --repo <name> --kind rebase --body-file <file>
    ```
-4. Run `$F worktree-remove TICKET`.
-5. Run `$F state TICKET` to confirm `state.next` (normally `review`; if `needs-human`, release with
-   `state.why`), write the handoff JSON (`task: rebase`, `verdict: null`, `findings_open: []`,
+4. Run `$F state TICKET` to confirm `state.next` (normally `review`; if `needs-human`, release with
+   `state.why` and remove the worktree with `$F worktree-remove TICKET`). Otherwise leave the clean,
+   pushed worktree in place so `review` reuses it.
+5. Write the handoff JSON (`task: rebase`, `verdict: null`, `findings_open: []`,
    `next_state` matching `state.next`), and validate it with `$F handoff <file>`.

@@ -109,7 +109,9 @@ image tests.
    repo has. `design flaw` labels the issue describing a flaw, not the PR fixing one, and `factory:*`
    labels belong on the ticket, not the PR.
 
-## 7. Clean up and hand off
+## 7. Hand off
 
-Run `$F worktree-remove TICKET`, write the handoff JSON with `task: implement` and
-`next_state: review`, and validate it with `$F handoff <file>`.
+Leave the clean, pushed worktree in place so `review` reuses it without recreating the checkout
+(remove it with `$F worktree-remove TICKET` only if stopping with `needs-info` or `needs-human`).
+Write the handoff JSON with `task: implement` and `next_state: review`, and validate it with
+`$F handoff <file>`.

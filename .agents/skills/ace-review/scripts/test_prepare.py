@@ -42,6 +42,29 @@ class BuildLockScriptTests(unittest.TestCase):
         )
         plain = "docker compose exec -T -e CI=true dev"
         self.assertEqual(prepare.strip_exec_lock(plain), plain)
+        slotted = "docker compose -f /a/compose.yaml exec -T -e CI=true dev sh /workspace/tools/dev-build-slot"
+        self.assertEqual(
+            prepare.strip_exec_lock(slotted),
+            "docker compose -f /a/compose.yaml exec -T -e CI=true dev",
+        )
+
+    def test_checks_script_uses_dev_build_slot_when_repo_has_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "tools"))
+            with open(os.path.join(tmp, "tools", "dev-build-slot"), "w", encoding="utf-8") as fp:
+                fp.write("#!/bin/sh\n")
+            packages = {
+                "ace-gui": {"name": "ace-gui", "dir": "crates/ace-gui", "lib": True, "deps": set()},
+                "ace-wall-clock": {"name": "ace-wall-clock", "dir": "crates/ace-wall-clock", "lib": False, "deps": set()},
+            }
+            scope = {"workspace": False, "packages": ["ace-gui"], "changed": ["ace-gui"], "outside": [], "reason": "test"}
+            exec_prefix = "docker compose -f /a/compose.yaml exec -T -e CI=true dev sh /workspace/tools/dev-build-slot"
+            script = prepare.checks_script(
+                tmp, "/tmp/out", 1, exec_prefix, scope, packages,
+                sql=False, manifests=False, coverage=False, rust_files=["crates/ace-gui/src/lib.rs"],
+            )
+            self.assertIn("dev sh /workspace/tools/dev-build-slot sh -s", script)
+            self.assertIn("exit[build-lock]=124", script)
 
     def test_checks_script_runs_steps_under_single_bounded_flock(self) -> None:
         packages = {
@@ -372,6 +395,188 @@ class DeltaScopeAndCacheTests(unittest.TestCase):
         p_json2 = __import__("json").loads(p_res2.stdout)
         self.assertFalse(p_json2["checks_reused"])
         self.assertFalse(os.path.exists(os.path.join(p_json2["bundle"], "checks.txt")))
+
+
+class CompactResumeAndRecordTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_plan_review_fanout_tiers_by_diff_size_and_skips_irrelevant_perf(self) -> None:
+        tiny_diff = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,2 @@\n fn a() {}\n+fn b() {}\n"
+        plan = prepare.plan_review_fanout(
+            tiny_diff, changed=[("M", "src/a.rs", "src/a.rs")], leads=[], force_full=False,
+        )
+        self.assertEqual(plan["review_mode"], "compact")
+        self.assertEqual(plan["review_diff_lines"], 1)
+        self.assertIn("performance", plan["skip_dimensions"])
+        self.assertEqual(len(plan["review_groups"]), 1)
+        self.assertNotIn("performance", plan["review_groups"][0])
+
+        # Medium diff with SQL keeps performance and splits into 2 groups
+        med_lines = ["--- a/src/q.rs", "+++ b/src/q.rs", "@@ -1 +1,80 @@"]
+        med_lines.append('+let rows = sqlx::query("SELECT id FROM alerts").fetch_all(pool).await?;')
+        med_lines.extend(f"+let x{i} = {i};" for i in range(75))
+        plan_med = prepare.plan_review_fanout(
+            "\n".join(med_lines) + "\n",
+            changed=[("M", "src/q.rs", "src/q.rs"), ("M", "src/b.rs", "src/b.rs")],
+            leads=[],
+            force_full=False,
+        )
+        self.assertEqual(plan_med["review_mode"], "compact")
+        self.assertEqual(plan_med["skip_dimensions"], [])
+        self.assertEqual(len(plan_med["review_groups"]), 2)
+        self.assertIn("performance", [d for g in plan_med["review_groups"] for d in g])
+
+        # Large diff or force_full uses standard 1-per-dimension fanout
+        big_lines = ["--- a/src/big.rs", "+++ b/src/big.rs"] + [f"+let v{i} = {i};" for i in range(200)]
+        plan_big = prepare.plan_review_fanout(
+            "\n".join(big_lines) + "\n",
+            changed=[("M", "src/big.rs", "src/big.rs")],
+            leads=[],
+            force_full=False,
+        )
+        self.assertEqual(plan_big["review_mode"], "standard")
+        self.assertTrue(all(len(g) == 1 for g in plan_big["review_groups"]))
+
+        plan_forced = prepare.plan_review_fanout(
+            tiny_diff, changed=[("M", "src/a.rs", "src/a.rs")], leads=[], force_full=True,
+        )
+        self.assertEqual(plan_forced["review_mode"], "standard")
+        self.assertEqual(plan_forced["skip_dimensions"], [])
+        self.assertEqual(len(plan_forced["review_groups"]), 5)
+
+    def test_resume_preserves_artifacts_and_records_passing_checks(self) -> None:
+        repo = os.path.realpath(os.path.join(self.tmp.name, "repo"))
+        state_dir = os.path.join(self.tmp.name, "state")
+        fake_exec = os.path.join(self.tmp.name, "fake-exec")
+        os.makedirs(repo)
+        git(repo, "init", "-b", "main")
+        write(repo, "README.md", "hello\n")
+        git(repo, "add", ".")
+        git(repo, "commit", "-m", "init")
+        git(repo, "checkout", "-b", "feat")
+        write(repo, "README.md", "hello world\n")
+        git(repo, "add", ".")
+        git(repo, "commit", "-m", "update readme")
+        with open(fake_exec, "w", encoding="utf-8") as fp:
+            fp.write("#!/bin/sh\nif [ \"$1\" = \"true\" ]; then exit 0; fi\necho '== fmt: ok'\necho 'exit[fmt]=0'\n")
+        os.chmod(fake_exec, 0o755)
+
+        prepare_py = os.path.join(HERE, "prepare.py")
+        p1 = subprocess.run(
+            [sys.executable, prepare_py, "--repo", repo, "--base", "main",
+             "--exec", fake_exec, "--state-dir", state_dir],
+            capture_output=True, text=True, check=True,
+        )
+        t1 = __import__("json").loads(p1.stdout)
+        bundle = t1["bundle"]
+        self.assertFalse(t1["resumed"])
+        self.assertFalse(t1["checks_reused"])
+
+        # Simulate interrupted round: checks.txt passed and uptime findings were written, no summary.json
+        with open(os.path.join(bundle, "checks.txt"), "w", encoding="utf-8") as fp:
+            fp.write("== fmt: ok\nexit[fmt]=0\n== done\n")
+        with open(os.path.join(bundle, "findings-uptime.json"), "w", encoding="utf-8") as fp:
+            fp.write("[]\n")
+
+        # --resume on identical tree preserves both and records checks into verified-checks/
+        p2 = subprocess.run(
+            [sys.executable, prepare_py, "--resume", "--repo", repo, "--base", "main",
+             "--exec", fake_exec, "--state-dir", state_dir],
+            capture_output=True, text=True, check=True,
+        )
+        t2 = __import__("json").loads(p2.stdout)
+        self.assertTrue(t2["resumed"])
+        self.assertTrue(t2["checks_reused"])
+        self.assertEqual(t2["bundle"], bundle)
+        self.assertIn("findings-uptime.json", t2["existing_artifacts"])
+        self.assertIn("checks.txt", t2["existing_artifacts"])
+        self.assertTrue(os.path.exists(os.path.join(bundle, "findings-uptime.json")))
+
+        # A fresh non-resume prepare on the same tree now hits the auto-recorded verified-checks cache!
+        p3 = subprocess.run(
+            [sys.executable, prepare_py, "--repo", repo, "--base", "main",
+             "--exec", fake_exec, "--state-dir", state_dir],
+            capture_output=True, text=True, check=True,
+        )
+        t3 = __import__("json").loads(p3.stdout)
+        self.assertFalse(t3["resumed"])
+        self.assertTrue(t3["checks_reused"])
+        self.assertFalse(os.path.exists(os.path.join(t3["bundle"], "findings-uptime.json")))
+
+        # Editing the tree invalidates --resume (starts fresh)
+        write(repo, "README.md", "edited\n")
+        p4 = subprocess.run(
+            [sys.executable, prepare_py, "--resume", "--repo", repo, "--base", "main",
+             "--exec", fake_exec, "--state-dir", state_dir],
+            capture_output=True, text=True, check=True,
+        )
+        t4 = __import__("json").loads(p4.stdout)
+        self.assertFalse(t4["resumed"])
+        self.assertFalse(t4["checks_reused"])
+
+
+class MechanicalChecksTests(unittest.TestCase):
+    def scan(self, source: str, kind: str = "lib") -> list[dict]:
+        added = set(range(1, len(source.splitlines()) + 1))
+        return prepare.scan_rust("crates/ace-core/src/sample.rs", source, added, kind)
+
+    def test_pg_sleep_in_test_flagged_unless_commented(self) -> None:
+        src = (
+            "#[tokio::test]\n"
+            "async fn bad() {\n"
+            '    sqlx::query("SELECT pg_sleep(0.7)").execute(pool).await;\n'
+            "    // intentional lock-timing probe\n"
+            '    sqlx::query("SELECT pg_sleep(0.1)").execute(pool).await;\n'
+            "}\n"
+        )
+        leads = self.scan(src, kind="test")
+        checks = [(l["check"], l["line"]) for l in leads]
+        self.assertEqual(checks, [("pg-sleep-in-test", 3)])
+
+    def test_all_threads_log_capture_flagged_unless_commented(self) -> None:
+        src = (
+            "#[tokio::test]\n"
+            "async fn logs() {\n"
+            "    let cap = ace_testkit::LogCapture::all_threads();\n"
+            "    // spawned worker logs on another thread; filtered by unique id\n"
+            "    let ok = ace_testkit::LogCapture::all_threads();\n"
+            "}\n"
+        )
+        leads = self.scan(src, kind="test")
+        checks = [(l["check"], l["line"]) for l in leads]
+        self.assertEqual(checks, [("all-threads-log-capture", 3)])
+
+    def test_unbounded_test_accept_flagged_unless_bounded_or_commented(self) -> None:
+        src = (
+            "#[tokio::test]\n"
+            "async fn stub_server() {\n"
+            "    let (stream, _) = listener.accept().await.unwrap();\n"
+            "    let bounded = tokio::time::timeout(dur, listener.accept()).await;\n"
+            "    // bounded by client drop in test\n"
+            "    let (ok, _) = listener.accept().await.unwrap();\n"
+            "}\n"
+        )
+        leads = self.scan(src, kind="test")
+        checks = [(l["check"], l["line"]) for l in leads]
+        self.assertEqual(checks, [("unbounded-test-accept", 3)])
+
+    def test_bare_error_log_flagged_in_library_code_when_no_structured_fields(self) -> None:
+        src = (
+            "pub fn run(id: &str, err: &str) {\n"
+            '    tracing::error!("failed to process {id}: {err}");\n'
+            '    tracing::error!(alert = %id, error = %err, "failed to process");\n'
+            '    tracing::error!(%err, "failed");\n'
+            "    // span carries root_id and task_id\n"
+            '    tracing::error!("outer span has fields");\n'
+            "}\n"
+        )
+        leads = self.scan(src, kind="lib")
+        checks = [(l["check"], l["line"]) for l in leads]
+        self.assertEqual(checks, [("bare-error-log", 2)])
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ Runs on the host with python3 (standard library only), where gh, az and docker a
 Every command prints JSON and exits 0 on success, 1 on refusal or error.
 
     factory.py doctor                               check tools, containers, site workspaces, denylists, labels
+    factory.py models                               resolve harness-agnostic model tiers and per-task assignments
     factory.py labels                               create the factory:* labels in ace-rs if missing
     factory.py ready [--max-concurrent N]           list open tickets labeled factory:ready with active slots and crate overlaps
     factory.py ticket TICKET                        read one ticket (N for GitHub, ado:N for Azure DevOps)
@@ -373,9 +374,20 @@ def dev_exec_for(repo_main: str, worktree_path: str) -> tuple[str | None, str | 
     if not cpath:
         return None, None
     timeout = build_lock_timeout()
-    prefix = (f"docker compose -f {shlex.quote(cf)} exec -T -e CI=true "
-              f"-e CARGO_TARGET_DIR=/workspace/target -w {shlex.quote(cpath)} dev "
-              f"flock -w {timeout} {BUILD_LOCK_PATH}")
+    slot_script = os.path.join(repo_main, "tools", "dev-build-slot")
+    extra_env = f"-e ACE_RS_BUILD_LOCK_TIMEOUT={timeout} "
+    if slots := os.environ.get("ACE_RS_BUILD_SLOTS"):
+        extra_env += f"-e ACE_RS_BUILD_SLOTS={shlex.quote(slots)} "
+    if min_free := os.environ.get("ACE_RS_BUILD_SLOT_MIN_FREE_GB"):
+        extra_env += f"-e ACE_RS_BUILD_SLOT_MIN_FREE_GB={shlex.quote(min_free)} "
+    if os.path.isfile(slot_script):
+        prefix = (f"docker compose -f {shlex.quote(cf)} exec -T -e CI=true "
+                  f"{extra_env}-e CARGO_TARGET_DIR=/workspace/target -w {shlex.quote(cpath)} dev "
+                  f"sh /workspace/tools/dev-build-slot")
+    else:
+        prefix = (f"docker compose -f {shlex.quote(cf)} exec -T -e CI=true "
+                  f"-e CARGO_TARGET_DIR=/workspace/target -w {shlex.quote(cpath)} dev "
+                  f"flock -w {timeout} {BUILD_LOCK_PATH}")
     return cpath, prefix
 
 
@@ -853,8 +865,19 @@ def ensure_one_worktree(repo: dict, ticket: dict, slug: str | None) -> dict:
     existing = find_worktree(repo_main, name)
     if existing:
         branch = git(existing, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        head = git(existing, "rev-parse", "HEAD").strip()
+        clean = not bool(git(existing, "status", "--porcelain").strip())
         cpath, dexec = dev_exec_for(repo_main, existing)
-        return {"repo": repo["name"], "path": existing, "container_path": cpath, "branch": branch, "dev_exec": dexec, "reused": True}
+        return {
+            "repo": repo["name"],
+            "path": existing,
+            "container_path": cpath,
+            "branch": branch,
+            "head": head,
+            "clean": clean,
+            "dev_exec": dexec,
+            "reused": True,
+        }
 
     base = base_branch(repo_main)
     git(repo_main, "fetch", "--quiet", "origin", base)
@@ -871,8 +894,18 @@ def ensure_one_worktree(repo: dict, ticket: dict, slug: str | None) -> dict:
     else:
         branch = f"{ticket['prefix']}{slugify(slug or 'work')}"
         git(repo_main, "worktree", "add", *rel_flag, "-b", branch, target, f"origin/{base}")
+    head = git(target, "rev-parse", "HEAD").strip()
     cpath, dexec = dev_exec_for(repo_main, target)
-    return {"repo": repo["name"], "path": target, "container_path": cpath, "branch": branch, "dev_exec": dexec, "reused": False}
+    return {
+        "repo": repo["name"],
+        "path": target,
+        "container_path": cpath,
+        "branch": branch,
+        "head": head,
+        "clean": True,
+        "dev_exec": dexec,
+        "reused": False,
+    }
 
 
 def create_worktree(ctx: Context, ref: str, slug: str | None, repo_names: list[str]) -> dict:
@@ -1838,12 +1871,132 @@ def doctor(ctx: Context) -> dict:
     return {"ok": all(c["ok"] for c in checks), "warnings": [c["check"] for c in checks if "warning" in c], "checks": checks}
 
 
+# ---------------------------------------------------------------- model tiering
+
+MODELS_CONFIG_REL = os.path.join("local", "factory", "models.toml")
+
+DEFAULT_MODEL_TIERS: dict[str, dict[str, str | None]] = {
+    "heavy": {"model": "inherit", "reasoning_effort": None},
+    "standard": {"model": "auto-standard", "reasoning_effort": None},
+    "fast": {"model": "auto-fast", "reasoning_effort": None},
+}
+
+# Default abstract tier for each factory phase and /ace-review subagent role.
+# "inline" means the orchestrator runs the task directly without spawning a subagent.
+DEFAULT_TASK_TIERS: dict[str, str] = {
+    "implement": "heavy",
+    "rework": "heavy",
+    "review": "heavy",
+    "rebase": "standard",
+    "review_dimension": "standard",
+    "review_fixes": "heavy",
+    "verify_single": "heavy",
+    "verify_batch": "standard",
+    "backlog_triage": "fast",
+    "promote": "inline",
+}
+
+
+def models_config(repo_main: str) -> dict:
+    """Resolve abstract capability tiers (heavy/standard/fast) and per-task assignments.
+
+    Reads optional git-ignored local/factory/models.toml when present so each developer can map
+    tiers to their own harness and models; otherwise returns harness-agnostic auto defaults.
+    """
+    cfg_path = os.path.join(repo_main, MODELS_CONFIG_REL)
+    tiers = {name: dict(spec) for name, spec in DEFAULT_MODEL_TIERS.items()}
+    task_tiers = dict(DEFAULT_TASK_TIERS)
+    task_overrides: dict[str, dict[str, str | None]] = {}
+    source = "default"
+
+    if os.path.isfile(cfg_path):
+        source = MODELS_CONFIG_REL
+        try:
+            with open(cfg_path, "rb") as fp:
+                raw = tomllib.load(fp)
+        except (OSError, tomllib.TOMLDecodeError) as e:
+            raise FactoryError(f"failed to read {cfg_path}: {e}") from e
+        if not isinstance(raw, dict):
+            raise FactoryError(f"{cfg_path}: top-level document must be a TOML table")
+
+        raw_tiers = raw.get("tiers", {})
+        if not isinstance(raw_tiers, dict):
+            raise FactoryError(f"{cfg_path}: [tiers] must be a table")
+        for tier_name, spec in raw_tiers.items():
+            if tier_name not in DEFAULT_MODEL_TIERS:
+                known = ", ".join(sorted(DEFAULT_MODEL_TIERS))
+                raise FactoryError(f"{cfg_path}: unknown tier {tier_name!r} (expected one of: {known})")
+            if isinstance(spec, str):
+                tiers[tier_name] = {"model": spec, "reasoning_effort": None}
+            elif isinstance(spec, dict):
+                model = spec.get("model", tiers[tier_name]["model"])
+                effort = spec.get("reasoning_effort", tiers[tier_name]["reasoning_effort"])
+                if not isinstance(model, str) or not model.strip():
+                    raise FactoryError(f"{cfg_path}: [tiers.{tier_name}].model must be a non-empty string")
+                if effort is not None and (not isinstance(effort, str) or not effort.strip()):
+                    raise FactoryError(f"{cfg_path}: [tiers.{tier_name}].reasoning_effort must be a non-empty string")
+                tiers[tier_name] = {"model": model.strip(), "reasoning_effort": effort.strip() if effort else None}
+            else:
+                raise FactoryError(f"{cfg_path}: [tiers.{tier_name}] must be a table or model string")
+
+        raw_tasks = raw.get("tasks", {})
+        if not isinstance(raw_tasks, dict):
+            raise FactoryError(f"{cfg_path}: [tasks] must be a table")
+        for task_name, spec in raw_tasks.items():
+            if task_name not in DEFAULT_TASK_TIERS:
+                known = ", ".join(sorted(DEFAULT_TASK_TIERS))
+                raise FactoryError(f"{cfg_path}: unknown task {task_name!r} (expected one of: {known})")
+            if isinstance(spec, str):
+                if spec not in DEFAULT_MODEL_TIERS and spec != "inline":
+                    known = ", ".join([*sorted(DEFAULT_MODEL_TIERS), "inline"])
+                    raise FactoryError(f"{cfg_path}: tasks.{task_name} refers to unknown tier {spec!r} (expected one of: {known})")
+                task_tiers[task_name] = spec
+            elif isinstance(spec, dict):
+                base_tier = spec.get("tier", task_tiers[task_name])
+                if base_tier not in DEFAULT_MODEL_TIERS and base_tier != "inline":
+                    raise FactoryError(f"{cfg_path}: tasks.{task_name}.tier {base_tier!r} is unknown")
+                model = spec.get("model")
+                effort = spec.get("reasoning_effort")
+                if model is not None and (not isinstance(model, str) or not model.strip()):
+                    raise FactoryError(f"{cfg_path}: tasks.{task_name}.model must be a non-empty string")
+                if effort is not None and (not isinstance(effort, str) or not effort.strip()):
+                    raise FactoryError(f"{cfg_path}: tasks.{task_name}.reasoning_effort must be a non-empty string")
+                task_tiers[task_name] = base_tier
+                task_overrides[task_name] = {
+                    "model": model.strip() if model else None,
+                    "reasoning_effort": effort.strip() if effort else None,
+                }
+            else:
+                raise FactoryError(f"{cfg_path}: tasks.{task_name} must be a tier name or table")
+
+    tasks: dict[str, dict[str, str | None]] = {}
+    for task_name, tier_name in task_tiers.items():
+        if tier_name == "inline" and task_name not in task_overrides:
+            tasks[task_name] = {"tier": "inline", "model": None, "reasoning_effort": None}
+            continue
+        base = tiers.get(tier_name, {"model": "inherit", "reasoning_effort": None})
+        override = task_overrides.get(task_name, {})
+        tasks[task_name] = {
+            "tier": tier_name,
+            "model": override.get("model") or base["model"],
+            "reasoning_effort": override["reasoning_effort"] if override.get("reasoning_effort") is not None else base["reasoning_effort"],
+        }
+
+    return {
+        "source": source,
+        "config_path": cfg_path,
+        "tiers": tiers,
+        "tasks": tasks,
+    }
+
+
 # ---------------------------------------------------------------- main
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor")
+    sub.add_parser("models")
     sub.add_parser("labels")
     command = sub.add_parser("ready")
     command.add_argument("--max-concurrent", type=int, default=None)
@@ -1923,6 +2076,8 @@ def main() -> int:
         ctx = Context()
         if args.command == "doctor":
             result = doctor(ctx)
+        elif args.command == "models":
+            result = models_config(ctx.main)
         elif args.command == "labels":
             result = ensure_labels(ctx)
         elif args.command == "ready":

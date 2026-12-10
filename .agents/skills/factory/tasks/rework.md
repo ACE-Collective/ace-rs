@@ -16,7 +16,9 @@ off to `review`.
 4. Check `summary.json`'s `chains`. If a chain is 2 or more fixes deep (Step back), stop and consider
    removing the wrong-premise fixes rather than stacking a third fix; if the right direction needs an
    owner's decision, release to `needs-human`.
-5. Run `$F worktree TICKET --repo <name>` to get `path` and `dev_exec`.
+5. Run `$F worktree TICKET --repo <name>` to get `path`, `head`, `clean`, and `dev_exec`. Confirm
+   `clean` is true and `head` matches the PR's `head` (fast-forwarding a clean reused worktree if
+   behind `origin/<branch>`).
 6. Check `$F base-check TICKET --repo <name>`. Rebase onto `origin/<base>` only if `rebase` is true
    (overlapping files, merge conflicts, or a migration collision), because moving the merge-base
    triggers a full review round. Resolve mechanical conflicts (adjacent test or module additions,
@@ -60,5 +62,6 @@ Follow `.agents/skills/ace-review/SKILL.md` step 7 (*Fixing findings*):
    `$F comment TICKET --repo <name> --kind reply --body-file <file>`.
    The reply marker is what tells `state` and the next review that the comments are answered, so post
    it even when every response was a reply rather than a commit.
-4. Run `$F worktree-remove TICKET`, write the handoff JSON with `task: rework` and
-   `next_state: review`, and validate it with `$F handoff <file>`.
+4. Leave the clean, pushed worktree in place so the next `review` round reuses it (remove it with
+   `$F worktree-remove TICKET` only if stopping with `needs-human`). Write the handoff JSON with
+   `task: rework` and `next_state: review`, and validate it with `$F handoff <file>`.

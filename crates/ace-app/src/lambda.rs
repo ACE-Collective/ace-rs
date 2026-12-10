@@ -1249,7 +1249,9 @@ mod tests {
     /// cleanly when `submitter.stopping()` fires at the pass time limit.
     struct StatefulItemCollector {
         items: Vec<String>,
-        per_item_delay: Duration,
+        /// When set, once `cursor.next_index` reaches this count, block directly on
+        /// `submitter.stopped()` instead of racing a wall-clock sleep against `pass_limit`.
+        pause_after: Option<usize>,
     }
 
     impl Collector for StatefulItemCollector {
@@ -1261,7 +1263,21 @@ mod tests {
                     .map_err(|e| format!("{e:#}"))?
                     .unwrap_or_default();
                 while cursor.next_index < self.items.len() {
-                    if submitter.stopping() {
+                    if let Some(limit) = self.pause_after
+                        && cursor.next_index >= limit
+                    {
+                        // Wait for run_one_pass's pass_limit timer to fire rather than sleeping
+                        // per item, so fast machines never drain the whole list before pass_limit.
+                        submitter.stopped().await;
+                        submitter
+                            .save_state(&cursor)
+                            .await
+                            .map_err(|e| format!("{e:#}"))?;
+                        return Ok(Pass::More);
+                    }
+                    // Under heavy load, pass_limit can fire before item 0 finishes; finish at
+                    // least one item before yielding so partial progress is always persisted.
+                    if submitter.stopping() && cursor.next_index > 0 {
                         submitter
                             .save_state(&cursor)
                             .await
@@ -1288,14 +1304,6 @@ mod tests {
                         .save_state(&cursor)
                         .await
                         .map_err(|e| format!("{e:#}"))?;
-                    if !self.per_item_delay.is_zero() {
-                        tokio::select! {
-                            () = tokio::time::sleep(self.per_item_delay) => {}
-                            () = submitter.stopped() => {
-                                return Ok(Pass::More);
-                            }
-                        }
-                    }
                 }
                 Ok(Pass::Drained)
             })
@@ -1309,7 +1317,7 @@ mod tests {
         let env = TestEnv::new().await;
         let items: Vec<String> = (0..6).map(|i| format!("n{i}")).collect();
 
-        // Pass 1: short 120 ms pass limit with 50 ms per item -> stops mid-list and saves cursor.
+        // Pass 1: pause deterministically after 2 items until pass_limit cancels the pass.
         let submitter1 = Submitter::new(
             "feed",
             env.service.clone(),
@@ -1324,11 +1332,11 @@ mod tests {
             poll: Duration::from_secs(1),
             retry: Retry::default(),
             stop_wait: Duration::from_secs(5),
-            pass_limit: Duration::from_millis(120),
+            pass_limit: Duration::from_millis(50),
         };
         let collector1 = Arc::new(StatefulItemCollector {
             items: items.clone(),
-            per_item_delay: Duration::from_millis(50),
+            pause_after: Some(2),
         });
         let handler1 = CollectorLambdaHandler::new(
             collector1,
@@ -1378,7 +1386,7 @@ mod tests {
         };
         let collector2 = Arc::new(StatefulItemCollector {
             items: items.clone(),
-            per_item_delay: Duration::ZERO,
+            pause_after: None,
         });
         let handler2 = CollectorLambdaHandler::new(
             collector2,

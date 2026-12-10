@@ -67,6 +67,16 @@ make host-setup
 
 Run `tools/setup-macos-maxfiles --check` to inspect the current limit without making changes.
 
+### Parallel Cargo target slots
+
+By default, `/factory` and `/ace-review` serialize Cargo builds in `/workspace/target` through
+`tools/dev-build-slot` (`ACE_RS_BUILD_SLOTS=1`). On hosts with at least 35 GB free on Docker's VM
+disk (`docker run --rm alpine:3.24.2 df -h /`), set `ACE_RS_BUILD_SLOTS=2` to allow two concurrent
+worktrees to build and run `nextest` in parallel in isolated `/workspace/target/slot-0` and
+`/workspace/target/slot-1` directories backed by the shared `/sccache` volume. If free disk drops
+below `ACE_RS_BUILD_SLOT_MIN_FREE_GB` (default `35`), `tools/dev-build-slot` automatically falls
+back to the single target slot.
+
 ### Running a hunt by hand
 
 `ace hunt execute TYPE:NAME` runs one hunt of the signatures checkout once, as ace3's does, with

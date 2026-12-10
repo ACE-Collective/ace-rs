@@ -375,6 +375,25 @@ class BuildLockAndHostFdTests(unittest.TestCase):
         self.assertIsNotNone(prefix)
         self.assertIn("flock -w 1800 /workspace/target/.ace-build.lock", prefix)
 
+    def test_dev_exec_for_uses_dev_build_slot_when_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.realpath(tmp)
+            os.makedirs(os.path.join(repo, "tools"))
+            with open(os.path.join(repo, "tools", "dev-build-slot"), "w", encoding="utf-8") as fp:
+                fp.write("#!/bin/sh\n")
+            wt = os.path.join(repo, ".claude", "worktrees", "factory-99")
+            with (
+                mock.patch.object(factory, "compose_file", return_value=os.path.join(repo, "compose.yaml")),
+                mock.patch.object(factory, "has_dev_service", return_value=True),
+                mock.patch.object(factory, "dev_container_mounts", return_value=[(repo, "/workspace")]),
+                mock.patch.dict(os.environ, {"ACE_RS_BUILD_SLOTS": "2"}, clear=False),
+            ):
+                cpath, prefix = factory.dev_exec_for(repo, wt)
+        self.assertEqual(cpath, "/workspace/.claude/worktrees/factory-99")
+        self.assertIsNotNone(prefix)
+        self.assertIn("sh /workspace/tools/dev-build-slot", prefix)
+        self.assertIn("-e ACE_RS_BUILD_SLOTS=2", prefix)
+
     def test_host_fd_check_fails_when_free_fds_low(self) -> None:
         res = factory.evaluate_host_fds(maxfiles=65535, num_files=55000)
         self.assertFalse(res["ok"])
@@ -502,6 +521,88 @@ class ConcurrencyAndOverlapTests(unittest.TestCase):
         self.assertIn("--base", cmd)
         self.assertIn("origin/main", cmd)
         self.assertIn("--exec", cmd)
+
+    def test_ensure_one_worktree_reports_clean_and_head_on_reuse(self) -> None:
+        repo = {"name": "ace-rs", "path": "/tmp/ace-rs"}
+        ticket = factory.parse_ticket("88")
+
+        def fake_git(cwd: str, *args: str, check: bool = True) -> str:
+            if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return "factory/88-test\n"
+            if args == ("rev-parse", "HEAD"):
+                return "a" * 40 + "\n"
+            if args == ("status", "--porcelain"):
+                return " M crates/ace-core/src/lib.rs\n"
+            return ""
+
+        with (
+            mock.patch.object(factory, "find_worktree", return_value="/tmp/ace-rs/.claude/worktrees/factory-88"),
+            mock.patch.object(factory, "git", side_effect=fake_git),
+            mock.patch.object(factory, "dev_exec_for", return_value=("/workspace/.claude/worktrees/factory-88", "docker compose exec -T dev")),
+        ):
+            res = factory.ensure_one_worktree(repo, ticket, "test")
+        self.assertTrue(res["reused"])
+        self.assertEqual(res["head"], "a" * 40)
+        self.assertFalse(res["clean"])
+
+    def test_models_config_defaults_without_local_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            res = factory.models_config(tmp)
+        self.assertEqual(res["source"], "default")
+        self.assertEqual(res["tiers"]["heavy"]["model"], "inherit")
+        self.assertEqual(res["tiers"]["standard"]["model"], "auto-standard")
+        self.assertEqual(res["tiers"]["fast"]["model"], "auto-fast")
+        self.assertEqual(res["tasks"]["implement"]["tier"], "heavy")
+        self.assertEqual(res["tasks"]["rebase"]["tier"], "standard")
+        self.assertEqual(res["tasks"]["promote"]["tier"], "inline")
+
+    def test_models_config_reads_local_toml_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_dir = os.path.join(tmp, "local", "factory")
+            os.makedirs(cfg_dir)
+            with open(os.path.join(cfg_dir, "models.toml"), "w", encoding="utf-8") as fp:
+                fp.write(
+                    '[tiers.heavy]\n'
+                    'model = "model-a"\n'
+                    'reasoning_effort = "high"\n'
+                    '\n'
+                    '[tiers.standard]\n'
+                    'model = "model-b"\n'
+                    'reasoning_effort = "medium"\n'
+                    '\n'
+                    '[tiers.fast]\n'
+                    'model = "model-c"\n'
+                    'reasoning_effort = "low"\n'
+                    '\n'
+                    '[tasks]\n'
+                    'rebase = "heavy"\n'
+                    'verify_batch = { model = "model-custom", reasoning_effort = "low" }\n'
+                )
+            res = factory.models_config(tmp)
+        self.assertEqual(res["source"], "local/factory/models.toml")
+        self.assertEqual(res["tiers"]["standard"], {"model": "model-b", "reasoning_effort": "medium"})
+        self.assertEqual(res["tasks"]["rebase"]["tier"], "heavy")
+        self.assertEqual(res["tasks"]["rebase"]["model"], "model-a")
+        self.assertEqual(res["tasks"]["rebase"]["reasoning_effort"], "high")
+        self.assertEqual(res["tasks"]["verify_batch"]["model"], "model-custom")
+        self.assertEqual(res["tasks"]["verify_batch"]["reasoning_effort"], "low")
+        self.assertEqual(res["tasks"]["backlog_triage"]["model"], "model-c")
+
+    def test_models_config_rejects_unknown_tier_or_task(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_dir = os.path.join(tmp, "local", "factory")
+            os.makedirs(cfg_dir)
+            with open(os.path.join(cfg_dir, "models.toml"), "w", encoding="utf-8") as fp:
+                fp.write('[tiers.ultra]\nmodel = "x"\n')
+            with self.assertRaises(factory.FactoryError) as err:
+                factory.models_config(tmp)
+            self.assertIn("ultra", str(err.exception))
+
+            with open(os.path.join(cfg_dir, "models.toml"), "w", encoding="utf-8") as fp:
+                fp.write('[tasks]\nunknown_task = "fast"\n')
+            with self.assertRaises(factory.FactoryError) as err:
+                factory.models_config(tmp)
+            self.assertIn("unknown_task", str(err.exception))
 
 
 if __name__ == "__main__":
