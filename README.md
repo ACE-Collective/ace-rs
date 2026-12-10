@@ -51,6 +51,39 @@ The site's config is a small YAML overlay, [docker/site/overlay.yaml](docker/sit
 Set `ACE_RS_SITE` to use another directory. Set `ACE_RS_SIGNATURES` to a signatures checkout to
 build YARA rulesets from it.
 
+### macOS file descriptor limit
+
+macOS defaults `kern.maxfiles` to `65535`. Because Docker's virtiofs file server opens host file
+descriptors for bind-mounted workspace files, concurrent Cargo builds or `nextest` runs can
+exhaust that ceiling and fail with `Too many open files in system` (`ENFILE`).
+
+Run this once on a macOS host to raise `kern.maxfiles` and `kern.maxfilesperproc` to `524288`
+immediately and persist the setting across reboots in `/Library/LaunchDaemons/limit.maxfiles.plist`
+(prompts for `sudo`):
+
+```bash
+make host-setup
+```
+
+Run `tools/setup-macos-maxfiles --check` to inspect the current limit without making changes.
+
+### Parallel Cargo target slots
+
+`tools/dev-build-slot` dynamically scales parallel Cargo target slots (`ACE_RS_BUILD_SLOTS=auto` by
+default) based on Docker's free VM disk (`docker run --rm alpine:3.24.2 df -h /`) and `dev`'s
+container memory limit (`ACE_RS_DEV_MEM_LIMIT`, 12 GB by default = up to 2 slots; override with
+`ACE_RS_BUILD_SLOTS_MAX` or an explicit `ACE_RS_BUILD_SLOTS=1|2`).
+
+- Slot 0 is `/workspace/target` itself so switching back to 1 slot never duplicates a base target
+  directory. Additional slots live in `/workspace/target/slot-1`, `slot-2`, etc. and share `/sccache`.
+- Opening a new slot requires `ACE_RS_BUILD_SLOT_RESERVE_GB` (20 GB) + `ACE_RS_BUILD_SLOT_SIZE_GB`
+  (20 GB) free. Already-populated slots stay active down to the 20 GB reserve, and idle extra slots
+  are reclaimed automatically if free disk drops below the reserve.
+- After acquiring a slot's exclusive lock, `tools/dev-build-slot` empties that slot's `debug/` or
+  `release/` directory if it exceeds `ACE_RS_TARGET_CAP_GB` (default `20` GB, matching `Makefile`'s
+  `TARGET_CAP_GB`; set `0` to disable), so `/factory` and `/ace-review` runs cannot grow `target/`
+  without bound.
+
 ### Running a hunt by hand
 
 `ace hunt execute TYPE:NAME` runs one hunt of the signatures checkout once, as ace3's does, with

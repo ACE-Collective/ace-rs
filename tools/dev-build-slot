@@ -1,0 +1,225 @@
+#!/bin/sh
+# Acquire a Cargo target slot inside the dev container so concurrent builds
+# dynamically scale parallel target slots to available Docker disk space and
+# container memory, while sharing /sccache across all slots.
+#
+# Slot 0 is always $TARGET_ROOT itself (locked by .ace-build.lock) so falling
+# back from multi-slot to single-slot never duplicates a second base target dir.
+# Additional slots live in $TARGET_ROOT/slot-1, slot-2, ... (locked by
+# .ace-build-slot-N.lock).
+#
+# Usage:
+#   tools/dev-build-slot <command> [args...]
+#   tools/dev-build-slot --describe
+#
+# Environment:
+#   ACE_RS_BUILD_SLOTS             "auto" (default) or an explicit integer >= 1.
+#   ACE_RS_BUILD_SLOTS_MAX         Max slots for "auto" (default: cgroup RAM / 6 GB,
+#                                  clamped to 1..4, fallback 2).
+#   ACE_RS_BUILD_SLOT_RESERVE_GB   Free GB reserved for Postgres/Docker (default: 20).
+#   ACE_RS_BUILD_SLOT_SIZE_GB      Estimated GB required to open a new slot (default: 20).
+#   ACE_RS_TARGET_CAP_GB           Max GB per profile (debug/release) inside a slot before
+#                                  emptying it while holding its lock (default: 20; 0 disables).
+#   ACE_RS_BUILD_LOCK_TIMEOUT      Seconds to wait for a busy lock (default: 1800).
+#   ACE_RS_TARGET_ROOT             Base target directory (default: /workspace/target).
+set -eu
+
+DESCRIBE=0
+if [ "${1:-}" = "--describe" ]; then
+    DESCRIBE=1
+elif [ "$#" -eq 0 ]; then
+    echo "usage: dev-build-slot [--describe | <command> [args...]]" >&2
+    exit 2
+fi
+
+MODE="${ACE_RS_BUILD_SLOTS:-auto}"
+RESERVE_GB="${ACE_RS_BUILD_SLOT_RESERVE_GB:-20}"
+SIZE_GB="${ACE_RS_BUILD_SLOT_SIZE_GB:-20}"
+TARGET_CAP_GB="${ACE_RS_TARGET_CAP_GB:-20}"
+TIMEOUT="${ACE_RS_BUILD_LOCK_TIMEOUT:-1800}"
+TARGET_ROOT="${ACE_RS_TARGET_ROOT:-/workspace/target}"
+
+case "$RESERVE_GB" in ''|*[!0-9]*) RESERVE_GB=20 ;; esac
+case "$SIZE_GB" in ''|*[!0-9]*) SIZE_GB=20 ;; esac
+case "$TARGET_CAP_GB" in ''|*[!0-9]*) TARGET_CAP_GB=20 ;; esac
+case "$TIMEOUT" in ''|*[!0-9]*) TIMEOUT=1800 ;; esac
+
+mkdir -p "$TARGET_ROOT"
+
+read_free_gb() {
+    val="$(df -Pm "$TARGET_ROOT" 2>/dev/null | awk 'NR==2 { print int($4 / 1024) }')"
+    case "$val" in ''|*[!0-9]*) val=0 ;; esac
+    printf '%s\n' "$val"
+}
+
+detect_mem_cap() {
+    if [ -n "${ACE_RS_BUILD_SLOTS_MAX:-}" ]; then
+        case "$ACE_RS_BUILD_SLOTS_MAX" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ "$ACE_RS_BUILD_SLOTS_MAX" -ge 1 ]; then
+                    printf '%s\n' "$ACE_RS_BUILD_SLOTS_MAX"
+                    return
+                fi
+                ;;
+        esac
+    fi
+    raw_bytes=""
+    if [ -r /sys/fs/cgroup/memory.max ]; then
+        raw_bytes="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || true)"
+    elif [ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then
+        raw_bytes="$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || true)"
+    fi
+    case "$raw_bytes" in
+        ''|'max'|*[!0-9]*)
+            printf '2\n'
+            return
+            ;;
+    esac
+    # Ignore effectively unlimited cgroup v1 sentinels (> 1 TiB).
+    mem_gb=$(( raw_bytes / 1073741824 ))
+    if [ "$mem_gb" -le 0 ] || [ "$mem_gb" -gt 1024 ]; then
+        printf '2\n'
+        return
+    fi
+    cap=$(( mem_gb / 6 ))
+    if [ "$cap" -lt 1 ]; then cap=1; fi
+    if [ "$cap" -gt 4 ]; then cap=4; fi
+    printf '%s\n' "$cap"
+}
+
+slot_dir() {
+    if [ "$1" -eq 0 ]; then
+        printf '%s\n' "$TARGET_ROOT"
+    else
+        printf '%s/slot-%s\n' "$TARGET_ROOT" "$1"
+    fi
+}
+
+slot_lock() {
+    if [ "$1" -eq 0 ]; then
+        printf '%s/.ace-build.lock\n' "$TARGET_ROOT"
+    else
+        printf '%s/.ace-build-slot-%s.lock\n' "$TARGET_ROOT" "$1"
+    fi
+}
+
+enforce_target_cap() {
+    [ "$TARGET_CAP_GB" -gt 0 ] || return 0
+    cap_mb=$(( TARGET_CAP_GB * 1024 ))
+    for sub in debug release; do
+        prof="$1/$sub"
+        [ -d "$prof" ] || continue
+        used_mb="$(du -sm "$prof" 2>/dev/null | cut -f1)"
+        case "$used_mb" in ''|*[!0-9]*) used_mb=0 ;; esac
+        if [ "$used_mb" -gt "$cap_mb" ]; then
+            echo "dev-build-slot: $prof holds $(( used_mb / 1024 )) GB (> ${TARGET_CAP_GB} GB cap); emptying it" >&2
+            rm -rf "$prof"
+        fi
+    done
+}
+
+reclaim_idle_slots() {
+    command -v flock >/dev/null 2>&1 || return 0
+    for d in "$TARGET_ROOT"/slot-[0-9]*; do
+        [ -d "$d" ] || continue
+        idx="${d##*/slot-}"
+        case "$idx" in ''|0|*[!0-9]*) continue ;; esac
+        lock="$(slot_lock "$idx")"
+        if ( exec 9>"$lock" && flock -n 9 && rm -rf "$d" ); then
+            echo "dev-build-slot: reclaimed idle slot-$idx (${free_gb} GB free < ${RESERVE_GB} GB reserve)" >&2
+        fi
+    done
+}
+
+free_gb="$(read_free_gb)"
+if [ "$DESCRIBE" -eq 0 ] && [ "$free_gb" -lt "$RESERVE_GB" ]; then
+    reclaim_idle_slots
+    free_gb="$(read_free_gb)"
+fi
+
+MEM_CAP="$(detect_mem_cap)"
+
+# Determine upper bound requested by ACE_RS_BUILD_SLOTS.
+case "$MODE" in
+    auto|AUTO)
+        LIMIT="$MEM_CAP"
+        ;;
+    *[!0-9]*|'')
+        MODE="auto"
+        LIMIT="$MEM_CAP"
+        ;;
+    *)
+        if [ "$MODE" -lt 1 ]; then
+            LIMIT=1
+        else
+            LIMIT="$MODE"
+        fi
+        ;;
+esac
+
+# Slot 0 ($TARGET_ROOT) is always allowed. Additional slots are enabled up to LIMIT:
+# - An existing slot-i directory can be reused whenever free_gb >= RESERVE_GB.
+# - A new slot-i directory requires an additional SIZE_GB of free headroom.
+EFFECTIVE_SLOTS=1
+if [ "$LIMIT" -gt 1 ] && [ "$free_gb" -ge "$RESERVE_GB" ]; then
+    headroom=$(( free_gb - RESERVE_GB ))
+    i=1
+    while [ "$i" -lt "$LIMIT" ]; do
+        dir="$(slot_dir "$i")"
+        if [ -d "$dir" ]; then
+            EFFECTIVE_SLOTS=$(( i + 1 ))
+        elif [ "$headroom" -ge "$SIZE_GB" ]; then
+            EFFECTIVE_SLOTS=$(( i + 1 ))
+            headroom=$(( headroom - SIZE_GB ))
+        else
+            break
+        fi
+        i=$(( i + 1 ))
+    done
+fi
+
+if [ "$DESCRIBE" -eq 1 ]; then
+    printf 'slots=%s mode=%s max=%s free_gb=%s reserve_gb=%s slot_size_gb=%s target_cap_gb=%s\n' \
+        "$EFFECTIVE_SLOTS" "$MODE" "$LIMIT" "$free_gb" "$RESERVE_GB" "$SIZE_GB" "$TARGET_CAP_GB"
+    exit 0
+fi
+
+if ! command -v flock >/dev/null 2>&1; then
+    echo "dev-build-slot: flock not found; running without build lock" >&2
+    export CARGO_TARGET_DIR="$TARGET_ROOT"
+    exec "$@"
+fi
+
+# Probe every enabled slot non-blocking first so a free slot starts immediately.
+i=0
+while [ "$i" -lt "$EFFECTIVE_SLOTS" ]; do
+    lock="$(slot_lock "$i")"
+    exec 9>"$lock"
+    if flock -n 9; then
+        dir="$(slot_dir "$i")"
+        mkdir -p "$dir"
+        enforce_target_cap "$dir"
+        export CARGO_TARGET_DIR="$dir"
+        export ACE_RS_BUILD_SLOT_LOCKED=1
+        exec "$@"
+    fi
+    exec 9>&-
+    i=$(( i + 1 ))
+done
+
+# All enabled slots are busy; wait bounded on one slot selected by PID.
+chosen=$(( $$ % EFFECTIVE_SLOTS ))
+lock="$(slot_lock "$chosen")"
+echo "dev-build-slot: all $EFFECTIVE_SLOTS slot(s) busy; waiting up to ${TIMEOUT}s for slot-$chosen" >&2
+exec 9>"$lock"
+if ! flock -w "$TIMEOUT" 9; then
+    echo "dev-build-slot: slot-$chosen busy for >${TIMEOUT}s" >&2
+    exit 124
+fi
+dir="$(slot_dir "$chosen")"
+mkdir -p "$dir"
+enforce_target_cap "$dir"
+export CARGO_TARGET_DIR="$dir"
+export ACE_RS_BUILD_SLOT_LOCKED=1
+exec "$@"

@@ -34,9 +34,11 @@ $F worktree TICKET --repo <name>
 
 It returns `worktrees.<name>.path`, `container_path`, `branch`, and `dev_exec`. Do all edits inside
 `path`, and run all Cargo/sqlx/nextest commands through `dev_exec` (which runs in that repo's `dev`
-container at `container_path` with `CARGO_TARGET_DIR=/workspace/target`).
+container at `container_path` with `CARGO_TARGET_DIR=/workspace/target` under a bounded `flock` on
+`/workspace/target/.ace-build.lock`).
 
-Never edit the main checkout. Never run two heavy Cargo builds at once.
+Never edit the main checkout. Let `dev_exec`'s build lock serialize concurrent runs: do not poll
+`ps` or `sysctl`, and do not throttle builds with `CARGO_BUILD_JOBS=1`.
 
 ## 4. Build test-first
 
@@ -84,17 +86,21 @@ image tests.
 2. Run `$F base-check TICKET --repo <name>`. If `rebase` is true (`origin/<base>` moved on
    overlapping files, merge conflicts, or migrations while you worked), run
    `git rebase origin/<base>`, resolve mechanical conflicts (or abort and release to `needs-human`
-   on a semantic clash), and re-run the affected step 5 checks before pushing.
-3. `$F push TICKET --repo <name>` (for ace-rs, this checks branch name, commit messages, and diff
+   on a semantic clash), and re-run any affected checks.
+3. Run `$F verify TICKET --repo <name>` on the final committed tree before pushing. It runs
+   `/ace-review`'s generated `checks.sh` under the build lock and caches the passing `checks.txt`
+   keyed by `(tree, merge_base, scope)` so Round 1 review reuses it without rebuilding the same
+   commit.
+4. `$F push TICKET --repo <name>` (for ace-rs, this checks branch name, commit messages, and diff
    against every site workspace's denylist before pushing).
-4. Write the PR description to a scratch file following the `pr-description` skill and `unslop`:
+5. Write the PR description to a scratch file following the `pr-description` skill and `unslop`:
    opening summary (`Fixes #N` for a GitHub ticket), *Site operators* when the change needs anything
    from a site on upgrade, *Merge danger* (one-way or two-way door and blast radius), what changed,
    *Testing* (commands, counts, red/green runs, what was not run), and *Follow-ups*. One body per
    repo. A site workspace's body may link the ace-rs PR; an ace-rs body never names a site workspace.
-5. `$F pr-create TICKET --repo <name> --title <title> --body-file <file>` for each repo (ace-rs
+6. `$F pr-create TICKET --repo <name> --title <title> --body-file <file>` for each repo (ace-rs
    first if both).
-6. Label each PR: `$F pr-labels TICKET --repo <name>` prints the repo's labels, then `--add <label>`
+7. Label each PR: `$F pr-labels TICKET --repo <name>` prints the repo's labels, then `--add <label>`
    once per label. Give it the kind (`bug`, `enhancement`, `refactoring`, `documentation`), each area
    (`logging`, `performance`, `tests`, `GUI`, `security`, `DevEx`), and `breaking change` when it
    removes or renames an overlay key, API field, CLI option, or Terraform variable. Every PR gets
@@ -103,7 +109,9 @@ image tests.
    repo has. `design flaw` labels the issue describing a flaw, not the PR fixing one, and `factory:*`
    labels belong on the ticket, not the PR.
 
-## 7. Clean up and hand off
+## 7. Hand off
 
-Run `$F worktree-remove TICKET`, write the handoff JSON with `task: implement` and
-`next_state: review`, and validate it with `$F handoff <file>`.
+Leave the clean, pushed worktree in place so `review` reuses it without recreating the checkout
+(remove it with `$F worktree-remove TICKET` only if stopping with `needs-info` or `needs-human`).
+Write the handoff JSON with `task: implement` and `next_state: review`, and validate it with
+`$F handoff <file>`.

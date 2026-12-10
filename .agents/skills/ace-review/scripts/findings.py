@@ -629,6 +629,16 @@ def finish(bundle: str) -> dict:
     }
     dump(os.path.join(bundle, "verified.json"), verified)
     dump(os.path.join(bundle, "summary.json"), summary)
+    # Record any newly passing checks.txt into verified-checks/ so future rounds on the same tree reuse it.
+    if not target.get("checks_reused"):
+        try:
+            here = os.path.dirname(os.path.abspath(__file__))
+            if here not in sys.path:
+                sys.path.insert(0, here)
+            import prepare as _prepare
+            _prepare.record_bundle_checks(bundle)
+        except OSError as e:
+            print(f"warning: could not record verified checks for {bundle}: {e}", file=sys.stderr)
     return summary
 
 

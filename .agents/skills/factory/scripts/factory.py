@@ -5,11 +5,13 @@ Runs on the host with python3 (standard library only), where gh, az and docker a
 Every command prints JSON and exits 0 on success, 1 on refusal or error.
 
     factory.py doctor                               check tools, containers, site workspaces, denylists, labels
+    factory.py models                               resolve harness-agnostic model tiers and per-task assignments
     factory.py labels                               create the factory:* labels in ace-rs if missing
-    factory.py ready                                list open tickets labeled factory:ready
+    factory.py ready [--max-concurrent N]           list open tickets labeled factory:ready with active slots and crate overlaps
     factory.py ticket TICKET                        read one ticket (N for GitHub, ado:N for Azure DevOps)
     factory.py state TICKET                         what to run next for TICKET, from live tracker state
-    factory.py claim TICKET                         move TICKET to factory:in-progress and assign to me
+    factory.py claim TICKET [--max-concurrent N] [--force]
+                                                    move TICKET to factory:in-progress and assign to me (enforces concurrency cap)
     factory.py release TICKET --to STATE [--body-file F] [--repo NAME]
                                                     move TICKET to needs-info, needs-human or ready
     factory.py worktree TICKET [--slug S] [--repo NAME ...] [--internal NAME ...]
@@ -17,6 +19,8 @@ Every command prints JSON and exits 0 on success, 1 on refusal or error.
     factory.py worktree-remove TICKET               remove TICKET's worktree(s) if clean and pushed
     factory.py base-check TICKET [--repo NAME]      whether the base branch moved under the patch
     factory.py checks TICKET --repo NAME            run a site workspace's configured checks in its dev container
+    factory.py verify TICKET [--repo NAME] [--no-cache]
+                                                    run /ace-review's checks.sh under the build lock and cache the passing result for review reuse
     factory.py push TICKET [--repo NAME]            check public text (for ace-rs) and force-with-lease push
     factory.py pr-create TICKET --title T --body-file F [--repo NAME]
                                                     open a draft PR (public-text checked for ace-rs)
@@ -65,6 +69,13 @@ CORE = "ace-rs"
 CONFIG = os.path.join(".factory", "config.toml")
 TIMEOUT = 120
 CHECK_TIMEOUT = 1800
+BUILD_LOCK_PATH = "/workspace/target/.ace-build.lock"
+BUILD_LOCK_TIMEOUT = 1800
+DEFAULT_MAX_CONCURRENT = 3
+HOST_FD_MIN_FREE = 15000
+HOST_FD_RECOMMENDED_MAX = 262144
+CRATE_RE = re.compile(r"\b(ace(?:-[a-z0-9]+)+)\b")
+NON_CRATE_NAMES = frozenset({"ace-rs", "ace-review", "ace-ai"})
 MAX_ROUNDS = 4
 MAX_REBASES = 3
 ADO_API = "7.1"
@@ -311,8 +322,82 @@ def in_container(host_path: str, mounts: list[tuple[str, str]]) -> str | None:
     return best[1] if best else None
 
 
+def build_lock_timeout() -> int:
+    raw = os.environ.get("ACE_RS_BUILD_LOCK_TIMEOUT")
+    if not raw:
+        return BUILD_LOCK_TIMEOUT
+    try:
+        value = int(raw)
+    except ValueError as e:
+        raise FactoryError(f"ACE_RS_BUILD_LOCK_TIMEOUT must be a positive integer, got {raw!r}") from e
+    if value <= 0:
+        raise FactoryError(f"ACE_RS_BUILD_LOCK_TIMEOUT must be positive, got {value}")
+    return value
+
+
+def parse_slot_description(text: str) -> dict:
+    """Parse key=value tokens from `tools/dev-build-slot --describe`."""
+    out: dict = {}
+    for tok in text.strip().split():
+        if "=" not in tok:
+            continue
+        k, v = tok.split("=", 1)
+        out[k] = int(v) if v.isdigit() else v
+    return out
+
+
+def detect_build_slots(repo_main: str) -> dict:
+    """Query tools/dev-build-slot --describe inside dev to get live dynamic slot capacity."""
+    slot_script = os.path.join(repo_main, "tools", "dev-build-slot")
+    if not (os.path.isfile(slot_script) and has_dev_service(repo_main)):
+        return {"slots": 1, "source": "default"}
+    cmd = ["docker", "compose", "exec", "-T"]
+    for var in ("ACE_RS_BUILD_SLOTS", "ACE_RS_BUILD_SLOTS_MAX",
+                "ACE_RS_BUILD_SLOT_RESERVE_GB", "ACE_RS_BUILD_SLOT_SIZE_GB",
+                "ACE_RS_TARGET_CAP_GB"):
+        if val := os.environ.get(var):
+            cmd.extend(["-e", f"{var}={val}"])
+    cmd.extend(["dev", "sh", "/workspace/tools/dev-build-slot", "--describe"])
+    try:
+        res = subprocess.run(cmd, cwd=repo_main, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"slots": 1, "source": "default"}
+    if res.returncode != 0:
+        return {"slots": 1, "source": "default"}
+    parsed = parse_slot_description(res.stdout)
+    slots = parsed.get("slots")
+    if not isinstance(slots, int) or slots < 1:
+        return {"slots": 1, "source": "default"}
+    return {**parsed, "slots": slots, "source": "dev-build-slot"}
+
+
+def max_concurrent_runs(override: int | None = None, repo_main: str | None = None) -> int:
+    if override is not None:
+        if override <= 0:
+            raise FactoryError(f"--max-concurrent must be positive, got {override}")
+        return override
+    raw = os.environ.get("ACE_RS_FACTORY_MAX_CONCURRENT")
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError as e:
+            raise FactoryError(f"ACE_RS_FACTORY_MAX_CONCURRENT must be a positive integer, got {raw!r}") from e
+        if value <= 0:
+            raise FactoryError(f"ACE_RS_FACTORY_MAX_CONCURRENT must be positive, got {value}")
+        return value
+    if repo_main:
+        slots = detect_build_slots(repo_main).get("slots", 1)
+        return max(DEFAULT_MAX_CONCURRENT, int(slots) + 2)
+    return DEFAULT_MAX_CONCURRENT
+
+
 def dev_exec_for(repo_main: str, worktree_path: str) -> tuple[str | None, str | None]:
-    """Return (container_path, dev_exec_prefix) for running commands in worktree_path via repo_main's dev container."""
+    """Return (container_path, dev_exec_prefix) for running commands in worktree_path via repo_main's dev container.
+
+    Wraps commands with a bounded flock on /workspace/target/.ace-build.lock so concurrent
+    worktrees sharing the dev container serialize Cargo builds cleanly without polling or
+    overwriting each other's target artifacts mid-command.
+    """
     cf = compose_file(repo_main)
     if not cf or not has_dev_service(repo_main):
         return None, None
@@ -327,8 +412,22 @@ def dev_exec_for(repo_main: str, worktree_path: str) -> tuple[str | None, str | 
             cpath = f"/workspace/{rel}"
     if not cpath:
         return None, None
-    prefix = (f"docker compose -f {shlex.quote(cf)} exec -T -e CI=true "
-              f"-e CARGO_TARGET_DIR=/workspace/target -w {shlex.quote(cpath)} dev")
+    timeout = build_lock_timeout()
+    slot_script = os.path.join(repo_main, "tools", "dev-build-slot")
+    extra_env = f"-e ACE_RS_BUILD_LOCK_TIMEOUT={timeout} "
+    for var in ("ACE_RS_BUILD_SLOTS", "ACE_RS_BUILD_SLOTS_MAX",
+                "ACE_RS_BUILD_SLOT_RESERVE_GB", "ACE_RS_BUILD_SLOT_SIZE_GB",
+                "ACE_RS_TARGET_CAP_GB"):
+        if val := os.environ.get(var):
+            extra_env += f"-e {var}={shlex.quote(val)} "
+    if os.path.isfile(slot_script):
+        prefix = (f"docker compose -f {shlex.quote(cf)} exec -T -e CI=true "
+                  f"{extra_env}-e CARGO_TARGET_DIR=/workspace/target -w {shlex.quote(cpath)} dev "
+                  f"sh /workspace/tools/dev-build-slot")
+    else:
+        prefix = (f"docker compose -f {shlex.quote(cf)} exec -T -e CI=true "
+                  f"-e CARGO_TARGET_DIR=/workspace/target -w {shlex.quote(cpath)} dev "
+                  f"flock -w {timeout} {BUILD_LOCK_PATH}")
     return cpath, prefix
 
 
@@ -806,8 +905,19 @@ def ensure_one_worktree(repo: dict, ticket: dict, slug: str | None) -> dict:
     existing = find_worktree(repo_main, name)
     if existing:
         branch = git(existing, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        head = git(existing, "rev-parse", "HEAD").strip()
+        clean = not bool(git(existing, "status", "--porcelain").strip())
         cpath, dexec = dev_exec_for(repo_main, existing)
-        return {"repo": repo["name"], "path": existing, "container_path": cpath, "branch": branch, "dev_exec": dexec, "reused": True}
+        return {
+            "repo": repo["name"],
+            "path": existing,
+            "container_path": cpath,
+            "branch": branch,
+            "head": head,
+            "clean": clean,
+            "dev_exec": dexec,
+            "reused": True,
+        }
 
     base = base_branch(repo_main)
     git(repo_main, "fetch", "--quiet", "origin", base)
@@ -824,8 +934,18 @@ def ensure_one_worktree(repo: dict, ticket: dict, slug: str | None) -> dict:
     else:
         branch = f"{ticket['prefix']}{slugify(slug or 'work')}"
         git(repo_main, "worktree", "add", *rel_flag, "-b", branch, target, f"origin/{base}")
+    head = git(target, "rev-parse", "HEAD").strip()
     cpath, dexec = dev_exec_for(repo_main, target)
-    return {"repo": repo["name"], "path": target, "container_path": cpath, "branch": branch, "dev_exec": dexec, "reused": False}
+    return {
+        "repo": repo["name"],
+        "path": target,
+        "container_path": cpath,
+        "branch": branch,
+        "head": head,
+        "clean": True,
+        "dev_exec": dexec,
+        "reused": False,
+    }
 
 
 def create_worktree(ctx: Context, ref: str, slug: str | None, repo_names: list[str]) -> dict:
@@ -987,6 +1107,35 @@ def run_checks(ctx: Context, ref: str, repo_name: str) -> dict:
         except subprocess.TimeoutExpired:
             results.append({**check, "exit": None, "output": f"timed out after {CHECK_TIMEOUT}s"})
     return {"ok": all(r.get("exit", 0) == 0 for r in results), "checks": results}
+
+
+def verify_worktree(ctx: Context, ref: str, repo_name: str = CORE, no_cache: bool = False) -> dict:
+    """Run prepare.py --verify on TICKET's worktree so a clean /ace-review round can reuse the passing checks."""
+    repo = ctx.repos.get(repo_name)
+    if not repo:
+        raise FactoryError(f"unknown repo {repo_name!r}")
+    ticket = parse_ticket(ref)
+    wt = find_worktree(repo["path"], worktree_name(ticket, repo_name))
+    if not wt:
+        raise FactoryError(f"{ref} has no {repo_name} worktree")
+    _, dexec = dev_exec_for(repo["path"], wt)
+    if not dexec:
+        raise FactoryError(f"{repo_name} has no running dev container with {wt} mounted")
+    base = base_branch(repo["path"])
+    git(wt, "fetch", "--quiet", "origin", base)
+    prepare_py = os.path.join(REVIEW_SCRIPTS, "prepare.py")
+    cmd = [sys.executable, prepare_py, "--verify", "--repo", wt, "--base", f"origin/{base}", "--exec", dexec]
+    if no_cache:
+        cmd.append("--no-cache")
+    try:
+        proc = subprocess.run(cmd, cwd=ctx.main, capture_output=True, text=True, errors="replace", timeout=CHECK_TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        raise FactoryError(f"verify timed out after {CHECK_TIMEOUT}s") from e
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as e:
+        raise FactoryError(f"prepare.py --verify exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-500:]}") from e
+    return {"repo": repo_name, **data}
 
 
 def push(ctx: Context, ref: str, repo_name: str) -> dict:
@@ -1168,12 +1317,113 @@ def set_labels(ctx: Context, ref: str, add: set[str], remove: set[str], assign: 
         ado_set_tags(repo, ticket["id"], add, remove, assign=ado_me(repo) if assign else None, unassign=unassign)
 
 
-def claim(ctx: Context, ref: str) -> dict:
+def extract_crates(text: str | None) -> set[str]:
+    """Extract ace-* crate names mentioned in a ticket title/body or changed file path."""
+    if not text:
+        return set()
+    found = {m.group(1) for m in CRATE_RE.finditer(text.lower()) if m.group(1) not in NON_CRATE_NAMES}
+    for m in re.finditer(r"\bcrates/([a-z0-9][a-z0-9_-]*)/", text.lower()):
+        found.add(m.group(1))
+    return found
+
+
+def crate_overlaps(crates: set[str], active: list[dict], exclude_ref: str | None = None) -> list[dict]:
+    if not crates:
+        return []
+    overlaps = []
+    for item in active:
+        if exclude_ref and item.get("ticket") == exclude_ref:
+            continue
+        shared = sorted(crates & set(item.get("crates", [])))
+        if shared:
+            overlaps.append({"ticket": item["ticket"], "crates": shared})
+    return overlaps
+
+
+def in_progress_tickets(ctx: Context) -> list[dict]:
+    """Open tickets labeled factory:in-progress across GitHub and configured ADO projects, with touched crates."""
+    issues = json.loads(gh(ctx.main, "issue", "list", "--repo", ctx.slug, "--label", IN_PROGRESS, "--state", "open",
+                           "--json", "number,title,body,assignees,url", "--limit", "100") or "[]")
+    pr_crates: dict[str, set[str]] = {}
+    try:
+        prs = json.loads(gh(ctx.main, "pr", "list", "--repo", ctx.slug, "--state", "open", "--search", "head:factory/",
+                            "--json", "headRefName,files", "--limit", "50") or "[]")
+        for pr in prs:
+            m = re.match(r"^factory/(\d+)-", pr.get("headRefName", ""))
+            if not m:
+                continue
+            ref = m.group(1)
+            for f in pr.get("files") or []:
+                path = f.get("path", "") if isinstance(f, dict) else str(f)
+                pr_crates.setdefault(ref, set()).update(extract_crates(path))
+    except FactoryError:
+        pass
+
+    active = []
+    for i in issues:
+        ref = str(i["number"])
+        crates = extract_crates(f"{i.get('title', '')}\n{i.get('body', '')}") | pr_crates.get(ref, set())
+        active.append({
+            "ticket": ref,
+            "title": i["title"],
+            "url": i["url"],
+            "assignees": [a["login"] for a in i.get("assignees") or []],
+            "crates": sorted(crates),
+        })
+
+    seen_projects: set[tuple[str, str]] = set()
+    for repo in ctx.repos.values():
+        if repo["host"] != "azure-devops":
+            continue
+        ado = repo["config"]["azure_devops"]
+        key = (ado["organization"], ado["project"])
+        if key in seen_projects:
+            continue
+        seen_projects.add(key)
+        wiql = (f"SELECT [System.Id], [System.Title] FROM workitems WHERE [System.TeamProject] = '{ado['project']}' "
+                f"AND [System.Tags] CONTAINS '{IN_PROGRESS}' AND [System.State] NOT IN ({', '.join(repr(s) for s in ADO_CLOSED_STATES)})")
+        for item in az("boards", "query", *ado_args(repo), "--project", ado["project"], "--wiql", wiql) or []:
+            title = item.get("fields", {}).get("System.Title", "")
+            active.append({
+                "ticket": f"ado:{item['id']}",
+                "title": title,
+                "url": "",
+                "assignees": [],
+                "crates": sorted(extract_crates(title)),
+            })
+    return active
+
+
+def claim(ctx: Context, ref: str, max_concurrent: int | None = None, force: bool = False) -> dict:
     state = ctx.state(ref)
     if state["next"] in ("blocked", "not-ready", "done", "needs-info", "needs-human"):
         raise FactoryError(f"cannot claim {ref}: {state['why']}")
+    cap = max_concurrent_runs(max_concurrent, repo_main=ctx.main)
+    ticket_ref = parse_ticket(ref)["ref"]
+    active = in_progress_tickets(ctx)
+    already_in_progress = IN_PROGRESS in (state.get("labels") or []) or any(a["ticket"] == ticket_ref for a in active)
+    other_active = [a for a in active if a["ticket"] != ticket_ref]
+    if not already_in_progress and not force and len(other_active) >= cap:
+        names = ", ".join(f"#{a['ticket']}" if a["ticket"].isdigit() else a["ticket"] for a in other_active)
+        raise FactoryError(
+            f"cannot claim {ref}: concurrency cap reached ({len(other_active)}/{cap} in progress: {names}); "
+            f"wait for an active run to finish or pass --force"
+        )
+    try:
+        ticket_data = ctx.read(ref)
+        crates = extract_crates(f"{ticket_data.get('title', '')}\n{ticket_data.get('body', '')}")
+    except FactoryError:
+        crates = set()
+    overlaps = crate_overlaps(crates, other_active)
     set_labels(ctx, ref, add={IN_PROGRESS}, remove={READY, NEEDS_INFO}, assign=True)
-    return {"claimed": ref, "by": state["me"], "next": state["next"]}
+    return {
+        "claimed": ref,
+        "by": state["me"],
+        "next": state["next"],
+        "active_count": len(other_active) + 1,
+        "max_concurrent": cap,
+        "overlap_warnings": overlaps,
+    }
 
 
 def release(ctx: Context, ref: str, to: str, body: str | None, repo_name: str | None = None) -> dict:
@@ -1204,11 +1454,22 @@ def ensure_labels(ctx: Context) -> dict:
     return {"created": made, "existing": sorted(set(LABELS) & existing)}
 
 
-def ready(ctx: Context) -> dict:
+def ready(ctx: Context, max_concurrent: int | None = None) -> dict:
+    cap = max_concurrent_runs(max_concurrent, repo_main=ctx.main)
+    active = in_progress_tickets(ctx)
     issues = json.loads(gh(ctx.main, "issue", "list", "--repo", ctx.slug, "--label", READY, "--state", "open",
-                           "--json", "number,title,labels,assignees,url", "--limit", "100"))
-    tickets = [{"ticket": str(i["number"]), "title": i["title"], "url": i["url"],
-                "assignees": [a["login"] for a in i["assignees"]]} for i in issues]
+                           "--json", "number,title,body,labels,assignees,url", "--limit", "100"))
+    tickets = []
+    for i in issues:
+        crates = extract_crates(f"{i.get('title', '')}\n{i.get('body', '')}")
+        tickets.append({
+            "ticket": str(i["number"]),
+            "title": i["title"],
+            "url": i["url"],
+            "assignees": [a["login"] for a in i["assignees"]],
+            "crates": sorted(crates),
+            "overlaps_in_progress": crate_overlaps(crates, active),
+        })
     seen_projects: set[tuple[str, str]] = set()
     for repo in ctx.repos.values():
         if repo["host"] != "azure-devops":
@@ -1221,8 +1482,23 @@ def ready(ctx: Context) -> dict:
         wiql = (f"SELECT [System.Id], [System.Title] FROM workitems WHERE [System.TeamProject] = '{ado['project']}' "
                 f"AND [System.Tags] CONTAINS '{READY}' AND [System.State] NOT IN ({', '.join(repr(s) for s in ADO_CLOSED_STATES)})")
         for item in az("boards", "query", *ado_args(repo), "--project", ado["project"], "--wiql", wiql) or []:
-            tickets.append({"ticket": f"ado:{item['id']}", "title": item.get("fields", {}).get("System.Title", ""), "url": "", "assignees": []})
-    return {"ready": tickets}
+            title = item.get("fields", {}).get("System.Title", "")
+            crates = extract_crates(title)
+            tickets.append({
+                "ticket": f"ado:{item['id']}",
+                "title": title,
+                "url": "",
+                "assignees": [],
+                "crates": sorted(crates),
+                "overlaps_in_progress": crate_overlaps(crates, active),
+            })
+    return {
+        "ready": tickets,
+        "in_progress": active,
+        "active_count": len(active),
+        "max_concurrent": cap,
+        "slots_available": max(0, cap - len(active)),
+    }
 
 
 # ---------------------------------------------------------------- retro and issues
@@ -1493,6 +1769,39 @@ def check_handoff(ctx: Context, path: str) -> dict:
 
 # ---------------------------------------------------------------- doctor
 
+def evaluate_host_fds(maxfiles: int, num_files: int) -> dict:
+    """Judge macOS host file-descriptor headroom for concurrent Docker bind-mount builds."""
+    free = maxfiles - num_files
+    detail = f"{num_files}/{maxfiles} open ({free} free)"
+    fix = "make host-setup (or tools/setup-macos-maxfiles)"
+    if free < HOST_FD_MIN_FREE:
+        return {"ok": False, "detail": f"{detail}; below {HOST_FD_MIN_FREE} free-FD floor (risk of ENFILE)", "fix": fix}
+    if maxfiles < HOST_FD_RECOMMENDED_MAX:
+        return {
+            "ok": True,
+            "detail": detail,
+            "warning": f"kern.maxfiles={maxfiles} is below {HOST_FD_RECOMMENDED_MAX}; concurrent Docker builds may hit ENFILE. Raise with: {fix}",
+        }
+    return {"ok": True, "detail": detail}
+
+
+def read_darwin_fds() -> tuple[int, int] | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        maxfiles = int(run(["sysctl", "-n", "kern.maxfiles"], check=False).strip())
+        num_files = int(run(["sysctl", "-n", "kern.num_files"], check=False).strip())
+        return maxfiles, num_files
+    except (ValueError, FactoryError):
+        return None
+
+
+def dev_has_flock(repo_path: str) -> bool:
+    result = subprocess.run(["docker", "compose", "exec", "-T", "dev", "sh", "-c", "command -v flock >/dev/null"],
+                            cwd=repo_path, capture_output=True, text=True, timeout=TIMEOUT)
+    return result.returncode == 0
+
+
 def doctor(ctx: Context) -> dict:
     checks = []
 
@@ -1532,6 +1841,15 @@ def doctor(ctx: Context) -> dict:
             add("git relative worktrees", False,
                 f"dev container git {git_version_str(dev_git_raw)} < 2.48; cannot read extensions.relativeworktrees",
                 f"docker compose up -d --build dev (in {ctx.main})")
+        has_flock = dev_has_flock(ctx.main)
+        add("dev build lock (flock)", has_flock,
+            f"available ({BUILD_LOCK_PATH}, timeout {build_lock_timeout()}s)" if has_flock else "flock missing in dev",
+            f"install util-linux in docker/dev/Dockerfile and rebuild dev (in {ctx.main})")
+
+    if fds := read_darwin_fds():
+        fd_res = evaluate_host_fds(*fds)
+        add("host file descriptors", fd_res["ok"], fd_res["detail"],
+            fix=fd_res.get("fix", ""), warning=fd_res.get("warning", ""))
 
     sites = public_text.site_repos(ctx.main)
     for name, path in sorted(sites.items()):
@@ -1581,7 +1899,140 @@ def doctor(ctx: Context) -> dict:
     except FactoryError as e:
         add("labels", False, str(e))
 
+    slot_info = detect_build_slots(ctx.main)
+    if slot_info.get("source") == "dev-build-slot":
+        add("build_slots", True,
+            f"{slot_info['slots']} slot(s) (mode={slot_info.get('mode')}, max={slot_info.get('max')}, "
+            f"free={slot_info.get('free_gb')} GB, reserve={slot_info.get('reserve_gb')} GB)")
+    try:
+        cap = max_concurrent_runs(repo_main=ctx.main)
+        active = in_progress_tickets(ctx)
+        names = ", ".join(f"#{a['ticket']}" if a["ticket"].isdigit() else a["ticket"] for a in active) or "none"
+        warn = f"at concurrency cap ({len(active)}/{cap}): wait before claiming another ticket" if len(active) >= cap else ""
+        add("concurrency", True, f"{len(active)}/{cap} in progress ({names})", warning=warn)
+    except FactoryError as e:
+        add("concurrency", True, f"could not check active tickets: {e}", warning=str(e))
+
     return {"ok": all(c["ok"] for c in checks), "warnings": [c["check"] for c in checks if "warning" in c], "checks": checks}
+
+
+# ---------------------------------------------------------------- model tiering
+
+MODELS_CONFIG_REL = os.path.join("local", "factory", "models.toml")
+
+DEFAULT_MODEL_TIERS: dict[str, dict[str, str | None]] = {
+    "heavy": {"model": "inherit", "reasoning_effort": None},
+    "standard": {"model": "auto-standard", "reasoning_effort": None},
+    "fast": {"model": "auto-fast", "reasoning_effort": None},
+}
+
+# Default abstract tier for each factory phase and /ace-review subagent role.
+# "inline" means the orchestrator runs the task directly without spawning a subagent.
+DEFAULT_TASK_TIERS: dict[str, str] = {
+    "implement": "heavy",
+    "rework": "heavy",
+    "review": "heavy",
+    "rebase": "standard",
+    "review_dimension": "standard",
+    "review_fixes": "heavy",
+    "verify_single": "heavy",
+    "verify_batch": "standard",
+    "backlog_triage": "fast",
+    "promote": "inline",
+}
+
+
+def models_config(repo_main: str) -> dict:
+    """Resolve abstract capability tiers (heavy/standard/fast) and per-task assignments.
+
+    Reads optional git-ignored local/factory/models.toml when present so each developer can map
+    tiers to their own harness and models; otherwise returns harness-agnostic auto defaults.
+    """
+    cfg_path = os.path.join(repo_main, MODELS_CONFIG_REL)
+    tiers = {name: dict(spec) for name, spec in DEFAULT_MODEL_TIERS.items()}
+    task_tiers = dict(DEFAULT_TASK_TIERS)
+    task_overrides: dict[str, dict[str, str | None]] = {}
+    source = "default"
+
+    if os.path.isfile(cfg_path):
+        source = MODELS_CONFIG_REL
+        try:
+            with open(cfg_path, "rb") as fp:
+                raw = tomllib.load(fp)
+        except (OSError, tomllib.TOMLDecodeError) as e:
+            raise FactoryError(f"failed to read {cfg_path}: {e}") from e
+        if not isinstance(raw, dict):
+            raise FactoryError(f"{cfg_path}: top-level document must be a TOML table")
+
+        raw_tiers = raw.get("tiers", {})
+        if not isinstance(raw_tiers, dict):
+            raise FactoryError(f"{cfg_path}: [tiers] must be a table")
+        for tier_name, spec in raw_tiers.items():
+            if tier_name not in DEFAULT_MODEL_TIERS:
+                known = ", ".join(sorted(DEFAULT_MODEL_TIERS))
+                raise FactoryError(f"{cfg_path}: unknown tier {tier_name!r} (expected one of: {known})")
+            if isinstance(spec, str):
+                tiers[tier_name] = {"model": spec, "reasoning_effort": None}
+            elif isinstance(spec, dict):
+                model = spec.get("model", tiers[tier_name]["model"])
+                effort = spec.get("reasoning_effort", tiers[tier_name]["reasoning_effort"])
+                if not isinstance(model, str) or not model.strip():
+                    raise FactoryError(f"{cfg_path}: [tiers.{tier_name}].model must be a non-empty string")
+                if effort is not None and (not isinstance(effort, str) or not effort.strip()):
+                    raise FactoryError(f"{cfg_path}: [tiers.{tier_name}].reasoning_effort must be a non-empty string")
+                tiers[tier_name] = {"model": model.strip(), "reasoning_effort": effort.strip() if effort else None}
+            else:
+                raise FactoryError(f"{cfg_path}: [tiers.{tier_name}] must be a table or model string")
+
+        raw_tasks = raw.get("tasks", {})
+        if not isinstance(raw_tasks, dict):
+            raise FactoryError(f"{cfg_path}: [tasks] must be a table")
+        for task_name, spec in raw_tasks.items():
+            if task_name not in DEFAULT_TASK_TIERS:
+                known = ", ".join(sorted(DEFAULT_TASK_TIERS))
+                raise FactoryError(f"{cfg_path}: unknown task {task_name!r} (expected one of: {known})")
+            if isinstance(spec, str):
+                if spec not in DEFAULT_MODEL_TIERS and spec != "inline":
+                    known = ", ".join([*sorted(DEFAULT_MODEL_TIERS), "inline"])
+                    raise FactoryError(f"{cfg_path}: tasks.{task_name} refers to unknown tier {spec!r} (expected one of: {known})")
+                task_tiers[task_name] = spec
+            elif isinstance(spec, dict):
+                base_tier = spec.get("tier", task_tiers[task_name])
+                if base_tier not in DEFAULT_MODEL_TIERS and base_tier != "inline":
+                    raise FactoryError(f"{cfg_path}: tasks.{task_name}.tier {base_tier!r} is unknown")
+                model = spec.get("model")
+                effort = spec.get("reasoning_effort")
+                if model is not None and (not isinstance(model, str) or not model.strip()):
+                    raise FactoryError(f"{cfg_path}: tasks.{task_name}.model must be a non-empty string")
+                if effort is not None and (not isinstance(effort, str) or not effort.strip()):
+                    raise FactoryError(f"{cfg_path}: tasks.{task_name}.reasoning_effort must be a non-empty string")
+                task_tiers[task_name] = base_tier
+                task_overrides[task_name] = {
+                    "model": model.strip() if model else None,
+                    "reasoning_effort": effort.strip() if effort else None,
+                }
+            else:
+                raise FactoryError(f"{cfg_path}: tasks.{task_name} must be a tier name or table")
+
+    tasks: dict[str, dict[str, str | None]] = {}
+    for task_name, tier_name in task_tiers.items():
+        if tier_name == "inline" and task_name not in task_overrides:
+            tasks[task_name] = {"tier": "inline", "model": None, "reasoning_effort": None}
+            continue
+        base = tiers.get(tier_name, {"model": "inherit", "reasoning_effort": None})
+        override = task_overrides.get(task_name, {})
+        tasks[task_name] = {
+            "tier": tier_name,
+            "model": override.get("model") or base["model"],
+            "reasoning_effort": override["reasoning_effort"] if override.get("reasoning_effort") is not None else base["reasoning_effort"],
+        }
+
+    return {
+        "source": source,
+        "config_path": cfg_path,
+        "tiers": tiers,
+        "tasks": tasks,
+    }
 
 
 # ---------------------------------------------------------------- main
@@ -1590,10 +2041,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor")
+    sub.add_parser("models")
     sub.add_parser("labels")
-    sub.add_parser("ready")
-    for name in ("ticket", "state", "claim", "worktree-remove", "promote"):
+    command = sub.add_parser("ready")
+    command.add_argument("--max-concurrent", type=int, default=None)
+    for name in ("ticket", "state", "worktree-remove", "promote"):
         sub.add_parser(name).add_argument("ticket")
+    command = sub.add_parser("claim")
+    command.add_argument("ticket")
+    command.add_argument("--max-concurrent", type=int, default=None)
+    command.add_argument("--force", action="store_true", help="claim even if the concurrency cap is reached")
     command = sub.add_parser("release")
     command.add_argument("ticket")
     command.add_argument("--to", required=True, choices=sorted(STOP_LABELS))
@@ -1610,6 +2067,10 @@ def main() -> int:
     command = sub.add_parser("checks")
     command.add_argument("ticket")
     command.add_argument("--repo", required=True)
+    command = sub.add_parser("verify")
+    command.add_argument("ticket")
+    command.add_argument("--repo", default=CORE)
+    command.add_argument("--no-cache", action="store_true")
     command = sub.add_parser("push")
     command.add_argument("ticket")
     command.add_argument("--repo", default=CORE)
@@ -1660,16 +2121,18 @@ def main() -> int:
         ctx = Context()
         if args.command == "doctor":
             result = doctor(ctx)
+        elif args.command == "models":
+            result = models_config(ctx.main)
         elif args.command == "labels":
             result = ensure_labels(ctx)
         elif args.command == "ready":
-            result = ready(ctx)
+            result = ready(ctx, max_concurrent=args.max_concurrent)
         elif args.command == "ticket":
             result = ctx.read(args.ticket)
         elif args.command == "state":
             result = ctx.state(args.ticket)
         elif args.command == "claim":
-            result = claim(ctx, args.ticket)
+            result = claim(ctx, args.ticket, max_concurrent=args.max_concurrent, force=args.force)
         elif args.command == "release":
             result = release(ctx, args.ticket, args.to, read_body(args.body_file) if args.body_file else None, args.repo)
         elif args.command == "worktree":
@@ -1681,6 +2144,8 @@ def main() -> int:
             result = ticket_base_check(ctx, args.ticket, args.repo)
         elif args.command == "checks":
             result = run_checks(ctx, args.ticket, args.repo)
+        elif args.command == "verify":
+            result = verify_worktree(ctx, args.ticket, args.repo, no_cache=args.no_cache)
         elif args.command == "push":
             result = push(ctx, args.ticket, args.repo)
         elif args.command == "pr-create":

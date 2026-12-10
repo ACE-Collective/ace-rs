@@ -44,12 +44,12 @@ collision, re-verify the build and tests, push the rebased branch, and hand off 
 
 ## 4. Re-verify after rebase
 
-Run every applicable definition-of-done check from `implement.md` step 5 through `dev_exec` (fmt,
-clippy, nextest, doctests, `ace-wall-clock`, `tools/sqlx-check` when SQL, migrations, or `.sqlx/`
-changed, `ace-layering` if `Cargo.toml` changed, `bin/check-coexistence` if `compose*.yaml` or
-`docker/` changed, `terraform validate && terraform test` if `deploy/aws/` changed, and
-`python3 .agents/skills/ace-review/scripts/prepare.py --check --repo <path>` on the host; or
-`$F checks TICKET --repo <name>` for a site workspace).
+Run `$F verify TICKET --repo <name>` on the committed rebased tree (which runs fmt, clippy,
+nextest, doctests, `ace-wall-clock`, `tools/sqlx-check`, and `ace-layering` under the build lock
+and caches the passing `checks.txt` for `/ace-review` reuse), plus `bin/check-coexistence` if
+`compose*.yaml` or `docker/` changed, `terraform validate && terraform test` if `deploy/aws/`
+changed, and `python3 .agents/skills/ace-review/scripts/prepare.py --check --repo <path>` on the
+host (or `$F checks TICKET --repo <name>` for a site workspace).
 
 - A clean text rebase over overlapping files can still fail compilation or tests. Fix mechanical
   fallout (imports, renamed helpers, regenerated `.sqlx/` data) and fold it into the branch cleanly.
@@ -58,7 +58,7 @@ changed, `ace-layering` if `Cargo.toml` changed, `bin/check-coexistence` if `com
   (`git -C <path> reset --hard origin/<branch>`), release to `needs-human` with a concise
   explanation, remove the worktree, and hand off with `next_state: needs-human`.
 
-## 5. Push, record the rebase, clean up, and hand off
+## 5. Push, record the rebase, and hand off
 
 1. Push the rebased branch with `$F push TICKET --repo <name>` (which runs the public-text check for
    `ace-rs` and force-with-lease pushes).
@@ -69,7 +69,8 @@ changed, `ace-layering` if `Cargo.toml` changed, `bin/check-coexistence` if `com
    ```bash
    $F comment TICKET --repo <name> --kind rebase --body-file <file>
    ```
-4. Run `$F worktree-remove TICKET`.
-5. Run `$F state TICKET` to confirm `state.next` (normally `review`; if `needs-human`, release with
-   `state.why`), write the handoff JSON (`task: rebase`, `verdict: null`, `findings_open: []`,
+4. Run `$F state TICKET` to confirm `state.next` (normally `review`; if `needs-human`, release with
+   `state.why` and remove the worktree with `$F worktree-remove TICKET`). Otherwise leave the clean,
+   pushed worktree in place so `review` reuses it.
+5. Write the handoff JSON (`task: rebase`, `verdict: null`, `findings_open: []`,
    `next_state` matching `state.next`), and validate it with `$F handoff <file>`.

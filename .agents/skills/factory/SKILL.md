@@ -1,7 +1,7 @@
 ---
 name: factory
 description: "Autonomous ticket-to-PR pipeline for ace-rs and its sibling site workspaces: take a ticket labeled factory:ready, implement it in a worktree, open a draft PR, run /ace-review until it ships or stops, and mark the PR ready for review. Never merges. Use when asked to run the factory on a ticket, poll ready tickets, run a factory retro, or check factory setup (doctor)."
-argument-hint: "<ticket> | ready | doctor | labels | retro"
+argument-hint: "<ticket> | ready | doctor | models | labels | retro"
 ---
 
 # /factory
@@ -16,9 +16,11 @@ host from the ace-rs checkout, where `gh`, `az`, and `docker` are logged in.
 ## Modes
 
 - **`doctor`**: run `$F doctor`, print its findings, and stop.
+- **`models`**: run `$F models`, print the resolved model tiers and per-task assignments, and stop.
 - **`labels`**: run `$F labels` to create any missing `factory:*` labels in `ACE-Collective/ace-rs`.
-- **`ready`**: run `$F ready` and list the open tickets labeled `factory:ready`. Ask which to run unless
-  told to take the first one.
+- **`ready`**: run `$F ready` and list the open tickets labeled `factory:ready`, along with
+  `active_count`/`max_concurrent` slots and each ticket's `overlaps_in_progress` crates. Ask which
+  to run unless told to take the first one, preferring tickets that do not overlap active crates.
 - **`retro`**: read `$S/tasks/retro.md` and follow it.
 - **`<ticket>`** (`N` for an `ACE-Collective/ace-rs` GitHub issue, `ado:N` for an Azure DevOps work
   item in a configured site workspace): drive that ticket until it reaches `promote` (then promote to
@@ -28,24 +30,68 @@ host from the ace-rs checkout, where `gh`, `az`, and `docker` are logged in.
 
 The tracker is the state machine. Never trust memory over `$F state TICKET`.
 
-1. Run `$F doctor` once per session before claiming a ticket. If any check fails (`ok: false`), report
-   it and stop.
+1. Run `$F doctor` and `$F models` once per session before claiming a ticket. If any doctor check
+   fails (`ok: false`), report it and stop.
 2. Run `$F state TICKET`.
    - `done`, `needs-info`, `needs-human`, `blocked`, or `not-ready`: if `state.next` is `needs-human`
      and `factory:needs-human` is not yet on the ticket (for example, after hitting the review-round
-     or rebase cap), run `$F release TICKET --to needs-human --body-file <file>` with `state.why`.
-     Report why and stop.
+     or rebase cap), run `$F release TICKET --to needs-human --body-file <file>` with `state.why`,
+     and remove any leftover worktree with `$F worktree-remove TICKET`. Report why and stop.
    - `implement`, `review`, `rework`, `rebase`, or `promote`: if the ticket is not yet labeled
      `factory:in-progress`, run `$F claim TICKET`.
-3. Run the task file for `state.next` in a fresh subagent (`implement.md`, `review.md`, `rework.md`,
-   `rebase.md`, or `promote.md`), passing the ticket ref, `state.repo` (when set), and the live
-   state JSON.
-   - Each task runs in its own context so the reviewer does not inherit the author's assumptions and
-     rework starts clean from the PR and the review bundle.
+3. Run the task file for `state.next`:
+   - **`promote`**: run `$S/tasks/promote.md` **inline** in the orchestrator (no fresh subagent
+     spawn), unless `$F models` explicitly assigns a non-inline tier to `promote`.
+   - **`implement`, `review`, `rework`, `rebase`**: run in a fresh subagent using the model tier
+     from `$F models` (see *Model tiers* below), passing the ticket ref, `state.repo` (when set),
+     and the live state JSON. Each runs in its own context so the reviewer does not inherit the
+     author's assumptions and rework starts clean from the PR and the review bundle.
    - When the task finishes, validate its handoff JSON with `$F handoff <file>`. If invalid, fix the
      mismatch or stop with `needs-human`.
 4. Re-run `$F state TICKET` and loop until it stops at `done`, `needs-info`, `needs-human`, or
    `blocked`.
+
+## Model tiers
+
+Skills declare abstract capability tiers (`heavy`, `standard`, `fast`) instead of vendor-specific
+model names so every developer can use their own harness and models:
+
+- `heavy`: `implement`, `rework`, `review` (orchestrator), `review_fixes`, and single-finding
+  verifiers (`verify_single`).
+- `standard`: conflict-free/mechanical `rebase`, compact-diff dimension reviewers
+  (`review_dimension`), and batched finding verifiers (`verify_batch`).
+- `fast`: `backlog_triage` (matching backlog candidates against similar issues).
+- `inline`: `promote` (runs in the orchestrator without spawning a subagent).
+
+Run `$F models` to resolve the active mapping. To customize models or reasoning effort for your own
+harness, create git-ignored `local/factory/models.toml` in the ace-rs checkout:
+
+```toml
+[tiers.heavy]
+model = "inherit"
+
+[tiers.standard]
+model = "sonnet"            # or "flash", or your harness's mid-tier model
+reasoning_effort = "medium" # optional, used where the harness supports it
+
+[tiers.fast]
+model = "haiku"             # or "flash_lite", or your harness's lightest model
+reasoning_effort = "low"
+
+# Optional per-task overrides (a tier name or inline table):
+[tasks]
+# rebase = "heavy"
+# verify_batch = { model = "sonnet", reasoning_effort = "low" }
+```
+
+When `local/factory/models.toml` is absent (`auto-standard` / `auto-fast`), map tiers with your
+current harness's native subagent model selector without crossing providers:
+- Antigravity (`invoke_subagent`): `heavy` -> `inherit`, `standard` -> `flash`, `fast` -> `flash_lite`.
+- Claude Code (`Agent`): `heavy` -> omit (inherit session model), `standard` -> `sonnet` (or medium
+  reasoning), `fast` -> `haiku` (or low reasoning).
+- Codex or T3 `delegate_task`: `heavy` -> session model, `standard` -> same provider's mid-tier
+  model or medium reasoning effort, `fast` -> same provider's lightest model or low reasoning effort.
+- Any harness without subagent model selection: inherit the session model.
 
 ## Rules that always hold
 
@@ -54,9 +100,15 @@ The tracker is the state machine. Never trust memory over `$F state TICKET`.
   `.factory/public-denylist.toml` (discovered via `.site-workspaces`). Never bypass `$F` with raw
   `git push` or `gh`. A denylist catches names, not descriptions, so write all public prose
   generically too.
-- **One heavy build at a time.** Never run Cargo builds in two worktrees or across ace-rs and a site
-  workspace at the same time (AGENTS.md, *Environment*): Docker's VM disk is shared, and a full disk
-  stops ace3's databases too.
+- **One heavy build at a time (serialized by build lock).** `dev_exec` and `/ace-review`'s
+  `checks.sh` acquire a bounded `flock` on `/workspace/target/.ace-build.lock` inside `dev`. Let
+  the lock serialize concurrent runs at full build parallelism: do not poll `ps` or `sysctl`, and
+  do not manually set `CARGO_BUILD_JOBS=1` or edit `checks.sh` to throttle builds.
+- **Cap concurrent runs.** `$F claim` caps active `factory:in-progress` tickets at `slots + 2` by
+  default (3 with 1 build slot, 4 with 2 build slots from `tools/dev-build-slot --describe`;
+  override with `ACE_RS_FACTORY_MAX_CONCURRENT`, `--max-concurrent`, or `--force`), and reports any
+  `overlap_warnings` for shared crates with active runs. Prefer non-overlapping tickets to avoid
+  merge-conflict cascades.
 - **Never commit live overrides in a site workspace.** A site workspace PR must pin a tagged ace-rs
   commit (`make pinned`), never `.cargo/config.toml` from `make live`. If a ticket spans ace-rs and a
   site workspace, the ace-rs PR lands and gets tagged first; if the site work depends on an unmerged
@@ -65,8 +117,11 @@ The tracker is the state machine. Never trust memory over `$F state TICKET`.
   concrete question on the ticket. If a review hits 4 rounds without shipping, hits 3 rebases
   without settling, hits pending rule changes, or needs an architectural decision, stop with
   `factory:needs-human`.
-- **Clean up worktrees.** Every task removes the ticket's worktree(s) with `$F worktree-remove TICKET`
-  once its branch is pushed (or stops cleanly if work is unpushed).
+- **Keep worktrees alive until promote or stop.** Keep the ticket's worktree(s) across normal
+  `implement` -> `review` -> `rework` -> `rebase` handoffs so `$F worktree TICKET` reuses them
+  without recreating the checkout on every phase. Remove the ticket's worktree(s) with
+  `$F worktree-remove TICKET` only when `promote` finishes or when stopping with `needs-info` or
+  `needs-human`.
 - **Apply `unslop`** to every PR title, PR body, commit message, issue, and comment.
 
 ## Handoff JSON
