@@ -285,28 +285,16 @@ locals {
       }
     ] : [],
   )
-}
 
-resource "aws_ecs_task_definition" "core" {
-  family                   = "${var.name_prefix}-core"
-  network_mode             = "awsvpc"
-  requires_compatibilities = ["FARGATE"]
-  cpu                      = tostring(var.core_cpu)
-  memory                   = tostring(var.core_memory)
-  execution_role_arn       = aws_iam_role.ecs_execution.arn
-  task_role_arn            = aws_iam_role.ecs_core.arn
-
-  runtime_platform {
-    operating_system_family = "LINUX"
-    cpu_architecture        = "ARM64"
-  }
-
-  container_definitions = jsonencode([
+  core_container_definitions = [
     {
       name      = "core"
       image     = local.image_uris.ace
       essential = true
       command   = [var.binary_names.ace, "serve", "--mode", "core"]
+      # 25s lease API drain + 15s concurrent worker join + 5s Tokio runtime shutdown + 15s margin
+      # for OTLP flush and signal handling (Fargate allows up to 120s).
+      stopTimeout = 60
       portMappings = [
         {
           containerPort = 8080
@@ -327,7 +315,52 @@ resource "aws_ecs_task_definition" "core" {
         }
       }
     }
-  ])
+  ]
+
+  web_container_definitions = [
+    {
+      name      = "web"
+      image     = local.image_uris.ace
+      essential = true
+      command   = [var.binary_names.ace, "serve", "--mode", "web"]
+      # 5s web server drain + 5s concurrent config watcher join + 5s Tokio runtime shutdown + 15s
+      # margin for OTLP flush and signal handling.
+      stopTimeout = 30
+      portMappings = [
+        {
+          containerPort = 8000
+          protocol      = "tcp"
+        }
+      ]
+      environment = [for k in sort(keys(local.web_base_env)) : { name = k, value = local.web_base_env[k] }]
+      secrets     = local.web_container_secrets
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.this["ecs-web"].name
+          "awslogs-region"        = local.region
+          "awslogs-stream-prefix" = "web"
+        }
+      }
+    }
+  ]
+}
+
+resource "aws_ecs_task_definition" "core" {
+  family                   = "${var.name_prefix}-core"
+  network_mode             = "awsvpc"
+  requires_compatibilities = ["FARGATE"]
+  cpu                      = tostring(var.core_cpu)
+  memory                   = tostring(var.core_memory)
+  execution_role_arn       = aws_iam_role.ecs_execution.arn
+  task_role_arn            = aws_iam_role.ecs_core.arn
+
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = "ARM64"
+  }
+
+  container_definitions = jsonencode(local.core_container_definitions)
 
   tags = merge(local.common_tags, {
     Name = "${var.name_prefix}-core"
@@ -387,30 +420,7 @@ resource "aws_ecs_task_definition" "web" {
     cpu_architecture        = "ARM64"
   }
 
-  container_definitions = jsonencode([
-    {
-      name      = "web"
-      image     = local.image_uris.ace
-      essential = true
-      command   = [var.binary_names.ace, "serve", "--mode", "web"]
-      portMappings = [
-        {
-          containerPort = 8000
-          protocol      = "tcp"
-        }
-      ]
-      environment = [for k in sort(keys(local.web_base_env)) : { name = k, value = local.web_base_env[k] }]
-      secrets     = local.web_container_secrets
-      logConfiguration = {
-        logDriver = "awslogs"
-        options = {
-          "awslogs-group"         = aws_cloudwatch_log_group.this["ecs-web"].name
-          "awslogs-region"        = local.region
-          "awslogs-stream-prefix" = "web"
-        }
-      }
-    }
-  ])
+  container_definitions = jsonencode(local.web_container_definitions)
 
   tags = merge(local.common_tags, {
     Name = "${var.name_prefix}-web"

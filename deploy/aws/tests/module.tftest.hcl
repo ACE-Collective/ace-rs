@@ -184,6 +184,16 @@ run "defaults_enforce_containment_and_0007_invariants" {
     )
     error_message = "Expected core ACE_RS_SCHEDULER=false and scanners image ID / tmp dir environment variables"
   }
+
+  # ECS stopTimeout must cover each service's full shutdown budget (HTTP drain + concurrent worker
+  # join + runtime shutdown + telemetry flush headroom).
+  assert {
+    condition = (
+      try(local.core_container_definitions[0].stopTimeout, null) == 60 &&
+      try(local.web_container_definitions[0].stopTimeout, null) == 30
+    )
+    error_message = "Expected core stopTimeout=60 and web stopTimeout=30 in ECS container definitions"
+  }
 }
 
 run "collectors_hunts_firehose_and_provisioned_aurora" {
