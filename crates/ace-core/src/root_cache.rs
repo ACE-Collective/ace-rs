@@ -48,6 +48,8 @@ pub enum RootCacheError {
     Db(#[from] DbError),
     #[error("root {0} does not exist")]
     NoRoot(Uuid),
+    #[error("lease lost on task {0}")]
+    LeaseLost(TaskId),
     #[error("root cache claim contended across {CLAIM_RETRIES} concurrent deletes")]
     Contended,
 }
@@ -62,7 +64,9 @@ impl Retryable for RootCacheError {
     fn is_retryable(&self) -> bool {
         match self {
             RootCacheError::Db(e) => e.is_retryable(),
-            RootCacheError::NoRoot(_) | RootCacheError::Contended => false,
+            RootCacheError::NoRoot(_)
+            | RootCacheError::LeaseLost(_)
+            | RootCacheError::Contended => false,
         }
     }
 }
@@ -76,6 +80,9 @@ pub struct Caller<'a> {
     pub task: TaskId,
     /// `<pool>/<worker>`, or `replay` for a replayed task.
     pub worker: &'a str,
+    /// Worker expected to still hold a live lease on `task` when writing an in-flight claim
+    /// (`Some` from the lease API, `None` for admin replay).
+    pub lease_owner: Option<&'a str>,
 }
 
 /// Atomically checks `(caller.root, caller.module, key)` or claims it in flight for `caller.task`
@@ -98,6 +105,7 @@ pub async fn claim(
         module,
         task,
         worker,
+        lease_owner,
     } = caller;
     let claim_ttl_secs = claim_ttl.as_secs_f64();
     let outcome = db
@@ -112,6 +120,24 @@ pub async fn claim(
                 .is_some();
                 if !root_exists {
                     return Err(RootCacheError::NoRoot(root));
+                }
+
+                // Re-check lease ownership under the root lock so a task end or lease reap that
+                // committed before `FOR KEY SHARE` cannot be followed by an orphaned in-flight row.
+                if let Some(owner) = lease_owner {
+                    let lease_live = sqlx::query_scalar!(
+                        "SELECT 1 FROM queue.tasks
+                         WHERE id = $1 AND state = 'running' AND lease_owner = $2
+                           AND lease_expires_at > now()",
+                        task.0,
+                        owner,
+                    )
+                    .fetch_optional(tx.conn())
+                    .await?
+                    .is_some();
+                    if !lease_live {
+                        return Err(RootCacheError::LeaseLost(task));
+                    }
                 }
 
                 for _ in 0..CLAIM_RETRIES {
@@ -241,6 +267,7 @@ pub async fn put(
         module,
         task,
         worker,
+        lease_owner: _,
     } = caller;
     let ttl_secs = ttl.as_secs_f64();
     let expires_at = db
@@ -302,6 +329,7 @@ pub async fn release(db: &Db, caller: Caller<'_>, key: &str) -> Result<bool, DbE
         module,
         task,
         worker,
+        lease_owner: _,
     } = caller;
     let deleted = sqlx::query!(
         "DELETE FROM queue.root_cache
@@ -427,18 +455,20 @@ pub async fn reap_expired_batched(
 
 /// Answers a root-cache read (`CLAIM_READ`, `PUT_READ`, or `RELEASE_READ`) for `task`, whose
 /// module opted into `Module::USES_ROOT_CACHE`: 400 for an invalid request, 403 if the root no
-/// longer exists, 503 when the database fails.
+/// longer exists, 409 if the worker's lease was lost before claiming, 503 when the database fails.
 pub async fn answer(
     db: &Db,
     task: &Task,
     read: &str,
     request: Value,
     worker: &str,
+    lease_owner: Option<&str>,
 ) -> Result<Value, ReadFailure> {
     let map_err = |e: RootCacheError| match e {
         RootCacheError::NoRoot(root) => {
             ReadFailure::Forbidden(format!("root {root} no longer exists"))
         }
+        RootCacheError::LeaseLost(task) => ReadFailure::LeaseLost(task),
         RootCacheError::Db(db_err) => ReadFailure::from(db_err),
         RootCacheError::Contended => ReadFailure::Unavailable(e.to_string()),
     };
@@ -448,6 +478,7 @@ pub async fn answer(
         module: &task.module,
         task: task.id,
         worker,
+        lease_owner,
     };
 
     let answer = match read {

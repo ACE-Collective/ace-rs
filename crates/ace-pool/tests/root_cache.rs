@@ -668,3 +668,137 @@ async fn claiming_task_ending_without_put_releases_claim_over_lease_api() {
         RootCacheClaim::Claimed
     );
 }
+
+/// Regression test for R1-2: if a task ends or has its lease reaped after `api::read` checks
+/// `worker.owned` and before `root_cache::claim` acquires `FOR KEY SHARE` on `analysis.roots`,
+/// `claim` must reject with HTTP 409 and write no orphaned in-flight row, while admin replay
+/// (`lease_owner = None`) still works on an ended task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn claim_racing_task_end_or_reap_returns_409_without_orphaned_row() {
+    let core = cache_core().await;
+    let db = core.test_db.db();
+    let root = root_with_siblings(
+        &core,
+        &["ended.example.com", "reaped.example.com"],
+        CACHE_MODULE,
+    )
+    .await;
+
+    let c1 = ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("w1");
+    let c2 = ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w2").expect("w2");
+    let t1 = lease_one(&c1, CACHE_MODULE).await;
+    let t2 = lease_one(&c2, CACHE_MODULE).await;
+
+    let wait_for_lock_waiter = |label: &'static str| async move {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database()
+                   AND pid <> pg_backend_pid()
+                   AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(db.pool())
+            .await
+            .expect("reads pg_stat_activity");
+            if waiting >= 1 {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{label} did not reach lock wait within 30s"
+            );
+            tokio::task::yield_now().await;
+        }
+    };
+
+    // 1. Task ends (cancelled) while claim waits on FOR KEY SHARE after passing worker.owned.
+    let mut hold = db.begin().await.expect("begins end hold");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root)
+        .fetch_one(hold.conn())
+        .await
+        .expect("locks root FOR UPDATE");
+
+    let claim1 = {
+        let c1 = c1.clone();
+        let id = t1.id;
+        tokio::spawn(async move {
+            c1.read(id, CLAIM_READ, &claim_req("race-ended", 60.0), false)
+                .await
+        })
+    };
+    wait_for_lock_waiter("claim1").await;
+
+    sqlx::query(
+        "UPDATE queue.tasks
+         SET state = 'cancelled', lease_owner = NULL, lease_expires_at = NULL
+         WHERE id = $1",
+    )
+    .bind(t1.id)
+    .execute(hold.conn())
+    .await
+    .expect("cancels t1");
+    hold.commit().await.expect("commits cancel");
+
+    // hang guard: one lease-API read after releasing the root lock
+    let res1 = tokio::time::timeout(Duration::from_secs(30), claim1)
+        .await
+        .expect("claim1 finishes")
+        .expect("claim1 task did not panic");
+    assert_eq!(status(&res1), Some(409), "expected 409, got {res1:?}");
+
+    // 2. Task lease expires and is reaped while claim waits on FOR KEY SHARE.
+    let mut hold = db.begin().await.expect("begins reap hold");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root)
+        .fetch_one(hold.conn())
+        .await
+        .expect("locks root FOR UPDATE");
+
+    let claim2 = {
+        let c2 = c2.clone();
+        let id = t2.id;
+        tokio::spawn(async move {
+            c2.read(id, CLAIM_READ, &claim_req("race-reaped", 60.0), false)
+                .await
+        })
+    };
+    wait_for_lock_waiter("claim2").await;
+
+    sqlx::query(
+        "UPDATE queue.tasks
+         SET state = 'queued', lease_owner = NULL, lease_expires_at = NULL
+         WHERE id = $1",
+    )
+    .bind(t2.id)
+    .execute(hold.conn())
+    .await
+    .expect("reaps t2");
+    hold.commit().await.expect("commits reap");
+
+    // hang guard: one lease-API read after releasing the root lock
+    let res2 = tokio::time::timeout(Duration::from_secs(30), claim2)
+        .await
+        .expect("claim2 finishes")
+        .expect("claim2 task did not panic");
+    assert_eq!(status(&res2), Some(409), "expected 409, got {res2:?}");
+
+    // Neither raced claim left an orphaned row in queue.root_cache.
+    let orphaned: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM queue.root_cache WHERE root_id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("counts root_cache");
+    assert_eq!(orphaned, 0);
+
+    // Admin replay (lease_owner = None) still succeeds on the ended task.
+    let admin = ace_pool::client::LeaseClient::new(&core.url, common::ADMIN_TOKEN, "replay")
+        .expect("admin client");
+    let replayed = admin
+        .read(t1.id, CLAIM_READ, &claim_req("replay-after-end", 60.0), true)
+        .await
+        .expect("admin replay succeeds on ended task");
+    assert_eq!(replayed, json!({"state": "claimed"}));
+}

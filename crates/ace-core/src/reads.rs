@@ -36,7 +36,7 @@ use uuid::Uuid;
 
 use crate::db::{Db, DbError};
 use crate::email_archive::{ArchiveError, EmailArchive};
-use crate::queue::Task;
+use crate::queue::{Task, TaskId};
 
 /// Why a read wasn't answered, as the lease API answers it.
 #[derive(Debug)]
@@ -45,6 +45,8 @@ pub enum ReadFailure {
     BadRequest(String),
     /// 403: the subject isn't in the task's root, or isn't what the read takes.
     Forbidden(String),
+    /// 409: the worker no longer holds a live lease on the task.
+    LeaseLost(TaskId),
     /// 503: the store behind the read is down.
     Unavailable(String),
 }

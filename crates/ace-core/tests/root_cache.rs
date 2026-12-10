@@ -39,6 +39,7 @@ fn caller(root: Uuid, module: &'static str, task: TaskId) -> Caller<'static> {
         module,
         task,
         worker: WORKER,
+        lease_owner: None,
     }
 }
 
@@ -838,4 +839,72 @@ async fn concurrent_claim_while_ending_waits_for_root_lock_is_still_released() {
     .await
     .expect("counts claim");
     assert_eq!(still_held, 1);
+}
+
+/// Regression test for R1-2: when `Caller::lease_owner` is set, `claim` verifies inside the root
+/// lock that the task is still running, owned by that worker, and unexpired by Postgres's `now()`.
+#[tokio::test]
+async fn claim_with_lease_owner_rejects_ended_wrong_owner_or_expired_task() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (root, _) = root_with_tasks(db, MODULE, &["live.example.com"]).await;
+    let worker = Worker::new(
+        db.clone(),
+        WORKER,
+        vec![MODULE.to_owned()],
+        Duration::from_secs(30),
+    );
+    let task = worker.claim().await.expect("claims").expect("task");
+    let live_caller = Caller {
+        root,
+        module: MODULE,
+        task: task.id,
+        worker: WORKER,
+        lease_owner: Some(WORKER),
+    };
+
+    // Wrong lease_owner is rejected with LeaseLost and writes nothing.
+    let wrong_caller = Caller {
+        lease_owner: Some("lookups/other"),
+        ..live_caller
+    };
+    assert!(matches!(
+        claim(db, wrong_caller, "k-wrong", MINUTE).await,
+        Err(RootCacheError::LeaseLost(id)) if id == task.id
+    ));
+
+    // Live owner succeeds.
+    assert_eq!(
+        claim(db, live_caller, "k-live", MINUTE)
+            .await
+            .expect("live owner claims"),
+        RootCacheClaim::Claimed
+    );
+    release(db, live_caller, "k-live").await.expect("cleanup");
+
+    // Expired lease (by Postgres clock) is rejected with LeaseLost.
+    sqlx::query(
+        "UPDATE queue.tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(task.id.0)
+    .execute(db.pool())
+    .await
+    .expect("expires lease");
+    assert!(matches!(
+        claim(db, live_caller, "k-expired", MINUTE).await,
+        Err(RootCacheError::LeaseLost(id)) if id == task.id
+    ));
+
+    // Non-running task is rejected when lease_owner is Some, allowed when None (replay).
+    worker.cancelled(task.id).await.expect("cancels task");
+    assert!(matches!(
+        claim(db, live_caller, "k-ended", MINUTE).await,
+        Err(RootCacheError::LeaseLost(id)) if id == task.id
+    ));
+    assert_eq!(
+        claim(db, caller(root, MODULE, task.id), "k-replay", MINUTE)
+            .await
+            .expect("replay caller claims"),
+        RootCacheClaim::Claimed
+    );
 }
