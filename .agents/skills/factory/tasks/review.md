@@ -8,12 +8,12 @@ door label and *Merge danger* section, and hand off.
 
 ## 1. Set up the worktree and check the base
 
-1. Check `$F base-check TICKET --repo <name>`. If `rebase` is true (the base branch moved on
-   overlapping files or conflicts), do not review a stale merge-base: post a brief note or let
-   rework rebase? No: if `conflicts` is non-empty, release to `needs-human`; if `overlap` is
-   non-empty without conflicts, hand off or rebase? In review, never edit the branch. Leave the
-   branch as pushed and note the base overlap in the report if needed, or release to `needs-human`
-   only on merge conflicts.
+1. Check `$F base-check TICKET --repo <name>`. Never edit the branch in review. If `rebase` is true
+   (`origin/<base>` moved on overlapping files, merge conflicts, or a migration collision after
+   `state` dispatched `review`), do not review a stale merge-base: remove any worktree with
+   `$F worktree-remove TICKET`, re-check `$F state TICKET` (releasing to `needs-human` only if
+   `state.next` is `needs-human`, such as hitting the rebase cap), and hand off with `task: review`,
+   `verdict: null`, and `next_state` matching `state.next` (`rebase` or `needs-human`).
 2. Run `$F worktree TICKET --repo <name>` to get `path` and `dev_exec` at the PR's pushed head.
    Confirm `git -C <path> rev-parse HEAD` matches the PR's `head` from `$F state TICKET`.
 

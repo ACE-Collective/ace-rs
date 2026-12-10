@@ -81,16 +81,20 @@ image tests.
 1. Commit cleanly in the worktree. The subject says what is true after the change (plain sentence, no
    type prefix); the body says why and records the checks run (including red-then-green test output
    for bug fixes).
-2. `$F push TICKET --repo <name>` (for ace-rs, this checks branch name, commit messages, and diff
+2. Run `$F base-check TICKET --repo <name>`. If `rebase` is true (`origin/<base>` moved on
+   overlapping files, merge conflicts, or migrations while you worked), run
+   `git rebase origin/<base>`, resolve mechanical conflicts (or abort and release to `needs-human`
+   on a semantic clash), and re-run the affected step 5 checks before pushing.
+3. `$F push TICKET --repo <name>` (for ace-rs, this checks branch name, commit messages, and diff
    against every site workspace's denylist before pushing).
-3. Write the PR description to a scratch file following the `pr-description` skill and `unslop`:
+4. Write the PR description to a scratch file following the `pr-description` skill and `unslop`:
    opening summary (`Fixes #N` for a GitHub ticket), *Site operators* when the change needs anything
    from a site on upgrade, *Merge danger* (one-way or two-way door and blast radius), what changed,
    *Testing* (commands, counts, red/green runs, what was not run), and *Follow-ups*. One body per
    repo. A site workspace's body may link the ace-rs PR; an ace-rs body never names a site workspace.
-4. `$F pr-create TICKET --repo <name> --title <title> --body-file <file>` for each repo (ace-rs
+5. `$F pr-create TICKET --repo <name> --title <title> --body-file <file>` for each repo (ace-rs
    first if both).
-5. Label each PR: `$F pr-labels TICKET --repo <name>` prints the repo's labels, then `--add <label>`
+6. Label each PR: `$F pr-labels TICKET --repo <name>` prints the repo's labels, then `--add <label>`
    once per label. Give it the kind (`bug`, `enhancement`, `refactoring`, `documentation`), each area
    (`logging`, `performance`, `tests`, `GUI`, `security`, `DevEx`), and `breaking change` when it
    removes or renames an overlay key, API field, CLI option, or Terraform variable. Every PR gets

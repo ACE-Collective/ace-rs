@@ -22,10 +22,11 @@ Every command prints JSON and exits 0 on success, 1 on refusal or error.
                                                     open a draft PR (public-text checked for ace-rs)
     factory.py pr-body TICKET --body-file F [--repo NAME]
                                                     replace a draft PR's body
+    factory.py pr-draft TICKET [--repo NAME]        convert a ready PR back to draft before rebasing
     factory.py pr-labels TICKET [--repo NAME] [--add L ...] [--remove L ...]
                                                     list or update a PR's labels (never factory:*)
     factory.py comment TICKET --kind K (--repo NAME | --on-ticket) --body-file F
-                                                    post a marked comment (reply, question, stop, note)
+                                                    post a marked comment (reply, question, stop, note, rebase)
     factory.py comments TICKET [--repo NAME]        list human comments since the last factory reply
     factory.py post-review TICKET --bundle DIR [--repo NAME]
                                                     post an /ace-review round's report + marker on its PR
@@ -65,6 +66,7 @@ CONFIG = os.path.join(".factory", "config.toml")
 TIMEOUT = 120
 CHECK_TIMEOUT = 1800
 MAX_ROUNDS = 4
+MAX_REBASES = 3
 ADO_API = "7.1"
 ADO_DESCRIPTION_LIMIT = 4000
 ADO_CLOSED_STATES = ("Closed", "Done", "Removed", "Resolved")
@@ -81,10 +83,11 @@ LABELS = {
     NEEDS_HUMAN: ("d93f0b", "/factory stopped and needs a human decision"),
 }
 STOP_LABELS = {"needs-info": NEEDS_INFO, "needs-human": NEEDS_HUMAN, "ready": READY}
-TASKS = ("implement", "review", "rework", "promote", "retro")
-NEXT_STATES = ("implement", "review", "rework", "promote", "done", "needs-info", "needs-human", "blocked", "not-ready")
+TASKS = ("implement", "review", "rework", "rebase", "promote", "retro")
+NEXT_STATES = ("implement", "review", "rework", "rebase", "promote", "done", "needs-info", "needs-human", "blocked", "not-ready")
 VERDICTS = ("ship", "fix-first", "rework")
-KINDS = ("review", "reply", "question", "stop", "note")
+KINDS = ("review", "reply", "question", "stop", "note", "rebase")
+MIGRATION = re.compile(r"(^|/)migrations/(\d+)_[^/]+\.sql$")
 
 FLAW_LABEL = "design flaw"
 DIMENSION_LABELS = {"logging": "logging", "performance": "performance", "tests": "tests"}
@@ -548,15 +551,18 @@ def remote_branches(repo_path: str, prefix: str) -> list[str]:
 
 def pr_progress(comments: list[dict], head: str) -> dict:
     reviews = [c for c in comments if c["role"] == "factory" and c["kind"] == "review"]
+    rebases = [c for c in comments if c["role"] == "factory" and c["kind"] == "rebase"]
     stops = [c for c in comments if c["role"] == "factory" and c["kind"] == "stop"]
     last_stop_at = stops[-1]["at"] if stops else ""
     recent_reviews = [r for r in reviews if r["at"] > last_stop_at]
+    recent_rebases = [r for r in rebases if r["at"] > last_stop_at]
     last_review = reviews[-1]["data"] if reviews else None
     last_reply_at = max([c["at"] for c in comments if c["role"] == "factory" and c["kind"] in ("reply", "review")], default="")
     human_comments = [{"author": c["author"], "at": c["at"], "url": c["url"], "body": c["body"]}
                       for c in comments if c["role"] == "human" and c["at"] > last_reply_at]
     return {
         "rounds_since_stop": len(recent_reviews),
+        "rebases_since_stop": len(recent_rebases),
         "last_review": last_review,
         "reviewed_head": last_review.get("head") if last_review else None,
         "head_reviewed": bool(last_review and last_review.get("head") == head),
@@ -659,10 +665,41 @@ def ticket_state(ctx: Context, ref: str) -> dict:
     # Inspect open PRs in deterministic order (ace-rs first, then site workspaces)
     ordered = sorted(open_prs, key=lambda p: (p["repo"] != CORE, p["repo"]))
     for pr in ordered:
+        pr["base"] = pr_base_check(ctx.repos[pr["repo"]], pr)
+
+    def rebase_or_stop(pr: dict, why: str) -> dict:
+        if pr["progress"]["rebases_since_stop"] >= MAX_REBASES:
+            return result("needs-human", f"{pr['repo']} PR reached {MAX_REBASES} rebases without settling", pr["repo"])
+        return result("rebase", why, pr["repo"])
+
+    for pr in ordered:
         prog = pr["progress"]
+        base = pr["base"]
+        hard_conflicts = base["conflicts"] or base["migration_conflicts"]
         if prog["human_comments"]:
             return result("rework", f"{pr['repo']} PR has {len(prog['human_comments'])} unanswered human comment(s)", pr["repo"])
+        if not pr["draft"]:
+            if hard_conflicts:
+                return rebase_or_stop(
+                    pr,
+                    f"{pr['repo']} promoted PR conflicts with origin/{base['base']} ({', '.join(hard_conflicts)})",
+                )
+            if not prog["head_reviewed"]:
+                return result("review", f"{pr['repo']} PR head {pr['head'][:12]} has not been reviewed yet", pr["repo"])
+            lr = prog["last_review"] or {}
+            if lr.get("held") == "rules":
+                return result("needs-human", f"{pr['repo']} PR is held on pending rule changes", pr["repo"])
+            if lr.get("verdict") != "ship":
+                if prog["rounds_since_stop"] >= MAX_ROUNDS:
+                    return result("needs-human", f"{pr['repo']} PR reached {MAX_ROUNDS} rounds without shipping", pr["repo"])
+                return result("rework", f"{pr['repo']} PR review verdict is {lr.get('verdict')}", pr["repo"])
+            continue
         if not prog["head_reviewed"]:
+            if base["rebase"]:
+                return rebase_or_stop(
+                    pr,
+                    f"{pr['repo']} PR needs rebase onto origin/{base['base']} ({', '.join(hard_conflicts or base['overlap'])})",
+                )
             return result("review", f"{pr['repo']} PR head {pr['head'][:12]} has not been reviewed yet", pr["repo"])
         lr = prog["last_review"] or {}
         if lr.get("held") == "rules":
@@ -671,6 +708,11 @@ def ticket_state(ctx: Context, ref: str) -> dict:
             if prog["rounds_since_stop"] >= MAX_ROUNDS:
                 return result("needs-human", f"{pr['repo']} PR reached {MAX_ROUNDS} rounds without shipping", pr["repo"])
             return result("rework", f"{pr['repo']} PR review verdict is {lr.get('verdict')}", pr["repo"])
+        if base["rebase"]:
+            return rebase_or_stop(
+                pr,
+                f"{pr['repo']} PR drifted from origin/{base['base']} before promote ({', '.join(hard_conflicts or base['overlap'])})",
+            )
 
     if any(p["draft"] for p in open_prs):
         return result("promote", "every open draft PR shipped with no unanswered comments")
@@ -834,9 +876,28 @@ def remove_worktree(ctx: Context, ref: str) -> dict:
 
 # ---------------------------------------------------------------- pushing, checks, PRs
 
-def base_check(repo_path: str, head: str, base: str) -> dict:
-    """Whether the base moved under the patch: files both sides changed, or a merge that conflicts."""
-    git(repo_path, "fetch", "--quiet", "origin", base)
+def migration_conflicts(repo_path: str, merge_base: str, head: str, upstream: str) -> list[str]:
+    """New migrations on head whose number is at or below a new migration added on upstream."""
+    their_max: dict[str, int] = {}
+    for path in git(repo_path, "diff", "--name-only", "--diff-filter=AR", merge_base, upstream).splitlines():
+        if m := MIGRATION.search(path):
+            directory, number = os.path.dirname(path), int(m.group(2))
+            their_max[directory] = max(their_max.get(directory, -1), number)
+    if not their_max:
+        return []
+    collisions = []
+    for path in git(repo_path, "diff", "--name-only", "--diff-filter=AR", merge_base, head).splitlines():
+        if m := MIGRATION.search(path):
+            directory, number = os.path.dirname(path), int(m.group(2))
+            if directory in their_max and number <= their_max[directory]:
+                collisions.append(path)
+    return sorted(collisions)
+
+
+def base_check(repo_path: str, head: str, base: str, fetch: bool = True) -> dict:
+    """Whether the base moved under the patch: overlapping files, merge conflicts, or migration collisions."""
+    if fetch:
+        git(repo_path, "fetch", "--quiet", "origin", base)
     upstream = f"origin/{base}"
     merge_base = git(repo_path, "merge-base", head, upstream).strip()
     ours = set(git(repo_path, "diff", "--name-only", merge_base, head).split())
@@ -848,7 +909,25 @@ def base_check(repo_path: str, head: str, base: str) -> dict:
         raise FactoryError(f"git merge-tree failed: {merge.stderr.strip()}")
     conflicts = merge.stdout.splitlines()[1:] if merge.returncode == 1 else []
     overlap = sorted(ours & theirs)
-    return {"behind": behind, "overlap": overlap, "conflicts": conflicts, "rebase": bool(overlap or conflicts)}
+    mconflicts = migration_conflicts(repo_path, merge_base, head, upstream)
+    return {
+        "base": base,
+        "behind": behind,
+        "overlap": overlap,
+        "conflicts": conflicts,
+        "migration_conflicts": mconflicts,
+        "rebase": bool(overlap or conflicts or mconflicts),
+    }
+
+
+def pr_base_check(repo: dict, pr: dict) -> dict:
+    base = base_branch(repo["path"])
+    branch = pr["branch"]
+    git(repo["path"], "fetch", "--quiet", "origin", base, f"refs/heads/{branch}:refs/remotes/origin/{branch}")
+    head = pr.get("head") or ""
+    if not (head and git(repo["path"], "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}", check=False).strip()):
+        head = f"origin/{branch}"
+    return base_check(repo["path"], head, base, fetch=False)
 
 
 def ticket_base_check(ctx: Context, ref: str, repo_name: str) -> dict:
@@ -977,6 +1056,18 @@ def pr_body(ctx: Context, ref: str, repo_name: str, body: str) -> dict:
         check_ado_description(body)
         az("repos", "pr", "update", "--id", str(pr["id"]), *ado_args(repo), "--description", body)
     return {"updated": pr["url"]}
+
+
+def pr_draft(ctx: Context, ref: str, repo_name: str) -> dict:
+    repo = ctx.repos[repo_name]
+    pr = find_pr(ctx, ref, repo_name)
+    if pr["draft"]:
+        return {"draft": pr["url"], "already_draft": True}
+    if repo["host"] == "github":
+        gh(ctx.main, "pr", "ready", "--undo", str(pr["id"]), "--repo", ctx.slug)
+    else:
+        az("repos", "pr", "update", "--id", str(pr["id"]), *ado_args(repo), "--draft", "true")
+    return {"draft": pr["url"], "already_draft": False}
 
 
 def ado_pr_labels(repo: dict, pr_id: int, method: str = "GET", name: str | None = None) -> list[str]:
@@ -1336,6 +1427,7 @@ def retro_data(ctx: Context, since: str | None, mark: bool) -> dict:
             after_ship = work_after_ship(ctx.main, ships[-1]["head"], pr["headRefOid"], merge_commit)
         prs.append({"pr": pr["url"], "title": pr["title"], "merged_at": pr["mergedAt"],
                     "rounds": [{"round": r.get("round"), "verdict": r.get("verdict"), "open": r.get("open", [])} for r in reviews],
+                    "rebases": sum(1 for c in comments if c["role"] == "factory" and c["kind"] == "rebase"),
                     "stops": sum(1 for c in comments if c["role"] == "factory" and c["kind"] == "stop"),
                     "maintainer_comments": [{"author": c["author"], "at": c["at"], "url": c["url"], "body": c["body"]}
                                             for c in comments if c["role"] == "human"],
@@ -1380,8 +1472,8 @@ def handoff_problems(result: dict) -> list[str]:
         problems.append(f"next_state {result['next_state']} needs a stop_reason")
     if result["next_state"] == "promote" and result["verdict"] != "ship":
         problems.append("next_state promote needs verdict ship")
-    if result["task"] == "review" and not stops and result["verdict"] is None:
-        problems.append("a review that did not stop has a verdict")
+    if result["task"] == "review" and not stops and result["next_state"] != "rebase" and result["verdict"] is None:
+        problems.append("a review that did not stop or defer to rebase has a verdict")
     return problems
 
 
@@ -1527,6 +1619,9 @@ def main() -> int:
         command.add_argument("--repo", default=CORE)
         command.add_argument("--body-file", required=True)
     sub.choices["pr-create"].add_argument("--title", required=True)
+    command = sub.add_parser("pr-draft")
+    command.add_argument("ticket")
+    command.add_argument("--repo", default=CORE)
     command = sub.add_parser("pr-labels")
     command.add_argument("ticket")
     command.add_argument("--repo", default=CORE)
@@ -1592,6 +1687,8 @@ def main() -> int:
             result = pr_create(ctx, args.ticket, args.repo, args.title, read_body(args.body_file))
         elif args.command == "pr-body":
             result = pr_body(ctx, args.ticket, args.repo, read_body(args.body_file))
+        elif args.command == "pr-draft":
+            result = pr_draft(ctx, args.ticket, args.repo)
         elif args.command == "comment":
             result = post_comment(ctx, args.ticket, args.kind, read_body(args.body_file), None if args.on_ticket else args.repo)
         elif args.command == "pr-labels":

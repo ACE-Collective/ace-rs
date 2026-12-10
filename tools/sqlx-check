@@ -1,6 +1,7 @@
 #!/bin/sh
-# Applies the migrations and checks sqlx's offline query data (.sqlx/) against the queries, for
-# `make check`. Run in the dev container.
+# Applies this checkout's migrations to a throwaway database and checks sqlx's offline query data
+# (.sqlx/) against the queries, for `make check`. Run in the dev container. Using a per-run
+# database keeps worktrees on different migrations from colliding on the shared dev database.
 #
 # `cargo sqlx prepare --check` touches the root file of every target that uses sqlx's macros, so
 # that cargo expands the macros again, and that leaves the next test build recompiling those
@@ -10,7 +11,41 @@
 set -u
 cd "$(dirname "$0")/.."
 before=$(mktemp)
-trap 'rm -f "$before"' EXIT
+temp_db=""
+temp_url=""
+created=0
+
+cleanup() {
+    rm -f "$before"
+    if [ "$created" = 1 ] && [ -n "$temp_url" ]; then
+        drop_url=$temp_url
+        temp_url=""
+        if ! ACE_RS_DATABASE_URL="$drop_url" cargo sqlx database drop -y -f >/dev/null; then
+            echo "tools/sqlx-check: failed to drop temporary database $temp_db" >&2
+        fi
+    fi
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+url=${ACE_RS_DATABASE_URL:-}
+if [ -z "$url" ]; then
+    echo "tools/sqlx-check: ACE_RS_DATABASE_URL is not set" >&2
+    exit 1
+fi
+base=${url%%\?*}
+query=${url#"$base"}
+case "$base" in
+    *://*/*) prefix=${base%/*} ;;
+    *)
+        echo "tools/sqlx-check: ACE_RS_DATABASE_URL has no database path" >&2
+        exit 1
+        ;;
+esac
+suffix=$(od -An -tx1 -N4 /dev/urandom | tr -d ' \n')
+temp_db="ace_rs_sqlx_check_$$_${suffix}"
+temp_url="${prefix}/${temp_db}${query}"
 
 # mtime, sha1 and path of every Rust source under crates/, before the check touches any
 find crates -name '*.rs' -type f -print0 \
@@ -19,8 +54,14 @@ find crates -name '*.rs' -type f -print0 \
         printf '%s %s %s\n' "$mtime" "$(sha1sum < "$path" | cut -d' ' -f1)" "$path"
     done > "$before"
 
-cargo sqlx migrate run && cargo sqlx prepare --workspace --check
-status=$?
+if ACE_RS_DATABASE_URL="$temp_url" cargo sqlx database create; then
+    created=1
+    ACE_RS_DATABASE_URL="$temp_url" cargo sqlx migrate run \
+        && ACE_RS_DATABASE_URL="$temp_url" cargo sqlx prepare --workspace --check
+    status=$?
+else
+    status=$?
+fi
 
 while read -r mtime sha path; do
     [ -f "$path" ] || continue
