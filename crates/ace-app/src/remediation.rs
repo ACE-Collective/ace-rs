@@ -97,6 +97,11 @@ mod tests {
         let root = NewRoot::new("correlation");
         let mut tx = db.begin().await.expect("begins");
         tree::create_root(&mut tx, &root).await.expect("creates");
+        sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+            .bind(root.id)
+            .execute(tx.conn())
+            .await
+            .expect("alerts root");
         tree::upsert_observable(
             &mut tx,
             root.id,

@@ -469,12 +469,20 @@ pub struct RefreshSummary {
 /// per-root transaction-scoped advisory lock in the same order so concurrent `READ COMMITTED`
 /// writers on different targets of the same alert never overwrite each other.
 pub async fn refresh_roots_in(tx: &mut Tx<'_>, roots: &[Uuid]) -> Result<RefreshSummary, DbError> {
+    refresh_roots_mode_in(tx, roots, false).await
+}
+
+async fn refresh_roots_mode_in(
+    tx: &mut Tx<'_>,
+    roots: &[Uuid],
+    clean_unalerted: bool,
+) -> Result<RefreshSummary, DbError> {
     let mut unique: Vec<Uuid> = roots.to_vec();
     unique.sort_unstable();
     unique.dedup();
     let mut total = RefreshSummary::default();
     for chunk in unique.chunks(REFRESH_BATCH) {
-        let part = refresh_batch_in(tx, chunk).await?;
+        let part = refresh_batch_in(tx, chunk, clean_unalerted).await?;
         total.roots_refreshed += part.roots_refreshed;
         total.coverage_rows += part.coverage_rows;
         total.state_rows += part.state_rows;
@@ -639,21 +647,28 @@ struct RemediationRow {
     remediation: CoverageRemediation,
 }
 
-async fn refresh_batch_in(tx: &mut Tx<'_>, roots: &[Uuid]) -> Result<RefreshSummary, DbError> {
+async fn refresh_batch_in(
+    tx: &mut Tx<'_>,
+    roots: &[Uuid],
+    clean_unalerted: bool,
+) -> Result<RefreshSummary, DbError> {
     if roots.is_empty() {
         return Ok(RefreshSummary::default());
     }
     // Pin existing roots in id order before taking coverage advisory locks so we match
     // `orchestrator::lock_root` -> `refresh_roots_in` lock ordering and skip deleted roots.
-    let existing: Vec<Uuid> = sqlx::query_scalar!(
-        "SELECT id FROM analysis.roots WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
+    // Persist coverage only for alerted roots (`alerted_at IS NOT NULL`).
+    let pinned = sqlx::query!(
+        r#"SELECT id, (alerted_at IS NOT NULL) AS "alerted!"
+           FROM analysis.roots WHERE id = ANY($1) ORDER BY id FOR KEY SHARE"#,
         roots,
     )
     .fetch_all(tx.conn())
     .await?;
-    if existing.is_empty() {
+    if pinned.is_empty() {
         return Ok(RefreshSummary::default());
     }
+    let existing: Vec<Uuid> = pinned.iter().map(|r| r.id).collect();
     // Serialize concurrent coverage recomputations per root in id order so READ COMMITTED
     // transactions updating different targets of the same alert never drop each other's writes.
     sqlx::query!(
@@ -666,28 +681,55 @@ async fn refresh_batch_in(tx: &mut Tx<'_>, roots: &[Uuid]) -> Result<RefreshSumm
     .fetch_all(tx.conn())
     .await?;
 
+    // If any root was unalerted before acquiring COVERAGE_LOCK_SEED, re-check `alerted_at` in a
+    // fresh READ COMMITTED snapshot under the lock so a concurrent `NULL -> NOT NULL` transition
+    // cannot be missed even if root locks move to `FOR NO KEY UPDATE` (#59).
+    let alerted: Vec<Uuid> = if pinned.iter().all(|r| r.alerted) {
+        existing.clone()
+    } else {
+        sqlx::query_scalar!(
+            "SELECT id FROM analysis.roots
+             WHERE id = ANY($1) AND alerted_at IS NOT NULL
+             ORDER BY id",
+            &existing,
+        )
+        .fetch_all(tx.conn())
+        .await?
+    };
+    let alerted_set: BTreeSet<Uuid> = alerted.iter().copied().collect();
+    let unalerted: Vec<Uuid> = existing
+        .iter()
+        .copied()
+        .filter(|id| !alerted_set.contains(id))
+        .collect();
+    if alerted.is_empty() && !clean_unalerted {
+        return Ok(RefreshSummary::default());
+    }
+
     let mut targets_by_root: BTreeMap<Uuid, BTreeSet<String>> =
-        existing.iter().map(|id| (*id, BTreeSet::new())).collect();
+        alerted.iter().map(|id| (*id, BTreeSet::new())).collect();
     let mut undelivered_by_root: BTreeMap<Uuid, BTreeMap<String, DeliveryReason>> = BTreeMap::new();
-    let observables = sqlx::query!(
-        "SELECT root_id, value, tags FROM analysis.observables
-         WHERE root_id = ANY($1) AND type = $2",
-        &existing,
-        COVERAGE_TYPE,
-    )
-    .fetch_all(tx.conn())
-    .await?;
-    for row in observables {
-        if let Some(reason) = row.tags.iter().find_map(|tag| DeliveryReason::of_tag(tag)) {
-            undelivered_by_root
+    if !alerted.is_empty() {
+        let observables = sqlx::query!(
+            "SELECT root_id, value, tags FROM analysis.observables
+             WHERE root_id = ANY($1) AND type = $2",
+            &alerted,
+            COVERAGE_TYPE,
+        )
+        .fetch_all(tx.conn())
+        .await?;
+        for row in observables {
+            if let Some(reason) = row.tags.iter().find_map(|tag| DeliveryReason::of_tag(tag)) {
+                undelivered_by_root
+                    .entry(row.root_id)
+                    .or_default()
+                    .insert(row.value.clone(), reason);
+            }
+            targets_by_root
                 .entry(row.root_id)
                 .or_default()
-                .insert(row.value.clone(), reason);
+                .insert(row.value);
         }
-        targets_by_root
-            .entry(row.root_id)
-            .or_default()
-            .insert(row.value);
     }
 
     let values: Vec<String> = targets_by_root
@@ -724,28 +766,30 @@ async fn refresh_batch_in(tx: &mut Tx<'_>, roots: &[Uuid]) -> Result<RefreshSumm
     }
 
     let mut checks_by_root: BTreeMap<Uuid, Vec<CoverageCheck>> = BTreeMap::new();
-    for row in sqlx::query!(
-        "SELECT r.root_id, a.observable_value, a.handler, a.status, a.result, a.result_message, a.events
-         FROM queue.actions a JOIN queue.action_roots r ON r.action_id = a.id
-         WHERE a.kind = 'remediation_check' AND a.observable_type = $1 AND r.root_id = ANY($2)
-         ORDER BY a.id",
-        COVERAGE_TYPE,
-        &existing,
-    )
-    .fetch_all(tx.conn())
-    .await?
-    {
-        checks_by_root
-            .entry(row.root_id)
-            .or_default()
-            .push(CoverageCheck {
-                value: row.observable_value,
-                handler: row.handler,
-                status: row.status,
-                result: row.result,
-                result_message: row.result_message,
-                events: row.events,
-            });
+    if !alerted.is_empty() {
+        for row in sqlx::query!(
+            "SELECT r.root_id, a.observable_value, a.handler, a.status, a.result, a.result_message, a.events
+             FROM queue.actions a JOIN queue.action_roots r ON r.action_id = a.id
+             WHERE a.kind = 'remediation_check' AND a.observable_type = $1 AND r.root_id = ANY($2)
+             ORDER BY a.id",
+            COVERAGE_TYPE,
+            &alerted,
+        )
+        .fetch_all(tx.conn())
+        .await?
+        {
+            checks_by_root
+                .entry(row.root_id)
+                .or_default()
+                .push(CoverageCheck {
+                    value: row.observable_value,
+                    handler: row.handler,
+                    status: row.status,
+                    result: row.result,
+                    result_message: row.result_message,
+                    events: row.events,
+                });
+        }
     }
 
     // Build all-sources ace map once for the 'Any' pass.
@@ -761,7 +805,11 @@ async fn refresh_batch_in(tx: &mut Tx<'_>, roots: &[Uuid]) -> Result<RefreshSumm
 
     let mut cov_roots: Vec<Uuid> = Vec::new();
     let mut cov_values: Vec<Value> = Vec::new();
-    let mut empty_cov_roots: Vec<Uuid> = Vec::new();
+    let mut empty_cov_roots: Vec<Uuid> = if clean_unalerted {
+        unalerted
+    } else {
+        Vec::new()
+    };
 
     let mut state_roots: Vec<Uuid> = Vec::new();
     let mut state_sources: Vec<String> = Vec::new();
@@ -770,7 +818,7 @@ async fn refresh_batch_in(tx: &mut Tx<'_>, roots: &[Uuid]) -> Result<RefreshSumm
     let empty_checks: Vec<CoverageCheck> = Vec::new();
     let empty_undelivered: BTreeMap<String, DeliveryReason> = BTreeMap::new();
 
-    for &root_id in &existing {
+    for &root_id in &alerted {
         let root_values = targets_by_root.get(&root_id).cloned().unwrap_or_default();
         let checks = checks_by_root.get(&root_id).unwrap_or(&empty_checks);
         let undelivered = undelivered_by_root
@@ -847,6 +895,7 @@ async fn refresh_batch_in(tx: &mut Tx<'_>, roots: &[Uuid]) -> Result<RefreshSumm
         }
     }
 
+    let state_scope: &[Uuid] = if clean_unalerted { &existing } else { &alerted };
     if !empty_cov_roots.is_empty() {
         sqlx::query!(
             "DELETE FROM queue.remediation_coverage WHERE root_id = ANY($1)",
@@ -869,19 +918,21 @@ async fn refresh_batch_in(tx: &mut Tx<'_>, roots: &[Uuid]) -> Result<RefreshSumm
         .await?;
     }
 
-    sqlx::query!(
-        "DELETE FROM queue.remediation_coverage_states s
-         WHERE s.root_id = ANY($1::uuid[])
-           AND NOT EXISTS (
-               SELECT 1 FROM unnest($2::uuid[], $3::text[]) AS keep(root_id, source)
-               WHERE keep.root_id = s.root_id AND keep.source = s.source
-           )",
-        &existing,
-        &state_roots,
-        &state_sources,
-    )
-    .execute(tx.conn())
-    .await?;
+    if !state_scope.is_empty() {
+        sqlx::query!(
+            "DELETE FROM queue.remediation_coverage_states s
+             WHERE s.root_id = ANY($1::uuid[])
+               AND NOT EXISTS (
+                   SELECT 1 FROM unnest($2::uuid[], $3::text[]) AS keep(root_id, source)
+                   WHERE keep.root_id = s.root_id AND keep.source = s.source
+               )",
+            state_scope,
+            &state_roots,
+            &state_sources,
+        )
+        .execute(tx.conn())
+        .await?;
+    }
     if !state_roots.is_empty() {
         sqlx::query!(
             "INSERT INTO queue.remediation_coverage_states (root_id, source, state)
@@ -898,7 +949,7 @@ async fn refresh_batch_in(tx: &mut Tx<'_>, roots: &[Uuid]) -> Result<RefreshSumm
     }
 
     Ok(RefreshSummary {
-        roots_refreshed: existing.len() as u64,
+        roots_refreshed: state_scope.len() as u64,
         coverage_rows: cov_roots.len() as u64,
         state_rows: state_roots.len() as u64,
     })
@@ -924,13 +975,15 @@ pub async fn backfill(db: &Db, batch_size: usize) -> Result<RefreshSummary, DbEr
              FROM analysis.roots r
              WHERE ($1::uuid IS NULL OR r.id > $1)
                AND (
-                   EXISTS (SELECT 1 FROM analysis.observables o
-                           WHERE o.root_id = r.id AND o.type = $2)
-                   OR EXISTS (SELECT 1 FROM queue.action_roots ar
-                              JOIN queue.actions a ON a.id = ar.action_id
-                              WHERE ar.root_id = r.id
-                                AND a.kind = 'remediation_check'
-                                AND a.observable_type = $2)
+                   (r.alerted_at IS NOT NULL AND (
+                       EXISTS (SELECT 1 FROM analysis.observables o
+                               WHERE o.root_id = r.id AND o.type = $2)
+                       OR EXISTS (SELECT 1 FROM queue.action_roots ar
+                                  JOIN queue.actions a ON a.id = ar.action_id
+                                  WHERE ar.root_id = r.id
+                                    AND a.kind = 'remediation_check'
+                                    AND a.observable_type = $2)
+                   ))
                    OR EXISTS (SELECT 1 FROM queue.remediation_coverage c WHERE c.root_id = r.id)
                    OR EXISTS (SELECT 1 FROM queue.remediation_coverage_states s WHERE s.root_id = r.id)
                )
@@ -949,7 +1002,7 @@ pub async fn backfill(db: &Db, batch_size: usize) -> Result<RefreshSummary, DbEr
         let batch_ref = &batch;
         let part = db
             .transaction(Isolation::ReadCommitted, |tx| {
-                Box::pin(async move { refresh_roots_in(tx, batch_ref).await })
+                Box::pin(async move { refresh_roots_mode_in(tx, batch_ref, true).await })
             })
             .await?;
         total.roots_refreshed += part.roots_refreshed;

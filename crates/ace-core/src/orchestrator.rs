@@ -1458,6 +1458,7 @@ impl Orchestrator {
         let locked = Locked {
             mode: mode.to_owned(),
             cancelled: false,
+            alerted: true,
             marked: hooks::Marked::UNKNOWN,
         };
         let landed = self
@@ -1613,12 +1614,7 @@ impl Orchestrator {
                 .fetch_one(tx.conn())
                 .await?);
         if detected && detectable {
-            sqlx::query!(
-                "UPDATE analysis.roots SET alerted_at = COALESCE(alerted_at, now()) WHERE id = $1",
-                root,
-            )
-            .execute(tx.conn())
-            .await?;
+            mark_alerted(tx, root).await?;
             tracing::info!(%root, from = %locked.mode, "a detection made the new root an alert");
             let queued = self.set_mode(tx, root, CORRELATION).await?;
             queue::check_completion(tx, root).await?;
@@ -1720,12 +1716,7 @@ impl Orchestrator {
             hooks::mark_due(tx, &self.hooks, &self.modes, root, &mode, locked.marked).await?;
         }
         if pre.detected && self.modes.is_detectable(&mode) {
-            sqlx::query!(
-                "UPDATE analysis.roots SET alerted_at = COALESCE(alerted_at, now()) WHERE id = $1",
-                root,
-            )
-            .execute(tx.conn())
-            .await?;
+            mark_alerted(tx, root).await?;
             tracing::info!(%root, from = %mode, "a hook's detection made the root an alert");
             return self.set_mode(tx, root, CORRELATION).await;
         }
@@ -1890,12 +1881,7 @@ impl Orchestrator {
         detected: bool,
     ) -> Result<(Vec<TaskId>, Option<String>), OrchestratorError> {
         if detected && self.modes.is_detectable(mode) {
-            sqlx::query!(
-                "UPDATE analysis.roots SET alerted_at = COALESCE(alerted_at, now()) WHERE id = $1",
-                root,
-            )
-            .execute(tx.conn())
-            .await?;
+            mark_alerted(tx, root).await?;
             tracing::info!(%root, from = %mode, "a hook's detection made the root an alert");
             let queued = self.set_mode(tx, root, CORRELATION).await?;
             return Ok((queued, Some(CORRELATION.to_owned())));
@@ -2281,7 +2267,7 @@ impl Orchestrator {
             depth,
             from,
             &additions,
-            true,
+            locked.alerted,
         )
         .await?;
         for ((addition, upserted), theirs) in additions.iter().zip(upserted).zip(theirs) {
@@ -2391,12 +2377,7 @@ impl Orchestrator {
             qa_task.push(id);
         }
         if (!detections.is_empty() || pre.detected) && self.modes.is_detectable(&mode) {
-            sqlx::query!(
-                "UPDATE analysis.roots SET alerted_at = COALESCE(alerted_at, now()) WHERE id = $1",
-                root,
-            )
-            .execute(tx.conn())
-            .await?;
+            mark_alerted(tx, root).await?;
             tracing::info!(%root, from = %mode, "a detection made the root an alert");
             let mut queued = self.set_mode(tx, root, CORRELATION).await?;
             queued.extend(qa_task);
@@ -2530,11 +2511,31 @@ async fn settleable_path(
         .map(|file| file.path))
 }
 
+/// Marks `root` alerted if `alerted_at` is still `NULL`, and refreshes persisted remediation
+/// coverage when transitioning `NULL -> NOT NULL` (unalerted roots skip coverage writes).
+async fn mark_alerted(tx: &mut Tx<'_>, root: Uuid) -> Result<(), OrchestratorError> {
+    let transitioned = sqlx::query_scalar!(
+        "UPDATE analysis.roots SET alerted_at = now()
+         WHERE id = $1 AND alerted_at IS NULL
+         RETURNING id",
+        root,
+    )
+    .fetch_optional(tx.conn())
+    .await?
+    .is_some();
+    if transitioned {
+        crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
+    }
+    Ok(())
+}
+
 /// A root's state, read with its row locked.
 struct Locked {
     mode: String,
     /// Its analysis was cancelled and no mode change has restarted it.
     cancelled: bool,
+    /// Whether `alerted_at` is already set.
+    alerted: bool,
     /// What its hooks are marked with when the lock was taken (`hooks::mark_due`).
     marked: hooks::Marked,
 }
@@ -2542,8 +2543,9 @@ struct Locked {
 /// Locks the root's row until the transaction ends and returns its mode and the hooks' marks.
 async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<Locked, OrchestratorError> {
     let row = sqlx::query!(
-        "SELECT analysis_mode, cancelled_at, hooks_due, svs_gate_extra_seconds
-         FROM analysis.roots WHERE id = $1 FOR UPDATE",
+        r#"SELECT analysis_mode, cancelled_at, (alerted_at IS NOT NULL) AS "alerted!",
+                  hooks_due, svs_gate_extra_seconds
+           FROM analysis.roots WHERE id = $1 FOR UPDATE"#,
         root,
     )
     .fetch_optional(tx.conn())
@@ -2552,6 +2554,7 @@ async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<Locked, OrchestratorEr
     Ok(Locked {
         mode: row.analysis_mode,
         cancelled: row.cancelled_at.is_some(),
+        alerted: row.alerted,
         marked: hooks::Marked {
             hooks_due: row.hooks_due,
             svs_gate_extra_seconds: row.svs_gate_extra_seconds,
@@ -2580,7 +2583,8 @@ async fn lock_root_for(
     // the scan's condition is `Worker::finish_ended`'s, and `scans::cancel_for_task`'s: change
     // them together
     let row = sqlx::query!(
-        r#"SELECT r.analysis_mode, r.cancelled_at, r.pass, r.hooks_due, r.svs_gate_extra_seconds,
+        r#"SELECT r.analysis_mode, r.cancelled_at, (r.alerted_at IS NOT NULL) AS "alerted!",
+                  r.pass, r.hooks_due, r.svs_gate_extra_seconds,
                   EXISTS (SELECT 1 FROM queue.scans s
                           WHERE s.task_id = $2
                             AND (s.state = 'queued'
@@ -2596,6 +2600,7 @@ async fn lock_root_for(
     let locked = Locked {
         mode: row.analysis_mode,
         cancelled: row.cancelled_at.is_some(),
+        alerted: row.alerted,
         marked: hooks::Marked {
             hooks_due: row.hooks_due,
             svs_gate_extra_seconds: row.svs_gate_extra_seconds,

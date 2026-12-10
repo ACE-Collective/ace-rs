@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM queue.remediation_coverage_states s\n             WHERE s.root_id = ANY($1::uuid[])\n               AND NOT EXISTS (\n                   SELECT 1 FROM unnest($2::uuid[], $3::text[]) AS keep(root_id, source)\n                   WHERE keep.root_id = s.root_id AND keep.source = s.source\n               )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9428045a592a3be3fb2343a9b72ed46e1f9b47fb07dc976e5e45ac10e80c3935"
+}

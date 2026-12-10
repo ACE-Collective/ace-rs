@@ -67,6 +67,11 @@ async fn make_alert_with_deliveries(db: &ace_core::Db, deliveries: &[(&str, &[&s
     tree::create_root(&mut tx, &root)
         .await
         .expect("creates root");
+    sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+        .bind(root.id)
+        .execute(tx.conn())
+        .await
+        .expect("alerts root");
     for (value, tags) in deliveries {
         let mut obs = NewObservable::new(ObservableKind::EmailDelivery, *value);
         for tag in *tags {
@@ -77,11 +82,6 @@ async fn make_alert_with_deliveries(db: &ace_core::Db, deliveries: &[(&str, &[&s
             .expect("upserts email_delivery");
     }
     tx.commit().await.expect("commits");
-    sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
-        .bind(root.id)
-        .execute(db.pool())
-        .await
-        .expect("alerts root");
     root.id
 }
 
@@ -513,6 +513,11 @@ async fn observable_writes_and_delivery_tags_update_persisted_coverage() {
     let root2 = NewRoot::new("correlation");
     let mut tx = db.begin().await.expect("begins");
     tree::create_root(&mut tx, &root2).await.expect("creates");
+    sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+        .bind(root2.id)
+        .execute(tx.conn())
+        .await
+        .expect("alerts root2");
     tree::upsert_observable(
         &mut tx,
         root2.id,
@@ -1143,6 +1148,305 @@ async fn non_terminal_probe_try_does_not_lock_root_or_refresh_coverage() {
         vec![
             ("Any".to_owned(), "remediated".to_owned()),
             ("fake_probe".to_owned(), "remediated".to_owned()),
+        ]
+    );
+}
+
+async fn has_coverage_row(db: &ace_core::Db, root: Uuid) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM queue.remediation_coverage WHERE root_id = $1)")
+        .bind(root)
+        .fetch_one(db.pool())
+        .await
+        .expect("checks remediation_coverage row")
+}
+
+#[tokio::test]
+async fn unalerted_email_root_skips_coverage_until_alerted() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let cat = catalog();
+    let worker_act =
+        ActionWorker::new(db.clone(), "worker-1", Duration::from_secs(60), cat.clone());
+    let actor = json!({"kind": "user", "id": "u1", "name": "analyst"});
+
+    let alice = "<r1-5@example.com>|alice@example.com";
+    // Pre-remediate alice so alerting the root immediately produces remediated coverage.
+    let mut tx = db.begin().await.expect("begins");
+    let rem_id = queue_remediation(
+        &mut tx,
+        &cat,
+        &NewRemediation {
+            handler: "email_remediator",
+            observable_type: "email_delivery",
+            observable_value: alice,
+            action: RemediationAction::Remove,
+            restore_key: None,
+            requested_by: &actor,
+            user: None,
+        },
+    )
+    .await
+    .expect("queues rem");
+    tx.commit().await.expect("commits");
+    let _ = worker_act
+        .claim_by_id(
+            rem_id,
+            &[(ActionKind::Remediation, "email_remediator".to_owned())],
+        )
+        .await
+        .expect("claims")
+        .expect("leased");
+    worker_act
+        .end(
+            rem_id,
+            &ActionEnd::Remediation {
+                result: RemediatorResult::new(RemediatorStatus::Success, "deleted"),
+            },
+        )
+        .await
+        .expect("ends");
+
+    let catalog_mods = ace_core::eligibility::Catalog::new([ace_mod_rdap::MANIFEST]);
+    let modes = ace_core::modes::Modes::ace3().with_module_in_mode("email", "rdap_analyzer");
+    let orchestrator = ace_core::orchestrator::Orchestrator::new(catalog_mods, modes);
+    let (root, _) = crate::common::root_with(
+        db,
+        "email",
+        &[
+            (ObservableKind::Fqdn, "first.example"),
+            (ObservableKind::Fqdn, "second.example"),
+        ],
+    )
+    .await;
+    crate::common::start(db, &orchestrator, root).await;
+
+    let pool_worker =
+        crate::common::worker(&test_db, "w1", &["rdap_analyzer"], Duration::from_secs(60)).await;
+    let task1 = pool_worker.claim().await.expect("claims").expect("task1");
+    let task2 = pool_worker.claim().await.expect("claims").expect("task2");
+
+    // Landing 1: adds EmailDelivery(alice) with NO detections -> root stays unalerted and must
+    // NOT persist coverage rows.
+    let mut result1 = crate::common::result(
+        serde_json::to_value(ace_results::ResultEnvelope::new(
+            ace_results::types::rdap::RdapAnalysis::default(),
+        ))
+        .expect("serializes envelope"),
+    );
+    result1
+        .observables
+        .push(NewObservable::new(ObservableKind::EmailDelivery, alice));
+    let mut tx = db.begin().await.expect("begins");
+    orchestrator
+        .land_ending(
+            &mut tx,
+            &pool_worker,
+            &task1,
+            &result1,
+            &std::collections::BTreeMap::new(),
+            false,
+            ace_core::orchestrator::Ending::DoneNotKept,
+        )
+        .await
+        .expect("lands result1");
+    tx.commit().await.expect("commits");
+
+    assert!(
+        !has_coverage_row(db, root).await,
+        "unalerted email root must not persist queue.remediation_coverage"
+    );
+    assert!(
+        stored_states(db, root).await.is_empty(),
+        "unalerted email root must not persist queue.remediation_coverage_states"
+    );
+
+    // Landing 2: raises a detection -> alerted_at transitions NULL -> NOT NULL -> persisted
+    // coverage and states are immediately populated.
+    let mut result2 = crate::common::result(
+        serde_json::to_value(ace_results::ResultEnvelope::new(
+            ace_results::types::rdap::RdapAnalysis::default(),
+        ))
+        .expect("serializes envelope"),
+    );
+    result2
+        .detections
+        .push(ace_results::Detection::new("suspicious domain"));
+    let mut tx = db.begin().await.expect("begins");
+    orchestrator
+        .land_ending(
+            &mut tx,
+            &pool_worker,
+            &task2,
+            &result2,
+            &std::collections::BTreeMap::new(),
+            false,
+            ace_core::orchestrator::Ending::DoneNotKept,
+        )
+        .await
+        .expect("lands result2");
+    tx.commit().await.expect("commits");
+
+    assert!(
+        has_coverage_row(db, root).await,
+        "alerted root must persist queue.remediation_coverage"
+    );
+    assert_eq!(
+        stored_states(db, root).await,
+        vec![
+            ("Any".to_owned(), "remediated".to_owned()),
+            ("email_remediator".to_owned(), "remediated".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn submit_create_batches_email_delivery_coverage_refresh() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let cat = catalog();
+    let worker_act =
+        ActionWorker::new(db.clone(), "worker-1", Duration::from_secs(60), cat.clone());
+    let actor = json!({"kind": "user", "id": "u1", "name": "analyst"});
+
+    let d1 = "<r1-6@example.com>|a@example.com";
+    let d2 = "<r1-6@example.com>|b@example.com";
+    let d3 = "<r1-6@example.com>|c@example.com";
+
+    // Pre-remediate d1 (SUCCESS) and d3 (FAILED).
+    let mut tx = db.begin().await.expect("begins");
+    let rem_ids = ace_core::actions::queue_remediations_in(
+        &mut tx,
+        &cat,
+        &[
+            NewRemediation {
+                handler: "email_remediator",
+                observable_type: "email_delivery",
+                observable_value: d1,
+                action: RemediationAction::Remove,
+                restore_key: None,
+                requested_by: &actor,
+                user: None,
+            },
+            NewRemediation {
+                handler: "other_remediator",
+                observable_type: "email_delivery",
+                observable_value: d3,
+                action: RemediationAction::Remove,
+                restore_key: None,
+                requested_by: &actor,
+                user: None,
+            },
+        ],
+    )
+    .await
+    .expect("queues remediations");
+    tx.commit().await.expect("commits");
+    let _ = worker_act
+        .claim_by_id(
+            rem_ids[0],
+            &[(ActionKind::Remediation, "email_remediator".to_owned())],
+        )
+        .await
+        .expect("claims d1")
+        .expect("leased d1");
+    worker_act
+        .end(
+            rem_ids[0],
+            &ActionEnd::Remediation {
+                result: RemediatorResult::new(RemediatorStatus::Success, "ok"),
+            },
+        )
+        .await
+        .expect("ends d1");
+    let _ = worker_act
+        .claim_by_id(
+            rem_ids[1],
+            &[(ActionKind::Remediation, "other_remediator".to_owned())],
+        )
+        .await
+        .expect("claims d3")
+        .expect("leased d3");
+    worker_act
+        .end(
+            rem_ids[1],
+            &ActionEnd::Remediation {
+                result: RemediatorResult::new(RemediatorStatus::Failed, "err"),
+            },
+        )
+        .await
+        .expect("ends d3");
+
+    let cache = tempfile::tempdir().expect("cache dir");
+    let store = ace_store::Store::new(
+        &ace_store::BucketConfig::from_env().expect("bucket config"),
+        ace_store::NodeCache::new(cache.path(), 1 << 20).expect("cache"),
+    )
+    .await;
+    let bucket = ace_core::bucket::Bucket::new(
+        db.clone(),
+        store,
+        ace_core::bucket::BucketSettings::default(),
+    );
+    let orchestrator = ace_core::orchestrator::Orchestrator::new(
+        ace_core::eligibility::Catalog::new([]),
+        ace_core::modes::Modes::ace3(),
+    );
+
+    let submission: ace_core::submit::Submission = serde_json::from_value(json!({
+        "analysis_mode": "correlation",
+        "description": "batched submit test",
+        "observables": [
+            {"type": "email_delivery", "value": d1},
+            {"type": "email_delivery", "value": d2},
+        ],
+    }))
+    .expect("valid submission");
+    let mut origin = ace_core::submit::Origin::default();
+    origin
+        .observables
+        .push(NewObservable::new(ObservableKind::EmailDelivery, d3));
+    let root = ace_core::submit::prepare(&orchestrator, &submission, &origin, &[])
+        .expect("prepares root");
+
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::submit::create(
+        &mut tx,
+        &bucket,
+        &orchestrator,
+        &root,
+        &submission,
+        &origin,
+        &[],
+        tree::DirectivesFrom::submission("test"),
+    )
+    .await
+    .expect("creates root");
+    let (ins, upd): (i64, i64) = sqlx::query_as(
+        "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
+         WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
+    )
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads pg_stat_xact_user_tables");
+    tx.commit().await.expect("commits");
+    assert_eq!(
+        (ins, upd),
+        (1, 0),
+        "submit::create with 3 email_delivery observables must refresh coverage once, not per observable"
+    );
+
+    let mut tx = db.begin().await.expect("begins");
+    let cov = ace_core::remediation_coverage::read_coverage_in(&mut tx, &[root.id])
+        .await
+        .expect("reads coverage");
+    tx.commit().await.expect("commits");
+    assert_eq!(cov[&root.id].targets.len(), 3);
+    assert_eq!(
+        stored_states(db, root.id).await,
+        vec![
+            ("Any".to_owned(), "failed".to_owned()),
+            ("email_remediator".to_owned(), "partial".to_owned()),
+            ("other_remediator".to_owned(), "failed".to_owned()),
         ]
     );
 }
