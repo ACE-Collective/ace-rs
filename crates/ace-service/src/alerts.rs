@@ -759,6 +759,7 @@ impl AlertFilterParams {
         tx: &mut ace_core::db::Tx<'_>,
         refusals: &crate::filters::patterns::Refusals,
         deadline: Option<Instant>,
+        lookup_timeout: Duration,
     ) -> Result<MatchedPatterns, ServiceError> {
         let mut matched = [None, None];
         for (at, patterns) in [&self.patterned, &self.not_patterned]
@@ -767,7 +768,14 @@ impl AlertFilterParams {
         {
             if let Some(patterns) = patterns {
                 matched[at] = Some(
-                    crate::filters::patterns::matches(tx, refusals, patterns, deadline).await?,
+                    crate::filters::patterns::matches(
+                        tx,
+                        refusals,
+                        patterns,
+                        deadline,
+                        lookup_timeout,
+                    )
+                    .await?,
                 );
             }
         }
@@ -898,6 +906,7 @@ impl Service {
         let tp = &tp;
         let fp = &fp;
         let refusals = &*self.pattern_refusals;
+        let pattern_lookup_timeout = self.pattern_lookup_timeout;
         self.gate
             .read(actor, "alert_counts", &ALERT_READ, &|tx| {
                 Box::pin(async move {
@@ -964,7 +973,12 @@ impl Service {
                             // enters under the outer 10s timeout while capping each lookup to
                             // `min(1s, remaining)`.
                             let matched = params
-                                .resolve_patterns(&mut sp, refusals, Some(deadline))
+                                .resolve_patterns(
+                                    &mut sp,
+                                    refusals,
+                                    Some(deadline),
+                                    pattern_lookup_timeout,
+                                )
                                 .await?;
                             let remaining = deadline.saturating_duration_since(Instant::now());
                             if remaining.is_zero() {
@@ -1044,6 +1058,7 @@ impl Service {
     ) -> Result<AlertPage, ServiceError> {
         let params = &AlertFilterParams::resolve(&query.filters, Utc::now(), query.tz)?;
         let refusals = &*self.pattern_refusals;
+        let pattern_lookup_timeout = self.pattern_lookup_timeout;
         let viewer = crate::filters::queue_holder(actor);
         let (tp, fp) = self.disposition_classes().lists();
         let tp = &tp;
@@ -1061,7 +1076,9 @@ impl Service {
                         crate::gate::require(tx.conn(), actor, &REMEDIATION_READ, "alerts").await?;
                     }
                     sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
-                    let matched = params.resolve_patterns(tx, refusals, None).await?;
+                    let matched = params
+                        .resolve_patterns(tx, refusals, None, pattern_lookup_timeout)
+                        .await?;
                     if let Some(after) = after_id {
                         let known = sqlx::query_scalar!(
                             r#"SELECT EXISTS (SELECT FROM analysis.roots
