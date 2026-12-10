@@ -2948,7 +2948,7 @@ fn text_without_nul(text: &str) -> String {
     text.replace('\0', "\u{fffd}")
 }
 
-fn without_nul(value: Value) -> Value {
+pub(crate) fn without_nul(value: Value) -> Value {
     match value {
         Value::String(text) if text.contains('\0') => Value::String(text_without_nul(&text)),
         Value::Array(items) => Value::Array(items.into_iter().map(without_nul).collect()),

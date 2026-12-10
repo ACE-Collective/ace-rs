@@ -127,7 +127,7 @@ pub async fn answer(
 ) -> Result<Value, ReadFailure> {
     let answer = match read {
         "remediation-check" => {
-            let request: RemediationCheckRequest = parse(request)?;
+            let request: RemediationCheckRequest = parse(crate::api::without_nul(request))?;
             serde_json::to_value(
                 remediation_check(db, actions, task, request, worker, replay).await?,
             )

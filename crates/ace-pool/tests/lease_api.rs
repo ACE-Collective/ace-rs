@@ -7899,6 +7899,73 @@ async fn a_remediation_check_read_and_a_landing_in_the_same_root_both_commit() {
     assert_eq!(checks.len(), 1, "both operated on the single check");
 }
 
+/// R1-1: NUL bytes in a `remediation-check` read's `context` and `FoundEvents` are replaced with
+/// U+FFFD before Postgres writes JSONB, matching `remediation-check` writes.
+#[tokio::test]
+async fn a_remediation_check_read_strips_nul_bytes_from_context_and_events() {
+    let core = check_core().await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let root = root_of(
+        &core,
+        ace_results::ObservableKind::EmailDelivery,
+        &[DELIVERY],
+        "test_remediation_check_read",
+    )
+    .await;
+    let task = lease_one(&client, "test_remediation_check_read").await;
+
+    let answer: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "context": {"sub\0ject": "hello\0world"},
+                    "outcome": {
+                        "outcome": "found_events",
+                        "message": "found\0one",
+                        "events": [{
+                            "source": "Fake\0Vendor",
+                            "event_type": "moved",
+                            "timestamp": "2026-12-10T10:00:00Z",
+                            "description": "moved\0it",
+                            "target": "bob\0@example.com",
+                        }],
+                    },
+                }),
+                false,
+            )
+            .await
+            .expect("NUL bytes in remediation-check read are stripped"),
+    )
+    .expect("parses");
+    assert!(answer.created);
+    assert!(answer.recorded);
+    let check = answer.check.expect("a check");
+    assert_eq!(check.status, "COMPLETED");
+    assert_eq!(check.result.as_deref(), Some("CONFIRMED"));
+    assert_eq!(check.result_message.as_deref(), Some("found\u{fffd}one"));
+
+    let checks = checks_of(&core, root).await;
+    assert_eq!(checks.len(), 1);
+    assert_eq!(
+        checks[0].4,
+        Some(serde_json::json!({"sub\u{fffd}ject": "hello\u{fffd}world"}))
+    );
+    let events: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT events FROM queue.actions WHERE id = $1")
+            .bind(check.id)
+            .fetch_one(core.test_db.db().pool())
+            .await
+            .expect("reads events");
+    let events = events.expect("events stored");
+    assert_eq!(events[0]["source"], "Fake\u{fffd}Vendor");
+    assert_eq!(events[0]["description"], "moved\u{fffd}it");
+    assert_eq!(events[0]["target"], "bob\u{fffd}@example.com");
+}
+
 // ---- svs_yara_sample_capture: the svs-capture-state read and the svs-capture write (PLAN.md 7.10
 // batch 2) ----
 
