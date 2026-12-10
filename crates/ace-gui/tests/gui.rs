@@ -29273,6 +29273,11 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
     .execute(single_db.pool())
     .await
     .expect("adds remediation");
+    let mut tx = single_db.begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[alert])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
     let event: i64 = sqlx::query_scalar(
         "INSERT INTO events.events
              (creation_date, name, status_id, remediation_id, type_id, vector_id, risk_level_id,
@@ -29491,11 +29496,16 @@ async fn event_page_remediation_coverage_failure_logs_actor_event_and_error_chai
     .execute(stack.test_db.db().pool())
     .await
     .expect("adds remediation");
+    let mut tx = stack.test_db.db().begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[alert])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
 
     let path = format!("/events/{event}");
     let get = || stack.get(&path).header("cookie", cookie(&session)).send();
 
-    // Control: before breaking `queue.action_roots`, the coverage badge renders without warning.
+    // Control: before breaking `queue.remediation_coverage`, the coverage badge renders without warning.
     captured.clear();
     let control = get().await.expect("answered");
     assert_eq!(control.status(), StatusCode::OK);
@@ -29517,10 +29527,10 @@ async fn event_page_remediation_coverage_failure_logs_actor_event_and_error_chai
         "unexpected warning before failure: {control_warned:#?}"
     );
 
-    sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
+    sqlx::query("ALTER TABLE queue.remediation_coverage RENAME TO remediation_coverage_gone")
         .execute(stack.test_db.db().pool())
         .await
-        .expect("renames queue.action_roots");
+        .expect("renames queue.remediation_coverage");
 
     captured.clear();
     let response = get().await.expect("answered");
@@ -29546,7 +29556,7 @@ async fn event_page_remediation_coverage_failure_logs_actor_event_and_error_chai
     assert!(line.contains(" WARN "), "{line}");
     assert!(line.contains(&format!("event={event}")), "{line}");
     assert!(
-        line.contains(r#"error.sources=[relation "queue.action_roots" does not exist"#),
+        line.contains(r#"error.sources=[relation "queue.remediation_coverage" does not exist"#),
         "error chain missing: {line}"
     );
 }

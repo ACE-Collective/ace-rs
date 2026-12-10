@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ace_core::actions::{
     ActionCatalog, ActionWorker, NewCheck, NewRemediation, cancel_in, delete_in, queue_remediation,
-    record_outcome, request_check, retry_in,
+    record_check_try, record_outcome, request_check, retry_in,
 };
 use ace_core::testing::TestDb;
 use ace_core::tree::{self, NewRoot};
@@ -1918,6 +1918,108 @@ async fn shared_delivery_fan_out_updates_multiple_alerts_with_distinct_targets()
         vec![
             ("Any".to_owned(), "remediated".to_owned()),
             ("email_remediator".to_owned(), "partial".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn record_check_try_refreshes_coverage_when_created_or_completed() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let cat = catalog();
+    let delivery = "<msg-try@example.com>|carol@example.com";
+    let root = make_alert_with_deliveries(db, &[(delivery, &[])]).await;
+
+    // `create_if_missing: false` with no existing check leaves coverage absent.
+    let mut tx = db.begin().await.expect("begins");
+    let skipped = record_check_try(
+        &mut tx,
+        &cat,
+        &NewCheck {
+            handler: "fake_probe",
+            observable_type: "email_delivery",
+            observable_value: delivery,
+            root,
+            context: None,
+        },
+        None,
+        false,
+    )
+    .await
+    .expect("records check try");
+    tx.commit().await.expect("commits");
+    assert!(!skipped.created);
+    assert_eq!(read_coverage(db, root).await.filter_value(), "none");
+    assert!(stored_states(db, root).await.is_empty());
+
+    // Creating a check with no outcome refreshes coverage to `watching`.
+    let mut tx = db.begin().await.expect("begins");
+    let created = record_check_try(
+        &mut tx,
+        &cat,
+        &NewCheck {
+            handler: "fake_probe",
+            observable_type: "email_delivery",
+            observable_value: delivery,
+            root,
+            context: None,
+        },
+        None,
+        true,
+    )
+    .await
+    .expect("creates check try");
+    tx.commit().await.expect("commits");
+    assert!(created.created);
+    assert_eq!(read_coverage(db, root).await.filter_value(), "watching");
+    assert_eq!(
+        stored_states(db, root).await,
+        vec![
+            ("Any".to_owned(), "watching".to_owned()),
+            ("fake_probe".to_owned(), "watching".to_owned()),
+        ]
+    );
+
+    // Concluding the existing check to `COMPLETED` via `record_check_try` refreshes coverage.
+    let mut tx = db.begin().await.expect("begins");
+    let concluded = record_check_try(
+        &mut tx,
+        &cat,
+        &NewCheck {
+            handler: "fake_probe",
+            observable_type: "email_delivery",
+            observable_value: delivery,
+            root,
+            context: None,
+        },
+        Some(&ProbeOutcome::FoundEvents {
+            events: vec![RemediationEvent {
+                source: "Vendor".to_owned(),
+                event_type: "removed".to_owned(),
+                timestamp: Utc::now(),
+                description: "quarantined".to_owned(),
+                event_time: None,
+                actor: None,
+                target: Some("carol@example.com".to_owned()),
+                folder: None,
+                portal_url: None,
+                metadata: serde_json::Map::new(),
+            }],
+            message: Some("confirmed".to_owned()),
+        }),
+        false,
+    )
+    .await
+    .expect("concludes check try");
+    tx.commit().await.expect("commits");
+    assert!(!concluded.created);
+    assert!(concluded.recorded);
+    assert_eq!(read_coverage(db, root).await.filter_value(), "remediated");
+    assert_eq!(
+        stored_states(db, root).await,
+        vec![
+            ("Any".to_owned(), "remediated".to_owned()),
+            ("fake_probe".to_owned(), "remediated".to_owned()),
         ]
     );
 }

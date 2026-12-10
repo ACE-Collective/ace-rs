@@ -633,6 +633,9 @@ pub async fn record_check_try(
         });
     }
     let Some(outcome) = outcome else {
+        if created && new.observable_type == crate::remediation_coverage::COVERAGE_TYPE {
+            crate::remediation_coverage::refresh_roots_in(tx, &[new.root]).await?;
+        }
         return Ok(CheckTry {
             check: Some(state),
             created,
@@ -644,7 +647,7 @@ pub async fn record_check_try(
     let end = ActionEnd::RemediationCheck {
         outcome: outcome.clone(),
     };
-    conclude(
+    let decided = conclude(
         tx,
         catalog,
         id,
@@ -654,6 +657,11 @@ pub async fn record_check_try(
         &end,
     )
     .await?;
+    if new.observable_type == crate::remediation_coverage::COVERAGE_TYPE
+        && (created || decided.as_ref().is_some_and(|d| d.status == COMPLETED))
+    {
+        crate::remediation_coverage::refresh_roots_in(tx, &[new.root]).await?;
+    }
     let updated = sqlx::query!(
         r#"SELECT id, status, result, result_message, attempts, max_attempts,
                   (lease_owner IS NOT NULL AND lease_expires_at > now()) AS "leased!"

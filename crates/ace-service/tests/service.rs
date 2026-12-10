@@ -63337,6 +63337,10 @@ mod require_tests {
             .execute(db.pool())
             .await
             .expect("renames action_roots");
+        sqlx::query("ALTER TABLE queue.remediation_coverage RENAME TO remediation_coverage_gone")
+            .execute(db.pool())
+            .await
+            .expect("renames remediation_coverage");
         sqlx::query("ALTER TABLE queue.action_attempts RENAME TO action_attempts_gone")
             .execute(db.pool())
             .await
