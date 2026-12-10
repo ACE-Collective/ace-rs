@@ -735,126 +735,203 @@ impl Tx<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     use super::*;
 
-    async fn wait_for_idle(pool: &sqlx::PgPool) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while (pool.size() as usize) > pool.num_idle() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "checked-out connection never returned to pool"
-            );
-            tokio::task::yield_now().await;
-        }
+    const PROXY_FORWARD: u8 = 0;
+    const PROXY_HOLD_BEGIN: u8 = 1;
+    const PROXY_DROP_CLIENT: u8 = 2;
+
+    /// Local TCP proxy in front of Postgres so tests can deterministically pause a `BEGIN` packet
+    /// in flight or drop `ROLLBACK` bytes past `drain_timeout`.
+    struct PgTestProxy {
+        port: u16,
+        mode: Arc<AtomicU8>,
+        begin_seen: Arc<tokio::sync::Notify>,
+        release_begin: Arc<tokio::sync::Notify>,
+        shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+        task: tokio::task::JoinHandle<()>,
     }
 
-    async fn cancel_on_nth_pending<F: Future>(fut: F, stop_on_pending: usize) -> bool {
-        let mut fut = std::pin::pin!(fut);
-        let mut pendings = 0usize;
-        std::future::poll_fn(|cx| {
-            if fut.as_mut().poll(cx).is_ready() {
-                return Poll::Ready(true);
+    impl PgTestProxy {
+        async fn start(upstream: &PgConnectOptions) -> Self {
+            let upstream_host = upstream.get_host().to_owned();
+            let upstream_port = upstream.get_port();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("binds test proxy");
+            let port = listener.local_addr().expect("reads proxy addr").port();
+            let mode = Arc::new(AtomicU8::new(PROXY_FORWARD));
+            let begin_seen = Arc::new(tokio::sync::Notify::new());
+            let release_begin = Arc::new(tokio::sync::Notify::new());
+            let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+            let task_mode = Arc::clone(&mode);
+            let task_seen = Arc::clone(&begin_seen);
+            let task_release = Arc::clone(&release_begin);
+            let task = tokio::spawn(async move {
+                let accepted = tokio::select! {
+                    res = listener.accept() => res.ok(),
+                    _ = &mut shutdown_rx => None,
+                };
+                let Some((client, _)) = accepted else {
+                    return;
+                };
+                let Ok(Ok(upstream)) = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio::net::TcpStream::connect((upstream_host.as_str(), upstream_port)),
+                )
+                .await
+                else {
+                    return;
+                };
+                let (mut client_r, mut client_w) = client.into_split();
+                let (mut upstream_r, mut upstream_w) = upstream.into_split();
+                let c2s = async {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = client_r.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        match task_mode.load(Ordering::SeqCst) {
+                            PROXY_DROP_CLIENT => continue,
+                            PROXY_HOLD_BEGIN if buf[..n].windows(5).any(|w| w == b"BEGIN") => {
+                                task_mode.store(PROXY_FORWARD, Ordering::SeqCst);
+                                task_seen.notify_one();
+                                task_release.notified().await;
+                            }
+                            _ => {}
+                        }
+                        if upstream_w.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                };
+                let s2c = async {
+                    // Proxy closes on test shutdown, so disconnect errors here are expected.
+                    if tokio::io::copy(&mut upstream_r, &mut client_w)
+                        .await
+                        .is_err()
+                    {}
+                };
+                tokio::select! {
+                    _ = c2s => {}
+                    _ = s2c => {}
+                    _ = &mut shutdown_rx => {}
+                }
+            });
+
+            Self {
+                port,
+                mode,
+                begin_seen,
+                release_begin,
+                shutdown: Some(shutdown_tx),
+                task,
             }
-            pendings += 1;
-            if pendings >= stop_on_pending {
-                return Poll::Ready(false);
-            }
-            Poll::Pending
-        })
-        .await
+        }
+
+        fn hold_next_begin(&self) {
+            self.mode.store(PROXY_HOLD_BEGIN, Ordering::SeqCst);
+        }
+
+        fn drop_client_bytes(&self) {
+            self.mode.store(PROXY_DROP_CLIENT, Ordering::SeqCst);
+        }
+
+        async fn shutdown(mut self) {
+            drop(self.shutdown.take());
+            tokio::time::timeout(Duration::from_secs(5), self.task)
+                .await
+                .expect("proxy task finishes")
+                .expect("proxy task does not panic");
+        }
     }
 
     #[tokio::test]
     async fn cancelled_begin_drain_preserves_caller_span_and_fields() {
         let test_db = crate::testing::TestDb::new().await;
+        let proxy = PgTestProxy::start(&test_db.config().connect_options()).await;
         let mut config = test_db.config().clone().max_connections(1);
         config.component = "lease-api-test".to_owned();
+        config.options = config.options.host("127.0.0.1").port(proxy.port);
         let db = Db::connect(&config).await.expect("connects test pool");
 
         let logs = ace_testkit::LogCapture::this_thread();
 
-        // Cancel `Db::transaction` mid-BEGIN inside a caller span and check the drain log.
-        let mut saw_tx_drain = false;
-        for stop_on_pending in 1..=16 {
-            let _: i32 = sqlx::query_scalar("SELECT 1")
-                .fetch_one(db.pool())
-                .await
-                .expect("warms pool");
-            wait_for_idle(db.pool()).await;
-            logs.clear();
-
-            let finished = cancel_on_nth_pending(
-                db.transaction(Isolation::RepeatableRead, |tx| {
-                    Box::pin(async move {
-                        let _: i32 = sqlx::query_scalar("SELECT 1").fetch_one(tx.conn()).await?;
-                        Ok::<_, DbError>(())
-                    })
-                }),
-                stop_on_pending,
-            )
-            .instrument(tracing::info_span!("lease_api", task = 42))
-            .await;
-
-            wait_for_idle(db.pool()).await;
-            tokio::task::yield_now().await;
-            if logs
-                .text()
-                .contains("rolled back a transaction whose BEGIN was cancelled")
-            {
-                let text = logs.text();
-                assert!(text.contains("lease_api{task=42}"), "{text}");
-                assert!(text.contains("component=lease-api-test"), "{text}");
-                assert!(
-                    text.contains(r#"statement="BEGIN ISOLATION LEVEL REPEATABLE READ""#),
-                    "{text}"
-                );
-                saw_tx_drain = true;
-                break;
-            }
-            if finished {
-                break;
+        // Cancel `Db::transaction` while `BEGIN ISOLATION LEVEL REPEATABLE READ` is held in flight.
+        proxy.hold_next_begin();
+        async {
+            let mut tx_fut = std::pin::pin!(db.transaction(Isolation::RepeatableRead, |tx| {
+                Box::pin(async move {
+                    let _: i32 = sqlx::query_scalar("SELECT 1").fetch_one(tx.conn()).await?;
+                    Ok::<_, DbError>(())
+                })
+            }));
+            tokio::select! {
+                res = &mut tx_fut => panic!("transaction finished while BEGIN was held: {res:?}"),
+                _ = proxy.begin_seen.notified() => {}
             }
         }
+        .instrument(tracing::info_span!("lease_api", task = 42))
+        .await;
+        proxy.release_begin.notify_one();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !logs
+            .text()
+            .contains("rolled back a transaction whose BEGIN was cancelled")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "expected Db::transaction drain log, got: {}",
+                logs.text()
+            );
+            tokio::task::yield_now().await;
+        }
+        let text = logs.text();
+        assert!(text.contains("lease_api{task=42}"), "{text}");
+        assert!(text.contains("component=lease-api-test"), "{text}");
         assert!(
-            saw_tx_drain,
-            "expected a mid-BEGIN cancellation drain for Db::transaction"
+            text.contains(r#"statement="BEGIN ISOLATION LEVEL REPEATABLE READ""#),
+            "{text}"
         );
 
-        // Cancel `Db::begin` mid-BEGIN and check the default `"BEGIN"` statement and span.
-        let mut saw_begin_drain = false;
-        for stop_on_pending in 1..=16 {
-            let _: i32 = sqlx::query_scalar("SELECT 1")
-                .fetch_one(db.pool())
-                .await
-                .expect("warms pool");
-            wait_for_idle(db.pool()).await;
-            logs.clear();
-
-            let finished = cancel_on_nth_pending(db.begin(), stop_on_pending)
-                .instrument(tracing::info_span!("lease_api", task = 43))
-                .await;
-
-            wait_for_idle(db.pool()).await;
-            tokio::task::yield_now().await;
-            if logs
-                .text()
-                .contains("rolled back a transaction whose BEGIN was cancelled")
-            {
-                let text = logs.text();
-                assert!(text.contains("lease_api{task=43}"), "{text}");
-                assert!(text.contains("component=lease-api-test"), "{text}");
-                assert!(text.contains(r#"statement="BEGIN""#), "{text}");
-                saw_begin_drain = true;
-                break;
-            }
-            if finished {
-                break;
+        // Cancel `Db::begin` while `"BEGIN"` is held in flight.
+        logs.clear();
+        proxy.hold_next_begin();
+        async {
+            let mut begin_fut = std::pin::pin!(db.begin());
+            tokio::select! {
+                res = &mut begin_fut => panic!("begin finished while BEGIN was held: {res:?}"),
+                _ = proxy.begin_seen.notified() => {}
             }
         }
-        assert!(
-            saw_begin_drain,
-            "expected a mid-BEGIN cancellation drain for Db::begin"
-        );
+        .instrument(tracing::info_span!("lease_api", task = 43))
+        .await;
+        proxy.release_begin.notify_one();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !logs
+            .text()
+            .contains("rolled back a transaction whose BEGIN was cancelled")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "expected Db::begin drain log, got: {}",
+                logs.text()
+            );
+            tokio::task::yield_now().await;
+        }
+        let text = logs.text();
+        assert!(text.contains("lease_api{task=43}"), "{text}");
+        assert!(text.contains("component=lease-api-test"), "{text}");
+        assert!(text.contains(r#"statement="BEGIN""#), "{text}");
+
+        proxy.shutdown().await;
     }
 
     #[tokio::test]
@@ -950,5 +1027,154 @@ mod tests {
                 && logs.contains("cancelled transaction begin dropped outside a tokio runtime"),
             "{logs}"
         );
+    }
+
+    #[tokio::test]
+    async fn cancelled_begin_logs_warn_when_rollback_errors() {
+        let test_db = crate::testing::TestDb::new().await;
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(test_db.config().connect_options())
+            .await
+            .expect("connects test pool");
+        let mut conn = pool.acquire().await.expect("acquires connection");
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads backend pid");
+        let tx = sqlx::Transaction::begin(conn, None)
+            .await
+            .expect("begins transaction");
+
+        let logs = ace_testkit::LogCapture::this_thread();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let mut begin = CancelSafeBegin {
+            fut: Some(Box::pin(async move {
+                release_rx.await.expect("test releases begin");
+                Ok(tx)
+            })),
+            polled: false,
+            component: Arc::from("test-component"),
+            statement: "BEGIN",
+            drain_timeout: Duration::from_secs(5),
+        };
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(Pin::new(&mut begin).poll(&mut cx).is_pending());
+        tracing::info_span!("lease_api", task = 9).in_scope(|| drop(begin));
+
+        let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+            .bind(pid)
+            .fetch_one(test_db.db().pool())
+            .await
+            .expect("terminates backend");
+        assert!(terminated, "expected backend {pid} to be terminated");
+
+        // Wait until Postgres removes the terminated backend so `tx.rollback()` hits a closed link.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let alive: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND pid = $1",
+            )
+            .bind(pid)
+            .fetch_one(test_db.db().pool())
+            .await
+            .expect("queries pg_stat_activity");
+            if alive == 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "backend {pid} stayed in pg_stat_activity"
+            );
+            tokio::task::yield_now().await;
+        }
+
+        release_tx.send(()).expect("drain task holds receiver");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !logs
+            .text()
+            .contains("rolling back a cancelled transaction begin failed")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "expected rollback warn log, got: {}",
+                logs.text()
+            );
+            tokio::task::yield_now().await;
+        }
+        let text = logs.text();
+        assert!(
+            text.contains("WARN")
+                && text.contains("lease_api{task=9}")
+                && text.contains("component=test-component")
+                && text.contains(r#"statement="BEGIN""#)
+                && text.contains("error="),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_begin_logs_error_when_rollback_times_out() {
+        let test_db = crate::testing::TestDb::new().await;
+        let upstream_options = test_db.config().connect_options();
+        let proxy = PgTestProxy::start(&upstream_options).await;
+
+        let proxy_options = upstream_options.host("127.0.0.1").port(proxy.port);
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_with(proxy_options)
+            .await
+            .expect("connects through stalling proxy");
+        let conn = pool.acquire().await.expect("acquires proxied connection");
+        let tx = sqlx::Transaction::begin(conn, None)
+            .await
+            .expect("begins transaction through proxy");
+
+        proxy.drop_client_bytes();
+
+        let logs = ace_testkit::LogCapture::this_thread();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let mut begin = CancelSafeBegin {
+            fut: Some(Box::pin(async move {
+                release_rx.await.expect("test releases begin");
+                Ok(tx)
+            })),
+            polled: false,
+            component: Arc::from("test-component"),
+            statement: "BEGIN ISOLATION LEVEL SERIALIZABLE",
+            drain_timeout: Duration::from_secs(1),
+        };
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(Pin::new(&mut begin).poll(&mut cx).is_pending());
+        tracing::info_span!("lease_api", task = 10).in_scope(|| drop(begin));
+
+        release_tx.send(()).expect("drain task holds receiver");
+
+        let mut poll_tick = tokio::time::interval(Duration::from_millis(10));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !logs
+            .text()
+            .contains("timed out rolling back a cancelled transaction begin")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "expected rollback timeout error log, got: {}",
+                logs.text()
+            );
+            poll_tick.tick().await;
+        }
+        let text = logs.text();
+        assert!(
+            text.contains("ERROR")
+                && text.contains("lease_api{task=10}")
+                && text.contains("component=test-component")
+                && text.contains(r#"statement="BEGIN ISOLATION LEVEL SERIALIZABLE""#)
+                && text.contains("timeout_secs=1"),
+            "{text}"
+        );
+
+        proxy.shutdown().await;
     }
 }
