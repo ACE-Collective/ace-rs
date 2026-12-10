@@ -19190,6 +19190,7 @@ async fn verdict_filters_match_what_they_say() {
     assert_eq!(alerts(&["false"], false).await, BTreeSet::from([fp, open]));
     assert_eq!(alerts(&["True", "False"], false).await, roots);
     assert_eq!(alerts(&["True"], true).await, BTreeSet::from([fp, open]));
+    assert_eq!(alerts(&["False"], true).await, BTreeSet::from([multi]));
     service
         .confirm_detections(&actor, multi)
         .await
@@ -50624,6 +50625,7 @@ mod ownership_tests {
             ),
             (vec![text("Owner", true, &["None"])], vec![b, c]),
             (vec![text("Owner", true, &["None", "jane"])], vec![b]),
+            (vec![text("Owner", true, &["ann"])], vec![a, c, d]),
             (vec![text("Owner", true, &["$USER"])], vec![a, c, d]),
             (vec![text("Owner", false, &["nobody called this"])], vec![]),
             // a name is matched whole and by its case, as ace3's select filter does
