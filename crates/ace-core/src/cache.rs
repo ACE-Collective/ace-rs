@@ -39,7 +39,9 @@
 //! must be longer than any time to live, and makes the days ahead (`maintain`).
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::io::Write as _;
+use std::time::Duration;
 
 use ace_results::ResultEnvelope;
 use ace_sdk::Component;
@@ -772,6 +774,61 @@ async fn ddl(db: &Db, statement: String) -> Result<Result<(), String>, DbError> 
 /// `cache.results` child partition indexes.
 const CACHE_INDEX_ATTACH_LOCK: i64 = 0x0ace_cace_0109;
 
+#[derive(Debug, Clone, Copy)]
+struct IndexAttachTimeouts {
+    /// Bound on opening the dedicated non-pooled Postgres connection (matches `DbConfig::acquire_timeout`).
+    connect: Duration,
+    /// Bound on session `SET`/`RESET` control statements.
+    control: Duration,
+    /// Bound on `invalid_parent_indexes` over the pooled connection (above the 60s pooled timeout).
+    check: Duration,
+    /// Session `statement_timeout` for `pg_advisory_lock`, catalog reads, and DDL.
+    statement_timeout_sql: &'static str,
+    /// Client-side bound slightly above `statement_timeout_sql` so a stalled socket cannot hang startup.
+    statement_wait: Duration,
+    /// Session `lock_timeout` for `CREATE`/`DROP INDEX CONCURRENTLY`.
+    concurrent_lock_timeout_sql: &'static str,
+    /// Session `lock_timeout` for `ALTER INDEX ... ATTACH PARTITION`.
+    attach_lock_timeout_sql: &'static str,
+    /// Bound on teardown (`RESET`, `pg_advisory_unlock`, `conn.close()`).
+    teardown: Duration,
+}
+
+const DEFAULT_INDEX_ATTACH_TIMEOUTS: IndexAttachTimeouts = IndexAttachTimeouts {
+    connect: Duration::from_secs(10),
+    control: Duration::from_secs(5),
+    check: Duration::from_secs(65),
+    statement_timeout_sql: "SET statement_timeout = '10min'",
+    statement_wait: Duration::from_secs(10 * 60 + 30),
+    concurrent_lock_timeout_sql: "SET lock_timeout = '30s'",
+    attach_lock_timeout_sql: "SET lock_timeout = '5s'",
+    teardown: Duration::from_secs(5),
+};
+
+enum IndexStepError {
+    Db(DbError),
+    TimedOut { step: &'static str, bound: Duration },
+}
+
+fn index_timeout_error(step: &'static str, bound: Duration) -> DbError {
+    DbError::Sqlx(sqlx::Error::Io(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!("{step} timed out after {bound:?}"),
+    )))
+}
+
+async fn bound_index_sql<T>(
+    step: &'static str,
+    bound: Duration,
+    fut: impl Future<Output = Result<T, sqlx::Error>>,
+) -> Result<T, IndexStepError> {
+    match tokio::time::timeout(bound, fut).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(err)) => Err(IndexStepError::Db(DbError::Sqlx(err))),
+        Err(_) => Err(IndexStepError::TimedOut { step, bound }),
+    }
+}
+
 struct PartitionIndexSpec {
     parent: &'static str,
     suffix: &'static str,
@@ -803,17 +860,17 @@ const RESULTS_INDEXES: &[PartitionIndexSpec] = &[
 
 async fn invalid_parent_indexes(conn: &mut PgConnection) -> Result<Vec<String>, DbError> {
     let parents: Vec<&str> = RESULTS_INDEXES.iter().map(|spec| spec.parent).collect();
-    let names: Vec<String> = sqlx::query_scalar(
-        "SELECT c.relname::text
-         FROM pg_catalog.pg_index i
-         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-         WHERE n.nspname = 'cache'
-           AND c.relname = ANY($1)
-           AND NOT i.indisvalid
-         ORDER BY c.relname",
+    let names = sqlx::query_scalar!(
+        r#"SELECT c.relname::text AS "name!"
+           FROM pg_catalog.pg_index i
+           JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'cache'
+             AND c.relname = ANY($1)
+             AND NOT i.indisvalid
+           ORDER BY c.relname"#,
+        &parents as &[&str],
     )
-    .bind(&parents)
     .fetch_all(&mut *conn)
     .await?;
     Ok(names)
@@ -829,7 +886,17 @@ async fn attach_one_partition_index(
     partition: &str,
     child_idx: &str,
     existing_valid: Option<bool>,
-) -> Result<(), DbError> {
+    timeouts: &IndexAttachTimeouts,
+) -> Result<(), IndexStepError> {
+    if existing_valid != Some(true) {
+        bound_index_sql(
+            "setting concurrent index lock_timeout",
+            timeouts.control,
+            sqlx::query(timeouts.concurrent_lock_timeout_sql).execute(&mut *conn),
+        )
+        .await?;
+    }
+
     let needs_create = match existing_valid {
         Some(true) => false,
         Some(false) => {
@@ -840,10 +907,14 @@ async fn attach_one_partition_index(
                 "dropping invalid analysis cache partition index before rebuilding"
             );
             // PostgreSQL requires DROP INDEX CONCURRENTLY as a single non-transactional statement.
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"DROP INDEX CONCURRENTLY IF EXISTS cache."{child_idx}""#
-            )))
-            .execute(&mut *conn)
+            bound_index_sql(
+                "dropping invalid analysis cache partition index",
+                timeouts.statement_wait,
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    r#"DROP INDEX CONCURRENTLY IF EXISTS cache."{child_idx}""#
+                )))
+                .execute(&mut *conn),
+            )
             .await?;
             true
         }
@@ -853,129 +924,310 @@ async fn attach_one_partition_index(
     if needs_create {
         // PostgreSQL does not support CREATE INDEX CONCURRENTLY on partitioned parents, so each
         // pre-existing child partition builds its index concurrently one at a time.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"CREATE INDEX CONCURRENTLY IF NOT EXISTS "{child_idx}" ON cache."{partition}" {}"#,
-            spec.definition
-        )))
-        .execute(&mut *conn)
+        bound_index_sql(
+            "creating analysis cache partition index concurrently",
+            timeouts.statement_wait,
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"CREATE INDEX CONCURRENTLY IF NOT EXISTS "{child_idx}" ON cache."{partition}" {}"#,
+                spec.definition
+            )))
+            .execute(&mut *conn),
+        )
         .await?;
     }
 
+    bound_index_sql(
+        "setting attach partition lock_timeout",
+        timeouts.control,
+        sqlx::query(timeouts.attach_lock_timeout_sql).execute(&mut *conn),
+    )
+    .await?;
+
     // Attaches the freshly built child index to the ON ONLY parent index.
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"ALTER INDEX cache."{}" ATTACH PARTITION cache."{child_idx}""#,
-        spec.parent
-    )))
-    .execute(&mut *conn)
+    bound_index_sql(
+        "attaching analysis cache partition index",
+        timeouts.statement_wait,
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"ALTER INDEX cache."{}" ATTACH PARTITION cache."{child_idx}""#,
+            spec.parent
+        )))
+        .execute(&mut *conn),
+    )
     .await?;
     Ok(())
 }
 
-async fn attach_missing_partition_indexes(conn: &mut PgConnection) -> Result<(), DbError> {
+async fn attach_missing_partition_indexes(
+    conn: &mut PgConnection,
+    timeouts: &IndexAttachTimeouts,
+) -> Result<(), IndexStepError> {
     let parents: Vec<&str> = RESULTS_INDEXES.iter().map(|spec| spec.parent).collect();
-    let missing: Vec<(String, String)> = sqlx::query_as(
-        "SELECT p.relname::text, c.relname::text
-         FROM pg_catalog.pg_class p
-         JOIN pg_catalog.pg_namespace pn ON pn.oid = p.relnamespace
-         JOIN pg_catalog.pg_index pi ON pi.indexrelid = p.oid
-         CROSS JOIN pg_catalog.pg_inherits i
-         JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
-         WHERE pn.nspname = 'cache'
-           AND p.relname = ANY($1)
-           AND NOT pi.indisvalid
-           AND i.inhparent = to_regclass('cache.results')
-           AND NOT EXISTS (
-               SELECT 1
-               FROM pg_catalog.pg_inherits ii
-               JOIN pg_catalog.pg_index idx ON idx.indexrelid = ii.inhrelid
-               WHERE ii.inhparent = p.oid
-                 AND idx.indrelid = c.oid
-           )
-         ORDER BY p.relname, c.relname",
+    let missing = bound_index_sql(
+        "listing missing analysis cache partition indexes",
+        timeouts.statement_wait,
+        sqlx::query!(
+            r#"SELECT p.relname::text AS "parent!", c.relname::text AS "partition!"
+               FROM pg_catalog.pg_class p
+               JOIN pg_catalog.pg_namespace pn ON pn.oid = p.relnamespace
+               JOIN pg_catalog.pg_index pi ON pi.indexrelid = p.oid
+               CROSS JOIN pg_catalog.pg_inherits i
+               JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+               WHERE pn.nspname = 'cache'
+                 AND p.relname = ANY($1)
+                 AND NOT pi.indisvalid
+                 AND i.inhparent = to_regclass('cache.results')
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM pg_catalog.pg_inherits ii
+                     JOIN pg_catalog.pg_index idx ON idx.indexrelid = ii.inhrelid
+                     WHERE ii.inhparent = p.oid
+                       AND idx.indrelid = c.oid
+                 )
+               ORDER BY p.relname, c.relname"#,
+            &parents as &[&str],
+        )
+        .fetch_all(&mut *conn),
     )
-    .bind(&parents)
-    .fetch_all(&mut *conn)
     .await?;
     if missing.is_empty() {
+        tracing::info!("analysis cache partition indexes already attached");
         return Ok(());
     }
 
     let mut work: Vec<(&PartitionIndexSpec, String, String)> = Vec::with_capacity(missing.len());
-    for (parent, partition) in missing {
-        if !valid_pg_ident(&partition) {
-            return Err(DbError::Decode(format!(
-                "unexpected cache.results partition name {partition:?}"
-            )));
+    for row in missing {
+        if !valid_pg_ident(&row.partition) {
+            return Err(IndexStepError::Db(DbError::Decode(format!(
+                "unexpected cache.results partition name {:?}",
+                row.partition
+            ))));
         }
-        let Some(spec) = RESULTS_INDEXES.iter().find(|spec| spec.parent == parent) else {
+        let Some(spec) = RESULTS_INDEXES
+            .iter()
+            .find(|spec| spec.parent == row.parent)
+        else {
             continue;
         };
-        let child_idx = format!("{partition}_{}", spec.suffix);
-        work.push((spec, partition, child_idx));
+        let child_idx = format!("{}_{}", row.partition, spec.suffix);
+        work.push((spec, row.partition, child_idx));
     }
 
     let candidate_names: Vec<&str> = work.iter().map(|(_, _, idx)| idx.as_str()).collect();
-    let existing_rows: Vec<(String, bool)> = sqlx::query_as(
-        "SELECT ic.relname::text, idx.indisvalid
-         FROM pg_catalog.pg_index idx
-         JOIN pg_catalog.pg_class ic ON ic.oid = idx.indexrelid
-         JOIN pg_catalog.pg_namespace n ON n.oid = ic.relnamespace
-         WHERE n.nspname = 'cache' AND ic.relname = ANY($1)",
+    let existing_rows = bound_index_sql(
+        "checking existing analysis cache partition indexes",
+        timeouts.statement_wait,
+        sqlx::query!(
+            r#"SELECT ic.relname::text AS "name!", idx.indisvalid AS "indisvalid!"
+               FROM pg_catalog.pg_index idx
+               JOIN pg_catalog.pg_class ic ON ic.oid = idx.indexrelid
+               JOIN pg_catalog.pg_namespace n ON n.oid = ic.relnamespace
+               WHERE n.nspname = 'cache' AND ic.relname = ANY($1)"#,
+            &candidate_names as &[&str],
+        )
+        .fetch_all(&mut *conn),
     )
-    .bind(&candidate_names)
-    .fetch_all(&mut *conn)
     .await?;
-    let existing: BTreeMap<String, bool> = existing_rows.into_iter().collect();
+    let existing: BTreeMap<String, bool> = existing_rows
+        .into_iter()
+        .map(|row| (row.name, row.indisvalid))
+        .collect();
 
-    for (spec, partition, child_idx) in &work {
+    tracing::info!(
+        count = work.len(),
+        "attaching missing analysis cache partition indexes"
+    );
+    for (completed, (spec, partition, child_idx)) in work.iter().enumerate() {
         let existing_valid = existing.get(child_idx).copied();
-        attach_one_partition_index(conn, spec, partition, child_idx, existing_valid).await?;
+        if let Err(error) =
+            attach_one_partition_index(conn, spec, partition, child_idx, existing_valid, timeouts)
+                .await
+        {
+            match &error {
+                IndexStepError::Db(db_err) => tracing::error!(
+                    parent = spec.parent,
+                    partition,
+                    index = child_idx,
+                    completed,
+                    total = work.len(),
+                    "attaching analysis cache partition index failed: {db_err}"
+                ),
+                IndexStepError::TimedOut { step, bound } => tracing::error!(
+                    parent = spec.parent,
+                    partition,
+                    index = child_idx,
+                    completed,
+                    total = work.len(),
+                    step,
+                    bound_secs = bound.as_secs(),
+                    "attaching analysis cache partition index timed out"
+                ),
+            }
+            return Err(error);
+        }
     }
+    tracing::info!(
+        count = work.len(),
+        "attached missing analysis cache partition indexes"
+    );
     Ok(())
 }
 
 /// Builds and attaches any missing child partition indexes for `cache.results`'s `ON ONLY` parent
 /// indexes outside a transaction via `CREATE INDEX CONCURRENTLY` + `ALTER INDEX ... ATTACH
-/// PARTITION`. Runs on a dedicated non-pooled connection with `statement_timeout = 0` cleared and
-/// restored so a large partition build neither blocks live writes nor leaks timeout settings back
-/// into the pool.
+/// PARTITION`. Runs on a dedicated non-pooled connection with bounded session timeouts and outer
+/// `tokio::time::timeout` guards so a large partition build neither blocks live writes, hangs
+/// startup, nor leaks timeout settings back into the pool.
 pub(crate) async fn ensure_partition_indexes(db: &Db) -> Result<(), DbError> {
-    {
+    ensure_partition_indexes_with(db, &DEFAULT_INDEX_ATTACH_TIMEOUTS).await
+}
+
+async fn ensure_partition_indexes_with(
+    db: &Db,
+    timeouts: &IndexAttachTimeouts,
+) -> Result<(), DbError> {
+    let invalid_parents = {
         // bounded by the pool's acquire timeout (`DbConfig::acquire_timeout`)
         let mut check = db.pool().acquire().await?;
-        if invalid_parent_indexes(&mut check).await?.is_empty() {
-            return Ok(());
+        match tokio::time::timeout(timeouts.check, invalid_parent_indexes(&mut check)).await {
+            Ok(result) => result?,
+            Err(_) => {
+                return Err(index_timeout_error(
+                    "checking analysis cache parent indexes",
+                    timeouts.check,
+                ));
+            }
         }
+    };
+    if invalid_parents.is_empty() {
+        return Ok(());
     }
 
+    tracing::info!(
+        invalid_parents = ?invalid_parents,
+        count = invalid_parents.len(),
+        "waiting to attach missing analysis cache partition indexes"
+    );
+
     let options = (*db.pool().connect_options()).clone();
-    let mut conn = PgConnection::connect_with(&options).await?;
-    // Serializes concurrent startup replicas building partition indexes; bounded by the sibling's
-    // index build and released on unlock or connection drop.
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(CACHE_INDEX_ATTACH_LOCK)
-        .execute(&mut conn)
+    let mut conn =
+        match tokio::time::timeout(timeouts.connect, PgConnection::connect_with(&options)).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(err)) => return Err(DbError::Sqlx(err)),
+            Err(_) => {
+                tracing::error!(
+                    bound_secs = timeouts.connect.as_secs(),
+                    "connecting to attach analysis cache partition indexes timed out"
+                );
+                return Err(index_timeout_error(
+                    "connecting for analysis cache partition index attach",
+                    timeouts.connect,
+                ));
+            }
+        };
+
+    let mut lock_acquired = false;
+    let outcome: Result<(), IndexStepError> = async {
+        // Raise statement_timeout before taking the advisory lock so a sibling replica waiting on
+        // a >60s multi-partition build does not abort on the pool's 60s default.
+        bound_index_sql(
+            "setting partition index statement_timeout",
+            timeouts.control,
+            sqlx::query(timeouts.statement_timeout_sql).execute(&mut conn),
+        )
         .await?;
-    sqlx::query("SET statement_timeout = 0")
-        .execute(&mut conn)
+        // Serializes concurrent startup replicas building partition indexes; bounded by Postgres's
+        // session statement_timeout and the outer tokio timeout, and released on unlock or drop.
+        bound_index_sql(
+            "acquiring analysis cache partition index advisory lock",
+            timeouts.statement_wait,
+            sqlx::query("SELECT pg_advisory_lock($1)")
+                .bind(CACHE_INDEX_ATTACH_LOCK)
+                .execute(&mut conn),
+        )
         .await?;
+        lock_acquired = true;
+        attach_missing_partition_indexes(&mut conn, timeouts).await
+    }
+    .await;
 
-    let outcome = attach_missing_partition_indexes(&mut conn).await;
-
-    let reset = sqlx::query("RESET statement_timeout")
-        .execute(&mut conn)
-        .await;
-    let unlock = sqlx::query("SELECT pg_advisory_unlock($1)")
-        .bind(CACHE_INDEX_ATTACH_LOCK)
-        .execute(&mut conn)
-        .await;
-    let closed = conn.close().await;
-
-    outcome?;
-    reset?;
-    unlock?;
-    closed?;
-    Ok(())
+    match outcome {
+        Err(IndexStepError::TimedOut { step, bound }) => {
+            // A client-side timeout cancelled an in-flight query on `conn`, leaving the protocol
+            // stream in an unknown state. Drop the dedicated connection directly so Postgres
+            // closes the session and releases the advisory lock without writing to the stream.
+            tracing::error!(
+                step,
+                bound_secs = bound.as_secs(),
+                "analysis cache partition index attach timed out; dropping dedicated connection"
+            );
+            drop(conn);
+            Err(index_timeout_error(step, bound))
+        }
+        Ok(()) => {
+            let teardown = tokio::time::timeout(timeouts.teardown, async move {
+                sqlx::query("RESET lock_timeout").execute(&mut conn).await?;
+                sqlx::query("RESET statement_timeout")
+                    .execute(&mut conn)
+                    .await?;
+                if lock_acquired {
+                    sqlx::query("SELECT pg_advisory_unlock($1)")
+                        .bind(CACHE_INDEX_ATTACH_LOCK)
+                        .execute(&mut conn)
+                        .await?;
+                }
+                conn.close().await?;
+                Ok::<(), sqlx::Error>(())
+            })
+            .await;
+            match teardown {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(err)) => {
+                    tracing::warn!(
+                        "closing dedicated analysis cache partition index connection failed: {err}"
+                    );
+                    Err(DbError::Sqlx(err))
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        bound_secs = timeouts.teardown.as_secs(),
+                        "closing dedicated analysis cache partition index connection timed out"
+                    );
+                    Err(index_timeout_error(
+                        "closing analysis cache partition index connection",
+                        timeouts.teardown,
+                    ))
+                }
+            }
+        }
+        Err(IndexStepError::Db(err)) => {
+            let teardown = tokio::time::timeout(timeouts.teardown, async move {
+                sqlx::query("RESET lock_timeout").execute(&mut conn).await?;
+                sqlx::query("RESET statement_timeout")
+                    .execute(&mut conn)
+                    .await?;
+                if lock_acquired {
+                    sqlx::query("SELECT pg_advisory_unlock($1)")
+                        .bind(CACHE_INDEX_ATTACH_LOCK)
+                        .execute(&mut conn)
+                        .await?;
+                }
+                conn.close().await?;
+                Ok::<(), sqlx::Error>(())
+            })
+            .await;
+            match teardown {
+                Ok(Ok(())) => {}
+                Ok(Err(teardown_err)) => tracing::warn!(
+                    "closing dedicated analysis cache partition index connection after error failed: {teardown_err}"
+                ),
+                Err(_) => tracing::warn!(
+                    bound_secs = timeouts.teardown.as_secs(),
+                    "closing dedicated analysis cache partition index connection after error timed out"
+                ),
+            }
+            Err(err)
+        }
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1389,6 +1641,7 @@ pub async fn invalidate_batch_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TestDb;
 
     #[test]
     fn a_day_is_named_by_its_date() {
@@ -1397,5 +1650,206 @@ mod tests {
         assert_eq!(day_of_name("results_p20261118"), Some(day));
         assert_eq!(day_of_name("results_p_catchall"), None);
         assert_eq!(day_of_name("results_p2026111"), None);
+    }
+
+    async fn reset_on_only_parent_indexes(db: &Db) -> String {
+        let now = Utc::now();
+        let setup = maintain(db, &CacheSettings::default(), now, false)
+            .await
+            .expect("maintain");
+        assert!(setup.problems.is_empty(), "{:?}", setup.problems);
+        sqlx::query(
+            "DROP INDEX cache.results_created_id_idx,
+                        cache.results_module_expires_idx,
+                        cache.results_observable_expires_idx,
+                        cache.results_id_idx",
+        )
+        .execute(db.pool())
+        .await
+        .expect("drop parent indexes");
+        sqlx::raw_sql(include_str!("../migrations/0109_analysis_cache_index.sql"))
+            .execute(db.pool())
+            .await
+            .expect("recreate ON ONLY parent indexes");
+        partition_name(now.date_naive())
+    }
+
+    /// R2-1: `SET statement_timeout` runs before `pg_advisory_lock`, and a client-side timeout on
+    /// `pg_advisory_lock` returns `TimedOut` and drops the dedicated connection cleanly.
+    #[tokio::test]
+    async fn ensure_partition_indexes_bounds_advisory_lock_statement_and_client_timeouts() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let _today = reset_on_only_parent_indexes(db).await;
+
+        let options = (*db.pool().connect_options()).clone();
+        let mut holder = PgConnection::connect_with(&options)
+            .await
+            .expect("lock holder connect");
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(CACHE_INDEX_ATTACH_LOCK)
+            .execute(&mut holder)
+            .await
+            .expect("hold advisory lock");
+
+        // Subtest A: session statement_timeout applies to pg_advisory_lock (57014).
+        let stmt_timeouts = IndexAttachTimeouts {
+            statement_timeout_sql: "SET statement_timeout = '50ms'",
+            statement_wait: Duration::from_secs(30),
+            ..DEFAULT_INDEX_ATTACH_TIMEOUTS
+        };
+        let err = ensure_partition_indexes_with(db, &stmt_timeouts)
+            .await
+            .expect_err("statement_timeout must cancel advisory lock wait");
+        match err {
+            DbError::Sqlx(sqlx::Error::Database(ref db_err)) => {
+                assert_eq!(
+                    db_err.code().as_deref(),
+                    Some("57014"),
+                    "expected query_canceled (57014), got {db_err:?}"
+                );
+            }
+            other => panic!("expected Postgres 57014 error, got {other:?}"),
+        }
+
+        // Subtest B: client-side tokio timeout fires and drops conn without touching it.
+        let client_timeouts = IndexAttachTimeouts {
+            statement_timeout_sql: "SET statement_timeout = '10min'",
+            statement_wait: Duration::from_millis(50),
+            ..DEFAULT_INDEX_ATTACH_TIMEOUTS
+        };
+        let logs = ace_testkit::LogCapture::this_thread();
+        let err = ensure_partition_indexes_with(db, &client_timeouts)
+            .await
+            .expect_err("client-side timeout must abort advisory lock wait");
+        match err {
+            DbError::Sqlx(sqlx::Error::Io(ref io_err)) => {
+                assert_eq!(io_err.kind(), std::io::ErrorKind::TimedOut, "{io_err:?}");
+            }
+            other => panic!("expected IO TimedOut error, got {other:?}"),
+        }
+        let log_text = logs.text();
+        assert!(
+            log_text.lines().any(|line| {
+                line.contains("ERROR")
+                    && line.contains("analysis cache partition index attach timed out")
+            }),
+            "expected ERROR log on client timeout, got:\n{log_text}"
+        );
+
+        // Once the holder releases the lock, normal migration completes cleanly.
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(CACHE_INDEX_ATTACH_LOCK)
+            .execute(&mut holder)
+            .await
+            .expect("unlock advisory lock");
+        holder.close().await.expect("close holder");
+        db.migrate().await.expect("migrate succeeds after unlock");
+    }
+
+    /// R2-1 & R2-3: `lock_timeout` bounds both `CREATE INDEX CONCURRENTLY` and `ALTER INDEX ...
+    /// ATTACH PARTITION`, and a mid-way failure logs ERROR with parent, partition, index,
+    /// completed, and total fields.
+    #[tokio::test]
+    async fn ensure_partition_indexes_applies_lock_timeout_and_logs_failing_partition() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let today = reset_on_only_parent_indexes(db).await;
+
+        let short_locks = IndexAttachTimeouts {
+            concurrent_lock_timeout_sql: "SET lock_timeout = '50ms'",
+            attach_lock_timeout_sql: "SET lock_timeout = '50ms'",
+            ..DEFAULT_INDEX_ATTACH_TIMEOUTS
+        };
+
+        // Block CREATE INDEX CONCURRENTLY on today's partition via ACCESS EXCLUSIVE.
+        {
+            let mut lock_tx = db.begin().await.expect("begin lock tx");
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"LOCK TABLE cache."{today}" IN ACCESS EXCLUSIVE MODE"#
+            )))
+            .execute(lock_tx.conn())
+            .await
+            .expect("lock partition");
+
+            let logs = ace_testkit::LogCapture::this_thread();
+            let err = ensure_partition_indexes_with(db, &short_locks)
+                .await
+                .expect_err("lock_timeout must abort blocked CREATE INDEX CONCURRENTLY");
+            match err {
+                DbError::Sqlx(sqlx::Error::Database(ref db_err)) => {
+                    assert_eq!(
+                        db_err.code().as_deref(),
+                        Some("55P03"),
+                        "expected lock_not_available (55P03), got {db_err:?}"
+                    );
+                }
+                other => panic!("expected Postgres 55P03 error, got {other:?}"),
+            }
+            let log_text = logs.text();
+            let expected_idx = format!("{today}_created_id_idx");
+            assert!(
+                log_text.lines().any(|line| {
+                    line.contains("ERROR")
+                        && line.contains("attaching analysis cache partition index failed")
+                        && line.contains("parent=\"results_created_id_idx\"")
+                        && line.contains(&format!("partition=\"{today}\""))
+                        && line.contains(&format!("index=\"{expected_idx}\""))
+                        && line.contains("completed=")
+                        && line.contains("total=")
+                }),
+                "expected structured ERROR log on blocked build, got:\n{log_text}"
+            );
+        }
+
+        // Now pre-create a valid unattached child index so attach_one_partition_index takes the
+        // Some(true) branch directly to ALTER INDEX ... ATTACH PARTITION, and verify lock_timeout
+        // bounds ATTACH PARTITION too.
+        let valid_child = format!("{today}_created_id_idx");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"CREATE INDEX CONCURRENTLY "{valid_child}" ON cache."{today}" (created_at DESC, id DESC)"#
+        )))
+        .execute(db.pool())
+        .await
+        .expect("create valid child");
+
+        {
+            let mut lock_tx = db.begin().await.expect("begin lock tx 2");
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"LOCK TABLE cache."{today}" IN ACCESS EXCLUSIVE MODE"#
+            )))
+            .execute(lock_tx.conn())
+            .await
+            .expect("lock partition 2");
+
+            let logs = ace_testkit::LogCapture::this_thread();
+            let err = ensure_partition_indexes_with(db, &short_locks)
+                .await
+                .expect_err("lock_timeout must abort blocked ATTACH PARTITION");
+            match err {
+                DbError::Sqlx(sqlx::Error::Database(ref db_err)) => {
+                    assert_eq!(
+                        db_err.code().as_deref(),
+                        Some("55P03"),
+                        "expected lock_not_available (55P03), got {db_err:?}"
+                    );
+                }
+                other => panic!("expected Postgres 55P03 error, got {other:?}"),
+            }
+            let log_text = logs.text();
+            assert!(
+                log_text.lines().any(|line| {
+                    line.contains("ERROR")
+                        && line.contains("attaching analysis cache partition index failed")
+                        && line.contains("parent=\"results_created_id_idx\"")
+                        && line.contains(&format!("partition=\"{today}\""))
+                        && line.contains(&format!("index=\"{valid_child}\""))
+                }),
+                "expected structured ERROR log on blocked attach, got:\n{log_text}"
+            );
+        }
+
+        // Recovery succeeds once no conflicting lock is held.
+        db.migrate().await.expect("migrate recovers");
     }
 }

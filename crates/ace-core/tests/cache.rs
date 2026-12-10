@@ -793,7 +793,8 @@ async fn migrate_attaches_partition_indexes_concurrently_and_recovers_invalid_ch
         .expect("recreate ON ONLY parent indexes");
 
     // Force an INVALID child index with the expected child name by attempting a concurrent UNIQUE
-    // index on `module`, which has duplicates.
+    // index on `module`, which has duplicates, and pre-create one valid unattached child index to
+    // verify Db::migrate() attaches it directly without dropping and rebuilding it (R2-8).
     let invalid_child = format!("{today_part}_id_idx");
     let failed = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"CREATE UNIQUE INDEX CONCURRENTLY "{invalid_child}" ON cache."{today_part}" (module)"#
@@ -804,6 +805,25 @@ async fn migrate_attaches_partition_indexes_concurrently_and_recovers_invalid_ch
         failed.is_err(),
         "duplicate module must produce an INVALID index"
     );
+
+    let valid_child = format!("{today_part}_created_id_idx");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"CREATE INDEX CONCURRENTLY "{valid_child}" ON cache."{today_part}" (created_at DESC, id DESC)"#
+    )))
+    .execute(pool)
+    .await
+    .expect("create valid unattached child index");
+
+    let valid_child_oid_before: i64 = sqlx::query_scalar(
+        "SELECT ic.oid::bigint
+         FROM pg_catalog.pg_class ic
+         JOIN pg_catalog.pg_namespace n ON n.oid = ic.relnamespace
+         WHERE n.nspname = 'cache' AND ic.relname = $1",
+    )
+    .bind(&valid_child)
+    .fetch_one(pool)
+    .await
+    .expect("valid child oid before");
 
     let child_valid_before: Option<bool> = sqlx::query_scalar(
         "SELECT idx.indisvalid
@@ -818,9 +838,65 @@ async fn migrate_attaches_partition_indexes_concurrently_and_recovers_invalid_ch
     .expect("check invalid child");
     assert_eq!(child_valid_before, Some(false));
 
-    // Running Db::migrate() drops the INVALID leftover, builds and attaches all child indexes
-    // concurrently, and marks all four parent indexes valid.
+    // Running Db::migrate() drops the INVALID leftover (logging WARN), attaches the valid
+    // unattached child directly (preserving its OID), builds and attaches the remaining child
+    // indexes concurrently (logging INFO progress), and marks all four parent indexes valid.
+    let logs = ace_testkit::LogCapture::this_thread();
     db.migrate().await.expect("migrate attaches indexes");
+    let log_text = logs.text();
+    assert!(
+        log_text.lines().any(|line| {
+            line.contains("WARN")
+                && line
+                    .contains("dropping invalid analysis cache partition index before rebuilding")
+                && line.contains(&format!("index=\"{invalid_child}\""))
+        }),
+        "expected WARN log naming {invalid_child}, got:\n{log_text}"
+    );
+    assert!(
+        !log_text
+            .lines()
+            .any(|line| { line.contains("WARN") && line.contains(&valid_child) }),
+        "valid unattached child {valid_child} must not be dropped, got:\n{log_text}"
+    );
+    assert!(
+        log_text.lines().any(|line| {
+            line.contains("INFO")
+                && line.contains("waiting to attach missing analysis cache partition indexes")
+        }),
+        "expected INFO log before advisory lock, got:\n{log_text}"
+    );
+    assert!(
+        log_text.lines().any(|line| {
+            line.contains("INFO")
+                && line.contains("attaching missing analysis cache partition indexes")
+                && line.contains("count=")
+        }),
+        "expected INFO log starting attach loop, got:\n{log_text}"
+    );
+    assert!(
+        log_text.lines().any(|line| {
+            line.contains("INFO")
+                && line.contains("attached missing analysis cache partition indexes")
+                && line.contains("count=")
+        }),
+        "expected INFO log completing attach loop, got:\n{log_text}"
+    );
+
+    let valid_child_oid_after: i64 = sqlx::query_scalar(
+        "SELECT ic.oid::bigint
+         FROM pg_catalog.pg_class ic
+         JOIN pg_catalog.pg_namespace n ON n.oid = ic.relnamespace
+         WHERE n.nspname = 'cache' AND ic.relname = $1",
+    )
+    .bind(&valid_child)
+    .fetch_one(pool)
+    .await
+    .expect("valid child oid after");
+    assert_eq!(
+        valid_child_oid_after, valid_child_oid_before,
+        "valid unattached child index must be attached directly without rebuilding"
+    );
 
     let invalid_parents: Vec<String> = sqlx::query_scalar(
         "SELECT c.relname::text
