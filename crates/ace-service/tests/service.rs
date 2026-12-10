@@ -53329,7 +53329,7 @@ mod ai_tests {
         // but the alert list's query, which calls analysis.filtered_alerts (which in turn names
         // analysis.remediation_coverage_matching and analysis.remediation_coverage_excluded), still
         // runs for the role when it doesn't filter by remediation, in a generic plan too, which
-        // can't fold the filter away (migrations 0110, 0111)
+        // can't fold the filter away (migrations 0110, 0112)
         let mut tx = as_role.pool().begin().await.expect("begins");
         sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
             .execute(&mut *tx)

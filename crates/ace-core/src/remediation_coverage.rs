@@ -7,11 +7,11 @@
 //!   badges, and the alert page's remediation timeline and email summary; and
 //! - `queue.remediation_coverage_states`: each alert's non-`'none'` filter state per source
 //!   (`'Any'` and each remediator or probe handler name), read by `analysis.filtered_alerts`
-//!   (migration 0111).
+//!   (migration 0112).
 //!
 //! Both tables are updated in the same transaction as the `queue.actions`, `queue.action_roots`,
 //! or `analysis.observables` write that changes an `email_delivery` target's state. Existing
-//! databases populated before migration 0111 can be populated or repaired with [`backfill`]
+//! databases populated before migration 0112 can be populated or repaired with [`backfill`]
 //! (`ace remediation backfill-coverage`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -203,7 +203,7 @@ impl Coverage {
 
     /// The alert's value of the alert list's Remediation filter (PLAN.md 5.16): ace3's
     /// `RemediationCoverage.filter_value`. Persisted per source in
-    /// `queue.remediation_coverage_states` (migration 0111).
+    /// `queue.remediation_coverage_states` (migration 0112).
     pub fn filter_value(&self) -> &'static str {
         match self.state() {
             CoverageState::None => "none",

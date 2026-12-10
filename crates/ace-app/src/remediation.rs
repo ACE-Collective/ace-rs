@@ -1,7 +1,7 @@
 //! `ace remediation`: operator maintenance commands for remediation state.
 //!
 //! `ace remediation backfill-coverage` recomputes and persists `queue.remediation_coverage` and
-//! `queue.remediation_coverage_states` in batches for alerts that existed before migration 0111
+//! `queue.remediation_coverage_states` in batches for alerts that existed before migration 0112
 //! or after manual database repair.
 
 use std::process::ExitCode;
