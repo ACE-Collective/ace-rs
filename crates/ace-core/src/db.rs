@@ -19,11 +19,12 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{PgConnection, PgPool, Postgres};
+use sqlx::{PgConnection, PgPool, Postgres, SqlSafeStr};
 use uuid::Uuid;
 
 use crate::notify::Notifications;
@@ -284,6 +285,8 @@ impl DbConfig {
 pub struct Db {
     pool: PgPool,
     notifications: Notifications,
+    /// Upper bound on draining a cancelled `BEGIN` (and rolling it back) in a background task.
+    begin_drain_timeout: Duration,
 }
 
 impl Db {
@@ -295,9 +298,17 @@ impl Db {
             .acquire_timeout(config.acquire_timeout)
             .connect_with(config.connect_options())
             .await?;
+        let begin_drain_timeout = if config.statement_timeout.is_zero() {
+            Duration::from_secs(60)
+        } else {
+            config
+                .statement_timeout
+                .saturating_add(Duration::from_secs(5))
+        };
         Ok(Db {
             pool,
             notifications: Notifications::new(config.connect_options()),
+            begin_drain_timeout,
         })
     }
 
@@ -332,11 +343,40 @@ impl Db {
     /// Starts a transaction.
     pub async fn begin(&self) -> Result<Tx<'static>, DbError> {
         Ok(Tx {
-            inner: self.pool.begin().await?,
+            inner: self.begin_connection(None).await?,
             committed: Vec::new(),
             passes_begun: Vec::new(),
             outer: None,
         })
+    }
+
+    /// Acquires a pooled connection and begins a transaction on it without leaking an open
+    /// Postgres transaction if the caller cancels the future mid-`BEGIN`.
+    ///
+    /// In sqlx 0.9.0, `PgTransactionManager::begin` sends `BEGIN` and awaits `ReadyForQuery`
+    /// before raising `transaction_depth` to 1, while `Rollback::drop` and `Transaction::drop`
+    /// only queue `ROLLBACK` when `transaction_depth > 0`. Dropping a begin future after `BEGIN`
+    /// is flushed therefore returns the pooled connection still inside an open Postgres transaction
+    /// (`TransactionStatus::Transaction`, `transaction_depth == 0`), so a later plain query runs
+    /// inside it and the next `BEGIN ISOLATION LEVEL ...` fails with Postgres `25001`.
+    ///
+    /// Acquiring the connection first keeps cancellations during pool wait free of background
+    /// tasks. Once `BEGIN` has been polled, dropping the wrapper before completion hands the
+    /// in-flight future to a bounded background task so `begin` finishes and rolls the transaction
+    /// back before the connection returns to the pool.
+    async fn begin_connection(
+        &self,
+        statement: Option<&'static str>,
+    ) -> Result<sqlx::Transaction<'static, Postgres>, DbError> {
+        // bounded by the pool's acquire timeout (`DbConfig::acquire_timeout`)
+        let conn = self.pool.acquire().await?;
+        let fut = sqlx::Transaction::begin(conn, statement.map(SqlSafeStr::into_sql_str));
+        Ok(CancelSafeBegin {
+            fut: Some(fut),
+            polled: false,
+            drain_timeout: self.begin_drain_timeout,
+        }
+        .await?)
     }
 
     /// Runs `body` in a transaction at `isolation` and commits it. If a statement or the commit
@@ -361,10 +401,8 @@ impl Db {
         loop {
             let mut tx: Tx<'a> = Tx {
                 inner: self
-                    .pool
-                    .begin_with(isolation.begin_statement())
-                    .await
-                    .map_err(DbError::from)?,
+                    .begin_connection(Some(isolation.begin_statement()))
+                    .await?,
                 committed: Vec::new(),
                 passes_begun: Vec::new(),
                 outer: None,
@@ -409,6 +447,89 @@ impl Db {
     /// Closes every connection, waiting for the ones in use to come back.
     pub async fn close(&self) {
         self.pool.close().await;
+    }
+}
+
+type BeginFuture =
+    Pin<Box<dyn Future<Output = Result<sqlx::Transaction<'static, Postgres>, sqlx::Error>> + Send>>;
+
+/// Polls an in-flight `sqlx::Transaction::begin` inline on the happy path and drains it to a
+/// rollback in a bounded background task if dropped after polling and before completion.
+struct CancelSafeBegin {
+    fut: Option<BeginFuture>,
+    polled: bool,
+    drain_timeout: Duration,
+}
+
+impl Future for CancelSafeBegin {
+    type Output = Result<sqlx::Transaction<'static, Postgres>, sqlx::Error>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.polled = true;
+        let fut = self
+            .fut
+            .as_mut()
+            .expect("CancelSafeBegin polled after completion");
+        match fut.as_mut().poll(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(res) => {
+                self.fut = None;
+                Poll::Ready(res)
+            }
+        }
+    }
+}
+
+impl Drop for CancelSafeBegin {
+    fn drop(&mut self) {
+        if !self.polled {
+            return;
+        }
+        let Some(fut) = self.fut.take() else {
+            return;
+        };
+        let timeout = self.drain_timeout;
+        // Outside a tokio runtime (such as during shutdown), no background drain can run;
+        // dropping `fut` drops its connection and pool teardown closes it.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!(
+                "cancelled transaction begin dropped outside a tokio runtime; cannot drain"
+            );
+            return;
+        };
+        runtime.spawn(async move {
+            match tokio::time::timeout(timeout, fut).await {
+                Ok(Ok(tx)) => match tokio::time::timeout(timeout, tx.rollback()).await {
+                    Ok(Ok(())) => {
+                        tracing::debug!("rolled back a transaction whose BEGIN was cancelled");
+                    }
+                    Ok(Err(e)) => {
+                        tracing::warn!(
+                            error = &e as &dyn std::error::Error,
+                            "rolling back a cancelled transaction begin failed"
+                        );
+                    }
+                    Err(_) => {
+                        tracing::error!(
+                            timeout_secs = timeout.as_secs(),
+                            "timed out rolling back a cancelled transaction begin"
+                        );
+                    }
+                },
+                Ok(Err(e)) => {
+                    tracing::warn!(
+                        error = &e as &dyn std::error::Error,
+                        "cancelled transaction begin ended with an error"
+                    );
+                }
+                Err(_) => {
+                    tracing::error!(
+                        timeout_secs = timeout.as_secs(),
+                        "timed out draining a cancelled transaction begin"
+                    );
+                }
+            }
+        });
     }
 }
 
@@ -580,5 +701,88 @@ impl Tx<'_> {
         if begun {
             self.passes_begun.push(root);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_begin_logs_warn_when_in_flight_begin_errors() {
+        let logs = ace_testkit::LogCapture::this_thread();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let mut begin = CancelSafeBegin {
+            fut: Some(Box::pin(async move {
+                rx.await.expect("test sends signal");
+                Err(sqlx::Error::PoolClosed)
+            })),
+            polled: false,
+            drain_timeout: Duration::from_secs(5),
+        };
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(Pin::new(&mut begin).poll(&mut cx).is_pending());
+        drop(begin);
+
+        tx.send(()).expect("drain task still holds receiver");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !logs
+            .text()
+            .contains("cancelled transaction begin ended with an error")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "expected warn log, got: {}",
+                logs.text()
+            );
+            tokio::task::yield_now().await;
+        }
+        let text = logs.text();
+        assert!(text.contains("WARN"), "{text}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_begin_logs_error_when_drain_times_out() {
+        let logs = ace_testkit::LogCapture::this_thread();
+        let mut begin = CancelSafeBegin {
+            fut: Some(Box::pin(std::future::pending())),
+            polled: false,
+            drain_timeout: Duration::from_secs(5),
+        };
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(Pin::new(&mut begin).poll(&mut cx).is_pending());
+        drop(begin);
+
+        // Let the spawned drain task poll once and arm its timeout before advancing paused time.
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::task::yield_now().await;
+
+        let text = logs.text();
+        assert!(
+            text.contains("ERROR")
+                && text.contains("timed out draining a cancelled transaction begin")
+                && text.contains("timeout_secs=5"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn cancelled_begin_dropped_outside_runtime_logs_warn() {
+        let ((), logs) = ace_testkit::capture_logs(|| {
+            let mut begin = CancelSafeBegin {
+                fut: Some(Box::pin(std::future::pending())),
+                polled: false,
+                drain_timeout: Duration::from_secs(5),
+            };
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            assert!(Pin::new(&mut begin).poll(&mut cx).is_pending());
+            drop(begin);
+        });
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("cancelled transaction begin dropped outside a tokio runtime"),
+            "{logs}"
+        );
     }
 }

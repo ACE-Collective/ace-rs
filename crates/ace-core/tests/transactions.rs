@@ -600,3 +600,192 @@ async fn a_retried_transaction_starts_from_the_connections_settings() {
         [connections.clone(), connections]
     );
 }
+
+/// Waits until the single-connection pool's background `return_to_pool` task has released its
+/// connection back into the idle queue, so the next `acquire` does not yield on the pool
+/// semaphore before sending `ping` and `BEGIN`.
+async fn wait_for_idle(pool: &sqlx::PgPool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while pool.num_idle() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "connection never returned to idle pool"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Polls `fut` until it yields `Poll::Pending` `stop_on_pending` times, then drops it (or returns
+/// `true` if it completed before that many yields).
+async fn cancel_on_nth_pending<F: std::future::Future>(fut: F, stop_on_pending: usize) -> bool {
+    let mut fut = std::pin::pin!(fut);
+    let mut pendings = 0usize;
+    std::future::poll_fn(|cx| {
+        if fut.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(true);
+        }
+        pendings += 1;
+        if pendings >= stop_on_pending {
+            return std::task::Poll::Ready(false);
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelling_db_transaction_at_any_await_leaves_no_open_transaction() {
+    let test_db = TestDb::new().await;
+    let db = one_connection(&test_db).await;
+
+    // Dropping an unpolled transaction future leaves the pool clean.
+    drop(db.transaction(Isolation::RepeatableRead, |tx| {
+        Box::pin(async move {
+            let _: i32 = sqlx::query_scalar("SELECT 1").fetch_one(tx.conn()).await?;
+            Ok::<_, DbError>(())
+        })
+    }));
+
+    let mut cancelled = 0usize;
+    let mut completed = false;
+    for stop_on_pending in 1..=16 {
+        // Warm the single pooled connection and wait for it to become idle so every cancellation
+        // point starts from the same state (0 semaphore yields, then ping, then BEGIN, then body).
+        let _: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(db.pool())
+            .await
+            .expect("warms pool");
+        wait_for_idle(db.pool()).await;
+
+        let finished = cancel_on_nth_pending(
+            db.transaction(Isolation::RepeatableRead, |tx| {
+                Box::pin(async move {
+                    sqlx::raw_sql("SET TRANSACTION READ ONLY")
+                        .execute(tx.conn())
+                        .await?;
+                    let _: i32 = sqlx::query_scalar("SELECT 1").fetch_one(tx.conn()).await?;
+                    Ok::<_, DbError>(())
+                })
+            }),
+            stop_on_pending,
+        )
+        .await;
+        if !finished {
+            cancelled += 1;
+        }
+
+        // A plain pool query runs on the reused connection (as auth and permission lookups do
+        // between requests). If the connection returned still inside an open transaction, this
+        // query executes inside it and makes the next `BEGIN ISOLATION LEVEL ...` fail with
+        // Postgres 25001.
+        let _: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap_or_else(|e| {
+                panic!("plain query after cancel at pending #{stop_on_pending}: {e}")
+            });
+
+        db.transaction(Isolation::ReadCommitted, |tx| {
+            Box::pin(async move {
+                let _: i32 = sqlx::query_scalar("SELECT 1").fetch_one(tx.conn()).await?;
+                Ok::<_, DbError>(())
+            })
+        })
+        .await
+        .unwrap_or_else(|e| {
+            panic!("Db::transaction after cancel at pending #{stop_on_pending}: {e}")
+        });
+
+        wait_for_idle(db.pool()).await;
+        let idle_in_tx: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND state = 'idle in transaction'",
+        )
+        .fetch_one(test_db.db().pool())
+        .await
+        .expect("queries pg_stat_activity");
+        assert_eq!(
+            idle_in_tx, 0,
+            "connection left idle in transaction after cancel at pending #{stop_on_pending}"
+        );
+
+        if finished {
+            completed = true;
+            break;
+        }
+    }
+
+    assert!(
+        cancelled > 0,
+        "expected at least one cancellation point to run"
+    );
+    assert!(completed, "expected transaction to finish within 16 polls");
+}
+
+#[tokio::test]
+async fn cancelling_db_begin_at_any_await_leaves_no_open_transaction() {
+    let test_db = TestDb::new().await;
+    let db = one_connection(&test_db).await;
+
+    // Dropping an unpolled begin future leaves the pool clean.
+    drop(db.begin());
+
+    let mut cancelled = 0usize;
+    let mut completed = false;
+    for stop_on_pending in 1..=16 {
+        let _: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(db.pool())
+            .await
+            .expect("warms pool");
+        wait_for_idle(db.pool()).await;
+
+        let finished = cancel_on_nth_pending(db.begin(), stop_on_pending).await;
+        if !finished {
+            cancelled += 1;
+        }
+
+        let _: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(db.pool())
+            .await
+            .unwrap_or_else(|e| {
+                panic!("plain query after begin cancel at pending #{stop_on_pending}: {e}")
+            });
+
+        db.transaction(Isolation::RepeatableRead, |tx| {
+            Box::pin(async move {
+                let _: i32 = sqlx::query_scalar("SELECT 1").fetch_one(tx.conn()).await?;
+                Ok::<_, DbError>(())
+            })
+        })
+        .await
+        .unwrap_or_else(|e| {
+            panic!("Db::transaction after begin cancel at pending #{stop_on_pending}: {e}")
+        });
+
+        wait_for_idle(db.pool()).await;
+        let idle_in_tx: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND state = 'idle in transaction'",
+        )
+        .fetch_one(test_db.db().pool())
+        .await
+        .expect("queries pg_stat_activity");
+        assert_eq!(
+            idle_in_tx, 0,
+            "connection left idle in transaction after begin cancel at pending #{stop_on_pending}"
+        );
+
+        if finished {
+            completed = true;
+            break;
+        }
+    }
+
+    assert!(
+        cancelled > 0,
+        "expected at least one cancellation point to run"
+    );
+    assert!(completed, "expected begin to finish within 16 polls");
+}
