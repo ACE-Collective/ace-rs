@@ -1,0 +1,74 @@
+# Tag main with YYYYMMDD-NNN (UTC date + 3-digit daily sequence) whenever runtime, workspace,
+# container, or deployment files change. Docs-only and agent-tooling changes do not mint tags.
+name: tag
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'crates/**'
+      - '!crates/**/*.md'
+      - 'vendor/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'sqlx.toml'
+      - '.sqlx/**'
+      - 'deploy/**'
+      - 'docker/**'
+      - 'compose.yaml'
+      - 'compose.*.yaml'
+      - '.dockerignore'
+      - 'python/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-tag-main
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Tag main with next YYYYMMDD-NNN
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --quiet --tags origin
+
+          existing=$(git tag --points-at HEAD --list '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9]' | sort | head -n 1)
+          if [ -n "$existing" ]; then
+            echo "HEAD is already tagged: ${existing}"
+            exit 0
+          fi
+
+          today=$(date -u +%Y%m%d)
+          last=$(git tag --list "${today}-[0-9][0-9][0-9]" | sort | tail -n 1)
+          if [ -z "$last" ]; then
+            next=1
+          else
+            seq=${last#"${today}-"}
+            next=$((10#$seq + 1))
+          fi
+          if [ "$next" -gt 999 ]; then
+            echo "Exceeded 999 tags for ${today}" >&2
+            exit 1
+          fi
+
+          tag=$(printf '%s-%03d' "$today" "$next")
+          subject=$(git log -1 --format=%s HEAD)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "$subject" HEAD
+          git push origin "refs/tags/${tag}"
+          echo "Created and pushed tag ${tag}"

@@ -970,6 +970,10 @@ def create_worktree(ctx: Context, ref: str, slug: str | None, repo_names: list[s
     unknown = [r for r in targets if r not in ctx.repos]
     if unknown:
         raise FactoryError(f"unknown repo(s): {', '.join(unknown)}; known: {', '.join(sorted(ctx.repos))}")
+    if any(name != CORE for name in targets):
+        # Site workspaces resolve ace-rs crates from the local ace-rs checkout by git tag; fetch
+        # tags first so tags pushed on origin (for example by the auto-tag workflow) are visible.
+        git(ctx.main, "fetch", "--quiet", "--tags", "origin")
     created = {name: ensure_one_worktree(ctx.repos[name], ticket, slug) for name in targets}
     return {"ticket": ticket["ref"], "worktrees": created}
 

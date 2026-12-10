@@ -678,6 +678,38 @@ class SiteFollowupTests(unittest.TestCase):
         }
         return ctx
 
+    def test_create_worktree_fetches_core_tags_for_site_workspace(self) -> None:
+        ctx = self.make_ctx()
+        events: list[tuple[str, object]] = []
+
+        def fake_git(repo_path: str, *args: str, **_kwargs):
+            events.append(("git", (repo_path, *args)))
+            return ""
+
+        def fake_ensure(repo: dict, ticket: dict, slug: str | None) -> dict:
+            events.append(("ensure", repo["name"]))
+            return {"repo": repo["name"], "path": f"/tmp/{repo['name']}/.claude/worktrees/factory-116"}
+
+        with (
+            mock.patch.object(factory, "git", side_effect=fake_git),
+            mock.patch.object(factory, "ensure_one_worktree", side_effect=fake_ensure),
+        ):
+            factory.create_worktree(ctx, "116", slug="bump", repo_names=["site-a"])
+
+        self.assertEqual(events, [
+            ("git", (ctx.main, "fetch", "--quiet", "--tags", "origin")),
+            ("ensure", "site-a"),
+        ])
+
+        events.clear()
+        with (
+            mock.patch.object(factory, "git", side_effect=fake_git),
+            mock.patch.object(factory, "ensure_one_worktree", side_effect=fake_ensure),
+        ):
+            factory.create_worktree(ctx, "116", slug="core", repo_names=[factory.CORE])
+
+        self.assertEqual(events, [("ensure", factory.CORE)])
+
     def test_ticket_state_lists_configured_site_workspaces(self) -> None:
         ctx = self.make_ctx()
         ticket_info = {
