@@ -1234,24 +1234,30 @@ impl Service {
                             Ok::<i64, ServiceError>(total)
                         }
                         .await;
-                        // Roll back the read-only savepoint on both `Ok` and `Err` so PostgreSQL
-                        // reverts any `SET LOCAL statement_timeout` tightened inside `sp` back to
-                        // the outer transaction's 10s instead of promoting it via RELEASE SAVEPOINT.
-                        sp.rollback().await?;
+                        // Roll back the read-only savepoint on `Ok` and isolated per-filter errors
+                        // so PostgreSQL reverts any `SET LOCAL statement_timeout` tightened inside
+                        // `sp` back to the outer transaction's 10s instead of promoting it via
+                        // RELEASE SAVEPOINT. On a non-isolated error, drop `sp` and return `err`
+                        // directly so `Db::transaction` rolls back the outer transaction without
+                        // masking a fatal DB error behind a secondary savepoint-rollback failure.
                         match count {
                             Ok(total) => {
+                                sp.rollback().await?;
                                 out.push(Ok(total));
                             }
-                            Err(err) => {
+                            Err(err)
                                 if matches!(
                                     err,
                                     ServiceError::FilterRefused(_)
                                         | ServiceError::InvalidRequest(_)
-                                ) {
-                                    out.push(Err(err));
-                                } else {
-                                    return Err(err);
-                                }
+                                ) =>
+                            {
+                                sp.rollback().await?;
+                                out.push(Err(err));
+                            }
+                            Err(err) => {
+                                drop(sp);
+                                return Err(err);
                             }
                         }
                     }

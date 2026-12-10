@@ -62589,3 +62589,57 @@ async fn alert_counts_caps_observable_pattern_lookups_to_batch_budget() {
         after[1]
     );
 }
+
+/// Regression test for R2-1: when a non-isolated database error terminates the Postgres backend
+/// inside an `alert_counts` savepoint, `alert_counts` must return the original Postgres FATAL
+/// error (SQLSTATE `57P01`) instead of masking it behind a secondary savepoint-rollback I/O error.
+#[tokio::test(flavor = "current_thread")]
+async fn alert_counts_preserves_fatal_db_error_when_savepoint_connection_drops() {
+    use chrono_tz::Tz;
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let svc = service(db);
+    let actor = admin(db).await;
+    let _ = list_fixtures(db).await;
+
+    sqlx::query(
+        r#"CREATE OR REPLACE FUNCTION analysis.remediation_matches(sources text[], states text[])
+           RETURNS TABLE (root_id uuid, matched boolean)
+           LANGUAGE plpgsql VOLATILE STRICT AS $$
+           BEGIN
+               IF sources = ARRAY['terminate_backend'] THEN
+                   PERFORM pg_terminate_backend(pg_backend_pid());
+               END IF;
+               RETURN;
+           END;
+           $$"#,
+    )
+    .execute(db.pool())
+    .await
+    .expect("overrides remediation_matches");
+
+    let f_terminate = vec![FilterEntry::new(
+        "Remediation",
+        false,
+        vec![FilterValue::Pair(
+            "terminate_backend".to_owned(),
+            "remediated".to_owned(),
+        )],
+    )];
+
+    let err = svc
+        .alert_counts(&actor, &[&f_terminate], Tz::UTC)
+        .await
+        .expect_err("backend termination must fail alert_counts");
+    let code = match &err {
+        ServiceError::Orchestrator(OrchestratorError::Db(ace_core::DbError::Sqlx(
+            sqlx::Error::Database(db_err),
+        ))) => db_err.code().map(|c| c.into_owned()),
+        _ => None,
+    };
+    assert_eq!(
+        code.as_deref(),
+        Some("57P01"),
+        "expected original FATAL 57P01 error, got {err:?}"
+    );
+}
