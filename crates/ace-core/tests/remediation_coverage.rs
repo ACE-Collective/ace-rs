@@ -96,10 +96,7 @@ async fn stored_states(db: &ace_core::Db, root: Uuid) -> Vec<(String, String)> {
     .expect("reads persisted coverage states")
 }
 
-async fn read_coverage(
-    db: &ace_core::Db,
-    root: Uuid,
-) -> ace_core::remediation_coverage::Coverage {
+async fn read_coverage(db: &ace_core::Db, root: Uuid) -> ace_core::remediation_coverage::Coverage {
     let mut tx = db.begin().await.expect("begins");
     let map = ace_core::remediation_coverage::read_coverage_in(&mut tx, &[root])
         .await
@@ -804,8 +801,14 @@ async fn backfill_rebuilds_missing_and_removes_stale_coverage() {
             ]
         );
         assert!(has_coverage_row(db, a_check).await);
-        assert_eq!(read_coverage(db, a_check).await.filter_value(), "remediated");
-        assert!(stored_states(db, a3).await.is_empty(), "stale state removed");
+        assert_eq!(
+            read_coverage(db, a_check).await.filter_value(),
+            "remediated"
+        );
+        assert!(
+            stored_states(db, a3).await.is_empty(),
+            "stale state removed"
+        );
         assert!(!has_coverage_row(db, a3).await);
         assert!(
             !has_coverage_row(db, a_stale_cov).await,
@@ -1246,11 +1249,13 @@ async fn non_terminal_probe_try_does_not_lock_root_or_refresh_coverage() {
 }
 
 async fn has_coverage_row(db: &ace_core::Db, root: Uuid) -> bool {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM queue.remediation_coverage WHERE root_id = $1)")
-        .bind(root)
-        .fetch_one(db.pool())
-        .await
-        .expect("checks remediation_coverage row")
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM queue.remediation_coverage WHERE root_id = $1)",
+    )
+    .bind(root)
+    .fetch_one(db.pool())
+    .await
+    .expect("checks remediation_coverage row")
 }
 
 #[tokio::test]
@@ -1498,8 +1503,8 @@ async fn submit_create_batches_email_delivery_coverage_refresh() {
     origin
         .observables
         .push(NewObservable::new(ObservableKind::EmailDelivery, d3));
-    let root = ace_core::submit::prepare(&orchestrator, &submission, &origin, &[])
-        .expect("prepares root");
+    let root =
+        ace_core::submit::prepare(&orchestrator, &submission, &origin, &[]).expect("prepares root");
 
     let mut tx = db.begin().await.expect("begins");
     ace_core::submit::create(
@@ -1774,7 +1779,12 @@ async fn deleting_only_check_removes_empty_coverage_row() {
     // Deleting the sole check leaves 0 targets and must delete the row from
     // `queue.remediation_coverage` (`empty_cov_roots`) as well as its state rows.
     let mut tx = db.begin().await.expect("begins");
-    assert!(delete_in(&mut tx, check_id).await.expect("deletes").is_some());
+    assert!(
+        delete_in(&mut tx, check_id)
+            .await
+            .expect("deletes")
+            .is_some()
+    );
     tx.commit().await.expect("commits");
 
     assert!(
@@ -1801,11 +1811,8 @@ async fn shared_delivery_fan_out_updates_multiple_alerts_with_distinct_targets()
     // r1 has 2 counted targets (shared, extra1);
     // r2 has 1 counted target once extra2's FAILED removal is explained by `delivery_expanded`.
     let r1 = make_alert_with_deliveries(db, &[(shared, &[]), (extra1, &[])]).await;
-    let r2 = make_alert_with_deliveries(
-        db,
-        &[(shared, &[]), (extra2, &["delivery_expanded"])],
-    )
-    .await;
+    let r2 =
+        make_alert_with_deliveries(db, &[(shared, &[]), (extra2, &["delivery_expanded"])]).await;
 
     let mut tx = db.begin().await.expect("begins");
     let rem_extra2 = queue_remediation(

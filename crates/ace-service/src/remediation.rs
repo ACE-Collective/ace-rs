@@ -522,12 +522,9 @@ impl Service {
                             user: Some(user),
                         })
                         .collect();
-                    let ids = core_actions::queue_remediations_in(
-                        tx,
-                        &self.actions,
-                        &new_remediations,
-                    )
-                    .await?;
+                    let ids =
+                        core_actions::queue_remediations_in(tx, &self.actions, &new_remediations)
+                            .await?;
                     let mut queued = Vec::with_capacity(ids.len());
                     for id in &ids {
                         queued.push(summary_in(tx, *id).await?);

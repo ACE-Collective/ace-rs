@@ -248,27 +248,47 @@ pub async fn queue_remediations_in(
         crate::remediation_coverage::lock_delivery_values_exclusive_in(tx, &delivery_values)
             .await?;
     }
-    let mut ids = Vec::with_capacity(items.len());
+    let mut handlers: Vec<&str> = Vec::with_capacity(items.len());
+    let mut obs_types: Vec<&str> = Vec::with_capacity(items.len());
+    let mut obs_values: Vec<&str> = Vec::with_capacity(items.len());
+    let mut actions: Vec<&str> = Vec::with_capacity(items.len());
+    let mut restore_keys: Vec<Option<&str>> = Vec::with_capacity(items.len());
+    let mut max_attempts: Vec<Option<i32>> = Vec::with_capacity(items.len());
+    let mut requested_bys: Vec<Value> = Vec::with_capacity(items.len());
+    let mut users: Vec<Option<Uuid>> = Vec::with_capacity(items.len());
     for (new, spec) in items.iter().zip(specs) {
-        let id = sqlx::query_scalar!(
-            "INSERT INTO queue.actions
-                 (kind, handler, observable_type, observable_value, action, restore_key, max_attempts,
-                  requested_by, user_id)
-             VALUES ('remediation', $1, $2, $3, $4, $5, $6, $7::jsonb, $8)
-             RETURNING id",
-            spec.name,
-            new.observable_type,
-            new.observable_value,
-            new.action.as_str(),
-            new.restore_key,
-            limit(spec.retry.max_attempts),
-            new.requested_by,
-            new.user,
-        )
-        .fetch_one(tx.conn())
-        .await?;
-        ids.push(id);
+        handlers.push(spec.name);
+        obs_types.push(new.observable_type);
+        obs_values.push(new.observable_value);
+        actions.push(new.action.as_str());
+        restore_keys.push(new.restore_key);
+        max_attempts.push(limit(spec.retry.max_attempts));
+        requested_bys.push(new.requested_by.clone());
+        users.push(new.user);
     }
+    let ids = sqlx::query_scalar!(
+        "INSERT INTO queue.actions
+             (kind, handler, observable_type, observable_value, action, restore_key, max_attempts,
+              requested_by, user_id)
+         SELECT 'remediation', u.handler, u.observable_type, u.observable_value, u.action,
+                u.restore_key, u.max_attempts, u.requested_by, u.user_id
+         FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
+                     $6::int4[], $7::jsonb[], $8::uuid[])
+              WITH ORDINALITY AS u(handler, observable_type, observable_value, action,
+                                   restore_key, max_attempts, requested_by, user_id, ord)
+         ORDER BY u.ord
+         RETURNING id",
+        &handlers as &[&str],
+        &obs_types as &[&str],
+        &obs_values as &[&str],
+        &actions as &[&str],
+        &restore_keys as &[Option<&str>],
+        &max_attempts as &[Option<i32>],
+        &requested_bys as &[Value],
+        &users as &[Option<Uuid>],
+    )
+    .fetch_all(tx.conn())
+    .await?;
     if !delivery_values.is_empty() {
         crate::remediation_coverage::refresh_for_delivery_values_in(tx, &delivery_values).await?;
     }

@@ -57918,7 +57918,8 @@ mod alert_automation_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn alert_automation_remediate_on_shared_delivery_does_not_deadlock_with_ascending_root_locks() {
+    async fn alert_automation_remediate_on_shared_delivery_does_not_deadlock_with_ascending_root_locks()
+     {
         let test_db = TestDb::new().await;
         let db = test_db.db();
         let mut ids = [Uuid::new_v4(), Uuid::new_v4()];

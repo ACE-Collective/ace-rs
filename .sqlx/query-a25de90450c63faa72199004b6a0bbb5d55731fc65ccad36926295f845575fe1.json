@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO queue.actions\n             (kind, handler, observable_type, observable_value, action, restore_key, max_attempts,\n              requested_by, user_id)\n         SELECT 'remediation', u.handler, u.observable_type, u.observable_value, u.action,\n                u.restore_key, u.max_attempts, u.requested_by, u.user_id\n         FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],\n                     $6::int4[], $7::jsonb[], $8::uuid[])\n              WITH ORDINALITY AS u(handler, observable_type, observable_value, action,\n                                   restore_key, max_attempts, requested_by, user_id, ord)\n         ORDER BY u.ord\n         RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Int4Array",
+        "JsonbArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a25de90450c63faa72199004b6a0bbb5d55731fc65ccad36926295f845575fe1"
+}
