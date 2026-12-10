@@ -24,6 +24,10 @@ use crate::rate_limits::{
     MAX_PAUSE, MIN_PAUSE, PauseRequest, RateLimit, Slot, SlotAnswer, SlotRequest,
 };
 use crate::reads::{Read as DeclaredRead, ReadError, ReadKind, Reader};
+use crate::root_cache::{
+    CLAIM_READ, ClaimAnswer, ClaimRequest, PUT_READ, PutAnswer, PutRequest, RELEASE_READ,
+    ReleaseAnswer, ReleaseRequest, RootCacheClaim,
+};
 use crate::scanners::{Scan, ScanInput};
 use crate::tools::{TIMEOUT_MARGIN, ToolError, ToolOutput, ToolRun, ToolRunner};
 use crate::tree::TreeView;
@@ -262,6 +266,7 @@ pub struct TaskContext<S> {
     reader: Option<Arc<dyn Reader>>,
     declared_writes: &'static [DeclaredWrite],
     declared_rate_limits: &'static [&'static str],
+    uses_root_cache: bool,
     /// What the task wrote so far, sent with its end.
     writes: Mutex<Vec<WireWrite>>,
     /// The results the observable has from the modules this one depends on, by module.
@@ -329,6 +334,7 @@ impl<S> TaskContext<S> {
             reader: None,
             declared_writes: M::WRITES,
             declared_rate_limits: M::RATE_LIMITS,
+            uses_root_cache: M::USES_ROOT_CACHE,
             writes: Mutex::new(Vec::new()),
             dependency_results: BTreeMap::new(),
             dependency_errors: BTreeMap::new(),
@@ -853,6 +859,168 @@ impl<S> TaskContext<S> {
                     "rate limit {name}: the core refused the pause of {:.0} seconds",
                     pause.as_secs_f64()
                 );
+            }
+        }
+    }
+
+    /// The reader and task for a root-cache call, once the module opted into
+    /// `Module::USES_ROOT_CACHE`.
+    fn root_cache_reader(&self) -> Result<(&dyn Reader, i64), ModuleError> {
+        if !self.uses_root_cache {
+            return Err(ModuleError::other(
+                "this module doesn't declare Module::USES_ROOT_CACHE",
+            ));
+        }
+        match (&self.reader, self.task) {
+            (Some(reader), Some(task)) => Ok((reader.as_ref(), task)),
+            _ => Err(ModuleError::other(
+                "root cache needs a task leased through the lease API",
+            )),
+        }
+    }
+
+    /// Atomically checks the root-scoped cache for `key` (scoped to this root and module) or
+    /// acquires a single-flight in-flight claim lasting `claim_ttl` (`crate::root_cache`).
+    ///
+    /// Returns `RootCacheClaim::Hit` if a live answer is stored, `RootCacheClaim::InFlight` if
+    /// another task in the same root holds a live claim, or `RootCacheClaim::Claimed` when this
+    /// task owns the claim. If the claiming task ends without calling `root_cache_put`, the core
+    /// releases the claim automatically.
+    pub async fn root_cache_claim(
+        &self,
+        key: &str,
+        claim_ttl: Duration,
+    ) -> Result<RootCacheClaim, ModuleError> {
+        let (reader, task) = self.root_cache_reader()?;
+        let request = serde_json::to_value(ClaimRequest {
+            key: key.to_owned(),
+            claim_ttl_seconds: claim_ttl.as_secs_f64(),
+        })
+        .map_err(|e| ModuleError::other(format!("root cache claim {key:?}: {e}")))?;
+        match reader.read(task, CLAIM_READ, request).await {
+            Ok(answer) => {
+                let answer: ClaimAnswer = serde_json::from_value(answer).map_err(|e| {
+                    tracing::error!(
+                        root_cache_key = key,
+                        task,
+                        error = %e,
+                        "root cache claim answer failed to deserialize"
+                    );
+                    ModuleError::other(format!("root cache claim answer doesn't read: {e}"))
+                })?;
+                Ok(answer.into_claim())
+            }
+            Err(ReadError::LeaseLost(_)) => Err(ModuleError::Cancelled),
+            Err(e @ ReadError::Unavailable { .. }) => {
+                tracing::warn!(
+                    root_cache_key = key,
+                    task,
+                    error = &e as &dyn std::error::Error,
+                    "root cache claim failed because the core is unavailable"
+                );
+                Err(ModuleError::Unavailable(e.into()))
+            }
+            Err(other) => {
+                tracing::error!(
+                    root_cache_key = key,
+                    task,
+                    error = &other as &dyn std::error::Error,
+                    "root cache claim was refused by the core"
+                );
+                Err(ModuleError::Other(other.into()))
+            }
+        }
+    }
+
+    /// Stores a short-lived JSON `value` under `(root, module, key)` for `ttl` and clears any
+    /// in-flight claim on that key (`crate::root_cache`).
+    pub async fn root_cache_put(
+        &self,
+        key: &str,
+        value: &serde_json::Value,
+        ttl: Duration,
+    ) -> Result<(), ModuleError> {
+        let (reader, task) = self.root_cache_reader()?;
+        let request = serde_json::to_value(PutRequest {
+            key: key.to_owned(),
+            value: value.clone(),
+            ttl_seconds: ttl.as_secs_f64(),
+        })
+        .map_err(|e| ModuleError::other(format!("root cache put {key:?}: {e}")))?;
+        match reader.read(task, PUT_READ, request).await {
+            Ok(answer) => {
+                let _: PutAnswer = serde_json::from_value(answer).map_err(|e| {
+                    tracing::error!(
+                        root_cache_key = key,
+                        task,
+                        error = %e,
+                        "root cache put answer failed to deserialize"
+                    );
+                    ModuleError::other(format!("root cache put answer doesn't read: {e}"))
+                })?;
+                Ok(())
+            }
+            Err(ReadError::LeaseLost(_)) => Err(ModuleError::Cancelled),
+            Err(e @ ReadError::Unavailable { .. }) => {
+                tracing::warn!(
+                    root_cache_key = key,
+                    task,
+                    error = &e as &dyn std::error::Error,
+                    "root cache put failed because the core is unavailable"
+                );
+                Err(ModuleError::Unavailable(e.into()))
+            }
+            Err(other) => {
+                tracing::error!(
+                    root_cache_key = key,
+                    task,
+                    error = &other as &dyn std::error::Error,
+                    "root cache put was refused by the core"
+                );
+                Err(ModuleError::Other(other.into()))
+            }
+        }
+    }
+
+    /// Releases this task's unfulfilled in-flight claim for `key`, returning true if a claim was
+    /// released (`crate::root_cache`). Never removes a stored answer or another task's claim.
+    pub async fn root_cache_release(&self, key: &str) -> Result<bool, ModuleError> {
+        let (reader, task) = self.root_cache_reader()?;
+        let request = serde_json::to_value(ReleaseRequest {
+            key: key.to_owned(),
+        })
+        .map_err(|e| ModuleError::other(format!("root cache release {key:?}: {e}")))?;
+        match reader.read(task, RELEASE_READ, request).await {
+            Ok(answer) => {
+                let answer: ReleaseAnswer = serde_json::from_value(answer).map_err(|e| {
+                    tracing::error!(
+                        root_cache_key = key,
+                        task,
+                        error = %e,
+                        "root cache release answer failed to deserialize"
+                    );
+                    ModuleError::other(format!("root cache release answer doesn't read: {e}"))
+                })?;
+                Ok(answer.released)
+            }
+            Err(ReadError::LeaseLost(_)) => Err(ModuleError::Cancelled),
+            Err(e @ ReadError::Unavailable { .. }) => {
+                tracing::warn!(
+                    root_cache_key = key,
+                    task,
+                    error = &e as &dyn std::error::Error,
+                    "root cache release failed because the core is unavailable"
+                );
+                Err(ModuleError::Unavailable(e.into()))
+            }
+            Err(other) => {
+                tracing::error!(
+                    root_cache_key = key,
+                    task,
+                    error = &other as &dyn std::error::Error,
+                    "root cache release was refused by the core"
+                );
+                Err(ModuleError::Other(other.into()))
             }
         }
     }

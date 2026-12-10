@@ -966,6 +966,7 @@ async fn the_ends_statement_writes_what_the_end_and_the_result_apart_write() {
             root,
             pass: Some(pass),
             scanning: false,
+            has_cache_claims: false,
         };
         let columns = tree::ResultColumns::of(&envelope, None).expect("encodes");
         rdap.finish_storing(&mut tx, together.id, &locked, false, &columns)

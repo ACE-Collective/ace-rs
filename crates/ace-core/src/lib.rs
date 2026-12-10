@@ -39,6 +39,7 @@ pub mod orchestrator;
 pub mod queue;
 pub mod rate_limits;
 pub mod reads;
+pub mod root_cache;
 pub mod rulesets;
 pub mod scans;
 pub mod scheduler;

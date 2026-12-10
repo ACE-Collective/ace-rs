@@ -139,6 +139,8 @@ pub struct Manifest {
     pub writes: &'static [Write],
     /// The rate limits shared across processes the module takes slots of (`Module::RATE_LIMITS`).
     pub rate_limits: &'static [&'static str],
+    /// The lookup uses the root-scoped short-lived cache (`Module::USES_ROOT_CACHE`).
+    pub uses_root_cache: bool,
     /// The module's tasks end with a result when they find something (`Module::STORES_RESULTS`).
     pub stores_results: bool,
     /// The programs the module runs (`Module::TOOLS`).
@@ -170,6 +172,10 @@ impl Manifest {
         assert!(
             M::RATE_LIMITS.is_empty(),
             "a parser can't declare rate limits (Module::RATE_LIMITS)"
+        );
+        assert!(
+            !M::USES_ROOT_CACHE,
+            "a parser can't use the root cache (Module::USES_ROOT_CACHE)"
         );
         assert!(
             M::CONNECTIONS.is_empty(),
@@ -250,6 +256,7 @@ impl Manifest {
             reads: M::READS,
             writes: M::WRITES,
             rate_limits: M::RATE_LIMITS,
+            uses_root_cache: M::USES_ROOT_CACHE,
             stores_results: M::STORES_RESULTS,
             tools: M::TOOLS,
             scanners: M::SCANNERS,

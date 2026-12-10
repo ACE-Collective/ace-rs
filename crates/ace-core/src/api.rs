@@ -3101,6 +3101,30 @@ impl Api {
         replay: bool,
     ) -> Result<Json<Value>, Failure> {
         if [
+            ace_sdk::root_cache::CLAIM_READ,
+            ace_sdk::root_cache::PUT_READ,
+            ace_sdk::root_cache::RELEASE_READ,
+        ]
+        .contains(&read)
+        {
+            let uses_root_cache = self
+                .inner
+                .orchestrator
+                .catalog()
+                .get(&task.module)
+                .is_some_and(|manifest| manifest.uses_root_cache);
+            if !uses_root_cache {
+                return Err(Failure::Forbidden(format!(
+                    "{} doesn't declare Module::USES_ROOT_CACHE",
+                    task.module
+                )));
+            }
+            return crate::root_cache::answer(&self.inner.db, task, read, request, worker)
+                .await
+                .map(Json)
+                .map_err(Failure::from);
+        }
+        if [
             ace_sdk::rate_limits::SLOT_READ,
             ace_sdk::rate_limits::PAUSE_READ,
         ]

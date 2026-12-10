@@ -57,6 +57,7 @@ pub mod observable_rules;
 pub mod overlay;
 pub mod rate_limits;
 pub mod reads;
+pub mod root_cache;
 pub mod scanners;
 pub mod takes;
 pub mod tools;

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM queue.root_cache\n         WHERE root_id = $1 AND module = $2 AND cache_key = $3\n           AND claim_task_id = $4 AND value IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1898b33a2c53d87fd8b9099b907a1c623ea6334181eb66de3329ece89c047c50"
+}

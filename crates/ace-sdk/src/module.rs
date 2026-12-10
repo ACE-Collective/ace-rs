@@ -197,6 +197,11 @@ pub trait Module: Sized + Send + Sync + 'static {
     /// `TaskContext::pause_rate_limit` (`crate::rate_limits`). The core refuses a name the task's
     /// module doesn't list. Only a lookup may declare one.
     const RATE_LIMITS: &'static [&'static str] = &[];
+    /// True for a lookup that shares short-lived vendor answers and single-flight in-flight claims
+    /// among its tasks in one root (`crate::root_cache`), with `TaskContext::root_cache_claim`,
+    /// `TaskContext::root_cache_put`, and `TaskContext::root_cache_release`. Only a lookup may opt
+    /// in: `Manifest::parser` refuses a parser that sets this.
+    const USES_ROOT_CACHE: bool = false;
     /// The programs the module runs (PLAN.md 7.3), by the names its pool's image maps to programs
     /// (`crate::tools::ToolSpec`), with `TaskContext::run_tool`. Only a parser may declare one, and
     /// only a pool whose image has each runs it.

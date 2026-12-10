@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.analysis_mode, r.cancelled_at, r.pass, r.hooks_due, r.svs_gate_extra_seconds,\n                  EXISTS (SELECT 1 FROM queue.scans s\n                          WHERE s.task_id = $2\n                            AND (s.state = 'queued'\n                                 OR (s.state = 'running' AND NOT s.cancel_requested)))\n                      AS \"scanning!\"\n           FROM analysis.roots r WHERE r.id = $1 FOR UPDATE",
+  "query": "SELECT r.analysis_mode, r.cancelled_at, r.pass, r.hooks_due, r.svs_gate_extra_seconds,\n                  EXISTS (SELECT 1 FROM queue.scans s\n                          WHERE s.task_id = $2\n                            AND (s.state = 'queued'\n                                 OR (s.state = 'running' AND NOT s.cancel_requested)))\n                      AS \"scanning!\",\n                  EXISTS (SELECT 1 FROM queue.root_cache rc\n                          WHERE rc.claim_task_id = $2 AND rc.value IS NULL)\n                      AS \"has_cache_claims!\"\n           FROM analysis.roots r WHERE r.id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -63,6 +63,12 @@
         "name": "scanning!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "has_cache_claims!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -77,8 +83,9 @@
       false,
       false,
       true,
+      null,
       null
     ]
   },
-  "hash": "9bccc70a20caa5e2cb1f4b5bf468763f95905eac42d02764d4edbc6031f2b43b"
+  "hash": "a48dd3e639dad22f1ee0b28b8cff5ffbe9f4eb0c33680227ee8d1dc34fb563d8"
 }
