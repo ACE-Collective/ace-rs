@@ -372,12 +372,21 @@ async fn a_command_doesnt_outlive_its_deadline_when_the_api_restarts() {
     let deadline = running.deadline_at.expect("a deadline");
 
     core.stop_api().await;
-    // past the deadline with no API: the process is gone all the same
-    let past = (deadline - chrono::Utc::now() + chrono::Duration::milliseconds(1500))
-        .to_std()
-        .expect("the deadline is ahead");
-    tokio::time::sleep(past).await;
-    assert!(!alive(pid), "killed at its deadline while the API was down");
+    // past the deadline with no API: the supervisor kills it on its own clock, before the process's
+    // own alarm (ALARM_GRACE past the deadline) would
+    let alarm = chrono::Duration::from_std(ace_pool::commands::ALARM_GRACE).expect("a duration");
+    let limit = deadline + alarm;
+    while alive(pid) {
+        let now = chrono::Utc::now();
+        // hang guard: the process's own alarm fires ALARM_GRACE (5 s) past the deadline at the
+        // earliest; the supervisor's kill lands before it even on a loaded machine
+        assert!(
+            now < limit,
+            "pid {pid} still alive {} past its deadline while the API was down",
+            now - deadline
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(
         command_row(&core, id).await.state,
         "running",
@@ -394,6 +403,10 @@ async fn a_command_doesnt_outlive_its_deadline_when_the_api_restarts() {
     assert_eq!(
         ended.error.as_deref(),
         Some("killed at its deadline, 4 seconds after it started")
+    );
+    assert!(
+        stderr.contains("killed the command at its deadline"),
+        "the supervisor's timer didn't end it: {stderr}"
     );
     assert!(ended.finished_at.expect("finished") > deadline);
 }
