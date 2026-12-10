@@ -2110,3 +2110,212 @@ async fn record_check_try_refreshes_coverage_when_created_or_completed() {
         ]
     );
 }
+
+#[tokio::test]
+async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let cat = catalog();
+    let delivery = "<msg-writes@example.com>|erin@example.com";
+    let root = make_alert_with_deliveries(db, &[(delivery, &[])]).await;
+
+    let observable_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM analysis.observables
+         WHERE root_id = $1 AND type = 'email_delivery' AND value = $2",
+    )
+    .bind(root)
+    .bind(delivery)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads email_delivery observable id");
+
+    let cache = tempfile::tempdir().expect("cache dir");
+    let store = ace_store::Store::new(
+        &ace_store::BucketConfig::from_env().expect("bucket config"),
+        ace_store::NodeCache::new(cache.path(), 1 << 20).expect("cache"),
+    )
+    .await;
+    let bucket = ace_core::bucket::Bucket::new(
+        db.clone(),
+        store,
+        ace_core::bucket::BucketSettings::default(),
+    );
+    let stores = ace_core::writes::Stores {
+        archive: None,
+        bucket: &bucket,
+        actions: &cat,
+    };
+    let task = ace_core::queue::Task {
+        id: ace_core::queue::TaskId(1),
+        root,
+        observable: ace_core::queue::TaskObservable {
+            id: tree::ObservableId(observable_id),
+            kind: ObservableKind::EmailDelivery,
+            value: delivery.to_owned(),
+            time: None,
+            directives: Vec::new(),
+        },
+        module: "test_probe_module".to_owned(),
+        attempts: 1,
+        input_hashes: Vec::new(),
+        lease_expires_at: Utc::now(),
+        delayed: None,
+        held_back: None,
+    };
+
+    // Batch of two new `Checked::RemediationCheck` writes with non-terminal `Pending` outcomes:
+    // defers one coverage refresh until after the loop and persists `watching` for both probes.
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks root");
+    let (ins_before, upd_before): (i64, i64) = sqlx::query_as(
+        "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
+         WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
+    )
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads pg_stat_xact_user_tables before batch");
+    ace_core::writes::apply(
+        &mut tx,
+        stores,
+        &task,
+        &[
+            ace_core::writes::Checked::RemediationCheck {
+                probe: "fake_probe",
+                context: None,
+                outcome: Some(ProbeOutcome::Pending { message: None }),
+            },
+            ace_core::writes::Checked::RemediationCheck {
+                probe: "other_probe",
+                context: None,
+                outcome: Some(ProbeOutcome::Pending { message: None }),
+            },
+        ],
+    )
+    .await
+    .expect("applies creation batch");
+    let (ins_after, upd_after): (i64, i64) = sqlx::query_as(
+        "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
+         WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
+    )
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads pg_stat_xact_user_tables after batch");
+    tx.commit().await.expect("commits");
+    assert_eq!(read_coverage(db, root).await.filter_value(), "watching");
+    assert_eq!(
+        stored_states(db, root).await,
+        vec![
+            ("Any".to_owned(), "watching".to_owned()),
+            ("fake_probe".to_owned(), "watching".to_owned()),
+            ("other_probe".to_owned(), "watching".to_owned()),
+        ]
+    );
+    assert_eq!(
+        (ins_after - ins_before, upd_after - upd_before),
+        (0, 1),
+        "writes::apply must defer one coverage refresh across a batch of remediation-check writes"
+    );
+
+    // A follow-up non-terminal `Pending` write on an existing check does not refresh coverage.
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks root");
+    let (ins_before, upd_before): (i64, i64) = sqlx::query_as(
+        "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
+         WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
+    )
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads pg_stat_xact_user_tables before repeat");
+    ace_core::writes::apply(
+        &mut tx,
+        stores,
+        &task,
+        &[ace_core::writes::Checked::RemediationCheck {
+            probe: "fake_probe",
+            context: None,
+            outcome: Some(ProbeOutcome::Pending { message: None }),
+        }],
+    )
+    .await
+    .expect("applies repeat pending write");
+    let (ins_after, upd_after): (i64, i64) = sqlx::query_as(
+        "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
+         WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
+    )
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads pg_stat_xact_user_tables after repeat");
+    tx.commit().await.expect("commits");
+    assert_eq!(
+        (ins_after - ins_before, upd_after - upd_before),
+        (0, 0),
+        "repeat non-terminal write on an existing check must not refresh persisted coverage"
+    );
+    assert_eq!(read_coverage(db, root).await.filter_value(), "watching");
+
+    // Concluding the existing `fake_probe` check with `FoundEvents` refreshes persisted coverage
+    // and filter states to `remediated` (`other_probe` remains `watching`).
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks root");
+    let (ins_before, upd_before): (i64, i64) = sqlx::query_as(
+        "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
+         WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
+    )
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads pg_stat_xact_user_tables before conclude");
+    ace_core::writes::apply(
+        &mut tx,
+        stores,
+        &task,
+        &[ace_core::writes::Checked::RemediationCheck {
+            probe: "fake_probe",
+            context: None,
+            outcome: Some(ProbeOutcome::FoundEvents {
+                events: vec![RemediationEvent {
+                    source: "Vendor".to_owned(),
+                    event_type: "removed".to_owned(),
+                    timestamp: Utc::now(),
+                    description: "quarantined".to_owned(),
+                    event_time: None,
+                    actor: None,
+                    target: Some("erin@example.com".to_owned()),
+                    folder: None,
+                    portal_url: None,
+                    metadata: serde_json::Map::new(),
+                }],
+                message: Some("confirmed".to_owned()),
+            }),
+        }],
+    )
+    .await
+    .expect("applies concluding write");
+    let (ins_after, upd_after): (i64, i64) = sqlx::query_as(
+        "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
+         WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
+    )
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads pg_stat_xact_user_tables after conclude");
+    tx.commit().await.expect("commits");
+    assert_eq!(read_coverage(db, root).await.filter_value(), "remediated");
+    assert_eq!(
+        stored_states(db, root).await,
+        vec![
+            ("Any".to_owned(), "remediated".to_owned()),
+            ("fake_probe".to_owned(), "remediated".to_owned()),
+            ("other_probe".to_owned(), "watching".to_owned()),
+        ]
+    );
+    assert_eq!(
+        (ins_after - ins_before, upd_after - upd_before),
+        (0, 1),
+        "concluding write must update persisted coverage once"
+    );
+}
