@@ -368,7 +368,24 @@ async fn query(
         if let Some(related) = related_link(&raw) {
             match get(client, &related).await {
                 Ok(Fetched::Json(more)) => merge(&mut raw, more),
-                Ok(_) | Err(_) => tracing::warn!("the related RDAP query failed"),
+                Ok(Fetched::NotFound) => tracing::warn!(
+                    domain = %target,
+                    related = %related,
+                    status = "not_found",
+                    "the related RDAP query failed",
+                ),
+                Ok(Fetched::Error(error)) => tracing::warn!(
+                    domain = %target,
+                    related = %related,
+                    error = %error,
+                    "the related RDAP query failed",
+                ),
+                Err(error) => tracing::warn!(
+                    domain = %target,
+                    related = %related,
+                    error = %error,
+                    "the related RDAP query failed",
+                ),
             }
         }
     }
