@@ -27144,3 +27144,96 @@ async fn list_refresh_manage_columns_failure_logs_warn_and_uses_defaults() {
         );
     }
 }
+
+/// Issue #83: a database error during `admin::grant`'s pre-confirmation `allowed(USER_WRITE)` check
+/// returns 500, logs at ERROR, and does not fall through to `Service::grant` to apply an escalating
+/// grant without confirmation.
+#[tokio::test]
+async fn admin_grant_logs_and_aborts_when_pre_confirm_allowed_check_fails() {
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let boss = user(&stack, "boss").await;
+    grant_to(&stack, &boss, "admin", "read").await;
+    grant_to(&stack, &boss, "user", "write").await;
+    let carol = user(&stack, "carol").await;
+    let ace_service::Actor::User { id: carol_id, .. } = carol else {
+        panic!("expected user actor");
+    };
+    let carol_id = carol_id.0.to_string();
+    let session = session_of(&stack, "boss").await;
+    let audit = stack.audit_count().await;
+
+    // Fail only the second permission read in `POST /admin/grants`: the first is `enter`'s
+    // `admin:read` check, the second is the pre-confirm `allowed(USER_WRITE)` check, and a third
+    // would be `Service::grant`'s own check if the handler fell through on a transient DB error.
+    sqlx::raw_sql(
+        "CREATE SEQUENCE service.group_members_read_count;
+         ALTER TABLE service.group_members RENAME TO group_members_backing;
+         CREATE FUNCTION service.read_group_members()
+         RETURNS SETOF service.group_members_backing
+         LANGUAGE plpgsql AS $$
+         BEGIN
+             IF nextval('service.group_members_read_count') = 2 THEN
+                 RAISE EXCEPTION 'simulated transient permission error';
+             END IF;
+             RETURN QUERY SELECT * FROM service.group_members_backing;
+         END;
+         $$;
+         CREATE VIEW service.group_members AS SELECT * FROM service.read_group_members();",
+    )
+    .execute(stack.test_db.db().pool())
+    .await
+    .expect("installs failing group_members view");
+
+    captured.clear();
+    let response = stack
+        .post(
+            "/admin/grants",
+            &[
+                ("holder_kind", "user"),
+                ("holder", carol_id.as_str()),
+                ("effect", "allow"),
+                ("permission", "user:write"),
+            ],
+        )
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = response.text().await.expect("a page");
+    assert!(body.contains("internal error"), "{body}");
+
+    let logs = captured.text();
+    let line = logs
+        .lines()
+        .find(|line| {
+            line.contains("a page failed") && line.contains("simulated transient permission error")
+        })
+        .unwrap_or_else(|| panic!("expected ERROR log for a page failed, got: {logs}"));
+    assert!(line.contains(" ERROR "), "{line}");
+    assert!(line.contains("method=POST"), "{line}");
+    assert!(line.contains("path=/admin/grants"), "{line}");
+    assert!(line.contains(&format!("actor={boss}")), "{line}");
+    assert!(line.contains(r#"holder_kind="user""#), "{line}");
+    assert!(line.contains(&format!("holder={carol_id}")), "{line}");
+    assert!(line.contains("pattern=user:write"), "{line}");
+    assert!(
+        line.contains("error.sources=[simulated transient permission error"),
+        "{line}"
+    );
+    assert_eq!(
+        stack.audit_count().await,
+        audit,
+        "failed pre-confirm check must not write an audit row"
+    );
+    assert!(
+        !stack
+            .service
+            .allowed(&carol, &ace_service::USER_WRITE)
+            .await
+            .expect("checks"),
+        "escalating grant must not be applied without confirmation"
+    );
+}

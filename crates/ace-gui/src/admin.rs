@@ -1493,20 +1493,31 @@ pub(crate) async fn grant(
         }
     };
     let gives = gives(&pattern);
+    let (holder_kind, holder_id) = match back {
+        Back::User(id) => ("user", id),
+        Back::Group(id) => ("group", id),
+    };
     // Only someone who could make it is asked to confirm it; anyone else gets the service's refusal.
-    let confirm = effect == Effect::Allow
-        && gives.escalates
-        && one(&form, "confirm") != Some("yes")
-        && gui
-            .service
-            .allowed(&viewer.actor, &USER_WRITE)
-            .await
-            .unwrap_or(false);
-    if confirm {
-        let (holder_kind, holder_id) = match back {
-            Back::User(id) => ("user", id),
-            Back::Group(id) => ("group", id),
+    let confirm =
+        if effect == Effect::Allow && gives.escalates && one(&form, "confirm") != Some("yes") {
+            match gui.service.allowed(&viewer.actor, &USER_WRITE).await {
+                Ok(allowed) => allowed,
+                Err(error) => {
+                    return tracing::error_span!(
+                        "admin_grant",
+                        actor = %viewer.actor,
+                        holder_kind,
+                        holder = %holder_id,
+                        %pattern,
+                    )
+                    .in_scope(|| Failure::from_service(error, &parts))
+                    .into_response();
+                }
+            }
+        } else {
+            false
         };
+    if confirm {
         let holder_name = match &holder {
             Holder::User(id) => gui
                 .service
