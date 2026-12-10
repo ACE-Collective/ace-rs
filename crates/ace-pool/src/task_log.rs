@@ -51,6 +51,9 @@ const MAX_FIELDS: usize = 64;
 /// Maximum number of previously unseen callsites a single task process may intern.
 const MAX_NEW_CALLSITES_PER_TASK: usize = 64;
 
+/// Maximum interned bytes of previously unseen callsites a single task process may allocate.
+const MAX_NEW_INTERNED_BYTES_PER_TASK: usize = 32 * 1024;
+
 /// Maximum number of distinct relayed callsites interned over the lifetime of a supervisor process.
 const MAX_CALLSITES: usize = 4096;
 
@@ -278,6 +281,20 @@ struct CallsiteCache {
     warned_full: bool,
 }
 
+struct TaskCallsiteBudget {
+    callsites: usize,
+    bytes: usize,
+}
+
+impl TaskCallsiteBudget {
+    fn new() -> Self {
+        TaskCallsiteBudget {
+            callsites: MAX_NEW_CALLSITES_PER_TASK,
+            bytes: MAX_NEW_INTERNED_BYTES_PER_TASK,
+        }
+    }
+}
+
 enum CacheLookup {
     Meta(&'static tracing::Metadata<'static>),
     Full {
@@ -317,7 +334,7 @@ impl CallsiteCache {
         level: tracing::Level,
         target: &str,
         field_names: &[&str],
-        task_budget: Option<&mut usize>,
+        task_budget: Option<&mut TaskCallsiteBudget>,
     ) -> CacheLookup {
         // Fast path: if every string is already interned, look up without leaking anything.
         if let Some(&target_static) = self.strings.get(target) {
@@ -343,20 +360,14 @@ impl CallsiteCache {
             }
         }
 
-        // Cache miss: enforce per-task and global caps before allocating any static storage.
-        if let Some(remaining) = task_budget.as_deref()
-            && *remaining == 0
+        // Cache miss: enforce per-task caps before global caps so one hostile task cannot
+        // exhaust the supervisor's global budget or trip its global-full warning.
+        if let Some(budget) = task_budget.as_deref()
+            && budget.callsites == 0
         {
             return CacheLookup::Full {
                 reason: "per-task callsite limit reached",
                 first_global_full: false,
-            };
-        }
-        if self.callsites.len() >= self.max_callsites {
-            let first_global_full = !std::mem::replace(&mut self.warned_full, true);
-            return CacheLookup::Full {
-                reason: "global callsite count limit reached",
-                first_global_full,
             };
         }
         let field_slice_bytes = std::mem::size_of_val::<[&str]>(field_names);
@@ -369,6 +380,21 @@ impl CallsiteCache {
             if name != target && !self.strings.contains(name) {
                 needed_bytes = needed_bytes.saturating_add(name.len());
             }
+        }
+        if let Some(budget) = task_budget.as_deref()
+            && needed_bytes > budget.bytes
+        {
+            return CacheLookup::Full {
+                reason: "per-task callsite byte limit reached",
+                first_global_full: false,
+            };
+        }
+        if self.callsites.len() >= self.max_callsites {
+            let first_global_full = !std::mem::replace(&mut self.warned_full, true);
+            return CacheLookup::Full {
+                reason: "global callsite count limit reached",
+                first_global_full,
+            };
         }
         if self.interned_bytes.saturating_add(needed_bytes) > self.max_bytes {
             let first_global_full = !std::mem::replace(&mut self.warned_full, true);
@@ -408,8 +434,9 @@ impl CallsiteCache {
             },
             meta_ref,
         );
-        if let Some(remaining) = task_budget {
-            *remaining -= 1;
+        if let Some(budget) = task_budget {
+            budget.callsites -= 1;
+            budget.bytes = budget.bytes.saturating_sub(needed_bytes);
         }
         CacheLookup::Meta(meta_ref)
     }
@@ -478,6 +505,43 @@ fn valid_ident(s: &str, max_len: usize) -> bool {
     !s.is_empty() && s.len() <= max_len && !s.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+/// Checks whether the current subscriber enables an event at `level` for `target` without
+/// interning or allocating a callsite.
+fn is_target_enabled(level: tracing::Level, target: &str) -> bool {
+    if level > tracing::level_filters::LevelFilter::current() {
+        return false;
+    }
+    struct ProbeCallsite;
+    impl tracing::Callsite for ProbeCallsite {
+        fn set_interest(&self, _: tracing::subscriber::Interest) {}
+        fn metadata(&self) -> &tracing::Metadata<'_> {
+            &PROBE_META
+        }
+    }
+    static PROBE: ProbeCallsite = ProbeCallsite;
+    static PROBE_META: tracing::Metadata<'static> = tracing::Metadata::new(
+        "relayed task event probe",
+        TARGET,
+        tracing::Level::TRACE,
+        None,
+        None,
+        None,
+        tracing::field::FieldSet::new(&[], tracing::callsite::Identifier(&PROBE)),
+        tracing::metadata::Kind::EVENT,
+    );
+    let probe = tracing::Metadata::new(
+        "relayed task event",
+        target,
+        level,
+        None,
+        None,
+        None,
+        tracing::field::FieldSet::new(&[], tracing::callsite::Identifier(&PROBE)),
+        tracing::metadata::Kind::EVENT,
+    );
+    tracing::dispatcher::get_default(|dispatch| dispatch.enabled(&probe))
+}
+
 fn dispatch_event(meta: &'static tracing::Metadata<'static>, stored: &[StoredValue<'_>]) {
     tracing::dispatcher::get_default(|dispatch| {
         if dispatch.enabled(meta) {
@@ -539,9 +603,12 @@ fn relay_with_cache(
     cache: &Mutex<CallsiteCache>,
     task: &TaskIdentity,
     log: &TaskLog,
-    task_budget: Option<&mut usize>,
+    task_budget: Option<&mut TaskCallsiteBudget>,
 ) -> Result<Option<FallbackInfo>, String> {
     let level = parse_level(&log.level)?;
+    if !is_target_enabled(level, &log.target) {
+        return Ok(None);
+    }
     let mut user_fields: Vec<(&str, &Value)> = log
         .fields
         .iter()
@@ -654,13 +721,15 @@ pub struct StderrLines {
     /// The lines left out of the log once `LOG_BUDGET` was spent, and the lines cut.
     unlogged: usize,
     cut_lines: usize,
-    /// Remaining new callsites this task process may intern before falling back to `TARGET`.
-    new_callsite_budget: usize,
+    /// Remaining per-task callsite count and byte budget before falling back.
+    callsite_budget: TaskCallsiteBudget,
     /// Whether this task has already logged a WARN for falling back to `TARGET`.
     warned_fallback: bool,
     /// The last lines that aren't log events, at most `TAIL_BYTES` of them.
     tail: VecDeque<String>,
     tail_bytes: usize,
+    #[cfg(test)]
+    cache: Option<std::sync::Arc<Mutex<CallsiteCache>>>,
 }
 
 impl StderrLines {
@@ -672,10 +741,20 @@ impl StderrLines {
             logged: 0,
             unlogged: 0,
             cut_lines: 0,
-            new_callsite_budget: MAX_NEW_CALLSITES_PER_TASK,
+            callsite_budget: TaskCallsiteBudget::new(),
             warned_fallback: false,
             tail: VecDeque::new(),
             tail_bytes: 0,
+            #[cfg(test)]
+            cache: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_cache(task: TaskIdentity, cache: std::sync::Arc<Mutex<CallsiteCache>>) -> Self {
+        StderrLines {
+            cache: Some(cache),
+            ..Self::new(task)
         }
     }
 
@@ -738,11 +817,18 @@ impl StderrLines {
         match event {
             None => tracing::info!(task, "task process: {line}"),
             Some(Ok(log)) => {
+                #[cfg(test)]
+                let cache: &Mutex<CallsiteCache> = match self.cache.as_deref() {
+                    Some(cache) => cache,
+                    None => global_cache(),
+                };
+                #[cfg(not(test))]
+                let cache = global_cache();
                 match relay_with_cache(
-                    global_cache(),
+                    cache,
                     &self.task,
                     &log,
-                    Some(&mut self.new_callsite_budget),
+                    Some(&mut self.callsite_budget),
                 ) {
                     Ok(None) => {}
                     Ok(Some(info)) => {
@@ -1527,14 +1613,17 @@ mod tests {
 
         // 3. Per-task budget cap: a single task can only intern up to its budget.
         let cache = Mutex::new(CallsiteCache::new(100, 64 * 1024));
-        let mut budget = 1usize;
+        let mut budget = TaskCallsiteBudget {
+            callsites: 1,
+            bytes: MAX_NEW_INTERNED_BYTES_PER_TASK,
+        };
         let ((), log) = ace_testkit::capture_logs(|| {
             assert!(
                 relay_with_cache(&cache, &identity(41), &make("mod_x"), Some(&mut budget))
                     .expect("ok")
                     .is_none()
             );
-            assert_eq!(budget, 0);
+            assert_eq!(budget.callsites, 0);
             // Reusing mod_x does not need budget.
             assert!(
                 relay_with_cache(&cache, &identity(41), &make("mod_x"), Some(&mut budget))
@@ -1556,5 +1645,116 @@ mod tests {
             lines[2].contains(TARGET) && lines[2].contains("task_target=\"mod_y\""),
             "{log}"
         );
+    }
+
+    /// A hostile task emitting many distinct callsites with long targets and field names hits its
+    /// per-task interned-byte cap well before exhausting the global 512 KiB cap, so later tasks
+    /// still intern and relay their unseen callsites directly.
+    #[test]
+    fn hostile_task_cannot_exhaust_global_callsite_byte_cap() {
+        let cache = Arc::new(Mutex::new(CallsiteCache::new(
+            MAX_CALLSITES,
+            MAX_INTERNED_BYTES,
+        )));
+        let make_heavy = |i: usize, level: &str| {
+            let prefix = format!("hostile_{i:04}_");
+            let target = format!("{prefix}{}", "t".repeat(MAX_TARGET_LEN - prefix.len()));
+            let mut fields = Map::new();
+            for j in 0..MAX_FIELDS {
+                let fprefix = format!("f{i:03}_{j:02}_");
+                let name = format!("{fprefix}{}", "k".repeat(MAX_FIELD_NAME_LEN - fprefix.len()));
+                fields.insert(name, Value::from(1));
+            }
+            TaskLog {
+                level: level.to_owned(),
+                target,
+                message: "x".to_owned(),
+                fields,
+            }
+        };
+
+        let ((), hostile_log) = ace_testkit::capture_logs(|| {
+            let mut lines = StderrLines::with_cache(identity(41), Arc::clone(&cache));
+            for i in 0..49 {
+                lines.push(&line_of(&make_heavy(i, "INFO")));
+            }
+            assert_eq!(lines.finish(), "");
+        });
+
+        let after_hostile = cache.lock().expect("cache").interned_bytes;
+        assert!(
+            after_hostile <= 32 * 1024,
+            "one hostile task interned {after_hostile} bytes (> 32 KiB)"
+        );
+        assert!(
+            hostile_log.contains("per-task callsite byte limit reached"),
+            "{hostile_log}"
+        );
+
+        // A subsequent legitimate task still interns its own unseen callsite directly.
+        let ((), next_log) = ace_testkit::capture_logs(|| {
+            let mut lines = StderrLines::with_cache(identity(42), Arc::clone(&cache));
+            lines.push(&line_of(&warning()));
+            assert_eq!(lines.finish(), "");
+        });
+        assert!(
+            next_log.contains("ace_mod_yara:") && !next_log.contains("task_target="),
+            "subsequent task fell back after hostile task: {next_log}"
+        );
+    }
+
+    /// Disabled TRACE and DEBUG events short-circuit before cache lookup, so a hostile task
+    /// emitting disabled events under `ACE_RS_LOG=info` interns zero callsites and zero bytes.
+    #[test]
+    fn disabled_levels_short_circuit_before_interning_callsites() {
+        let cache = Arc::new(Mutex::new(CallsiteCache::new(
+            MAX_CALLSITES,
+            MAX_INTERNED_BYTES,
+        )));
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_ansi(false)
+                    .with_writer(move || writer.clone()),
+            )
+            .with(tracing_subscriber::EnvFilter::new("info"));
+
+        tracing::subscriber::with_default(subscriber, || {
+            let mut lines = StderrLines::with_cache(identity(41), Arc::clone(&cache));
+            for i in 0..53 {
+                let prefix = format!("trace_{i:04}_");
+                let target = format!("{prefix}{}", "t".repeat(MAX_TARGET_LEN - prefix.len()));
+                let mut fields = Map::new();
+                for j in 0..MAX_FIELDS {
+                    let fprefix = format!("t{i:03}_{j:02}_");
+                    let name =
+                        format!("{fprefix}{}", "k".repeat(MAX_FIELD_NAME_LEN - fprefix.len()));
+                    fields.insert(name, Value::from(1));
+                }
+                let event = TaskLog {
+                    level: "TRACE".to_owned(),
+                    target,
+                    message: "disabled trace".to_owned(),
+                    fields,
+                };
+                lines.push(&line_of(&event));
+            }
+            let debug_event = TaskLog {
+                level: "DEBUG".to_owned(),
+                target: "ace_mod_yara".to_owned(),
+                message: "disabled debug".to_owned(),
+                fields: Map::new(),
+            };
+            lines.push(&line_of(&debug_event));
+            assert_eq!(lines.finish(), "");
+        });
+
+        let guard = cache.lock().expect("cache");
+        assert_eq!(guard.callsites.len(), 0, "disabled events interned callsites");
+        assert_eq!(guard.interned_bytes, 0, "disabled events interned bytes");
+        assert_eq!(buffer.text(), "", "disabled events emitted output");
     }
 }
