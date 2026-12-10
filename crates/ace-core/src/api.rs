@@ -505,8 +505,14 @@ impl Api {
                 )),
             )
             .route("/api/worker/v1/tasks/{id}/release", post(release))
-            .route("/api/worker/v1/tasks/{id}/reads/{read}", post(read))
-            .route("/api/admin/v1/tasks/{id}/reads/{read}", post(replay_read))
+            .route(
+                "/api/worker/v1/tasks/{id}/reads/{read}",
+                post(read).layer(axum::extract::DefaultBodyLimit::max(MAX_ACTION_END_BYTES)),
+            )
+            .route(
+                "/api/admin/v1/tasks/{id}/reads/{read}",
+                post(replay_read).layer(axum::extract::DefaultBodyLimit::max(MAX_ACTION_END_BYTES)),
+            )
             .route(paths::COMMAND_LEASE, post(lease_command))
             .route("/api/worker/v1/commands/{id}/claim", post(claim_command))
             .route(

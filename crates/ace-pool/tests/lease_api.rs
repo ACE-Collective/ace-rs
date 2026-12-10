@@ -7966,6 +7966,82 @@ async fn a_remediation_check_read_strips_nul_bytes_from_context_and_events() {
     assert_eq!(events[0]["target"], "bob\u{fffd}@example.com");
 }
 
+/// R1-2: both the worker and admin replay read routes accept a `FoundEvents` body larger than
+/// Axum's 2 MiB default, up to `MAX_ACTION_END_BYTES` (8 MiB), matching `end_action`.
+#[tokio::test]
+async fn a_remediation_check_read_accepts_large_found_events_up_to_action_end_limit() {
+    let core = check_core().await;
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let admin = ace_pool::client::LeaseClient::new(&core.url, common::ADMIN_TOKEN, "replay")
+        .expect("admin");
+    let root = root_of(
+        &core,
+        ace_results::ObservableKind::EmailDelivery,
+        &[DELIVERY],
+        "test_remediation_check_read",
+    )
+    .await;
+    let task = lease_one(&client, "test_remediation_check_read").await;
+
+    let padding = "x".repeat(3000);
+    let events: Vec<serde_json::Value> = (0..900)
+        .map(|i| {
+            serde_json::json!({
+                "source": "Fake Vendor",
+                "event_type": "moved",
+                "timestamp": "2026-12-10T10:00:00Z",
+                "description": format!("e{i}-{padding}"),
+                "target": "bob@example.com",
+            })
+        })
+        .collect();
+    let body = serde_json::json!({
+        "probe": "fake_vendor",
+        "outcome": {
+            "outcome": "found_events",
+            "events": events,
+            "message": "confirmed",
+        },
+    });
+    let encoded_len = serde_json::to_vec(&body).expect("encodes").len();
+    assert!(
+        encoded_len > 2 * 1024 * 1024,
+        "payload must exceed Axum's 2 MiB default ({encoded_len} bytes)"
+    );
+
+    let replayed: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        admin
+            .read(task.id, "remediation-check", &body, true)
+            .await
+            .expect("replay route accepts >2 MiB FoundEvents"),
+    )
+    .expect("parses");
+    assert_eq!(
+        replayed,
+        ace_sdk::reads::RemediationCheckAnswer {
+            check: None,
+            created: false,
+            recorded: false,
+        }
+    );
+    assert!(checks_of(&core, root).await.is_empty());
+
+    let answer: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(task.id, "remediation-check", &body, false)
+            .await
+            .expect("worker route accepts >2 MiB FoundEvents"),
+    )
+    .expect("parses");
+    assert!(answer.created);
+    assert!(answer.recorded);
+    let check = answer.check.expect("a check");
+    assert_eq!(check.status, "COMPLETED");
+    assert_eq!(check.result.as_deref(), Some("CONFIRMED"));
+    assert_eq!(checks_of(&core, root).await.len(), 1);
+}
+
 // ---- svs_yara_sample_capture: the svs-capture-state read and the svs-capture write (PLAN.md 7.10
 // batch 2) ----
 
