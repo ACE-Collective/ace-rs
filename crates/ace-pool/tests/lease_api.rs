@@ -473,6 +473,122 @@ async fn a_read_answers_the_task_s_worker_while_it_holds_the_lease_and_refuses_t
     );
 }
 
+/// Issue #127: `api::read` checks lease expiry against Postgres's `now()`, not the API host's
+/// `Utc::now()`. Shadowing `now()` in this test's isolated database simulates clock skew in both
+/// directions so the test fails if `api::read` compares `lease_expires_at` against `Utc::now()`.
+#[tokio::test]
+async fn a_read_checks_lease_expiry_against_postgres_now_under_clock_skew() {
+    let core = reads_core(snort_rules()).await;
+    let db = core.test_db.db();
+
+    // Install a shiftable `now()` ahead of `pg_catalog` on new connections to this test database.
+    sqlx::raw_sql(
+        r#"
+        CREATE SCHEMA clock_skew;
+        CREATE TABLE clock_skew.clock (offset_secs double precision NOT NULL);
+        INSERT INTO clock_skew.clock VALUES (0.0);
+        CREATE FUNCTION clock_skew.now() RETURNS timestamptz LANGUAGE sql STABLE AS $$
+            SELECT pg_catalog.now() + make_interval(secs => (SELECT offset_secs FROM clock_skew.clock))
+        $$;
+        DO $$
+        BEGIN
+            EXECUTE format(
+                'ALTER DATABASE %I SET search_path = clock_skew, pg_catalog, public',
+                current_database()
+            );
+        END $$;
+        "#,
+    )
+    .execute(db.pool())
+    .await
+    .expect("installs clock skew schema");
+
+    let skewed_db = ace_core::db::Db::connect(core.test_db.config())
+        .await
+        .expect("connects skewed pool");
+    let config = ace_core::api::ApiConfig::new(vec![ace_core::api::PoolAccess::new(
+        "test",
+        common::TOKEN,
+        vec!["snort_signature_analysis_v1".to_owned()],
+    )])
+    .admin_token(common::ADMIN_TOKEN)
+    .lease(Duration::from_secs(30))
+    .snort_rules(snort_rules());
+    let api = ace_core::api::Api::new(
+        skewed_db,
+        core.bucket.clone(),
+        core.orchestrator.clone(),
+        config,
+    )
+    .await
+    .expect("starts skewed API");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        axum::serve(listener, api.router())
+            .await
+            .expect("serves skewed API");
+    });
+
+    snort_root(&core, &["1:9000001:3"], "snort_signature_analysis_v1").await;
+    let client = ace_pool::client::LeaseClient::new(&format!("http://{addr}"), common::TOKEN, "w1")
+        .expect("a client");
+    let task = client
+        .lease(&["snort_signature_analysis_v1".to_owned()], Duration::ZERO)
+        .await
+        .expect("leases")
+        .expect("a task");
+
+    // 1. Postgres leads the API host by 1 hour: lease_expires_at is 30 min ahead of host Utc::now()
+    //    but 30 min behind Postgres now(). The read must be refused with 409.
+    sqlx::query("UPDATE clock_skew.clock SET offset_secs = 3600.0")
+        .execute(db.pool())
+        .await
+        .expect("advances postgres clock");
+    sqlx::query(
+        "UPDATE queue.tasks SET lease_expires_at = pg_catalog.now() + interval '30 minutes' WHERE id = $1",
+    )
+    .bind(task.id)
+    .execute(db.pool())
+    .await
+    .expect("sets lease between host now and skewed postgres now");
+    assert_eq!(
+        status(
+            &client
+                .read(task.id, "snort-signature", &serde_json::json!({}), false)
+                .await
+        ),
+        Some(409),
+        "expired by Postgres now() must fail with 409 even when ahead of host Utc::now()"
+    );
+
+    // 2. Postgres lags the API host by 1 hour: lease_expires_at is 30 min behind host Utc::now()
+    //    but 30 min ahead of Postgres now(). The read must succeed.
+    sqlx::query("UPDATE clock_skew.clock SET offset_secs = -3600.0")
+        .execute(db.pool())
+        .await
+        .expect("rewinds postgres clock");
+    sqlx::query(
+        "UPDATE queue.tasks SET lease_expires_at = pg_catalog.now() - interval '30 minutes' WHERE id = $1",
+    )
+    .bind(task.id)
+    .execute(db.pool())
+    .await
+    .expect("sets lease between skewed postgres now and host now");
+    let answer = client
+        .read(task.id, "snort-signature", &serde_json::json!({}), false)
+        .await
+        .expect("unexpired by Postgres now() must succeed even when behind host Utc::now()");
+    assert_eq!(
+        answer["rule"].as_str().map(str::to_owned),
+        ace3_rule("1:9000001:3")
+    );
+
+    server.abort();
+}
+
 /// A rules file that can't be read is the store behind the read being down: 503, and the module
 /// fails the task as unavailable, so it runs again later.
 #[tokio::test]

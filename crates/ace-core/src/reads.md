@@ -25,7 +25,7 @@ The request is `POST /api/worker/v1/tasks/{id}/reads/{read}`, with `Authorizatio
 |---|---|
 | 401 | the token isn't a pool's |
 | 400 | no worker header, or the body doesn't read |
-| 409 | the task isn't leased to `<pool>/<worker>` now: another pool's token, another worker of the same pool, a task that ended, or a lease past its `lease_expires_at`. `Worker::owned` alone doesn't check the expiry, so a read also checks `lease_expires_at > now()` |
+| 409 | the task isn't leased to `<pool>/<worker>` now: another pool's token, another worker of the same pool, a task that ended, or a lease past its `lease_expires_at`. `Worker::owned` alone doesn't check the expiry, so a read uses `Worker::owned_unexpired` (`lease_expires_at > now()` in Postgres) |
 | 403 | the task's module doesn't declare the read, or the request names an observable or file that isn't in the task's root |
 | 503 | the store behind the read is down. ace3's thread analyzer goes into cooldown when brocess times out, and the port does the same on a 503 |
 | 200 | the answer. Nothing found is a 200 with an empty answer, not a 404, so a module can tell a miss from a refusal |
