@@ -96,6 +96,18 @@ async fn stored_states(db: &ace_core::Db, root: Uuid) -> Vec<(String, String)> {
     .expect("reads persisted coverage states")
 }
 
+async fn read_coverage(
+    db: &ace_core::Db,
+    root: Uuid,
+) -> ace_core::remediation_coverage::Coverage {
+    let mut tx = db.begin().await.expect("begins");
+    let map = ace_core::remediation_coverage::read_coverage_in(&mut tx, &[root])
+        .await
+        .expect("reads persisted coverage");
+    tx.commit().await.expect("commits");
+    map.get(&root).cloned().unwrap_or_default()
+}
+
 #[tokio::test]
 async fn remediation_lifecycle_persists_coverage_and_states_in_same_tx() {
     let test_db = TestDb::new().await;
@@ -691,17 +703,59 @@ async fn backfill_rebuilds_missing_and_removes_stale_coverage() {
     let a1 = make_alert_with_deliveries(db, &[("<bf1@x>|a@x", &[])]).await;
     let a2 = make_alert_with_deliveries(db, &[("<bf2@x>|b@x", &[])]).await;
     let a3 = make_alert_with_deliveries(db, &[]).await;
+    // Pre-migration check-only alert (no email_delivery observable, only a remediation_check).
+    let a_check = make_alert_with_deliveries(db, &[]).await;
+    // Empty alert carrying a stale queue.remediation_coverage row with NO state row.
+    let a_stale_cov = make_alert_with_deliveries(db, &[]).await;
+    // Unalerted root carrying a stale queue.remediation_coverage row.
+    let unalerted = NewRoot::new("email");
+    let mut tx = db.begin().await.expect("begins");
+    tree::create_root(&mut tx, &unalerted)
+        .await
+        .expect("creates unalerted");
+    tx.commit().await.expect("commits");
 
-    // Simulate pre-migration state: raw remediation rows with cleared coverage tables, plus a
-    // stale state row on an alert with no remediation activity.
-    sqlx::query("DELETE FROM queue.remediation_coverage")
+    let seed_pre_migration = || async {
+        sqlx::query("DELETE FROM queue.remediation_coverage")
+            .execute(db.pool())
+            .await
+            .expect("clears coverage");
+        sqlx::query("DELETE FROM queue.remediation_coverage_states")
+            .execute(db.pool())
+            .await
+            .expect("clears states");
+        sqlx::query(
+            "INSERT INTO queue.remediation_coverage_states (root_id, source, state)
+             VALUES ($1, 'Any', 'remediated')",
+        )
+        .bind(a3)
         .execute(db.pool())
         .await
-        .expect("clears coverage");
-    sqlx::query("DELETE FROM queue.remediation_coverage_states")
+        .expect("inserts stale state row");
+        let stale_json = json!({
+            "targets": [{
+                "target": "<stale@x>|ghost@x",
+                "sources": ["ACE"],
+                "failed": false,
+                "pending": false,
+                "remediating": false,
+                "not_found": false,
+                "attempted": true,
+                "undelivered": null,
+                "not_delivered": false
+            }]
+        });
+        sqlx::query(
+            "INSERT INTO queue.remediation_coverage (root_id, coverage) VALUES ($1, $2), ($3, $2)",
+        )
+        .bind(a_stale_cov)
+        .bind(&stale_json)
+        .bind(unalerted.id)
         .execute(db.pool())
         .await
-        .expect("clears states");
+        .expect("inserts stale coverage rows");
+    };
+
     sqlx::query(
         "INSERT INTO queue.actions (kind, handler, observable_type, observable_value, action, status, result)
          VALUES ('remediation', 'email_remediator', 'email_delivery', '<bf1@x>|a@x', 'remove', 'COMPLETED', 'SUCCESS'),
@@ -710,38 +764,77 @@ async fn backfill_rebuilds_missing_and_removes_stale_coverage() {
     .execute(db.pool())
     .await
     .expect("inserts raw remediations");
-    sqlx::query(
-        "INSERT INTO queue.remediation_coverage_states (root_id, source, state)
-         VALUES ($1, 'Any', 'remediated')",
+    let check_id: i64 = sqlx::query_scalar(
+        "INSERT INTO queue.actions (kind, handler, observable_type, observable_value, status, result)
+         VALUES ('remediation_check', 'fake_probe', 'email_delivery', '<bf-chk@x>|c@x', 'COMPLETED', 'CONFIRMED')
+         RETURNING id",
     )
-    .bind(a3)
-    .execute(db.pool())
+    .fetch_one(db.pool())
     .await
-    .expect("inserts stale row");
+    .expect("inserts raw check");
+    sqlx::query("INSERT INTO queue.action_roots (action_id, root_id) VALUES ($1, $2)")
+        .bind(check_id)
+        .bind(a_check)
+        .execute(db.pool())
+        .await
+        .expect("attaches raw check");
 
-    // Batch size 1 exercises keyset paging across all three alerts.
+    let assert_all_clean = || async {
+        assert_eq!(
+            stored_states(db, a1).await,
+            vec![
+                ("Any".to_owned(), "remediated".to_owned()),
+                ("email_remediator".to_owned(), "remediated".to_owned()),
+            ]
+        );
+        assert_eq!(read_coverage(db, a1).await.filter_value(), "remediated");
+        assert_eq!(
+            stored_states(db, a2).await,
+            vec![
+                ("Any".to_owned(), "failed".to_owned()),
+                ("email_remediator".to_owned(), "failed".to_owned()),
+            ]
+        );
+        assert_eq!(read_coverage(db, a2).await.filter_value(), "failed");
+        assert_eq!(
+            stored_states(db, a_check).await,
+            vec![
+                ("Any".to_owned(), "remediated".to_owned()),
+                ("fake_probe".to_owned(), "remediated".to_owned()),
+            ]
+        );
+        assert!(has_coverage_row(db, a_check).await);
+        assert_eq!(read_coverage(db, a_check).await.filter_value(), "remediated");
+        assert!(stored_states(db, a3).await.is_empty(), "stale state removed");
+        assert!(!has_coverage_row(db, a3).await);
+        assert!(
+            !has_coverage_row(db, a_stale_cov).await,
+            "stale queue.remediation_coverage row with no state row must be removed"
+        );
+        assert!(
+            !has_coverage_row(db, unalerted.id).await,
+            "stale coverage row on unalerted root must be removed"
+        );
+    };
+
+    // Pass 1: batch_size = 1 exercises keyset paging across all six roots.
+    seed_pre_migration().await;
     let summary = ace_core::remediation_coverage::backfill(db, 1)
         .await
-        .expect("backfills");
-    assert_eq!(summary.roots_refreshed, 3);
-    assert_eq!(summary.coverage_rows, 2);
-    assert_eq!(summary.state_rows, 4);
+        .expect("backfills batch=1");
+    assert_eq!(summary.roots_refreshed, 6);
+    assert_eq!(summary.coverage_rows, 3);
+    assert_eq!(summary.state_rows, 6);
+    assert_all_clean().await;
 
-    assert_eq!(
-        stored_states(db, a1).await,
-        vec![
-            ("Any".to_owned(), "remediated".to_owned()),
-            ("email_remediator".to_owned(), "remediated".to_owned()),
-        ]
-    );
-    assert_eq!(
-        stored_states(db, a2).await,
-        vec![
-            ("Any".to_owned(), "failed".to_owned()),
-            ("email_remediator".to_owned(), "failed".to_owned()),
-        ]
-    );
-    assert!(stored_states(db, a3).await.is_empty(), "stale row removed");
+    // Pass 2: batch_size = 10 exercises multi-root unnest batching over populated, check-only,
+    // and empty/stale roots in a single refresh_batch_in call.
+    seed_pre_migration().await;
+    let batch_summary = ace_core::remediation_coverage::backfill(db, 10)
+        .await
+        .expect("backfills batch=10");
+    assert_eq!(batch_summary, summary);
+    assert_all_clean().await;
 
     // Invalid batch sizes fail cleanly.
     assert!(
@@ -1447,6 +1540,377 @@ async fn submit_create_batches_email_delivery_coverage_refresh() {
             ("Any".to_owned(), "failed".to_owned()),
             ("email_remediator".to_owned(), "partial".to_owned()),
             ("other_remediator".to_owned(), "failed".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn add_from_result_and_hooks_write_update_persisted_coverage() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let cat = catalog();
+    let worker_act =
+        ActionWorker::new(db.clone(), "worker-1", Duration::from_secs(60), cat.clone());
+    let actor = json!({"kind": "user", "id": "u1", "name": "analyst"});
+
+    let alice = "<r1-8@example.com>|alice@example.com";
+    let dl = "<r1-8@example.com>|dl@example.com";
+
+    // Pre-remediate alice (SUCCESS) and dl (FAILED).
+    let mut tx = db.begin().await.expect("begins");
+    let rem_ids = ace_core::actions::queue_remediations_in(
+        &mut tx,
+        &cat,
+        &[
+            NewRemediation {
+                handler: "email_remediator",
+                observable_type: "email_delivery",
+                observable_value: alice,
+                action: RemediationAction::Remove,
+                restore_key: None,
+                requested_by: &actor,
+                user: None,
+            },
+            NewRemediation {
+                handler: "other_remediator",
+                observable_type: "email_delivery",
+                observable_value: dl,
+                action: RemediationAction::Remove,
+                restore_key: None,
+                requested_by: &actor,
+                user: None,
+            },
+        ],
+    )
+    .await
+    .expect("queues remediations");
+    tx.commit().await.expect("commits");
+    let _ = worker_act
+        .claim_by_id(
+            rem_ids[0],
+            &[(ActionKind::Remediation, "email_remediator".to_owned())],
+        )
+        .await
+        .expect("claims alice")
+        .expect("leased alice");
+    worker_act
+        .end(
+            rem_ids[0],
+            &ActionEnd::Remediation {
+                result: RemediatorResult::new(RemediatorStatus::Success, "deleted"),
+            },
+        )
+        .await
+        .expect("ends alice");
+    let _ = worker_act
+        .claim_by_id(
+            rem_ids[1],
+            &[(ActionKind::Remediation, "other_remediator".to_owned())],
+        )
+        .await
+        .expect("claims dl")
+        .expect("leased dl");
+    worker_act
+        .end(
+            rem_ids[1],
+            &ActionEnd::Remediation {
+                result: RemediatorResult::new(RemediatorStatus::Failed, "not a mailbox"),
+            },
+        )
+        .await
+        .expect("ends dl");
+
+    // Part 1: land EmailDelivery observables via `tree::add_from_result` (including a duplicate
+    // entry to force two chunks and verify one refresh updates persisted coverage).
+    let root = make_alert_with_deliveries(db, &[]).await;
+    let mut tx = db.begin().await.expect("begins");
+    let seed = tree::upsert_observable(
+        &mut tx,
+        root,
+        &NewObservable::new(ObservableKind::Fqdn, "seed.example"),
+    )
+    .await
+    .expect("upserts seed");
+    let envelope = crate::common::result(
+        serde_json::to_value(ace_results::ResultEnvelope::new(
+            ace_results::types::rdap::RdapAnalysis::default(),
+        ))
+        .expect("serializes envelope"),
+    );
+    let result_id = tree::insert_result(&mut tx, root, seed.id, "rdap_analyzer", &envelope)
+        .await
+        .expect("inserts result");
+    let obs_alice = NewObservable::new(ObservableKind::EmailDelivery, alice);
+    let obs_dl = NewObservable::new(ObservableKind::EmailDelivery, dl);
+    let obs_alice_dup = NewObservable::new(ObservableKind::EmailDelivery, alice);
+    let additions = [
+        tree::ResultAddition {
+            observable: &obs_alice,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &obs_dl,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &obs_alice_dup,
+            file: None,
+        },
+    ];
+    tree::add_from_result(
+        &mut tx,
+        root,
+        result_id,
+        false,
+        1,
+        tree::DirectivesFrom::module("email_analyzer"),
+        &additions,
+    )
+    .await
+    .expect("add_from_result succeeds");
+    tx.commit().await.expect("commits");
+
+    assert!(has_coverage_row(db, root).await);
+    assert_eq!(read_coverage(db, root).await.filter_value(), "failed");
+    assert_eq!(
+        stored_states(db, root).await,
+        vec![
+            ("Any".to_owned(), "failed".to_owned()),
+            ("email_remediator".to_owned(), "partial".to_owned()),
+            ("other_remediator".to_owned(), "failed".to_owned()),
+        ]
+    );
+
+    // Part 2: run `Orchestrator::run_hooks` with a modifier rule adding `delivery_expanded` to dl,
+    // which must refresh persisted coverage and states from `failed` to `remediated`.
+    let overlay = ace_sdk::Overlay::from_yaml(
+        r#"
+hooks:
+  observable_modifier:
+    rules:
+      - name: mark expanded delivery
+        uuid: 11111111-2222-3333-4444-555555555555
+        conditions:
+          observable_types: [email_delivery]
+          value_pattern: '\|dl@example\.com$'
+        actions:
+          add_tags: [delivery_expanded]
+"#,
+    )
+    .expect("parses hooks overlay");
+    let hooks = ace_core::hooks::Hooks::from_section(&overlay.hooks);
+    let orchestrator = ace_core::orchestrator::Orchestrator::new(
+        ace_core::eligibility::Catalog::new([]),
+        ace_core::modes::Modes::ace3(),
+    )
+    .with_hooks(hooks);
+    crate::common::start(db, &orchestrator, root).await;
+
+    let hooks_worker = crate::common::worker(
+        &test_db,
+        "core/hooks",
+        &[ace_core::hooks::HOOKS_MODULE],
+        Duration::from_secs(60),
+    )
+    .await;
+    let task = hooks_worker
+        .claim()
+        .await
+        .expect("claims hooks task")
+        .expect("hooks task");
+    let ran = orchestrator
+        .run_hooks(&hooks_worker, &task)
+        .await
+        .expect("runs hooks");
+    assert!(ran.effects.matched, "modifier rule must match dl");
+
+    assert_eq!(read_coverage(db, root).await.filter_value(), "remediated");
+    assert_eq!(
+        stored_states(db, root).await,
+        vec![
+            ("Any".to_owned(), "remediated".to_owned()),
+            ("email_remediator".to_owned(), "partial".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn deleting_only_check_removes_empty_coverage_row() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let cat = catalog();
+
+    // Check-only alert: no email_delivery observable on the root.
+    let root = make_alert_with_deliveries(db, &[]).await;
+    assert!(!has_coverage_row(db, root).await);
+
+    let mut tx = db.begin().await.expect("begins");
+    let (check_id, created) = request_check(
+        &mut tx,
+        &cat,
+        &NewCheck {
+            handler: "fake_probe",
+            observable_type: "email_delivery",
+            observable_value: "<check-only@example.com>|alice@example.com",
+            root,
+            context: None,
+        },
+    )
+    .await
+    .expect("requests check");
+    assert!(created);
+    tx.commit().await.expect("commits");
+
+    assert!(has_coverage_row(db, root).await);
+    assert_eq!(read_coverage(db, root).await.filter_value(), "watching");
+    assert_eq!(
+        stored_states(db, root).await,
+        vec![
+            ("Any".to_owned(), "watching".to_owned()),
+            ("fake_probe".to_owned(), "watching".to_owned()),
+        ]
+    );
+
+    // Deleting the sole check leaves 0 targets and must delete the row from
+    // `queue.remediation_coverage` (`empty_cov_roots`) as well as its state rows.
+    let mut tx = db.begin().await.expect("begins");
+    assert!(delete_in(&mut tx, check_id).await.expect("deletes").is_some());
+    tx.commit().await.expect("commits");
+
+    assert!(
+        !has_coverage_row(db, root).await,
+        "empty coverage row must be deleted from queue.remediation_coverage"
+    );
+    assert!(read_coverage(db, root).await.targets.is_empty());
+    assert!(stored_states(db, root).await.is_empty());
+}
+
+#[tokio::test]
+async fn shared_delivery_fan_out_updates_multiple_alerts_with_distinct_targets() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let cat = catalog();
+    let worker = ActionWorker::new(db.clone(), "worker-1", Duration::from_secs(60), cat.clone());
+    let actor = json!({"kind": "user", "id": "u1", "name": "analyst"});
+
+    let shared = "<campaign@example.com>|shared@example.com";
+    let extra1 = "<campaign@example.com>|extra1@example.com";
+    let extra2 = "<campaign@example.com>|extra2@example.com";
+
+    // Two alerts share `shared`, with different other targets and tags:
+    // r1 has 2 counted targets (shared, extra1);
+    // r2 has 1 counted target once extra2's FAILED removal is explained by `delivery_expanded`.
+    let r1 = make_alert_with_deliveries(db, &[(shared, &[]), (extra1, &[])]).await;
+    let r2 = make_alert_with_deliveries(
+        db,
+        &[(shared, &[]), (extra2, &["delivery_expanded"])],
+    )
+    .await;
+
+    let mut tx = db.begin().await.expect("begins");
+    let rem_extra2 = queue_remediation(
+        &mut tx,
+        &cat,
+        &NewRemediation {
+            handler: "other_remediator",
+            observable_type: "email_delivery",
+            observable_value: extra2,
+            action: RemediationAction::Remove,
+            restore_key: None,
+            requested_by: &actor,
+            user: None,
+        },
+    )
+    .await
+    .expect("queues extra2");
+    tx.commit().await.expect("commits");
+    let _ = worker
+        .claim_by_id(
+            rem_extra2,
+            &[(ActionKind::Remediation, "other_remediator".to_owned())],
+        )
+        .await
+        .expect("claims extra2")
+        .expect("leased extra2");
+    worker
+        .end(
+            rem_extra2,
+            &ActionEnd::Remediation {
+                result: RemediatorResult::new(RemediatorStatus::Failed, "distribution list"),
+            },
+        )
+        .await
+        .expect("ends extra2");
+
+    // Queueing a removal on `shared` fans out to BOTH r1 and r2.
+    let mut tx = db.begin().await.expect("begins");
+    let rem_shared = queue_remediation(
+        &mut tx,
+        &cat,
+        &NewRemediation {
+            handler: "email_remediator",
+            observable_type: "email_delivery",
+            observable_value: shared,
+            action: RemediationAction::Remove,
+            restore_key: None,
+            requested_by: &actor,
+            user: None,
+        },
+    )
+    .await
+    .expect("queues shared");
+    tx.commit().await.expect("commits");
+
+    assert_eq!(read_coverage(db, r1).await.filter_value(), "remediating");
+    assert_eq!(read_coverage(db, r2).await.filter_value(), "remediating");
+    assert_eq!(
+        stored_states(db, r1).await,
+        vec![
+            ("Any".to_owned(), "remediating".to_owned()),
+            ("email_remediator".to_owned(), "remediating".to_owned()),
+        ]
+    );
+    assert_eq!(
+        stored_states(db, r2).await,
+        vec![
+            ("Any".to_owned(), "remediating".to_owned()),
+            ("email_remediator".to_owned(), "remediating".to_owned()),
+        ]
+    );
+
+    // Completing the removal on `shared` updates BOTH alerts to their distinct final states.
+    let _ = worker
+        .claim_by_id(
+            rem_shared,
+            &[(ActionKind::Remediation, "email_remediator".to_owned())],
+        )
+        .await
+        .expect("claims shared")
+        .expect("leased shared");
+    worker
+        .end(
+            rem_shared,
+            &ActionEnd::Remediation {
+                result: RemediatorResult::new(RemediatorStatus::Success, "deleted"),
+            },
+        )
+        .await
+        .expect("ends shared");
+
+    assert_eq!(read_coverage(db, r1).await.filter_value(), "partial");
+    assert_eq!(read_coverage(db, r2).await.filter_value(), "remediated");
+    assert_eq!(
+        stored_states(db, r1).await,
+        vec![
+            ("Any".to_owned(), "partial".to_owned()),
+            ("email_remediator".to_owned(), "partial".to_owned()),
+        ]
+    );
+    assert_eq!(
+        stored_states(db, r2).await,
+        vec![
+            ("Any".to_owned(), "remediated".to_owned()),
+            ("email_remediator".to_owned(), "partial".to_owned()),
         ]
     );
 }
