@@ -1081,13 +1081,7 @@ impl Service {
                     // (PLAN.md 7.11); alert list paging uses the keyset cursor ($4, $5) with 0.
                     let rows = sqlx::query!(
                         r#"WITH matched AS (
-                             SELECT r.id, r.description, r.analysis_mode, r.event_time,
-                                    r.event_time_source::text AS event_time_source,
-                                    r.created_at, r.alerted_at, r.disposition,
-                                    r.dispositioned_at, r.dispositioned_by, r.submitted_by,
-                                    r.pass, r.completed_pass,
-                                    r.cancelled_at IS NOT NULL AS cancelled,
-                                    r.queue::text AS queue, r.tags,
+                             SELECT r.id, r.alerted_at,
                                     (CASE $2::text WHEN 'description' THEN r.description
                                                    WHEN 'disposition' THEN COALESCE(r.disposition, 'OPEN')
                                                    WHEN 'queue' THEN r.queue::text
@@ -1101,37 +1095,49 @@ impl Service {
                              WHERE ($7::uuid[] IS NULL OR r.id = ANY ($7::uuid[]))
                                AND ($9::uuid[] IS NULL OR NOT r.id = ANY ($9::uuid[]))
                                AND ($10::timestamptz IS NULL OR r.alerted_at BETWEEN $10 AND $11)
+                           ),
+                           page AS (
+                             SELECT m.id, m.alerted_at, m.k, m.total
+                             FROM matched m
+                             WHERE $4::uuid IS NULL OR CASE
+                               WHEN $2 = 'alert_date' AND $3::boolean THEN (m.alerted_at, m.id) <
+                                 (SELECT a.alerted_at, a.id FROM analysis.roots a WHERE a.id = $4)
+                               WHEN $2 = 'alert_date' THEN (m.alerted_at, m.id) >
+                                 (SELECT a.alerted_at, a.id FROM analysis.roots a WHERE a.id = $4)
+                               WHEN $3 THEN (m.k, m.id) < (COALESCE($5::text,
+                                 (SELECT a.description FROM analysis.roots a WHERE a.id = $4)) COLLATE "C", $4)
+                               ELSE (m.k, m.id) > (COALESCE($5::text,
+                                 (SELECT a.description FROM analysis.roots a WHERE a.id = $4)) COLLATE "C", $4)
+                             END
+                             ORDER BY
+                               CASE WHEN $2 = 'alert_date' AND $3 THEN m.alerted_at END DESC,
+                               CASE WHEN $2 = 'alert_date' AND NOT $3 THEN m.alerted_at END ASC,
+                               CASE WHEN $2 <> 'alert_date' AND $3 THEN m.k END DESC,
+                               CASE WHEN $2 <> 'alert_date' AND NOT $3 THEN m.k END ASC,
+                               CASE WHEN $3 THEN m.id END DESC,
+                               CASE WHEN NOT $3 THEN m.id END ASC
+                             -- Scope::offset for search only; alert paging uses the keyset cursor ($4, $5)
+                             LIMIT $6 OFFSET $8
                            )
-                           SELECT m.id AS "id!", m.description AS "description!",
-                                  m.analysis_mode AS "analysis_mode!", m.event_time,
-                                  m.event_time_source AS "event_time_source!",
-                                  m.created_at AS "created_at!", m.alerted_at AS "alerted_at!",
-                                  m.disposition, m.dispositioned_at,
-                                  m.dispositioned_by AS "dispositioned_by: Value",
-                                  m.submitted_by AS "submitted_by: Value",
-                                  m.pass AS "pass!", m.completed_pass AS "completed_pass!",
-                                  m.cancelled AS "cancelled!",
-                                  m.queue AS "queue!", m.tags AS "tags!",
-                                  m.k AS "key?", m.total AS "total!"
-                           FROM matched m
-                           WHERE $4::uuid IS NULL OR CASE
-                             WHEN $2 = 'alert_date' AND $3::boolean THEN (m.alerted_at, m.id) <
-                               (SELECT a.alerted_at, a.id FROM analysis.roots a WHERE a.id = $4)
-                             WHEN $2 = 'alert_date' THEN (m.alerted_at, m.id) >
-                               (SELECT a.alerted_at, a.id FROM analysis.roots a WHERE a.id = $4)
-                             WHEN $3 THEN (m.k, m.id) < (COALESCE($5::text,
-                               (SELECT a.description FROM analysis.roots a WHERE a.id = $4)) COLLATE "C", $4)
-                             ELSE (m.k, m.id) > (COALESCE($5::text,
-                               (SELECT a.description FROM analysis.roots a WHERE a.id = $4)) COLLATE "C", $4)
-                           END
+                           SELECT r.id, r.description, r.analysis_mode, r.event_time,
+                                  r.event_time_source::text AS "event_time_source!",
+                                  r.created_at, r.alerted_at AS "alerted_at!", r.disposition,
+                                  r.dispositioned_at,
+                                  r.dispositioned_by AS "dispositioned_by: Value",
+                                  r.submitted_by AS "submitted_by: Value",
+                                  r.pass, r.completed_pass,
+                                  r.cancelled_at IS NOT NULL AS "cancelled!",
+                                  r.queue::text AS "queue!", r.tags,
+                                  p.k AS "key?", p.total AS "total!"
+                           FROM page p
+                           JOIN analysis.roots r ON r.id = p.id
                            ORDER BY
-                             CASE WHEN $2 = 'alert_date' AND $3 THEN m.alerted_at END DESC,
-                             CASE WHEN $2 = 'alert_date' AND NOT $3 THEN m.alerted_at END ASC,
-                             CASE WHEN $2 <> 'alert_date' AND $3 THEN m.k END DESC,
-                             CASE WHEN $2 <> 'alert_date' AND NOT $3 THEN m.k END ASC,
-                             CASE WHEN $3 THEN m.id END DESC,
-                             CASE WHEN NOT $3 THEN m.id END ASC
-                           LIMIT $6 OFFSET $8"#,
+                             CASE WHEN $2 = 'alert_date' AND $3 THEN p.alerted_at END DESC,
+                             CASE WHEN $2 = 'alert_date' AND NOT $3 THEN p.alerted_at END ASC,
+                             CASE WHEN $2 <> 'alert_date' AND $3 THEN p.k END DESC,
+                             CASE WHEN $2 <> 'alert_date' AND NOT $3 THEN p.k END ASC,
+                             CASE WHEN $3 THEN p.id END DESC,
+                             CASE WHEN NOT $3 THEN p.id END ASC"#,
                         filter,
                         sort.as_str(),
                         descending,
