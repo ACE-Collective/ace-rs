@@ -27578,6 +27578,180 @@ async fn fragment_and_sse_error_logs_carry_actor_target_and_error_chain() {
     );
 }
 
+/// Issue #97: a live alert stream logs database errors from `read.await` at ERROR with `actor`,
+/// `root`, and the error source chain, while routine `PermissionDenied` and `NotFound` endings
+/// stay at INFO.
+#[tokio::test]
+async fn live_alert_stream_logs_database_errors_at_error_and_routine_ends_at_info() {
+    let captured = ace_testkit::LogCapture::this_thread();
+    let stack = stack_with(LiveLimits {
+        heartbeat: std::time::Duration::from_secs(60),
+        ..LiveLimits::default()
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    let Actor::User { id: alice_id, .. } = alice else {
+        panic!("a user");
+    };
+    grant_alert_read(&stack, &alice).await;
+    let session = session_of(&stack, "alice").await;
+    let (root, _) = splunk_alert(&stack).await;
+    let wake = |target: uuid::Uuid| {
+        let pool = stack.test_db.db().pool().clone();
+        async move {
+            sqlx::query("SELECT pg_notify($1, $2)")
+                .bind(ace_service::RESULTS_CHANNEL)
+                .bind(format!("{target}/wake"))
+                .execute(&pool)
+                .await
+                .expect("notifies");
+        }
+    };
+
+    // 1. PermissionDenied during Streaming::next read.await logs at INFO, not ERROR.
+    let work = stack.page_work(root, &session).await;
+    let mut denied_stream = stack
+        .open_stream(
+            &format!("/alerts/{root}/live?v=stale&w={work}&o="),
+            &session,
+        )
+        .await;
+    assert_eq!(denied_stream.status(), StatusCode::OK);
+    // hang guard: the initial draw pushes immediately because v=stale differs from the tree version
+    let (initial, ended) = read_stream(
+        &mut denied_stream,
+        std::time::Duration::from_secs(60),
+        |t| t.contains("\n\n"),
+    )
+    .await;
+    assert!(
+        !ended && initial.contains("datastar-patch-elements"),
+        "{initial}"
+    );
+    let revoked = stack
+        .service
+        .revoke(
+            &bootstrap(),
+            &Holder::User(alice_id),
+            &PermissionPattern::new("alert", "read").expect("a pattern"),
+            Effect::Allow,
+        )
+        .await
+        .expect("revokes");
+    assert!(revoked);
+    captured.clear();
+    wake(root).await;
+    // hang guard: the wakeup triggers a redraw that fails with PermissionDenied and ends the stream
+    let (body, ended) = read_stream(
+        &mut denied_stream,
+        std::time::Duration::from_secs(60),
+        |_| false,
+    )
+    .await;
+    assert!(ended, "the stream ended on permission denial: {body}");
+    stack.wait_until_closed().await;
+    let logs = captured.text();
+    let line = logs
+        .lines()
+        .find(|line| line.contains("an alert stream ends"))
+        .unwrap_or_else(|| panic!("expected INFO log for PermissionDenied in:\n{logs}"));
+    assert!(line.contains(" INFO "), "{line}");
+    assert!(line.contains(&format!("actor={alice}")), "{line}");
+    assert!(line.contains(&format!("root={root}")), "{line}");
+    assert!(line.contains("alert:read"), "{line}");
+    assert!(
+        !logs.contains("an alert stream failed"),
+        "PermissionDenied must not log at ERROR:\n{logs}"
+    );
+
+    // 2. NotFound during Streaming::next read.await logs at INFO, not ERROR.
+    grant_alert_read(&stack, &alice).await;
+    let (root_gone, _) = splunk_alert(&stack).await;
+    let work_gone = stack.page_work(root_gone, &session).await;
+    let mut missing_stream = stack
+        .open_stream(
+            &format!("/alerts/{root_gone}/live?v=stale&w={work_gone}&o="),
+            &session,
+        )
+        .await;
+    assert_eq!(missing_stream.status(), StatusCode::OK);
+    // hang guard: the initial draw pushes immediately because v=stale differs from the tree version
+    let (initial, ended) = read_stream(
+        &mut missing_stream,
+        std::time::Duration::from_secs(60),
+        |t| t.contains("\n\n"),
+    )
+    .await;
+    assert!(
+        !ended && initial.contains("datastar-patch-elements"),
+        "{initial}"
+    );
+    sqlx::query("UPDATE analysis.roots SET alerted_at = NULL WHERE id = $1")
+        .bind(root_gone)
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("clears alerted_at");
+    captured.clear();
+    wake(root_gone).await;
+    // hang guard: the wakeup triggers a redraw that fails with NotFound and ends the stream
+    let (body, ended) = read_stream(
+        &mut missing_stream,
+        std::time::Duration::from_secs(60),
+        |_| false,
+    )
+    .await;
+    assert!(ended, "the stream ended when the alert disappeared: {body}");
+    stack.wait_until_closed().await;
+    let logs = captured.text();
+    let line = logs
+        .lines()
+        .find(|line| line.contains("an alert stream ends"))
+        .unwrap_or_else(|| panic!("expected INFO log for NotFound in:\n{logs}"));
+    assert!(line.contains(" INFO "), "{line}");
+    assert!(line.contains(&format!("actor={alice}")), "{line}");
+    assert!(line.contains(&format!("root={root_gone}")), "{line}");
+    assert!(line.contains(&format!("no alert {root_gone}")), "{line}");
+    assert!(
+        !logs.contains("an alert stream failed"),
+        "NotFound must not log at ERROR:\n{logs}"
+    );
+
+    // 3. A database error during Streaming::next read.await logs at ERROR with actor, root, and
+    // error.sources. Renaming `analysis.observable_comments` keeps `watch_alert` working (it only
+    // queries `analysis.roots`) so the stream opens and fails inside `Streaming::next`'s initial
+    // draw.
+    sqlx::query("ALTER TABLE analysis.observable_comments RENAME TO observable_comments_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames observable_comments");
+    captured.clear();
+    let mut stream = stack
+        .open_stream(&format!("/alerts/{root}/live?v=&w=&o="), &session)
+        .await;
+    assert_eq!(stream.status(), StatusCode::OK);
+    // hang guard: the initial draw fails immediately and ends the stream
+    let (body, ended) =
+        read_stream(&mut stream, std::time::Duration::from_secs(60), |_| false).await;
+    assert!(ended, "the stream ended on database error: {body}");
+    stack.wait_until_closed().await;
+    let logs = captured.text();
+    let line = logs
+        .lines()
+        .find(|line| line.contains("an alert stream failed"))
+        .unwrap_or_else(|| panic!("expected ERROR log for database failure in:\n{logs}"));
+    assert!(line.contains(" ERROR "), "{line}");
+    assert!(line.contains(&format!("actor={alice}")), "{line}");
+    assert!(line.contains(&format!("root={root}")), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "analysis.observable_comments" does not exist"#),
+        "{line}"
+    );
+    assert!(
+        !logs.contains("an alert stream ends"),
+        "database error must not log at INFO as a routine end:\n{logs}"
+    );
+}
+
 /// Issue #82: when `own_account` fails in `list::viewer_tz`, `GET /`, `GET /alerts/list`, and
 /// `GET /search` still render 200 OK with UTC timestamps and log a WARN with the actor and error
 /// chain.
