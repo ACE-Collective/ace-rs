@@ -28350,3 +28350,79 @@ async fn quick_filter_indicators_do_not_run_one_full_alerts_query_per_badge() {
         "{with_rem}"
     );
 }
+
+/// Issue #96: when reading an alert's remediation timeline fails during `GET /alerts/{id}`, the
+/// page still renders 200 OK and logs a WARN with `actor`, `alert`, and the error source chain.
+#[tokio::test]
+async fn alert_page_remediation_timeline_failure_logs_actor_alert_and_error_chain() {
+    // The test HTTP server handles requests on a spawned tokio worker thread, so capture all
+    // threads and filter every log assertion by this test's unique `actor={alice}` UUID.
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "remediation", "read").await;
+    let (alert_id, _) = splunk_alert(&stack).await;
+    let session = session_of(&stack, "alice").await;
+    let path = format!("/alerts/{alert_id}");
+
+    // Control: before breaking `queue.action_attempts`, loading the alert page succeeds without
+    // logging a remediation-timeline warning.
+    captured.clear();
+    let control = stack
+        .get(&path)
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(control.status(), StatusCode::OK);
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading an alert's remediation timeline failed")
+        })
+        .collect();
+    assert!(
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
+    );
+
+    // Rename `queue.action_attempts`, which only `remediation_timeline` queries during `alert::page`,
+    // so the timeline read hits a real Postgres error while the rest of the page renders.
+    sqlx::query("ALTER TABLE queue.action_attempts RENAME TO action_attempts_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames queue.action_attempts");
+
+    captured.clear();
+    let response = stack
+        .get(&path)
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading an alert's remediation timeline failed")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one remediation timeline warning in {logs}"
+    );
+    let line = warned[0];
+    assert!(line.contains(" WARN "), "{line}");
+    assert!(line.contains(&format!("alert={alert_id}")), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "queue.action_attempts" does not exist"#),
+        "error chain missing: {line}"
+    );
+}
