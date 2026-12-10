@@ -81,6 +81,9 @@ NON_CRATE_NAMES = frozenset({"ace-rs", "ace-review", "ace-ai"})
 MAX_ROUNDS = 4
 MAX_REBASES = 3
 ADO_API = "7.1"
+# az devops invoke parses "<major>.<minor>-preview.<rev>" by stripping "-preview" and calling float(),
+# which fails with "could not convert string to float: '7.1.4'". Omit the preview revision number.
+ADO_COMMENTS_API = f"{ADO_API}-preview"
 ADO_DESCRIPTION_LIMIT = 4000
 ADO_CLOSED_STATES = ("Closed", "Done", "Removed", "Resolved")
 
@@ -560,7 +563,7 @@ def ado_work_item_comments(repo: dict, wi_id: int) -> list[dict]:
     ado = repo["config"]["azure_devops"]
     data = az("devops", "invoke", *ado_args(repo), "--area", "wit", "--resource", "comments",
               "--route-parameters", f"project={ado['project']}", f"workItemId={wi_id}",
-              "--api-version", f"{ADO_API}-preview.4") or {}
+              "--api-version", ADO_COMMENTS_API) or {}
     items = [{
         "id": c["id"],
         "author": (c.get("createdBy") or {}).get("uniqueName") or (c.get("createdBy") or {}).get("displayName", ""),
@@ -858,7 +861,7 @@ def post_comment(ctx: Context, ref: str, kind: str, body: str, repo_name: str | 
         try:
             az("devops", "invoke", *ado_args(repo), "--area", "wit", "--resource", "comments",
                "--route-parameters", f"project={ado['project']}", f"workItemId={ticket['id']}",
-               "--http-method", "POST", "--in-file", fp.name, "--api-version", f"{ADO_API}-preview.4")
+               "--http-method", "POST", "--in-file", fp.name, "--api-version", ADO_COMMENTS_API)
         finally:
             os.unlink(fp.name)
         return {"posted": ticket["ref"]}

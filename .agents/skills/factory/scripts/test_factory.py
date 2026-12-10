@@ -832,6 +832,20 @@ class SiteFollowupTests(unittest.TestCase):
         unpushed_mock.assert_not_called()
         git_mock.assert_called_once_with("/tmp/site-a", "worktree", "remove", "--force", "/tmp/site-a/.claude/worktrees/factory-116")
 
+    def test_ado_work_item_comments_api_version_has_no_dotted_preview_suffix(self) -> None:
+        ctx = self.make_ctx()
+        repo = ctx.repos["site-a"]
+
+        with mock.patch.object(factory, "az", return_value={"comments": []}) as az_mock:
+            factory.ado_work_item_comments(repo, 42)
+        read_args = az_mock.call_args.args
+        self.assertEqual(read_args[read_args.index("--api-version") + 1], f"{factory.ADO_API}-preview")
+
+        with mock.patch.object(factory, "az", return_value={}) as az_mock:
+            factory.post_comment(ctx, "ado:42", "note", "hello", repo_name=None)
+        post_args = az_mock.call_args.args
+        self.assertEqual(post_args[post_args.index("--api-version") + 1], f"{factory.ADO_API}-preview")
+
 
 if __name__ == "__main__":
     unittest.main()
