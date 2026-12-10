@@ -104,7 +104,9 @@ AWS Emulator (`aws`) and the telemetry collector; run a command there with `dock
   `/workspace/target/slot-N` sharing `/sccache`. Opening a new slot requires
   `ACE_RS_BUILD_SLOT_RESERVE_GB` (20) + `ACE_RS_BUILD_SLOT_SIZE_GB` (20) GB free; existing slots are
   reused down to the 20 GB reserve and reclaimed automatically if idle when free disk falls below
-  it. Set `ACE_RS_BUILD_SLOTS=1` to force single-slot serialization.
+  it. Before running a command, `dev-build-slot` also empties a slot's `debug/` or `release/`
+  profile if it exceeds `ACE_RS_TARGET_CAP_GB` (20 GB, matching `Makefile`). Set
+  `ACE_RS_BUILD_SLOTS=1` to force single-slot serialization.
 
 ## Testing
 

@@ -88,6 +88,7 @@ services:
       ACE_RS_BUILD_SLOTS_MAX: ${ACE_RS_BUILD_SLOTS_MAX:-}
       ACE_RS_BUILD_SLOT_RESERVE_GB: ${ACE_RS_BUILD_SLOT_RESERVE_GB:-20}
       ACE_RS_BUILD_SLOT_SIZE_GB: ${ACE_RS_BUILD_SLOT_SIZE_GB:-20}
+      ACE_RS_TARGET_CAP_GB: ${ACE_RS_TARGET_CAP_GB:-20}
     working_dir: /workspace
     volumes:
       - .:/workspace

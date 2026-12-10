@@ -79,6 +79,10 @@ container memory limit (`ACE_RS_DEV_MEM_LIMIT`, 12 GB by default = up to 2 slots
 - Opening a new slot requires `ACE_RS_BUILD_SLOT_RESERVE_GB` (20 GB) + `ACE_RS_BUILD_SLOT_SIZE_GB`
   (20 GB) free. Already-populated slots stay active down to the 20 GB reserve, and idle extra slots
   are reclaimed automatically if free disk drops below the reserve.
+- After acquiring a slot's exclusive lock, `tools/dev-build-slot` empties that slot's `debug/` or
+  `release/` directory if it exceeds `ACE_RS_TARGET_CAP_GB` (default `20` GB, matching `Makefile`'s
+  `TARGET_CAP_GB`; set `0` to disable), so `/factory` and `/ace-review` runs cannot grow `target/`
+  without bound.
 
 ### Running a hunt by hand
 

@@ -18,6 +18,8 @@
 #                                  clamped to 1..4, fallback 2).
 #   ACE_RS_BUILD_SLOT_RESERVE_GB   Free GB reserved for Postgres/Docker (default: 20).
 #   ACE_RS_BUILD_SLOT_SIZE_GB      Estimated GB required to open a new slot (default: 20).
+#   ACE_RS_TARGET_CAP_GB           Max GB per profile (debug/release) inside a slot before
+#                                  emptying it while holding its lock (default: 20; 0 disables).
 #   ACE_RS_BUILD_LOCK_TIMEOUT      Seconds to wait for a busy lock (default: 1800).
 #   ACE_RS_TARGET_ROOT             Base target directory (default: /workspace/target).
 set -eu
@@ -33,11 +35,13 @@ fi
 MODE="${ACE_RS_BUILD_SLOTS:-auto}"
 RESERVE_GB="${ACE_RS_BUILD_SLOT_RESERVE_GB:-20}"
 SIZE_GB="${ACE_RS_BUILD_SLOT_SIZE_GB:-20}"
+TARGET_CAP_GB="${ACE_RS_TARGET_CAP_GB:-20}"
 TIMEOUT="${ACE_RS_BUILD_LOCK_TIMEOUT:-1800}"
 TARGET_ROOT="${ACE_RS_TARGET_ROOT:-/workspace/target}"
 
 case "$RESERVE_GB" in ''|*[!0-9]*) RESERVE_GB=20 ;; esac
 case "$SIZE_GB" in ''|*[!0-9]*) SIZE_GB=20 ;; esac
+case "$TARGET_CAP_GB" in ''|*[!0-9]*) TARGET_CAP_GB=20 ;; esac
 case "$TIMEOUT" in ''|*[!0-9]*) TIMEOUT=1800 ;; esac
 
 mkdir -p "$TARGET_ROOT"
@@ -98,6 +102,21 @@ slot_lock() {
     else
         printf '%s/.ace-build-slot-%s.lock\n' "$TARGET_ROOT" "$1"
     fi
+}
+
+enforce_target_cap() {
+    [ "$TARGET_CAP_GB" -gt 0 ] || return 0
+    cap_mb=$(( TARGET_CAP_GB * 1024 ))
+    for sub in debug release; do
+        prof="$1/$sub"
+        [ -d "$prof" ] || continue
+        used_mb="$(du -sm "$prof" 2>/dev/null | cut -f1)"
+        case "$used_mb" in ''|*[!0-9]*) used_mb=0 ;; esac
+        if [ "$used_mb" -gt "$cap_mb" ]; then
+            echo "dev-build-slot: $prof holds $(( used_mb / 1024 )) GB (> ${TARGET_CAP_GB} GB cap); emptying it" >&2
+            rm -rf "$prof"
+        fi
+    done
 }
 
 reclaim_idle_slots() {
@@ -161,8 +180,8 @@ if [ "$LIMIT" -gt 1 ] && [ "$free_gb" -ge "$RESERVE_GB" ]; then
 fi
 
 if [ "$DESCRIBE" -eq 1 ]; then
-    printf 'slots=%s mode=%s max=%s free_gb=%s reserve_gb=%s slot_size_gb=%s\n' \
-        "$EFFECTIVE_SLOTS" "$MODE" "$LIMIT" "$free_gb" "$RESERVE_GB" "$SIZE_GB"
+    printf 'slots=%s mode=%s max=%s free_gb=%s reserve_gb=%s slot_size_gb=%s target_cap_gb=%s\n' \
+        "$EFFECTIVE_SLOTS" "$MODE" "$LIMIT" "$free_gb" "$RESERVE_GB" "$SIZE_GB" "$TARGET_CAP_GB"
     exit 0
 fi
 
@@ -180,6 +199,7 @@ while [ "$i" -lt "$EFFECTIVE_SLOTS" ]; do
     if flock -n 9; then
         dir="$(slot_dir "$i")"
         mkdir -p "$dir"
+        enforce_target_cap "$dir"
         export CARGO_TARGET_DIR="$dir"
         export ACE_RS_BUILD_SLOT_LOCKED=1
         exec "$@"
@@ -199,6 +219,7 @@ if ! flock -w "$TIMEOUT" 9; then
 fi
 dir="$(slot_dir "$chosen")"
 mkdir -p "$dir"
+enforce_target_cap "$dir"
 export CARGO_TARGET_DIR="$dir"
 export ACE_RS_BUILD_SLOT_LOCKED=1
 exec "$@"

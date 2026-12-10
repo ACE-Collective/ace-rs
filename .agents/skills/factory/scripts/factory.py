@@ -353,7 +353,8 @@ def detect_build_slots(repo_main: str) -> dict:
         return {"slots": 1, "source": "default"}
     cmd = ["docker", "compose", "exec", "-T"]
     for var in ("ACE_RS_BUILD_SLOTS", "ACE_RS_BUILD_SLOTS_MAX",
-                "ACE_RS_BUILD_SLOT_RESERVE_GB", "ACE_RS_BUILD_SLOT_SIZE_GB"):
+                "ACE_RS_BUILD_SLOT_RESERVE_GB", "ACE_RS_BUILD_SLOT_SIZE_GB",
+                "ACE_RS_TARGET_CAP_GB"):
         if val := os.environ.get(var):
             cmd.extend(["-e", f"{var}={val}"])
     cmd.extend(["dev", "sh", "/workspace/tools/dev-build-slot", "--describe"])
@@ -415,7 +416,8 @@ def dev_exec_for(repo_main: str, worktree_path: str) -> tuple[str | None, str | 
     slot_script = os.path.join(repo_main, "tools", "dev-build-slot")
     extra_env = f"-e ACE_RS_BUILD_LOCK_TIMEOUT={timeout} "
     for var in ("ACE_RS_BUILD_SLOTS", "ACE_RS_BUILD_SLOTS_MAX",
-                "ACE_RS_BUILD_SLOT_RESERVE_GB", "ACE_RS_BUILD_SLOT_SIZE_GB"):
+                "ACE_RS_BUILD_SLOT_RESERVE_GB", "ACE_RS_BUILD_SLOT_SIZE_GB",
+                "ACE_RS_TARGET_CAP_GB"):
         if val := os.environ.get(var):
             extra_env += f"-e {var}={shlex.quote(val)} "
     if os.path.isfile(slot_script):

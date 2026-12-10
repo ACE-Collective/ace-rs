@@ -386,7 +386,11 @@ class BuildLockAndHostFdTests(unittest.TestCase):
                 mock.patch.object(factory, "compose_file", return_value=os.path.join(repo, "compose.yaml")),
                 mock.patch.object(factory, "has_dev_service", return_value=True),
                 mock.patch.object(factory, "dev_container_mounts", return_value=[(repo, "/workspace")]),
-                mock.patch.dict(os.environ, {"ACE_RS_BUILD_SLOTS": "2", "ACE_RS_BUILD_SLOT_RESERVE_GB": "25"}, clear=False),
+                mock.patch.dict(os.environ, {
+                    "ACE_RS_BUILD_SLOTS": "2",
+                    "ACE_RS_BUILD_SLOT_RESERVE_GB": "25",
+                    "ACE_RS_TARGET_CAP_GB": "15",
+                }, clear=False),
             ):
                 cpath, prefix = factory.dev_exec_for(repo, wt)
         self.assertEqual(cpath, "/workspace/.claude/worktrees/factory-99")
@@ -394,6 +398,7 @@ class BuildLockAndHostFdTests(unittest.TestCase):
         self.assertIn("sh /workspace/tools/dev-build-slot", prefix)
         self.assertIn("-e ACE_RS_BUILD_SLOTS=2", prefix)
         self.assertIn("-e ACE_RS_BUILD_SLOT_RESERVE_GB=25", prefix)
+        self.assertIn("-e ACE_RS_TARGET_CAP_GB=15", prefix)
 
     def test_max_concurrent_runs_scales_with_detected_build_slots(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=False):
