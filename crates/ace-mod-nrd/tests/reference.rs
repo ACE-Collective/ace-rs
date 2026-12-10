@@ -7,17 +7,21 @@
 //! which the test writes back as the recorded one. Every difference is listed in
 //! differences.md, next to this file.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use ace_mod_nrd::NrdAnalyzer;
+use ace_mod_nrd::{MANIFEST, NrdAnalyzer, TAG};
 use ace_results::ObservableKind;
-use ace_sdk::{ModuleError, Outcome};
+use ace_sdk::{ModuleError, Outcome, Sandbox};
 use ace_testkit::reads::FakeReads;
 use ace_testkit::reference::{Dump, ListedDifferences, diff, dumps_dir, normal_form};
 use ace_testkit::replay::{HttpReplay, Recording};
 use ace_testkit::{Harness, HarnessError};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
 /// The domains ace3's first refresh left in the list the dumps read.
 fn listed_domains() -> Vec<String> {
@@ -93,6 +97,7 @@ async fn matches_the_reference_dumps_or_lists_each_difference() {
         let harness = Harness::<NrdAnalyzer>::with_settings(json!({
             "max_registration_age_days": max_age,
             "bootstrap_url": replay.local_url("https://data.iana.org/rdap/"),
+            "whois_fallback": false,
         }))
         .expect("harness")
         .reader(reads.clone())
@@ -198,5 +203,186 @@ async fn a_verified_domain_is_looked_up_once() {
     assert_eq!(
         asked,
         ["https://rdap.verisign.com/com/v1/domain/ace4-fresh.com"]
+    );
+}
+
+struct FakeWhois {
+    addr: String,
+    task: JoinHandle<()>,
+}
+
+impl FakeWhois {
+    async fn start(responses: HashMap<String, String>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.is_err() {
+                    continue;
+                }
+                let query = line.trim().to_ascii_lowercase();
+                let reply = responses.get(&query).cloned().unwrap_or_default();
+                let mut stream = reader.into_inner();
+                drop(stream.write_all(reply.as_bytes()).await);
+                drop(stream.shutdown().await);
+            }
+        });
+        FakeWhois { addr, task }
+    }
+}
+
+impl Drop for FakeWhois {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[test]
+fn nrd_manifest_declares_whois_port_43() {
+    let Sandbox::Network { tcp_ports } = MANIFEST.sandbox else {
+        panic!("expected a network sandbox for nrd_analyzer");
+    };
+    assert!(
+        tcp_ports.contains(&443) && tcp_ports.contains(&43),
+        "expected ports 443 and 43 in nrd_analyzer manifest, got {tcp_ports:?}"
+    );
+}
+
+#[tokio::test]
+async fn nrd_verifies_edu_domains_via_whois_fallback() {
+    let replay = rdap_replay().await;
+    let educause = FakeWhois::start(HashMap::from([
+        (
+            "fresh-school.edu".to_owned(),
+            "Domain Name: FRESH-SCHOOL.EDU\nDomain record activated: 01-Nov-2026\n".to_owned(),
+        ),
+        (
+            "old-school.edu".to_owned(),
+            "Domain Name: OLD-SCHOOL.EDU\nDomain record activated: 23-May-1985\n".to_owned(),
+        ),
+    ]))
+    .await;
+    let iana = FakeWhois::start(HashMap::from([(
+        "edu".to_owned(),
+        format!("refer: {}\n", educause.addr),
+    )]))
+    .await;
+
+    let harness = Harness::<NrdAnalyzer>::with_settings(json!({
+        "max_registration_age_days": 90,
+        "bootstrap_url": replay.local_url("https://data.iana.org/rdap/"),
+        "whois_server": iana.addr,
+    }))
+    .expect("harness")
+    .reader(Arc::new(
+        FakeReads::new().answer("newly-registered", json!({"listed": true})),
+    ))
+    .at("2026-11-08T00:00:00Z".parse().expect("a time"));
+
+    let Outcome::Done(fresh) = harness
+        .run_lookup(harness.observable(ObservableKind::Fqdn, "portal.fresh-school.edu"))
+        .await
+        .expect("fresh .edu runs")
+    else {
+        panic!("expected Done for fresh .edu domain");
+    };
+    assert_eq!(fresh.error, None);
+    assert_eq!(fresh.details.lookup_protocol.as_deref(), Some("whois"));
+    assert_eq!(
+        fresh.details.datetime_created.as_deref(),
+        Some("2026-11-01 00:00:00")
+    );
+    assert_eq!(fresh.details.age_created_in_days.as_deref(), Some("7"));
+    assert_eq!(fresh.analyzed.tags, [TAG]);
+
+    let old = harness
+        .run_lookup(harness.observable(ObservableKind::Fqdn, "old-school.edu"))
+        .await
+        .expect("old .edu runs");
+    assert!(
+        matches!(old, Outcome::Skipped(_)),
+        "expected old .edu domain to be suppressed, got {old:?}"
+    );
+}
+
+#[tokio::test]
+async fn nrd_verifies_via_whois_when_rdap_omits_registration_date_and_fails_open_when_both_fail() {
+    let replay = rdap_replay().await;
+    let registry = FakeWhois::start(HashMap::from([(
+        "ace4-norecord.com".to_owned(),
+        "Domain Name: ACE4-NORECORD.COM\nCreation Date: 2026-11-01T00:00:00Z\n".to_owned(),
+    )]))
+    .await;
+    let iana = FakeWhois::start(HashMap::from([
+        ("com".to_owned(), format!("refer: {}\n", registry.addr)),
+        (
+            "not-a-tld".to_owned(),
+            "% This query returned 0 objects\n".to_owned(),
+        ),
+    ]))
+    .await;
+
+    let harness = Harness::<NrdAnalyzer>::with_settings(json!({
+        "max_registration_age_days": 90,
+        "bootstrap_url": replay.local_url("https://data.iana.org/rdap/"),
+        "whois_server": iana.addr,
+    }))
+    .expect("harness")
+    .reader(Arc::new(
+        FakeReads::new().answer("newly-registered", json!({"listed": true})),
+    ))
+    .at("2026-11-08T00:00:00Z".parse().expect("a time"));
+
+    // RDAP fixture for ace4-norecord.com omits the registration event; WHOIS provides it.
+    let Outcome::Done(verified) = harness
+        .run_lookup(harness.observable(ObservableKind::Fqdn, "ace4-norecord.com"))
+        .await
+        .expect("runs")
+    else {
+        panic!("expected Done");
+    };
+    assert_eq!(verified.error, None);
+    assert_eq!(verified.details.lookup_protocol.as_deref(), Some("whois"));
+    assert_eq!(verified.details.age_created_in_days.as_deref(), Some("7"));
+    assert_eq!(verified.analyzed.tags, [TAG]);
+
+    // When both RDAP and WHOIS fail, NrdAnalyzer fails open and keeps the suspect:nrd hit.
+    let Outcome::Done(unverified) = harness
+        .run_lookup(harness.observable(ObservableKind::Fqdn, "example.not-a-tld"))
+        .await
+        .expect("runs")
+    else {
+        panic!("expected Done");
+    };
+    let err = unverified.error.as_deref().expect("combined error");
+    assert!(err.starts_with("rdap: no RDAP service for TLD:"), "{err}");
+    assert!(
+        err.ends_with("; whois: no WHOIS server for TLD \"not-a-tld\""),
+        "{err}"
+    );
+    assert_eq!(unverified.analyzed.tags, [TAG]);
+}
+
+#[test]
+fn nrd_init_rejects_invalid_whois_server_settings() {
+    for bad in ["whois-relay.example.com:4343", "10.0.1.50:43", ""] {
+        assert!(
+            Harness::<NrdAnalyzer>::with_settings(json!({
+                "whois_server": bad,
+            }))
+            .is_err(),
+            "NrdAnalyzer::init should reject whois_server={bad:?}"
+        );
+    }
+
+    assert!(
+        Harness::<NrdAnalyzer>::with_settings(json!({
+            "whois_fallback": false,
+            "whois_server": "10.0.1.50:4343",
+        }))
+        .is_ok(),
+        "whois_server is ignored when whois_fallback is false"
     );
 }

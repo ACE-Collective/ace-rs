@@ -23,6 +23,7 @@ async fn replay() -> HttpReplay {
 fn harness(replay: &HttpReplay) -> Harness<RdapAnalyzer> {
     Harness::with_settings(json!({
         "bootstrap_url": replay.local_url("https://data.iana.org/rdap/"),
+        "whois_fallback": false,
     }))
     .expect("harness")
 }
@@ -145,6 +146,7 @@ async fn an_unreachable_registry_fails_the_task_as_unavailable() {
     // nothing listens on port 9 of the loopback address
     let harness = Harness::<RdapAnalyzer>::with_settings(json!({
         "bootstrap_url": "http://127.0.0.1:9/rdap/",
+        "whois_server": "127.0.0.1:9",
     }))
     .expect("harness");
     let err = harness

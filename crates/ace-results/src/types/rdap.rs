@@ -1,10 +1,11 @@
-//! `rdap_analysis`: registration data for a domain or an IP address, from RDAP (ace3's
-//! `RdapAnalysis`, `saq/modules/rdap.py`).
+//! `rdap_analysis`: registration data for a domain or an IP address, from RDAP with port-43 WHOIS
+//! fallback (ace3's `RdapAnalysis`, `saq/modules/rdap.py`).
 //!
 //! The keys keep ace3's names, and dates keep the form ace3 writes them in (Python's
 //! `isoformat(" ")`, with the registry's own offset), so the analysis template ports as is.
-//! ace3's `rdap_data` (whoisit's parse of the response) and its WHOIS fields have no
-//! counterpart: `rdap_raw_json` holds the response, and the module doesn't fall back to WHOIS.
+//! ace3's `rdap_data` (whoisit's parse of the response) and its raw WHOIS blobs (`whois_data`,
+//! `whois_raw_text`) have no counterpart: `rdap_raw_json` holds the RDAP response, and WHOIS
+//! fallback populates the shared registration fields.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,10 +16,10 @@ use crate::envelope::AnalysisType;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RdapAnalysis {
-    /// `rdap` when the lookup succeeded. Why a lookup failed is the result's `error`, outside the
-    /// details, as ace3's `Analysis.error`.
+    /// `"rdap"` or `"whois"` when the lookup succeeded. Why a lookup failed is the result's
+    /// `error`, outside the details, as ace3's `Analysis.error`.
     pub lookup_protocol: Option<String>,
-    /// Why RDAP couldn't answer, when it couldn't. ace3 then tries WHOIS.
+    /// Why RDAP couldn't answer, when it couldn't and WHOIS fallback ran.
     pub rdap_attempt_error: Option<String>,
     /// The registry's own answer that the domain doesn't exist, such as `rdap: domain not found:
     /// ...`. An answer, not an error.

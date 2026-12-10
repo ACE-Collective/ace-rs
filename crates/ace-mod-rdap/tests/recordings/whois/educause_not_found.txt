@@ -1,0 +1,2 @@
+% Hand-written in the shape of EDUCAUSE's port-43 WHOIS not-found reply (whois.educause.edu).
+NO MATCH: no-such-school.edu

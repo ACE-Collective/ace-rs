@@ -1,0 +1,9 @@
+% Hand-written in the shape of a registrar port-43 WHOIS response for offline referral tests.
+Domain Name: EXAMPLE-THIN.COM
+Registrar: Example Registrar, Inc.
+Registrar Abuse Contact Email: abuse@example-registrar.test
+Creation Date: 2026-10-20T04:00:00Z
+Updated Date: 2026-08-14T08:01:43Z
+Name Server: NS1.EXAMPLE-THIN.COM
+Name Server: NS3.EXAMPLE-THIN.COM
+>>> Last update of WHOIS database: 2026-11-02T15:28:17Z <<<

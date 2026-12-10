@@ -13,7 +13,8 @@
 //! and says why. The hit is tagged `suspect:nrd`; promoting it to an alert is an observable modifier
 //! rule's job, as in ace3.
 //!
-//! ace3 falls back to WHOIS when RDAP can't answer, which isn't ported (`tests/differences.md`).
+//! When RDAP cannot answer or omits the registration date, `CreationDates` falls back to port-43
+//! WHOIS (matching ace3).
 //!
 //! Its results are kept in the analysis cache for 24 hours, as ace3's `cache_ttl` keeps them (PLAN.md
 //! decision 26). ace3 keys them on its database file's version; here the key holds the list's answer
@@ -22,7 +23,7 @@
 
 use std::time::Duration;
 
-use ace_mod_rdap::CreationDates;
+use ace_mod_rdap::{CreationDates, DEFAULT_WHOIS_SERVER, validate_whois_server};
 use ace_results::types::nrd::NrdAnalysis;
 use ace_results::{ObservableKind, ResultEnvelope};
 use ace_sdk::cache::Cache;
@@ -50,8 +51,15 @@ pub struct NrdSettings {
     pub bootstrap_url: String,
     /// How long a bootstrap registry is used before it is fetched again.
     pub bootstrap_ttl_seconds: u64,
-    /// The timeout of each RDAP request.
+    /// The timeout of each RDAP request and each WHOIS fallback lookup.
     pub request_timeout_seconds: u64,
+    /// Fall back to port-43 WHOIS when RDAP cannot answer or omits the registration date. True by
+    /// default.
+    pub whois_fallback: bool,
+    /// Root WHOIS server queried to discover TLD WHOIS servers via `refer:`. Production requires a
+    /// globally routable port-43 root referral server (`host` or `host:43`, defaulting to
+    /// `whois.iana.org:43`); loopback `host:port` values are accepted for offline tests.
+    pub whois_server: String,
 }
 
 impl Default for NrdSettings {
@@ -61,6 +69,8 @@ impl Default for NrdSettings {
             bootstrap_url: "https://data.iana.org/rdap/".to_owned(),
             bootstrap_ttl_seconds: 24 * 3600,
             request_timeout_seconds: 30,
+            whois_fallback: true,
+            whois_server: DEFAULT_WHOIS_SERVER.to_owned(),
         }
     }
 }
@@ -88,23 +98,29 @@ impl Module for NrdAnalyzer {
     type Settings = NrdSettings;
 
     fn init(settings: &NrdSettings) -> Result<Self, ModuleError> {
+        let timeout = Duration::from_secs(settings.request_timeout_seconds);
         let client = HttpClient::builder()
-            .timeout(Duration::from_secs(settings.request_timeout_seconds))
+            .timeout(timeout)
             .build()
             .map_err(ModuleError::other)?;
-        Ok(NrdAnalyzer {
-            dates: CreationDates::new(
-                client,
-                &settings.bootstrap_url,
-                Duration::from_secs(settings.bootstrap_ttl_seconds),
-            ),
-        })
+        let dates = CreationDates::new(
+            client,
+            &settings.bootstrap_url,
+            Duration::from_secs(settings.bootstrap_ttl_seconds),
+        );
+        let dates = if settings.whois_fallback {
+            validate_whois_server(&settings.whois_server).map_err(ModuleError::other)?;
+            dates.with_whois(&settings.whois_server, timeout)
+        } else {
+            dates.without_whois()
+        };
+        Ok(NrdAnalyzer { dates })
     }
 }
 
 impl Lookup for NrdAnalyzer {
-    /// RDAP, on a hit.
-    const TCP_PORTS: &'static [u16] = &[443];
+    /// RDAP and port-43 WHOIS fallback, on a hit.
+    const TCP_PORTS: &'static [u16] = &[443, 43];
 
     async fn analyze(
         &self,

@@ -25,6 +25,8 @@ modules:
     settings:
       bootstrap_url: http://responder:443/https/data.iana.org/rdap/
       request_timeout_seconds: 10
+      # The e2e responder replays HTTP/DNS only, not port-43 WHOIS; keep e2e offline.
+      whois_fallback: false
   fqdn_analyzer:
     settings:
       nameservers: ["responder:53"]

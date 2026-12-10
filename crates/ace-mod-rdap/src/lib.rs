@@ -13,11 +13,13 @@
 //! Every fqdn is looked up, its registrable domain asked about, as in ace3 since its `aaa74311`
 //! removed `apex_domain_analyzer`: the module depends on nothing and skips no subdomain.
 //!
-//! ace3 falls back to WHOIS when RDAP can't answer. That isn't ported: the module records RDAP's
-//! error instead.
+//! When RDAP cannot answer for a domain (for example a TLD with no RDAP server such as `.edu` or
+//! `.de`, a bootstrap error, or an RDAP server error), the module falls back to port-43 WHOIS
+//! (`whois`), skipping WHOIS after an authoritative RDAP 404/not-found, matching ace3.
 //!
 //! `CreationDates` is ace3's `lookup_domain_creation_date`, the same lookup for a domain's
-//! registration date alone, which the newly registered domains module verifies a hit with.
+//! registration date alone, which the newly registered domains module verifies a hit with. It also
+//! falls back to WHOIS when RDAP returns a response without a registration event date.
 //!
 //! Its results are kept in the analysis cache for 7 days, as ace3's `cache_ttl` keeps them (PLAN.md
 //! decision 26): a lookup that failed is marked failed (`ResultEnvelope::error`) and isn't kept, and a
@@ -25,6 +27,7 @@
 
 mod bootstrap;
 mod parse;
+mod whois;
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -41,6 +44,8 @@ use serde_json::Value;
 
 use crate::bootstrap::{Bootstrap, BootstrapError, Kind};
 pub use crate::parse::RdapDate;
+pub use crate::whois::{DEFAULT_WHOIS_SERVER, validate_whois_server};
+use crate::whois::{WhoisClient, WhoisQuery};
 
 /// The module's manifest.
 pub const MANIFEST: Manifest = Manifest::lookup::<RdapAnalyzer>();
@@ -56,8 +61,14 @@ pub struct RdapSettings {
     pub bootstrap_url: String,
     /// How long a bootstrap registry is used before it is fetched again.
     pub bootstrap_ttl_seconds: u64,
-    /// The timeout of each HTTP request.
+    /// The timeout of each HTTP request and each WHOIS fallback lookup.
     pub request_timeout_seconds: u64,
+    /// Fall back to port-43 WHOIS when RDAP cannot answer for a domain. True by default.
+    pub whois_fallback: bool,
+    /// Root WHOIS server queried to discover TLD WHOIS servers via `refer:`. Production requires a
+    /// globally routable port-43 root referral server (`host` or `host:43`, defaulting to
+    /// `whois.iana.org:43`); loopback `host:port` values are accepted for offline tests.
+    pub whois_server: String,
 }
 
 impl Default for RdapSettings {
@@ -66,6 +77,8 @@ impl Default for RdapSettings {
             bootstrap_url: "https://data.iana.org/rdap/".to_owned(),
             bootstrap_ttl_seconds: 24 * 3600,
             request_timeout_seconds: 30,
+            whois_fallback: true,
+            whois_server: DEFAULT_WHOIS_SERVER.to_owned(),
         }
     }
 }
@@ -74,6 +87,7 @@ impl Default for RdapSettings {
 pub struct RdapAnalyzer {
     client: HttpClient,
     bootstrap: Bootstrap,
+    whois: Option<WhoisClient>,
 }
 
 impl Module for RdapAnalyzer {
@@ -89,22 +103,28 @@ impl Module for RdapAnalyzer {
     type Settings = RdapSettings;
 
     fn init(settings: &RdapSettings) -> Result<Self, ModuleError> {
+        let timeout = Duration::from_secs(settings.request_timeout_seconds);
+        let ttl = Duration::from_secs(settings.bootstrap_ttl_seconds);
         let client = HttpClient::builder()
-            .timeout(Duration::from_secs(settings.request_timeout_seconds))
+            .timeout(timeout)
             .build()
             .map_err(ModuleError::other)?;
+        let whois = if settings.whois_fallback {
+            validate_whois_server(&settings.whois_server).map_err(ModuleError::other)?;
+            Some(WhoisClient::new(&settings.whois_server, timeout, ttl))
+        } else {
+            None
+        };
         Ok(RdapAnalyzer {
             client,
-            bootstrap: Bootstrap::new(
-                &settings.bootstrap_url,
-                Duration::from_secs(settings.bootstrap_ttl_seconds),
-            ),
+            bootstrap: Bootstrap::new(&settings.bootstrap_url, ttl),
+            whois,
         })
     }
 }
 
 impl Lookup for RdapAnalyzer {
-    const TCP_PORTS: &'static [u16] = &[443];
+    const TCP_PORTS: &'static [u16] = &[443, whois::WHOIS_PORT];
 
     async fn analyze(
         &self,
@@ -135,14 +155,72 @@ impl Lookup for RdapAnalyzer {
         };
 
         let mut failure = None;
-        match self.try_rdap(&target, ip, &mut analysis, now).await? {
+        match self.try_rdap(&target, ip, &mut analysis, now).await {
             Attempt::Done => analysis.lookup_protocol = Some("rdap".to_owned()),
             Attempt::NotFound => {}
-            Attempt::Failed(error) => {
-                // ace3 tries WHOIS here, which isn't ported, so its reason goes on with `; whois:
-                // <WHOIS's failure>` and this one is RDAP's alone
-                failure = Some(format!("rdap: {error}"));
-                analysis.rdap_attempt_error = Some(error);
+            Attempt::Failed(rdap_error) => {
+                analysis.rdap_attempt_error = Some(rdap_error.clone());
+                if ip.is_none()
+                    && let Some(whois) = &self.whois
+                {
+                    match self.try_whois(whois, &target, &mut analysis, now).await {
+                        WhoisAttempt::Done => {
+                            analysis.lookup_protocol = Some("whois".to_owned());
+                            tracing::info!(
+                                domain = %target,
+                                rdap_error = %rdap_error,
+                                "RDAP failed; answered via WHOIS fallback"
+                            );
+                        }
+                        WhoisAttempt::NotFound => {
+                            tracing::info!(
+                                domain = %target,
+                                rdap_error = %rdap_error,
+                                "RDAP failed; WHOIS fallback reported domain not found"
+                            );
+                        }
+                        WhoisAttempt::Failed(whois_error) => {
+                            failure = Some(format!("rdap: {rdap_error}; whois: {whois_error}"));
+                        }
+                    }
+                } else {
+                    failure = Some(format!("rdap: {rdap_error}"));
+                }
+            }
+            Attempt::Unavailable { message, error } => {
+                if ip.is_none()
+                    && let Some(whois) = &self.whois
+                {
+                    analysis.rdap_attempt_error = Some(message.clone());
+                    match self.try_whois(whois, &target, &mut analysis, now).await {
+                        WhoisAttempt::Done => {
+                            analysis.lookup_protocol = Some("whois".to_owned());
+                            tracing::info!(
+                                domain = %target,
+                                rdap_error = %message,
+                                "RDAP unavailable; answered via WHOIS fallback"
+                            );
+                        }
+                        WhoisAttempt::NotFound => {
+                            tracing::info!(
+                                domain = %target,
+                                rdap_error = %message,
+                                "RDAP unavailable; WHOIS fallback reported domain not found"
+                            );
+                        }
+                        WhoisAttempt::Failed(whois_error) => {
+                            tracing::warn!(
+                                domain = %target,
+                                rdap_error = %message,
+                                whois_error = %whois_error,
+                                "RDAP unavailable and WHOIS fallback failed; retrying task later"
+                            );
+                            return Err(error);
+                        }
+                    }
+                } else {
+                    return Err(error);
+                }
             }
         }
         let summary = summary(&analysis, failure.as_deref());
@@ -160,6 +238,20 @@ enum Attempt {
     /// The registry said the domain doesn't exist; `analysis.not_found` says so.
     NotFound,
     /// RDAP couldn't answer, for this reason.
+    Failed(String),
+    /// RDAP server or bootstrap was transiently unreachable / unavailable.
+    Unavailable {
+        message: String,
+        error: ModuleError,
+    },
+}
+
+/// How a WHOIS fallback attempt went.
+enum WhoisAttempt {
+    Done,
+    /// The registry said the domain doesn't exist; `analysis.not_found` says so.
+    NotFound,
+    /// WHOIS couldn't answer, for this reason.
     Failed(String),
 }
 
@@ -183,6 +275,8 @@ enum Query {
     NotFound(String),
     /// RDAP couldn't answer, for this reason.
     Failed(String),
+    /// The RDAP bootstrap or server was transiently unavailable.
+    Unavailable { message: String, error: ModuleError },
 }
 
 /// Asks RDAP about `target`: the bootstrap's server for it, then, for a domain, the registrar's
@@ -192,7 +286,7 @@ async fn query(
     bootstrap: &Bootstrap,
     target: &str,
     ip: Option<IpAddr>,
-) -> Result<Query, ModuleError> {
+) -> Query {
     let kind = match ip {
         Some(IpAddr::V4(_)) => Kind::Ipv4,
         Some(IpAddr::V6(_)) => Kind::Ipv6,
@@ -200,9 +294,15 @@ async fn query(
     };
     let registry = match bootstrap.registry(client, kind).await {
         Ok(registry) => registry,
-        Err(BootstrapError::Http(e)) if e.is_unavailable() => return Err(e.into()),
+        Err(BootstrapError::Http(e)) if e.is_unavailable() => {
+            let message = first_line(&format!("bootstrap failed: {e}"));
+            return Query::Unavailable {
+                message,
+                error: e.into(),
+            };
+        }
         Err(e) => {
-            return Ok(Query::Failed(first_line(&format!("bootstrap failed: {e}"))));
+            return Query::Failed(first_line(&format!("bootstrap failed: {e}")));
         }
     };
 
@@ -211,9 +311,7 @@ async fn query(
         None => {
             let labels: Vec<&str> = target.split('.').collect();
             if labels.len() < 2 {
-                return Ok(Query::Failed(format!(
-                    "Failed to extract TLD from domain \"{target}\""
-                )));
+                return Query::Failed(format!("Failed to extract TLD from domain \"{target}\""));
             }
             // whoisit tries the last two labels before the TLD
             let sld = labels[labels.len() - 2..].join(".");
@@ -237,7 +335,7 @@ async fn query(
                  whoisit.bootstrap(overrides=True)"
             )
         };
-        return Ok(Query::Failed(message));
+        return Query::Failed(message);
     };
     let base = if base.ends_with('/') {
         base
@@ -246,22 +344,23 @@ async fn query(
     };
     let url = format!("{base}{what}/{target}");
 
-    let mut raw = match get(client, &url).await? {
-        Fetched::Json(raw) => raw,
-        Fetched::NotFound => {
+    let mut raw = match get(client, &url).await {
+        Ok(Fetched::Json(raw)) => raw,
+        Ok(Fetched::NotFound) => {
             let message = format!(
                 "RDAP GET request to {url} returned a 404 error, the resource does not exist"
             );
-            let mut error = first_line(&format!("rdap: domain not found: {message}"));
-            error.truncate(
-                error
-                    .char_indices()
-                    .nth(200)
-                    .map_or(error.len(), |(i, _)| i),
+            let error = whois::truncate_chars(
+                &first_line(&format!("rdap: domain not found: {message}")),
+                200,
             );
-            return Ok(Query::NotFound(error));
+            return Query::NotFound(error);
         }
-        Fetched::Error(error) => return Ok(Query::Failed(first_line(&error))),
+        Ok(Fetched::Error(error)) => return Query::Failed(first_line(&error)),
+        Err(error) => {
+            let message = first_line(&format!("rdap client error: {error}"));
+            return Query::Unavailable { message, error };
+        }
     };
 
     if ip.is_none() {
@@ -275,13 +374,11 @@ async fn query(
     }
 
     match parse::parse(&raw, ip) {
-        Ok(parsed) => Ok(Query::Found {
+        Ok(parsed) => Query::Found {
             raw,
             parsed: Box::new(parsed),
-        }),
-        Err(e) => Ok(Query::Failed(first_line(&format!(
-            "rdap client error: {e}"
-        )))),
+        },
+        Err(e) => Query::Failed(first_line(&format!("rdap client error: {e}"))),
     }
 }
 
@@ -292,14 +389,17 @@ impl RdapAnalyzer {
         ip: Option<IpAddr>,
         analysis: &mut RdapAnalysis,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Attempt, ModuleError> {
-        let (raw, parsed) = match query(&self.client, &self.bootstrap, target, ip).await? {
+    ) -> Attempt {
+        let (raw, parsed) = match query(&self.client, &self.bootstrap, target, ip).await {
             Query::Found { raw, parsed } => (raw, *parsed),
             Query::NotFound(answer) => {
                 analysis.not_found = Some(answer);
-                return Ok(Attempt::NotFound);
+                return Attempt::NotFound;
             }
-            Query::Failed(error) => return Ok(Attempt::Failed(error)),
+            Query::Failed(error) => return Attempt::Failed(error),
+            Query::Unavailable { message, error } => {
+                return Attempt::Unavailable { message, error };
+            }
         };
         analysis.rdap_raw_json = Some(raw.to_string());
         analysis.domain_name = Some(if parsed.name.is_empty() {
@@ -333,7 +433,47 @@ impl RdapAnalyzer {
         if let Some(expires) = parsed.expiration {
             analysis.datetime_expiration = Some(expires.isoformat());
         }
-        Ok(Attempt::Done)
+        Attempt::Done
+    }
+
+    async fn try_whois(
+        &self,
+        whois: &WhoisClient,
+        target: &str,
+        analysis: &mut RdapAnalysis,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> WhoisAttempt {
+        let parsed = match whois.query(target).await {
+            WhoisQuery::Found(parsed) => *parsed,
+            WhoisQuery::NotFound(line) => {
+                let answer = whois::truncate_chars(
+                    &first_line(&format!("whois: domain not found: {line}")),
+                    200,
+                );
+                analysis.not_found = Some(answer);
+                return WhoisAttempt::NotFound;
+            }
+            WhoisQuery::Failed(error) => return WhoisAttempt::Failed(first_line(&error)),
+        };
+        analysis.domain_name = parsed.domain_name;
+        analysis.registrar = parsed.registrar;
+        analysis.name_servers = Some(parsed.name_servers);
+        let mut emails = parsed.emails;
+        emails.sort();
+        emails.truncate(MAX_EMAILS);
+        analysis.emails = Some(emails);
+        if let Some(created) = parsed.creation_date {
+            analysis.datetime_created = Some(created.isoformat());
+            analysis.age_created_in_days = Some(created.age_in_days(now));
+        }
+        if let Some(updated) = parsed.updated_date {
+            analysis.datetime_of_last_update = Some(updated.isoformat());
+            analysis.age_last_updated_in_days = Some(updated.age_in_days(now));
+        }
+        if let Some(expires) = parsed.expiration_date {
+            analysis.datetime_expiration = Some(expires.isoformat());
+        }
+        WhoisAttempt::Done
     }
 }
 
@@ -469,6 +609,11 @@ fn item_list(items: &[String]) -> String {
 /// `RdapAnalysis.generate_summary`, with the result's error, which ace3 reads from the analysis.
 fn summary(analysis: &RdapAnalysis, error: Option<&str>) -> Option<String> {
     let mut parts = Vec::new();
+    let suffix = if analysis.lookup_protocol.as_deref() == Some("whois") {
+        " (whois fallback)"
+    } else {
+        ""
+    };
     if let Some(error) = error {
         parts.push(format!("error: {error}"));
     } else if let Some(not_found) = &analysis.not_found {
@@ -502,7 +647,7 @@ fn summary(analysis: &RdapAnalysis, error: Option<&str>) -> Option<String> {
             parts.push(format!("emails: ({})", item_list(emails)));
         }
     }
-    (!parts.is_empty()).then(|| format!("RDAP Analysis: {}", parts.join(", ")))
+    (!parts.is_empty()).then(|| format!("RDAP Analysis{suffix}: {}", parts.join(", ")))
 }
 
 #[cfg(test)]
@@ -544,7 +689,7 @@ mod tests {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreationLookup {
     pub created: Option<RdapDate>,
-    /// `rdap` when there's a date.
+    /// `"rdap"` or `"whois"` when there's a date.
     pub protocol: Option<&'static str>,
     pub error: Option<String>,
 }
@@ -552,13 +697,15 @@ pub struct CreationLookup {
 /// How many successful lookups `CreationDates` remembers, ace3's `_CREATION_DATE_MEMO_MAX`.
 pub const CREATION_MEMO_MAX: usize = 4096;
 
-/// ace3's `lookup_domain_creation_date`: a registrable domain's registration date from RDAP, with
-/// the successes remembered for the process, at most `CREATION_MEMO_MAX`, the oldest dropped
-/// first. A failure isn't remembered, so it's tried again next time. ace3 asks WHOIS when RDAP
-/// can't answer; that isn't ported, so the error is RDAP's alone.
+/// ace3's `lookup_domain_creation_date`: a registrable domain's registration date from RDAP with
+/// port-43 WHOIS fallback when RDAP cannot answer or omits the registration date. Successes are
+/// remembered for the process, at most `CREATION_MEMO_MAX`, the oldest dropped first. A failure
+/// isn't remembered, so it's tried again next time.
 pub struct CreationDates {
     client: HttpClient,
     bootstrap: Bootstrap,
+    bootstrap_ttl: Duration,
+    whois: Option<WhoisClient>,
     memo: std::sync::Mutex<(
         std::collections::HashMap<String, CreationLookup>,
         std::collections::VecDeque<String>,
@@ -570,12 +717,31 @@ impl CreationDates {
         CreationDates {
             client,
             bootstrap: Bootstrap::new(bootstrap_url, bootstrap_ttl),
+            bootstrap_ttl,
+            whois: Some(WhoisClient::new(
+                DEFAULT_WHOIS_SERVER,
+                Duration::from_secs(RdapSettings::default().request_timeout_seconds),
+                bootstrap_ttl,
+            )),
             memo: std::sync::Mutex::default(),
         }
     }
 
-    /// The registration date of `domain`, a normalized registrable domain. An RDAP server that
-    /// can't be reached fails with `ModuleError::Unavailable`, as the RDAP module's lookup does.
+    /// Configures the root WHOIS server and timeout used for WHOIS fallback.
+    pub fn with_whois(mut self, server: &str, timeout: Duration) -> Self {
+        self.whois = Some(WhoisClient::new(server, timeout, self.bootstrap_ttl));
+        self
+    }
+
+    /// Disables port-43 WHOIS fallback.
+    pub fn without_whois(mut self) -> Self {
+        self.whois = None;
+        self
+    }
+
+    /// The registration date of `domain`, a normalized registrable domain. When RDAP is transiently
+    /// unavailable and WHOIS cannot answer either, fails with `ModuleError::Unavailable`, as the
+    /// RDAP module's lookup does.
     pub async fn lookup(&self, domain: &str) -> Result<CreationLookup, ModuleError> {
         if let Some(found) = self
             .memo
@@ -585,30 +751,74 @@ impl CreationDates {
         {
             return Ok(found);
         }
-        let rdap_error = match query(&self.client, &self.bootstrap, domain, None).await? {
-            Query::Found { parsed, .. } => match parsed.registration {
-                Some(created) => {
-                    let found = CreationLookup {
-                        created: Some(created),
-                        protocol: Some("rdap"),
-                        error: None,
-                    };
-                    self.remember(domain, &found);
-                    return Ok(found);
+        let (rdap_error, unavailable) =
+            match query(&self.client, &self.bootstrap, domain, None).await {
+                Query::Found { parsed, .. } => match parsed.registration {
+                    Some(created) => {
+                        let found = CreationLookup {
+                            created: Some(created),
+                            protocol: Some("rdap"),
+                            error: None,
+                        };
+                        self.remember(domain, &found);
+                        return Ok(found);
+                    }
+                    // the registry left the registration event out; ace3 asks WHOIS next
+                    None => ("rdap result has no registration date".to_owned(), None),
+                },
+                // an authoritative not found is the answer, with no WHOIS after it
+                Query::NotFound(error) => {
+                    return Ok(CreationLookup {
+                        created: None,
+                        protocol: None,
+                        error: Some(error),
+                    });
                 }
-                // the registry left the registration event out; ace3 asks WHOIS next
-                None => "rdap result has no registration date".to_owned(),
-            },
-            // an authoritative not found is the answer, with no WHOIS after it
-            Query::NotFound(error) => {
-                return Ok(CreationLookup {
-                    created: None,
-                    protocol: None,
-                    error: Some(error),
-                });
+                Query::Failed(error) => (error, None),
+                Query::Unavailable { message, error } => (message, Some(error)),
+            };
+
+        if let Some(whois) = &self.whois {
+            let whois_error = match whois.query(domain).await {
+                WhoisQuery::Found(parsed) => match parsed.creation_date {
+                    Some(created) => {
+                        let found = CreationLookup {
+                            created: Some(created),
+                            protocol: Some("whois"),
+                            error: None,
+                        };
+                        self.remember(domain, &found);
+                        tracing::info!(
+                            domain,
+                            rdap_error = %rdap_error,
+                            "verified domain creation date via WHOIS fallback"
+                        );
+                        return Ok(found);
+                    }
+                    None => "no creation date in result".to_owned(),
+                },
+                WhoisQuery::NotFound(line) => whois::truncate_chars(&first_line(&line), 200),
+                WhoisQuery::Failed(error) => first_line(&error),
+            };
+            if let Some(unavail) = unavailable {
+                tracing::warn!(
+                    domain,
+                    rdap_error = %rdap_error,
+                    whois_error = %whois_error,
+                    "RDAP unavailable and WHOIS fallback failed; retrying task later"
+                );
+                return Err(unavail);
             }
-            Query::Failed(error) => error,
-        };
+            return Ok(CreationLookup {
+                created: None,
+                protocol: None,
+                error: Some(format!("rdap: {rdap_error}; whois: {whois_error}")),
+            });
+        }
+
+        if let Some(unavail) = unavailable {
+            return Err(unavail);
+        }
         Ok(CreationLookup {
             created: None,
             protocol: None,

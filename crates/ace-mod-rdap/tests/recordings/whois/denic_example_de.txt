@@ -1,0 +1,6 @@
+% Hand-written in the shape of DENIC's port-43 WHOIS output (whois.denic.de) for offline tests.
+Domain: example.de
+Nserver: ns1.example.de
+Nserver: ns2.example.de
+Status: connect
+Changed: 2024-06-01T12:00:00+02:00
