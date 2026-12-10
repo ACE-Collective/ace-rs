@@ -1511,6 +1511,7 @@ async fn write(
         tracing::info!(%root, rule = %rule.name, observable = tree.nodes[m.node].id, phase = ?rule.phase, "an observable modifier rule matched");
         by_node.entry(m.node).or_default().push(m);
     }
+    let mut refresh_coverage = false;
     for (node, matched) in by_node {
         effects.matched = true;
         let n = &tree.nodes[node];
@@ -1612,6 +1613,11 @@ async fn write(
         )
         .execute(tx.conn())
         .await?;
+        if n.kind == ObservableKind::EmailDelivery
+            && crate::remediation_coverage::has_delivery_tag(&tags)
+        {
+            refresh_coverage = true;
+        }
         // the rules' directives are the hook's, as a module's result's are (PLAN.md decision 44)
         crate::tree::record_directive_sources(
             tx,
@@ -1639,6 +1645,9 @@ async fn write(
     }
     // once for every match, before the next round's pre rules read the counts
     added.count(tx, root).await?;
+    if refresh_coverage {
+        crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
+    }
     Ok(effects)
 }
 

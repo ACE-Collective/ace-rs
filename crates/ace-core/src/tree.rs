@@ -314,6 +314,9 @@ pub async fn upsert_observable_at(
     .fetch_one(tx.conn())
     .await?;
     add_relationships(tx, root, row.id, &observable.relationships).await?;
+    if observable.kind == ObservableKind::EmailDelivery {
+        crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
+    }
     Ok(Upserted {
         id: row.id,
         inserted: row.inserted,
@@ -740,6 +743,12 @@ async fn add_once_each(
             additions.len()
         )));
     }
+    if additions
+        .iter()
+        .any(|addition| addition.observable.kind == ObservableKind::EmailDelivery)
+    {
+        crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
+    }
     Ok(rows
         .into_iter()
         .map(|row| Upserted {
@@ -781,17 +790,23 @@ pub async fn add_to_observable(
     // empty array is the array it's given, so the row would stay as it is, and the observable's
     // change count, which counts only a value that differs (migration 0078), with it
     if !additions.tags.is_empty() || !additions.directives.is_empty() {
-        sqlx::query!(
+        let updated_type = sqlx::query_scalar!(
             "UPDATE analysis.observables
              SET tags = analysis.merged(tags, $3), directives = analysis.merged(directives, $4)
-             WHERE root_id = $1 AND id = $2",
+             WHERE root_id = $1 AND id = $2
+             RETURNING type",
             root,
             observable as ObservableId,
             &additions.tags,
             &additions.directives,
         )
-        .execute(tx.conn())
+        .fetch_optional(tx.conn())
         .await?;
+        if updated_type.as_deref() == Some(crate::remediation_coverage::COVERAGE_TYPE)
+            && crate::remediation_coverage::has_delivery_tag(&additions.tags)
+        {
+            crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
+        }
     }
     if !additions.yara_meta.is_empty() {
         let yara_meta: Vec<String> = additions

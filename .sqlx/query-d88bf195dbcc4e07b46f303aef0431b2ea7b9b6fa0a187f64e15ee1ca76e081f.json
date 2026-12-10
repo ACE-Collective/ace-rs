@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT root_id, value, tags FROM analysis.observables WHERE root_id = ANY($1) AND type = $2",
+  "query": "SELECT root_id, value, tags FROM analysis.observables\n         WHERE root_id = ANY($1) AND type = $2",
   "describe": {
     "columns": [
       {
@@ -49,5 +49,5 @@
       false
     ]
   },
-  "hash": "16997506cf3c5be8565da5a551edbd06c4a5928f1d6e467f9eb9173f7873c300"
+  "hash": "d88bf195dbcc4e07b46f303aef0431b2ea7b9b6fa0a187f64e15ee1ca76e081f"
 }

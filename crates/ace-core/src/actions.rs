@@ -219,7 +219,7 @@ pub async fn queue_remediation(
 ) -> Result<i64, ActionError> {
     let spec = catalog.require(ActionKind::Remediation, new.handler)?;
     check_target(spec, new.observable_type, new.observable_value)?;
-    Ok(sqlx::query_scalar!(
+    let id = sqlx::query_scalar!(
         "INSERT INTO queue.actions
              (kind, handler, observable_type, observable_value, action, restore_key, max_attempts,
               requested_by, user_id)
@@ -235,7 +235,12 @@ pub async fn queue_remediation(
         new.user,
     )
     .fetch_one(tx.conn())
-    .await?)
+    .await?;
+    if new.observable_type == crate::remediation_coverage::COVERAGE_TYPE {
+        crate::remediation_coverage::refresh_for_delivery_value_in(tx, new.observable_value)
+            .await?;
+    }
+    Ok(id)
 }
 
 /// A remediation check to queue, for one alert: ace3's `queue_external_check`.
@@ -292,6 +297,9 @@ pub async fn request_check(
     .fetch_one(tx.conn())
     .await?;
     attach(tx, id, new.root).await?;
+    if new.observable_type == crate::remediation_coverage::COVERAGE_TYPE {
+        crate::remediation_coverage::refresh_roots_in(tx, &[new.root]).await?;
+    }
     Ok((id, true))
 }
 
@@ -310,8 +318,8 @@ pub async fn record_outcome(
     outcome: &ProbeOutcome,
 ) -> Result<bool, ActionError> {
     let row = sqlx::query!(
-        r#"SELECT handler, attempts, error_streak, max_attempts, status,
-                  (lease_owner IS NOT NULL AND lease_expires_at > now()) AS "leased!"
+        r#"SELECT handler, observable_type, observable_value, attempts, error_streak, max_attempts,
+                  status, (lease_owner IS NOT NULL AND lease_expires_at > now()) AS "leased!"
            FROM queue.actions WHERE id = $1 AND kind = 'remediation_check' FOR UPDATE"#,
         id,
     )
@@ -326,7 +334,19 @@ pub async fn record_outcome(
     let end = ActionEnd::RemediationCheck {
         outcome: outcome.clone(),
     };
-    conclude(tx, catalog, id, kind, &row.handler, before, &end).await?;
+    if conclude(tx, catalog, id, kind, &row.handler, before, &end)
+        .await?
+        .is_some()
+    {
+        crate::remediation_coverage::refresh_for_action_in(
+            tx,
+            id,
+            kind,
+            &row.observable_type,
+            &row.observable_value,
+        )
+        .await?;
+    }
     Ok(true)
 }
 
@@ -1309,7 +1329,8 @@ impl ActionWorker {
         end: &ActionEnd,
     ) -> Result<Vec<Uuid>, ActionError> {
         let row = sqlx::query!(
-            r#"SELECT kind::text AS "kind!", handler, attempts, error_streak, max_attempts
+            r#"SELECT kind::text AS "kind!", handler, observable_type, observable_value, attempts,
+                      error_streak, max_attempts
                FROM queue.actions WHERE id = $1 AND lease_owner = $2 FOR UPDATE"#,
             id,
             self.name,
@@ -1327,6 +1348,16 @@ impl ActionWorker {
         }
         let before = Tries::of(row.attempts, row.error_streak, row.max_attempts);
         let decided = conclude(tx, &self.catalog, id, kind, &row.handler, before, end).await?;
+        if decided.is_some() {
+            crate::remediation_coverage::refresh_for_action_in(
+                tx,
+                id,
+                kind,
+                &row.observable_type,
+                &row.observable_value,
+            )
+            .await?;
+        }
         Ok(if decided.is_some_and(|d| d.file.is_some()) {
             roots_in(tx, id).await?
         } else {
@@ -1759,16 +1790,17 @@ pub fn is_file_name(name: &str) -> bool {
 /// Completes an action without a try, with `result` and `message` and an attempt row saying so.
 async fn finish(tx: &mut Tx<'_>, id: i64, result: &str, message: &str) -> Result<(), ActionError> {
     let message = bounded(message);
-    sqlx::query!(
-        "UPDATE queue.actions
-         SET status = 'COMPLETED', result = $2, result_message = $3, updated_at = now(),
-             lease_owner = NULL, lease_expires_at = NULL
-         WHERE id = $1",
+    let updated = sqlx::query!(
+        r#"UPDATE queue.actions
+           SET status = 'COMPLETED', result = $2, result_message = $3, updated_at = now(),
+               lease_owner = NULL, lease_expires_at = NULL
+           WHERE id = $1
+           RETURNING kind::text AS "kind!", observable_type, observable_value"#,
         id,
         result,
         message,
     )
-    .execute(tx.conn())
+    .fetch_one(tx.conn())
     .await?;
     sqlx::query!(
         "INSERT INTO queue.action_attempts (action_id, status, result, message)
@@ -1778,6 +1810,16 @@ async fn finish(tx: &mut Tx<'_>, id: i64, result: &str, message: &str) -> Result
         message,
     )
     .execute(tx.conn())
+    .await?;
+    let kind = ActionKind::parse(&updated.kind)
+        .ok_or_else(|| DbError::Decode(format!("action {id}: kind {}", updated.kind)))?;
+    crate::remediation_coverage::refresh_for_action_in(
+        tx,
+        id,
+        kind,
+        &updated.observable_type,
+        &updated.observable_value,
+    )
     .await?;
     Ok(())
 }
@@ -1898,19 +1940,19 @@ pub fn superseding_source(reason: Option<&str>) -> Option<String> {
 /// renewal. False when it's missing or completed. `message` is its attempt row's, as ace3's remediation
 /// writes `cancelled by <name>`.
 pub async fn cancel_in(tx: &mut Tx<'_>, id: i64, message: &str) -> Result<bool, DbError> {
-    let cancelled = sqlx::query_scalar!(
-        "UPDATE queue.actions
-         SET status = 'COMPLETED', result = 'CANCELLED', updated_at = now(),
-             lease_owner = NULL, lease_expires_at = NULL
-         WHERE id = $1 AND status <> 'COMPLETED'
-         RETURNING id",
+    let Some(cancelled) = sqlx::query!(
+        r#"UPDATE queue.actions
+           SET status = 'COMPLETED', result = 'CANCELLED', updated_at = now(),
+               lease_owner = NULL, lease_expires_at = NULL
+           WHERE id = $1 AND status <> 'COMPLETED'
+           RETURNING kind::text AS "kind!", observable_type, observable_value"#,
         id,
     )
     .fetch_optional(tx.conn())
-    .await?;
-    if cancelled.is_none() {
+    .await?
+    else {
         return Ok(false);
-    }
+    };
     sqlx::query!(
         "INSERT INTO queue.action_attempts (action_id, status, result, message)
          VALUES ($1, 'COMPLETED', 'CANCELLED', $2)",
@@ -1918,6 +1960,16 @@ pub async fn cancel_in(tx: &mut Tx<'_>, id: i64, message: &str) -> Result<bool, 
         bounded(message),
     )
     .execute(tx.conn())
+    .await?;
+    let kind = ActionKind::parse(&cancelled.kind)
+        .ok_or_else(|| DbError::Decode(format!("action {id}: kind {}", cancelled.kind)))?;
+    crate::remediation_coverage::refresh_for_action_in(
+        tx,
+        id,
+        kind,
+        &cancelled.observable_type,
+        &cancelled.observable_value,
+    )
     .await?;
     Ok(true)
 }
@@ -1928,7 +1980,8 @@ pub async fn cancel_in(tx: &mut Tx<'_>, id: i64, message: &str) -> Result<bool, 
 /// False when it's missing, or a remediation that hasn't completed.
 pub async fn retry_in(tx: &mut Tx<'_>, catalog: &ActionCatalog, id: i64) -> Result<bool, DbError> {
     let Some(row) = sqlx::query!(
-        r#"SELECT kind::text AS "kind!", handler, status FROM queue.actions WHERE id = $1 FOR UPDATE"#,
+        r#"SELECT kind::text AS "kind!", handler, status, observable_type, observable_value
+           FROM queue.actions WHERE id = $1 FOR UPDATE"#,
         id,
     )
     .fetch_optional(tx.conn())
@@ -1969,6 +2022,14 @@ pub async fn retry_in(tx: &mut Tx<'_>, catalog: &ActionCatalog, id: i64) -> Resu
             .await?;
         }
     }
+    crate::remediation_coverage::refresh_for_action_in(
+        tx,
+        id,
+        kind,
+        &row.observable_type,
+        &row.observable_value,
+    )
+    .await?;
     Ok(true)
 }
 
@@ -1979,8 +2040,8 @@ pub async fn delete_in(
     id: i64,
 ) -> Result<Option<(ActionKind, Option<Sha256>)>, crate::bucket::BucketError> {
     let Some(row) = sqlx::query!(
-        r#"DELETE FROM queue.actions WHERE id = $1
-           RETURNING kind::text AS "kind!", file_sha256"#,
+        r#"SELECT kind::text AS "kind!", file_sha256, observable_type, observable_value
+           FROM queue.actions WHERE id = $1 FOR UPDATE"#,
         id,
     )
     .fetch_optional(tx.conn())
@@ -1990,6 +2051,32 @@ pub async fn delete_in(
     };
     let kind = ActionKind::parse(&row.kind)
         .ok_or_else(|| DbError::Decode(format!("action {id}: kind {}", row.kind)))?;
+    // Capture attached roots before DELETE cascades `queue.action_roots`.
+    let check_roots = if kind == ActionKind::RemediationCheck
+        && row.observable_type == crate::remediation_coverage::COVERAGE_TYPE
+    {
+        roots_in(tx, id).await?
+    } else {
+        Vec::new()
+    };
+    sqlx::query!("DELETE FROM queue.actions WHERE id = $1", id)
+        .execute(tx.conn())
+        .await?;
+    if row.observable_type == crate::remediation_coverage::COVERAGE_TYPE {
+        match kind {
+            ActionKind::Remediation => {
+                crate::remediation_coverage::refresh_for_delivery_value_in(
+                    tx,
+                    &row.observable_value,
+                )
+                .await?;
+            }
+            ActionKind::RemediationCheck => {
+                crate::remediation_coverage::refresh_roots_in(tx, &check_roots).await?;
+            }
+            ActionKind::FileCollection => {}
+        }
+    }
     let file = match row.file_sha256 {
         Some(hex) => Some(
             hex.parse::<Sha256>()

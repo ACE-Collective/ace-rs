@@ -17233,6 +17233,11 @@ async fn remediations_and_collections_list_through_their_screens_filters() {
         .execute(db.pool())
         .await
         .expect("attaches");
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[root])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
     let other = alert(db).await;
     let coverage = service
         .remediation_coverage(&actor, &[root, other])
@@ -17270,6 +17275,11 @@ async fn remediations_and_collections_list_through_their_screens_filters() {
     .execute(db.pool())
     .await
     .expect("a removal that failed");
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[listed])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
     let coverage = service
         .remediation_coverage(&actor, &[listed])
         .await
@@ -17752,6 +17762,11 @@ async fn an_alerts_remediation_timeline_labels_each_try_as_ace3s() {
             .await
             .expect("attaches");
     }
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[root])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
 
     let timeline = service
         .remediation_timeline(&actor, root)
@@ -53294,7 +53309,10 @@ mod ai_tests {
             "CREATE SCHEMA made_by_the_role",
             "DROP TABLE ai.windows",
             // the alert list's Remediation filter reads the queue with the caller's rights
-            "SELECT count(*) FROM analysis.remediation_states('Any')",
+            "SELECT count(*) FROM queue.remediation_coverage",
+            "SELECT count(*) FROM queue.remediation_coverage_states",
+            "SELECT count(*) FROM analysis.remediation_coverage_matching(ARRAY['Any'], ARRAY['remediated'])",
+            "SELECT count(*) FROM analysis.remediation_coverage_excluded(ARRAY['Any'], ARRAY['none'])",
         ] {
             let error = run(refused).await.expect_err(refused);
             assert!(
@@ -53304,20 +53322,23 @@ mod ai_tests {
         }
 
         // but the alert list's query, which calls analysis.filtered_alerts (which in turn names
-        // analysis.remediation_matches), still runs for the role when it doesn't filter by
-        // remediation, in a generic plan too, which can't fold the filter away (migrations 0100,
-        // 0110)
+        // analysis.remediation_coverage_matching and analysis.remediation_coverage_excluded), still
+        // runs for the role when it doesn't filter by remediation, in a generic plan too, which
+        // can't fold the filter away (migrations 0110, 0111)
         let mut tx = as_role.pool().begin().await.expect("begins");
         sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
             .execute(&mut *tx)
             .await
             .expect("sets");
         let counted: i64 = sqlx::query_scalar(
-            "WITH remediation_in AS MATERIALIZED (
-                 SELECT * FROM analysis.remediation_matches($1::text[], $1::text[]))
+            "WITH rem_in AS MATERIALIZED (
+                 SELECT * FROM analysis.remediation_coverage_matching($1::text[], $1::text[])),
+             rem_excl AS MATERIALIZED (
+                 SELECT * FROM analysis.remediation_coverage_excluded($1::text[], $1::text[]))
              SELECT count(*) FROM analysis.roots r
              WHERE $1::text[] IS NULL
-                OR r.id IN (SELECT x.root_id FROM remediation_in x WHERE x.matched)",
+                OR r.id IN (SELECT x.root_id FROM rem_in x)
+                OR r.id NOT IN (SELECT x.root_id FROM rem_excl x)",
         )
         .bind(None::<Vec<String>>)
         .fetch_one(&mut *tx)
@@ -59389,10 +59410,10 @@ mod listeners {
     }
 }
 
-// PLAN.md 5.16: the alert list's Remediation column and filter, ace3's b8b921e7, bedc57e3, 99b48d1f
-// and d73567ff. The filter's state is `analysis.remediation_states`, the column's rule
-// (`Coverage::filter_value`) again in SQL, and every case here runs through both: the filter's
-// through the alert list itself.
+// PLAN.md 5.16 & issue #64: the alert list's Remediation column and filter, ace3's b8b921e7,
+// bedc57e3, 99b48d1f and d73567ff. Both the column (`queue.remediation_coverage`) and the filter
+// (`queue.remediation_coverage_states`) read persisted values produced by `assemble_coverage`, and
+// every case here runs through both.
 mod remediation_filter_tests {
     use super::*;
     use ace_results::types::email::DeliveryReason;
@@ -59669,6 +59690,11 @@ mod remediation_filter_tests {
         for check in &scenario.checks {
             checked(db, root.id, &value(n, check.who), check, "email_delivery").await;
         }
+        let mut tx = db.begin().await.expect("begins");
+        ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[root.id])
+            .await
+            .expect("refreshes coverage");
+        tx.commit().await.expect("commits");
         root.id
     }
 
@@ -59694,6 +59720,11 @@ mod remediation_filter_tests {
             .execute(db.pool())
             .await
             .expect("attaches");
+        let mut tx = db.begin().await.expect("begins");
+        ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[root])
+            .await
+            .expect("refreshes coverage");
+        tx.commit().await.expect("commits");
     }
 
     /// The alert's state as the alert list's Remediation filter decides it: the one state whose filter
@@ -60294,6 +60325,84 @@ mod remediation_filter_tests {
             sorted(vec![remediated, watching, other, no_email])
         );
         assert!(!list(states(true, &["none"])).await.contains(&no_email));
+        // multiple 'none' sources ORed: matches alerts that are 'none' for at least one source
+        let both_probes = insert(
+            db,
+            2,
+            &targets(&["alice"])
+                .check(self::watching("alice"))
+                .check(confirmed("alice").by("other_probe")),
+        )
+        .await;
+        assert_eq!(
+            list(vec![remediation(
+                false,
+                &[("fake_probe", "none"), ("other_probe", "none")]
+            )])
+            .await,
+            sorted(vec![failed, remediated, watching, other, no_email])
+        );
+        assert_eq!(
+            list(vec![remediation(
+                true,
+                &[("fake_probe", "none"), ("other_probe", "none")]
+            )])
+            .await,
+            [both_probes]
+        );
+        // 'none' combined with a non-'none' state on the same source
+        assert_eq!(
+            list(vec![remediation(false, &[(ANY, "none"), (ANY, "failed")])]).await,
+            sorted(vec![failed, no_email])
+        );
+        assert_eq!(
+            list(vec![remediation(true, &[(ANY, "none"), (ANY, "failed")])]).await,
+            sorted(vec![remediated, watching, other, both_probes])
+        );
+    }
+
+    /// Issue #64: `Service::remediation_coverage` reads ONLY from `queue.remediation_coverage`
+    /// without falling back to recomputing from `queue.actions`, and surfaces corrupted persisted
+    /// JSON as a database decode error.
+    #[tokio::test]
+    async fn remediation_coverage_reads_persisted_row_without_recomputing() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let service = service(db);
+        let actor = admin(db).await;
+
+        let alert = insert(db, 0, &targets(&["alice"]).ace("alice", vec![removed()])).await;
+
+        // Delete the underlying queue.actions row via raw SQL without refreshing coverage.
+        // Reading coverage must still return the persisted `remediated` row (no recompute fallback).
+        sqlx::query("DELETE FROM queue.actions")
+            .execute(db.pool())
+            .await
+            .expect("deletes raw action");
+        let cov = service
+            .remediation_coverage(&actor, &[alert])
+            .await
+            .expect("reads persisted coverage");
+        assert_eq!(cov[&alert].state(), CoverageState::Remediated);
+        assert_eq!(cov[&alert].filter_value(), "remediated");
+
+        // Corrupted JSON in queue.remediation_coverage returns DbError::Decode.
+        sqlx::query("UPDATE queue.remediation_coverage SET coverage = '\"not-an-object\"'::jsonb WHERE root_id = $1")
+            .bind(alert)
+            .execute(db.pool())
+            .await
+            .expect("corrupts coverage json");
+        let err = service
+            .remediation_coverage(&actor, &[alert])
+            .await
+            .expect_err("corrupted coverage must fail");
+        assert!(
+            matches!(
+                err,
+                ServiceError::Orchestrator(OrchestratorError::Db(ace_core::DbError::Decode(_)))
+            ),
+            "expected Decode error, got {err:?}"
+        );
     }
 
     /// The state comes from remediations, which `remediation:read` reads, as the event page's coverage
@@ -63813,10 +63922,12 @@ async fn alert_counts_matches_alert_list_and_isolates_failures_and_permissions()
 
     // A non-isolated DB error inside a savepoint propagates out of `alert_counts` as a DB error
     // rather than being masked as a per-filter failure.
-    sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
-        .execute(single_db.pool())
-        .await
-        .expect("renames action_roots");
+    sqlx::query(
+        "ALTER TABLE queue.remediation_coverage_states RENAME TO remediation_coverage_states_gone",
+    )
+    .execute(single_db.pool())
+    .await
+    .expect("renames remediation_coverage_states");
     let db_err = svc
         .alert_counts(&actor, &[&f_open, &f_rem1, &f_phish], Tz::UTC)
         .await;
@@ -63835,8 +63946,8 @@ async fn alert_counts_matches_alert_list_and_isolates_failures_and_permissions()
     //     `timed_out` converts it to InvalidRequest and `sp.rollback()` clears the aborted
     //     subtransaction so the outer snapshot still counts the following filter.
     sqlx::query(
-        r#"CREATE OR REPLACE FUNCTION analysis.remediation_matches(sources text[], states text[])
-           RETURNS TABLE (root_id uuid, matched boolean)
+        r#"CREATE OR REPLACE FUNCTION analysis.remediation_coverage_matching(sources text[], states text[])
+           RETURNS TABLE (root_id uuid)
            LANGUAGE plpgsql VOLATILE STRICT AS $$
            BEGIN
                IF sources = ARRAY['assert_tightened'] THEN
@@ -63853,7 +63964,7 @@ async fn alert_counts_matches_alert_list_and_isolates_failures_and_permissions()
     )
     .execute(single_db.pool())
     .await
-    .expect("overrides remediation_matches");
+    .expect("overrides remediation_coverage_matching");
     let f_assert_tightened = vec![FilterEntry::new(
         "Remediation",
         false,
@@ -63962,8 +64073,8 @@ async fn alert_counts_tightened_savepoint_does_not_leak_timeout_to_outer_tx() {
     // sets a local timeout inside its savepoint, and filter 2 asserts `statement_timeout` is back
     // to '10s'.
     sqlx::query(
-        r#"CREATE OR REPLACE FUNCTION analysis.remediation_matches(sources text[], states text[])
-           RETURNS TABLE (root_id uuid, matched boolean)
+        r#"CREATE OR REPLACE FUNCTION analysis.remediation_coverage_matching(sources text[], states text[])
+           RETURNS TABLE (root_id uuid)
            LANGUAGE plpgsql VOLATILE STRICT AS $$
            BEGIN
                IF sources = ARRAY['probe_set'] THEN
@@ -63980,7 +64091,7 @@ async fn alert_counts_tightened_savepoint_does_not_leak_timeout_to_outer_tx() {
     )
     .execute(db.pool())
     .await
-    .expect("overrides remediation_matches");
+    .expect("overrides remediation_coverage_matching");
     let f_probe_set = vec![FilterEntry::new(
         "Remediation",
         false,
@@ -64173,8 +64284,8 @@ async fn alert_counts_preserves_fatal_db_error_when_savepoint_connection_drops()
     let _ = list_fixtures(db).await;
 
     sqlx::query(
-        r#"CREATE OR REPLACE FUNCTION analysis.remediation_matches(sources text[], states text[])
-           RETURNS TABLE (root_id uuid, matched boolean)
+        r#"CREATE OR REPLACE FUNCTION analysis.remediation_coverage_matching(sources text[], states text[])
+           RETURNS TABLE (root_id uuid)
            LANGUAGE plpgsql VOLATILE STRICT AS $$
            BEGIN
                IF sources = ARRAY['terminate_backend'] THEN
@@ -64186,7 +64297,7 @@ async fn alert_counts_preserves_fatal_db_error_when_savepoint_connection_drops()
     )
     .execute(db.pool())
     .await
-    .expect("overrides remediation_matches");
+    .expect("overrides remediation_coverage_matching");
 
     let f_terminate = vec![FilterEntry::new(
         "Remediation",
