@@ -28772,3 +28772,262 @@ async fn live_alert_stream_session_check_failure_logs_actor_and_root() {
     assert!(line.contains(" WARN "), "{line}");
     assert!(line.contains(&format!("root={alert_id}")), "{line}");
 }
+
+/// Issue #105: when `alert_sections` hits a database error during `GET /alerts/{id}`, the page
+/// still renders 200 OK with default sections and logs a WARN with `actor` and the error source
+/// chain.
+#[tokio::test]
+async fn alert_page_sections_failure_logs_warn_with_error_chain() {
+    let captured = ace_testkit::LogCapture::this_thread();
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let (alert_id, _) = splunk_alert(&stack).await;
+    let session = session_of(&stack, "alice").await;
+    let path = format!("/alerts/{alert_id}");
+
+    captured.clear();
+    let control = stack
+        .get(&path)
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(control.status(), StatusCode::OK);
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading alert_sections failed, so the page has the defaults")
+        })
+        .collect();
+    assert!(
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
+    );
+
+    sqlx::query("ALTER TABLE service.user_preferences RENAME TO user_preferences_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames service.user_preferences");
+
+    captured.clear();
+    let response = stack
+        .get(&path)
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading alert_sections failed, so the page has the defaults")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one alert_sections warning in:\n{logs}"
+    );
+    let line = warned[0];
+    assert!(line.contains(" WARN "), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "service.user_preferences" does not exist"#),
+        "error chain missing: {line}"
+    );
+}
+
+/// Issue #105: when `alert_work` hits a database error during `GET /alerts/{id}`, the page still
+/// renders 200 OK and logs a WARN with `actor`, `alert`, and the error source chain.
+#[tokio::test]
+async fn alert_page_work_failure_logs_warn_with_error_chain() {
+    let captured = ace_testkit::LogCapture::this_thread();
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let (alert_id, _) = splunk_alert(&stack).await;
+    let session = session_of(&stack, "alice").await;
+    let path = format!("/alerts/{alert_id}");
+
+    captured.clear();
+    let control = stack
+        .get(&path)
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(control.status(), StatusCode::OK);
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading an alert's analysis work failed")
+        })
+        .collect();
+    assert!(
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
+    );
+
+    sqlx::query("ALTER TABLE queue.root_completions RENAME TO root_completions_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames queue.root_completions");
+
+    captured.clear();
+    let response = stack
+        .get(&path)
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading an alert's analysis work failed")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one alert_work warning in:\n{logs}"
+    );
+    let line = warned[0];
+    assert!(line.contains(" WARN "), "{line}");
+    assert!(line.contains(&format!("alert={alert_id}")), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "queue.root_completions" does not exist"#),
+        "error chain missing: {line}"
+    );
+}
+
+/// Issue #105: when `alert_work` hits a database error during `GET /alerts/{id}/live`, the stream
+/// still pushes the tree event and logs a WARN with `actor`, `root`, and the error source chain.
+#[tokio::test]
+async fn live_alert_stream_work_failure_logs_warn_with_error_chain() {
+    let captured = ace_testkit::LogCapture::this_thread();
+    let stack = stack_with(LiveLimits {
+        heartbeat: std::time::Duration::from_secs(60),
+        ..LiveLimits::default()
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let (root, _) = splunk_alert(&stack).await;
+    let session = session_of(&stack, "alice").await;
+
+    sqlx::query("ALTER TABLE queue.root_completions RENAME TO root_completions_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames queue.root_completions");
+
+    captured.clear();
+    let mut stream = stack
+        .open_stream(&format!("/alerts/{root}/live?v=stale&w=&o="), &session)
+        .await;
+    assert_eq!(stream.status(), StatusCode::OK);
+    // hang guard: the initial draw pushes immediately because v=stale differs from the tree version
+    let (initial, ended) = read_stream(&mut stream, std::time::Duration::from_secs(60), |t| {
+        t.contains("\n\n")
+    })
+    .await;
+    assert!(
+        !ended && initial.contains("datastar-patch-elements"),
+        "{initial}"
+    );
+    drop(stream);
+    stack.wait_until_closed().await;
+
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("an alert stream couldn't read the analysis work")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one live stream work warning in:\n{logs}"
+    );
+    let line = warned[0];
+    assert!(line.contains(" WARN "), "{line}");
+    assert!(line.contains(&format!("root={root}")), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "queue.root_completions" does not exist"#),
+        "error chain missing: {line}"
+    );
+}
+
+/// Issue #105: when `authenticate_request` hits a database error during a live alert stream
+/// heartbeat, the stream ends and logs a WARN with `actor` and the error source chain.
+#[tokio::test]
+async fn live_alert_stream_session_check_failure_logs_warn_with_error_chain() {
+    let captured = ace_testkit::LogCapture::this_thread();
+    let stack = stack_with(LiveLimits {
+        heartbeat: std::time::Duration::from_millis(100),
+        ..LiveLimits::default()
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let (root, _) = splunk_alert(&stack).await;
+    let session = session_of(&stack, "alice").await;
+
+    let mut stream = stack
+        .open_stream(&format!("/alerts/{root}/live?v=stale&w=&o="), &session)
+        .await;
+    assert_eq!(stream.status(), StatusCode::OK);
+    // hang guard: the initial draw pushes immediately because v=stale differs from the tree version
+    let (initial, ended) = read_stream(&mut stream, std::time::Duration::from_secs(60), |t| {
+        t.contains("\n\n")
+    })
+    .await;
+    assert!(
+        !ended && initial.contains("datastar-patch-elements"),
+        "{initial}"
+    );
+
+    captured.clear();
+    sqlx::query("ALTER TABLE service.sessions RENAME TO sessions_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames service.sessions");
+
+    // hang guard: the next heartbeat, 100 ms away, hits the session table error and ends the stream
+    let (body, ended) =
+        read_stream(&mut stream, std::time::Duration::from_secs(60), |_| false).await;
+    assert!(ended, "the stream ended on session check error: {body}");
+    stack.wait_until_closed().await;
+
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("an alert stream couldn't check its session")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one live stream session-check warning in:\n{logs}"
+    );
+    let line = warned[0];
+    assert!(line.contains(" WARN "), "{line}");
+    assert!(
+        line.contains(r#"error.sources=[relation "service.sessions" does not exist"#),
+        "error chain missing: {line}"
+    );
+}
