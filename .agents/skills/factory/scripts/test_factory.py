@@ -633,5 +633,205 @@ class ConcurrencyAndOverlapTests(unittest.TestCase):
             self.assertIn("unknown_task", str(err.exception))
 
 
+class SiteFollowupTests(unittest.TestCase):
+    def make_ctx(self) -> factory.Context:
+        ctx = object.__new__(factory.Context)
+        ctx.main = "/tmp/ace-rs"
+        ctx.slug = "ACE-Collective/ace-rs"
+        ctx.repos = {
+            "ace-rs": {
+                "name": "ace-rs",
+                "path": "/tmp/ace-rs",
+                "public": True,
+                "host": "github",
+                "slug": ctx.slug,
+                "config": {},
+            },
+            "site-a": {
+                "name": "site-a",
+                "path": "/tmp/site-a",
+                "public": False,
+                "host": "azure-devops",
+                "config": {
+                    "azure_devops": {
+                        "organization": "https://dev.azure.com/example",
+                        "project": "Example Project",
+                        "repository": "site-a",
+                    }
+                },
+            },
+            "site-gh": {
+                "name": "site-gh",
+                "path": "/tmp/site-gh",
+                "public": False,
+                "host": "github",
+                "slug": "example-org/site-gh",
+                "config": {"github": {"repo": "example-org/site-gh"}},
+            },
+            "site-git": {
+                "name": "site-git",
+                "path": "/tmp/site-git",
+                "public": False,
+                "host": "git",
+                "config": {},
+            },
+        }
+        return ctx
+
+    def test_ticket_state_lists_configured_site_workspaces(self) -> None:
+        ctx = self.make_ctx()
+        ticket_info = {
+            "ticket": "116",
+            "kind": "github",
+            "id": 116,
+            "title": "Test",
+            "body": "",
+            "state": "open",
+            "closed": False,
+            "labels": [factory.IN_PROGRESS],
+            "assignees": ["bot"],
+            "url": "https://github.com/ACE-Collective/ace-rs/issues/116",
+            "comments": [],
+        }
+        with (
+            mock.patch.object(factory, "read_ticket", return_value=ticket_info),
+            mock.patch.object(factory, "gh_me", return_value="bot"),
+            mock.patch.object(factory, "remote_branches", return_value=[]),
+            mock.patch.object(factory, "list_ticket_prs", return_value=[]),
+        ):
+            state = factory.ticket_state(ctx, "116")
+        self.assertEqual(state["site_workspaces"], ["site-a", "site-gh", "site-git"])
+
+    def test_issue_create_ado_creates_task_tagged_backlog_and_repo(self) -> None:
+        ctx = self.make_ctx()
+        created = {
+            "id": 4321,
+            "_links": {"html": {"href": "https://dev.azure.com/example/Example%20Project/_workitems/edit/4321"}},
+        }
+        with mock.patch.object(factory, "az", return_value=created) as az_mock:
+            res = factory.issue_create(
+                ctx,
+                "Update compose.yaml after ace-rs#120",
+                "Line one.\n\nLine two.",
+                ["upgrade"],
+                repo_name="site-a",
+            )
+        self.assertEqual(res, {
+            "issue": "https://dev.azure.com/example/Example%20Project/_workitems/edit/4321",
+            "created": True,
+            "repo": "site-a",
+            "type": "Task",
+        })
+        args = az_mock.call_args[0]
+        self.assertEqual(args[:3], ("boards", "work-item", "create"))
+        self.assertIn("Task", args)
+        self.assertIn("System.Tags=factory:backlog; site-a; upgrade", args)
+
+    def test_issue_create_ado_dedupe_returns_existing_open_work_item(self) -> None:
+        ctx = self.make_ctx()
+        existing = [{"id": 9001, "fields": {"System.Title": "Follow up ace-rs#120", "System.State": "New"}}]
+        with mock.patch.object(factory, "az", return_value=existing) as az_mock:
+            res = factory.issue_create(
+                ctx,
+                "Update compose.yaml after ace-rs#120",
+                "Details",
+                [],
+                repo_name="site-a",
+                dedupe="https://github.com/ACE-Collective/ace-rs/pull/120",
+            )
+        az_mock.assert_called_once()
+        self.assertEqual(az_mock.call_args[0][:2], ("boards", "query"))
+        self.assertFalse(res["created"])
+        self.assertEqual(res["existing"], "ado:9001")
+        self.assertEqual(
+            res["issue"],
+            "https://dev.azure.com/example/Example%20Project/_workitems/edit/9001",
+        )
+
+    def test_issue_create_ado_rejects_factory_state_labels(self) -> None:
+        ctx = self.make_ctx()
+        with mock.patch.object(factory, "az") as az_mock:
+            with self.assertRaises(factory.FactoryError) as err:
+                factory.issue_create(ctx, "Title", "Body", [factory.READY], repo_name="site-a")
+        self.assertIn(factory.READY, str(err.exception))
+        az_mock.assert_not_called()
+
+    def test_issue_create_github_site_creates_and_dedupes_without_public_denylist(self) -> None:
+        ctx = self.make_ctx()
+        with (
+            mock.patch.object(factory, "publish_text") as publish_mock,
+            mock.patch.object(
+                factory,
+                "gh",
+                side_effect=["[]", "https://github.com/example-org/site-gh/issues/7\n"],
+            ) as gh_mock,
+        ):
+            res = factory.issue_create(
+                ctx,
+                "Update site after ace-rs#120",
+                "Details",
+                ["upgrade"],
+                repo_name="site-gh",
+                dedupe="https://github.com/ACE-Collective/ace-rs/pull/120",
+            )
+        publish_mock.assert_not_called()
+        self.assertEqual(res, {
+            "issue": "https://github.com/example-org/site-gh/issues/7",
+            "created": True,
+            "repo": "site-gh",
+        })
+        self.assertEqual(gh_mock.call_count, 2)
+
+        existing = __import__("json").dumps([
+            {"number": 7, "title": "Update site after ace-rs#120", "url": "https://github.com/example-org/site-gh/issues/7"}
+        ])
+        with mock.patch.object(factory, "gh", return_value=existing) as gh_mock:
+            res = factory.issue_create(
+                ctx,
+                "Update site after ace-rs#120",
+                "Details",
+                [],
+                repo_name="site-gh",
+                dedupe="https://github.com/ACE-Collective/ace-rs/pull/120",
+            )
+        gh_mock.assert_called_once()
+        self.assertFalse(res["created"])
+        self.assertEqual(res["existing"], "#7")
+
+    def test_issue_create_rejects_type_on_github_factory_labels_and_missing_tracker(self) -> None:
+        ctx = self.make_ctx()
+        with self.assertRaises(factory.FactoryError):
+            factory.issue_create(ctx, "Title", "Body", [], repo_name="ace-rs", work_item_type="Task")
+        with self.assertRaises(factory.FactoryError):
+            factory.issue_create(ctx, "Title", "Body", [], repo_name="site-gh", work_item_type="Task")
+        with self.assertRaises(factory.FactoryError):
+            factory.issue_create(ctx, "Title", "Body", [factory.READY], repo_name="site-gh")
+        with self.assertRaises(factory.FactoryError):
+            factory.issue_create(ctx, "Title", "Body", [], repo_name="site-git")
+        with self.assertRaises(factory.FactoryError):
+            factory.issue_create(ctx, "Title", "Body", [], repo_name="nope")
+
+    def test_remove_worktree_supports_single_repo_and_discard(self) -> None:
+        ctx = self.make_ctx()
+
+        def fake_find(repo_path: str, name: str) -> str | None:
+            return f"{repo_path}/.claude/worktrees/{name}"
+
+        with self.assertRaises(factory.FactoryError):
+            factory.remove_worktree(ctx, "116", discard=True)
+
+        with (
+            mock.patch.object(factory, "find_worktree", side_effect=fake_find),
+            mock.patch.object(factory, "unpushed", return_value=["dirty"]) as unpushed_mock,
+            mock.patch.object(factory, "git") as git_mock,
+        ):
+            res = factory.remove_worktree(ctx, "116", repo_name="site-a", discard=True)
+
+        self.assertTrue(res["removed"])
+        self.assertEqual(res["worktrees"], [{"repo": "site-a", "path": "/tmp/site-a/.claude/worktrees/factory-116"}])
+        unpushed_mock.assert_not_called()
+        git_mock.assert_called_once_with("/tmp/site-a", "worktree", "remove", "--force", "/tmp/site-a/.claude/worktrees/factory-116")
+
+
 if __name__ == "__main__":
     unittest.main()

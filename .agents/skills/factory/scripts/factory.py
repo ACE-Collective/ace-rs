@@ -16,7 +16,8 @@ Every command prints JSON and exits 0 on success, 1 on refusal or error.
                                                     move TICKET to needs-info, needs-human or ready
     factory.py worktree TICKET [--slug S] [--repo NAME ...] [--internal NAME ...]
                                                     create or reuse worktree(s) and print dev_exec commands
-    factory.py worktree-remove TICKET               remove TICKET's worktree(s) if clean and pushed
+    factory.py worktree-remove TICKET [--repo NAME] [--discard]
+                                                    remove TICKET's worktree(s) if clean and pushed (--discard requires --repo)
     factory.py base-check TICKET [--repo NAME]      whether the base branch moved under the patch
     factory.py checks TICKET --repo NAME            run a site workspace's configured checks in its dev container
     factory.py verify TICKET [--repo NAME] [--no-cache]
@@ -39,8 +40,8 @@ Every command prints JSON and exits 0 on success, 1 on refusal or error.
     factory.py file-backlog TICKET --bundle DIR [--repo NAME]
                                                     file or record each backlog candidate from $B/backlog.json
     factory.py promote TICKET                       mark all open draft PRs ready for review
-    factory.py issue-create --title T --body-file F [--label L ...]
-                                                    file an ace-rs GitHub issue after public-text checking
+    factory.py issue-create --title T --body-file F [--repo NAME] [--type TYPE] [--dedupe TEXT] [--label L ...]
+                                                    file an issue in ace-rs (public-text checked) or a site workspace's configured tracker
     factory.py retro-data [--since ISO] [--mark]    merged ace-rs factory PRs since the last retro
     factory.py handoff FILE                         validate a task's handoff JSON against live state
 """
@@ -56,6 +57,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -218,14 +220,25 @@ def discover_repos(main: str) -> dict[str, dict]:
         cfg = load_site_config(path)
         if cfg is None:
             continue
-        host = "azure-devops" if "azure_devops" in cfg else "git"
-        repos[name] = {
+        if "azure_devops" in cfg:
+            host = "azure-devops"
+            slug = None
+        elif "github" in cfg:
+            host = "github"
+            slug = cfg["github"].get("repo") or github_slug(path)
+        else:
+            host = "git"
+            slug = None
+        entry = {
             "name": name,
             "path": path,
             "public": False,
             "host": host,
             "config": cfg,
         }
+        if slug:
+            entry["slug"] = slug
+        repos[name] = entry
     return repos
 
 
@@ -739,6 +752,7 @@ def ticket_state(ctx: Context, ref: str) -> dict:
             "labels": info["labels"],
             "branches": branches,
             "prs": prs,
+            "site_workspaces": sorted(name for name in ctx.repos if name != CORE),
             "next": nxt,
             "repo": repo,
             "why": why,
@@ -973,20 +987,26 @@ def unpushed(repo_path: str) -> list[str]:
     return problems
 
 
-def remove_worktree(ctx: Context, ref: str) -> dict:
+def remove_worktree(ctx: Context, ref: str, repo_name: str | None = None, discard: bool = False) -> dict:
+    if discard and not repo_name:
+        raise FactoryError("--discard requires --repo")
+    if repo_name and repo_name not in ctx.repos:
+        raise FactoryError(f"unknown repo {repo_name!r}")
     ticket = parse_ticket(ref)
+    target_repos = {repo_name: ctx.repos[repo_name]} if repo_name else ctx.repos
     found: list[tuple[str, dict, str]] = []
-    for name, repo in ctx.repos.items():
+    for name, repo in target_repos.items():
         wt = find_worktree(repo["path"], worktree_name(ticket, name))
         if wt:
             found.append((name, repo, wt))
     if not found:
         return {"removed": False, "why": "no worktree"}
-    problems = []
-    for _, _, wt in found:
-        problems += unpushed(wt)
-    if problems:
-        raise FactoryError("not removing worktree(s): " + "; ".join(problems))
+    if not discard:
+        problems = []
+        for _, _, wt in found:
+            problems += unpushed(wt)
+        if problems:
+            raise FactoryError("not removing worktree(s): " + "; ".join(problems))
     removed = []
     for name, repo, wt in found:
         git(repo["path"], "worktree", "remove", "--force", wt)
@@ -1507,12 +1527,101 @@ def retro_state_path(main: str) -> str:
     return os.path.join(main, "local", "factory", "retro.json")
 
 
-def issue_create(ctx: Context, title: str, body: str, labels: list[str]) -> dict:
-    publish_text(ctx, ctx.repos[CORE], f"{title}\n{body}")
-    args = ["issue", "create", "--repo", ctx.slug, "--title", title, "--body-file", "-"]
-    for label in labels:
-        args += ["--label", label]
-    return {"issue": gh(ctx.main, *args, stdin=body).strip()}
+def ado_work_item_url(ado: dict, item: dict) -> str:
+    href = (item.get("_links") or {}).get("html", {}).get("href")
+    if href:
+        return href
+    if item.get("id") is not None:
+        org = ado["organization"].rstrip("/")
+        project = urllib.parse.quote(ado["project"], safe="")
+        return f"{org}/{project}/_workitems/edit/{item['id']}"
+    return ""
+
+
+def ado_find_existing(repo: dict, dedupe: str) -> dict | None:
+    ado = repo["config"]["azure_devops"]
+    term = dedupe.replace("'", "''")
+    closed = ", ".join(repr(s) for s in ADO_CLOSED_STATES)
+    wiql = (
+        f"SELECT [System.Id], [System.Title], [System.State] FROM workitems "
+        f"WHERE [System.TeamProject] = '{ado['project']}' "
+        f"AND [System.State] NOT IN ({closed}) "
+        f"AND ([System.Title] CONTAINS '{term}' OR [System.Description] CONTAINS '{term}')"
+    )
+    items = az("boards", "query", *ado_args(repo), "--project", ado["project"], "--wiql", wiql) or []
+    if not items:
+        return None
+    first = items[0]
+    return {
+        "ref": f"ado:{first['id']}",
+        "title": (first.get("fields") or {}).get("System.Title", ""),
+        "url": ado_work_item_url(ado, first),
+    }
+
+
+def gh_find_existing(cwd: str, slug: str, dedupe: str) -> dict | None:
+    rows = json.loads(gh(
+        cwd, "issue", "list", "--repo", slug, "--state", "open",
+        "--search", f'"{dedupe}"', "--json", "number,title,url", "--limit", "5",
+    ) or "[]")
+    if not rows:
+        return None
+    first = rows[0]
+    return {"ref": f"#{first['number']}", "title": first.get("title", ""), "url": first["url"]}
+
+
+def issue_create(
+    ctx: Context,
+    title: str,
+    body: str,
+    labels: list[str],
+    repo_name: str = CORE,
+    work_item_type: str | None = None,
+    dedupe: str | None = None,
+) -> dict:
+    repo = ctx.repos.get(repo_name)
+    if not repo:
+        raise FactoryError(f"unknown repo {repo_name!r}")
+    if repo["host"] == "github":
+        if work_item_type is not None:
+            raise FactoryError("--type applies only to trackers with work-item types (such as Azure DevOps)")
+        slug = repo.get("slug") or ctx.slug
+        if repo["public"]:
+            publish_text(ctx, repo, f"{title}\n{body}")
+        elif bad := sorted(l for l in labels if l in LABELS):
+            raise FactoryError(f"refusing to add factory state label(s) {', '.join(bad)} when filing a follow-up issue; an owner adds {READY} once ready")
+        if dedupe:
+            existing = gh_find_existing(ctx.main, slug, dedupe)
+            if existing:
+                return {
+                    "issue": existing["url"],
+                    "existing": existing["ref"],
+                    "created": False,
+                    "repo": repo_name,
+                }
+        args = ["issue", "create", "--repo", slug, "--title", title, "--body-file", "-"]
+        for label in labels:
+            args += ["--label", label]
+        url = gh(ctx.main, *args, stdin=body).strip()
+        if repo["public"] and not dedupe:
+            return {"issue": url}
+        return {"issue": url, "created": True, "repo": repo_name}
+    if repo["host"] == "azure-devops":
+        if bad := sorted(l for l in labels if l in LABELS):
+            raise FactoryError(f"refusing to add factory state tag(s) {', '.join(bad)} when filing a work item; an owner adds {READY} once ready")
+        if dedupe:
+            existing = ado_find_existing(repo, dedupe)
+            if existing:
+                return {
+                    "issue": existing["url"] or existing["ref"],
+                    "existing": existing["ref"],
+                    "created": False,
+                    "repo": repo_name,
+                }
+        wi_type = work_item_type or "Task"
+        url = ado_work_item(repo, title, body, [repo["name"], *labels], work_item_type=wi_type)
+        return {"issue": url, "created": True, "repo": repo_name, "type": wi_type}
+    raise FactoryError(f"{repo_name} has no issue tracker configured in {CONFIG} (add [github] or [azure_devops])")
 
 
 # ---------------------------------------------------------------- backlog
@@ -1603,11 +1712,20 @@ def ado_html(text: str) -> str:
     return "".join(f"<p>{html.escape(p).replace(chr(10), '<br>')}</p>" for p in text.split("\n\n"))
 
 
-def ado_bug(repo: dict, title: str, body: str, tags: list[str]) -> str:
+def ado_work_item(repo: dict, title: str, body: str, tags: list[str], work_item_type: str = "Bug") -> str:
     ado = repo["config"]["azure_devops"]
-    item = az("boards", "work-item", "create", *ado_args(repo), "--project", ado["project"], "--type", "Bug",
-              "--title", title, "--description", ado_html(body), "--fields", f"System.Tags={'; '.join([BACKLOG_TAG, *tags])}")
-    return item.get("_links", {}).get("html", {}).get("href") or f"ado:{item['id']}"
+    deduped = list(dict.fromkeys([BACKLOG_TAG, *tags]))
+    item = az(
+        "boards", "work-item", "create", *ado_args(repo),
+        "--project", ado["project"], "--type", work_item_type,
+        "--title", title, "--description", ado_html(body),
+        "--fields", f"System.Tags={'; '.join(deduped)}",
+    )
+    return ado_work_item_url(ado, item) or f"ado:{item['id']}"
+
+
+def ado_bug(repo: dict, title: str, body: str, tags: list[str]) -> str:
+    return ado_work_item(repo, title, body, tags, work_item_type="Bug")
 
 
 def file_candidate(ctx: Context, repo_name: str, pr: dict, candidate: dict, decision: dict, home: dict) -> str:
@@ -2045,8 +2163,12 @@ def main() -> int:
     sub.add_parser("labels")
     command = sub.add_parser("ready")
     command.add_argument("--max-concurrent", type=int, default=None)
-    for name in ("ticket", "state", "worktree-remove", "promote"):
+    for name in ("ticket", "state", "promote"):
         sub.add_parser(name).add_argument("ticket")
+    command = sub.add_parser("worktree-remove")
+    command.add_argument("ticket")
+    command.add_argument("--repo", default=None, help="remove only one repo's worktree (default: all repos for this ticket)")
+    command.add_argument("--discard", action="store_true", help="skip clean/pushed checks when removing one repo's worktree (requires --repo)")
     command = sub.add_parser("claim")
     command.add_argument("ticket")
     command.add_argument("--max-concurrent", type=int, default=None)
@@ -2109,6 +2231,9 @@ def main() -> int:
     command.add_argument("--repo", default=CORE)
     sub.add_parser("handoff").add_argument("file")
     command = sub.add_parser("issue-create")
+    command.add_argument("--repo", default=CORE, help="target tracker repo (default: ace-rs, or a site workspace name)")
+    command.add_argument("--type", dest="work_item_type", default=None, help="work-item type for trackers that use them (Azure DevOps default: Task)")
+    command.add_argument("--dedupe", default=None, help="skip creating an issue if an open one in the target tracker already contains this substring")
     command.add_argument("--title", required=True)
     command.add_argument("--body-file", required=True)
     command.add_argument("--label", action="append", default=[])
@@ -2139,7 +2264,7 @@ def main() -> int:
             repos = args.repo + ([CORE] + args.internal if args.internal and not args.repo else args.internal)
             result = create_worktree(ctx, args.ticket, args.slug, repos)
         elif args.command == "worktree-remove":
-            result = remove_worktree(ctx, args.ticket)
+            result = remove_worktree(ctx, args.ticket, repo_name=args.repo, discard=args.discard)
         elif args.command == "base-check":
             result = ticket_base_check(ctx, args.ticket, args.repo)
         elif args.command == "checks":
@@ -2169,7 +2294,10 @@ def main() -> int:
         elif args.command == "promote":
             result = promote(ctx, args.ticket)
         elif args.command == "issue-create":
-            result = issue_create(ctx, args.title, read_body(args.body_file), args.label)
+            result = issue_create(
+                ctx, args.title, read_body(args.body_file), args.label,
+                repo_name=args.repo, work_item_type=args.work_item_type, dedupe=args.dedupe,
+            )
         elif args.command == "retro-data":
             result = retro_data(ctx, args.since, args.mark)
         else:

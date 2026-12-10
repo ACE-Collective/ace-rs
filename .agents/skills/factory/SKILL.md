@@ -110,9 +110,15 @@ current harness's native subagent model selector without crossing providers:
   `overlap_warnings` for shared crates with active runs. Prefer non-overlapping tickets to avoid
   merge-conflict cascades.
 - **Never commit live overrides in a site workspace.** A site workspace PR must pin a tagged ace-rs
-  commit (`make pinned`), never `.cargo/config.toml` from `make live`. If a ticket spans ace-rs and a
-  site workspace, the ace-rs PR lands and gets tagged first; if the site work depends on an unmerged
-  ace-rs PR, stop the site part with `needs-human` once the ace-rs PR ships.
+  commit (`make pinned`), never `.cargo/config.toml` from `make live`. When an `ace-rs` change
+  produces a *Site operators* section (`pr-description` skill) and `.site-workspaces` lists site
+  workspaces, `implement` opens a sibling site-workspace PR immediately for **tag-independent**
+  changes that pass the site workspace's checks against its pinned `ace-rs` commit, and files a
+  follow-up issue in the site workspace's configured tracker (`$F issue-create --repo <site>
+  --dedupe <ace-rs PR URL>`) for **tag-dependent** changes that must wait for the `ace-rs` PR to
+  merge and be tagged. Never tag a tag-dependent follow-up `factory:ready`. If a ticket's own
+  primary deliverable depends on an unmerged ace-rs PR, stop the site part with `needs-human` once
+  the ace-rs PR ships.
 - **Stop early when stuck.** If a ticket is ambiguous, stop with `factory:needs-info` and ask one
   concrete question on the ticket. If a review hits 4 rounds without shipping, hits 3 rebases
   without settling, hits pending rule changes, or needs an architectural decision, stop with
