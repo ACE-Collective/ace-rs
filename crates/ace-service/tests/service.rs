@@ -62470,19 +62470,29 @@ async fn alert_counts_caps_observable_pattern_lookups_to_batch_budget() {
     .await
     .expect("inserts probe observables");
 
-    // Slow the pattern lookup (`plan_cache_mode = 'force_custom_plan'`) for `cap-probe.example`
-    // to 700ms: faster than the 1s `PATTERN_LOOKUP_TIMEOUT` (so unfixed code succeeds past a
-    // 400ms batch budget), slower than the 400ms batch cap (so fixed code cancels with 57014).
-    // For `full-timeout-probe.example`, raise 57014 directly to check that a cancellation under
-    // the full 1s pattern timeout still returns FilterRefused.
+    // Deterministically check the `statement_timeout` `patterns::matched` installs under
+    // `plan_cache_mode = 'force_custom_plan'` without sleeping:
+    // - For `cap-probe.example`, return true if `statement_timeout` is still the uncapped 1s
+    //   `PATTERN_LOOKUP_TIMEOUT` (so unfixed code returns Ok(1) and fails), and otherwise raise
+    //   SQLSTATE 57014 to exercise the `capped_by_batch` timeout branch.
+    // - For `full-timeout-probe.example`, assert `statement_timeout` is 1s and raise SQLSTATE
+    //   57014 to check that a full-timeout cancellation still returns FilterRefused.
     sqlx::query(
         r#"CREATE FUNCTION analysis.probe_pattern_lookup(val text) RETURNS boolean
            LANGUAGE plpgsql VOLATILE AS $$
            BEGIN
                IF current_setting('plan_cache_mode') = 'force_custom_plan' THEN
                    IF val = 'cap-probe.example' THEN
-                       PERFORM pg_sleep(0.7);
+                       IF current_setting('statement_timeout') = '1s' THEN
+                           RETURN true;
+                       END IF;
+                       RAISE EXCEPTION 'canceling statement due to statement timeout'
+                           USING ERRCODE = '57014';
                    ELSIF val = 'full-timeout-probe.example' THEN
+                       IF current_setting('statement_timeout') <> '1s' THEN
+                           RAISE EXCEPTION 'expected full 1s statement_timeout, got %',
+                               current_setting('statement_timeout');
+                       END IF;
                        RAISE EXCEPTION 'canceling statement due to statement timeout'
                            USING ERRCODE = '57014';
                    END IF;
@@ -62524,15 +62534,17 @@ async fn alert_counts_caps_observable_pattern_lookups_to_batch_budget() {
     )];
     let f_open = vec![text("Disposition", false, &["OPEN"])];
 
-    // Under a 400ms batch budget (< 1s PATTERN_LOOKUP_TIMEOUT), the 700ms pattern lookup must be
-    // capped to the batch budget and return InvalidRequest (timeout), not Ok(1) and not
-    // FilterRefused; the following filter sees the exhausted budget and also times out.
+    // Under a 900ms batch budget (< 1s PATTERN_LOOKUP_TIMEOUT), the pattern lookup must tighten
+    // `statement_timeout` below 1s and return InvalidRequest (timeout), not Ok(1) and not
+    // FilterRefused. The following filter still returns Ok(2), proving both that the budget did
+    // not expire before `probe_pattern_lookup` ran and that `sp.rollback()` cleared the aborted
+    // subtransaction left by `with_settings`.
     let capped = svc
         .alert_counts_with_budget(
             &actor,
             &[&f_cap_probe, &f_open],
             Tz::UTC,
-            Duration::from_millis(400),
+            Duration::from_millis(900),
         )
         .await
         .expect("batch returns per-entry timeout");
@@ -62542,9 +62554,10 @@ async fn alert_counts_caps_observable_pattern_lookups_to_batch_budget() {
         "expected batch-capped pattern lookup to time out as InvalidRequest, got {:?}",
         capped[0]
     );
-    assert!(
-        matches!(&capped[1], Err(ServiceError::InvalidRequest(_))),
-        "expected following filter to stop once batch budget expired, got {:?}",
+    assert_eq!(
+        capped[1].as_ref().ok().copied(),
+        Some(2),
+        "expected following filter to succeed after savepoint rollback, got {:?}",
         capped[1]
     );
 
