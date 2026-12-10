@@ -938,3 +938,99 @@ async fn put_replaces_nul_bytes_in_json_strings_and_object_keys() {
         other => panic!("expected Hit, got {other:?}"),
     }
 }
+
+/// Regression test for R1-4: live `Hit` and `InFlight` answers in `root_cache::claim` take a
+/// single non-locking SELECT without acquiring `FOR KEY SHARE` on `analysis.roots` or `FOR UPDATE`
+/// on `queue.root_cache`, while still emitting their `tracing::debug!` records.
+#[tokio::test(flavor = "current_thread")]
+async fn hit_and_in_flight_claims_do_not_lock_root_or_cache_row() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (root, tasks) = root_with_tasks(db, MODULE, &["a.example.com", "b.example.com"]).await;
+    let (c1, c2) = (
+        caller(root, MODULE, tasks[0]),
+        caller(root, MODULE, tasks[1]),
+    );
+
+    assert_eq!(
+        claim(db, c1, "k-inflight", MINUTE).await.expect("claims"),
+        RootCacheClaim::Claimed
+    );
+    put(db, c1, "k-hit", &json!({"ok": true}), MINUTE)
+        .await
+        .expect("puts");
+
+    // 1. Check SQL statements and debug logs on InFlight fast path.
+    let logs = ace_testkit::LogCapture::this_thread();
+    assert!(matches!(
+        claim(db, c2, "k-inflight", MINUTE)
+            .await
+            .expect("in-flight"),
+        RootCacheClaim::InFlight { .. }
+    ));
+    let in_flight_logs = logs.text();
+    drop(logs);
+    assert!(
+        in_flight_logs.contains("root cache key is in flight for another task"),
+        "missing debug log: {in_flight_logs}"
+    );
+    assert!(
+        !in_flight_logs.contains("FOR KEY SHARE") && !in_flight_logs.contains("FOR UPDATE"),
+        "InFlight fast path must not lock rows: {in_flight_logs}"
+    );
+
+    // 2. Check SQL statements and debug logs on Hit fast path.
+    let logs = ace_testkit::LogCapture::this_thread();
+    match claim(db, c2, "k-hit", MINUTE).await.expect("hit") {
+        RootCacheClaim::Hit(hit) => assert_eq!(hit.value, json!({"ok": true})),
+        other => panic!("expected Hit, got {other:?}"),
+    }
+    let hit_logs = logs.text();
+    drop(logs);
+    assert!(
+        hit_logs.contains("root cache hit"),
+        "missing debug log: {hit_logs}"
+    );
+    assert!(
+        !hit_logs.contains("FOR KEY SHARE") && !hit_logs.contains("FOR UPDATE"),
+        "Hit fast path must not lock rows: {hit_logs}"
+    );
+
+    // 3. While another transaction holds exclusive FOR UPDATE locks on both analysis.roots and
+    //    the queue.root_cache rows, sibling InFlight and Hit checks return without waiting.
+    let mut hold = db.begin().await.expect("begins hold");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root)
+        .fetch_one(hold.conn())
+        .await
+        .expect("locks root FOR UPDATE");
+    sqlx::query(
+        "SELECT 1 FROM queue.root_cache
+         WHERE root_id = $1 AND module = $2 AND cache_key IN ('k-inflight', 'k-hit')
+         FOR UPDATE",
+    )
+    .bind(root)
+    .bind(MODULE)
+    .fetch_all(hold.conn())
+    .await
+    .expect("locks cache rows FOR UPDATE");
+
+    // hang guard: non-locking primary-key SELECT must not wait on FOR UPDATE locks
+    let in_flight = tokio::time::timeout(Duration::from_secs(15), claim(db, c2, "k-inflight", MINUTE))
+        .await
+        .expect("InFlight fast path did not block on FOR UPDATE")
+        .expect("in-flight succeeds");
+    assert!(matches!(in_flight, RootCacheClaim::InFlight { .. }));
+
+    // hang guard: non-locking primary-key SELECT must not wait on FOR UPDATE locks
+    let hit = tokio::time::timeout(Duration::from_secs(15), claim(db, c2, "k-hit", MINUTE))
+        .await
+        .expect("Hit fast path did not block on FOR UPDATE")
+        .expect("hit succeeds");
+    match hit {
+        RootCacheClaim::Hit(hit) => assert_eq!(hit.value, json!({"ok": true})),
+        other => panic!("expected Hit, got {other:?}"),
+    }
+
+    hold.commit().await.expect("releases hold");
+}

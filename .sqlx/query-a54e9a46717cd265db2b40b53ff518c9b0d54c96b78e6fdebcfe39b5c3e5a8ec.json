@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT value, claim_task_id, expires_at, now() AS \"now!\"\n                           FROM queue.root_cache\n                           WHERE root_id = $1 AND module = $2 AND cache_key = $3\n                           FOR UPDATE",
+  "query": "SELECT value, claim_task_id, expires_at, now() AS \"now!\"\n           FROM queue.root_cache\n           WHERE root_id = $1 AND module = $2 AND cache_key = $3",
   "describe": {
     "columns": [
       {
@@ -57,5 +57,5 @@
       null
     ]
   },
-  "hash": "8ff48803e3f80e31ff8f71245ac4f9dcc700fa30f2a7989ae6d8670f817f603c"
+  "hash": "a54e9a46717cd265db2b40b53ff518c9b0d54c96b78e6fdebcfe39b5c3e5a8ec"
 }

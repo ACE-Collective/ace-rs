@@ -85,12 +85,39 @@ pub struct Caller<'a> {
     pub lease_owner: Option<&'a str>,
 }
 
+fn live_hit_or_in_flight(
+    value: Option<Value>,
+    claim_task_id: Option<i64>,
+    expires_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    task: TaskId,
+) -> Option<RootCacheClaim> {
+    if expires_at <= now {
+        return None;
+    }
+    if let Some(value) = value {
+        let remaining = (expires_at - now)
+            .to_std()
+            .unwrap_or_default()
+            .max(MIN_TTL);
+        return Some(RootCacheClaim::Hit(RootCacheHit { value, remaining }));
+    }
+    if claim_task_id != Some(task.0) {
+        let wait = (expires_at - now)
+            .to_std()
+            .unwrap_or_default()
+            .max(MIN_TTL);
+        return Some(RootCacheClaim::InFlight { wait });
+    }
+    None
+}
+
 /// Atomically checks `(caller.root, caller.module, key)` or claims it in flight for `caller.task`
 /// until `claim_ttl` from now (by the database's clock).
 ///
-/// - If a live stored answer exists, returns `RootCacheClaim::Hit` without writing.
+/// - If a live stored answer exists, returns `RootCacheClaim::Hit` without writing or locking.
 /// - If another task holds a live in-flight claim, returns `RootCacheClaim::InFlight` without
-///   writing.
+///   writing or locking.
 /// - If no row exists, the existing row has expired, or `caller.task` already owns the in-flight
 ///   claim, writes or refreshes the in-flight claim for `caller.task` and returns
 ///   `RootCacheClaim::Claimed`.
@@ -108,117 +135,132 @@ pub async fn claim(
         lease_owner,
     } = caller;
     let claim_ttl_secs = claim_ttl.as_secs_f64();
-    let outcome = db
-        .transaction(Isolation::ReadCommitted, |tx| {
-            Box::pin(async move {
-                let root_exists = sqlx::query_scalar!(
-                    "SELECT 1 FROM analysis.roots WHERE id = $1 FOR KEY SHARE",
-                    root,
-                )
-                .fetch_optional(tx.conn())
-                .await?
-                .is_some();
-                if !root_exists {
-                    return Err(RootCacheError::NoRoot(root));
-                }
 
-                // Re-check lease ownership under the root lock so a task end or lease reap that
-                // committed before `FOR KEY SHARE` cannot be followed by an orphaned in-flight row.
-                if let Some(owner) = lease_owner {
-                    let lease_live = sqlx::query_scalar!(
-                        "SELECT 1 FROM queue.tasks
-                         WHERE id = $1 AND state = 'running' AND lease_owner = $2
-                           AND lease_expires_at > now()",
-                        task.0,
-                        owner,
+    // Fast path: serve live hits and sibling in-flight checks with one non-locking read so
+    // high-fan-out siblings do not serialize behind FOR UPDATE or FOR KEY SHARE locks.
+    let fast_path = sqlx::query!(
+        r#"SELECT value, claim_task_id, expires_at, now() AS "now!"
+           FROM queue.root_cache
+           WHERE root_id = $1 AND module = $2 AND cache_key = $3"#,
+        root,
+        module,
+        key,
+    )
+    .fetch_optional(db.pool())
+    .await?
+    .and_then(|row| {
+        live_hit_or_in_flight(row.value, row.claim_task_id, row.expires_at, row.now, task)
+    });
+
+    let outcome = match fast_path {
+        Some(outcome) => outcome,
+        None => {
+            db.transaction(Isolation::ReadCommitted, |tx| {
+                Box::pin(async move {
+                    let root_exists = sqlx::query_scalar!(
+                        "SELECT 1 FROM analysis.roots WHERE id = $1 FOR KEY SHARE",
+                        root,
                     )
                     .fetch_optional(tx.conn())
                     .await?
                     .is_some();
-                    if !lease_live {
-                        return Err(RootCacheError::LeaseLost(task));
+                    if !root_exists {
+                        return Err(RootCacheError::NoRoot(root));
                     }
-                }
 
-                for _ in 0..CLAIM_RETRIES {
-                    let inserted = sqlx::query_scalar!(
-                        r#"INSERT INTO queue.root_cache
-                               (root_id, module, cache_key, value, claim_task_id, expires_at, updated_at)
-                           VALUES ($1, $2, $3, NULL, $4, now() + make_interval(secs => $5), now())
-                           ON CONFLICT (root_id, module, cache_key) DO NOTHING
-                           RETURNING true"#,
-                        root,
-                        module,
-                        key,
-                        task.0,
-                        claim_ttl_secs,
-                    )
-                    // Bounded single-key retry if a concurrent delete races between INSERT and SELECT.
-                    .fetch_optional(tx.conn())
-                    .await?;
-                    if inserted.is_some() {
+                    // Re-check lease ownership under the root lock so a task end or lease reap
+                    // that committed before `FOR KEY SHARE` cannot be followed by an orphaned
+                    // in-flight row.
+                    if let Some(owner) = lease_owner {
+                        let lease_live = sqlx::query_scalar!(
+                            "SELECT 1 FROM queue.tasks
+                             WHERE id = $1 AND state = 'running' AND lease_owner = $2
+                               AND lease_expires_at > now()",
+                            task.0,
+                            owner,
+                        )
+                        .fetch_optional(tx.conn())
+                        .await?
+                        .is_some();
+                        if !lease_live {
+                            return Err(RootCacheError::LeaseLost(task));
+                        }
+                    }
+
+                    for _ in 0..CLAIM_RETRIES {
+                        let inserted = sqlx::query_scalar!(
+                            r#"INSERT INTO queue.root_cache
+                                   (root_id, module, cache_key, value, claim_task_id, expires_at, updated_at)
+                               VALUES ($1, $2, $3, NULL, $4, now() + make_interval(secs => $5), now())
+                               ON CONFLICT (root_id, module, cache_key) DO NOTHING
+                               RETURNING true"#,
+                            root,
+                            module,
+                            key,
+                            task.0,
+                            claim_ttl_secs,
+                        )
+                        // Bounded single-key retry if a concurrent delete races between INSERT and SELECT.
+                        .fetch_optional(tx.conn())
+                        .await?;
+                        if inserted.is_some() {
+                            return Ok(RootCacheClaim::Claimed);
+                        }
+
+                        // The wait for the row's lock is bounded by the connection's statement timeout.
+                        let existing = sqlx::query!(
+                            r#"SELECT value, claim_task_id, expires_at, now() AS "now!"
+                               FROM queue.root_cache
+                               WHERE root_id = $1 AND module = $2 AND cache_key = $3
+                               FOR UPDATE"#,
+                            root,
+                            module,
+                            key,
+                        )
+                        // Bounded single-key retry if a concurrent delete races between INSERT and SELECT.
+                        .fetch_optional(tx.conn())
+                        .await?;
+                        let Some(row) = existing else {
+                            // A concurrent release or reaper deleted the row between INSERT and SELECT.
+                            continue;
+                        };
+
+                        if let Some(outcome) = live_hit_or_in_flight(
+                            row.value,
+                            row.claim_task_id,
+                            row.expires_at,
+                            row.now,
+                            task,
+                        ) {
+                            return Ok(outcome);
+                        }
+
+                        // Expired stored answer, expired claim, or the same task refreshing its claim.
+                        sqlx::query!(
+                            "UPDATE queue.root_cache
+                             SET value = NULL,
+                                 claim_task_id = $4,
+                                 expires_at = now() + make_interval(secs => $5),
+                                 updated_at = now()
+                             WHERE root_id = $1 AND module = $2 AND cache_key = $3",
+                            root,
+                            module,
+                            key,
+                            task.0,
+                            claim_ttl_secs,
+                        )
+                        // Executes at most once on the loop's final iteration before returning Claimed.
+                        .execute(tx.conn())
+                        .await?;
                         return Ok(RootCacheClaim::Claimed);
                     }
 
-                    // The wait for the row's lock is bounded by the connection's statement timeout.
-                    let existing = sqlx::query!(
-                        r#"SELECT value, claim_task_id, expires_at, now() AS "now!"
-                           FROM queue.root_cache
-                           WHERE root_id = $1 AND module = $2 AND cache_key = $3
-                           FOR UPDATE"#,
-                        root,
-                        module,
-                        key,
-                    )
-                    // Bounded single-key retry if a concurrent delete races between INSERT and SELECT.
-                    .fetch_optional(tx.conn())
-                    .await?;
-                    let Some(row) = existing else {
-                        // A concurrent release or reaper deleted the row between INSERT and SELECT.
-                        continue;
-                    };
-
-                    if row.expires_at > row.now {
-                        if let Some(value) = row.value {
-                            let remaining = (row.expires_at - row.now)
-                                .to_std()
-                                .unwrap_or_default()
-                                .max(MIN_TTL);
-                            return Ok(RootCacheClaim::Hit(RootCacheHit { value, remaining }));
-                        }
-                        if row.claim_task_id != Some(task.0) {
-                            let wait = (row.expires_at - row.now)
-                                .to_std()
-                                .unwrap_or_default()
-                                .max(MIN_TTL);
-                            return Ok(RootCacheClaim::InFlight { wait });
-                        }
-                    }
-
-                    // Expired stored answer, expired claim, or the same task refreshing its claim.
-                    sqlx::query!(
-                        "UPDATE queue.root_cache
-                         SET value = NULL,
-                             claim_task_id = $4,
-                             expires_at = now() + make_interval(secs => $5),
-                             updated_at = now()
-                         WHERE root_id = $1 AND module = $2 AND cache_key = $3",
-                        root,
-                        module,
-                        key,
-                        task.0,
-                        claim_ttl_secs,
-                    )
-                    // Executes at most once on the loop's final iteration before returning Claimed.
-                    .execute(tx.conn())
-                    .await?;
-                    return Ok(RootCacheClaim::Claimed);
-                }
-
-                Err(RootCacheError::Contended)
+                    Err(RootCacheError::Contended)
+                })
             })
-        })
-        .await?;
+            .await?
+        }
+    };
 
     match &outcome {
         RootCacheClaim::Claimed => tracing::debug!(
