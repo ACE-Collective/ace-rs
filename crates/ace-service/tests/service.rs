@@ -21957,6 +21957,14 @@ async fn cache_validation_audit_payloads_long_urls_and_failure_logging() {
     .await
     .expect("create trigger");
 
+    // R2-7: prime the in-memory summary cache before the mid-batch failure so we verify the
+    // committed first batch invalidates the cached count even when the second batch fails.
+    let summary_before_failure = service
+        .cache_summary(&user(reader))
+        .await
+        .expect("summary before failure");
+    assert_eq!(summary_before_failure.total_active_entries, 1005);
+
     let err_capture = LogCapture::this_thread();
     let err = service
         .invalidate_cache(
@@ -21979,6 +21987,14 @@ async fn cache_validation_audit_payloads_long_urls_and_failure_logging() {
                 && line.contains("invalidated=1000")
         }),
         "expected structured ERROR log on mid-batch failure, got: {err_logs}"
+    );
+    let summary_after_failure = service
+        .cache_summary(&user(reader))
+        .await
+        .expect("summary after failure");
+    assert_eq!(
+        summary_after_failure.total_active_entries,
+        summary_before_failure.total_active_entries - 1000
     );
 }
 
@@ -22025,7 +22041,7 @@ async fn cache_summary_caches_and_module_active_stats_checks_permission() {
         }
     };
 
-    let id1 = keep(0x91, "rdap_analyzer", "one.example").await;
+    let _id1 = keep(0x91, "rdap_analyzer", "one.example").await;
     let first = service.cache_summary(&user(reader)).await.expect("first");
     assert_eq!(first.total_active_entries, 1);
 
@@ -22061,17 +22077,148 @@ async fn cache_summary_caches_and_module_active_stats_checks_permission() {
     assert_eq!(mod_stats.active_entries, 2);
     assert!(mod_stats.active_bytes > 0);
 
-    // Invalidation clears the in-memory summary cache so the next read sees fresh counts (1 left).
+    // Invalidation clears the in-memory summary cache so the next read sees fresh counts (0 left,
+    // distinguishing a real refresh from the stale cached 1; R2-7).
     let inv = service
-        .invalidate_cache(&user(writer), &CacheInvalidation::Entry { id: id1 })
+        .invalidate_cache(
+            &user(writer),
+            &CacheInvalidation::Module {
+                module: "rdap_analyzer".to_owned(),
+            },
+        )
         .await
         .expect("invalidate");
-    assert_eq!(inv.invalidated, 1);
+    assert_eq!(inv.invalidated, 2);
     let refreshed = service
         .cache_summary(&user(reader))
         .await
         .expect("refreshed");
-    assert_eq!(refreshed.total_active_entries, 1);
+    assert_eq!(refreshed.total_active_entries, 0);
+}
+
+/// R2-4 & R2-9: Postgres query cancellation (57014) maps `cache_summary` and
+/// `cache_module_active_stats` to `ServiceError::Unavailable` with structured `WARN` logs naming
+/// `actor` (and `module` for per-module stats), and maps `cache_entries` to
+/// `ServiceError::InvalidRequest`.
+#[tokio::test]
+async fn cache_reads_map_query_cancellation_to_unavailable_or_invalid_request_and_log_warn() {
+    use ace_service::CacheEntriesQuery;
+
+    async fn cancel_blocked_cache_query(pool: &sqlx::PgPool, lock_pid: i32) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let pid: Option<i32> = sqlx::query_scalar(
+                "SELECT pid FROM pg_stat_activity
+                 WHERE datname = current_database()
+                   AND pid <> pg_backend_pid()
+                   AND pid <> $1
+                   AND wait_event_type = 'Lock'
+                   AND query LIKE '%cache.results%'
+                 LIMIT 1",
+            )
+            .bind(lock_pid)
+            .fetch_optional(pool)
+            .await
+            .expect("query pg_stat_activity");
+            if let Some(pid) = pid {
+                let cancelled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
+                    .bind(pid)
+                    .fetch_one(pool)
+                    .await
+                    .expect("pg_cancel_backend");
+                assert!(cancelled, "pg_cancel_backend({pid}) returned false");
+                return;
+            }
+            // hang guard: the concurrent query blocks on the table lock immediately; this only
+            // stops a missing query from hanging the test
+            assert!(
+                std::time::Instant::now() < deadline,
+                "blocked cache.results query never appeared in pg_stat_activity"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let service = service(db);
+    let reader = UserId(Uuid::from_u128(0x7E29));
+    grant(db, &Holder::User(reader), "cache", "read", Effect::Allow).await;
+    let actor = user(reader);
+
+    let mut lock_tx = db.begin().await.expect("begin lock tx");
+    let lock_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(lock_tx.conn())
+        .await
+        .expect("lock pid");
+    sqlx::query("LOCK TABLE cache.results IN ACCESS EXCLUSIVE MODE")
+        .execute(lock_tx.conn())
+        .await
+        .expect("lock cache.results");
+
+    let summary_logs = LogCapture::this_thread();
+    let (summary_res, ()) = tokio::join!(
+        service.cache_summary(&actor),
+        cancel_blocked_cache_query(db.pool(), lock_pid),
+    );
+    match summary_res {
+        Err(ServiceError::Unavailable(msg)) => {
+            assert!(msg.contains("analysis cache summary"), "{msg}");
+        }
+        other => panic!("expected ServiceError::Unavailable for cache_summary, got {other:?}"),
+    }
+    let summary_log_text = summary_logs.text();
+    assert!(
+        summary_log_text.lines().any(|line| {
+            line.contains("WARN")
+                && line.contains("reading the analysis cache summary timed out after")
+                && line.contains(&format!("actor={actor}"))
+        }),
+        "expected WARN log with actor for cache_summary timeout, got:\n{summary_log_text}"
+    );
+
+    let mod_logs = LogCapture::this_thread();
+    let (mod_res, ()) = tokio::join!(
+        service.cache_module_active_stats(&actor, "rdap_analyzer"),
+        cancel_blocked_cache_query(db.pool(), lock_pid),
+    );
+    match mod_res {
+        Err(ServiceError::Unavailable(msg)) => {
+            assert!(
+                msg.contains("active analysis cache stats") && msg.contains("rdap_analyzer"),
+                "{msg}"
+            );
+        }
+        other => {
+            panic!(
+                "expected ServiceError::Unavailable for cache_module_active_stats, got {other:?}"
+            )
+        }
+    }
+    let mod_log_text = mod_logs.text();
+    assert!(
+        mod_log_text.lines().any(|line| {
+            line.contains("WARN")
+                && line.contains("reading active analysis cache stats timed out after")
+                && line.contains(&format!("actor={actor}"))
+                && line.contains("module=\"rdap_analyzer\"")
+        }),
+        "expected WARN log with actor and module for cache_module_active_stats timeout, got:\n{mod_log_text}"
+    );
+
+    let entries_query = CacheEntriesQuery::default();
+    let (entries_res, ()) = tokio::join!(
+        service.cache_entries(&actor, &entries_query),
+        cancel_blocked_cache_query(db.pool(), lock_pid),
+    );
+    match entries_res {
+        Err(ServiceError::InvalidRequest(msg)) => {
+            assert!(msg.contains("narrow its filters"), "{msg}");
+        }
+        other => panic!("expected ServiceError::InvalidRequest for cache_entries, got {other:?}"),
+    }
+
+    drop(lock_tx);
 }
 
 /// R1-9: `alert_result_cache_target` fetches one result's `(module, observable_type, observable_value)`

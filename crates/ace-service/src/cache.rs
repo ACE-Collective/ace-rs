@@ -368,14 +368,29 @@ fn decode_cursor(raw: &str) -> Result<EntryCursor, ServiceError> {
     Ok(EntryCursor { created_at, id })
 }
 
-fn summary_timed_out(error: DbError) -> ServiceError {
+fn summary_timed_out(error: DbError, actor: &Actor, module: Option<&str>) -> ServiceError {
     match error {
-        DbError::Sqlx(ref sqlx_err) if cancelled(sqlx_err) => {
-            tracing::warn!("reading the analysis cache summary timed out after {LIST_TIMEOUT}");
-            ServiceError::Unavailable(format!(
-                "reading the analysis cache summary took longer than {LIST_TIMEOUT}: try again later"
-            ))
-        }
+        DbError::Sqlx(ref sqlx_err) if cancelled(sqlx_err) => match module {
+            Some(module) => {
+                tracing::warn!(
+                    %actor,
+                    module,
+                    "reading active analysis cache stats timed out after {LIST_TIMEOUT}"
+                );
+                ServiceError::Unavailable(format!(
+                    "reading active analysis cache stats for {module} took longer than {LIST_TIMEOUT}: try again later"
+                ))
+            }
+            None => {
+                tracing::warn!(
+                    %actor,
+                    "reading the analysis cache summary timed out after {LIST_TIMEOUT}"
+                );
+                ServiceError::Unavailable(format!(
+                    "reading the analysis cache summary took longer than {LIST_TIMEOUT}: try again later"
+                ))
+            }
+        },
         other => other.into(),
     }
 }
@@ -397,7 +412,9 @@ impl Service {
             .read(actor, "cache_summary", &CACHE_READ, &|tx| {
                 Box::pin(async move {
                     sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
-                    let rows = cache::summary(tx.conn()).await.map_err(summary_timed_out)?;
+                    let rows = cache::summary(tx.conn())
+                        .await
+                        .map_err(|error| summary_timed_out(error, actor, None))?;
                     let mut total_active_entries = 0i64;
                     let mut total_active_bytes = 0i64;
                     let mut total_hits = 0i64;
@@ -457,7 +474,7 @@ impl Service {
                     sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
                     let stats = cache::module_active_stats(tx.conn(), module)
                         .await
-                        .map_err(summary_timed_out)?;
+                        .map_err(|error| summary_timed_out(error, actor, Some(module)))?;
                     Ok(CacheModuleActiveStats {
                         active_entries: stats.active_entries,
                         active_bytes: stats.active_bytes,
