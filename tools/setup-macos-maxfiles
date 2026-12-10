@@ -1,0 +1,111 @@
+#!/bin/sh
+# Raise macOS's system-wide file descriptor limit (kern.maxfiles and kern.maxfilesperproc)
+# and persist it across reboots with /Library/LaunchDaemons/limit.maxfiles.plist.
+#
+# Docker Desktop / OrbStack virtiofs opens host file descriptors for bind-mounted workspace
+# files. macOS's default kern.maxfiles (65535) is low enough that concurrent Cargo builds or
+# nextest runs hit ENFILE ("Too many open files in system").
+#
+# Usage:
+#   tools/setup-macos-maxfiles [--limit N] [--check] [--no-persist]
+
+set -eu
+
+LIMIT=524288
+CHECK_ONLY=0
+PERSIST=1
+PLIST="/Library/LaunchDaemons/limit.maxfiles.plist"
+LABEL="limit.maxfiles"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --limit)
+            [ $# -ge 2 ] || { echo "missing value for --limit" >&2; exit 2; }
+            LIMIT="$2"
+            shift 2
+            ;;
+        --check)
+            CHECK_ONLY=1
+            shift
+            ;;
+        --no-persist)
+            PERSIST=0
+            shift
+            ;;
+        -h|--help)
+            sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *)
+            echo "unknown option: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+case "$LIMIT" in
+    ''|*[!0-9]*)
+        echo "--limit must be a positive integer, got: $LIMIT" >&2
+        exit 2
+        ;;
+esac
+
+if [ "$(uname -s)" != "Darwin" ]; then
+    echo "Not macOS ($(uname -s)): host maxfiles setup is not needed."
+    exit 0
+fi
+
+cur_max=$(sysctl -n kern.maxfiles)
+cur_perproc=$(sysctl -n kern.maxfilesperproc)
+cur_open=$(sysctl -n kern.num_files)
+
+if [ "$CHECK_ONLY" -eq 1 ]; then
+    echo "kern.maxfiles=$cur_max kern.maxfilesperproc=$cur_perproc kern.num_files=$cur_open"
+    launchctl limit maxfiles
+    if [ -f "$PLIST" ]; then
+        echo "plist: $PLIST (present)"
+    else
+        echo "plist: $PLIST (missing)"
+    fi
+    if [ "$cur_max" -ge "$LIMIT" ] && [ "$cur_perproc" -ge "$LIMIT" ] && [ -f "$PLIST" ]; then
+        exit 0
+    fi
+    exit 1
+fi
+
+echo "Raising macOS file descriptor limits to $LIMIT (currently $cur_open/$cur_max open)..."
+sudo sysctl -w "kern.maxfiles=$LIMIT" "kern.maxfilesperproc=$LIMIT"
+sudo launchctl limit maxfiles "$LIMIT" "$LIMIT"
+
+if [ "$PERSIST" -eq 1 ]; then
+    tmp=$(mktemp)
+    trap 'rm -f "$tmp"' EXIT
+    cat >"$tmp" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/bin/sh</string>
+      <string>-c</string>
+      <string>/usr/sbin/sysctl -w kern.maxfiles=$LIMIT kern.maxfilesperproc=$LIMIT &amp;&amp; /bin/launchctl limit maxfiles $LIMIT $LIMIT</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+  </dict>
+</plist>
+EOF
+    plutil -lint "$tmp" >/dev/null
+    sudo install -o root -g wheel -m 0644 "$tmp" "$PLIST"
+    sudo launchctl bootout "system/$LABEL" 2>/dev/null || true
+    sudo launchctl bootstrap system "$PLIST"
+    sudo launchctl enable "system/$LABEL"
+    echo "Installed and enabled $PLIST."
+fi
+
+sysctl kern.maxfiles kern.maxfilesperproc kern.num_files
+launchctl limit maxfiles

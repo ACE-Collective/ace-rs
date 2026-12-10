@@ -1700,8 +1700,7 @@ def evaluate_host_fds(maxfiles: int, num_files: int) -> dict:
     """Judge macOS host file-descriptor headroom for concurrent Docker bind-mount builds."""
     free = maxfiles - num_files
     detail = f"{num_files}/{maxfiles} open ({free} free)"
-    fix = ("sudo sysctl -w kern.maxfiles=524288 kern.maxfilesperproc=524288 "
-           "(persist with /Library/LaunchDaemons/limit.maxfiles.plist)")
+    fix = "make host-setup (or tools/setup-macos-maxfiles)"
     if free < HOST_FD_MIN_FREE:
         return {"ok": False, "detail": f"{detail}; below {HOST_FD_MIN_FREE} free-FD floor (risk of ENFILE)", "fix": fix}
     if maxfiles < HOST_FD_RECOMMENDED_MAX:

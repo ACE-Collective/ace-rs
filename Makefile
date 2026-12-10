@@ -22,8 +22,9 @@
 #   make stack      build and start the whole stack, with the GUI at http://127.0.0.1:7443, and on a
 #                   new database make a dev login, analyst / analystanalyst
 #
-# The others: make check (the checks without the tests), make e2e, make up, make down, and make
-# hooks, which turns on the repository's git hooks for this clone.
+# The others: make check (the checks without the tests), make e2e, make up, make down, make
+# hooks (turns on the repository's git hooks for this clone), and make host-setup (raises macOS's
+# file descriptor limit and persists it across reboots so concurrent Docker builds do not hit ENFILE).
 #
 # Cargo never deletes a build it no longer needs, and each change to a dependency or to a crate
 # many depend on leaves a full set of test programs behind, about 15 GB a set. So build and check
@@ -38,8 +39,8 @@ TARGET_CAP_GB ?= 20
 DEV     := $(COMPOSE) exec -T dev
 DEV_CI  := $(COMPOSE) exec -T -e CI=true dev
 
-.PHONY: help build images up down stack check test quick e2e test-all coverage hooks target-cap \
-	prebuilt
+.PHONY: help build images up down stack check test quick e2e test-all coverage hooks host-setup \
+	target-cap prebuilt
 
 help:
 	@sed -n '1,32p' Makefile | sed 's/^# \{0,1\}//'
@@ -147,3 +148,6 @@ coverage: up
 
 hooks:
 	git config core.hooksPath tools/git-hooks
+
+host-setup:
+	tools/setup-macos-maxfiles

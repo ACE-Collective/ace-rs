@@ -385,6 +385,7 @@ class BuildLockAndHostFdTests(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertIn("warning", res)
         self.assertIn("kern.maxfiles", res["warning"])
+        self.assertIn("make host-setup", res["warning"])
 
     def test_host_fd_check_clean_when_raised(self) -> None:
         res = factory.evaluate_host_fds(maxfiles=524288, num_files=30000)

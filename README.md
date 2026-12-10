@@ -51,6 +51,22 @@ The site's config is a small YAML overlay, [docker/site/overlay.yaml](docker/sit
 Set `ACE_RS_SITE` to use another directory. Set `ACE_RS_SIGNATURES` to a signatures checkout to
 build YARA rulesets from it.
 
+### macOS file descriptor limit
+
+macOS defaults `kern.maxfiles` to `65535`. Because Docker's virtiofs file server opens host file
+descriptors for bind-mounted workspace files, concurrent Cargo builds or `nextest` runs can
+exhaust that ceiling and fail with `Too many open files in system` (`ENFILE`).
+
+Run this once on a macOS host to raise `kern.maxfiles` and `kern.maxfilesperproc` to `524288`
+immediately and persist the setting across reboots in `/Library/LaunchDaemons/limit.maxfiles.plist`
+(prompts for `sudo`):
+
+```bash
+make host-setup
+```
+
+Run `tools/setup-macos-maxfiles --check` to inspect the current limit without making changes.
+
 ### Running a hunt by hand
 
 `ace hunt execute TYPE:NAME` runs one hunt of the signatures checkout once, as ace3's does, with
