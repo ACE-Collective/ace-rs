@@ -7,8 +7,8 @@ use ace_mod_rdap::RdapAnalyzer;
 use ace_results::ObservableKind;
 use ace_sdk::{ModuleError, Outcome};
 use ace_testkit::reference::dumps_dir;
-use ace_testkit::replay::HttpReplay;
-use ace_testkit::{Harness, HarnessError};
+use ace_testkit::replay::{Answer, HttpReplay, Recording};
+use ace_testkit::{Harness, HarnessError, LogCapture};
 use serde_json::json;
 
 async fn replay() -> HttpReplay {
@@ -156,5 +156,126 @@ async fn an_unreachable_registry_fails_the_task_as_unavailable() {
     assert!(
         matches!(err, HarnessError::Module(ModuleError::Unavailable(_))),
         "{err}"
+    );
+}
+
+const RELATED_URL: &str = "https://rdap.registrar.example/domain/example.com";
+
+/// `fqdn_example.com.http` with a `related` link on the registry answer. When `related_answer` is
+/// `Some`, the link is rewritten to the replay and answered with it; when `None`, the link is left
+/// untouched (for an unreachable loopback address).
+async fn replay_with_related(related_href: &str, related_answer: Option<Answer>) -> HttpReplay {
+    let rewrite: &[&str] = if related_answer.is_some() {
+        &["https://data.iana.org/", "https://rdap.verisign.com/"]
+    } else {
+        &["https://data.iana.org/"]
+    };
+    let mut recording = Recording::load(&dumps_dir().join("rdap_analyzer/fqdn_example.com.http"))
+        .expect("the recording loads")
+        .rewriting(rewrite);
+    let registry_url = "https://rdap.verisign.com/com/v1/domain/example.com";
+    let mut body: serde_json::Value = serde_json::from_slice(
+        &recording
+            .recorded("GET", registry_url)
+            .expect("the registry answer is recorded")
+            .body,
+    )
+    .expect("registry JSON");
+    body["links"]
+        .as_array_mut()
+        .expect("links array")
+        .push(json!({
+            "rel": "related",
+            "href": related_href,
+            "type": "application/rdap+json",
+        }));
+    recording = recording.answer(
+        "GET",
+        registry_url,
+        Answer::new(200, serde_json::to_vec(&body).expect("JSON"))
+            .content_type("application/rdap+json"),
+    );
+    if let Some(answer) = related_answer {
+        recording = recording.answer("GET", related_href, answer);
+    }
+    HttpReplay::serve(recording).await.expect("serves")
+}
+
+/// Runs `example.com` against a registry answer whose `related` link fails, asserts the lookup
+/// still returns the registry's result, and returns `(warn_line, expected_related_url)`.
+async fn run_related_failure(
+    related_href: &str,
+    related_answer: Option<Answer>,
+) -> (String, String) {
+    let expect_replay = related_answer.is_some();
+    let replay = replay_with_related(related_href, related_answer).await;
+    let harness = harness(&replay);
+    let logs = LogCapture::this_thread();
+    let outcome = harness
+        .run_lookup(harness.observable(ObservableKind::Fqdn, "example.com"))
+        .await
+        .expect("runs");
+    let Outcome::Done(result) = outcome else {
+        panic!("expected a result: {outcome:?}");
+    };
+    assert_eq!(result.error, None);
+    assert_eq!(result.details.lookup_protocol.as_deref(), Some("rdap"));
+    assert_eq!(result.details.domain_name.as_deref(), Some("EXAMPLE.COM"));
+    assert!(replay.unmatched().is_empty(), "{:?}", replay.unmatched());
+    if expect_replay {
+        assert!(
+            replay.requested().iter().any(|u| u == related_href),
+            "{:?}",
+            replay.requested()
+        );
+    }
+
+    let expected_related = if expect_replay {
+        replay.local_url(related_href)
+    } else {
+        related_href.to_owned()
+    };
+    let text = logs.text();
+    let warn = text
+        .lines()
+        .find(|line| line.contains("WARN") && line.contains("related RDAP query"))
+        .unwrap_or_else(|| panic!("expected a WARN log for the related query: {text}"))
+        .to_owned();
+    (warn, expected_related)
+}
+
+#[tokio::test]
+async fn a_related_404_keeps_the_registry_result_and_logs_domain_url_and_status() {
+    let (warn, related) =
+        run_related_failure(RELATED_URL, Some(Answer::new(404, "not found"))).await;
+    assert!(warn.contains("domain=example.com"), "{warn}");
+    assert!(warn.contains(&format!("related={related}")), "{warn}");
+    assert!(warn.contains("status=\"not_found\""), "{warn}");
+}
+
+#[tokio::test]
+async fn a_related_http_error_keeps_the_registry_result_and_logs_domain_url_and_error() {
+    let (warn, related) =
+        run_related_failure(RELATED_URL, Some(Answer::new(500, "internal error"))).await;
+    assert!(warn.contains("domain=example.com"), "{warn}");
+    assert!(warn.contains(&format!("related={related}")), "{warn}");
+    assert!(
+        warn.contains("error=") && warn.contains("500 error"),
+        "{warn}"
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_related_server_keeps_the_registry_result_and_logs_domain_url_and_error() {
+    // nothing listens on port 9 of the loopback address
+    let unreachable = "http://127.0.0.1:9/domain/example.com";
+    let (warn, related) = run_related_failure(unreachable, None).await;
+    assert!(warn.contains("domain=example.com"), "{warn}");
+    assert!(warn.contains(&format!("related={related}")), "{warn}");
+    assert!(
+        warn.contains("error=peer unavailable:")
+            && warn.contains("127.0.0.1:9")
+            && warn.contains("error sending request"),
+        "{warn}"
     );
 }
