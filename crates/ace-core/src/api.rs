@@ -505,8 +505,14 @@ impl Api {
                 )),
             )
             .route("/api/worker/v1/tasks/{id}/release", post(release))
-            .route("/api/worker/v1/tasks/{id}/reads/{read}", post(read))
-            .route("/api/admin/v1/tasks/{id}/reads/{read}", post(replay_read))
+            .route(
+                "/api/worker/v1/tasks/{id}/reads/{read}",
+                post(read).layer(axum::extract::DefaultBodyLimit::max(MAX_ACTION_END_BYTES)),
+            )
+            .route(
+                "/api/admin/v1/tasks/{id}/reads/{read}",
+                post(replay_read).layer(axum::extract::DefaultBodyLimit::max(MAX_ACTION_END_BYTES)),
+            )
             .route(paths::COMMAND_LEASE, post(lease_command))
             .route("/api/worker/v1/commands/{id}/claim", post(claim_command))
             .route(
@@ -2948,7 +2954,7 @@ fn text_without_nul(text: &str) -> String {
     text.replace('\0', "\u{fffd}")
 }
 
-fn without_nul(value: Value) -> Value {
+pub(crate) fn without_nul(value: Value) -> Value {
     match value {
         Value::String(text) if text.contains('\0') => Value::String(text_without_nul(&text)),
         Value::Array(items) => Value::Array(items.into_iter().map(without_nul).collect()),
@@ -3060,7 +3066,8 @@ async fn read(
             .await?
             .filter(|task| task.lease_expires_at > Utc::now())
             .ok_or(Failure::LeaseLost(TaskId(id)))?;
-        api.answer_read(&task, &read, request, worker.name()).await
+        api.answer_read(&task, &read, request, worker.name(), false)
+            .await
     }
     .instrument(span)
     .await
@@ -3078,18 +3085,20 @@ async fn replay_read(
     let task = crate::queue::find(&api.inner.db, TaskId(id))
         .await?
         .ok_or_else(|| Failure::NotFound(format!("no task {id}")))?;
-    api.answer_read(&task, &read, request, "replay").await
+    api.answer_read(&task, &read, request, "replay", true).await
 }
 
 impl Api {
     /// Answers a read once the caller may make it for `task`: the task's module declares it, or for
-    /// a rate limit's, the limit it names. `worker` is who asked, for the log.
+    /// a rate limit's, the limit it names. `worker` is who asked, for the log, and `replay` is true
+    /// on the admin replay route.
     async fn answer_read(
         &self,
         task: &Task,
         read: &str,
         request: Value,
         worker: &str,
+        replay: bool,
     ) -> Result<Json<Value>, Failure> {
         if [
             ace_sdk::rate_limits::SLOT_READ,
@@ -3136,6 +3145,8 @@ impl Api {
             task,
             read,
             request,
+            worker,
+            replay,
         )
         .await
         .map(Json)

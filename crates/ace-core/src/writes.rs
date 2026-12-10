@@ -449,6 +449,62 @@ async fn svs_candidates(
     Ok(captures.captures)
 }
 
+/// Validates a `remediation-check` request's probe, observable type, context size, and outcome
+/// bounds, shared by the `remediation-check` write (`writes::check`) and immediate read
+/// (`reads::answer`). Returns the catalog's probe name and JSON context object on success, or the
+/// refusal reason (403).
+pub(crate) fn validate_remediation_check(
+    actions: &ActionCatalog,
+    task: &Task,
+    probe: &str,
+    context: Option<serde_json::Map<String, serde_json::Value>>,
+    outcome: Option<&ProbeOutcome>,
+) -> Result<(&'static str, Option<serde_json::Value>), String> {
+    let Some(spec) = actions.get(ActionKind::RemediationCheck, probe) else {
+        return Err(format!(
+            "remediation-check names the probe {probe:?}, which this core hasn't"
+        ));
+    };
+    if spec.observable_type != task.observable.kind.as_str() {
+        return Err(format!(
+            "remediation-check: {} checks a {}, and task {}'s observable is a {}",
+            spec.name,
+            spec.observable_type,
+            task.id,
+            task.observable.kind.as_str()
+        ));
+    }
+    let context = context.map(serde_json::Value::Object);
+    let size = context
+        .as_ref()
+        .map_or(0, |context| context.to_string().len());
+    if size > MAX_CHECK_CONTEXT_BYTES {
+        return Err(format!(
+            "remediation-check's context is {size} bytes, past its bound of \
+             {MAX_CHECK_CONTEXT_BYTES}"
+        ));
+    }
+    if let Some(ProbeOutcome::FoundEvents { events, .. }) = outcome
+        && events.len() > ace_sdk::actions::MAX_EVENTS
+    {
+        return Err(format!(
+            "remediation-check records {} events, past its bound of {}",
+            events.len(),
+            ace_sdk::actions::MAX_EVENTS
+        ));
+    }
+    // refused here, so the module's task fails with the reason, and not later in the end's transaction,
+    // where the core's own check would fail the end as an internal error and lose the task's writes
+    if let Some(ProbeOutcome::RateLimited { seconds, .. }) = outcome
+        && !(seconds.is_finite() && *seconds > 0.0)
+    {
+        return Err(format!(
+            "remediation-check's rate limit pauses {seconds} seconds; a pause is more than 0"
+        ));
+    }
+    Ok((spec.name, context))
+}
+
 /// A `remediation-check` write, once its probe is a remediation check handler of the core's catalog
 /// (so not one the overlay leaves off, PLAN.md decision 28) that acts on the task's observable's
 /// type, its context is within its bound, and its answer records no more events than a pool's try
@@ -458,51 +514,16 @@ fn remediation_check(
     task: &Task,
     request: CheckRequest,
 ) -> Result<Checked, WriteFailure> {
-    let Some(spec) = actions.get(ActionKind::RemediationCheck, &request.probe) else {
-        return Err(WriteFailure::Forbidden(format!(
-            "remediation-check names the probe {:?}, which this core hasn't",
-            request.probe
-        )));
-    };
-    if spec.observable_type != task.observable.kind.as_str() {
-        return Err(WriteFailure::Forbidden(format!(
-            "remediation-check: {} checks a {}, and task {}'s observable is a {}",
-            spec.name,
-            spec.observable_type,
-            task.id,
-            task.observable.kind.as_str()
-        )));
-    }
-    let context = request.context.map(serde_json::Value::Object);
-    let size = context
-        .as_ref()
-        .map_or(0, |context| context.to_string().len());
-    if size > MAX_CHECK_CONTEXT_BYTES {
-        return Err(WriteFailure::Forbidden(format!(
-            "remediation-check's context is {size} bytes, past its bound of \
-             {MAX_CHECK_CONTEXT_BYTES}"
-        )));
-    }
-    if let Some(ProbeOutcome::FoundEvents { events, .. }) = &request.outcome
-        && events.len() > ace_sdk::actions::MAX_EVENTS
-    {
-        return Err(WriteFailure::Forbidden(format!(
-            "remediation-check records {} events, past its bound of {}",
-            events.len(),
-            ace_sdk::actions::MAX_EVENTS
-        )));
-    }
-    // refused here, so the module's task fails with the reason, and not later in the end's transaction,
-    // where the core's own check would fail the end as an internal error and lose the task's writes
-    if let Some(ProbeOutcome::RateLimited { seconds, .. }) = &request.outcome
-        && !(seconds.is_finite() && *seconds > 0.0)
-    {
-        return Err(WriteFailure::Forbidden(format!(
-            "remediation-check's rate limit pauses {seconds} seconds; a pause is more than 0"
-        )));
-    }
+    let (probe, context) = validate_remediation_check(
+        actions,
+        task,
+        &request.probe,
+        request.context,
+        request.outcome.as_ref(),
+    )
+    .map_err(WriteFailure::Forbidden)?;
     Ok(Checked::RemediationCheck {
-        probe: spec.name,
+        probe,
         context,
         outcome: request.outcome,
     })

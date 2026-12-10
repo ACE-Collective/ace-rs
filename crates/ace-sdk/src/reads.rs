@@ -614,6 +614,87 @@ pub struct SandboxSubmissionRow {
     pub completed_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// `remediation-check`: queues or reuses a remediation check of the task's own observable by one of
+/// the core's probes, for the task's root, and optionally records the module's own answer as a try
+/// while the task runs.
+///
+/// Unlike the `remediation-check` write (`crate::writes::RemediationCheck`), which lands at the
+/// task's end without answering, this call runs immediately under `FOR UPDATE` and returns the
+/// check's state so the module knows right away whether its try was recorded, whether a probe pool
+/// holds the check's lease (so the module can delay and retry), or whether the check already ended.
+/// Because it mutates `queue.actions` before the task ends, a task that fails afterward leaves its
+/// update in place, and `ace task replay` skips the mutation and returns the check's current state.
+pub struct RemediationCheck;
+
+impl ReadKind for RemediationCheck {
+    const READ: Read = Read {
+        name: "remediation-check",
+    };
+    type Request = RemediationCheckRequest;
+    type Answer = RemediationCheckAnswer;
+}
+
+fn default_create_if_missing() -> bool {
+    true
+}
+
+/// A `remediation-check` read request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemediationCheckRequest {
+    /// The probe's name, such as `mail_vendor`: a remediation check handler the core's catalog
+    /// has (`crate::actions::ActionSpec`), which acts on the task's observable's type.
+    pub probe: String,
+    /// What the module knows that the probe's later tries need, such as the alert's event time,
+    /// frozen on the check when it is queued (ace3's `context_json`). An existing check keeps its
+    /// own.
+    #[serde(default)]
+    pub context: Option<serde_json::Map<String, Value>>,
+    /// The module's own answer, recorded by the rules of a pool's try (`persist_probe_outcome`).
+    /// None to queue or inspect the check without recording a try.
+    #[serde(default)]
+    pub outcome: Option<crate::actions::ProbeOutcome>,
+    /// Whether to queue a new check when the root has no pending check for this probe and
+    /// observable. Defaults to `true`. Set to `false` on a later retry or late verdict so an
+    /// already-completed check is left alone rather than queuing a second check, or to inspect
+    /// the check's state without creating one.
+    #[serde(default = "default_create_if_missing")]
+    pub create_if_missing: bool,
+}
+
+/// The answer to a `remediation-check` read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemediationCheckAnswer {
+    /// The check's state after the call, or None when `create_if_missing` was false (or during
+    /// `ace task replay`) and the root has no check for this probe and observable.
+    pub check: Option<RemediationCheckState>,
+    /// True when this call queued a new check.
+    pub created: bool,
+    /// True when this call recorded the request's `outcome` on the check. False when `outcome`
+    /// was None, when the check had already completed, when a probe pool holds its lease, when no
+    /// check existed with `create_if_missing` false, or during `ace task replay`.
+    pub recorded: bool,
+}
+
+/// A remediation check as a module sees it after a `remediation-check` read, in ace3's words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemediationCheckState {
+    pub id: i64,
+    /// `NEW` or `COMPLETED`.
+    pub status: String,
+    /// How the check ended (`CONFIRMED`, `NOT_FOUND`, `EXPIRED`, `SUPERSEDED`, `ERROR`, or
+    /// `CANCELLED`); None while it is still pending.
+    pub result: Option<String>,
+    pub result_message: Option<String>,
+    /// The tries counted so far.
+    pub attempts: i32,
+    pub max_attempts: Option<i32>,
+    /// True when a probe pool holds an unexpired lease on the check right now.
+    pub leased: bool,
+}
+
 /// Every read a module can declare, by name.
 pub const ALL: &[Read] = &[
     SnortSignature::READ,
@@ -627,7 +708,50 @@ pub const ALL: &[Read] = &[
     RecordedMessageIds::READ,
     FileCollectionState::READ,
     SandboxSubmissionState::READ,
+    RemediationCheck::READ,
 ];
 
 /// The reads that put a file in the task's root, which a result may add without uploading it.
 pub const FILE_READS: &[Read] = &[ArchivedEmail::READ, FileCollectionState::READ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remediation_check_request_defaults_create_if_missing_to_true() {
+        let req: RemediationCheckRequest =
+            serde_json::from_value(serde_json::json!({"probe": "mail_vendor"})).expect("parses");
+        assert_eq!(req.probe, "mail_vendor");
+        assert!(req.context.is_none());
+        assert!(req.outcome.is_none());
+        assert!(req.create_if_missing);
+
+        let update: RemediationCheckRequest = serde_json::from_value(serde_json::json!({
+            "probe": "mail_vendor",
+            "create_if_missing": false,
+            "outcome": {"outcome": "not_found"},
+        }))
+        .expect("parses");
+        assert!(!update.create_if_missing);
+        assert!(matches!(
+            update.outcome,
+            Some(crate::actions::ProbeOutcome::NotFound { .. })
+        ));
+
+        assert!(
+            serde_json::from_value::<RemediationCheckRequest>(serde_json::json!({
+                "probe": "mail_vendor",
+                "unknown": true,
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn remediation_check_read_is_listed_and_not_a_file_read() {
+        assert!(ALL.contains(&RemediationCheck::READ));
+        assert!(!FILE_READS.contains(&RemediationCheck::READ));
+        assert!(!crate::cache::KEYED_READS.contains(&RemediationCheck::READ));
+    }
+}

@@ -330,6 +330,234 @@ pub async fn record_outcome(
     Ok(true)
 }
 
+/// A remediation check's state as returned to a module after `record_check_try` or `latest_check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckState {
+    pub id: i64,
+    pub status: String,
+    pub result: Option<String>,
+    pub result_message: Option<String>,
+    pub attempts: i32,
+    pub max_attempts: Option<i32>,
+    pub leased: bool,
+}
+
+/// The result of `record_check_try`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckTry {
+    pub check: Option<CheckState>,
+    pub created: bool,
+    pub recorded: bool,
+}
+
+/// Atomically queues or reuses a remediation check for a root and target, locks its row
+/// `FOR UPDATE`, and optionally records the module's own outcome on it, returning the resulting
+/// check state so the caller knows immediately whether its try was recorded or refused.
+///
+/// Locks the root (`FOR KEY SHARE`) before `lock_target`, matching `writes::apply` and
+/// `ask_for_collection` (issue #54) so this transaction cannot deadlock with a task ending in the
+/// same root. When `create_if_missing` is false, no new check is queued if the root has only a
+/// completed check or no check at all.
+pub async fn record_check_try(
+    tx: &mut Tx<'_>,
+    catalog: &ActionCatalog,
+    new: &NewCheck<'_>,
+    outcome: Option<&ProbeOutcome>,
+    create_if_missing: bool,
+) -> Result<CheckTry, ActionError> {
+    let spec = catalog.require(ActionKind::RemediationCheck, new.handler)?;
+    check_target(spec, new.observable_type, new.observable_value)?;
+    // The root before the target, matching `writes::apply` and `ask_for_collection` (issue #54),
+    // so this call cannot deadlock with a task end in the same root.
+    let root_exists = sqlx::query_scalar!(
+        "SELECT id FROM analysis.roots WHERE id = $1 FOR KEY SHARE",
+        new.root,
+    )
+    .fetch_optional(tx.conn())
+    .await?;
+    if root_exists.is_none() {
+        return Err(ActionError::Invalid(format!("no root {}", new.root)));
+    }
+    lock_target(tx, ActionKind::RemediationCheck, spec.name, new).await?;
+    let existing = sqlx::query!(
+        r#"SELECT a.id, a.handler, a.status, a.result, a.result_message,
+                  a.attempts, a.error_streak, a.max_attempts,
+                  (a.lease_owner IS NOT NULL AND a.lease_expires_at > now()) AS "leased!"
+           FROM queue.actions a
+           JOIN queue.action_roots r ON r.action_id = a.id AND r.root_id = $4
+           WHERE a.kind = 'remediation_check' AND a.handler = $1 AND a.observable_type = $2
+             AND a.observable_value = $3
+             AND (NOT $5 OR a.status <> 'COMPLETED')
+           ORDER BY (a.status = 'COMPLETED') ASC, a.id DESC LIMIT 1
+           FOR UPDATE OF a"#,
+        spec.name,
+        new.observable_type,
+        new.observable_value,
+        new.root,
+        create_if_missing,
+    )
+    .fetch_optional(tx.conn())
+    .await?;
+
+    let (id, handler, attempts, error_streak, max_attempts, status, state, created) = match existing
+    {
+        Some(row) => {
+            let state = CheckState {
+                id: row.id,
+                status: row.status.clone(),
+                result: row.result,
+                result_message: row.result_message,
+                attempts: row.attempts,
+                max_attempts: row.max_attempts,
+                leased: row.leased,
+            };
+            (
+                row.id,
+                row.handler,
+                row.attempts,
+                row.error_streak,
+                row.max_attempts,
+                row.status,
+                state,
+                false,
+            )
+        }
+        None if !create_if_missing => {
+            return Ok(CheckTry {
+                check: None,
+                created: false,
+                recorded: false,
+            });
+        }
+        None => {
+            let row = sqlx::query!(
+                "INSERT INTO queue.actions
+                         (kind, handler, observable_type, observable_value, context, max_attempts,
+                          deadline_at)
+                     VALUES ('remediation_check', $1, $2, $3, $4, $5,
+                             now() + make_interval(secs => $6))
+                     RETURNING id, handler, status, result, result_message, attempts, error_streak,
+                               max_attempts",
+                spec.name,
+                new.observable_type,
+                new.observable_value,
+                new.context,
+                limit(spec.retry.max_attempts),
+                spec.retry.deadline_seconds.map(seconds),
+            )
+            .fetch_one(tx.conn())
+            .await?;
+            attach(tx, row.id, new.root).await?;
+            let state = CheckState {
+                id: row.id,
+                status: row.status.clone(),
+                result: row.result,
+                result_message: row.result_message,
+                attempts: row.attempts,
+                max_attempts: row.max_attempts,
+                leased: false,
+            };
+            (
+                row.id,
+                row.handler,
+                row.attempts,
+                row.error_streak,
+                row.max_attempts,
+                row.status,
+                state,
+                true,
+            )
+        }
+    };
+
+    if status == COMPLETED || state.leased {
+        return Ok(CheckTry {
+            check: Some(state),
+            created,
+            recorded: false,
+        });
+    }
+    let Some(outcome) = outcome else {
+        return Ok(CheckTry {
+            check: Some(state),
+            created,
+            recorded: false,
+        });
+    };
+
+    let before = Tries::of(attempts, error_streak, max_attempts);
+    let end = ActionEnd::RemediationCheck {
+        outcome: outcome.clone(),
+    };
+    conclude(
+        tx,
+        catalog,
+        id,
+        ActionKind::RemediationCheck,
+        &handler,
+        before,
+        &end,
+    )
+    .await?;
+    let updated = sqlx::query!(
+        r#"SELECT id, status, result, result_message, attempts, max_attempts,
+                  (lease_owner IS NOT NULL AND lease_expires_at > now()) AS "leased!"
+           FROM queue.actions WHERE id = $1"#,
+        id,
+    )
+    .fetch_one(tx.conn())
+    .await?;
+    Ok(CheckTry {
+        check: Some(CheckState {
+            id: updated.id,
+            status: updated.status,
+            result: updated.result,
+            result_message: updated.result_message,
+            attempts: updated.attempts,
+            max_attempts: updated.max_attempts,
+            leased: updated.leased,
+        }),
+        created,
+        recorded: true,
+    })
+}
+
+/// The root's latest remediation check of a probe and target, preferring an unfinished check over
+/// a completed one. Read-only, used by `ace task replay` so replaying a task mutates nothing in
+/// `queue.actions`.
+pub async fn latest_check(
+    executor: impl sqlx::PgExecutor<'_>,
+    handler: &str,
+    observable_type: &str,
+    observable_value: &str,
+    root: Uuid,
+) -> Result<Option<CheckState>, DbError> {
+    let row = sqlx::query!(
+        r#"SELECT a.id, a.status, a.result, a.result_message, a.attempts, a.max_attempts,
+                  (a.lease_owner IS NOT NULL AND a.lease_expires_at > now()) AS "leased!"
+           FROM queue.actions a
+           JOIN queue.action_roots r ON r.action_id = a.id AND r.root_id = $4
+           WHERE a.kind = 'remediation_check' AND a.handler = $1 AND a.observable_type = $2
+             AND a.observable_value = $3
+           ORDER BY (a.status = 'COMPLETED') ASC, a.id DESC LIMIT 1"#,
+        handler,
+        observable_type,
+        observable_value,
+        root,
+    )
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(|row| CheckState {
+        id: row.id,
+        status: row.status,
+        result: row.result,
+        result_message: row.result_message,
+        attempts: row.attempts,
+        max_attempts: row.max_attempts,
+        leased: row.leased,
+    }))
+}
+
 /// A file collection to ask for.
 #[derive(Debug, Clone)]
 pub struct NewCollection<'a> {
