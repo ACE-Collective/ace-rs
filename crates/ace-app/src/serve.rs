@@ -880,6 +880,7 @@ struct TaskEntry {
     abort: tokio::task::AbortHandle,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum EarlyExit {
     Continue,
     Shutdown { failed: bool },
@@ -1971,9 +1972,18 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn supervisor_warns_on_shutdown_timeout_and_still_drains_longer_timeout_task() {
+        struct DropFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
         let captured = ace_testkit::LogCapture::this_thread();
         let stop = CancellationToken::new();
         let mut supervisor = Supervisor::new();
+        let stuck_dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stuck_dropped_flag = stuck_dropped.clone();
         let slow_finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let slow_flag = slow_finished.clone();
         let slow_stop = stop.clone();
@@ -1984,7 +1994,10 @@ mod tests {
             "stuck worker",
             FailurePolicy::Shutdown,
             Duration::from_secs(5),
-            std::future::pending::<()>(),
+            async move {
+                let _guard = DropFlag(stuck_dropped_flag);
+                std::future::pending::<()>().await;
+            },
         );
         supervisor.spawn_worker(
             "scheduler",
@@ -2010,7 +2023,12 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(6)).await;
         tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
 
+        assert!(
+            stuck_dropped.load(std::sync::atomic::Ordering::SeqCst),
+            "timed-out worker must be aborted and dropped once its 5s timeout elapses"
+        );
         assert!(
             !slow_finished.load(std::sync::atomic::Ordering::SeqCst),
             "scheduler must still be draining after stuck worker's 5s timeout"
@@ -2142,7 +2160,8 @@ mod tests {
         for &(name, _, _) in &specs {
             assert!(
                 logs.lines()
-                    .any(|line| line.contains("WARN") && line.contains(&format!("worker=\"{name}\""))),
+                    .any(|line| line.contains("WARN")
+                        && line.contains(&format!("worker=\"{name}\""))),
                 "expected WARN log for worker {name:?} in:\n{logs}"
             );
         }
@@ -2248,6 +2267,96 @@ mod tests {
         assert!(
             scheduler_line.contains("WARN") && scheduler_line.contains("15s"),
             "expected WARN with 15s timeout for scheduler, got: {scheduler_line}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_handle_early_exit_during_shutdown_race() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let stop = CancellationToken::new();
+        stop.cancel();
+
+        let mut supervisor = Supervisor::new();
+        supervisor.spawn_worker(
+            "web server",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async {},
+        );
+        let res = supervisor
+            .tasks
+            .join_next_with_id()
+            .await
+            .expect("task completed");
+        assert_eq!(
+            supervisor.handle_early_exit(res, &stop),
+            EarlyExit::Shutdown { failed: false }
+        );
+        assert!(
+            captured.text().is_empty(),
+            "expected no log on clean shutdown race exit, got:\n{}",
+            captured.text()
+        );
+
+        captured.clear();
+        let mut supervisor = Supervisor::new();
+        supervisor.spawn_fallible(
+            "lease API server",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "race shutdown error",
+                ))
+            },
+        );
+        let res = supervisor
+            .tasks
+            .join_next_with_id()
+            .await
+            .expect("task completed");
+        assert_eq!(
+            supervisor.handle_early_exit(res, &stop),
+            EarlyExit::Shutdown { failed: true }
+        );
+        let logs = captured.text();
+        assert!(
+            logs.contains("ERROR")
+                && !logs.contains("WARN")
+                && logs.contains("worker=\"lease API server\"")
+                && logs.contains("race shutdown error")
+                && logs.contains("failed during shutdown"),
+            "expected shutdown ERROR for critical task, got:\n{logs}"
+        );
+
+        captured.clear();
+        let mut supervisor = Supervisor::new();
+        supervisor.spawn_worker(
+            "rules file watcher",
+            FailurePolicy::LogOnly,
+            Duration::from_secs(5),
+            async {
+                panic!("watcher race panic");
+            },
+        );
+        let res = supervisor
+            .tasks
+            .join_next_with_id()
+            .await
+            .expect("task completed");
+        assert_eq!(
+            supervisor.handle_early_exit(res, &stop),
+            EarlyExit::Shutdown { failed: false }
+        );
+        let logs = captured.text();
+        assert!(
+            logs.contains("ERROR")
+                && !logs.contains("WARN")
+                && logs.contains("worker=\"rules file watcher\"")
+                && logs.contains("watcher race panic")
+                && logs.contains("failed during shutdown"),
+            "expected shutdown ERROR for non-critical watcher, got:\n{logs}"
         );
     }
 }
