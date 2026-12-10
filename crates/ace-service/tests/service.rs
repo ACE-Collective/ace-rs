@@ -17255,6 +17255,11 @@ async fn remediations_and_collections_list_through_their_screens_filters() {
     // 1b4077d1): the distribution list is shown with why and left out of the counts
     let listed = alert(db).await;
     let mut tx = db.begin().await.expect("begins");
+    sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+        .bind(listed)
+        .execute(tx.conn())
+        .await
+        .expect("alerts listed");
     tree::upsert_observable(
         &mut tx,
         listed,
