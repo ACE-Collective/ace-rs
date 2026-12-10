@@ -16,6 +16,7 @@ mod overlay;
 mod rate_limits;
 mod replay;
 mod result_writes;
+mod root_cache;
 mod secrets;
 mod shutdown;
 mod supervisor;

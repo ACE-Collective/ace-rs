@@ -1146,6 +1146,7 @@ impl Worker {
         .fetch_optional(tx.conn())
         .await?
         .ok_or(QueueError::LeaseLost(task))?;
+        crate::root_cache::release_for_task(tx, task).await?;
         // a task whose root was cancelled while it ran ends here instead
         if row.state == TaskState::Cancelled {
             check_completion(tx, root).await?;
@@ -1256,6 +1257,7 @@ impl Worker {
                     if released == 0 {
                         return Err(QueueError::LeaseLost(task));
                     }
+                    crate::root_cache::release_for_task(tx, task).await?;
                     check_completion(tx, root).await?;
                     Ok(())
                 })
@@ -1322,6 +1324,9 @@ impl Worker {
                     )
                     .fetch_optional(tx.conn())
                     .await?;
+                    if row.is_some() {
+                        crate::root_cache::release_for_task(tx, task).await?;
+                    }
                     // a task whose root was cancelled while it ran ends cancelled, as a delay's does.
                     // Its scans were stopped with the root (`cancel_root`), so unlike `finish_in`
                     // this has none to stop.
@@ -1454,20 +1459,25 @@ impl Worker {
         // the run that ends here is added to the task's runs in this pass (`crate::metrics`): from
         // its claim to now(), this transaction's start, by the database's clock at both ends. A
         // task's end with a result sets the same in its own statement (`finish_storing`): change
-        // them together.
+        // them together. Checking `queue.root_cache` here (after `analysis.roots` is locked
+        // `FOR UPDATE`) sees any claim that committed while waiting for the root lock, without an
+        // extra round trip when the task holds no claims.
         let ended = sqlx::query!(
-            "UPDATE queue.tasks
-             SET state = $3, error = $4, lease_owner = NULL, lease_expires_at = NULL,
-                 updated_at = now(), incomplete = false,
-                 run_seconds = CASE WHEN run_pass = $5 THEN run_seconds ELSE 0 END
-                     + GREATEST(COALESCE(EXTRACT(EPOCH FROM now() - claimed_at)::float8, 0), 0),
-                 runs = CASE WHEN run_pass = $5 THEN runs ELSE 0 END + 1,
-                 analyze_seconds = queue.add_known(
-                     CASE WHEN run_pass = $5 THEN analyze_seconds END, $6),
-                 cpu_seconds = queue.add_known(CASE WHEN run_pass = $5 THEN cpu_seconds END, $7),
-                 run_pass = $5
-             WHERE id = $1 AND lease_owner = $2 AND state = 'running'
-             RETURNING module, declined, observable_id",
+            r#"UPDATE queue.tasks
+               SET state = $3, error = $4, lease_owner = NULL, lease_expires_at = NULL,
+                   updated_at = now(), incomplete = false,
+                   run_seconds = CASE WHEN run_pass = $5 THEN run_seconds ELSE 0 END
+                       + GREATEST(COALESCE(EXTRACT(EPOCH FROM now() - claimed_at)::float8, 0), 0),
+                   runs = CASE WHEN run_pass = $5 THEN runs ELSE 0 END + 1,
+                   analyze_seconds = queue.add_known(
+                       CASE WHEN run_pass = $5 THEN analyze_seconds END, $6),
+                   cpu_seconds = queue.add_known(CASE WHEN run_pass = $5 THEN cpu_seconds END, $7),
+                   run_pass = $5
+               WHERE id = $1 AND lease_owner = $2 AND state = 'running'
+               RETURNING module, declined, observable_id,
+                         EXISTS (SELECT 1 FROM queue.root_cache rc
+                                 WHERE rc.claim_task_id = queue.tasks.id AND rc.value IS NULL)
+                             AS "has_cache_claims!""#,
             task as TaskId,
             self.name,
             state as TaskState,
@@ -1479,6 +1489,9 @@ impl Worker {
         .fetch_optional(tx.conn())
         .await?
         .ok_or(QueueError::LeaseLost(task))?;
+        if ended.has_cache_claims {
+            crate::root_cache::release_for_task(tx, task).await?;
+        }
         let finished = Finished {
             root: locked.root,
             module: ended.module,
@@ -1545,7 +1558,10 @@ impl Worker {
                    RETURNING id, (xmax <> 0) AS replaced
                )
                SELECT e.module AS "module!", e.declined, e.observable_id AS "observable_id!",
-                      s.id AS "result!: crate::tree::ResultId", s.replaced AS "replaced!"
+                      s.id AS "result!: crate::tree::ResultId", s.replaced AS "replaced!",
+                      EXISTS (SELECT 1 FROM queue.root_cache rc
+                              WHERE rc.claim_task_id = $1 AND rc.value IS NULL)
+                          AS "has_cache_claims!"
                FROM ended e, stored s"#,
             task as TaskId,
             self.name,
@@ -1565,6 +1581,9 @@ impl Worker {
         .fetch_optional(tx.conn())
         .await?
         .ok_or(QueueError::LeaseLost(task))?;
+        if row.has_cache_claims {
+            crate::root_cache::release_for_task(tx, task).await?;
+        }
         let finished = Finished {
             root: locked.root,
             module: row.module,
@@ -1912,6 +1931,8 @@ pub async fn reap_expired_leases(
         )
         .fetch_all(tx.conn())
         .await?;
+        let reaped_ids: Vec<TaskId> = rows.iter().map(|row| row.id).collect();
+        crate::root_cache::release_for_tasks(tx, &reaped_ids).await?;
         // a task that fails here never reaches its worker's end (`Worker::finish_in`), which stops a
         // scan it no longer waits for, so the scan would run on to its timeout for nothing. After
         // the tasks, as `cancel_root` takes them: root, tasks, scans. A cancelled one's scans were
@@ -2095,6 +2116,13 @@ pub async fn run_reaper(
         // an action whose pool went away is tried again (PLAN.md 7.9)
         if let Err(e) = crate::actions::reap_actions(&db).await {
             tracing::error!("the reaper failed on actions: {e}");
+        }
+        // expired root-cache claims and answers are pruned in bounded batches (issue #70)
+        if let Err(e) = crate::root_cache::reap_expired(&db).await {
+            tracing::error!(
+                error = &e as &dyn std::error::Error,
+                "the reaper failed on expired root cache entries: {e:#}"
+            );
         }
         tokio::select! {
             () = stop.cancelled() => return,

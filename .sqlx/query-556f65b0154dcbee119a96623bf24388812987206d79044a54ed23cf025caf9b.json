@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH doomed AS (\n                 SELECT root_id, module, cache_key\n                 FROM queue.root_cache\n                 WHERE expires_at <= now()\n                 ORDER BY expires_at\n                 LIMIT $1\n                 FOR UPDATE SKIP LOCKED\n             )\n             DELETE FROM queue.root_cache rc\n             USING doomed d\n             WHERE rc.root_id = d.root_id\n               AND rc.module = d.module\n               AND rc.cache_key = d.cache_key",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "556f65b0154dcbee119a96623bf24388812987206d79044a54ed23cf025caf9b"
+}

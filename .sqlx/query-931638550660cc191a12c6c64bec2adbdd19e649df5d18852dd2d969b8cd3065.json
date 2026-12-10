@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE queue.root_cache\n                             SET value = NULL,\n                                 claim_task_id = $4,\n                                 expires_at = now() + make_interval(secs => $5),\n                                 updated_at = now()\n                             WHERE root_id = $1 AND module = $2 AND cache_key = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "931638550660cc191a12c6c64bec2adbdd19e649df5d18852dd2d969b8cd3065"
+}

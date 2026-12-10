@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM queue.root_cache\n         WHERE claim_task_id = ANY($1) AND value IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "abec9af153a41a0845983a4eca9937abe3983be99e1eea0ae89196dee62f9602"
+}

@@ -3066,7 +3066,7 @@ async fn read(
             .await?
             .filter(|task| task.lease_expires_at > Utc::now())
             .ok_or(Failure::LeaseLost(TaskId(id)))?;
-        api.answer_read(&task, &read, request, worker.name(), false)
+        api.answer_read(&task, &read, request, worker.name(), Some(worker.name()))
             .await
     }
     .instrument(span)
@@ -3085,21 +3085,52 @@ async fn replay_read(
     let task = crate::queue::find(&api.inner.db, TaskId(id))
         .await?
         .ok_or_else(|| Failure::NotFound(format!("no task {id}")))?;
-    api.answer_read(&task, &read, request, "replay", true).await
+    api.answer_read(&task, &read, request, "replay", None).await
 }
 
 impl Api {
     /// Answers a read once the caller may make it for `task`: the task's module declares it, or for
-    /// a rate limit's, the limit it names. `worker` is who asked, for the log, and `replay` is true
-    /// on the admin replay route.
+    /// a rate limit's, the limit it names. `worker` is who asked, for the log; `lease_owner` is
+    /// `Some(worker)` for a live lease-API call and `None` for admin replay.
     async fn answer_read(
         &self,
         task: &Task,
         read: &str,
         request: Value,
         worker: &str,
-        replay: bool,
+        lease_owner: Option<&str>,
     ) -> Result<Json<Value>, Failure> {
+        if [
+            ace_sdk::root_cache::CLAIM_READ,
+            ace_sdk::root_cache::PUT_READ,
+            ace_sdk::root_cache::RELEASE_READ,
+        ]
+        .contains(&read)
+        {
+            let uses_root_cache = self
+                .inner
+                .orchestrator
+                .catalog()
+                .get(&task.module)
+                .is_some_and(|manifest| manifest.uses_root_cache);
+            if !uses_root_cache {
+                return Err(Failure::Forbidden(format!(
+                    "{} doesn't declare Module::USES_ROOT_CACHE",
+                    task.module
+                )));
+            }
+            return crate::root_cache::answer(
+                &self.inner.db,
+                task,
+                read,
+                request,
+                worker,
+                lease_owner,
+            )
+            .await
+            .map(Json)
+            .map_err(Failure::from);
+        }
         if [
             ace_sdk::rate_limits::SLOT_READ,
             ace_sdk::rate_limits::PAUSE_READ,
@@ -3137,6 +3168,7 @@ impl Api {
             )));
         }
         let catalog = self.inner.orchestrator.catalog();
+        let replay = lease_owner.is_none();
         crate::reads::answer(
             &self.inner.db,
             &self.inner.stores,
@@ -3159,6 +3191,7 @@ impl From<crate::reads::ReadFailure> for Failure {
         match failure {
             crate::reads::ReadFailure::BadRequest(why) => Failure::BadRequest(why),
             crate::reads::ReadFailure::Forbidden(why) => Failure::Forbidden(why),
+            crate::reads::ReadFailure::LeaseLost(task) => Failure::LeaseLost(task),
             crate::reads::ReadFailure::Unavailable(why) => Failure::Unavailable(why),
         }
     }

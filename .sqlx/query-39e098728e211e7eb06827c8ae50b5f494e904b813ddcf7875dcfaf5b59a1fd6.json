@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO queue.root_cache\n                           (root_id, module, cache_key, value, claim_task_id, expires_at, updated_at)\n                       VALUES ($1, $2, $3, $4, NULL, now() + make_interval(secs => $5), now())\n                       ON CONFLICT (root_id, module, cache_key) DO UPDATE\n                       SET value = EXCLUDED.value,\n                           claim_task_id = NULL,\n                           expires_at = EXCLUDED.expires_at,\n                           updated_at = now()\n                       RETURNING expires_at AS \"expires_at!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "expires_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "queue.root_cache",
+            "name": "expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "39e098728e211e7eb06827c8ae50b5f494e904b813ddcf7875dcfaf5b59a1fd6"
+}
