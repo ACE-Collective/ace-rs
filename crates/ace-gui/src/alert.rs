@@ -1887,10 +1887,18 @@ pub(crate) async fn page(
         Ok(comments) => comments,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
-    let sections = gui.service.alert_sections(actor).await.unwrap_or_else(|error| {
-        tracing::warn!(%actor, "reading alert_sections failed, so the page has the defaults: {error}");
-        BTreeMap::new()
-    });
+    let sections = gui
+        .service
+        .alert_sections(actor)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                %actor,
+                alert = %id,
+                "reading alert_sections failed, so the page has the defaults: {error}"
+            );
+            BTreeMap::new()
+        });
     let verdicts =
         match crate::verdicts::read(&gui, &viewer, id, tree.alert.summary.disposition.as_deref())
             .await
@@ -2488,7 +2496,11 @@ impl Streaming {
                             return None;
                         }
                         Err(error) => {
-                            tracing::warn!(actor = %self.actor, "an alert stream couldn't check its session: {error}");
+                            tracing::warn!(
+                                actor = %self.actor,
+                                root = %self.watch.root(),
+                                "an alert stream couldn't check its session: {error}"
+                            );
                             return None;
                         }
                     }

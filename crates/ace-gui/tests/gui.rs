@@ -28600,3 +28600,175 @@ async fn alert_page_remediation_timeline_failure_logs_actor_alert_and_error_chai
         "error chain missing: {line}"
     );
 }
+
+/// Issue #106: when reading `alert_sections` fails during `GET /alerts/{id}`, the page still
+/// renders 200 OK with default section states and logs a WARN with `actor` and `alert`.
+#[tokio::test]
+async fn alert_page_sections_failure_logs_actor_and_alert() {
+    // The test HTTP server handles requests on a spawned tokio worker thread, so capture all
+    // threads and filter every log assertion by this test's unique `actor={alice}` UUID.
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let (alert_id, _) = splunk_alert(&stack).await;
+    let session = session_of(&stack, "alice").await;
+    let path = format!("/alerts/{alert_id}");
+
+    // Pin `alert_details` open so the failure path visibly falls back to the default closed state.
+    let pin = stack
+        .post(
+            "/preferences/alert-section",
+            &[
+                ("section", "alert_details"),
+                ("open", "true"),
+                ("next", &path),
+            ],
+        )
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(pin.status(), StatusCode::SEE_OTHER);
+
+    // Control: before breaking `service.user_preferences`, loading the alert page renders the
+    // pinned section open without logging an `alert_sections` warning.
+    captured.clear();
+    let control = stack
+        .get(&path)
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(control.status(), StatusCode::OK);
+    let control_html = control.text().await.expect("a page");
+    assert!(
+        control_html.contains(r#"data-section-id="alert_details" open>"#),
+        "expected pinned section open in control page"
+    );
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading alert_sections failed")
+        })
+        .collect();
+    assert!(
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
+    );
+
+    // Rename `service.user_preferences` so `alert_sections` hits a real Postgres error while the
+    // page still renders with default section states.
+    sqlx::query("ALTER TABLE service.user_preferences RENAME TO user_preferences_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames service.user_preferences");
+
+    captured.clear();
+    let response = stack
+        .get(&path)
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = response.text().await.expect("a page");
+    assert!(
+        html.contains(r#"data-section-id="alert_details">"#),
+        "expected default closed section after alert_sections failure"
+    );
+
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("reading alert_sections failed")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one alert_sections warning in {logs}"
+    );
+    let line = warned[0];
+    assert!(line.contains(" WARN "), "{line}");
+    assert!(line.contains(&format!("alert={alert_id}")), "{line}");
+}
+
+/// Issue #106: when checking the session during a live alert stream heartbeat fails with a
+/// database error, the stream ends and logs a WARN with `actor` and `root`.
+#[tokio::test]
+async fn live_alert_stream_session_check_failure_logs_actor_and_root() {
+    // The test HTTP server handles requests on a spawned tokio worker thread, so capture all
+    // threads and filter every log assertion by this test's unique `actor={alice}` UUID.
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack_with(LiveLimits {
+        heartbeat: std::time::Duration::from_millis(200),
+        ..LiveLimits::default()
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let (alert_id, _) = splunk_alert(&stack).await;
+    let session = session_of(&stack, "alice").await;
+    let version = stack.page_version(alert_id, &session).await;
+    let live = format!("/alerts/{alert_id}/live?v={version}");
+
+    captured.clear();
+    let mut stream = stack.open_stream(&live, &session).await;
+    assert_eq!(stream.status(), StatusCode::OK);
+    // hang guard: one heartbeat comes within 200 ms; a minute only keeps a stalled stream from
+    // hanging the run
+    let (beats, ended) = read_stream(&mut stream, std::time::Duration::from_secs(60), |text| {
+        text.matches(": heartbeat\n").count() >= 1
+    })
+    .await;
+    assert!(!ended, "{beats}");
+
+    // Control: a healthy heartbeat logs no session-check warning.
+    let control_logs = captured.text();
+    let control_warned: Vec<&str> = control_logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("an alert stream couldn't check its session")
+        })
+        .collect();
+    assert!(
+        control_warned.is_empty(),
+        "unexpected warning before failure: {control_warned:#?}"
+    );
+
+    // Clear before renaming so a heartbeat firing immediately after the DDL is still captured.
+    captured.clear();
+    sqlx::query("ALTER TABLE service.sessions RENAME TO sessions_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames service.sessions");
+
+    // hang guard: the next heartbeat, 200 ms away, hits the database error and ends the stream
+    let (body, ended) =
+        read_stream(&mut stream, std::time::Duration::from_secs(60), |_| false).await;
+    assert!(ended, "the stream ended on session check failure: {body}");
+    stack.wait_until_closed().await;
+
+    let logs = captured.text();
+    let warned: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("actor={alice}"))
+                && line.contains("an alert stream couldn't check its session")
+        })
+        .collect();
+    assert_eq!(
+        warned.len(),
+        1,
+        "expected one session-check warning in {logs}"
+    );
+    let line = warned[0];
+    assert!(line.contains(" WARN "), "{line}");
+    assert!(line.contains(&format!("root={alert_id}")), "{line}");
+}
