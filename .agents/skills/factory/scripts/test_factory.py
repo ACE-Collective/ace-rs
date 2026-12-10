@@ -968,6 +968,23 @@ class SiteFollowupTests(unittest.TestCase):
             with self.assertRaises(factory.FactoryError):
                 factory.ado_patch_work_item(repo, 42, [{"op": "remove", "path": "/fields/System.Tags"}])
 
+    def test_ado_pr_threads_use_pull_request_threads_resource(self) -> None:
+        ctx = self.make_ctx()
+        repo = ctx.repos["site-a"]
+
+        with mock.patch.object(factory, "az", return_value={"value": []}) as az_mock:
+            factory.ado_pr_comments(repo, 99)
+        read_args = az_mock.call_args.args
+        self.assertEqual(read_args[read_args.index("--resource") + 1], "pullRequestThreads")
+
+        with (
+            mock.patch.object(factory, "find_pr", return_value={"id": 99, "url": "https://dev.azure.com/example/pr/99"}),
+            mock.patch.object(factory, "az", return_value={}) as az_mock,
+        ):
+            factory.post_comment(ctx, "ado:42", "note", "hello", repo_name="site-a")
+        post_args = az_mock.call_args.args
+        self.assertEqual(post_args[post_args.index("--resource") + 1], "pullRequestThreads")
+
 
 if __name__ == "__main__":
     unittest.main()
