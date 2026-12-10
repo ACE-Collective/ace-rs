@@ -299,12 +299,15 @@ impl TaskCallsiteBudget {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum FallbackInfo {
+    PerTask { reason: &'static str },
+    Global { reason: &'static str, first: bool },
+}
+
 enum CacheLookup {
     Meta(&'static tracing::Metadata<'static>),
-    Full {
-        reason: &'static str,
-        first_global_full: bool,
-    },
+    Full(FallbackInfo),
 }
 
 impl CallsiteCache {
@@ -369,10 +372,9 @@ impl CallsiteCache {
         if let Some(budget) = task_budget.as_deref()
             && budget.callsites == 0
         {
-            return CacheLookup::Full {
+            return CacheLookup::Full(FallbackInfo::PerTask {
                 reason: "per-task callsite limit reached",
-                first_global_full: false,
-            };
+            });
         }
         let field_slice_bytes = std::mem::size_of_val::<[&str]>(field_names);
         let mut needed_bytes = std::mem::size_of::<RelayCallsite>()
@@ -388,24 +390,23 @@ impl CallsiteCache {
         if let Some(budget) = task_budget.as_deref()
             && needed_bytes > budget.bytes
         {
-            return CacheLookup::Full {
+            return CacheLookup::Full(FallbackInfo::PerTask {
                 reason: "per-task callsite byte limit reached",
-                first_global_full: false,
-            };
+            });
         }
         if self.callsites.len() >= self.max_callsites {
-            let first_global_full = !std::mem::replace(&mut self.warned_full, true);
-            return CacheLookup::Full {
+            let first = !std::mem::replace(&mut self.warned_full, true);
+            return CacheLookup::Full(FallbackInfo::Global {
                 reason: "global callsite count limit reached",
-                first_global_full,
-            };
+                first,
+            });
         }
         if self.interned_bytes.saturating_add(needed_bytes) > self.max_bytes {
-            let first_global_full = !std::mem::replace(&mut self.warned_full, true);
-            return CacheLookup::Full {
+            let first = !std::mem::replace(&mut self.warned_full, true);
+            return CacheLookup::Full(FallbackInfo::Global {
                 reason: "global callsite byte limit reached",
-                first_global_full,
-            };
+                first,
+            });
         }
 
         let target_static = self.intern(target);
@@ -598,9 +599,52 @@ fn relay_fallback(
     }
 }
 
-struct FallbackInfo {
-    reason: &'static str,
-    first_global_full: bool,
+fn warn_fallback(task: &TaskIdentity, info: FallbackInfo, warned_per_task: Option<&mut bool>) {
+    match info {
+        FallbackInfo::Global {
+            reason,
+            first: true,
+        } => {
+            tracing::warn!(
+                root = %task.root,
+                task = task.id,
+                module = %task.module,
+                observable = %task.observable,
+                reason,
+                max_callsites = MAX_CALLSITES,
+                max_interned_bytes = MAX_INTERNED_BYTES,
+                "relayed task event fell back to {FALLBACK_TARGET}"
+            );
+        }
+        FallbackInfo::Global {
+            reason,
+            first: false,
+        } => {
+            tracing::debug!(
+                root = %task.root,
+                task = task.id,
+                module = %task.module,
+                observable = %task.observable,
+                reason,
+                "relayed task event fell back to {FALLBACK_TARGET}"
+            );
+        }
+        FallbackInfo::PerTask { reason } => {
+            if let Some(warned) = warned_per_task
+                && !*warned
+            {
+                *warned = true;
+                tracing::warn!(
+                    root = %task.root,
+                    task = task.id,
+                    module = %task.module,
+                    observable = %task.observable,
+                    reason,
+                    "relayed task event fell back to {FALLBACK_TARGET}"
+                );
+            }
+        }
+    }
 }
 
 fn relay_with_cache(
@@ -637,10 +681,7 @@ fn relay_with_cache(
 
     if let Some(reason) = validation_failure {
         relay_fallback(level, task, log, &user_fields);
-        return Ok(Some(FallbackInfo {
-            reason,
-            first_global_full: false,
-        }));
+        return Ok(Some(FallbackInfo::PerTask { reason }));
     }
 
     let has_message = !log.message.is_empty();
@@ -677,38 +718,25 @@ fn relay_with_cache(
             dispatch_event(meta, &stored);
             Ok(None)
         }
-        CacheLookup::Full {
-            reason,
-            first_global_full,
-        } => {
+        CacheLookup::Full(info) => {
             relay_fallback(level, task, log, &user_fields);
-            Ok(Some(FallbackInfo {
-                reason,
-                first_global_full,
-            }))
+            Ok(Some(info))
         }
     }
+}
+
+fn relay_in(cache: &Mutex<CallsiteCache>, task: &TaskIdentity, log: &TaskLog) -> Result<(), String> {
+    if let Some(info) = relay_with_cache(cache, task, log, None)? {
+        warn_fallback(task, info, None);
+    }
+    Ok(())
 }
 
 /// Logs `log`, an event of `task`'s process, at its own level and under its own target with its
 /// own fields and the leased task's identifiers in place of any the process claimed, or says why
 /// it can't.
 pub fn relay(task: &TaskIdentity, log: &TaskLog) -> Result<(), String> {
-    if let Some(info) = relay_with_cache(global_cache(), task, log, None)?
-        && info.first_global_full
-    {
-        tracing::warn!(
-            root = %task.root,
-            task = task.id,
-            module = %task.module,
-            observable = %task.observable,
-            reason = info.reason,
-            max_callsites = MAX_CALLSITES,
-            max_interned_bytes = MAX_INTERNED_BYTES,
-            "relayed task event fell back to {FALLBACK_TARGET}"
-        );
-    }
-    Ok(())
+    relay_in(global_cache(), task, log)
 }
 
 /// The supervisor's reader of one task process's stderr: it splits what the process writes into
@@ -836,17 +864,7 @@ impl StderrLines {
                 ) {
                     Ok(None) => {}
                     Ok(Some(info)) => {
-                        if !self.warned_fallback {
-                            self.warned_fallback = true;
-                            tracing::warn!(
-                                root = %self.task.root,
-                                task,
-                                module = %self.task.module,
-                                observable = %self.task.observable,
-                                reason = info.reason,
-                                "relayed task event fell back to {FALLBACK_TARGET}"
-                            );
-                        }
+                        warn_fallback(&self.task, info, Some(&mut self.warned_fallback));
                     }
                     Err(why) => {
                         tracing::warn!(
@@ -1515,7 +1533,12 @@ mod tests {
             let (res, log) =
                 ace_testkit::capture_logs(|| relay_with_cache(&cache, &identity(41), event, None));
             let info = res.expect("ok").expect("fallback");
-            assert_eq!(info.reason, *expected_reason);
+            assert_eq!(
+                info,
+                FallbackInfo::PerTask {
+                    reason: *expected_reason
+                }
+            );
             assert!(log.contains(FALLBACK_TARGET), "{log}");
             assert!(log.contains(&format!("root={ROOT}")), "{log}");
             assert!(log.contains("task=41"), "{log}");
@@ -1574,13 +1597,24 @@ mod tests {
             let first = relay_with_cache(&cache, &identity(41), &make("mod_c"), None)
                 .expect("ok")
                 .expect("capped");
-            assert_eq!(first.reason, "global callsite count limit reached");
-            assert!(first.first_global_full);
+            assert_eq!(
+                first,
+                FallbackInfo::Global {
+                    reason: "global callsite count limit reached",
+                    first: true,
+                }
+            );
             // Fourth hits the cap again, without repeating the one-time global warning flag.
             let second = relay_with_cache(&cache, &identity(41), &make("mod_d"), None)
                 .expect("ok")
                 .expect("capped");
-            assert!(!second.first_global_full);
+            assert_eq!(
+                second,
+                FallbackInfo::Global {
+                    reason: "global callsite count limit reached",
+                    first: false,
+                }
+            );
             // Already-cached callsite still relays directly under its own target.
             assert!(
                 relay_with_cache(&cache, &identity(41), &make("mod_a"), None)
@@ -1609,8 +1643,13 @@ mod tests {
             relay_with_cache(&tiny, &identity(41), &make("mod_e"), None)
         });
         let info = res.expect("ok").expect("byte capped");
-        assert_eq!(info.reason, "global callsite byte limit reached");
-        assert!(info.first_global_full);
+        assert_eq!(
+            info,
+            FallbackInfo::Global {
+                reason: "global callsite byte limit reached",
+                first: true,
+            }
+        );
         assert!(log.contains(FALLBACK_TARGET), "{log}");
         assert_eq!(tiny.lock().expect("tiny").callsites.len(), 0);
         assert_eq!(tiny.lock().expect("tiny").interned_bytes, 0);
@@ -1638,8 +1677,12 @@ mod tests {
             let capped = relay_with_cache(&cache, &identity(41), &make("mod_y"), Some(&mut budget))
                 .expect("ok")
                 .expect("task capped");
-            assert_eq!(capped.reason, "per-task callsite limit reached");
-            assert!(!capped.first_global_full);
+            assert_eq!(
+                capped,
+                FallbackInfo::PerTask {
+                    reason: "per-task callsite limit reached",
+                }
+            );
         });
         assert_eq!(cache.lock().expect("cache").callsites.len(), 1);
         let lines: Vec<&str> = log.lines().collect();
@@ -1760,5 +1803,85 @@ mod tests {
         assert_eq!(guard.callsites.len(), 0, "disabled events interned callsites");
         assert_eq!(guard.interned_bytes, 0, "disabled events interned bytes");
         assert_eq!(buffer.text(), "", "disabled events emitted output");
+    }
+
+    /// When a task triggers a per-task validation fallback and then saturates the global cache,
+    /// `StderrLines` still logs the one-time global-cap `WARN` with `max_callsites` and
+    /// `max_interned_bytes`; later tasks hitting the already-full global cache do not repeat `WARN`.
+    #[test]
+    fn stderr_lines_logs_global_cap_once_with_cap_sizes_even_after_per_task_warning() {
+        let cache = Arc::new(Mutex::new(CallsiteCache::new(1, 64 * 1024)));
+        let make = |target: &str| TaskLog {
+            level: "INFO".to_owned(),
+            target: target.to_owned(),
+            message: format!("from {target}"),
+            fields: Map::new(),
+        };
+
+        // Task 1: validation fallback sets per-task warned flag, then fills and overflows global cap.
+        let ((), task1_log) = ace_testkit::capture_logs(|| {
+            let mut lines = StderrLines::with_cache(identity(41), Arc::clone(&cache));
+            lines.push(&line_of(&make("bad target\nline")));
+            lines.push(&line_of(&make("mod_a")));
+            lines.push(&line_of(&make("mod_b")));
+            assert_eq!(lines.finish(), "");
+        });
+        let task1_warns: Vec<&str> = task1_log
+            .lines()
+            .filter(|l| l.contains("WARN") && l.contains("relayed task event fell back to"))
+            .collect();
+        assert_eq!(
+            task1_warns.len(),
+            2,
+            "expected one per-task WARN and one global-cap WARN: {task1_log}"
+        );
+        assert!(
+            task1_warns[0].contains("reason=\"invalid target\""),
+            "{task1_log}"
+        );
+        assert!(
+            task1_warns[1].contains("reason=\"global callsite count limit reached\"")
+                && task1_warns[1].contains(&format!("max_callsites={MAX_CALLSITES}"))
+                && task1_warns[1].contains(&format!("max_interned_bytes={MAX_INTERNED_BYTES}")),
+            "global-cap WARN missing cap sizes: {task1_log}"
+        );
+
+        // Task 2: hits already-full global cache and must not emit another WARN.
+        let ((), task2_log) = ace_testkit::capture_logs(|| {
+            let mut lines = StderrLines::with_cache(identity(42), Arc::clone(&cache));
+            lines.push(&line_of(&make("mod_c")));
+            assert_eq!(lines.finish(), "");
+        });
+        let task2_warns: Vec<&str> = task2_log
+            .lines()
+            .filter(|l| l.contains("WARN") && l.contains("relayed task event fell back to"))
+            .collect();
+        assert_eq!(
+            task2_warns.len(),
+            0,
+            "subsequent task repeated global-cap WARN: {task2_log}"
+        );
+        assert!(
+            task2_log.contains(FALLBACK_TARGET) && task2_log.contains("task_target=\"mod_c\""),
+            "fallback event should still be emitted: {task2_log}"
+        );
+
+        // `relay_in` (used by `pub fn relay`) shares the same one-time global-cap WARN helper.
+        let relay_cache = Mutex::new(CallsiteCache::new(1, 64 * 1024));
+        let ((), relay_log) = ace_testkit::capture_logs(|| {
+            assert_eq!(relay_in(&relay_cache, &identity(43), &make("mod_r1")), Ok(()));
+            assert_eq!(relay_in(&relay_cache, &identity(43), &make("mod_r2")), Ok(()));
+            assert_eq!(relay_in(&relay_cache, &identity(43), &make("mod_r3")), Ok(()));
+        });
+        let relay_warns: Vec<&str> = relay_log
+            .lines()
+            .filter(|l| l.contains("WARN") && l.contains("relayed task event fell back to"))
+            .collect();
+        assert_eq!(relay_warns.len(), 1, "{relay_log}");
+        assert!(
+            relay_warns[0].contains(&format!("max_callsites={MAX_CALLSITES}"))
+                && relay_warns[0].contains(&format!("max_interned_bytes={MAX_INTERNED_BYTES}")),
+            "{relay_log}"
+        );
     }
 }
