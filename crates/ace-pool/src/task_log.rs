@@ -1814,8 +1814,9 @@ mod tests {
         );
     }
 
-    /// Disabled TRACE and DEBUG events short-circuit before cache lookup, so a hostile task
-    /// emitting disabled events under `ACE_RS_LOG=info` interns zero callsites and zero bytes.
+    /// Disabled events short-circuit before validation and cache lookup under both global-level
+    /// and target-scoped `ACE_RS_LOG` filters, interning zero callsites and zero bytes and
+    /// emitting no fallback output.
     #[test]
     fn disabled_levels_short_circuit_before_interning_callsites() {
         let cache = Arc::new(Mutex::new(CallsiteCache::new(
@@ -1873,6 +1874,67 @@ mod tests {
         );
         assert_eq!(guard.interned_bytes, 0, "disabled events interned bytes");
         assert_eq!(buffer.text(), "", "disabled events emitted output");
+        drop(guard);
+
+        // Target-scoped filter matching `telemetry::filter_of`: `LevelFilter::current()` is
+        // `DEBUG`, so disabled targets must be stopped by `dispatch.enabled(&probe)` rather
+        // than the max-level check.
+        let scoped_cache = Arc::new(Mutex::new(CallsiteCache::new(
+            MAX_CALLSITES,
+            MAX_INTERNED_BYTES,
+        )));
+        let scoped_buffer = Buffer::default();
+        let scoped_writer = scoped_buffer.clone();
+        let scoped_subscriber = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_ansi(false)
+                    .with_writer(move || scoped_writer.clone()),
+            )
+            .with(tracing_subscriber::EnvFilter::new(
+                "info,ace_mod_yara=debug,ace_pool::task_log::fallback=debug",
+            ));
+
+        tracing::subscriber::with_default(scoped_subscriber, || {
+            let mut lines = StderrLines::with_cache(identity(42), Arc::clone(&scoped_cache));
+            let disabled_debug = TaskLog {
+                level: "DEBUG".to_owned(),
+                target: "ace_mod_other".to_owned(),
+                message: "disabled target debug".to_owned(),
+                fields: Map::from_iter([("detail".to_owned(), Value::from("ignored"))]),
+            };
+            lines.push(&line_of(&disabled_debug));
+
+            let mut too_many_fields = Map::new();
+            for j in 0..=MAX_FIELDS {
+                too_many_fields.insert(format!("f{j:02}"), Value::from(j));
+            }
+            let disabled_fallback = TaskLog {
+                level: "DEBUG".to_owned(),
+                target: "ace_mod_other".to_owned(),
+                message: "disabled target fallback".to_owned(),
+                fields: too_many_fields,
+            };
+            lines.push(&line_of(&disabled_fallback));
+            assert_eq!(lines.finish(), "");
+        });
+
+        let scoped_guard = scoped_cache.lock().expect("scoped cache");
+        assert_eq!(
+            scoped_guard.callsites.len(),
+            0,
+            "disabled-target DEBUG event interned callsites"
+        );
+        assert_eq!(
+            scoped_guard.interned_bytes, 0,
+            "disabled-target DEBUG event interned bytes"
+        );
+        assert_eq!(
+            scoped_buffer.text(),
+            "",
+            "disabled-target DEBUG events emitted output"
+        );
     }
 
     /// When a task triggers a per-task validation fallback and then saturates the global cache,
