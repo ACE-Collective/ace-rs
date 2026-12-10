@@ -1924,7 +1924,12 @@ pub(crate) async fn page(
         match gui.service.remediation_timeline(actor, id).await {
             Ok(timeline) => Some(timeline),
             Err(error) => {
-                tracing::warn!(%actor, "reading an alert's remediation timeline failed: {error}");
+                tracing::warn!(
+                    %actor,
+                    alert = %id,
+                    error = &error as &dyn std::error::Error,
+                    "reading an alert's remediation timeline failed",
+                );
                 None
             }
         }
@@ -2017,7 +2022,12 @@ pub(crate) async fn page(
                 .with_cache_notice(cache_notice),
         ),
         Err(error) => {
-            tracing::error!("an alert page couldn't be drawn: {error}");
+            tracing::error!(
+                %actor,
+                alert = %id,
+                error = &error as &dyn std::error::Error,
+                "an alert page couldn't be drawn",
+            );
             (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
         }
     }
@@ -2429,7 +2439,12 @@ impl Streaming {
         let html = match fragment.render() {
             Ok(html) => html,
             Err(error) => {
-                tracing::error!("an alert's analysis panel couldn't be drawn: {error}");
+                tracing::error!(
+                    actor = %self.actor,
+                    %root,
+                    error = &error as &dyn std::error::Error,
+                    "an alert's analysis panel couldn't be drawn",
+                );
                 return None;
             }
         };
@@ -2523,7 +2538,12 @@ impl Streaming {
                     let (html, version) = match fragment.render_versioned() {
                         Ok(drawn) => drawn,
                         Err(error) => {
-                            tracing::error!("an alert tree couldn't be drawn: {error}");
+                            tracing::error!(
+                                actor = %self.actor,
+                                %root,
+                                error = &error as &dyn std::error::Error,
+                                "an alert tree couldn't be drawn",
+                            );
                             return None;
                         }
                     };
@@ -2541,7 +2561,12 @@ impl Streaming {
                                 events.push(patch_elements(&html, None));
                             }
                             Err(error) => {
-                                tracing::error!("an ownership notice couldn't be drawn: {error}");
+                                tracing::error!(
+                                    actor = %self.actor,
+                                    %root,
+                                    error = &error as &dyn std::error::Error,
+                                    "an ownership notice couldn't be drawn",
+                                );
                                 return None;
                             }
                         }
