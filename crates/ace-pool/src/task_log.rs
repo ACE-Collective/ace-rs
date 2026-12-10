@@ -725,7 +725,11 @@ fn relay_with_cache(
     }
 }
 
-fn relay_in(cache: &Mutex<CallsiteCache>, task: &TaskIdentity, log: &TaskLog) -> Result<(), String> {
+fn relay_in(
+    cache: &Mutex<CallsiteCache>,
+    task: &TaskIdentity,
+    log: &TaskLog,
+) -> Result<(), String> {
     if let Some(info) = relay_with_cache(cache, task, log, None)? {
         warn_fallback(task, info, None);
     }
@@ -856,12 +860,7 @@ impl StderrLines {
                 };
                 #[cfg(not(test))]
                 let cache = global_cache();
-                match relay_with_cache(
-                    cache,
-                    &self.task,
-                    &log,
-                    Some(&mut self.callsite_budget),
-                ) {
+                match relay_with_cache(cache, &self.task, &log, Some(&mut self.callsite_budget)) {
                     Ok(None) => {}
                     Ok(Some(info)) => {
                         warn_fallback(&self.task, info, Some(&mut self.warned_fallback));
@@ -1536,7 +1535,7 @@ mod tests {
             assert_eq!(
                 info,
                 FallbackInfo::PerTask {
-                    reason: *expected_reason
+                    reason: expected_reason
                 }
             );
             assert!(log.contains(FALLBACK_TARGET), "{log}");
@@ -1749,7 +1748,10 @@ mod tests {
             let mut fields = Map::new();
             for j in 0..MAX_FIELDS {
                 let fprefix = format!("f{i:03}_{j:02}_");
-                let name = format!("{fprefix}{}", "k".repeat(MAX_FIELD_NAME_LEN - fprefix.len()));
+                let name = format!(
+                    "{fprefix}{}",
+                    "k".repeat(MAX_FIELD_NAME_LEN - fprefix.len())
+                );
                 fields.insert(name, Value::from(1));
             }
             TaskLog {
@@ -1839,8 +1841,10 @@ mod tests {
                 let mut fields = Map::new();
                 for j in 0..MAX_FIELDS {
                     let fprefix = format!("t{i:03}_{j:02}_");
-                    let name =
-                        format!("{fprefix}{}", "k".repeat(MAX_FIELD_NAME_LEN - fprefix.len()));
+                    let name = format!(
+                        "{fprefix}{}",
+                        "k".repeat(MAX_FIELD_NAME_LEN - fprefix.len())
+                    );
                     fields.insert(name, Value::from(1));
                 }
                 let event = TaskLog {
@@ -1862,7 +1866,11 @@ mod tests {
         });
 
         let guard = cache.lock().expect("cache");
-        assert_eq!(guard.callsites.len(), 0, "disabled events interned callsites");
+        assert_eq!(
+            guard.callsites.len(),
+            0,
+            "disabled events interned callsites"
+        );
         assert_eq!(guard.interned_bytes, 0, "disabled events interned bytes");
         assert_eq!(buffer.text(), "", "disabled events emitted output");
     }
@@ -1931,9 +1939,18 @@ mod tests {
         // `relay_in` (used by `pub fn relay`) shares the same one-time global-cap WARN helper.
         let relay_cache = Mutex::new(CallsiteCache::new(1, 64 * 1024));
         let ((), relay_log) = ace_testkit::capture_logs(|| {
-            assert_eq!(relay_in(&relay_cache, &identity(43), &make("mod_r1")), Ok(()));
-            assert_eq!(relay_in(&relay_cache, &identity(43), &make("mod_r2")), Ok(()));
-            assert_eq!(relay_in(&relay_cache, &identity(43), &make("mod_r3")), Ok(()));
+            assert_eq!(
+                relay_in(&relay_cache, &identity(43), &make("mod_r1")),
+                Ok(())
+            );
+            assert_eq!(
+                relay_in(&relay_cache, &identity(43), &make("mod_r2")),
+                Ok(())
+            );
+            assert_eq!(
+                relay_in(&relay_cache, &identity(43), &make("mod_r3")),
+                Ok(())
+            );
         });
         let relay_warns: Vec<&str> = relay_log
             .lines()

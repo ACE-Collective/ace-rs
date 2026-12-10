@@ -745,10 +745,12 @@ mod tests {
             "INFO fallback event was dropped under warn,ace_monitor=info: {raw}"
         );
         assert!(
-            !records.iter().any(|r| r["target"] == crate::task_log::TARGET
-                && r["fields"]["message"]
-                    .as_str()
-                    .is_some_and(|m| m.contains("plain stderr line"))),
+            !records
+                .iter()
+                .any(|r| r["target"] == crate::task_log::TARGET
+                    && r["fields"]["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("plain stderr line"))),
             "plain stderr INFO line leaked under warn: {raw}"
         );
     }
