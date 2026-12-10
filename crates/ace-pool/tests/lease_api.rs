@@ -7397,8 +7397,61 @@ async fn a_remediation_check_read_answers_whether_the_try_was_recorded_and_why()
     .expect("parses");
     assert!(fresh.created);
     assert!(!fresh.recorded);
-    assert_ne!(fresh.check.expect("new check").id, check.id);
+    let fresh_id = fresh.check.expect("new check").id;
+    assert_ne!(fresh_id, check.id);
     assert_eq!(checks_of(&core, root).await.len(), 2);
+
+    // With both a completed check and a newer unfinished check in the same root, both replay
+    // (`latest_check`) and `create_if_missing: false` (`record_check_try`) select the unfinished
+    // check (`fresh_id`), not the older completed check.
+    let admin = ace_pool::client::LeaseClient::new(&core.url, common::ADMIN_TOKEN, "replay")
+        .expect("admin");
+    let replayed: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        admin
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({"probe": "fake_vendor"}),
+                true,
+            )
+            .await
+            .expect("replay read succeeds"),
+    )
+    .expect("parses");
+    assert!(!replayed.created);
+    assert!(!replayed.recorded);
+    let replayed_state = replayed.check.expect("replayed check");
+
+    let on_fresh: ace_sdk::reads::RemediationCheckAnswer = serde_json::from_value(
+        client
+            .read(
+                task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "outcome": {"outcome": "pending", "message": "on fresh"},
+                    "create_if_missing": false,
+                }),
+                false,
+            )
+            .await
+            .expect("retry on fresh check succeeds"),
+    )
+    .expect("parses");
+    assert!(!on_fresh.created);
+    let on_fresh_state = on_fresh.check.expect("selected check");
+    assert_eq!(
+        (
+            replayed_state.id,
+            replayed_state.status.as_str(),
+            on_fresh.recorded,
+            on_fresh_state.id,
+            on_fresh_state.status.as_str(),
+            on_fresh_state.attempts,
+        ),
+        (fresh_id, "NEW", true, fresh_id, "NEW", 1),
+        "replay and create_if_missing=false must pick the active check over the completed one"
+    );
 }
 
 /// Ticket #69 end-to-end: a lookup module calling `TaskContext::read::<RemediationCheck>` delays
