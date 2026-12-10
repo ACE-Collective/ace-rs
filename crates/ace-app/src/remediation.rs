@@ -6,7 +6,7 @@
 
 use std::process::ExitCode;
 
-use ace_core::db::{Db, DbConfig};
+use ace_core::db::Db;
 use ace_core::remediation_coverage::{
     self, DEFAULT_BACKFILL_BATCH, MAX_BACKFILL_BATCH, RefreshSummary,
 };
@@ -59,8 +59,9 @@ pub fn run(command: RemediationCommand) -> Result<ExitCode> {
                     "--batch-size must be between 1 and {MAX_BACKFILL_BATCH}, got {batch_size}"
                 );
             }
+            let db_config = crate::cli::db_config("ace", 2)?;
             let report = runtime()?.block_on(async {
-                let db = Db::connect(&DbConfig::from_env("ace")?)
+                let db = Db::connect(&db_config)
                     .await
                     .context("connecting to Postgres")?;
                 db.migrate().await.context("migrating")?;
