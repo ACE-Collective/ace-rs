@@ -1895,7 +1895,8 @@ pub(crate) async fn page(
             tracing::warn!(
                 %actor,
                 alert = %id,
-                "reading alert_sections failed, so the page has the defaults: {error}"
+                error = &error as &dyn std::error::Error,
+                "reading alert_sections failed, so the page has the defaults",
             );
             BTreeMap::new()
         });
@@ -1960,7 +1961,12 @@ pub(crate) async fn page(
     let work = match gui.service.alert_work(actor, id).await {
         Ok(work) => WorkPanel::of(&work),
         Err(error) => {
-            tracing::warn!(%actor, alert = %id, "reading an alert's analysis work failed: {error}");
+            tracing::warn!(
+                %actor,
+                alert = %id,
+                error = &error as &dyn std::error::Error,
+                "reading an alert's analysis work failed",
+            );
             WorkPanel::default()
         }
     };
@@ -2434,7 +2440,12 @@ impl Streaming {
         let work = match self.gui.service.alert_work(&self.actor, root).await {
             Ok(work) => WorkPanel::of(&work),
             Err(error) => {
-                tracing::warn!(actor = %self.actor, %root, "an alert stream couldn't read the analysis work: {error}");
+                tracing::warn!(
+                    actor = %self.actor,
+                    %root,
+                    error = &error as &dyn std::error::Error,
+                    "an alert stream couldn't read the analysis work",
+                );
                 return None;
             }
         };
@@ -2499,7 +2510,8 @@ impl Streaming {
                             tracing::warn!(
                                 actor = %self.actor,
                                 root = %self.watch.root(),
-                                "an alert stream couldn't check its session: {error}"
+                                error = &error as &dyn std::error::Error,
+                                "an alert stream couldn't check its session",
                             );
                             return None;
                         }
