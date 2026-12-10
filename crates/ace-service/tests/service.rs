@@ -55330,21 +55330,37 @@ mod observable_pattern_tests {
             "observable pattern fqdn:*.evil.com took too long to look up; make its text longer or pick a type"
         );
         holder.rollback().await.expect("lets go");
+        // Keep the probe view installed without the advisory lock and assert that the generous
+        // override raises statement_timeout to 60000 ms on both subsequent lookups.
         sqlx::raw_sql(
-            "DROP VIEW analysis.observables;
-             ALTER TABLE analysis.observables_base RENAME TO observables;
-             DROP FUNCTION analysis.block_pattern_lookup(text);",
+            r#"CREATE OR REPLACE FUNCTION analysis.block_pattern_lookup(val text) RETURNS boolean
+               LANGUAGE plpgsql VOLATILE AS $$
+               DECLARE
+                   timeout_ms text;
+               BEGIN
+                   IF current_setting('plan_cache_mode') = 'force_custom_plan' THEN
+                       SELECT setting INTO timeout_ms
+                       FROM pg_settings
+                       WHERE name = 'statement_timeout';
+                       IF timeout_ms <> '60000' THEN
+                           RAISE EXCEPTION 'expected statement_timeout = 60000 ms, got % ms',
+                               timeout_ms;
+                       END IF;
+                   END IF;
+                   RETURN true;
+               END;
+               $$;"#,
         )
         .execute(db.pool())
         .await
-        .expect("restores observables");
+        .expect("switches pattern timeout probe to generous assertion");
         // Share the same refusal cache while giving non-refused lookups a generous timeout so a
         // slow Postgres under load cannot turn them into false FilterRefused errors.
         let generous = service
             .clone()
             .with_pattern_lookup_timeout(PATTERN_TEST_TIMEOUT);
-        // remembered: the table is free now, so the lookup would answer at once if it ran, and a
-        // refusal can only be the remembered one
+        // remembered: the advisory lock is gone, so the lookup would answer at once if it ran, and
+        // a refusal can only be the remembered one
         assert_eq!(
             refused(
                 listing(
@@ -55377,6 +55393,14 @@ mod observable_pattern_tests {
             .expect("lists"),
             vec![p.subdomain]
         );
+        sqlx::raw_sql(
+            "DROP VIEW analysis.observables;
+             ALTER TABLE analysis.observables_base RENAME TO observables;
+             DROP FUNCTION analysis.block_pattern_lookup(text);",
+        )
+        .execute(db.pool())
+        .await
+        .expect("restores observables");
     }
 
     /// The lookups read their indexes (migration 0081): the statements the service runs, explained with a
