@@ -1,0 +1,217 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH matched AS (\n                             SELECT r.id, r.alerted_at,\n                                    (CASE $2::text WHEN 'description' THEN r.description\n                                                   WHEN 'disposition' THEN COALESCE(r.disposition, 'OPEN')\n                                                   WHEN 'queue' THEN r.queue::text\n                                                   WHEN 'owner' THEN COALESCE((\n                                                     SELECT COALESCE(u.display_name, u.username::text)\n                                                     FROM service.users u WHERE u.id = r.owner_id), '')\n                                     END) COLLATE \"C\" AS k,\n                                    count(*) OVER () AS total\n                             FROM analysis.filtered_alerts($1) r\n                             -- search's: only the alerts it found\n                             WHERE ($7::uuid[] IS NULL OR r.id = ANY ($7::uuid[]))\n                               AND ($9::uuid[] IS NULL OR NOT r.id = ANY ($9::uuid[]))\n                               AND ($10::timestamptz IS NULL OR r.alerted_at BETWEEN $10 AND $11)\n                           ),\n                           page AS (\n                             SELECT m.id, m.alerted_at, m.k, m.total\n                             FROM matched m\n                             WHERE $4::uuid IS NULL OR CASE\n                               WHEN $2 = 'alert_date' AND $3::boolean THEN (m.alerted_at, m.id) <\n                                 (SELECT a.alerted_at, a.id FROM analysis.roots a WHERE a.id = $4)\n                               WHEN $2 = 'alert_date' THEN (m.alerted_at, m.id) >\n                                 (SELECT a.alerted_at, a.id FROM analysis.roots a WHERE a.id = $4)\n                               WHEN $3 THEN (m.k, m.id) < (COALESCE($5::text,\n                                 (SELECT a.description FROM analysis.roots a WHERE a.id = $4)) COLLATE \"C\", $4)\n                               ELSE (m.k, m.id) > (COALESCE($5::text,\n                                 (SELECT a.description FROM analysis.roots a WHERE a.id = $4)) COLLATE \"C\", $4)\n                             END\n                             ORDER BY\n                               CASE WHEN $2 = 'alert_date' AND $3 THEN m.alerted_at END DESC,\n                               CASE WHEN $2 = 'alert_date' AND NOT $3 THEN m.alerted_at END ASC,\n                               CASE WHEN $2 <> 'alert_date' AND $3 THEN m.k END DESC,\n                               CASE WHEN $2 <> 'alert_date' AND NOT $3 THEN m.k END ASC,\n                               CASE WHEN $3 THEN m.id END DESC,\n                               CASE WHEN NOT $3 THEN m.id END ASC\n                             -- Scope::offset for search only; alert paging uses the keyset cursor ($4, $5)\n                             LIMIT $6 OFFSET $8\n                           )\n                           SELECT r.id, r.description, r.analysis_mode, r.event_time,\n                                  r.event_time_source::text AS \"event_time_source!\",\n                                  r.created_at, r.alerted_at AS \"alerted_at!\", r.disposition,\n                                  r.dispositioned_at,\n                                  r.dispositioned_by AS \"dispositioned_by: Value\",\n                                  r.submitted_by AS \"submitted_by: Value\",\n                                  r.pass, r.completed_pass,\n                                  r.cancelled_at IS NOT NULL AS \"cancelled!\",\n                                  r.queue::text AS \"queue!\", r.tags,\n                                  p.k AS \"key?\", p.total AS \"total!\"\n                           FROM page p\n                           JOIN analysis.roots r ON r.id = p.id\n                           ORDER BY\n                             CASE WHEN $2 = 'alert_date' AND $3 THEN p.alerted_at END DESC,\n                             CASE WHEN $2 = 'alert_date' AND NOT $3 THEN p.alerted_at END ASC,\n                             CASE WHEN $2 <> 'alert_date' AND $3 THEN p.k END DESC,\n                             CASE WHEN $2 <> 'alert_date' AND NOT $3 THEN p.k END ASC,\n                             CASE WHEN $3 THEN p.id END DESC,\n                             CASE WHEN NOT $3 THEN p.id END ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "analysis_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "analysis_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "event_time",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "event_time"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "event_time_source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "alerted_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "alerted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "disposition",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "disposition"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "dispositioned_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "dispositioned_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "dispositioned_by: Value",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "dispositioned_by"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "submitted_by: Value",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "submitted_by"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "pass",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "pass"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "completed_pass",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "completed_pass"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "cancelled!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "queue!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "tags",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "tags"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "key?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Text",
+        "Bool",
+        "Uuid",
+        "Text",
+        "Int8",
+        "UuidArray",
+        "Int8",
+        "UuidArray",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      null,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      null,
+      null,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "9c56b9f196b5bd470543f34d7ae6e62cc2ab458aa5e76d35d66e6c8e378f8a81"
+}
