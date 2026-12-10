@@ -363,5 +363,145 @@ class HandoffAndDraftTests(unittest.TestCase):
         self.assertFalse(res["already_draft"])
 
 
+class BuildLockAndHostFdTests(unittest.TestCase):
+    def test_dev_exec_for_wraps_with_bounded_flock(self) -> None:
+        with (
+            mock.patch.object(factory, "compose_file", return_value="/tmp/ace-rs/compose.yaml"),
+            mock.patch.object(factory, "has_dev_service", return_value=True),
+            mock.patch.object(factory, "dev_container_mounts", return_value=[("/tmp/ace-rs", "/workspace")]),
+        ):
+            cpath, prefix = factory.dev_exec_for("/tmp/ace-rs", "/tmp/ace-rs/.claude/worktrees/factory-99")
+        self.assertEqual(cpath, "/workspace/.claude/worktrees/factory-99")
+        self.assertIsNotNone(prefix)
+        self.assertIn("flock -w 1800 /workspace/target/.ace-build.lock", prefix)
+
+    def test_host_fd_check_fails_when_free_fds_low(self) -> None:
+        res = factory.evaluate_host_fds(maxfiles=65535, num_files=55000)
+        self.assertFalse(res["ok"])
+        self.assertIn("fix", res)
+
+    def test_host_fd_check_warns_when_maxfiles_below_concurrent_floor(self) -> None:
+        res = factory.evaluate_host_fds(maxfiles=65535, num_files=25000)
+        self.assertTrue(res["ok"])
+        self.assertIn("warning", res)
+        self.assertIn("kern.maxfiles", res["warning"])
+
+    def test_host_fd_check_clean_when_raised(self) -> None:
+        res = factory.evaluate_host_fds(maxfiles=524288, num_files=30000)
+        self.assertTrue(res["ok"])
+        self.assertNotIn("warning", res)
+
+
+class ConcurrencyAndOverlapTests(unittest.TestCase):
+    def make_ctx(self) -> factory.Context:
+        ctx = object.__new__(factory.Context)
+        ctx.main = "/tmp/ace-rs"
+        ctx.slug = "ACE-Collective/ace-rs"
+        ctx.repos = {"ace-rs": {"name": "ace-rs", "host": "github", "public": True}}
+        return ctx
+
+    def test_extract_crates_finds_workspace_crate_names(self) -> None:
+        text = "Fix ace-gui alert list and crates/ace-service/src/alerts.rs timeout"
+        self.assertEqual(factory.extract_crates(text), {"ace-gui", "ace-service"})
+
+    def test_claim_refuses_when_at_concurrency_cap(self) -> None:
+        ctx = self.make_ctx()
+        state = {"next": "implement", "why": "ready", "me": "alice", "labels": [factory.READY]}
+        active = [
+            {"ticket": "82", "title": "Fix ace-gui", "crates": ["ace-gui"]},
+            {"ticket": "83", "title": "Fix ace-core", "crates": ["ace-core"]},
+            {"ticket": "84", "title": "Fix ace-api", "crates": ["ace-api"]},
+        ]
+        with (
+            mock.patch.object(ctx, "state", return_value=state),
+            mock.patch.object(factory, "in_progress_tickets", return_value=active),
+            mock.patch.object(factory, "set_labels") as set_labels,
+        ):
+            with self.assertRaises(factory.FactoryError) as err:
+                factory.claim(ctx, "85", max_concurrent=3)
+        self.assertIn("3/3", str(err.exception))
+        self.assertIn("82", str(err.exception))
+        set_labels.assert_not_called()
+
+    def test_claim_allows_resuming_already_in_progress_ticket_at_cap(self) -> None:
+        ctx = self.make_ctx()
+        state = {"next": "review", "why": "open PR", "me": "alice", "labels": [factory.IN_PROGRESS]}
+        active = [
+            {"ticket": "82", "title": "Fix ace-gui", "crates": ["ace-gui"]},
+            {"ticket": "83", "title": "Fix ace-core", "crates": ["ace-core"]},
+            {"ticket": "85", "title": "Fix ace-api", "crates": ["ace-api"]},
+        ]
+        with (
+            mock.patch.object(ctx, "state", return_value=state),
+            mock.patch.object(factory, "in_progress_tickets", return_value=active),
+            mock.patch.object(ctx, "read", return_value={"title": "Fix ace-api", "body": ""}),
+            mock.patch.object(factory, "set_labels") as set_labels,
+        ):
+            res = factory.claim(ctx, "85", max_concurrent=3)
+        self.assertEqual(res["claimed"], "85")
+        set_labels.assert_called_once()
+
+    def test_claim_force_overrides_concurrency_cap_and_reports_crate_overlap(self) -> None:
+        ctx = self.make_ctx()
+        state = {"next": "implement", "why": "ready", "me": "alice", "labels": [factory.READY]}
+        active = [
+            {"ticket": "82", "title": "Fix ace-gui list", "crates": ["ace-gui"]},
+            {"ticket": "83", "title": "Fix ace-core", "crates": ["ace-core"]},
+            {"ticket": "84", "title": "Fix ace-api", "crates": ["ace-api"]},
+        ]
+        with (
+            mock.patch.object(ctx, "state", return_value=state),
+            mock.patch.object(factory, "in_progress_tickets", return_value=active),
+            mock.patch.object(ctx, "read", return_value={"title": "Fix ace-gui alert", "body": ""}),
+            mock.patch.object(factory, "set_labels"),
+        ):
+            res = factory.claim(ctx, "85", max_concurrent=3, force=True)
+        self.assertEqual(res["claimed"], "85")
+        self.assertEqual(res["overlap_warnings"], [{"ticket": "82", "crates": ["ace-gui"]}])
+
+    def test_ready_reports_active_slots_and_crate_overlaps(self) -> None:
+        ctx = self.make_ctx()
+        gh_ready = [
+            {"number": 90, "title": "ace-gui cleanup", "body": "", "labels": [], "assignees": [], "url": "https://example/90"},
+            {"number": 91, "title": "ace-mod-rdap fix", "body": "", "labels": [], "assignees": [], "url": "https://example/91"},
+        ]
+        active = [{"ticket": "82", "title": "Fix ace-gui list", "crates": ["ace-gui"]}]
+        with (
+            mock.patch.object(factory, "gh", return_value=__import__("json").dumps(gh_ready)),
+            mock.patch.object(factory, "in_progress_tickets", return_value=active),
+        ):
+            res = factory.ready(ctx, max_concurrent=3)
+        self.assertEqual(res["active_count"], 1)
+        self.assertEqual(res["max_concurrent"], 3)
+        self.assertEqual(res["slots_available"], 2)
+        self.assertEqual(res["ready"][0]["overlaps_in_progress"], [{"ticket": "82", "crates": ["ace-gui"]}])
+        self.assertEqual(res["ready"][1]["overlaps_in_progress"], [])
+
+    def test_verify_invokes_prepare_verify_with_worktree_and_dev_exec(self) -> None:
+        ctx = self.make_ctx()
+        ctx.repos["ace-rs"]["path"] = "/tmp/ace-rs"
+        fake_out = __import__("json").dumps({
+            "ok": True, "cached": False, "tree": "a" * 40, "merge_base": "b" * 40,
+            "verified_at": "2026-12-10T00:00:00+00:00", "checks_txt": "/tmp/checks.txt",
+        })
+        proc = mock.Mock(returncode=0, stdout=fake_out, stderr="")
+        with (
+            mock.patch.object(factory, "find_worktree", return_value="/tmp/ace-rs/.claude/worktrees/factory-99"),
+            mock.patch.object(factory, "dev_exec_for", return_value=("/workspace/.claude/worktrees/factory-99", "docker compose exec -T dev flock -w 1800 /workspace/target/.ace-build.lock")),
+            mock.patch.object(factory, "base_branch", return_value="main"),
+            mock.patch.object(factory, "git", return_value=""),
+            mock.patch.object(factory.subprocess, "run", return_value=proc) as run_mock,
+        ):
+            res = factory.verify_worktree(ctx, "99", "ace-rs")
+        self.assertTrue(res["ok"])
+        cmd = run_mock.call_args[0][0]
+        self.assertIn("--verify", cmd)
+        self.assertIn("--repo", cmd)
+        self.assertIn("/tmp/ace-rs/.claude/worktrees/factory-99", cmd)
+        self.assertIn("--base", cmd)
+        self.assertIn("origin/main", cmd)
+        self.assertIn("--exec", cmd)
+
+
 if __name__ == "__main__":
     unittest.main()

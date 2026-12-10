@@ -46,8 +46,9 @@ Follow `.agents/skills/ace-review/SKILL.md` step 7 (*Fixing findings*):
 
 ## 3. Push, update, reply
 
-1. Commit in the worktree (each commit message names which finding id or comment it addresses), then
-   `$F push TICKET --repo <name>`.
+1. Commit in the worktree (each commit message names which finding id or comment it addresses), run
+   `$F verify TICKET --repo <name>` on the final committed tree so the next `/ace-review` round
+   reuses the passing checks, then run `$F push TICKET --repo <name>`.
 2. Update the PR body's *Testing* section with this round's runs, and its *Site operators* section
    (`pr-description` skill) when the rework changed what a site must do:
    `$F pr-body TICKET --repo <name> --body-file <file>`.

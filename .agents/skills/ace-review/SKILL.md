@@ -48,9 +48,16 @@ round of the same branch. Read these fields first:
 
 - `unchanged`: nothing changed since the last round. Say so and stop, unless the user wants the review
   anyway (`--full`).
-- `delta`: this is a **fix round** over `delta.patch`, what changed since the last round. Otherwise
-  `delta_reason` says why it is a full review. Pass `--full` only when the user asks to review the
-  whole change again.
+- `delta`: this is a **fix round** over `delta.patch`, what changed since the last round. A clean
+  rebase preserves `delta: true` (`rebased: true`, with any base-overlapping files in
+  `rebased_overlap`) by replaying the previous round's tree onto the new merge-base; a conflicting
+  rebase falls back to a full review. Otherwise `delta_reason` says why it is a full review. Pass
+  `--full` only when the user asks to review the whole change again.
+- `checks_reused`: `true` when `prepare.py --verify` already ran and passed checks for this exact
+  `(tree, merge_base, scope)` and `prepare.py` copied that verified `checks.txt` into `$B`.
+- `checks_scope_kind`: `full` on round 1, after a failed check round, or after a rebase; `delta` on
+  a non-rebased fix round after a passing full-scope run on the same merge-base, scoping `checks.sh`
+  to the packages reachable from the delta.
 - `rule_changes`: the change edits the rules it is reviewed by (`rule-changes.patch`): AGENTS.md's
   rule sections, this skill, or the wall-clock check (`crates/ace-wall-clock`). Until the user
   accepts them (step 6), the report opens with them, the verdict waits on them, and the change is
@@ -78,11 +85,13 @@ the report.
 
 Start the checks first; they are the slow part.
 
-- **Before starting.** The dev container must be running (`make up` in ace-rs). Never run two heavy
-  builds at once, here or in a site's workspace (AGENTS.md, *Environment*): Docker's disk is shared,
-  and a full disk stops ace3's databases too. If a `make coverage`, an image build or another
-  workspace's build is running, wait for it or ask. Two cargo commands in one container wait for each
-  other on cargo's lock ("Blocking waiting for file lock"); say in the report if the checks waited.
+- **Before starting.** If `target.json` has `"checks_reused": true`, `$B/checks.txt` is already
+  complete and verified for this exact tree: skip running `checks.sh` and launch the `tests`
+  reviewer immediately alongside the dimension reviewers. Otherwise, the dev container must be
+  running (`make up` in ace-rs). `checks.sh` acquires one bounded `flock` on
+  `/workspace/target/.ace-build.lock` across its container steps so concurrent worktrees serialize
+  cleanly: do not poll `ps` or `sysctl`, and do not edit `checks.sh` to force `CARGO_BUILD_JOBS=1`.
+  Only `make coverage` or an image build (which hold heavy disk) needs waiting on by hand.
 - **Running them.** If `checks` is `checks.sh`, run it with `run_in_background`:
   ```bash
   sh $B/checks.sh > $B/checks.txt 2>&1
@@ -124,11 +133,12 @@ output. Give each subagent this prompt, with the placeholders filled in:
 Over ~1500 changed lines, `design` and `correctness` may each run as two reviewers on disjoint file
 lists, writing `findings-<dim>-1.json` and `-2.json`.
 
-**A fix round** (`delta`) checks the fixes instead of searching again. Use `delta-files.txt`, the new
-commits in `log.txt` and `previous.json` to split the delta into fixes (step 3) and new work. Launch
-the five reviewers above on just the new-work files, adding to their prompt "This is round `<round>`.
-Review only `<files>` in `$B/delta.patch`: report findings in code it adds or changes, or makes
-reachable in a new way, and no pre-existing ones." With no new work, launch none.
+**A fix round** (`delta`) checks the fixes instead of searching again. Use `delta-files.txt`,
+`target.json`'s `rebased_overlap` (when `rebased` is `true`), the new commits in `log.txt`, and
+`previous.json` to split the delta into fixes (step 3) and new work. Launch the five reviewers
+above on just the new-work and `rebased_overlap` files, adding to their prompt "This is round
+`<round>`. Review only `<files>` in `$B/delta.patch`: report findings in code it adds or changes,
+or makes reachable in a new way, and no pre-existing ones." With no new work, launch none.
 
 ## 3. Tests, coverage and fixes
 

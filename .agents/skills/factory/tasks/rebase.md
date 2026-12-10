@@ -44,12 +44,12 @@ collision, re-verify the build and tests, push the rebased branch, and hand off 
 
 ## 4. Re-verify after rebase
 
-Run every applicable definition-of-done check from `implement.md` step 5 through `dev_exec` (fmt,
-clippy, nextest, doctests, `ace-wall-clock`, `tools/sqlx-check` when SQL, migrations, or `.sqlx/`
-changed, `ace-layering` if `Cargo.toml` changed, `bin/check-coexistence` if `compose*.yaml` or
-`docker/` changed, `terraform validate && terraform test` if `deploy/aws/` changed, and
-`python3 .agents/skills/ace-review/scripts/prepare.py --check --repo <path>` on the host; or
-`$F checks TICKET --repo <name>` for a site workspace).
+Run `$F verify TICKET --repo <name>` on the committed rebased tree (which runs fmt, clippy,
+nextest, doctests, `ace-wall-clock`, `tools/sqlx-check`, and `ace-layering` under the build lock
+and caches the passing `checks.txt` for `/ace-review` reuse), plus `bin/check-coexistence` if
+`compose*.yaml` or `docker/` changed, `terraform validate && terraform test` if `deploy/aws/`
+changed, and `python3 .agents/skills/ace-review/scripts/prepare.py --check --repo <path>` on the
+host (or `$F checks TICKET --repo <name>` for a site workspace).
 
 - A clean text rebase over overlapping files can still fail compilation or tests. Fix mechanical
   fallout (imports, renamed helpers, regenerated `.sqlx/` data) and fold it into the branch cleanly.

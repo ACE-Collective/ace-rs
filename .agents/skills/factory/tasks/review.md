@@ -29,9 +29,13 @@ Follow `.agents/skills/ace-review/SKILL.md` (including its **Factory mode** sect
    Save the PR's title, labels, and body into `$B/pr.md` (use `gh pr view` or `az repos pr show`, or
    `$F pr-labels TICKET --repo <name>` for the labels).
 2. Run `python3 .agents/skills/ace-review/scripts/findings.py known $B`.
-3. Run `sh $B/checks.sh > $B/checks.txt 2>&1` in the background while fanning out the dimension
-   reviewers, then run the `tests` reviewer (and `fixes` in a fix round), then verify, tally, rank,
-   and run `findings.py finish $B`.
+3. Check `target.json`'s `checks_reused`:
+   - If `true`, `$B/checks.txt` is already verified for this exact tree and merge-base. Skip running
+     `checks.sh` and launch the `tests` reviewer immediately alongside the dimension reviewers.
+   - Otherwise, run `sh $B/checks.sh > $B/checks.txt 2>&1` in the background while fanning out the
+     dimension reviewers (`checks.sh` acquires the build lock automatically; do not poll `ps` or
+     patch `CARGO_BUILD_JOBS=1`), then run the `tests` reviewer (and `fixes` in a fix round), then
+     verify, tally, rank, and run `findings.py finish $B`.
 4. Rate the whole change (`$B/diff.patch`) a one-way or two-way door by `rubric.md`'s *Merge danger*,
    compare with the PR's door label and *Merge danger* section, and write `$B/report.md`.
 

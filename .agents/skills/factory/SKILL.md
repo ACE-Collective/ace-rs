@@ -17,8 +17,9 @@ host from the ace-rs checkout, where `gh`, `az`, and `docker` are logged in.
 
 - **`doctor`**: run `$F doctor`, print its findings, and stop.
 - **`labels`**: run `$F labels` to create any missing `factory:*` labels in `ACE-Collective/ace-rs`.
-- **`ready`**: run `$F ready` and list the open tickets labeled `factory:ready`. Ask which to run unless
-  told to take the first one.
+- **`ready`**: run `$F ready` and list the open tickets labeled `factory:ready`, along with
+  `active_count`/`max_concurrent` slots and each ticket's `overlaps_in_progress` crates. Ask which
+  to run unless told to take the first one, preferring tickets that do not overlap active crates.
 - **`retro`**: read `$S/tasks/retro.md` and follow it.
 - **`<ticket>`** (`N` for an `ACE-Collective/ace-rs` GitHub issue, `ado:N` for an Azure DevOps work
   item in a configured site workspace): drive that ticket until it reaches `promote` (then promote to
@@ -54,9 +55,14 @@ The tracker is the state machine. Never trust memory over `$F state TICKET`.
   `.factory/public-denylist.toml` (discovered via `.site-workspaces`). Never bypass `$F` with raw
   `git push` or `gh`. A denylist catches names, not descriptions, so write all public prose
   generically too.
-- **One heavy build at a time.** Never run Cargo builds in two worktrees or across ace-rs and a site
-  workspace at the same time (AGENTS.md, *Environment*): Docker's VM disk is shared, and a full disk
-  stops ace3's databases too.
+- **One heavy build at a time (serialized by build lock).** `dev_exec` and `/ace-review`'s
+  `checks.sh` acquire a bounded `flock` on `/workspace/target/.ace-build.lock` inside `dev`. Let
+  the lock serialize concurrent runs at full build parallelism: do not poll `ps` or `sysctl`, and
+  do not manually set `CARGO_BUILD_JOBS=1` or edit `checks.sh` to throttle builds.
+- **Cap concurrent runs.** `$F claim` caps active `factory:in-progress` tickets at 3 by default
+  (`ACE_RS_FACTORY_MAX_CONCURRENT`, or `--max-concurrent` / `--force`), and reports any
+  `overlap_warnings` for shared crates with active runs. Prefer non-overlapping tickets to avoid
+  merge-conflict cascades.
 - **Never commit live overrides in a site workspace.** A site workspace PR must pin a tagged ace-rs
   commit (`make pinned`), never `.cargo/config.toml` from `make live`. If a ticket spans ace-rs and a
   site workspace, the ace-rs PR lands and gets tagged first; if the site work depends on an unmerged
