@@ -228,9 +228,10 @@ async fn a_switch_during_a_stream_of_scans_drops_none() {
             "no native copy of {key}\n{stderr}"
         );
     }
-    // a task's DEBUG line, which the module turned up in ACE_RS_LOG lets through
+    // a task's DEBUG line, which the module turned up in ACE_RS_LOG lets through under its own target
     assert!(
-        stderr.lines().any(|l| l.contains("ace_pool::task_log")
+        stderr.lines().any(|l| l.contains("ace_mod_yara")
+            && !l.contains("ace_pool::task_log")
             && l.contains("loaded the pool's native copy of the ruleset")),
         "{stderr}"
     );

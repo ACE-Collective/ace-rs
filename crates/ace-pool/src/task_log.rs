@@ -3,25 +3,28 @@
 //! A task process can't reach the collector and has no log of its own: what it writes on stderr is
 //! all its supervisor sees of it. So it writes each event as one line of JSON there
 //! (`TaskLogLayer`, installed by `crate::telemetry::init_task_process`), and the supervisor logs
-//! each such line again at the event's level, with the task's id, the event's target and its
-//! fields kept as fields (`StderrLines`). A WARN a module logs in a task process is a WARN in the
-//! pool's log, and searchable by its fields. A module's monitor record (`ace_sdk::monitor`) is
-//! logged again as a monitor record, under its own target with its fields as fields and the
-//! supervisor's task id, so a filter on `ace_monitor` finds a parser's records as it finds a
-//! lookup's.
+//! each such line again at the event's level and under its own target, with its own fields kept as
+//! separate tracing fields and the leased task's identifiers (`root`, `task`, `module`,
+//! `observable`) in place of any the process claimed (`StderrLines`). A WARN a module logs in a
+//! task process is a WARN under that module's target in the pool's log, filtered by `ACE_RS_LOG`
+//! and searchable by its fields just like a lookup's, including `ace_monitor` records
+//! (`ace_sdk::monitor`).
 //!
 //! The rest of stderr is what it was: the `contained:` line, a setup failure, a panic's message, a
 //! line a module or a library prints. The supervisor logs each at INFO as before and builds a failed
 //! task's reason from its end, which log lines don't reach.
 //!
 //! What a task process writes is bounded on the supervisor's side, since the process may be a
-//! hostile file's: a line is cut at `MAX_LINE` bytes, the pool logs at most `LOG_BUDGET` bytes of one
-//! task's stderr and says how many lines it left out, and only the last `TAIL_BYTES` of the lines
-//! that aren't log events are kept for the task's reason. The events carry no time: the supervisor
-//! reads them as they are written and its own record has the time.
+//! hostile file's: a line is cut at `MAX_LINE` bytes, the pool logs at most `LOG_BUDGET` bytes of
+//! one task's stderr and says how many lines it left out, only the last `TAIL_BYTES` of the lines
+//! that aren't log events are kept for the task's reason, and the dynamically interned callsites
+//! used for target and field relay are capped per task and across the supervisor, falling back to
+//! `TARGET` when exceeded. The events carry no time: the supervisor reads them as they are written
+//! and its own record has the time.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -31,9 +34,32 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::Context;
 
-/// The target the supervisor logs a task process's events under. The event's own target is its
-/// `task_target` field.
+/// The fallback target the supervisor uses when a task process's event has an invalid target or
+/// field name, too many fields, or hits the relay's callsite cap. On the normal path, relayed
+/// events use their own target.
 pub const TARGET: &str = "ace_pool::task_log";
+
+/// Maximum byte length of a relayed event's target to intern as its own callsite.
+const MAX_TARGET_LEN: usize = 256;
+
+/// Maximum byte length of a relayed event's field name to intern as its own callsite.
+const MAX_FIELD_NAME_LEN: usize = 128;
+
+/// Maximum number of event fields (excluding the message and task identifiers) to intern directly.
+const MAX_FIELDS: usize = 64;
+
+/// Maximum number of previously unseen callsites a single task process may intern.
+const MAX_NEW_CALLSITES_PER_TASK: usize = 64;
+
+/// Maximum number of distinct relayed callsites interned over the lifetime of a supervisor process.
+const MAX_CALLSITES: usize = 4096;
+
+/// Maximum total bytes of interned strings and callsite metadata over a supervisor's lifetime.
+const MAX_INTERNED_BYTES: usize = 512 * 1024;
+
+/// Field names owned by the supervisor (or carried separately as `TaskLog::message`): any values
+/// the task process writes under these names are ignored in favor of the supervisor's own.
+const RESERVED_FIELDS: [&str; 5] = ["message", "root", "task", "module", "observable"];
 
 /// The longest line of a task process's stderr the supervisor reads whole; the rest of a longer
 /// line is dropped.
@@ -195,8 +221,9 @@ impl Visit for Fields {
     }
 }
 
-/// The leased task a task process runs, as the supervisor knows it: what a relayed monitor record
-/// carries in place of what the process wrote, since the process may be a hostile file's.
+/// The leased task a task process runs, as the supervisor knows it: what every relayed event
+/// carries in place of any `root`, `task`, `module`, or `observable` fields the process wrote,
+/// since the process may be a hostile file's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskIdentity {
     /// The queue's id of the task.
@@ -221,58 +248,396 @@ impl TaskIdentity {
     }
 }
 
-/// Logs `log`, an event of `task`'s process, at its own level, or says why it can't.
-pub fn relay(task: &TaskIdentity, log: &TaskLog) -> Result<(), String> {
-    if log.target == ace_sdk::monitor::TARGET && log.level == "INFO" {
-        relay_monitor_record(task, log);
-        return Ok(());
-    }
-    let task = task.id;
-    let fields = Value::Object(log.fields.clone());
-    let (target, message) = (log.target.as_str(), log.message.as_str());
-    // a level is part of a callsite, so each has its own; the names are `Level`'s
-    match log.level.as_str() {
-        "ERROR" => {
-            tracing::error!(target: TARGET, task, task_target = target, fields = %fields, "{message}")
-        }
-        "WARN" => {
-            tracing::warn!(target: TARGET, task, task_target = target, fields = %fields, "{message}")
-        }
-        "INFO" => {
-            tracing::info!(target: TARGET, task, task_target = target, fields = %fields, "{message}")
-        }
-        "DEBUG" => {
-            tracing::debug!(target: TARGET, task, task_target = target, fields = %fields, "{message}")
-        }
-        "TRACE" => {
-            tracing::trace!(target: TARGET, task, task_target = target, fields = %fields, "{message}")
-        }
-        other => return Err(format!("no level {other:?}")),
-    }
-    Ok(())
+struct RelayCallsite {
+    meta: OnceLock<tracing::Metadata<'static>>,
 }
 
-/// Logs a module's monitor record from `task`'s process as the monitor record it is, under
-/// `ace_monitor` with its fields as fields, where the relay's target and its one `fields` would keep
-/// it from a filter on the target. Its path and value are the process's; its identifiers are the
-/// leased task's, whatever the process wrote, so a hostile file can't make a record of another
-/// root's.
-fn relay_monitor_record(task: &TaskIdentity, log: &TaskLog) {
-    let text = |name: &str| match log.fields.get(name) {
-        Some(Value::String(text)) => text.clone(),
-        Some(other) => other.to_string(),
-        None => String::new(),
-    };
-    ace_sdk::monitor::write_task_record(
-        &text("path"),
-        &text("value"),
-        ace_sdk::monitor::TaskIds {
-            root: Some(&task.root),
-            task: Some(task.id),
-            module: Some(&task.module),
-            observable: Some(&task.observable),
-        },
+impl tracing::Callsite for RelayCallsite {
+    fn set_interest(&self, _: tracing::subscriber::Interest) {}
+
+    fn metadata(&self) -> &tracing::Metadata<'_> {
+        self.meta
+            .get()
+            .expect("relayed callsite metadata is initialized on creation")
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CallsiteKey {
+    level: tracing::Level,
+    target: &'static str,
+    fields: Box<[&'static str]>,
+}
+
+struct CallsiteCache {
+    strings: HashSet<&'static str>,
+    callsites: HashMap<CallsiteKey, &'static tracing::Metadata<'static>>,
+    interned_bytes: usize,
+    max_callsites: usize,
+    max_bytes: usize,
+    warned_full: bool,
+}
+
+enum CacheLookup {
+    Meta(&'static tracing::Metadata<'static>),
+    Full {
+        reason: &'static str,
+        first_global_full: bool,
+    },
+}
+
+impl CallsiteCache {
+    fn new(max_callsites: usize, max_bytes: usize) -> Self {
+        let mut strings = HashSet::new();
+        for name in RESERVED_FIELDS {
+            strings.insert(name);
+        }
+        CallsiteCache {
+            strings,
+            callsites: HashMap::new(),
+            interned_bytes: 0,
+            max_callsites,
+            max_bytes,
+            warned_full: false,
+        }
+    }
+
+    fn intern(&mut self, value: &str) -> &'static str {
+        if let Some(&existing) = self.strings.get(value) {
+            return existing;
+        }
+        let leaked: &'static str = Box::leak(value.to_owned().into_boxed_str());
+        self.strings.insert(leaked);
+        self.interned_bytes += leaked.len();
+        leaked
+    }
+
+    fn get_or_insert(
+        &mut self,
+        level: tracing::Level,
+        target: &str,
+        field_names: &[&str],
+        task_budget: Option<&mut usize>,
+    ) -> CacheLookup {
+        // Fast path: if every string is already interned, look up without leaking anything.
+        if let Some(&target_static) = self.strings.get(target) {
+            let mut resolved = Vec::with_capacity(field_names.len());
+            let mut all_known = true;
+            for &name in field_names {
+                if let Some(&name_static) = self.strings.get(name) {
+                    resolved.push(name_static);
+                } else {
+                    all_known = false;
+                    break;
+                }
+            }
+            if all_known {
+                let key = CallsiteKey {
+                    level,
+                    target: target_static,
+                    fields: resolved.into_boxed_slice(),
+                };
+                if let Some(&meta) = self.callsites.get(&key) {
+                    return CacheLookup::Meta(meta);
+                }
+            }
+        }
+
+        // Cache miss: enforce per-task and global caps before allocating any static storage.
+        if let Some(remaining) = task_budget.as_deref()
+            && *remaining == 0
+        {
+            return CacheLookup::Full {
+                reason: "per-task callsite limit reached",
+                first_global_full: false,
+            };
+        }
+        if self.callsites.len() >= self.max_callsites {
+            let first_global_full = !std::mem::replace(&mut self.warned_full, true);
+            return CacheLookup::Full {
+                reason: "global callsite count limit reached",
+                first_global_full,
+            };
+        }
+        let field_slice_bytes = std::mem::size_of_val::<[&str]>(field_names);
+        let mut needed_bytes = std::mem::size_of::<RelayCallsite>()
+            .saturating_add(field_slice_bytes.saturating_mul(2));
+        if !self.strings.contains(target) {
+            needed_bytes = needed_bytes.saturating_add(target.len());
+        }
+        for &name in field_names {
+            if name != target && !self.strings.contains(name) {
+                needed_bytes = needed_bytes.saturating_add(name.len());
+            }
+        }
+        if self.interned_bytes.saturating_add(needed_bytes) > self.max_bytes {
+            let first_global_full = !std::mem::replace(&mut self.warned_full, true);
+            return CacheLookup::Full {
+                reason: "global callsite byte limit reached",
+                first_global_full,
+            };
+        }
+
+        let target_static = self.intern(target);
+        let interned_fields: Vec<&'static str> =
+            field_names.iter().map(|name| self.intern(name)).collect();
+        let key_fields = interned_fields.clone().into_boxed_slice();
+        let leaked_fields: &'static [&'static str] = Box::leak(interned_fields.into_boxed_slice());
+        self.interned_bytes +=
+            std::mem::size_of_val(leaked_fields) * 2 + std::mem::size_of::<RelayCallsite>();
+
+        let callsite: &'static RelayCallsite = Box::leak(Box::new(RelayCallsite {
+            meta: OnceLock::new(),
+        }));
+        let meta = tracing::Metadata::new(
+            "relayed task event",
+            target_static,
+            level,
+            None,
+            None,
+            None,
+            tracing::field::FieldSet::new(leaked_fields, tracing::callsite::Identifier(callsite)),
+            tracing::metadata::Kind::EVENT,
+        );
+        let meta_ref: &'static tracing::Metadata<'static> = callsite.meta.get_or_init(|| meta);
+        self.callsites.insert(
+            CallsiteKey {
+                level,
+                target: target_static,
+                fields: key_fields,
+            },
+            meta_ref,
+        );
+        if let Some(remaining) = task_budget {
+            *remaining -= 1;
+        }
+        CacheLookup::Meta(meta_ref)
+    }
+}
+
+fn global_cache() -> &'static Mutex<CallsiteCache> {
+    static CACHE: OnceLock<Mutex<CallsiteCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(CallsiteCache::new(MAX_CALLSITES, MAX_INTERNED_BYTES)))
+}
+
+enum StoredValue<'a> {
+    Str(&'a str),
+    Display(tracing::field::DisplayValue<&'a str>),
+    I64(i64),
+    U64(u64),
+    F64(f64),
+    Bool(bool),
+    OwnedDisplay(tracing::field::DisplayValue<String>),
+}
+
+impl<'a> StoredValue<'a> {
+    fn from_json(value: &'a Value) -> Self {
+        match value {
+            Value::String(s) => StoredValue::Str(s.as_str()),
+            Value::Bool(b) => StoredValue::Bool(*b),
+            Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    StoredValue::I64(i)
+                } else if let Some(u) = n.as_u64() {
+                    StoredValue::U64(u)
+                } else if let Some(f) = n.as_f64() {
+                    StoredValue::F64(f)
+                } else {
+                    StoredValue::OwnedDisplay(tracing::field::display(n.to_string()))
+                }
+            }
+            other => StoredValue::OwnedDisplay(tracing::field::display(other.to_string())),
+        }
+    }
+
+    fn as_value(&self) -> &dyn tracing::field::Value {
+        match self {
+            StoredValue::Str(s) => s,
+            StoredValue::Display(d) => d,
+            StoredValue::I64(i) => i,
+            StoredValue::U64(u) => u,
+            StoredValue::F64(f) => f,
+            StoredValue::Bool(b) => b,
+            StoredValue::OwnedDisplay(d) => d,
+        }
+    }
+}
+
+fn parse_level(level: &str) -> Result<tracing::Level, String> {
+    match level {
+        "ERROR" => Ok(tracing::Level::ERROR),
+        "WARN" => Ok(tracing::Level::WARN),
+        "INFO" => Ok(tracing::Level::INFO),
+        "DEBUG" => Ok(tracing::Level::DEBUG),
+        "TRACE" => Ok(tracing::Level::TRACE),
+        other => Err(format!("no level {other:?}")),
+    }
+}
+
+fn valid_ident(s: &str, max_len: usize) -> bool {
+    !s.is_empty() && s.len() <= max_len && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn dispatch_event(meta: &'static tracing::Metadata<'static>, stored: &[StoredValue<'_>]) {
+    tracing::dispatcher::get_default(|dispatch| {
+        if dispatch.enabled(meta) {
+            let values: Vec<Option<&dyn tracing::field::Value>> =
+                stored.iter().map(|v| Some(v.as_value())).collect();
+            let value_set = meta.fields().value_set_all(&values);
+            dispatch.event(&Event::new(meta, &value_set));
+        }
+    });
+}
+
+fn relay_fallback(
+    level: tracing::Level,
+    task: &TaskIdentity,
+    log: &TaskLog,
+    user_fields: &[(&str, &Value)],
+) {
+    let mut sanitized = Map::with_capacity(user_fields.len());
+    for &(k, v) in user_fields {
+        sanitized.insert(k.to_owned(), v.clone());
+    }
+    let fields = Value::Object(sanitized);
+    let (target, message) = (log.target.as_str(), log.message.as_str());
+    let (root, id, module, observable) = (
+        task.root.as_str(),
+        task.id,
+        task.module.as_str(),
+        task.observable.as_str(),
     );
+    macro_rules! emit {
+        ($macro:ident) => {
+            tracing::$macro!(
+                target: TARGET,
+                task_target = target,
+                fields = %fields,
+                root = %root,
+                task = id,
+                module = %module,
+                observable = %observable,
+                "{message}"
+            )
+        };
+    }
+    match level {
+        tracing::Level::ERROR => emit!(error),
+        tracing::Level::WARN => emit!(warn),
+        tracing::Level::INFO => emit!(info),
+        tracing::Level::DEBUG => emit!(debug),
+        tracing::Level::TRACE => emit!(trace),
+    }
+}
+
+struct FallbackInfo {
+    reason: &'static str,
+    first_global_full: bool,
+}
+
+fn relay_with_cache(
+    cache: &Mutex<CallsiteCache>,
+    task: &TaskIdentity,
+    log: &TaskLog,
+    task_budget: Option<&mut usize>,
+) -> Result<Option<FallbackInfo>, String> {
+    let level = parse_level(&log.level)?;
+    let mut user_fields: Vec<(&str, &Value)> = log
+        .fields
+        .iter()
+        .filter(|(k, _)| !RESERVED_FIELDS.contains(&k.as_str()))
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
+    // Canonical order so callsite keys don't depend on serde_json's preserve_order feature.
+    user_fields.sort_unstable_by_key(|(k, _)| *k);
+
+    let validation_failure = if !valid_ident(&log.target, MAX_TARGET_LEN) {
+        Some("invalid target")
+    } else if user_fields.len() > MAX_FIELDS {
+        Some("too many fields")
+    } else if user_fields
+        .iter()
+        .any(|(k, _)| !valid_ident(k, MAX_FIELD_NAME_LEN))
+    {
+        Some("invalid field name")
+    } else {
+        None
+    };
+
+    if let Some(reason) = validation_failure {
+        relay_fallback(level, task, log, &user_fields);
+        return Ok(Some(FallbackInfo {
+            reason,
+            first_global_full: false,
+        }));
+    }
+
+    let has_message = !log.message.is_empty();
+    let mut field_names: Vec<&str> =
+        Vec::with_capacity(usize::from(has_message) + user_fields.len() + 4);
+    let mut stored: Vec<StoredValue<'_>> = Vec::with_capacity(field_names.capacity());
+    if has_message {
+        field_names.push("message");
+        stored.push(StoredValue::Str(log.message.as_str()));
+    }
+    for &(k, v) in &user_fields {
+        field_names.push(k);
+        stored.push(StoredValue::from_json(v));
+    }
+    field_names.extend_from_slice(&["root", "task", "module", "observable"]);
+    stored.push(StoredValue::Display(tracing::field::display(
+        task.root.as_str(),
+    )));
+    stored.push(StoredValue::I64(task.id));
+    stored.push(StoredValue::Display(tracing::field::display(
+        task.module.as_str(),
+    )));
+    stored.push(StoredValue::Display(tracing::field::display(
+        task.observable.as_str(),
+    )));
+
+    // Release the cache lock before dispatching to tracing subscribers.
+    let lookup = {
+        let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.get_or_insert(level, &log.target, &field_names, task_budget)
+    };
+    match lookup {
+        CacheLookup::Meta(meta) => {
+            dispatch_event(meta, &stored);
+            Ok(None)
+        }
+        CacheLookup::Full {
+            reason,
+            first_global_full,
+        } => {
+            relay_fallback(level, task, log, &user_fields);
+            Ok(Some(FallbackInfo {
+                reason,
+                first_global_full,
+            }))
+        }
+    }
+}
+
+/// Logs `log`, an event of `task`'s process, at its own level and under its own target with its
+/// own fields and the leased task's identifiers in place of any the process claimed, or says why
+/// it can't.
+pub fn relay(task: &TaskIdentity, log: &TaskLog) -> Result<(), String> {
+    if let Some(info) = relay_with_cache(global_cache(), task, log, None)?
+        && info.first_global_full
+    {
+        tracing::warn!(
+            root = %task.root,
+            task = task.id,
+            module = %task.module,
+            observable = %task.observable,
+            reason = info.reason,
+            max_callsites = MAX_CALLSITES,
+            max_interned_bytes = MAX_INTERNED_BYTES,
+            "relayed task event fell back to {TARGET}"
+        );
+    }
+    Ok(())
 }
 
 /// The supervisor's reader of one task process's stderr: it splits what the process writes into
@@ -289,6 +654,10 @@ pub struct StderrLines {
     /// The lines left out of the log once `LOG_BUDGET` was spent, and the lines cut.
     unlogged: usize,
     cut_lines: usize,
+    /// Remaining new callsites this task process may intern before falling back to `TARGET`.
+    new_callsite_budget: usize,
+    /// Whether this task has already logged a WARN for falling back to `TARGET`.
+    warned_fallback: bool,
     /// The last lines that aren't log events, at most `TAIL_BYTES` of them.
     tail: VecDeque<String>,
     tail_bytes: usize,
@@ -303,6 +672,8 @@ impl StderrLines {
             logged: 0,
             unlogged: 0,
             cut_lines: 0,
+            new_callsite_budget: MAX_NEW_CALLSITES_PER_TASK,
+            warned_fallback: false,
             tail: VecDeque::new(),
             tail_bytes: 0,
         }
@@ -367,11 +738,32 @@ impl StderrLines {
         match event {
             None => tracing::info!(task, "task process: {line}"),
             Some(Ok(log)) => {
-                if let Err(why) = relay(&self.task, &log) {
-                    tracing::warn!(
-                        task,
-                        "a log line of the task process doesn't read ({why}): {line}"
-                    );
+                match relay_with_cache(
+                    global_cache(),
+                    &self.task,
+                    &log,
+                    Some(&mut self.new_callsite_budget),
+                ) {
+                    Ok(None) => {}
+                    Ok(Some(info)) => {
+                        if !self.warned_fallback {
+                            self.warned_fallback = true;
+                            tracing::warn!(
+                                root = %self.task.root,
+                                task,
+                                module = %self.task.module,
+                                observable = %self.task.observable,
+                                reason = info.reason,
+                                "relayed task event fell back to {TARGET}"
+                            );
+                        }
+                    }
+                    Err(why) => {
+                        tracing::warn!(
+                            task,
+                            "a log line of the task process doesn't read ({why}): {line}"
+                        );
+                    }
                 }
             }
             Some(Err(why)) => {
@@ -499,8 +891,9 @@ mod tests {
         log.to_line().expect("serializes")
     }
 
-    /// The supervisor logs a task's event at its own level, under the relay's target, with the task's
-    /// id, the event's target and its fields as JSON, and its message as the message.
+    /// The supervisor logs a task's event at its own level and under its own target, with its
+    /// fields as separate tracing fields, the leased task's identifiers, and its message as the
+    /// message.
     #[test]
     fn the_supervisor_logs_a_task_s_event_at_its_level_with_its_fields() {
         let ((), log) = ace_testkit::capture_logs(|| {
@@ -511,14 +904,19 @@ mod tests {
         let record = log.lines().next().expect("a record");
         for wanted in [
             "WARN",
-            TARGET,
+            "ace_mod_yara:",
             "the pool's native copy doesn't load",
+            "count=3",
+            "key=\"aa\"",
+            &format!("root={ROOT}"),
             "task=41",
-            "task_target=\"ace_mod_yara\"",
-            r#"fields={"count":3,"key":"aa"}"#,
+            "module=example_line_counter_eu",
+            "observable=file:evil.zip.extracted/notes.txt",
         ] {
             assert!(record.contains(wanted), "{wanted} in {log}");
         }
+        assert!(!record.contains(TARGET), "unexpected fallback in {log}");
+        assert!(!record.contains("task_target="), "{log}");
         assert_eq!(log.lines().count(), 1, "{log}");
         for level in ["ERROR", "INFO", "DEBUG", "TRACE"] {
             let event = TaskLog {
@@ -528,6 +926,7 @@ mod tests {
             let ((), log) =
                 ace_testkit::capture_logs(|| assert_eq!(relay(&identity(7), &event), Ok(())));
             assert!(log.contains(level), "{level}: {log}");
+            assert!(log.contains("ace_mod_yara:"), "{level}: {log}");
         }
     }
 
@@ -585,10 +984,10 @@ mod tests {
         assert_eq!(TaskIdentity::of(&task, Some(input)), identity(41));
     }
 
-    /// A module's monitor record in a task process (`TaskContext::monitor`) reaches the pool's log as
-    /// a monitor record, not as a relayed event: under `ace_monitor`, with ace3's message, its path,
-    /// value and identifiers as fields of their own. The identifiers are the leased task's, though
-    /// the process claims another root, task, component and observable.
+    /// A module's monitor record in a task process (`TaskContext::monitor`) reaches the pool's log
+    /// through the same generic relay as any other event: under `ace_monitor`, with ace3's message,
+    /// its path, value and identifiers as separate fields. The identifiers are the leased task's,
+    /// though the process claims another root, task, component and observable.
     #[test]
     fn a_task_s_monitor_record_is_relayed_with_the_leased_task_s_identifiers() {
         use ace_sdk::example::{LineCounter, LineCounterSettings};
@@ -620,10 +1019,41 @@ mod tests {
             records,
             [
                 "INFO ace_monitor: MONITOR (example.gave_up): {\"tries\":3} \
-                 path=\"example.gave_up\" value={\"tries\":3} \
+                 path=\"example.gave_up\" value=\"{\\\"tries\\\":3}\" \
                  root=0b6f2c1e-7d3a-4f5e-9a8b-1c2d3e4f5a6b task=41 module=example_line_counter_eu \
                  observable=file:evil.zip.extracted/notes.txt"
             ]
+        );
+
+        // In JSON log output, the relayed monitor record matches a lookup's fields and types.
+        let json_buf = Buffer::default();
+        let json_writer = json_buf.clone();
+        let json_sub = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_ansi(false)
+                .with_writer(move || json_writer.clone()),
+        );
+        tracing::subscriber::with_default(json_sub, || {
+            let mut lines = StderrLines::new(identity(41));
+            lines.push(buffer.text().as_bytes());
+            assert_eq!(lines.finish(), "");
+        });
+        let parsed: Value =
+            serde_json::from_str(json_buf.text().trim()).expect("valid JSON log line");
+        assert_eq!(parsed["level"], "INFO");
+        assert_eq!(parsed["target"], "ace_monitor");
+        assert_eq!(
+            parsed["fields"],
+            serde_json::json!({
+                "message": "MONITOR (example.gave_up): {\"tries\":3}",
+                "path": "example.gave_up",
+                "value": "{\"tries\":3}",
+                "root": ROOT,
+                "task": 41,
+                "module": "example_line_counter_eu",
+                "observable": "file:evil.zip.extracted/notes.txt",
+            })
         );
     }
 
@@ -660,7 +1090,7 @@ mod tests {
             "{log}"
         );
         assert!(
-            records[1].contains("WARN") && records[1].contains(TARGET),
+            records[1].contains("WARN") && records[1].contains("ace_mod_yara:"),
             "{log}"
         );
         assert!(
@@ -708,5 +1138,423 @@ mod tests {
         );
         assert_eq!(tail.lines().count(), 3);
         assert!(tail.len() <= TAIL_BYTES);
+    }
+
+    /// Relayed events keep their own target and separate typed fields (in both text and JSON
+    /// output), and the supervisor's leased task identifiers replace any `root`, `task`, `module`,
+    /// `observable` or `message` fields the process wrote.
+    #[test]
+    fn relayed_events_keep_their_own_target_and_fields_and_replace_claimed_identifiers() {
+        let mut fields = serde_json::json!({
+            "count": 3,
+            "key": "aa",
+            "ratio": 0.5,
+            "cut": true,
+            "root": "ffffffff-0000-4000-8000-000000000000",
+            "task": 999,
+            "module": "someone_else",
+            "observable": "fqdn:forged.example",
+            "message": "forged message",
+        })
+        .as_object()
+        .cloned()
+        .expect("an object");
+        // ensure extra field types also survive
+        fields.insert("extra".to_owned(), serde_json::json!([1, 2]));
+        let event = TaskLog {
+            level: "WARN".to_owned(),
+            target: "ace_mod_yara".to_owned(),
+            message: "the pool's native copy doesn't load".to_owned(),
+            fields,
+        };
+
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_ansi(false)
+                .with_writer(move || writer.clone()),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(relay(&identity(41), &event), Ok(()));
+        });
+
+        let text = buffer.text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        let record: Value = serde_json::from_str(lines[0]).expect("valid JSON");
+        assert_eq!(record["level"], "WARN");
+        assert_eq!(record["target"], "ace_mod_yara");
+        assert_eq!(
+            record["fields"],
+            serde_json::json!({
+                "message": "the pool's native copy doesn't load",
+                "count": 3,
+                "cut": true,
+                "extra": "[1,2]",
+                "key": "aa",
+                "ratio": 0.5,
+                "root": ROOT,
+                "task": 41,
+                "module": "example_line_counter_eu",
+                "observable": "file:evil.zip.extracted/notes.txt",
+            })
+        );
+    }
+
+    /// An `EnvFilter` directive on a module's target filters relayed events from a task process
+    /// just as it filters events written directly in a lookup pool.
+    #[test]
+    fn env_filter_filters_relayed_events_by_their_own_target() {
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let filter = tracing_subscriber::EnvFilter::new("warn,ace_mod_yara=debug");
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_ansi(false)
+                    .with_writer(move || writer.clone()),
+            )
+            .with(filter);
+        let make = |level: &str, target: &str, message: &str| TaskLog {
+            level: level.to_owned(),
+            target: target.to_owned(),
+            message: message.to_owned(),
+            fields: Map::new(),
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            let id = identity(41);
+            assert_eq!(
+                relay(&id, &make("DEBUG", "ace_mod_yara", "yara debug")),
+                Ok(())
+            );
+            assert_eq!(
+                relay(&id, &make("TRACE", "ace_mod_yara", "yara trace")),
+                Ok(())
+            );
+            assert_eq!(
+                relay(&id, &make("DEBUG", "ace_mod_pdf", "pdf debug")),
+                Ok(())
+            );
+            assert_eq!(relay(&id, &make("WARN", "ace_mod_pdf", "pdf warn")), Ok(()));
+        });
+        let records: Vec<Value> = buffer
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("valid JSON"))
+            .collect();
+        let seen: Vec<(&str, &str, &str)> = records
+            .iter()
+            .map(|r| {
+                (
+                    r["level"].as_str().unwrap_or_default(),
+                    r["target"].as_str().unwrap_or_default(),
+                    r["fields"]["message"].as_str().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("DEBUG", "ace_mod_yara", "yara debug"),
+                ("WARN", "ace_mod_pdf", "pdf warn"),
+            ]
+        );
+    }
+
+    /// Relayed events record onto an active OpenTelemetry span with their own target and fields,
+    /// verifying that interned `'static` metadata and field names outlive the `on_event` call.
+    #[test]
+    fn relayed_events_attach_to_opentelemetry_spans_with_target_and_fields() {
+        use opentelemetry::trace::TracerProvider as _;
+        use opentelemetry_sdk::error::OTelSdkResult;
+        use opentelemetry_sdk::trace::{SdkTracerProvider, Span, SpanData, SpanProcessor};
+
+        #[derive(Clone, Debug, Default)]
+        struct CaptureSpans(Arc<Mutex<Vec<SpanData>>>);
+        impl SpanProcessor for CaptureSpans {
+            fn on_start(&self, _: &mut Span, _: &opentelemetry::Context) {}
+            fn on_end(&self, span: SpanData) {
+                self.0.lock().expect("spans lock").push(span);
+            }
+            fn force_flush(&self) -> OTelSdkResult {
+                Ok(())
+            }
+            fn shutdown_with_timeout(&self, _: std::time::Duration) -> OTelSdkResult {
+                Ok(())
+            }
+        }
+
+        let captured = CaptureSpans::default();
+        let provider = SdkTracerProvider::builder()
+            .with_span_processor(captured.clone())
+            .build();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("ace-rs")));
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("pool.task", task = 41_i64);
+            let _entered = span.enter();
+            assert_eq!(relay(&identity(41), &warning()), Ok(()));
+        });
+
+        let spans = captured.0.lock().expect("spans lock");
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].events.len(), 1);
+        let ev = &spans[0].events.events[0];
+        assert_eq!(ev.name, "the pool's native copy doesn't load");
+        let attrs: HashMap<String, String> = ev
+            .attributes
+            .iter()
+            .map(|kv| (kv.key.as_str().to_owned(), kv.value.as_str().into_owned()))
+            .collect();
+        assert_eq!(
+            attrs.get("target").map(String::as_str),
+            Some("ace_mod_yara")
+        );
+        assert_eq!(attrs.get("level").map(String::as_str), Some("WARN"));
+        assert_eq!(attrs.get("count").map(String::as_str), Some("3"));
+        assert_eq!(attrs.get("key").map(String::as_str), Some("aa"));
+        assert_eq!(attrs.get("root").map(String::as_str), Some(ROOT));
+        assert_eq!(attrs.get("task").map(String::as_str), Some("41"));
+        assert_eq!(
+            attrs.get("module").map(String::as_str),
+            Some("example_line_counter_eu")
+        );
+    }
+
+    /// Events with empty messages, raw Rust field identifiers (`r#type`), or invalid levels behave
+    /// cleanly: empty messages omit the `message` field, raw identifiers pass validation, and an
+    /// unknown level returns an error without logging.
+    #[test]
+    fn empty_message_raw_ident_and_invalid_level() {
+        let mut fields = Map::new();
+        fields.insert(
+            "r#type".to_owned(),
+            Value::String("zz_site_orphan".to_owned()),
+        );
+        let event = TaskLog {
+            level: "ERROR".to_owned(),
+            target: "ace_pool::task_process".to_owned(),
+            message: String::new(),
+            fields,
+        };
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_ansi(false)
+                .with_writer(move || writer.clone()),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(relay(&identity(41), &event), Ok(()));
+            let bad = TaskLog {
+                level: "LOUD".to_owned(),
+                ..event.clone()
+            };
+            assert_eq!(
+                relay(&identity(41), &bad),
+                Err("no level \"LOUD\"".to_owned())
+            );
+        });
+        let text = buffer.text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1);
+        let record: Value = serde_json::from_str(lines[0]).expect("valid JSON");
+        assert_eq!(record["target"], "ace_pool::task_process");
+        assert!(record["fields"].get("message").is_none(), "{record}");
+        assert_eq!(record["fields"]["r#type"], "zz_site_orphan");
+    }
+
+    /// Invalid targets, invalid field names, and events with more than `MAX_FIELDS` fields fall
+    /// back to `TARGET` without interning callsites, still stripping forged task identifiers, and
+    /// `StderrLines` logs the fallback warning once per task.
+    #[test]
+    fn invalid_target_or_fields_fall_back_to_task_log_without_leaking_callsites() {
+        let cache = Mutex::new(CallsiteCache::new(16, 64 * 1024));
+        let cases = vec![
+            (
+                "invalid target",
+                TaskLog {
+                    level: "WARN".to_owned(),
+                    target: "bad target\nline".to_owned(),
+                    message: "bad target".to_owned(),
+                    fields: serde_json::json!({"root": "forged", "k": "v"})
+                        .as_object()
+                        .cloned()
+                        .expect("object"),
+                },
+            ),
+            (
+                "invalid target",
+                TaskLog {
+                    level: "WARN".to_owned(),
+                    target: "a".repeat(MAX_TARGET_LEN + 1),
+                    message: "long target".to_owned(),
+                    fields: Map::new(),
+                },
+            ),
+            (
+                "invalid field name",
+                TaskLog {
+                    level: "WARN".to_owned(),
+                    target: "ace_mod_yara".to_owned(),
+                    message: "bad field".to_owned(),
+                    fields: serde_json::json!({"bad key": 1})
+                        .as_object()
+                        .cloned()
+                        .expect("object"),
+                },
+            ),
+            (
+                "too many fields",
+                TaskLog {
+                    level: "WARN".to_owned(),
+                    target: "ace_mod_yara".to_owned(),
+                    message: "many fields".to_owned(),
+                    fields: (0..=MAX_FIELDS)
+                        .map(|i| (format!("f{i}"), Value::from(i)))
+                        .collect(),
+                },
+            ),
+        ];
+
+        for (expected_reason, event) in &cases {
+            let (res, log) =
+                ace_testkit::capture_logs(|| relay_with_cache(&cache, &identity(41), event, None));
+            let info = res.expect("ok").expect("fallback");
+            assert_eq!(info.reason, *expected_reason);
+            assert!(log.contains(TARGET), "{log}");
+            assert!(log.contains(&format!("root={ROOT}")), "{log}");
+            assert!(log.contains("task=41"), "{log}");
+            assert!(!log.contains("forged"), "{log}");
+        }
+        let guard = cache.lock().expect("cache");
+        assert_eq!(
+            guard.callsites.len(),
+            0,
+            "no callsites interned on fallback"
+        );
+        assert_eq!(guard.interned_bytes, 0, "no bytes interned on fallback");
+        drop(guard);
+
+        // Through StderrLines, multiple fallbacks in one task emit only one fallback warning.
+        let ((), log) = ace_testkit::capture_logs(|| {
+            let mut lines = StderrLines::new(identity(41));
+            for (_, event) in &cases {
+                lines.push(&line_of(event));
+            }
+            assert_eq!(lines.finish(), "");
+        });
+        let warnings = log
+            .lines()
+            .filter(|l| l.contains("relayed task event fell back to"))
+            .count();
+        assert_eq!(warnings, 1, "{log}");
+    }
+
+    /// Global callsite count cap, global byte cap, and per-task cap bound static allocations:
+    /// already-cached callsites keep relaying directly, and unseen ones past the cap fall back to
+    /// `TARGET` without allocating more entries.
+    #[test]
+    fn callsite_caps_bound_allocations_and_keep_cached_callsites_working() {
+        let make = |target: &str| TaskLog {
+            level: "INFO".to_owned(),
+            target: target.to_owned(),
+            message: format!("from {target}"),
+            fields: Map::new(),
+        };
+
+        // 1. Global callsite count cap (max 2).
+        let cache = Mutex::new(CallsiteCache::new(2, 64 * 1024));
+        let ((), log) = ace_testkit::capture_logs(|| {
+            assert!(
+                relay_with_cache(&cache, &identity(41), &make("mod_a"), None)
+                    .expect("ok")
+                    .is_none()
+            );
+            assert!(
+                relay_with_cache(&cache, &identity(41), &make("mod_b"), None)
+                    .expect("ok")
+                    .is_none()
+            );
+            // Third distinct callsite hits the global count cap.
+            let first = relay_with_cache(&cache, &identity(41), &make("mod_c"), None)
+                .expect("ok")
+                .expect("capped");
+            assert_eq!(first.reason, "global callsite count limit reached");
+            assert!(first.first_global_full);
+            // Fourth hits the cap again, without repeating the one-time global warning flag.
+            let second = relay_with_cache(&cache, &identity(41), &make("mod_d"), None)
+                .expect("ok")
+                .expect("capped");
+            assert!(!second.first_global_full);
+            // Already-cached callsite still relays directly under its own target.
+            assert!(
+                relay_with_cache(&cache, &identity(41), &make("mod_a"), None)
+                    .expect("ok")
+                    .is_none()
+            );
+        });
+        assert_eq!(cache.lock().expect("cache").callsites.len(), 2);
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 5, "{log}");
+        assert!(lines[0].contains("mod_a:"), "{log}");
+        assert!(lines[1].contains("mod_b:"), "{log}");
+        assert!(
+            lines[2].contains(TARGET) && lines[2].contains("task_target=\"mod_c\""),
+            "{log}"
+        );
+        assert!(
+            lines[3].contains(TARGET) && lines[3].contains("task_target=\"mod_d\""),
+            "{log}"
+        );
+        assert!(lines[4].contains("mod_a:"), "{log}");
+
+        // 2. Global byte cap: allow zero bytes so even the first callsite falls back.
+        let tiny = Mutex::new(CallsiteCache::new(100, 16));
+        let (res, log) = ace_testkit::capture_logs(|| {
+            relay_with_cache(&tiny, &identity(41), &make("mod_e"), None)
+        });
+        let info = res.expect("ok").expect("byte capped");
+        assert_eq!(info.reason, "global callsite byte limit reached");
+        assert!(info.first_global_full);
+        assert!(log.contains(TARGET), "{log}");
+        assert_eq!(tiny.lock().expect("tiny").callsites.len(), 0);
+        assert_eq!(tiny.lock().expect("tiny").interned_bytes, 0);
+
+        // 3. Per-task budget cap: a single task can only intern up to its budget.
+        let cache = Mutex::new(CallsiteCache::new(100, 64 * 1024));
+        let mut budget = 1usize;
+        let ((), log) = ace_testkit::capture_logs(|| {
+            assert!(
+                relay_with_cache(&cache, &identity(41), &make("mod_x"), Some(&mut budget))
+                    .expect("ok")
+                    .is_none()
+            );
+            assert_eq!(budget, 0);
+            // Reusing mod_x does not need budget.
+            assert!(
+                relay_with_cache(&cache, &identity(41), &make("mod_x"), Some(&mut budget))
+                    .expect("ok")
+                    .is_none()
+            );
+            // A second unseen target in the same task falls back.
+            let capped = relay_with_cache(&cache, &identity(41), &make("mod_y"), Some(&mut budget))
+                .expect("ok")
+                .expect("task capped");
+            assert_eq!(capped.reason, "per-task callsite limit reached");
+            assert!(!capped.first_global_full);
+        });
+        assert_eq!(cache.lock().expect("cache").callsites.len(), 1);
+        let lines: Vec<&str> = log.lines().collect();
+        assert!(lines[0].contains("mod_x:"), "{log}");
+        assert!(lines[1].contains("mod_x:"), "{log}");
+        assert!(
+            lines[2].contains(TARGET) && lines[2].contains("task_target=\"mod_y\""),
+            "{log}"
+        );
     }
 }
