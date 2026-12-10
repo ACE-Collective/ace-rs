@@ -933,6 +933,19 @@ impl Worker {
 
     /// A task the worker owns, as it was claimed, or None when the worker doesn't own it.
     pub async fn owned(&self, task: TaskId) -> Result<Option<Task>, QueueError> {
+        self.owned_where(task, false).await
+    }
+
+    /// A task the worker owns whose lease hasn't passed Postgres's `now()`, or None.
+    pub async fn owned_unexpired(&self, task: TaskId) -> Result<Option<Task>, QueueError> {
+        self.owned_where(task, true).await
+    }
+
+    async fn owned_where(
+        &self,
+        task: TaskId,
+        require_unexpired: bool,
+    ) -> Result<Option<Task>, QueueError> {
         let row = sqlx::query!(
             r#"SELECT t.id AS "id: TaskId", t.root_id, t.module, t.attempts, t.input_hashes,
                       t.lease_expires_at AS "lease_expires_at!",
@@ -940,9 +953,11 @@ impl Worker {
                       t.held_back_step, o.id AS "observable_id: ObservableId", o.type AS kind, o.value,
                       o.time, o.directives
                FROM queue.tasks t JOIN analysis.observables o ON o.id = t.observable_id
-               WHERE t.id = $1 AND t.lease_owner = $2 AND t.state = 'running'"#,
+               WHERE t.id = $1 AND t.lease_owner = $2 AND t.state = 'running'
+                 AND (NOT $3 OR t.lease_expires_at > now())"#,
             task as TaskId,
             self.name,
+            require_unexpired,
         )
         .fetch_optional(self.db.pool())
         .await?;

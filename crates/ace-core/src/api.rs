@@ -3072,12 +3072,11 @@ async fn read(
     async {
         let worker = api.worker(&headers)?;
         let Json(request) = body.map_err(|e| Failure::BadRequest(e.body_text()))?;
-        // Worker::owned doesn't look at the expiry: a lease past it may be claimed by another
-        // worker at any moment, so it reads nothing
+        // Worker::owned doesn't look at the expiry: a lease past Postgres's `now()` may be
+        // claimed by another worker at any moment, so it reads nothing.
         let task = worker
-            .owned(TaskId(id))
+            .owned_unexpired(TaskId(id))
             .await?
-            .filter(|task| task.lease_expires_at > Utc::now())
             .ok_or(Failure::LeaseLost(TaskId(id)))?;
         api.answer_read(&task, &read, request, worker.name(), Some(worker.name()))
             .await

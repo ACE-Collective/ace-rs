@@ -281,3 +281,86 @@ async fn renewing_extends_the_lease_and_the_keeper_fires_when_the_task_is_lost()
         .await
         .expect("the token fires");
 }
+
+#[tokio::test]
+async fn owned_unexpired_checks_lease_expiry_against_postgres_now() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (root, ids) = root_with(db, "analysis", &[(ObservableKind::Fqdn, "example.com")]).await;
+    let mut tx = db.begin().await.expect("begins");
+    let task = queue::enqueue(&mut tx, root, ids[0], "module")
+        .await
+        .expect("queues")
+        .expect("new");
+    tx.commit().await.expect("commits");
+
+    let holder = worker(&test_db, "holder", &["module"], Duration::from_secs(60)).await;
+    let other = worker(&test_db, "other", &["module"], Duration::from_secs(60)).await;
+    let claimed = holder.claim().await.expect("claims").expect("a task");
+    assert_eq!(claimed.id, task);
+
+    // Active lease: owned by holder, not by another worker.
+    assert_eq!(
+        holder
+            .owned_unexpired(task)
+            .await
+            .expect("queries")
+            .map(|t| t.id),
+        Some(task)
+    );
+    assert!(
+        other
+            .owned_unexpired(task)
+            .await
+            .expect("queries")
+            .is_none()
+    );
+
+    // Expired lease: owned_unexpired rejects it while owned still sees the running row.
+    sqlx::query(
+        "UPDATE queue.tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(task.0)
+    .execute(db.pool())
+    .await
+    .expect("expires the lease");
+    assert!(
+        holder
+            .owned_unexpired(task)
+            .await
+            .expect("queries")
+            .is_none()
+    );
+    assert_eq!(
+        holder.owned(task).await.expect("queries").map(|t| t.id),
+        Some(task)
+    );
+
+    // Restoring lease_expires_at ahead of Postgres now() makes it readable again.
+    sqlx::query(
+        "UPDATE queue.tasks SET lease_expires_at = now() + interval '1 minute' WHERE id = $1",
+    )
+    .bind(task.0)
+    .execute(db.pool())
+    .await
+    .expect("extends the lease");
+    assert_eq!(
+        holder
+            .owned_unexpired(task)
+            .await
+            .expect("queries")
+            .map(|t| t.id),
+        Some(task)
+    );
+
+    // An ended task is rejected by both.
+    holder.complete(task).await.expect("completes");
+    assert!(
+        holder
+            .owned_unexpired(task)
+            .await
+            .expect("queries")
+            .is_none()
+    );
+    assert!(holder.owned(task).await.expect("queries").is_none());
+}
