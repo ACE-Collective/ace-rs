@@ -8,13 +8,17 @@
 use std::time::{Duration, Instant};
 
 use ace_core::Db;
-use ace_core::queue::{self, LockedRoot, TaskId, Worker, reap_expired_leases};
+use ace_core::eligibility::Catalog;
+use ace_core::modes::Modes;
+use ace_core::orchestrator::Orchestrator;
+use ace_core::queue::{self, LockedRoot, QueueError, TaskId, Worker, reap_expired_leases};
 use ace_core::root_cache::{
     Caller, RootCacheError, claim, put, reap_expired, reap_expired_batched, release,
 };
 use ace_core::testing::TestDb;
 use ace_core::tree::{self, NewRoot, ResultColumns};
 use ace_results::{NewObservable, ObservableKind, ResultEnvelope};
+use ace_sdk::Component;
 use ace_sdk::root_cache::RootCacheClaim;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -528,7 +532,7 @@ async fn ending_or_reaping_a_task_releases_unfulfilled_claims_but_keeps_stored_a
     );
     release(db, sibling, "k-release").await.expect("cleanup");
 
-    // 8. Worker::finish_storing without put releases the claim when LockedRoot marks it.
+    // 8. Worker::finish_storing without put releases the claim after taking the root lock.
     let t = claimed[7].id;
     assert_eq!(
         claim(db, caller(root, MODULE, t), "k-finish-storing", MINUTE)
@@ -553,7 +557,6 @@ async fn ending_or_reaping_a_task_releases_unfulfilled_claims_but_keeps_stored_a
         root,
         pass: Some(pass),
         scanning: false,
-        has_cache_claims: true,
     };
     worker
         .finish_storing(&mut tx, t, &locked, false, &columns)
@@ -659,4 +662,180 @@ async fn reap_expired_deletes_in_batches_and_root_delete_cascades() {
         .await
         .expect("counts");
     assert_eq!(count, 0);
+}
+
+/// Regression test for R1-1: if a concurrent `root_cache::claim` holds `FOR KEY SHARE` on
+/// `analysis.roots` while `Worker::finish_ended` or `orchestrator::lock_root_for` / `finish_storing`
+/// waits for `FOR UPDATE`, the task ending must still see and release the claim after taking the
+/// root lock, while a lost lease must leave an active claim intact.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_claim_while_ending_waits_for_root_lock_is_still_released() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (root, _) = root_with_tasks(
+        db,
+        "rdap_analyzer",
+        &["cancel.example.com", "done.example.com", "sibling.example.com"],
+    )
+    .await;
+
+    let worker = Worker::new(
+        db.clone(),
+        "lookups/w1",
+        vec!["rdap_analyzer".to_owned()],
+        Duration::from_secs(30),
+    );
+    let mut claimed = Vec::new();
+    while let Some(task) = worker.claim().await.expect("claims task") {
+        claimed.push(task);
+    }
+    assert_eq!(claimed.len(), 3);
+    let cancel_task = claimed.remove(0);
+    let done_task = claimed.remove(0);
+    let sibling = caller(root, "rdap_analyzer", claimed.remove(0).id);
+
+    // 1. finish_ended (Cancelled) waiting on FOR UPDATE while a claim commits under FOR KEY SHARE.
+    let mut hold = db.begin().await.expect("begins hold");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR KEY SHARE")
+        .bind(root)
+        .fetch_one(hold.conn())
+        .await
+        .expect("locks root FOR KEY SHARE");
+
+    let ending = {
+        let worker = worker.clone();
+        let id = cancel_task.id;
+        tokio::spawn(async move { worker.cancelled(id).await })
+    };
+    until_sessions_wait(db, 1, "finish_ended waiting on root lock").await;
+
+    sqlx::query(
+        "INSERT INTO queue.root_cache
+             (root_id, module, cache_key, value, claim_task_id, expires_at)
+         VALUES ($1, 'rdap_analyzer', 'race-cancel', NULL, $2, now() + interval '1 minute')",
+    )
+    .bind(root)
+    .bind(cancel_task.id.0)
+    .execute(hold.conn())
+    .await
+    .expect("inserts concurrent claim");
+    hold.commit().await.expect("commits claim");
+
+    // hang guard: one cancelled task end after releasing the root lock
+    tokio::time::timeout(MINUTE, ending)
+        .await
+        .expect("finish_ended completes")
+        .expect("task did not panic")
+        .expect("cancels task");
+
+    assert_eq!(
+        claim(db, sibling, "race-cancel", MINUTE)
+            .await
+            .expect("sibling claims after concurrent cancel"),
+        RootCacheClaim::Claimed
+    );
+    release(db, sibling, "race-cancel").await.expect("cleanup");
+
+    // 2. lock_root_for + finish_storing (Done) waiting on FOR UPDATE while a claim commits.
+    let orchestrator = Orchestrator::new(
+        Catalog::of(vec![Component::of(ace_mod_rdap::MANIFEST)]),
+        Modes::ace3(),
+    );
+    let envelope: ResultEnvelope<Value> = serde_json::from_value(json!({
+        "analysis_type": "rdap_analysis",
+        "schema_version": 1,
+        "details": {}
+    }))
+    .expect("envelope");
+
+    let mut hold = db.begin().await.expect("begins hold for done");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR KEY SHARE")
+        .bind(root)
+        .fetch_one(hold.conn())
+        .await
+        .expect("locks root FOR KEY SHARE");
+
+    let landing = {
+        let db = db.clone();
+        let worker = worker.clone();
+        let task = done_task.clone();
+        let envelope = envelope.clone();
+        tokio::spawn(async move {
+            let mut tx = db.begin().await.expect("begins land tx");
+            orchestrator
+                .land_result(&mut tx, &worker, &task, &envelope)
+                .await?;
+            tx.commit().await.expect("commits land tx");
+            Ok::<_, ace_core::orchestrator::OrchestratorError>(())
+        })
+    };
+    until_sessions_wait(db, 1, "lock_root_for waiting on root lock").await;
+
+    sqlx::query(
+        "INSERT INTO queue.root_cache
+             (root_id, module, cache_key, value, claim_task_id, expires_at)
+         VALUES ($1, 'rdap_analyzer', 'race-done', NULL, $2, now() + interval '1 minute')",
+    )
+    .bind(root)
+    .bind(done_task.id.0)
+    .execute(hold.conn())
+    .await
+    .expect("inserts concurrent claim for done");
+    hold.commit().await.expect("commits claim for done");
+
+    // hang guard: one result landing after releasing the root lock
+    tokio::time::timeout(MINUTE, landing)
+        .await
+        .expect("land_result completes")
+        .expect("task did not panic")
+        .expect("lands result");
+
+    assert_eq!(
+        claim(db, sibling, "race-done", MINUTE)
+            .await
+            .expect("sibling claims after concurrent done"),
+        RootCacheClaim::Claimed
+    );
+
+    // 3. A lost lease on finish_locked or finish_storing does not delete the active owner's claim.
+    let wrong_worker = Worker::new(
+        db.clone(),
+        "lookups/w2",
+        vec!["rdap_analyzer".to_owned()],
+        Duration::from_secs(30),
+    );
+    assert!(matches!(
+        wrong_worker.cancelled(sibling.task).await,
+        Err(QueueError::LeaseLost(id)) if id == sibling.task
+    ));
+    let columns = ResultColumns::of(&envelope, None).expect("columns");
+    let mut tx = db.begin().await.expect("begins lost-lease finish_storing");
+    let pass: i32 = sqlx::query_scalar("SELECT pass FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(root)
+        .fetch_one(tx.conn())
+        .await
+        .expect("locks root");
+    let locked = LockedRoot {
+        root,
+        pass: Some(pass),
+        scanning: false,
+    };
+    assert!(matches!(
+        wrong_worker
+            .finish_storing(&mut tx, sibling.task, &locked, false, &columns)
+            .await,
+        Err(QueueError::LeaseLost(id)) if id == sibling.task
+    ));
+    tx.commit().await.expect("commits lost-lease tx");
+    let still_held: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM queue.root_cache
+         WHERE root_id = $1 AND module = 'rdap_analyzer' AND cache_key = 'race-done'
+           AND claim_task_id = $2 AND value IS NULL",
+    )
+    .bind(root)
+    .bind(sibling.task.0)
+    .fetch_one(db.pool())
+    .await
+    .expect("counts claim");
+    assert_eq!(still_held, 1);
 }

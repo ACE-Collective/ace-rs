@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.root_id,\n                      EXISTS (SELECT 1 FROM queue.scans s\n                              WHERE s.task_id = t.id\n                                AND (s.state = 'queued'\n                                     OR (s.state = 'running' AND NOT s.cancel_requested)))\n                          AS \"scanning!\"\n               FROM queue.tasks t WHERE t.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "root_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "root_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "scanning!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "883409aa63f966a6a1aa964a4febf1bcb03bd1ff07e9fb1f1fb3ff9cfd170e5e"
+}

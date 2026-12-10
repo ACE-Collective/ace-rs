@@ -2527,10 +2527,7 @@ async fn lock_root_for(
                           WHERE s.task_id = $2
                             AND (s.state = 'queued'
                                  OR (s.state = 'running' AND NOT s.cancel_requested)))
-                      AS "scanning!",
-                  EXISTS (SELECT 1 FROM queue.root_cache rc
-                          WHERE rc.claim_task_id = $2 AND rc.value IS NULL)
-                      AS "has_cache_claims!"
+                      AS "scanning!"
            FROM analysis.roots r WHERE r.id = $1 FOR UPDATE"#,
         root,
         task as TaskId,
@@ -2550,7 +2547,6 @@ async fn lock_root_for(
         root,
         pass: Some(row.pass),
         scanning: row.scanning,
-        has_cache_claims: row.has_cache_claims,
     };
     Ok((locked, end))
 }
