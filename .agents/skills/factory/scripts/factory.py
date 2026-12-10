@@ -335,21 +335,59 @@ def build_lock_timeout() -> int:
     return value
 
 
-def max_concurrent_runs(override: int | None = None) -> int:
+def parse_slot_description(text: str) -> dict:
+    """Parse key=value tokens from `tools/dev-build-slot --describe`."""
+    out: dict = {}
+    for tok in text.strip().split():
+        if "=" not in tok:
+            continue
+        k, v = tok.split("=", 1)
+        out[k] = int(v) if v.isdigit() else v
+    return out
+
+
+def detect_build_slots(repo_main: str) -> dict:
+    """Query tools/dev-build-slot --describe inside dev to get live dynamic slot capacity."""
+    slot_script = os.path.join(repo_main, "tools", "dev-build-slot")
+    if not (os.path.isfile(slot_script) and has_dev_service(repo_main)):
+        return {"slots": 1, "source": "default"}
+    cmd = ["docker", "compose", "exec", "-T"]
+    for var in ("ACE_RS_BUILD_SLOTS", "ACE_RS_BUILD_SLOTS_MAX",
+                "ACE_RS_BUILD_SLOT_RESERVE_GB", "ACE_RS_BUILD_SLOT_SIZE_GB"):
+        if val := os.environ.get(var):
+            cmd.extend(["-e", f"{var}={val}"])
+    cmd.extend(["dev", "sh", "/workspace/tools/dev-build-slot", "--describe"])
+    try:
+        res = subprocess.run(cmd, cwd=repo_main, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"slots": 1, "source": "default"}
+    if res.returncode != 0:
+        return {"slots": 1, "source": "default"}
+    parsed = parse_slot_description(res.stdout)
+    slots = parsed.get("slots")
+    if not isinstance(slots, int) or slots < 1:
+        return {"slots": 1, "source": "default"}
+    return {**parsed, "slots": slots, "source": "dev-build-slot"}
+
+
+def max_concurrent_runs(override: int | None = None, repo_main: str | None = None) -> int:
     if override is not None:
         if override <= 0:
             raise FactoryError(f"--max-concurrent must be positive, got {override}")
         return override
     raw = os.environ.get("ACE_RS_FACTORY_MAX_CONCURRENT")
-    if not raw:
-        return DEFAULT_MAX_CONCURRENT
-    try:
-        value = int(raw)
-    except ValueError as e:
-        raise FactoryError(f"ACE_RS_FACTORY_MAX_CONCURRENT must be a positive integer, got {raw!r}") from e
-    if value <= 0:
-        raise FactoryError(f"ACE_RS_FACTORY_MAX_CONCURRENT must be positive, got {value}")
-    return value
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError as e:
+            raise FactoryError(f"ACE_RS_FACTORY_MAX_CONCURRENT must be a positive integer, got {raw!r}") from e
+        if value <= 0:
+            raise FactoryError(f"ACE_RS_FACTORY_MAX_CONCURRENT must be positive, got {value}")
+        return value
+    if repo_main:
+        slots = detect_build_slots(repo_main).get("slots", 1)
+        return max(DEFAULT_MAX_CONCURRENT, int(slots) + 2)
+    return DEFAULT_MAX_CONCURRENT
 
 
 def dev_exec_for(repo_main: str, worktree_path: str) -> tuple[str | None, str | None]:
@@ -376,10 +414,10 @@ def dev_exec_for(repo_main: str, worktree_path: str) -> tuple[str | None, str | 
     timeout = build_lock_timeout()
     slot_script = os.path.join(repo_main, "tools", "dev-build-slot")
     extra_env = f"-e ACE_RS_BUILD_LOCK_TIMEOUT={timeout} "
-    if slots := os.environ.get("ACE_RS_BUILD_SLOTS"):
-        extra_env += f"-e ACE_RS_BUILD_SLOTS={shlex.quote(slots)} "
-    if min_free := os.environ.get("ACE_RS_BUILD_SLOT_MIN_FREE_GB"):
-        extra_env += f"-e ACE_RS_BUILD_SLOT_MIN_FREE_GB={shlex.quote(min_free)} "
+    for var in ("ACE_RS_BUILD_SLOTS", "ACE_RS_BUILD_SLOTS_MAX",
+                "ACE_RS_BUILD_SLOT_RESERVE_GB", "ACE_RS_BUILD_SLOT_SIZE_GB"):
+        if val := os.environ.get(var):
+            extra_env += f"-e {var}={shlex.quote(val)} "
     if os.path.isfile(slot_script):
         prefix = (f"docker compose -f {shlex.quote(cf)} exec -T -e CI=true "
                   f"{extra_env}-e CARGO_TARGET_DIR=/workspace/target -w {shlex.quote(cpath)} dev "
@@ -1358,7 +1396,7 @@ def claim(ctx: Context, ref: str, max_concurrent: int | None = None, force: bool
     state = ctx.state(ref)
     if state["next"] in ("blocked", "not-ready", "done", "needs-info", "needs-human"):
         raise FactoryError(f"cannot claim {ref}: {state['why']}")
-    cap = max_concurrent_runs(max_concurrent)
+    cap = max_concurrent_runs(max_concurrent, repo_main=ctx.main)
     ticket_ref = parse_ticket(ref)["ref"]
     active = in_progress_tickets(ctx)
     already_in_progress = IN_PROGRESS in (state.get("labels") or []) or any(a["ticket"] == ticket_ref for a in active)
@@ -1415,7 +1453,7 @@ def ensure_labels(ctx: Context) -> dict:
 
 
 def ready(ctx: Context, max_concurrent: int | None = None) -> dict:
-    cap = max_concurrent_runs(max_concurrent)
+    cap = max_concurrent_runs(max_concurrent, repo_main=ctx.main)
     active = in_progress_tickets(ctx)
     issues = json.loads(gh(ctx.main, "issue", "list", "--repo", ctx.slug, "--label", READY, "--state", "open",
                            "--json", "number,title,body,labels,assignees,url", "--limit", "100"))
@@ -1859,8 +1897,13 @@ def doctor(ctx: Context) -> dict:
     except FactoryError as e:
         add("labels", False, str(e))
 
+    slot_info = detect_build_slots(ctx.main)
+    if slot_info.get("source") == "dev-build-slot":
+        add("build_slots", True,
+            f"{slot_info['slots']} slot(s) (mode={slot_info.get('mode')}, max={slot_info.get('max')}, "
+            f"free={slot_info.get('free_gb')} GB, reserve={slot_info.get('reserve_gb')} GB)")
     try:
-        cap = max_concurrent_runs()
+        cap = max_concurrent_runs(repo_main=ctx.main)
         active = in_progress_tickets(ctx)
         names = ", ".join(f"#{a['ticket']}" if a["ticket"].isdigit() else a["ticket"] for a in active) or "none"
         warn = f"at concurrency cap ({len(active)}/{cap}): wait before claiming another ticket" if len(active) >= cap else ""

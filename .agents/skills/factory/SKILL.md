@@ -104,8 +104,9 @@ current harness's native subagent model selector without crossing providers:
   `checks.sh` acquire a bounded `flock` on `/workspace/target/.ace-build.lock` inside `dev`. Let
   the lock serialize concurrent runs at full build parallelism: do not poll `ps` or `sysctl`, and
   do not manually set `CARGO_BUILD_JOBS=1` or edit `checks.sh` to throttle builds.
-- **Cap concurrent runs.** `$F claim` caps active `factory:in-progress` tickets at 3 by default
-  (`ACE_RS_FACTORY_MAX_CONCURRENT`, or `--max-concurrent` / `--force`), and reports any
+- **Cap concurrent runs.** `$F claim` caps active `factory:in-progress` tickets at `slots + 2` by
+  default (3 with 1 build slot, 4 with 2 build slots from `tools/dev-build-slot --describe`;
+  override with `ACE_RS_FACTORY_MAX_CONCURRENT`, `--max-concurrent`, or `--force`), and reports any
   `overlap_warnings` for shared crates with active runs. Prefer non-overlapping tickets to avoid
   merge-conflict cascades.
 - **Never commit live overrides in a site workspace.** A site workspace PR must pin a tagged ace-rs

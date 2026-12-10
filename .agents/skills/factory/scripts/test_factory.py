@@ -386,13 +386,36 @@ class BuildLockAndHostFdTests(unittest.TestCase):
                 mock.patch.object(factory, "compose_file", return_value=os.path.join(repo, "compose.yaml")),
                 mock.patch.object(factory, "has_dev_service", return_value=True),
                 mock.patch.object(factory, "dev_container_mounts", return_value=[(repo, "/workspace")]),
-                mock.patch.dict(os.environ, {"ACE_RS_BUILD_SLOTS": "2"}, clear=False),
+                mock.patch.dict(os.environ, {"ACE_RS_BUILD_SLOTS": "2", "ACE_RS_BUILD_SLOT_RESERVE_GB": "25"}, clear=False),
             ):
                 cpath, prefix = factory.dev_exec_for(repo, wt)
         self.assertEqual(cpath, "/workspace/.claude/worktrees/factory-99")
         self.assertIsNotNone(prefix)
         self.assertIn("sh /workspace/tools/dev-build-slot", prefix)
         self.assertIn("-e ACE_RS_BUILD_SLOTS=2", prefix)
+        self.assertIn("-e ACE_RS_BUILD_SLOT_RESERVE_GB=25", prefix)
+
+    def test_max_concurrent_runs_scales_with_detected_build_slots(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ACE_RS_FACTORY_MAX_CONCURRENT", None)
+            with mock.patch.object(factory, "detect_build_slots", return_value={"slots": 1, "source": "dev-build-slot"}):
+                self.assertEqual(factory.max_concurrent_runs(repo_main="/tmp/ace-rs"), 3)
+            with mock.patch.object(factory, "detect_build_slots", return_value={"slots": 2, "source": "dev-build-slot"}):
+                self.assertEqual(factory.max_concurrent_runs(repo_main="/tmp/ace-rs"), 4)
+            with mock.patch.object(factory, "detect_build_slots", return_value={"slots": 3, "source": "dev-build-slot"}):
+                self.assertEqual(factory.max_concurrent_runs(repo_main="/tmp/ace-rs"), 5)
+            # Explicit override still wins
+            with mock.patch.object(factory, "detect_build_slots", return_value={"slots": 3, "source": "dev-build-slot"}):
+                self.assertEqual(factory.max_concurrent_runs(override=2, repo_main="/tmp/ace-rs"), 2)
+
+    def test_parse_slot_description_parses_key_values(self) -> None:
+        parsed = factory.parse_slot_description("slots=2 mode=auto max=2 free_gb=44 reserve_gb=20 slot_size_gb=20\n")
+        self.assertEqual(parsed["slots"], 2)
+        self.assertEqual(parsed["mode"], "auto")
+        self.assertEqual(parsed["max"], 2)
+        self.assertEqual(parsed["free_gb"], 44)
+        self.assertEqual(parsed["reserve_gb"], 20)
+        self.assertEqual(parsed["slot_size_gb"], 20)
 
     def test_host_fd_check_fails_when_free_fds_low(self) -> None:
         res = factory.evaluate_host_fds(maxfiles=65535, num_files=55000)

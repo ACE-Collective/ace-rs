@@ -98,11 +98,13 @@ AWS Emulator (`aws`) and the telemetry collector; run a command there with `dock
 - **macOS file descriptor limit:** `make host-setup` once per macOS host (`tools/setup-macos-maxfiles`).
   Raises `kern.maxfiles` and `kern.maxfilesperproc` to `524288` and persists them across reboots so
   concurrent bind-mounted Docker builds do not hit `ENFILE`.
-- **Parallel Cargo target slots:** `tools/dev-build-slot` serializes builds in `/workspace/target`
-  by default (`ACE_RS_BUILD_SLOTS=1`). Setting `ACE_RS_BUILD_SLOTS=2` lets two concurrent worktrees
-  compile and run `nextest` in parallel in `/workspace/target/slot-0` and `slot-1` (sharing
-  `/sccache`) when Docker's disk has at least `ACE_RS_BUILD_SLOT_MIN_FREE_GB` (35) GB free, falling
-  back automatically to one slot below that threshold.
+- **Parallel Cargo target slots:** `tools/dev-build-slot` dynamically sizes Cargo target slots
+  (`ACE_RS_BUILD_SLOTS=auto` by default) to Docker's free disk and `dev`'s memory limit (`mem_limit / 6 GB`,
+  capped at `ACE_RS_BUILD_SLOTS_MAX`): slot 0 is `/workspace/target` and extra slots live in
+  `/workspace/target/slot-N` sharing `/sccache`. Opening a new slot requires
+  `ACE_RS_BUILD_SLOT_RESERVE_GB` (20) + `ACE_RS_BUILD_SLOT_SIZE_GB` (20) GB free; existing slots are
+  reused down to the 20 GB reserve and reclaimed automatically if idle when free disk falls below
+  it. Set `ACE_RS_BUILD_SLOTS=1` to force single-slot serialization.
 
 ## Testing
 

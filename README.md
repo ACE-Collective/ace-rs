@@ -69,13 +69,16 @@ Run `tools/setup-macos-maxfiles --check` to inspect the current limit without ma
 
 ### Parallel Cargo target slots
 
-By default, `/factory` and `/ace-review` serialize Cargo builds in `/workspace/target` through
-`tools/dev-build-slot` (`ACE_RS_BUILD_SLOTS=1`). On hosts with at least 35 GB free on Docker's VM
-disk (`docker run --rm alpine:3.24.2 df -h /`), set `ACE_RS_BUILD_SLOTS=2` to allow two concurrent
-worktrees to build and run `nextest` in parallel in isolated `/workspace/target/slot-0` and
-`/workspace/target/slot-1` directories backed by the shared `/sccache` volume. If free disk drops
-below `ACE_RS_BUILD_SLOT_MIN_FREE_GB` (default `35`), `tools/dev-build-slot` automatically falls
-back to the single target slot.
+`tools/dev-build-slot` dynamically scales parallel Cargo target slots (`ACE_RS_BUILD_SLOTS=auto` by
+default) based on Docker's free VM disk (`docker run --rm alpine:3.24.2 df -h /`) and `dev`'s
+container memory limit (`ACE_RS_DEV_MEM_LIMIT`, 12 GB by default = up to 2 slots; override with
+`ACE_RS_BUILD_SLOTS_MAX` or an explicit `ACE_RS_BUILD_SLOTS=1|2`).
+
+- Slot 0 is `/workspace/target` itself so switching back to 1 slot never duplicates a base target
+  directory. Additional slots live in `/workspace/target/slot-1`, `slot-2`, etc. and share `/sccache`.
+- Opening a new slot requires `ACE_RS_BUILD_SLOT_RESERVE_GB` (20 GB) + `ACE_RS_BUILD_SLOT_SIZE_GB`
+  (20 GB) free. Already-populated slots stay active down to the 20 GB reserve, and idle extra slots
+  are reclaimed automatically if free disk drops below the reserve.
 
 ### Running a hunt by hand
 

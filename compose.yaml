@@ -82,10 +82,12 @@ services:
       ACE_RS_TEST_TRACES_URL: http://collector:16686
       # No incremental compilation: sccache can't cache an incremental build (PLAN.md decision 68).
       CARGO_INCREMENTAL: "0"
-      # Parallel Cargo target slots for tools/dev-build-slot (1 serializes on /workspace/target;
-      # 2+ uses target/slot-N sharing /sccache when free disk >= ACE_RS_BUILD_SLOT_MIN_FREE_GB).
-      ACE_RS_BUILD_SLOTS: ${ACE_RS_BUILD_SLOTS:-1}
-      ACE_RS_BUILD_SLOT_MIN_FREE_GB: ${ACE_RS_BUILD_SLOT_MIN_FREE_GB:-35}
+      # Dynamic Cargo target slots for tools/dev-build-slot ("auto" sizes slots to free disk
+      # and dev RAM, reusing /workspace/target as slot 0 and /workspace/target/slot-N for extras).
+      ACE_RS_BUILD_SLOTS: ${ACE_RS_BUILD_SLOTS:-auto}
+      ACE_RS_BUILD_SLOTS_MAX: ${ACE_RS_BUILD_SLOTS_MAX:-}
+      ACE_RS_BUILD_SLOT_RESERVE_GB: ${ACE_RS_BUILD_SLOT_RESERVE_GB:-20}
+      ACE_RS_BUILD_SLOT_SIZE_GB: ${ACE_RS_BUILD_SLOT_SIZE_GB:-20}
     working_dir: /workspace
     volumes:
       - .:/workspace
