@@ -1,10 +1,38 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT observable_value, action, status, result FROM queue.actions\n         WHERE kind = 'remediation' AND observable_type = $1 AND observable_value = ANY($2)\n         ORDER BY id",
+  "query": "SELECT kind::text AS \"kind!\", file_sha256, observable_type, observable_value\n           FROM queue.actions WHERE id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "file_sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "file_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "observable_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.actions",
+            "name": "observable_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "observable_value",
         "type_info": "Text",
         "origin": {
@@ -13,53 +41,19 @@
             "name": "observable_value"
           }
         }
-      },
-      {
-        "ordinal": 1,
-        "name": "action",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "queue.actions",
-            "name": "action"
-          }
-        }
-      },
-      {
-        "ordinal": 2,
-        "name": "status",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "queue.actions",
-            "name": "status"
-          }
-        }
-      },
-      {
-        "ordinal": 3,
-        "name": "result",
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "queue.actions",
-            "name": "result"
-          }
-        }
       }
     ],
     "parameters": {
       "Left": [
-        "Text",
-        "TextArray"
+        "Int8"
       ]
     },
     "nullable": [
-      false,
+      null,
       true,
       false,
-      true
+      false
     ]
   },
-  "hash": "f5f349a907a8a1f4bc2015456760956778592750dc2101dd1a115db048b37827"
+  "hash": "734c3c22c49fd8dac5c192fc2f90eceb4c38ae72efb1558347774309d243eb9b"
 }

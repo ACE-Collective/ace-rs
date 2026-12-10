@@ -274,6 +274,29 @@ pub async fn upsert_observable_at(
     observable: &NewObservable,
     depth: i32,
 ) -> Result<Upserted, DbError> {
+    if observable.kind == ObservableKind::EmailDelivery {
+        crate::remediation_coverage::lock_delivery_values_shared_in(
+            tx,
+            &[observable.value.as_str()],
+        )
+        .await?;
+    }
+    let upserted = upsert_observable_unrefreshed(tx, root, observable, depth).await?;
+    if observable.kind == ObservableKind::EmailDelivery {
+        crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
+    }
+    Ok(upserted)
+}
+
+/// [`upsert_observable_at`] without acquiring the delivery-value lock or refreshing coverage.
+/// Callers (`submit::create`) acquire `lock_delivery_values_shared_in` before locking the root
+/// and call `refresh_roots_in` once after inserting the batch.
+pub(crate) async fn upsert_observable_unrefreshed(
+    tx: &mut Tx<'_>,
+    root: Uuid,
+    observable: &NewObservable,
+    depth: i32,
+) -> Result<Upserted, DbError> {
     let row = sqlx::query!(
         r#"INSERT INTO analysis.observables AS o
                (root_id, type, value, time, tags, directives, exclude_modules, redirection_type,
@@ -552,6 +575,31 @@ pub async fn add_from_result(
     from: DirectivesFrom<'_>,
     additions: &[ResultAddition<'_>],
 ) -> Result<Vec<Upserted>, DbError> {
+    let delivery_values: Vec<&str> = additions
+        .iter()
+        .filter(|a| a.observable.kind == ObservableKind::EmailDelivery)
+        .map(|a| a.observable.value.as_str())
+        .collect();
+    if !delivery_values.is_empty() {
+        crate::remediation_coverage::lock_delivery_values_shared_in(tx, &delivery_values).await?;
+    }
+    add_from_result_locked(tx, root, result, replaced, depth, from, additions, true).await
+}
+
+/// [`add_from_result`] for callers (`orchestrator::apply_stored`) that already acquired shared
+/// delivery-value locks before locking `analysis.roots`. Refreshes coverage at most once after
+/// all chunks when `refresh_coverage` is true.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn add_from_result_locked(
+    tx: &mut Tx<'_>,
+    root: Uuid,
+    result: ResultId,
+    replaced: bool,
+    depth: i32,
+    from: DirectivesFrom<'_>,
+    additions: &[ResultAddition<'_>],
+    refresh_coverage: bool,
+) -> Result<Vec<Upserted>, DbError> {
     let mut upserted = Vec::with_capacity(additions.len());
     let mut rest = additions;
     while !rest.is_empty() {
@@ -563,6 +611,13 @@ pub async fn add_from_result(
         let (chunk, after) = rest.split_at(len);
         upserted.extend(add_once_each(tx, root, result, replaced, depth, from, chunk).await?);
         rest = after;
+    }
+    if refresh_coverage
+        && additions
+            .iter()
+            .any(|addition| addition.observable.kind == ObservableKind::EmailDelivery)
+    {
+        crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
     }
     Ok(upserted)
 }
@@ -781,17 +836,23 @@ pub async fn add_to_observable(
     // empty array is the array it's given, so the row would stay as it is, and the observable's
     // change count, which counts only a value that differs (migration 0078), with it
     if !additions.tags.is_empty() || !additions.directives.is_empty() {
-        sqlx::query!(
+        let updated_type = sqlx::query_scalar!(
             "UPDATE analysis.observables
              SET tags = analysis.merged(tags, $3), directives = analysis.merged(directives, $4)
-             WHERE root_id = $1 AND id = $2",
+             WHERE root_id = $1 AND id = $2
+             RETURNING type",
             root,
             observable as ObservableId,
             &additions.tags,
             &additions.directives,
         )
-        .execute(tx.conn())
+        .fetch_optional(tx.conn())
         .await?;
+        if updated_type.as_deref() == Some(crate::remediation_coverage::COVERAGE_TYPE)
+            && crate::remediation_coverage::has_delivery_tag(&additions.tags)
+        {
+            crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
+        }
     }
     if !additions.yara_meta.is_empty() {
         let yara_meta: Vec<String> = additions

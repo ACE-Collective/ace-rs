@@ -58,6 +58,7 @@ pub mod lambda;
 pub mod lambda_bridge;
 pub mod nrd;
 mod pools;
+mod remediation;
 mod root;
 pub mod s3_config;
 pub mod scheduler;

@@ -217,25 +217,133 @@ pub async fn queue_remediation(
     catalog: &ActionCatalog,
     new: &NewRemediation<'_>,
 ) -> Result<i64, ActionError> {
-    let spec = catalog.require(ActionKind::Remediation, new.handler)?;
-    check_target(spec, new.observable_type, new.observable_value)?;
-    Ok(sqlx::query_scalar!(
+    let mut ids = queue_remediations_in(tx, catalog, std::slice::from_ref(new)).await?;
+    Ok(ids.pop().expect("single remediation returns one id"))
+}
+
+/// Queues a batch of remediations in `tx`, returning their ids in input order.
+///
+/// Acquires exclusive delivery-value advisory locks in sorted order before inserting, inserts all
+/// target rows first, and refreshes persisted remediation coverage once over the deduplicated
+/// union of affected roots in ascending `id` order.
+pub async fn queue_remediations_in(
+    tx: &mut Tx<'_>,
+    catalog: &ActionCatalog,
+    items: &[NewRemediation<'_>],
+) -> Result<Vec<i64>, ActionError> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut specs = Vec::with_capacity(items.len());
+    let mut delivery_values: Vec<&str> = Vec::new();
+    for new in items {
+        let spec = catalog.require(ActionKind::Remediation, new.handler)?;
+        check_target(spec, new.observable_type, new.observable_value)?;
+        if new.observable_type == crate::remediation_coverage::COVERAGE_TYPE {
+            delivery_values.push(new.observable_value);
+        }
+        specs.push(spec);
+    }
+    if !delivery_values.is_empty() {
+        crate::remediation_coverage::lock_delivery_values_exclusive_in(tx, &delivery_values)
+            .await?;
+    }
+    let mut handlers: Vec<&str> = Vec::with_capacity(items.len());
+    let mut obs_types: Vec<&str> = Vec::with_capacity(items.len());
+    let mut obs_values: Vec<&str> = Vec::with_capacity(items.len());
+    let mut actions: Vec<&str> = Vec::with_capacity(items.len());
+    let mut restore_keys: Vec<Option<&str>> = Vec::with_capacity(items.len());
+    let mut max_attempts: Vec<Option<i32>> = Vec::with_capacity(items.len());
+    let mut requested_bys: Vec<Value> = Vec::with_capacity(items.len());
+    let mut users: Vec<Option<Uuid>> = Vec::with_capacity(items.len());
+    for (new, spec) in items.iter().zip(specs) {
+        handlers.push(spec.name);
+        obs_types.push(new.observable_type);
+        obs_values.push(new.observable_value);
+        actions.push(new.action.as_str());
+        restore_keys.push(new.restore_key);
+        max_attempts.push(limit(spec.retry.max_attempts));
+        requested_bys.push(new.requested_by.clone());
+        users.push(new.user);
+    }
+    let ids = sqlx::query_scalar!(
         "INSERT INTO queue.actions
              (kind, handler, observable_type, observable_value, action, restore_key, max_attempts,
               requested_by, user_id)
-         VALUES ('remediation', $1, $2, $3, $4, $5, $6, $7::jsonb, $8)
+         SELECT 'remediation', u.handler, u.observable_type, u.observable_value, u.action,
+                u.restore_key, u.max_attempts, u.requested_by, u.user_id
+         FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
+                     $6::int4[], $7::jsonb[], $8::uuid[])
+              WITH ORDINALITY AS u(handler, observable_type, observable_value, action,
+                                   restore_key, max_attempts, requested_by, user_id, ord)
+         ORDER BY u.ord
          RETURNING id",
-        spec.name,
-        new.observable_type,
-        new.observable_value,
-        new.action.as_str(),
-        new.restore_key,
-        limit(spec.retry.max_attempts),
-        new.requested_by,
-        new.user,
+        &handlers as &[&str],
+        &obs_types as &[&str],
+        &obs_values as &[&str],
+        &actions as &[&str],
+        &restore_keys as &[Option<&str>],
+        &max_attempts as &[Option<i32>],
+        &requested_bys as &[Value],
+        &users as &[Option<Uuid>],
     )
-    .fetch_one(tx.conn())
-    .await?)
+    .fetch_all(tx.conn())
+    .await?;
+    if !delivery_values.is_empty() {
+        crate::remediation_coverage::refresh_for_delivery_values_in(tx, &delivery_values).await?;
+    }
+    Ok(ids)
+}
+
+/// Pre-locks the coverage dependencies of action `id` in the global lock order
+/// (delivery-value advisory lock -> `analysis.roots FOR KEY SHARE` in ascending `id` order)
+/// before the caller locks `queue.actions(id) FOR UPDATE`.
+///
+/// Re-entrant within a transaction when called by both a service helper and `ace-core`.
+pub async fn prelock_action_in(tx: &mut Tx<'_>, id: i64) -> Result<(), DbError> {
+    let Some(row) = sqlx::query!(
+        r#"SELECT kind::text AS "kind!", observable_type, observable_value
+           FROM queue.actions WHERE id = $1"#,
+        id,
+    )
+    .fetch_optional(tx.conn())
+    .await?
+    else {
+        return Ok(());
+    };
+    if row.observable_type != crate::remediation_coverage::COVERAGE_TYPE {
+        return Ok(());
+    }
+    let kind = ActionKind::parse(&row.kind)
+        .ok_or_else(|| DbError::Decode(format!("action {id}: kind {}", row.kind)))?;
+    prelock_action_known_in(tx, id, kind, &row.observable_value).await
+}
+
+async fn prelock_action_known_in(
+    tx: &mut Tx<'_>,
+    id: i64,
+    kind: ActionKind,
+    observable_value: &str,
+) -> Result<(), DbError> {
+    match kind {
+        ActionKind::Remediation => {
+            crate::remediation_coverage::lock_delivery_values_exclusive_in(tx, &[observable_value])
+                .await?;
+        }
+        ActionKind::RemediationCheck => {
+            let roots = roots_in(tx, id).await?;
+            if !roots.is_empty() {
+                sqlx::query_scalar!(
+                    "SELECT id FROM analysis.roots WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
+                    &roots,
+                )
+                .fetch_all(tx.conn())
+                .await?;
+            }
+        }
+        ActionKind::FileCollection => {}
+    }
+    Ok(())
 }
 
 /// A remediation check to queue, for one alert: ace3's `queue_external_check`.
@@ -253,6 +361,20 @@ pub struct NewCheck<'a> {
 /// pending, which it returns instead, as ace3's callers check `get_pending_external_check_by_observable`
 /// first. Returns the check's id and whether it's new.
 pub async fn request_check(
+    tx: &mut Tx<'_>,
+    catalog: &ActionCatalog,
+    new: &NewCheck<'_>,
+) -> Result<(i64, bool), ActionError> {
+    let (id, created) = request_check_unrefreshed(tx, catalog, new).await?;
+    if created && new.observable_type == crate::remediation_coverage::COVERAGE_TYPE {
+        crate::remediation_coverage::refresh_roots_in(tx, &[new.root]).await?;
+    }
+    Ok((id, created))
+}
+
+/// [`request_check`] without refreshing persisted coverage, so `writes::apply` can defer one
+/// `refresh_roots_in` until after all `remediation-check` writes in the batch finish.
+pub(crate) async fn request_check_unrefreshed(
     tx: &mut Tx<'_>,
     catalog: &ActionCatalog,
     new: &NewCheck<'_>,
@@ -309,9 +431,39 @@ pub async fn record_outcome(
     id: i64,
     outcome: &ProbeOutcome,
 ) -> Result<bool, ActionError> {
+    let end = ActionEnd::RemediationCheck {
+        outcome: outcome.clone(),
+    };
+    if !matches!(outcome, ProbeOutcome::RateLimited { .. }) {
+        prelock_action_in(tx, id).await?;
+    }
+    let (recorded, completed_target) = record_outcome_unrefreshed(tx, catalog, id, &end).await?;
+    if let Some((observable_type, observable_value)) = completed_target {
+        crate::remediation_coverage::refresh_for_action_in(
+            tx,
+            id,
+            ActionKind::RemediationCheck,
+            &observable_type,
+            &observable_value,
+        )
+        .await?;
+    }
+    Ok(recorded)
+}
+
+/// [`record_outcome`] without refreshing persisted coverage. Returns `(recorded, completed_target)`,
+/// where `completed_target` is `Some((observable_type, observable_value))` only when the check
+/// transitioned to `COMPLETED` (non-terminal tries keep status in `NEW`/`IN_PROGRESS`, which
+/// `apply_check` treats identically without reading attempt details).
+pub(crate) async fn record_outcome_unrefreshed(
+    tx: &mut Tx<'_>,
+    catalog: &ActionCatalog,
+    id: i64,
+    end: &ActionEnd,
+) -> Result<(bool, Option<(String, String)>), ActionError> {
     let row = sqlx::query!(
-        r#"SELECT handler, attempts, error_streak, max_attempts, status,
-                  (lease_owner IS NOT NULL AND lease_expires_at > now()) AS "leased!"
+        r#"SELECT handler, observable_type, observable_value, attempts, error_streak, max_attempts,
+                  status, (lease_owner IS NOT NULL AND lease_expires_at > now()) AS "leased!"
            FROM queue.actions WHERE id = $1 AND kind = 'remediation_check' FOR UPDATE"#,
         id,
     )
@@ -319,15 +471,18 @@ pub async fn record_outcome(
     .await?
     .ok_or_else(|| ActionError::Invalid(format!("action {id} isn't a remediation check")))?;
     if row.status == COMPLETED || row.leased {
-        return Ok(false);
+        return Ok((false, None));
     }
     let kind = ActionKind::RemediationCheck;
     let before = Tries::of(row.attempts, row.error_streak, row.max_attempts);
-    let end = ActionEnd::RemediationCheck {
-        outcome: outcome.clone(),
-    };
-    conclude(tx, catalog, id, kind, &row.handler, before, &end).await?;
-    Ok(true)
+    let decided = conclude(tx, catalog, id, kind, &row.handler, before, end).await?;
+    // Non-terminal tries stay in NEW/IN_PROGRESS, which `apply_ace_row` and `apply_check` treat
+    // identically without reading attempt details, so only COMPLETED changes persisted coverage.
+    let completed_target = decided
+        .as_ref()
+        .is_some_and(|d| d.status == COMPLETED)
+        .then_some((row.observable_type, row.observable_value));
+    Ok((true, completed_target))
 }
 
 /// A remediation check's state as returned to a module after `record_check_try` or `latest_check`.
@@ -478,6 +633,9 @@ pub async fn record_check_try(
         });
     }
     let Some(outcome) = outcome else {
+        if created && new.observable_type == crate::remediation_coverage::COVERAGE_TYPE {
+            crate::remediation_coverage::refresh_roots_in(tx, &[new.root]).await?;
+        }
         return Ok(CheckTry {
             check: Some(state),
             created,
@@ -489,7 +647,7 @@ pub async fn record_check_try(
     let end = ActionEnd::RemediationCheck {
         outcome: outcome.clone(),
     };
-    conclude(
+    let decided = conclude(
         tx,
         catalog,
         id,
@@ -499,6 +657,11 @@ pub async fn record_check_try(
         &end,
     )
     .await?;
+    if new.observable_type == crate::remediation_coverage::COVERAGE_TYPE
+        && (created || decided.as_ref().is_some_and(|d| d.status == COMPLETED))
+    {
+        crate::remediation_coverage::refresh_roots_in(tx, &[new.root]).await?;
+    }
     let updated = sqlx::query!(
         r#"SELECT id, status, result, result_message, attempts, max_attempts,
                   (lease_owner IS NOT NULL AND lease_expires_at > now()) AS "leased!"
@@ -1014,6 +1177,11 @@ impl ActionWorker {
                 Claim::Finalized(id, why) => {
                     tracing::info!(action = id, ?why, "ended an action without a try");
                 }
+                Claim::NeedsFinalize(id) => {
+                    if let Some(why) = self.finalize_due(id).await? {
+                        tracing::info!(action = id, ?why, "ended an action without a try");
+                    }
+                }
             }
         }
     }
@@ -1049,7 +1217,14 @@ impl ActionWorker {
         };
         let kind = ActionKind::parse(&row.kind)
             .ok_or_else(|| DbError::Decode(format!("action {}: kind {}", row.id, row.kind)))?;
+        let needs_coverage_lock = row.observable_type == crate::remediation_coverage::COVERAGE_TYPE
+            && matches!(kind, ActionKind::Remediation | ActionKind::RemediationCheck);
         if row.expired {
+            if needs_coverage_lock {
+                // Finalize in a follow-up transaction so coverage locks (delivery value /
+                // analysis.roots) are taken before queue.actions FOR UPDATE.
+                return Ok(Claim::NeedsFinalize(row.id));
+            }
             expire(tx, row.id, kind).await?;
             return Ok(Claim::Finalized(row.id, Finalized::Expired));
         }
@@ -1067,6 +1242,9 @@ impl ActionWorker {
             )
             .await?
             {
+                if needs_coverage_lock {
+                    return Ok(Claim::NeedsFinalize(row.id));
+                }
                 finish(tx, row.id, CheckResult::Superseded.as_str(), &reason).await?;
                 return Ok(Claim::Finalized(row.id, Finalized::Superseded));
             }
@@ -1116,20 +1294,31 @@ impl ActionWorker {
             return Ok(None);
         }
         let (kinds, names) = (&kinds, &names);
-        let outcome = self
-            .db
-            .transaction(Isolation::ReadCommitted, |tx| {
-                Box::pin(async move { self.claim_one_by_id(tx, id, kinds, names).await })
-            })
-            .await?;
-        match outcome {
-            Claim::None => Ok(None),
-            Claim::Leased(action) => Ok(Some(*action)),
-            Claim::Finalized(id, why) => {
-                tracing::info!(action = id, ?why, "ended an action without a try");
-                Ok(None)
+        // At most two rounds: if finalization finds a concurrent retry extended the deadline,
+        // re-check once to lease it.
+        for _ in 0..2 {
+            let outcome = self
+                .db
+                .transaction(Isolation::ReadCommitted, |tx| {
+                    Box::pin(async move { self.claim_one_by_id(tx, id, kinds, names).await })
+                })
+                .await?;
+            match outcome {
+                Claim::None => return Ok(None),
+                Claim::Leased(action) => return Ok(Some(*action)),
+                Claim::Finalized(id, why) => {
+                    tracing::info!(action = id, ?why, "ended an action without a try");
+                    return Ok(None);
+                }
+                Claim::NeedsFinalize(id) => {
+                    if let Some(why) = self.finalize_due(id).await? {
+                        tracing::info!(action = id, ?why, "ended an action without a try");
+                        return Ok(None);
+                    }
+                }
             }
         }
+        Ok(None)
     }
 
     async fn claim_one_by_id(
@@ -1166,7 +1355,12 @@ impl ActionWorker {
         };
         let kind = ActionKind::parse(&row.kind)
             .ok_or_else(|| DbError::Decode(format!("action {}: kind {}", row.id, row.kind)))?;
+        let needs_coverage_lock = row.observable_type == crate::remediation_coverage::COVERAGE_TYPE
+            && matches!(kind, ActionKind::Remediation | ActionKind::RemediationCheck);
         if row.expired {
+            if needs_coverage_lock {
+                return Ok(Claim::NeedsFinalize(row.id));
+            }
             expire(tx, row.id, kind).await?;
             return Ok(Claim::Finalized(row.id, Finalized::Expired));
         }
@@ -1184,6 +1378,9 @@ impl ActionWorker {
             )
             .await?
             {
+                if needs_coverage_lock {
+                    return Ok(Claim::NeedsFinalize(row.id));
+                }
                 finish(tx, row.id, CheckResult::Superseded.as_str(), &reason).await?;
                 return Ok(Claim::Finalized(row.id, Finalized::Superseded));
             }
@@ -1214,6 +1411,59 @@ impl ActionWorker {
             roots,
             lease_seconds: self.lease.as_secs_f64(),
         })))
+    }
+
+    /// Finalizes an expired or superseded `email_delivery` action in a dedicated transaction that
+    /// locks coverage dependencies (delivery value / `analysis.roots`) before `queue.actions(id)`
+    /// `FOR UPDATE`, re-checking uncompleted / unleased state and the expiry or supersede condition.
+    async fn finalize_due(&self, id: i64) -> Result<Option<Finalized>, ActionError> {
+        self.db
+            .transaction(Isolation::ReadCommitted, |tx| {
+                Box::pin(async move {
+                    prelock_action_in(tx, id).await?;
+                    let row = sqlx::query!(
+                        r#"SELECT id, kind::text AS "kind!", handler, observable_type,
+                                  observable_value,
+                                  (deadline_at IS NOT NULL AND deadline_at <= now()) AS "expired!"
+                           FROM queue.actions
+                           WHERE id = $1 AND status <> 'COMPLETED' AND lease_owner IS NULL
+                           FOR UPDATE"#,
+                        id,
+                    )
+                    .fetch_optional(tx.conn())
+                    .await?;
+                    let Some(row) = row else {
+                        return Ok(None);
+                    };
+                    let kind = ActionKind::parse(&row.kind).ok_or_else(|| {
+                        DbError::Decode(format!("action {}: kind {}", row.id, row.kind))
+                    })?;
+                    if row.expired {
+                        expire(tx, row.id, kind).await?;
+                        return Ok(Some(Finalized::Expired));
+                    }
+                    if kind == ActionKind::RemediationCheck {
+                        let grace = self
+                            .catalog
+                            .get(kind, &row.handler)
+                            .map_or(43_200, |spec| spec.supersede_grace_seconds);
+                        if let Some(reason) = superseding_confirmation(
+                            tx,
+                            &row.observable_type,
+                            &row.observable_value,
+                            &row.handler,
+                            Duration::from_secs(u64::from(grace)),
+                        )
+                        .await?
+                        {
+                            finish(tx, row.id, CheckResult::Superseded.as_str(), &reason).await?;
+                            return Ok(Some(Finalized::Superseded));
+                        }
+                    }
+                    Ok(None)
+                })
+            })
+            .await
     }
 
     /// Renews the lease on an action the worker holds. True when someone cancelled it meanwhile, so the
@@ -1308,8 +1558,33 @@ impl ActionWorker {
         id: i64,
         end: &ActionEnd,
     ) -> Result<Vec<Uuid>, ActionError> {
+        // Pre-lock coverage dependencies before locking queue.actions(id) FOR UPDATE, skipping
+        // non-terminal ends (Delayed remediations, RateLimited probes, and Pending/TransientError
+        // probes that will not exhaust max_attempts on this try) so hot-path polling takes no
+        // root locks.
+        if end_can_complete_coverage(end)
+            && let Some(peek) = sqlx::query!(
+                r#"SELECT kind::text AS "kind!", observable_type, observable_value,
+                          attempts, error_streak, max_attempts
+                   FROM queue.actions WHERE id = $1 AND lease_owner = $2"#,
+                id,
+                self.name,
+            )
+            .fetch_optional(tx.conn())
+            .await?
+            && peek.observable_type == crate::remediation_coverage::COVERAGE_TYPE
+            && end_completes_coverage(
+                end,
+                Tries::of(peek.attempts, peek.error_streak, peek.max_attempts),
+            )
+        {
+            let peek_kind = ActionKind::parse(&peek.kind)
+                .ok_or_else(|| DbError::Decode(format!("action {id}: kind {}", peek.kind)))?;
+            prelock_action_known_in(tx, id, peek_kind, &peek.observable_value).await?;
+        }
         let row = sqlx::query!(
-            r#"SELECT kind::text AS "kind!", handler, attempts, error_streak, max_attempts
+            r#"SELECT kind::text AS "kind!", handler, observable_type, observable_value, attempts,
+                      error_streak, max_attempts
                FROM queue.actions WHERE id = $1 AND lease_owner = $2 FOR UPDATE"#,
             id,
             self.name,
@@ -1327,6 +1602,18 @@ impl ActionWorker {
         }
         let before = Tries::of(row.attempts, row.error_streak, row.max_attempts);
         let decided = conclude(tx, &self.catalog, id, kind, &row.handler, before, end).await?;
+        // Non-terminal tries stay in NEW/IN_PROGRESS, which `apply_ace_row` and `apply_check`
+        // treat identically without reading attempt details, so only COMPLETED changes coverage.
+        if decided.as_ref().is_some_and(|d| d.status == COMPLETED) {
+            crate::remediation_coverage::refresh_for_action_in(
+                tx,
+                id,
+                kind,
+                &row.observable_type,
+                &row.observable_value,
+            )
+            .await?;
+        }
         Ok(if decided.is_some_and(|d| d.file.is_some()) {
             roots_in(tx, id).await?
         } else {
@@ -1542,6 +1829,37 @@ enum Claim {
     None,
     Leased(Box<LeasedAction>),
     Finalized(i64, Finalized),
+    NeedsFinalize(i64),
+}
+
+/// Whether `end` could ever complete an action that affects persisted remediation coverage.
+fn end_can_complete_coverage(end: &ActionEnd) -> bool {
+    match end {
+        ActionEnd::Remediation { result } => !result.status.in_progress(),
+        ActionEnd::RemediationCheck { outcome } => {
+            !matches!(outcome, ProbeOutcome::RateLimited { .. })
+        }
+        ActionEnd::FileCollection { .. } => false,
+    }
+}
+
+/// Whether `end` transitions an action at `before` tries to `COMPLETED` in a way that affects
+/// persisted remediation coverage.
+fn end_completes_coverage(end: &ActionEnd, before: Tries) -> bool {
+    match end {
+        ActionEnd::Remediation { result } => !result.status.in_progress(),
+        ActionEnd::RemediationCheck { outcome } => match outcome {
+            ProbeOutcome::FoundEvents { .. }
+            | ProbeOutcome::NotFound { .. }
+            | ProbeOutcome::PermanentError { .. } => true,
+            ProbeOutcome::Pending { .. } => before.reach(before.attempts.saturating_add(1)),
+            ProbeOutcome::TransientError { .. } => {
+                before.reach(before.error_streak.saturating_add(1))
+            }
+            ProbeOutcome::RateLimited { .. } => false,
+        },
+        ActionEnd::FileCollection { .. } => false,
+    }
 }
 
 /// An action's tries before this one, as its row has them.
@@ -1759,16 +2077,17 @@ pub fn is_file_name(name: &str) -> bool {
 /// Completes an action without a try, with `result` and `message` and an attempt row saying so.
 async fn finish(tx: &mut Tx<'_>, id: i64, result: &str, message: &str) -> Result<(), ActionError> {
     let message = bounded(message);
-    sqlx::query!(
-        "UPDATE queue.actions
-         SET status = 'COMPLETED', result = $2, result_message = $3, updated_at = now(),
-             lease_owner = NULL, lease_expires_at = NULL
-         WHERE id = $1",
+    let updated = sqlx::query!(
+        r#"UPDATE queue.actions
+           SET status = 'COMPLETED', result = $2, result_message = $3, updated_at = now(),
+               lease_owner = NULL, lease_expires_at = NULL
+           WHERE id = $1
+           RETURNING kind::text AS "kind!", observable_type, observable_value"#,
         id,
         result,
         message,
     )
-    .execute(tx.conn())
+    .fetch_one(tx.conn())
     .await?;
     sqlx::query!(
         "INSERT INTO queue.action_attempts (action_id, status, result, message)
@@ -1778,6 +2097,16 @@ async fn finish(tx: &mut Tx<'_>, id: i64, result: &str, message: &str) -> Result
         message,
     )
     .execute(tx.conn())
+    .await?;
+    let kind = ActionKind::parse(&updated.kind)
+        .ok_or_else(|| DbError::Decode(format!("action {id}: kind {}", updated.kind)))?;
+    crate::remediation_coverage::refresh_for_action_in(
+        tx,
+        id,
+        kind,
+        &updated.observable_type,
+        &updated.observable_value,
+    )
     .await?;
     Ok(())
 }
@@ -1898,19 +2227,20 @@ pub fn superseding_source(reason: Option<&str>) -> Option<String> {
 /// renewal. False when it's missing or completed. `message` is its attempt row's, as ace3's remediation
 /// writes `cancelled by <name>`.
 pub async fn cancel_in(tx: &mut Tx<'_>, id: i64, message: &str) -> Result<bool, DbError> {
-    let cancelled = sqlx::query_scalar!(
-        "UPDATE queue.actions
-         SET status = 'COMPLETED', result = 'CANCELLED', updated_at = now(),
-             lease_owner = NULL, lease_expires_at = NULL
-         WHERE id = $1 AND status <> 'COMPLETED'
-         RETURNING id",
+    prelock_action_in(tx, id).await?;
+    let Some(cancelled) = sqlx::query!(
+        r#"UPDATE queue.actions
+           SET status = 'COMPLETED', result = 'CANCELLED', updated_at = now(),
+               lease_owner = NULL, lease_expires_at = NULL
+           WHERE id = $1 AND status <> 'COMPLETED'
+           RETURNING kind::text AS "kind!", observable_type, observable_value"#,
         id,
     )
     .fetch_optional(tx.conn())
-    .await?;
-    if cancelled.is_none() {
+    .await?
+    else {
         return Ok(false);
-    }
+    };
     sqlx::query!(
         "INSERT INTO queue.action_attempts (action_id, status, result, message)
          VALUES ($1, 'COMPLETED', 'CANCELLED', $2)",
@@ -1918,6 +2248,16 @@ pub async fn cancel_in(tx: &mut Tx<'_>, id: i64, message: &str) -> Result<bool, 
         bounded(message),
     )
     .execute(tx.conn())
+    .await?;
+    let kind = ActionKind::parse(&cancelled.kind)
+        .ok_or_else(|| DbError::Decode(format!("action {id}: kind {}", cancelled.kind)))?;
+    crate::remediation_coverage::refresh_for_action_in(
+        tx,
+        id,
+        kind,
+        &cancelled.observable_type,
+        &cancelled.observable_value,
+    )
     .await?;
     Ok(true)
 }
@@ -1927,8 +2267,10 @@ pub async fn cancel_in(tx: &mut Tx<'_>, id: i64, message: &str) -> Result<bool, 
 /// `retry_file_collection`, and gets its time limit again, and so does a check, with no errors in a row.
 /// False when it's missing, or a remediation that hasn't completed.
 pub async fn retry_in(tx: &mut Tx<'_>, catalog: &ActionCatalog, id: i64) -> Result<bool, DbError> {
+    prelock_action_in(tx, id).await?;
     let Some(row) = sqlx::query!(
-        r#"SELECT kind::text AS "kind!", handler, status FROM queue.actions WHERE id = $1 FOR UPDATE"#,
+        r#"SELECT kind::text AS "kind!", handler, status, observable_type, observable_value
+           FROM queue.actions WHERE id = $1 FOR UPDATE"#,
         id,
     )
     .fetch_optional(tx.conn())
@@ -1969,6 +2311,14 @@ pub async fn retry_in(tx: &mut Tx<'_>, catalog: &ActionCatalog, id: i64) -> Resu
             .await?;
         }
     }
+    crate::remediation_coverage::refresh_for_action_in(
+        tx,
+        id,
+        kind,
+        &row.observable_type,
+        &row.observable_value,
+    )
+    .await?;
     Ok(true)
 }
 
@@ -1978,9 +2328,10 @@ pub async fn delete_in(
     tx: &mut Tx<'_>,
     id: i64,
 ) -> Result<Option<(ActionKind, Option<Sha256>)>, crate::bucket::BucketError> {
+    prelock_action_in(tx, id).await?;
     let Some(row) = sqlx::query!(
-        r#"DELETE FROM queue.actions WHERE id = $1
-           RETURNING kind::text AS "kind!", file_sha256"#,
+        r#"SELECT kind::text AS "kind!", file_sha256, observable_type, observable_value
+           FROM queue.actions WHERE id = $1 FOR UPDATE"#,
         id,
     )
     .fetch_optional(tx.conn())
@@ -1990,6 +2341,32 @@ pub async fn delete_in(
     };
     let kind = ActionKind::parse(&row.kind)
         .ok_or_else(|| DbError::Decode(format!("action {id}: kind {}", row.kind)))?;
+    // Capture attached roots before DELETE cascades `queue.action_roots`.
+    let check_roots = if kind == ActionKind::RemediationCheck
+        && row.observable_type == crate::remediation_coverage::COVERAGE_TYPE
+    {
+        roots_in(tx, id).await?
+    } else {
+        Vec::new()
+    };
+    sqlx::query!("DELETE FROM queue.actions WHERE id = $1", id)
+        .execute(tx.conn())
+        .await?;
+    if row.observable_type == crate::remediation_coverage::COVERAGE_TYPE {
+        match kind {
+            ActionKind::Remediation => {
+                crate::remediation_coverage::refresh_for_delivery_value_in(
+                    tx,
+                    &row.observable_value,
+                )
+                .await?;
+            }
+            ActionKind::RemediationCheck => {
+                crate::remediation_coverage::refresh_roots_in(tx, &check_roots).await?;
+            }
+            ActionKind::FileCollection => {}
+        }
+    }
     let file = match row.file_sha256 {
         Some(hex) => Some(
             hex.parse::<Sha256>()
@@ -2297,5 +2674,207 @@ mod tests {
         );
         assert_eq!(superseding_source(Some("something else")), None);
         assert_eq!(superseding_source(None), None);
+    }
+
+    #[test]
+    fn end_completes_coverage_matches_decide_completion() {
+        let tries_cases = [
+            Tries {
+                attempts: 0,
+                error_streak: 0,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 1,
+                error_streak: 0,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 2,
+                error_streak: 0,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 3,
+                error_streak: 0,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 0,
+                error_streak: 1,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 0,
+                error_streak: 2,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 0,
+                error_streak: 3,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 5,
+                error_streak: 2,
+                max_attempts: Some(3),
+            },
+            Tries {
+                attempts: 0,
+                error_streak: 0,
+                max_attempts: Some(1),
+            },
+            Tries {
+                attempts: 0,
+                error_streak: 0,
+                max_attempts: None,
+            },
+            Tries {
+                attempts: 100,
+                error_streak: 100,
+                max_attempts: None,
+            },
+        ];
+
+        for &status in RemediatorStatus::ALL {
+            let end = ActionEnd::Remediation {
+                result: RemediatorResult::new(status, "msg"),
+            };
+            for before in tries_cases {
+                let expected = matches!(
+                    decide(&end, before, &Retry::REMEDIATION),
+                    Ok(Decision::Tried(d)) if d.status == COMPLETED
+                );
+                assert_eq!(
+                    end_completes_coverage(&end, before),
+                    expected,
+                    "remediation parity mismatch for {status:?} with {before:?}"
+                );
+            }
+        }
+
+        let probe_outcomes = [
+            ProbeOutcome::FoundEvents {
+                events: vec![RemediationEvent {
+                    source: "Vendor".to_owned(),
+                    event_type: "removed".to_owned(),
+                    timestamp: Utc::now(),
+                    description: "removed".to_owned(),
+                    event_time: None,
+                    actor: None,
+                    target: None,
+                    folder: None,
+                    portal_url: None,
+                    metadata: serde_json::Map::new(),
+                }],
+                message: None,
+            },
+            ProbeOutcome::NotFound { message: None },
+            ProbeOutcome::PermanentError {
+                error: "400".to_owned(),
+                message: None,
+            },
+            ProbeOutcome::Pending { message: None },
+            ProbeOutcome::TransientError {
+                error: "503".to_owned(),
+                message: None,
+            },
+            ProbeOutcome::RateLimited {
+                seconds: 30.0,
+                message: Some("429".to_owned()),
+            },
+        ];
+        for outcome in &probe_outcomes {
+            let end = ActionEnd::RemediationCheck {
+                outcome: outcome.clone(),
+            };
+            for before in tries_cases {
+                let expected = matches!(
+                    decide(&end, before, &Retry::REMEDIATION_CHECK),
+                    Ok(Decision::Tried(d)) if d.status == COMPLETED
+                );
+                assert_eq!(
+                    end_completes_coverage(&end, before),
+                    expected,
+                    "remediation check parity mismatch for {outcome:?} with {before:?}"
+                );
+                if matches!(outcome, ProbeOutcome::RateLimited { .. }) {
+                    assert!(!end_completes_coverage(&end, before));
+                }
+            }
+        }
+
+        // Pin the concrete exhaustion boundaries for Pending and TransientError.
+        let pending = ActionEnd::RemediationCheck {
+            outcome: ProbeOutcome::Pending { message: None },
+        };
+        let transient = ActionEnd::RemediationCheck {
+            outcome: ProbeOutcome::TransientError {
+                error: "503".to_owned(),
+                message: None,
+            },
+        };
+        assert!(!end_completes_coverage(
+            &pending,
+            Tries {
+                attempts: 1,
+                error_streak: 2,
+                max_attempts: Some(3),
+            }
+        ));
+        assert!(end_completes_coverage(
+            &pending,
+            Tries {
+                attempts: 2,
+                error_streak: 0,
+                max_attempts: Some(3),
+            }
+        ));
+        assert!(!end_completes_coverage(
+            &pending,
+            Tries {
+                attempts: 99,
+                error_streak: 99,
+                max_attempts: None,
+            }
+        ));
+        assert!(!end_completes_coverage(
+            &transient,
+            Tries {
+                attempts: 2,
+                error_streak: 1,
+                max_attempts: Some(3),
+            }
+        ));
+        assert!(end_completes_coverage(
+            &transient,
+            Tries {
+                attempts: 0,
+                error_streak: 2,
+                max_attempts: Some(3),
+            }
+        ));
+        assert!(!end_completes_coverage(
+            &transient,
+            Tries {
+                attempts: 99,
+                error_streak: 99,
+                max_attempts: None,
+            }
+        ));
+
+        for &status in CollectorStatus::ALL {
+            let end = ActionEnd::FileCollection {
+                status,
+                message: None,
+                file: None,
+            };
+            for before in tries_cases {
+                assert!(
+                    !end_completes_coverage(&end, before),
+                    "file collection must never complete coverage ({status:?}, {before:?})"
+                );
+            }
+        }
     }
 }

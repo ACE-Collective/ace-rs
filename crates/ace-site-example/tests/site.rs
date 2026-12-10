@@ -2965,3 +2965,33 @@ fn a_splunk_instance_takes_a_site_s_own_type() {
         "{refused:?}"
     );
 }
+
+#[tokio::test]
+async fn backfill_coverage_reads_database_url_secret() {
+    let test_db = TestDb::new().await;
+    let url = database_url(test_db.name());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secret_path = dir.path().join("db_url");
+    std::fs::write(&secret_path, &url).expect("writes db url secret");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_example-ace"))
+        .args(["remediation", "backfill-coverage", "--batch-size", "10"])
+        .env_remove("ACE_RS_DATABASE_URL")
+        .env(
+            "ACE_RS_DATABASE_URL_SECRET",
+            format!("file:{}", secret_path.display()),
+        )
+        .output()
+        .expect("runs backfill-coverage");
+
+    assert!(
+        output.status.success(),
+        "expected backfill-coverage to accept ACE_RS_DATABASE_URL_SECRET, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("backfilled remediation coverage: 0 root(s) refreshed"),
+        "unexpected stdout: {stdout}"
+    );
+}

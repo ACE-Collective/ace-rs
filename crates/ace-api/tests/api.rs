@@ -6483,6 +6483,11 @@ async fn the_list_filters_by_remediation_state() {
     .execute(stack.test_db.db().pool())
     .await
     .expect("a remediation");
+    let mut tx = stack.test_db.db().begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[failed])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
     let mut list = async |filter: &str, status: StatusCode| {
         client
             .json(

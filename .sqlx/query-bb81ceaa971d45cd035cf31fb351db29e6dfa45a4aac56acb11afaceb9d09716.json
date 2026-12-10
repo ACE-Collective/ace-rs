@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.analysis_mode, r.cancelled_at, r.pass, r.hooks_due, r.svs_gate_extra_seconds,\n                  EXISTS (SELECT 1 FROM queue.scans s\n                          WHERE s.task_id = $2\n                            AND (s.state = 'queued'\n                                 OR (s.state = 'running' AND NOT s.cancel_requested)))\n                      AS \"scanning!\"\n           FROM analysis.roots r WHERE r.id = $1 FOR UPDATE",
+  "query": "SELECT r.analysis_mode, r.cancelled_at, (r.alerted_at IS NOT NULL) AS \"alerted!\",\n                  r.pass, r.hooks_due, r.svs_gate_extra_seconds,\n                  EXISTS (SELECT 1 FROM queue.scans s\n                          WHERE s.task_id = $2\n                            AND (s.state = 'queued'\n                                 OR (s.state = 'running' AND NOT s.cancel_requested)))\n                      AS \"scanning!\"\n           FROM analysis.roots r WHERE r.id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,12 @@
       },
       {
         "ordinal": 2,
+        "name": "alerted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
         "name": "pass",
         "type_info": "Int4",
         "origin": {
@@ -37,7 +43,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "hooks_due",
         "type_info": "Bool",
         "origin": {
@@ -48,7 +54,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "svs_gate_extra_seconds",
         "type_info": "Int8",
         "origin": {
@@ -59,7 +65,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "scanning!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -74,11 +80,12 @@
     "nullable": [
       false,
       true,
+      null,
       false,
       false,
       true,
       null
     ]
   },
-  "hash": "9bccc70a20caa5e2cb1f4b5bf468763f95905eac42d02764d4edbc6031f2b43b"
+  "hash": "bb81ceaa971d45cd035cf31fb351db29e6dfa45a4aac56acb11afaceb9d09716"
 }

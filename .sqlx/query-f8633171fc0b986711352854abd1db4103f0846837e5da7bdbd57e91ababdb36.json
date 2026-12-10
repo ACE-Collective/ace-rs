@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT disposition, owner_id FROM analysis.roots\n             WHERE id = $1 AND alerted_at IS NOT NULL FOR UPDATE",
+  "query": "SELECT disposition, owner_id FROM analysis.roots\n             WHERE id = $1 AND alerted_at IS NOT NULL FOR NO KEY UPDATE",
   "describe": {
     "columns": [
       {
@@ -36,5 +36,5 @@
       true
     ]
   },
-  "hash": "c6291722cc3a9e9ed1057e8a3c7d03c6ae7256650764ca15236760dbecfd00d9"
+  "hash": "f8633171fc0b986711352854abd1db4103f0846837e5da7bdbd57e91ababdb36"
 }

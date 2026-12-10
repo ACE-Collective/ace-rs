@@ -20,6 +20,7 @@ mod leases;
 mod listeners;
 mod queue;
 mod rate_limits;
+mod remediation_coverage;
 mod root_cache;
 mod root_plans;
 mod rulesets;

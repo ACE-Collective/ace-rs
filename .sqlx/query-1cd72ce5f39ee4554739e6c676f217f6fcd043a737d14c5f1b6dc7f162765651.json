@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO queue.remediation_coverage_states (root_id, source, state)\n             SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[])\n             ON CONFLICT (root_id, source) DO UPDATE\n                 SET state = EXCLUDED.state\n                 WHERE queue.remediation_coverage_states.state IS DISTINCT FROM EXCLUDED.state",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1cd72ce5f39ee4554739e6c676f217f6fcd043a737d14c5f1b6dc7f162765651"
+}

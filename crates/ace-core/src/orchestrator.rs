@@ -539,6 +539,28 @@ async fn rule<'a>(
     Ok(Ruled { result, unlandable })
 }
 
+/// Email delivery values `result` will insert after observable normalization.
+pub(crate) fn ruled_delivery_values(
+    root: Uuid,
+    module: &str,
+    result: &ResultEnvelope<Value>,
+) -> Vec<String> {
+    if !result
+        .observables
+        .iter()
+        .any(|o| o.kind == ObservableKind::EmailDelivery)
+    {
+        return Vec::new();
+    }
+    let ruled = crate::observable_rules::apply_to_result(root, module, result);
+    ruled
+        .observables
+        .iter()
+        .filter(|o| o.kind == ObservableKind::EmailDelivery)
+        .map(|o| o.value.clone())
+        .collect()
+}
+
 /// What keeping a task's result writes, read before its root's lock (`Orchestrator::plan_keep`).
 struct PlannedKeep<'a> {
     /// The component's key.
@@ -1411,6 +1433,23 @@ impl Orchestrator {
                 return missed(tx, root, &component.key, started).await;
             }
         }
+        let delivery_values = ruled_delivery_values(root, &component.key, &envelope);
+        if !delivery_values.is_empty() {
+            let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+            if !crate::remediation_coverage::try_lock_delivery_values_shared_in(tx, &delivery_refs)
+                .await?
+            {
+                // A remediation write holds the exclusive delivery-value lock; defer the cache hit
+                // to the task lease (`Api::land_kept`) so we never wait on level 1 while holding
+                // `analysis.roots FOR UPDATE` (level 2).
+                tracing::info!(
+                    %root, module = %component.key, observable = observable.0, kept = kept.id,
+                    "a kept result's email_delivery is locked by a remediation write; queueing the \
+                     task so its lease lands the kept result"
+                );
+                return missed(tx, root, &component.key, started).await;
+            }
+        }
         let lookup = started.elapsed();
         cache::count(tx, root, &component.key, cache::Activity::Hit, lookup).await?;
         tracing::debug!(%root, module = %component.key, kept = kept.id, "a kept result stands in for a task");
@@ -1419,6 +1458,7 @@ impl Orchestrator {
         let locked = Locked {
             mode: mode.to_owned(),
             cancelled: false,
+            alerted: true,
             marked: hooks::Marked::UNKNOWN,
         };
         let landed = self
@@ -1465,6 +1505,11 @@ impl Orchestrator {
         envelope: &ResultEnvelope<Value>,
         cached_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<Landed, OrchestratorError> {
+        let delivery_values = ruled_delivery_values(task.root, &task.module, envelope);
+        if !delivery_values.is_empty() {
+            let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+            crate::remediation_coverage::lock_delivery_values_shared_in(tx, &delivery_refs).await?;
+        }
         let (locked, end) = lock_root_for(tx, task.root, task.id).await?;
         let ruled = rule(tx, task.root, &task.module, envelope).await?;
         let stored = self
@@ -1569,12 +1614,7 @@ impl Orchestrator {
                 .fetch_one(tx.conn())
                 .await?);
         if detected && detectable {
-            sqlx::query!(
-                "UPDATE analysis.roots SET alerted_at = COALESCE(alerted_at, now()) WHERE id = $1",
-                root,
-            )
-            .execute(tx.conn())
-            .await?;
+            mark_alerted(tx, root).await?;
             tracing::info!(%root, from = %locked.mode, "a detection made the new root an alert");
             let queued = self.set_mode(tx, root, CORRELATION).await?;
             queue::check_completion(tx, root).await?;
@@ -1676,12 +1716,7 @@ impl Orchestrator {
             hooks::mark_due(tx, &self.hooks, &self.modes, root, &mode, locked.marked).await?;
         }
         if pre.detected && self.modes.is_detectable(&mode) {
-            sqlx::query!(
-                "UPDATE analysis.roots SET alerted_at = COALESCE(alerted_at, now()) WHERE id = $1",
-                root,
-            )
-            .execute(tx.conn())
-            .await?;
+            mark_alerted(tx, root).await?;
             tracing::info!(%root, from = %mode, "a hook's detection made the root an alert");
             return self.set_mode(tx, root, CORRELATION).await;
         }
@@ -1846,12 +1881,7 @@ impl Orchestrator {
         detected: bool,
     ) -> Result<(Vec<TaskId>, Option<String>), OrchestratorError> {
         if detected && self.modes.is_detectable(mode) {
-            sqlx::query!(
-                "UPDATE analysis.roots SET alerted_at = COALESCE(alerted_at, now()) WHERE id = $1",
-                root,
-            )
-            .execute(tx.conn())
-            .await?;
+            mark_alerted(tx, root).await?;
             tracing::info!(%root, from = %mode, "a hook's detection made the root an alert");
             let queued = self.set_mode(tx, root, CORRELATION).await?;
             return Ok((queued, Some(CORRELATION.to_owned())));
@@ -1976,6 +2006,11 @@ impl Orchestrator {
             }
             Ending::DoneNotKept | Ending::Incomplete => None,
         };
+        let delivery_values = ruled_delivery_values(root, &task.module, result);
+        if !delivery_values.is_empty() {
+            let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+            crate::remediation_coverage::lock_delivery_values_shared_in(tx, &delivery_refs).await?;
+        }
         let (locked, end) = lock_root_for(tx, root, task.id).await?;
         let ruled = rule(tx, root, &task.module, result).await?;
         let stored = self
@@ -2224,8 +2259,17 @@ impl Orchestrator {
                     }),
             )
             .unzip();
-        let upserted =
-            tree::add_from_result(tx, root, result_id, replaced, depth, from, &additions).await?;
+        let upserted = tree::add_from_result_locked(
+            tx,
+            root,
+            result_id,
+            replaced,
+            depth,
+            from,
+            &additions,
+            locked.alerted,
+        )
+        .await?;
         for ((addition, upserted), theirs) in additions.iter().zip(upserted).zip(theirs) {
             let id = added.observable(upserted).id;
             touched.push(id);
@@ -2333,12 +2377,7 @@ impl Orchestrator {
             qa_task.push(id);
         }
         if (!detections.is_empty() || pre.detected) && self.modes.is_detectable(&mode) {
-            sqlx::query!(
-                "UPDATE analysis.roots SET alerted_at = COALESCE(alerted_at, now()) WHERE id = $1",
-                root,
-            )
-            .execute(tx.conn())
-            .await?;
+            mark_alerted(tx, root).await?;
             tracing::info!(%root, from = %mode, "a detection made the root an alert");
             let mut queued = self.set_mode(tx, root, CORRELATION).await?;
             queued.extend(qa_task);
@@ -2472,11 +2511,31 @@ async fn settleable_path(
         .map(|file| file.path))
 }
 
+/// Marks `root` alerted if `alerted_at` is still `NULL`, and refreshes persisted remediation
+/// coverage when transitioning `NULL -> NOT NULL` (unalerted roots skip coverage writes).
+async fn mark_alerted(tx: &mut Tx<'_>, root: Uuid) -> Result<(), OrchestratorError> {
+    let transitioned = sqlx::query_scalar!(
+        "UPDATE analysis.roots SET alerted_at = now()
+         WHERE id = $1 AND alerted_at IS NULL
+         RETURNING id",
+        root,
+    )
+    .fetch_optional(tx.conn())
+    .await?
+    .is_some();
+    if transitioned {
+        crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
+    }
+    Ok(())
+}
+
 /// A root's state, read with its row locked.
 struct Locked {
     mode: String,
     /// Its analysis was cancelled and no mode change has restarted it.
     cancelled: bool,
+    /// Whether `alerted_at` is already set.
+    alerted: bool,
     /// What its hooks are marked with when the lock was taken (`hooks::mark_due`).
     marked: hooks::Marked,
 }
@@ -2484,8 +2543,9 @@ struct Locked {
 /// Locks the root's row until the transaction ends and returns its mode and the hooks' marks.
 async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<Locked, OrchestratorError> {
     let row = sqlx::query!(
-        "SELECT analysis_mode, cancelled_at, hooks_due, svs_gate_extra_seconds
-         FROM analysis.roots WHERE id = $1 FOR UPDATE",
+        r#"SELECT analysis_mode, cancelled_at, (alerted_at IS NOT NULL) AS "alerted!",
+                  hooks_due, svs_gate_extra_seconds
+           FROM analysis.roots WHERE id = $1 FOR UPDATE"#,
         root,
     )
     .fetch_optional(tx.conn())
@@ -2494,6 +2554,7 @@ async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<Locked, OrchestratorEr
     Ok(Locked {
         mode: row.analysis_mode,
         cancelled: row.cancelled_at.is_some(),
+        alerted: row.alerted,
         marked: hooks::Marked {
             hooks_due: row.hooks_due,
             svs_gate_extra_seconds: row.svs_gate_extra_seconds,
@@ -2522,7 +2583,8 @@ async fn lock_root_for(
     // the scan's condition is `Worker::finish_ended`'s, and `scans::cancel_for_task`'s: change
     // them together
     let row = sqlx::query!(
-        r#"SELECT r.analysis_mode, r.cancelled_at, r.pass, r.hooks_due, r.svs_gate_extra_seconds,
+        r#"SELECT r.analysis_mode, r.cancelled_at, (r.alerted_at IS NOT NULL) AS "alerted!",
+                  r.pass, r.hooks_due, r.svs_gate_extra_seconds,
                   EXISTS (SELECT 1 FROM queue.scans s
                           WHERE s.task_id = $2
                             AND (s.state = 'queued'
@@ -2538,6 +2600,7 @@ async fn lock_root_for(
     let locked = Locked {
         mode: row.analysis_mode,
         cancelled: row.cancelled_at.is_some(),
+        alerted: row.alerted,
         marked: hooks::Marked {
             hooks_due: row.hooks_due,
             svs_gate_extra_seconds: row.svs_gate_extra_seconds,

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.root_id, a.observable_value, a.handler, a.status, a.result, a.result_message, a.events\n         FROM queue.actions a JOIN queue.action_roots r ON r.action_id = a.id\n         WHERE a.kind = 'remediation_check' AND a.observable_type = $1 AND r.root_id = ANY($2)\n         ORDER BY a.id",
+  "query": "SELECT r.root_id, a.observable_value, a.handler, a.status, a.result, a.result_message, a.events\n             FROM queue.actions a JOIN queue.action_roots r ON r.action_id = a.id\n             WHERE a.kind = 'remediation_check' AND a.observable_type = $1 AND r.root_id = ANY($2)\n             ORDER BY a.id",
   "describe": {
     "columns": [
       {
@@ -97,5 +97,5 @@
       true
     ]
   },
-  "hash": "a50a322379cf82043c50de7767d2acb6403103c2b456ef8fbc346a3377615a31"
+  "hash": "aee9f6115eb18bfe6d0135c41ee8f358843c4cdb533ea355245e525963b6e9ce"
 }

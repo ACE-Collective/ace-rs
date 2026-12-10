@@ -77,6 +77,9 @@ enum Command {
     /// analysts dispositioned the alerts.
     #[command(subcommand)]
     AlertAutomation(crate::alert_automation::AlertAutomationCommand),
+    /// Remediation maintenance commands, such as backfilling persisted coverage.
+    #[command(subcommand)]
+    Remediation(crate::remediation::RemediationCommand),
     /// Run a Lambda handler entry point for collectors, hunts or the scheduler tick (PLAN.md 8.10).
     #[command(subcommand)]
     Lambda(crate::lambda::LambdaCommand),
@@ -174,6 +177,10 @@ fn refusal(command: &Command) -> (&'static str, &'static str) {
             "alert-automation",
             "it reads Postgres, and a GUI command holds no database credentials",
         ),
+        Command::Remediation(_) => (
+            "remediation",
+            "it writes remediation coverage directly in Postgres, and a GUI command holds no database credentials",
+        ),
         Command::Lambda(_) => (
             "lambda",
             "a Lambda runtime handler is a service of its own, not a command",
@@ -217,6 +224,7 @@ pub fn main(app: &App) -> ExitCode {
         Command::Root(command) => crate::root::run(command),
         Command::User(command) => crate::user::run(app, command),
         Command::AlertAutomation(command) => crate::alert_automation::run(command),
+        Command::Remediation(command) => crate::remediation::run(command),
         Command::Lambda(command) => crate::lambda::run_cli_lambda(app, command, &mut telemetry),
         Command::Compare(args) => crate::compare::run(app, args),
     };
@@ -543,6 +551,7 @@ mod tests {
             "user create-key k --grant alert:read",
             "alert-automation list",
             "alert-automation report --rule r",
+            "remediation backfill-coverage",
             "lambda collect example",
             "lambda hunter",
             "lambda scheduler",

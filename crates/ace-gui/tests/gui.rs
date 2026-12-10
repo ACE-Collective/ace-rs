@@ -14599,6 +14599,11 @@ async fn remediations_and_collections_are_worked_through_the_gui() {
     .execute(stack.test_db.db().pool())
     .await
     .expect("a removal");
+    let mut tx = stack.test_db.db().begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[alert])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
     let shown = text(
         get(&rd, &format!("/events/{event}"))
             .await
@@ -14861,6 +14866,11 @@ async fn the_alert_page_shows_its_timeline_to_whoever_reads_remediations() {
     .execute(db.pool())
     .await
     .expect("a try");
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[alert])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
 
     let reader = user(&stack, "reader").await;
     grant_to(&stack, &reader, "alert", "read").await;
@@ -14952,6 +14962,11 @@ async fn the_list_shows_each_alert_s_remediation_to_whoever_reads_remediations()
         .execute(db.pool())
         .await
         .expect("attaches");
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[phish])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
 
     let reader = user(&stack, "reader").await;
     grant_to(&stack, &reader, "alert", "read").await;
@@ -15054,6 +15069,11 @@ async fn remediated_alert(stack: &Stack, title: &str) -> uuid::Uuid {
     .execute(db.pool())
     .await
     .expect("a removal");
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[alert])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
     alert
 }
 
@@ -15197,7 +15217,7 @@ async fn a_failed_remediation_read_leaves_the_list_drawn_with_an_empty_column() 
         .expect("a page");
     assert!(row_of(&before).contains("coverage-"), "{before}");
 
-    sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
+    sqlx::query("ALTER TABLE queue.remediation_coverage RENAME TO remediation_coverage_gone")
         .execute(stack.test_db.db().pool())
         .await
         .expect("renames");
@@ -15228,7 +15248,7 @@ async fn a_failed_remediation_read_leaves_the_list_drawn_with_an_empty_column() 
     );
     for line in failed {
         assert!(
-            line.contains(r#"relation "queue.action_roots" does not exist"#),
+            line.contains(r#"relation "queue.remediation_coverage" does not exist"#),
             "the error is in the line: {line}"
         );
         assert!(line.contains("error.sources="), "with its chain: {line}");
@@ -28050,13 +28070,16 @@ async fn quick_filter_indicator_failure_logs_warn_and_omits_count() {
         "per-filter failure must not log a batch ERROR: {per_filter_logs}"
     );
 
-    // 2. Batch-level failure: rename `queue.action_roots` so `list::page`'s bare `alerts` query
-    // succeeds while `alert_counts` fails with a DB error on the Remediation indicator. `GET /`
-    // must render 200 OK with no badge counts and log an ERROR with actor and error.sources=.
-    sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
-        .execute(stack.test_db.db().pool())
-        .await
-        .expect("renames action_roots");
+    // 2. Batch-level failure: rename `queue.remediation_coverage_states` so `list::page`'s bare
+    // `alerts` query succeeds while `alert_counts` fails with a DB error on the Remediation
+    // indicator. `GET /` must render 200 OK with no badge counts and log an ERROR with actor and
+    // error.sources=.
+    sqlx::query(
+        "ALTER TABLE queue.remediation_coverage_states RENAME TO remediation_coverage_states_gone",
+    )
+    .execute(stack.test_db.db().pool())
+    .await
+    .expect("renames remediation_coverage_states");
 
     captured.clear();
     let batch = get().await.expect("answered");
@@ -28086,7 +28109,7 @@ async fn quick_filter_indicator_failure_logs_warn_and_omits_count() {
         "expected one ERROR for the failed batch: {batch_logs}"
     );
     assert!(
-        errored[0].contains(r#"relation "queue.action_roots" does not exist"#),
+        errored[0].contains(r#"relation "queue.remediation_coverage_states" does not exist"#),
         "error text missing: {}",
         errored[0]
     );
@@ -29250,6 +29273,11 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
     .execute(single_db.pool())
     .await
     .expect("adds remediation");
+    let mut tx = single_db.begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[alert])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
     let event: i64 = sqlx::query_scalar(
         "INSERT INTO events.events
              (creation_date, name, status_id, remediation_id, type_id, vector_id, risk_level_id,
@@ -29468,11 +29496,16 @@ async fn event_page_remediation_coverage_failure_logs_actor_event_and_error_chai
     .execute(stack.test_db.db().pool())
     .await
     .expect("adds remediation");
+    let mut tx = stack.test_db.db().begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[alert])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
 
     let path = format!("/events/{event}");
     let get = || stack.get(&path).header("cookie", cookie(&session)).send();
 
-    // Control: before breaking `queue.action_roots`, the coverage badge renders without warning.
+    // Control: before breaking `queue.remediation_coverage`, the coverage badge renders without warning.
     captured.clear();
     let control = get().await.expect("answered");
     assert_eq!(control.status(), StatusCode::OK);
@@ -29494,10 +29527,10 @@ async fn event_page_remediation_coverage_failure_logs_actor_event_and_error_chai
         "unexpected warning before failure: {control_warned:#?}"
     );
 
-    sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
+    sqlx::query("ALTER TABLE queue.remediation_coverage RENAME TO remediation_coverage_gone")
         .execute(stack.test_db.db().pool())
         .await
-        .expect("renames queue.action_roots");
+        .expect("renames queue.remediation_coverage");
 
     captured.clear();
     let response = get().await.expect("answered");
@@ -29523,7 +29556,7 @@ async fn event_page_remediation_coverage_failure_logs_actor_event_and_error_chai
     assert!(line.contains(" WARN "), "{line}");
     assert!(line.contains(&format!("event={event}")), "{line}");
     assert!(
-        line.contains(r#"error.sources=[relation "queue.action_roots" does not exist"#),
+        line.contains(r#"error.sources=[relation "queue.remediation_coverage" does not exist"#),
         "error chain missing: {line}"
     );
 }

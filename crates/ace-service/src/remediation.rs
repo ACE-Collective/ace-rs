@@ -25,12 +25,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ace_core::actions::{self as core_actions, NewRemediation};
 use ace_core::db::Tx;
-use ace_results::types::email::DeliveryReason;
-use ace_sdk::actions::{ActionKind, RemediationAction, RemediationEvent};
+pub use ace_core::remediation_coverage::{
+    ACE_SOURCE, COVERAGE_TYPE, Coverage, CoverageCheck, CoverageRemediation, CoverageState,
+    TOOLTIP_TARGET_LIMIT, TargetCoverage, assemble_coverage, confirmed_events, journal_explains,
+};
+use ace_sdk::actions::{ActionKind, RemediationAction};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde::Serialize;
-use serde_json::Value;
 use uuid::Uuid;
 
 use crate::alerts::{SET_LIST_TIMEOUT, page_limit, timed_out};
@@ -47,12 +49,6 @@ pub const MAX_TARGET_ALERTS: usize = 200;
 pub const MAX_TARGETS: usize = 1000;
 /// The most tries a remediation's or a collection's history returns.
 pub const MAX_HISTORY: u32 = 1000;
-/// The observable type whose targets coverage counts: one email delivered to one mailbox.
-pub const COVERAGE_TYPE: &str = "email_delivery";
-/// The most per-target lines a badge's tooltip holds, as ace3's `TOOLTIP_TARGET_LIMIT`.
-pub const TOOLTIP_TARGET_LIMIT: usize = 25;
-/// The source label of ACE's own remediations, as the remediation timeline labels them.
-pub const ACE_SOURCE: &str = "ACE";
 
 /// A remediation's state, in short.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -205,6 +201,9 @@ pub(crate) async fn action_state(
     kind: ActionKind,
     id: i64,
 ) -> Result<Option<ActionState>, ServiceError> {
+    if kind != ActionKind::FileCollection {
+        core_actions::prelock_action_in(tx, id).await?;
+    }
     let row = sqlx::query!(
         r#"SELECT kind::text AS "kind!", handler, observable_type, observable_value, action, status, result
            FROM queue.actions WHERE id = $1 FOR UPDATE"#,
@@ -502,29 +501,30 @@ impl Service {
                 Box::pin(async move {
                     // after the permission, so an actor without it learns only that
                     let user = person(actor)?;
-                    let mut ids = Vec::with_capacity(targets.len());
+                    let mut restore_keys = Vec::with_capacity(targets.len());
                     for target in targets {
                         let restore_key = match action {
                             RemediationAction::Restore => current_restore_key(tx, target).await?,
                             RemediationAction::Remove => None,
                         };
-                        ids.push(
-                            core_actions::queue_remediation(
-                                tx,
-                                &self.actions,
-                                &NewRemediation {
-                                    handler: &target.remediator,
-                                    observable_type: &target.observable_type,
-                                    observable_value: &target.observable_value,
-                                    action,
-                                    restore_key: restore_key.as_deref(),
-                                    requested_by,
-                                    user: Some(user),
-                                },
-                            )
-                            .await?,
-                        );
+                        restore_keys.push(restore_key);
                     }
+                    let new_remediations: Vec<NewRemediation<'_>> = targets
+                        .iter()
+                        .zip(&restore_keys)
+                        .map(|(target, restore_key)| NewRemediation {
+                            handler: &target.remediator,
+                            observable_type: &target.observable_type,
+                            observable_value: &target.observable_value,
+                            action,
+                            restore_key: restore_key.as_deref(),
+                            requested_by,
+                            user: Some(user),
+                        })
+                        .collect();
+                    let ids =
+                        core_actions::queue_remediations_in(tx, &self.actions, &new_remediations)
+                            .await?;
                     let mut queued = Vec::with_capacity(ids.len());
                     for id in &ids {
                         queued.push(summary_in(tx, *id).await?);
@@ -625,6 +625,7 @@ impl Service {
             .write(actor, "restore_remediation", &REMEDIATION_WRITE, &|tx| {
                 Box::pin(async move {
                     let user = person(actor)?;
+                    core_actions::prelock_action_in(tx, id).await?;
                     let removal = sqlx::query!(
                         "SELECT handler, observable_type, observable_value, action, status, result,
                                 restore_key
@@ -934,472 +935,9 @@ async fn current_restore_key(
     .flatten())
 }
 
-/// ace3's `CoverageState`: an alert's targets summed up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CoverageState {
-    /// No targets, or nothing attempted on any.
-    None,
-    /// Nothing confirmed yet; ACE is still removing one, or a probe still watching.
-    Pending,
-    /// Every attempt ended without confirming anything.
-    Unremediated,
-    /// Nothing remediated, but ACE looked and the message isn't in the mailbox.
-    NotFound,
-    Partial,
-    Remediated,
-    /// ACE's own attempt failed on at least one target.
-    Failed,
-}
-
-/// One `email_delivery` target's state, ace3's `TargetCoverage`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct TargetCoverage {
-    /// The `email_delivery` value: `<message-id>|recipient`.
-    pub target: String,
-    /// What confirmed it was remediated: `ACE`, or the vendor events' sources.
-    pub sources: BTreeSet<String>,
-    pub failed: bool,
-    pub pending: bool,
-    /// ACE's own removal of it is still in flight.
-    pub remediating: bool,
-    pub not_found: bool,
-    pub attempted: bool,
-    /// Why the journal shows this address didn't receive its own copy, from the delivery tag the
-    /// email module put on the observable (ace3's `undelivered`).
-    pub undelivered: Option<DeliveryReason>,
-    /// The journal explains ACE's finished, unsuccessful removal: there was nothing to remove at
-    /// this address. Such a target is left out of the alert's counts (ace3's `not_delivered`).
-    pub not_delivered: bool,
-}
-
-impl TargetCoverage {
-    pub fn remediated(&self) -> bool {
-        !self.sources.is_empty()
-    }
-
-    /// The recipient, from the value, or the value.
-    pub fn recipient(&self) -> &str {
-        match self.target.rsplit_once('|') {
-            Some((_, recipient)) if !recipient.is_empty() => recipient,
-            _ => &self.target,
-        }
-    }
-
-    /// ace3's `status_display`.
-    pub fn status_display(&self) -> String {
-        if self.remediated() {
-            self.sources.iter().cloned().collect::<Vec<_>>().join(", ")
-        } else if let (true, Some(reason)) = (self.not_delivered, self.undelivered) {
-            reason.describe_undelivered(&[])
-        } else if self.failed {
-            "failed".to_owned()
-        } else if self.not_found {
-            "not in mailbox".to_owned()
-        } else if self.remediating {
-            "remediating".to_owned()
-        } else if self.pending {
-            "watching".to_owned()
-        } else if self.attempted {
-            "not remediated".to_owned()
-        } else {
-            "not attempted".to_owned()
-        }
-    }
-}
-
-/// An alert's coverage, ace3's `RemediationCoverage`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct Coverage {
-    pub targets: Vec<TargetCoverage>,
-}
-
-impl Coverage {
-    /// The targets the counts and the state cover: all but those the journal shows had nothing to
-    /// remove (ace3's `counted`).
-    pub fn counted(&self) -> impl Iterator<Item = &TargetCoverage> {
-        self.targets.iter().filter(|t| !t.not_delivered)
-    }
-
-    pub fn total(&self) -> usize {
-        self.counted().count()
-    }
-
-    pub fn remediated_count(&self) -> usize {
-        self.counted().filter(|t| t.remediated()).count()
-    }
-
-    pub fn not_found_count(&self) -> usize {
-        self.counted()
-            .filter(|t| t.not_found && !t.remediated())
-            .count()
-    }
-
-    /// Targets nothing is left to do for: remediated, or not in the mailbox.
-    pub fn covered_count(&self) -> usize {
-        self.counted()
-            .filter(|t| t.remediated() || t.not_found)
-            .count()
-    }
-
-    pub fn sources(&self) -> Vec<String> {
-        self.targets
-            .iter()
-            .flat_map(|t| t.sources.iter().cloned())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-
-    pub fn state(&self) -> CoverageState {
-        if self.total() == 0 || !self.counted().any(|t| t.attempted) {
-            return CoverageState::None;
-        }
-        if self.counted().any(|t| t.failed && !t.remediated()) {
-            return CoverageState::Failed;
-        }
-        let covered = self.covered_count();
-        if covered > 0 && self.remediated_count() == 0 {
-            return CoverageState::NotFound;
-        }
-        if covered == self.total() {
-            return CoverageState::Remediated;
-        }
-        if covered > 0 {
-            return CoverageState::Partial;
-        }
-        if self.counted().any(|t| t.pending) {
-            return CoverageState::Pending;
-        }
-        CoverageState::Unremediated
-    }
-
-    /// Whether a list shows a badge for it.
-    pub fn visible(&self) -> bool {
-        self.state() != CoverageState::None
-    }
-
-    /// ACE is still removing one of the targets, which splits `Pending` into remediating and watching.
-    fn removal_in_flight(&self) -> bool {
-        self.counted().any(|t| t.remediating)
-    }
-
-    /// The alert's value of the alert list's Remediation filter (PLAN.md 5.16), one of
-    /// `filters::REMEDIATION_STATES`: ace3's `RemediationCoverage.filter_value`. The filter reads it from
-    /// `analysis.remediation_states`, the same rule in SQL (migration 0100), and a test holds the two to
-    /// agree on every case.
-    pub fn filter_value(&self) -> &'static str {
-        match self.state() {
-            CoverageState::None => "none",
-            CoverageState::Failed => "failed",
-            CoverageState::NotFound => "not_in_mailbox",
-            CoverageState::Remediated => "remediated",
-            CoverageState::Partial => "partial",
-            CoverageState::Pending if self.removal_in_flight() => "remediating",
-            CoverageState::Pending => "watching",
-            CoverageState::Unremediated => "not_remediated",
-        }
-    }
-
-    /// ace3's `status_label`: the state and the counts, such as `remediated 3/3`.
-    pub fn status_label(&self) -> String {
-        let state = self.state();
-        if state == CoverageState::NotFound {
-            return format!("not in mailbox {}/{}", self.not_found_count(), self.total());
-        }
-        let prefix = match state {
-            CoverageState::Remediated | CoverageState::Partial => "remediated",
-            CoverageState::Failed => "remediation failed",
-            CoverageState::Pending if self.removal_in_flight() => "remediating",
-            CoverageState::Pending => "watching",
-            CoverageState::Unremediated => "not remediated",
-            CoverageState::NotFound | CoverageState::None => "",
-        };
-        format!("{prefix} {}/{}", self.covered_count(), self.total())
-    }
-
-    /// ace3's `label`: the status, and who remediated, such as `remediated 3/3 · ACE, Vendor`.
-    pub fn label(&self) -> String {
-        let sources = self.sources();
-        if sources.is_empty() {
-            self.status_label()
-        } else {
-            format!("{} · {}", self.status_label(), sources.join(", "))
-        }
-    }
-
-    /// ace3's `tooltip`: a line per target, at most `TOOLTIP_TARGET_LIMIT`.
-    pub fn tooltip(&self) -> String {
-        let mut lines: Vec<String> = self
-            .targets
-            .iter()
-            .take(TOOLTIP_TARGET_LIMIT)
-            .map(|t| format!("{}: {}", t.recipient(), t.status_display()))
-            .collect();
-        if self.targets.len() > TOOLTIP_TARGET_LIMIT {
-            lines.push(format!(
-                "... and {} more",
-                self.targets.len() - TOOLTIP_TARGET_LIMIT
-            ));
-        }
-        lines.join("\n")
-    }
-}
-
-/// One of ACE's remediations of a coverage target, as coverage reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CoverageRemediation {
-    pub action: Option<String>,
-    pub status: String,
-    pub result: Option<String>,
-}
-
-/// A remediation check of one of an alert's coverage targets, as coverage reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CoverageCheck {
-    pub value: String,
-    pub handler: String,
-    pub status: String,
-    pub result: Option<String>,
-    pub result_message: Option<String>,
-    pub events: Option<Value>,
-}
-
 pub(crate) async fn coverage_in(
     tx: &mut Tx<'_>,
     alerts: &[Uuid],
 ) -> Result<BTreeMap<Uuid, Coverage>, ServiceError> {
-    let mut targets_by_alert: BTreeMap<Uuid, BTreeSet<String>> =
-        alerts.iter().map(|a| (*a, BTreeSet::new())).collect();
-    // the delivery tags are each alert's: the journal of this alert's email says where that address's
-    // copy went
-    let mut undelivered_by_alert: BTreeMap<Uuid, BTreeMap<String, DeliveryReason>> =
-        BTreeMap::new();
-    let observables = sqlx::query!(
-        "SELECT root_id, value, tags FROM analysis.observables WHERE root_id = ANY($1) AND type = $2",
-        alerts,
-        COVERAGE_TYPE,
-    )
-    .fetch_all(tx.conn())
-    .await?;
-    for row in observables {
-        if let Some(reason) = row.tags.iter().find_map(|tag| DeliveryReason::of_tag(tag)) {
-            undelivered_by_alert
-                .entry(row.root_id)
-                .or_default()
-                .insert(row.value.clone(), reason);
-        }
-        targets_by_alert
-            .entry(row.root_id)
-            .or_default()
-            .insert(row.value);
-    }
-    let values: Vec<String> = targets_by_alert
-        .values()
-        .flatten()
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    // ACE's own remediations, by target: a message remediated through one alert is remediated in each
-    let mut ace_rows: BTreeMap<String, Vec<CoverageRemediation>> = BTreeMap::new();
-    for row in sqlx::query!(
-        "SELECT observable_value, action, status, result FROM queue.actions
-         WHERE kind = 'remediation' AND observable_type = $1 AND observable_value = ANY($2)
-         ORDER BY id",
-        COVERAGE_TYPE,
-        &values,
-    )
-    .fetch_all(tx.conn())
-    .await?
-    {
-        ace_rows
-            .entry(row.observable_value)
-            .or_default()
-            .push(CoverageRemediation {
-                action: row.action,
-                status: row.status,
-                result: row.result,
-            });
-    }
-    // the checks, which are each an alert's
-    let mut checks_by_alert: BTreeMap<Uuid, Vec<CoverageCheck>> = BTreeMap::new();
-    for row in sqlx::query!(
-        "SELECT r.root_id, a.observable_value, a.handler, a.status, a.result, a.result_message, a.events
-         FROM queue.actions a JOIN queue.action_roots r ON r.action_id = a.id
-         WHERE a.kind = 'remediation_check' AND a.observable_type = $1 AND r.root_id = ANY($2)
-         ORDER BY a.id",
-        COVERAGE_TYPE,
-        alerts,
-    )
-    .fetch_all(tx.conn())
-    .await?
-    {
-        checks_by_alert.entry(row.root_id).or_default().push(CoverageCheck {
-            value: row.observable_value,
-            handler: row.handler,
-            status: row.status,
-            result: row.result,
-            result_message: row.result_message,
-            events: row.events,
-        });
-    }
-    Ok(alerts
-        .iter()
-        .map(|alert| {
-            let empty = Vec::new();
-            let checks = checks_by_alert.get(alert).unwrap_or(&empty);
-            (
-                *alert,
-                assemble_coverage(
-                    targets_by_alert.get(alert).cloned().unwrap_or_default(),
-                    &ace_rows,
-                    checks,
-                    undelivered_by_alert.get(alert).cloned().unwrap_or_default(),
-                ),
-            )
-        })
-        .collect())
-}
-
-/// ace3's `assemble_coverage` for one alert: its `email_delivery` values, ACE's remediations of each target
-/// oldest first, the alert's checks, and the journal's reason for each target its delivery tag names.
-///
-/// A target only a check names, a value the alert has no observable for, never takes ACE's rows: ace3's
-/// filter's rule (PLAN.md 5.16). ace3's column gives it the rows of whichever alert on the same page has
-/// the value, so its state would hang on what else the page lists.
-pub fn assemble_coverage(
-    values: BTreeSet<String>,
-    ace_rows: &BTreeMap<String, Vec<CoverageRemediation>>,
-    checks: &[CoverageCheck],
-    undelivered: BTreeMap<String, DeliveryReason>,
-) -> Coverage {
-    let mapped = values.clone();
-    let mut targets: BTreeMap<String, TargetCoverage> = values
-        .into_iter()
-        .map(|value| {
-            (
-                value.clone(),
-                TargetCoverage {
-                    target: value,
-                    ..TargetCoverage::default()
-                },
-            )
-        })
-        .collect();
-    // a check of a target the alert has no row for still describes one of its emails
-    for check in checks {
-        let target = targets
-            .entry(check.value.clone())
-            .or_insert_with(|| TargetCoverage {
-                target: check.value.clone(),
-                ..TargetCoverage::default()
-            });
-        apply_check(target, check);
-    }
-    for (value, target) in &mut targets {
-        let latest = ace_rows
-            .get(value)
-            .filter(|_| mapped.contains(value))
-            .and_then(|rows| rows.last());
-        if let Some(latest) = latest {
-            apply_ace_row(target, latest);
-        }
-        target.undelivered = undelivered.get(value).copied();
-        if let Some(latest) = latest
-            && !target.remediated()
-            && !target.pending
-            && latest.action.as_deref() == Some("remove")
-            && journal_explains(target.undelivered, latest.result.as_deref())
-        {
-            target.not_delivered = true;
-            target.failed = false;
-        }
-    }
-    for check in checks {
-        if check.result.as_deref() != Some("SUPERSEDED") {
-            continue;
-        }
-        if let Some(target) = targets.get_mut(&check.value)
-            && !target.remediated()
-        {
-            target.sources.insert(
-                core_actions::superseding_source(check.result_message.as_deref())
-                    .unwrap_or_else(|| "superseded".to_owned()),
-            );
-        }
-    }
-    Coverage {
-        targets: targets.into_values().collect(),
-    }
-}
-
-/// Whether the journal's account of an address explains ACE's finished removal there finding nothing
-/// to remove (ace3's `journal_explains`): a distribution list holds no mail, so any unsuccessful result
-/// is expected; a forwarded address explains `NOT_FOUND` and `FAILED` (not a mailbox) but not `ERROR`,
-/// which says nothing about the address; and an address the journal doesn't name explains only
-/// `NOT_FOUND`, since another journal report may name it.
-pub fn journal_explains(reason: Option<DeliveryReason>, result: Option<&str>) -> bool {
-    let Some(reason) = reason else {
-        return false;
-    };
-    match result {
-        Some("NOT_FOUND") => true,
-        Some("FAILED") => reason != DeliveryReason::NotJournaled,
-        Some("ERROR") => reason == DeliveryReason::Expanded,
-        _ => false,
-    }
-}
-
-fn apply_ace_row(target: &mut TargetCoverage, latest: &CoverageRemediation) {
-    target.attempted = true;
-    if latest.status != core_actions::COMPLETED {
-        target.pending = true;
-        target.remediating = latest.action.as_deref() == Some("remove");
-        return;
-    }
-    if latest.action.as_deref() != Some("remove") {
-        // a completed restore leaves the message in the mailbox, whatever came before it
-        return;
-    }
-    match latest.result.as_deref() {
-        Some("SUCCESS") => {
-            target.sources.insert(ACE_SOURCE.to_owned());
-        }
-        Some("NOT_FOUND") => target.not_found = true,
-        Some("FAILED" | "ERROR") => target.failed = true,
-        _ => {}
-    }
-}
-
-fn apply_check(target: &mut TargetCoverage, check: &CoverageCheck) {
-    target.attempted = true;
-    if check.status != core_actions::COMPLETED {
-        target.pending = true;
-        return;
-    }
-    if check.result.as_deref() == Some("CONFIRMED") {
-        let sources: BTreeSet<String> = confirmed_events(check.events.as_ref())
-            .into_iter()
-            .map(|event| event.source)
-            .filter(|source| !source.is_empty())
-            .collect();
-        if sources.is_empty() {
-            target.sources.insert(check.handler.clone());
-        } else {
-            target.sources.extend(sources);
-        }
-    }
-}
-
-/// The events a confirmed check stored, each read on its own so one that doesn't parse leaves out
-/// only itself, as ace3's `events_from_check`.
-pub(crate) fn confirmed_events(events: Option<&Value>) -> Vec<RemediationEvent> {
-    match events {
-        Some(Value::Array(events)) => events
-            .iter()
-            .filter_map(|event| serde_json::from_value::<RemediationEvent>(event.clone()).ok())
-            .collect(),
-        _ => Vec::new(),
-    }
+    Ok(ace_core::remediation_coverage::read_coverage_in(tx, alerts).await?)
 }

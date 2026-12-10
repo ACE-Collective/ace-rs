@@ -17233,6 +17233,11 @@ async fn remediations_and_collections_list_through_their_screens_filters() {
         .execute(db.pool())
         .await
         .expect("attaches");
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[root])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
     let other = alert(db).await;
     let coverage = service
         .remediation_coverage(&actor, &[root, other])
@@ -17250,6 +17255,11 @@ async fn remediations_and_collections_list_through_their_screens_filters() {
     // 1b4077d1): the distribution list is shown with why and left out of the counts
     let listed = alert(db).await;
     let mut tx = db.begin().await.expect("begins");
+    sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+        .bind(listed)
+        .execute(tx.conn())
+        .await
+        .expect("alerts listed");
     tree::upsert_observable(
         &mut tx,
         listed,
@@ -17270,6 +17280,11 @@ async fn remediations_and_collections_list_through_their_screens_filters() {
     .execute(db.pool())
     .await
     .expect("a removal that failed");
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[listed])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
     let coverage = service
         .remediation_coverage(&actor, &[listed])
         .await
@@ -17752,6 +17767,11 @@ async fn an_alerts_remediation_timeline_labels_each_try_as_ace3s() {
             .await
             .expect("attaches");
     }
+    let mut tx = db.begin().await.expect("begins");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[root])
+        .await
+        .expect("refreshes coverage");
+    tx.commit().await.expect("commits");
 
     let timeline = service
         .remediation_timeline(&actor, root)
@@ -53294,7 +53314,10 @@ mod ai_tests {
             "CREATE SCHEMA made_by_the_role",
             "DROP TABLE ai.windows",
             // the alert list's Remediation filter reads the queue with the caller's rights
-            "SELECT count(*) FROM analysis.remediation_states('Any')",
+            "SELECT count(*) FROM queue.remediation_coverage",
+            "SELECT count(*) FROM queue.remediation_coverage_states",
+            "SELECT count(*) FROM analysis.remediation_coverage_matching(ARRAY['Any'], ARRAY['remediated'])",
+            "SELECT count(*) FROM analysis.remediation_coverage_excluded(ARRAY['Any'], ARRAY['none'])",
         ] {
             let error = run(refused).await.expect_err(refused);
             assert!(
@@ -53304,20 +53327,23 @@ mod ai_tests {
         }
 
         // but the alert list's query, which calls analysis.filtered_alerts (which in turn names
-        // analysis.remediation_matches), still runs for the role when it doesn't filter by
-        // remediation, in a generic plan too, which can't fold the filter away (migrations 0100,
-        // 0110)
+        // analysis.remediation_coverage_matching and analysis.remediation_coverage_excluded), still
+        // runs for the role when it doesn't filter by remediation, in a generic plan too, which
+        // can't fold the filter away (migrations 0110, 0112)
         let mut tx = as_role.pool().begin().await.expect("begins");
         sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
             .execute(&mut *tx)
             .await
             .expect("sets");
         let counted: i64 = sqlx::query_scalar(
-            "WITH remediation_in AS MATERIALIZED (
-                 SELECT * FROM analysis.remediation_matches($1::text[], $1::text[]))
+            "WITH rem_in AS MATERIALIZED (
+                 SELECT * FROM analysis.remediation_coverage_matching($1::text[], $1::text[])),
+             rem_excl AS MATERIALIZED (
+                 SELECT * FROM analysis.remediation_coverage_excluded($1::text[], $1::text[]))
              SELECT count(*) FROM analysis.roots r
              WHERE $1::text[] IS NULL
-                OR r.id IN (SELECT x.root_id FROM remediation_in x WHERE x.matched)",
+                OR r.id IN (SELECT x.root_id FROM rem_in x)
+                OR r.id NOT IN (SELECT x.root_id FROM rem_excl x)",
         )
         .bind(None::<Vec<String>>)
         .fetch_one(&mut *tx)
@@ -57895,6 +57921,415 @@ mod alert_automation_tests {
             removals(db).await,
         )
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn alert_automation_remediate_on_shared_delivery_does_not_deadlock_with_ascending_root_locks()
+     {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let mut ids = [Uuid::new_v4(), Uuid::new_v4()];
+        ids.sort();
+        let (r1, r2) = (ids[0], ids[1]);
+
+        let mut root1 = NewRoot::new("correlation");
+        root1.id = r1;
+        let mut root2 = NewRoot::new("correlation");
+        root2.id = r2;
+        make_root_as(db, root1, &[ALICE], true).await;
+        make_root_as(db, root2, &[ALICE], true).await;
+        confirm(db, r2, ALICE, 0, PROBE).await;
+
+        let yaml = rule("enforce", "[{type: remediate, targets: same_message}]");
+        let svc = automated(db, &yaml, true);
+
+        let mut tx_a = db.begin().await.expect("begins tx_a");
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(r1)
+            .fetch_one(tx_a.conn())
+            .await
+            .expect("locks r1 FOR UPDATE");
+
+        let handle = tokio::spawn(async move { sweep(&svc).await });
+
+        let started = std::time::Instant::now();
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT l.pid) FROM pg_locks l
+                 JOIN pg_stat_activity a ON a.pid = l.pid
+                 WHERE NOT l.granted AND a.datname = current_database()",
+            )
+            .fetch_one(db.pool())
+            .await
+            .expect("reads pg_locks");
+            if waiting >= 1 {
+                break;
+            }
+            // hang guard: sweep reaches the r1 lock within milliseconds
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "alert_automation sweep never waited on r1"
+            );
+            // polls pg_locks for the wait, the state this waits for
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Lock r2 in ascending order (r1 < r2), matching svs_association.
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(r2)
+            .fetch_one(tx_a.conn())
+            .await
+            .expect("locking r2 after r1 must not deadlock with alert_automation");
+        tx_a.commit().await.expect("commits tx_a");
+
+        // hang guard: sweep finishes immediately once tx_a commits
+        let swept = tokio::time::timeout(Duration::from_secs(30), handle)
+            .await
+            .expect("sweep completes")
+            .expect("join");
+        assert_eq!(swept.runs_started, 1, "{swept:?}");
+        assert_eq!(swept.unrecorded, 0, "{swept:?}");
+
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(db.pool())
+            .await
+            .expect("flushes pg stats");
+        let deadlocks: i64 = sqlx::query_scalar(
+            "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("reads deadlocks");
+        assert_eq!(
+            deadlocks, 0,
+            "alert_automation sweep must not trigger PostgreSQL deadlocks"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn queue_remediations_batch_locks_roots_in_ascending_order() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let mut ids = [Uuid::new_v4(), Uuid::new_v4()];
+        ids.sort();
+        let (r1, r2) = (ids[0], ids[1]);
+
+        let v1 = "<batch-order@example.com>|r1@example.com";
+        let v2 = "<batch-order@example.com>|r2@example.com";
+        let mut root1 = NewRoot::new("correlation");
+        root1.id = r1;
+        let mut root2 = NewRoot::new("correlation");
+        root2.id = r2;
+        make_root_as(db, root1, &[v1], true).await;
+        make_root_as(db, root2, &[v2], true).await;
+
+        let svc = Service::new(db.clone(), orchestrator()).with_actions(catalog(true));
+        let actor = admin(db).await;
+
+        let mut tx_a = db.begin().await.expect("begins tx_a");
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(r1)
+            .fetch_one(tx_a.conn())
+            .await
+            .expect("locks r1 FOR UPDATE");
+
+        let handle = tokio::spawn(async move {
+            svc.queue_remediations(
+                &actor,
+                RemediationAction::Remove,
+                &[
+                    // Pass r2's target BEFORE r1's target so per-target refreshing would lock r2
+                    // before r1 and deadlock with ascending (r1, r2) locks.
+                    ace_service::TargetKey {
+                        remediator: "test_mail".to_owned(),
+                        observable_type: "email_delivery".to_owned(),
+                        observable_value: v2.to_owned(),
+                    },
+                    ace_service::TargetKey {
+                        remediator: "test_mail".to_owned(),
+                        observable_type: "email_delivery".to_owned(),
+                        observable_value: v1.to_owned(),
+                    },
+                ],
+            )
+            .await
+        });
+
+        let started = std::time::Instant::now();
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT l.pid) FROM pg_locks l
+                 JOIN pg_stat_activity a ON a.pid = l.pid
+                 WHERE NOT l.granted AND a.datname = current_database()",
+            )
+            .fetch_one(db.pool())
+            .await
+            .expect("reads pg_locks");
+            if waiting >= 1 {
+                break;
+            }
+            // hang guard: queue_remediations reaches the r1 lock within milliseconds
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "queue_remediations never waited on r1"
+            );
+            // polls pg_locks for the wait, the state this waits for
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(r2)
+            .fetch_one(tx_a.conn())
+            .await
+            .expect("locking r2 after r1 must not deadlock with batch queue_remediations");
+        tx_a.commit().await.expect("commits tx_a");
+
+        // hang guard: queue_remediations completes immediately once tx_a commits
+        let queued = tokio::time::timeout(Duration::from_secs(30), handle)
+            .await
+            .expect("queue_remediations completes")
+            .expect("join")
+            .expect("queue_remediations succeeds");
+        assert_eq!(queued.len(), 2);
+
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(db.pool())
+            .await
+            .expect("flushes pg stats");
+        let deadlocks: i64 = sqlx::query_scalar(
+            "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("reads deadlocks");
+        assert_eq!(
+            deadlocks, 0,
+            "batch queue_remediations must not trigger PostgreSQL deadlocks"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn multi_hit_hunt_run_and_queue_remediations_do_not_deadlock() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let v_a = "<hunt-deadlock@example.com>|a@example.com";
+        let v_b = "<hunt-deadlock@example.com>|b@example.com";
+
+        let svc_remediate = Service::new(db.clone(), orchestrator()).with_actions(catalog(true));
+        let svc_hunt = Service::new(db.clone(), orchestrator()).with_actions(catalog(true));
+        let (bkt, _cache) = bucket(db).await;
+        let actor = admin(db).await;
+
+        let mut hit_b = hunt_submission();
+        hit_b
+            .origin
+            .observables
+            .push(NewObservable::new(ObservableKind::EmailDelivery, v_b));
+        let mut hit_a = hunt_submission();
+        hit_a
+            .submission
+            .observables
+            .push(ace_core::submit::SubmittedObservable {
+                kind: ObservableKind::EmailDelivery,
+                value: v_a.to_owned(),
+                time: None,
+                tags: Vec::new(),
+                directives: Vec::new(),
+                exclude_modules: Vec::new(),
+            });
+        // Hit 1 carries v_b and hit 2 carries v_a (v_a < v_b) so per-hit locking without
+        // pre-locking acquires shared locks in descending order (v_b then v_a).
+        let run = hunt_run(HuntState::default(), vec![hit_b, hit_a]);
+
+        let mut tx_hold = db.begin().await.expect("begins tx_hold");
+        ace_core::remediation_coverage::lock_delivery_values_exclusive_in(&mut tx_hold, &[v_a])
+            .await
+            .expect("locks v_a exclusively");
+
+        let actor_for_rem = actor.clone();
+        let rem_handle = tokio::spawn(async move {
+            svc_remediate
+                .queue_remediations(
+                    &actor_for_rem,
+                    RemediationAction::Remove,
+                    &[
+                        ace_service::TargetKey {
+                            remediator: "test_mail".to_owned(),
+                            observable_type: "email_delivery".to_owned(),
+                            observable_value: v_a.to_owned(),
+                        },
+                        ace_service::TargetKey {
+                            remediator: "test_mail".to_owned(),
+                            observable_type: "email_delivery".to_owned(),
+                            observable_value: v_b.to_owned(),
+                        },
+                    ],
+                )
+                .await
+        });
+
+        let started = std::time::Instant::now();
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT l.pid) FROM pg_locks l
+                 JOIN pg_stat_activity a ON a.pid = l.pid
+                 WHERE NOT l.granted AND a.datname = current_database()",
+            )
+            .fetch_one(db.pool())
+            .await
+            .expect("reads pg_locks");
+            if waiting >= 1 {
+                break;
+            }
+            // hang guard: queue_remediations reaches the v_a lock within milliseconds
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "queue_remediations never waited on v_a"
+            );
+            // polls pg_locks for the wait, the state this waits for
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let hunt_handle =
+            tokio::spawn(async move { svc_hunt.record_hunt_run(&hunter(), &bkt, &run).await });
+
+        let started = std::time::Instant::now();
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT l.pid) FROM pg_locks l
+                 JOIN pg_stat_activity a ON a.pid = l.pid
+                 WHERE NOT l.granted AND a.datname = current_database()",
+            )
+            .fetch_one(db.pool())
+            .await
+            .expect("reads pg_locks");
+            if waiting >= 2 {
+                break;
+            }
+            // hang guard: record_hunt_run reaches the v_a lock within milliseconds
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "record_hunt_run never waited on v_a"
+            );
+            // polls pg_locks for the wait, the state this waits for
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        tx_hold.commit().await.expect("commits tx_hold");
+
+        // hang guard: both transactions finish immediately once tx_hold releases v_a
+        let queued = tokio::time::timeout(Duration::from_secs(30), rem_handle)
+            .await
+            .expect("queue_remediations completes")
+            .expect("join")
+            .expect("queue_remediations succeeds");
+        // hang guard: record_hunt_run finishes right after queue_remediations commits
+        let recorded = tokio::time::timeout(Duration::from_secs(30), hunt_handle)
+            .await
+            .expect("record_hunt_run completes")
+            .expect("join")
+            .expect("record_hunt_run succeeds");
+        assert_eq!(queued.len(), 2);
+        assert_eq!(recorded.roots.len(), 2);
+
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(db.pool())
+            .await
+            .expect("flushes pg stats");
+        let deadlocks: i64 = sqlx::query_scalar(
+            "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("reads deadlocks");
+        assert_eq!(
+            deadlocks, 0,
+            "multi-hit record_hunt_run must not deadlock with queue_remediations"
+        );
+
+        let svc_check = Service::new(db.clone(), orchestrator()).with_actions(catalog(true));
+        let coverages = svc_check
+            .remediation_coverage(&actor, &recorded.roots)
+            .await
+            .expect("reads coverage");
+        for root in &recorded.roots {
+            assert_eq!(
+                coverages
+                    .get(root)
+                    .expect("root coverage persisted")
+                    .filter_value(),
+                "remediating"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn alert_automation_defers_remediate_when_new_delivery_arrives_after_prelock() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let root = confirmed_alert(db, &[ALICE], ALICE).await;
+
+        let yaml = rule("enforce", "[{type: remediate, targets: same_message}]");
+        let svc = automated(db, &yaml, true);
+        let svc_followup = automated(db, &yaml, true);
+
+        let mut tx_a = db.begin().await.expect("begins tx_a");
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(root)
+            .fetch_one(tx_a.conn())
+            .await
+            .expect("locks root FOR UPDATE");
+
+        let handle = tokio::spawn(async move { sweep(&svc).await });
+
+        let started = std::time::Instant::now();
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT l.pid) FROM pg_locks l
+                 JOIN pg_stat_activity a ON a.pid = l.pid
+                 WHERE NOT l.granted AND a.datname = current_database()",
+            )
+            .fetch_one(db.pool())
+            .await
+            .expect("reads pg_locks");
+            if waiting >= 1 {
+                break;
+            }
+            // hang guard: sweep pre-locks ALICE and reaches the root lock within milliseconds
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "alert_automation sweep never waited on root"
+            );
+            // polls pg_locks for the wait, the state this waits for
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Insert a second email_delivery for the same message after prelock already ran on ALICE.
+        tree::upsert_observable(
+            &mut tx_a,
+            root,
+            &NewObservable::new(ObservableKind::EmailDelivery, BOB),
+        )
+        .await
+        .expect("inserts BOB email_delivery");
+        tx_a.commit().await.expect("commits tx_a");
+
+        // hang guard: sweep finishes immediately once tx_a commits
+        let swept = tokio::time::timeout(Duration::from_secs(30), handle)
+            .await
+            .expect("sweep completes")
+            .expect("join");
+        assert_eq!(swept.actions_deferred, 1, "{swept:?}");
+        assert_eq!(swept.actions_finished, 0, "{swept:?}");
+        assert!(
+            removals(db).await.is_empty(),
+            "deferred sweep must not queue removals before pre-locking BOB"
+        );
+
+        let second = sweep(&svc_followup).await;
+        assert_eq!(second.actions_deferred, 0, "{second:?}");
+        assert_eq!(second.actions_finished, 1, "{second:?}");
+        assert_eq!(removals(db).await, by_automation(&[ALICE, BOB]));
+    }
 }
 
 mod commonalities_tests {
@@ -59389,10 +59824,10 @@ mod listeners {
     }
 }
 
-// PLAN.md 5.16: the alert list's Remediation column and filter, ace3's b8b921e7, bedc57e3, 99b48d1f
-// and d73567ff. The filter's state is `analysis.remediation_states`, the column's rule
-// (`Coverage::filter_value`) again in SQL, and every case here runs through both: the filter's
-// through the alert list itself.
+// PLAN.md 5.16 & issue #64: the alert list's Remediation column and filter, ace3's b8b921e7,
+// bedc57e3, 99b48d1f and d73567ff. Both the column (`queue.remediation_coverage`) and the filter
+// (`queue.remediation_coverage_states`) read persisted values produced by `assemble_coverage`, and
+// every case here runs through both.
 mod remediation_filter_tests {
     use super::*;
     use ace_results::types::email::DeliveryReason;
@@ -59669,6 +60104,11 @@ mod remediation_filter_tests {
         for check in &scenario.checks {
             checked(db, root.id, &value(n, check.who), check, "email_delivery").await;
         }
+        let mut tx = db.begin().await.expect("begins");
+        ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[root.id])
+            .await
+            .expect("refreshes coverage");
+        tx.commit().await.expect("commits");
         root.id
     }
 
@@ -59694,6 +60134,11 @@ mod remediation_filter_tests {
             .execute(db.pool())
             .await
             .expect("attaches");
+        let mut tx = db.begin().await.expect("begins");
+        ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[root])
+            .await
+            .expect("refreshes coverage");
+        tx.commit().await.expect("commits");
     }
 
     /// The alert's state as the alert list's Remediation filter decides it: the one state whose filter
@@ -60294,6 +60739,84 @@ mod remediation_filter_tests {
             sorted(vec![remediated, watching, other, no_email])
         );
         assert!(!list(states(true, &["none"])).await.contains(&no_email));
+        // multiple 'none' sources ORed: matches alerts that are 'none' for at least one source
+        let both_probes = insert(
+            db,
+            2,
+            &targets(&["alice"])
+                .check(self::watching("alice"))
+                .check(confirmed("alice").by("other_probe")),
+        )
+        .await;
+        assert_eq!(
+            list(vec![remediation(
+                false,
+                &[("fake_probe", "none"), ("other_probe", "none")]
+            )])
+            .await,
+            sorted(vec![failed, remediated, watching, other, no_email])
+        );
+        assert_eq!(
+            list(vec![remediation(
+                true,
+                &[("fake_probe", "none"), ("other_probe", "none")]
+            )])
+            .await,
+            [both_probes]
+        );
+        // 'none' combined with a non-'none' state on the same source
+        assert_eq!(
+            list(vec![remediation(false, &[(ANY, "none"), (ANY, "failed")])]).await,
+            sorted(vec![failed, no_email])
+        );
+        assert_eq!(
+            list(vec![remediation(true, &[(ANY, "none"), (ANY, "failed")])]).await,
+            sorted(vec![remediated, watching, other, both_probes])
+        );
+    }
+
+    /// Issue #64: `Service::remediation_coverage` reads ONLY from `queue.remediation_coverage`
+    /// without falling back to recomputing from `queue.actions`, and surfaces corrupted persisted
+    /// JSON as a database decode error.
+    #[tokio::test]
+    async fn remediation_coverage_reads_persisted_row_without_recomputing() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let service = service(db);
+        let actor = admin(db).await;
+
+        let alert = insert(db, 0, &targets(&["alice"]).ace("alice", vec![removed()])).await;
+
+        // Delete the underlying queue.actions row via raw SQL without refreshing coverage.
+        // Reading coverage must still return the persisted `remediated` row (no recompute fallback).
+        sqlx::query("DELETE FROM queue.actions")
+            .execute(db.pool())
+            .await
+            .expect("deletes raw action");
+        let cov = service
+            .remediation_coverage(&actor, &[alert])
+            .await
+            .expect("reads persisted coverage");
+        assert_eq!(cov[&alert].state(), CoverageState::Remediated);
+        assert_eq!(cov[&alert].filter_value(), "remediated");
+
+        // Corrupted JSON in queue.remediation_coverage returns DbError::Decode.
+        sqlx::query("UPDATE queue.remediation_coverage SET coverage = '\"not-an-object\"'::jsonb WHERE root_id = $1")
+            .bind(alert)
+            .execute(db.pool())
+            .await
+            .expect("corrupts coverage json");
+        let err = service
+            .remediation_coverage(&actor, &[alert])
+            .await
+            .expect_err("corrupted coverage must fail");
+        assert!(
+            matches!(
+                err,
+                ServiceError::Orchestrator(OrchestratorError::Db(ace_core::DbError::Decode(_)))
+            ),
+            "expected Decode error, got {err:?}"
+        );
     }
 
     /// The state comes from remediations, which `remediation:read` reads, as the event page's coverage
@@ -63038,6 +63561,10 @@ mod require_tests {
             .execute(db.pool())
             .await
             .expect("renames action_roots");
+        sqlx::query("ALTER TABLE queue.remediation_coverage RENAME TO remediation_coverage_gone")
+            .execute(db.pool())
+            .await
+            .expect("renames remediation_coverage");
         sqlx::query("ALTER TABLE queue.action_attempts RENAME TO action_attempts_gone")
             .execute(db.pool())
             .await
@@ -63813,10 +64340,12 @@ async fn alert_counts_matches_alert_list_and_isolates_failures_and_permissions()
 
     // A non-isolated DB error inside a savepoint propagates out of `alert_counts` as a DB error
     // rather than being masked as a per-filter failure.
-    sqlx::query("ALTER TABLE queue.action_roots RENAME TO action_roots_gone")
-        .execute(single_db.pool())
-        .await
-        .expect("renames action_roots");
+    sqlx::query(
+        "ALTER TABLE queue.remediation_coverage_states RENAME TO remediation_coverage_states_gone",
+    )
+    .execute(single_db.pool())
+    .await
+    .expect("renames remediation_coverage_states");
     let db_err = svc
         .alert_counts(&actor, &[&f_open, &f_rem1, &f_phish], Tz::UTC)
         .await;
@@ -63835,8 +64364,8 @@ async fn alert_counts_matches_alert_list_and_isolates_failures_and_permissions()
     //     `timed_out` converts it to InvalidRequest and `sp.rollback()` clears the aborted
     //     subtransaction so the outer snapshot still counts the following filter.
     sqlx::query(
-        r#"CREATE OR REPLACE FUNCTION analysis.remediation_matches(sources text[], states text[])
-           RETURNS TABLE (root_id uuid, matched boolean)
+        r#"CREATE OR REPLACE FUNCTION analysis.remediation_coverage_matching(sources text[], states text[])
+           RETURNS TABLE (root_id uuid)
            LANGUAGE plpgsql VOLATILE STRICT AS $$
            BEGIN
                IF sources = ARRAY['assert_tightened'] THEN
@@ -63853,7 +64382,7 @@ async fn alert_counts_matches_alert_list_and_isolates_failures_and_permissions()
     )
     .execute(single_db.pool())
     .await
-    .expect("overrides remediation_matches");
+    .expect("overrides remediation_coverage_matching");
     let f_assert_tightened = vec![FilterEntry::new(
         "Remediation",
         false,
@@ -63962,8 +64491,8 @@ async fn alert_counts_tightened_savepoint_does_not_leak_timeout_to_outer_tx() {
     // sets a local timeout inside its savepoint, and filter 2 asserts `statement_timeout` is back
     // to '10s'.
     sqlx::query(
-        r#"CREATE OR REPLACE FUNCTION analysis.remediation_matches(sources text[], states text[])
-           RETURNS TABLE (root_id uuid, matched boolean)
+        r#"CREATE OR REPLACE FUNCTION analysis.remediation_coverage_matching(sources text[], states text[])
+           RETURNS TABLE (root_id uuid)
            LANGUAGE plpgsql VOLATILE STRICT AS $$
            BEGIN
                IF sources = ARRAY['probe_set'] THEN
@@ -63980,7 +64509,7 @@ async fn alert_counts_tightened_savepoint_does_not_leak_timeout_to_outer_tx() {
     )
     .execute(db.pool())
     .await
-    .expect("overrides remediation_matches");
+    .expect("overrides remediation_coverage_matching");
     let f_probe_set = vec![FilterEntry::new(
         "Remediation",
         false,
@@ -64173,8 +64702,8 @@ async fn alert_counts_preserves_fatal_db_error_when_savepoint_connection_drops()
     let _ = list_fixtures(db).await;
 
     sqlx::query(
-        r#"CREATE OR REPLACE FUNCTION analysis.remediation_matches(sources text[], states text[])
-           RETURNS TABLE (root_id uuid, matched boolean)
+        r#"CREATE OR REPLACE FUNCTION analysis.remediation_coverage_matching(sources text[], states text[])
+           RETURNS TABLE (root_id uuid)
            LANGUAGE plpgsql VOLATILE STRICT AS $$
            BEGIN
                IF sources = ARRAY['terminate_backend'] THEN
@@ -64186,7 +64715,7 @@ async fn alert_counts_preserves_fatal_db_error_when_savepoint_connection_drops()
     )
     .execute(db.pool())
     .await
-    .expect("overrides remediation_matches");
+    .expect("overrides remediation_coverage_matching");
 
     let f_terminate = vec![FilterEntry::new(
         "Remediation",

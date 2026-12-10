@@ -915,13 +915,28 @@ impl Service {
         rule: &Rule,
         item: &Item,
     ) -> Result<Audited<Stepped>, ServiceError> {
+        // When an enforce rule can queue email_delivery remediations, acquire coverage locks in
+        // strict global order before locking `item.root`:
+        // 1. Exclusive delivery-value advisory locks in sorted value order;
+        // 2. Sibling roots < item.root FOR KEY SHARE, item.root FOR NO KEY UPDATE, sibling roots
+        //    > item.root FOR KEY SHARE (ascending `id` order, preventing deadlocks with multi-root
+        //    FOR UPDATE callers and concurrent refreshes).
+        let prelocked_deliveries = self.prelock_remediation_deliveries(tx, rule, item).await?;
         let alert = sqlx::query!(
             "SELECT disposition, owner_id FROM analysis.roots
-             WHERE id = $1 AND alerted_at IS NOT NULL FOR UPDATE",
+             WHERE id = $1 AND alerted_at IS NOT NULL FOR NO KEY UPDATE",
             item.root,
         )
         .fetch_optional(tx.conn())
         .await?;
+        if !prelocked_deliveries.greater_roots.is_empty() {
+            sqlx::query_scalar!(
+                "SELECT id FROM analysis.roots WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
+                &prelocked_deliveries.greater_roots,
+            )
+            .fetch_all(tx.conn())
+            .await?;
+        }
         let pending = item.run.is_some();
         let Some(alert) = alert else {
             return Ok(Audited::unchanged(Stepped::LeftAlone {
@@ -1092,8 +1107,16 @@ impl Service {
                 )
             }
             Action::Remediate { targets } => {
-                self.remediate_in(tx, actor, rule, item, *targets, &mut remediations)
-                    .await?
+                self.remediate_in(
+                    tx,
+                    actor,
+                    rule,
+                    item,
+                    *targets,
+                    &prelocked_deliveries.values,
+                    &mut remediations,
+                )
+                .await?
             }
         };
         let mut records = before.clone();
@@ -1178,17 +1201,11 @@ impl Service {
         ))
     }
 
-    /// The `remediate` action, in `tx`: its targets, those covered, and in enforce the removals it queues,
-    /// whose ids go in `queued`.
-    async fn remediate_in(
-        &self,
+    async fn remediation_observables_in(
         tx: &mut Tx<'_>,
-        actor: &Actor,
-        rule: &Rule,
         item: &Item,
         targets: Targets,
-        queued_ids: &mut Vec<i64>,
-    ) -> Result<Outcome, ServiceError> {
+    ) -> Result<Vec<(String, String)>, ServiceError> {
         let evidence: BTreeSet<(String, String)> = item
             .evidence
             .confirmations
@@ -1237,6 +1254,77 @@ impl Service {
                 .collect()
             }
         };
+        Ok(observables)
+    }
+
+    async fn prelock_remediation_deliveries(
+        &self,
+        tx: &mut Tx<'_>,
+        rule: &Rule,
+        item: &Item,
+    ) -> Result<PrelockedDeliveries, ServiceError> {
+        let mut out = PrelockedDeliveries::default();
+        if rule.mode != Mode::Enforce {
+            return Ok(out);
+        }
+        let has_email_remediator = self
+            .actions
+            .of_kind(ActionKind::Remediation)
+            .any(|spec| spec.observable_type == ace_core::remediation_coverage::COVERAGE_TYPE);
+        if !has_email_remediator {
+            return Ok(out);
+        }
+        for action in &rule.actions {
+            let Action::Remediate { targets } = action else {
+                continue;
+            };
+            let observables = Self::remediation_observables_in(tx, item, *targets).await?;
+            for (kind, value) in observables {
+                if kind == ace_core::remediation_coverage::COVERAGE_TYPE {
+                    out.values.insert(value);
+                }
+            }
+        }
+        if out.values.is_empty() {
+            return Ok(out);
+        }
+        let refs: Vec<&str> = out.values.iter().map(String::as_str).collect();
+        ace_core::remediation_coverage::lock_delivery_values_exclusive_in(tx, &refs).await?;
+        let sibling_roots =
+            ace_core::remediation_coverage::roots_for_delivery_values_in(tx, &refs).await?;
+        let mut lesser = Vec::new();
+        for root_id in sibling_roots {
+            if root_id < item.root {
+                lesser.push(root_id);
+            } else if root_id > item.root {
+                out.greater_roots.push(root_id);
+            }
+        }
+        if !lesser.is_empty() {
+            sqlx::query_scalar!(
+                "SELECT id FROM analysis.roots WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
+                &lesser,
+            )
+            .fetch_all(tx.conn())
+            .await?;
+        }
+        Ok(out)
+    }
+
+    /// The `remediate` action, in `tx`: its targets, those covered, and in enforce the removals it queues,
+    /// whose ids go in `queued`.
+    #[allow(clippy::too_many_arguments)]
+    async fn remediate_in(
+        &self,
+        tx: &mut Tx<'_>,
+        actor: &Actor,
+        rule: &Rule,
+        item: &Item,
+        targets: Targets,
+        prelocked_deliveries: &BTreeSet<String>,
+        queued_ids: &mut Vec<i64>,
+    ) -> Result<Outcome, ServiceError> {
+        let observables = Self::remediation_observables_in(tx, item, targets).await?;
         if observables.len() as i64 > MAX_REMEDIATE_OBSERVABLES {
             return Err(ServiceError::TooLarge(format!(
                 "the alert has more than {MAX_REMEDIATE_OBSERVABLES} observables to remediate"
@@ -1266,6 +1354,7 @@ impl Service {
         }
         let requested_by = serde_json::to_value(actor)?;
         let (mut queued, mut covered) = (Vec::new(), Vec::new());
+        let mut to_queue: Vec<NewRemediation<'_>> = Vec::new();
         for (remediator, kind, value) in &targets {
             let name = format!("{remediator}:{kind}:{value}");
             if core_actions::removal_covers(&mut *tx.conn(), remediator, kind, value).await? {
@@ -1273,24 +1362,31 @@ impl Service {
                 continue;
             }
             if rule.mode == Mode::Enforce {
-                queued_ids.push(
-                    core_actions::queue_remediation(
-                        tx,
-                        &self.actions,
-                        &NewRemediation {
-                            handler: remediator,
-                            observable_type: kind,
-                            observable_value: value,
-                            action: RemediationAction::Remove,
-                            restore_key: None,
-                            requested_by: &requested_by,
-                            user: None,
-                        },
-                    )
-                    .await?,
-                );
+                if kind == ace_core::remediation_coverage::COVERAGE_TYPE
+                    && !prelocked_deliveries.contains(value)
+                {
+                    // A new email_delivery observable landed after prelock; defer rather than
+                    // taking a level-1 lock after holding analysis.roots.
+                    return Ok(Outcome::Deferred(
+                        "new email_delivery observables arrived; retrying on the next sweep"
+                            .to_owned(),
+                    ));
+                }
+                to_queue.push(NewRemediation {
+                    handler: remediator,
+                    observable_type: kind,
+                    observable_value: value,
+                    action: RemediationAction::Remove,
+                    restore_key: None,
+                    requested_by: &requested_by,
+                    user: None,
+                });
             }
             queued.push(name);
+        }
+        if !to_queue.is_empty() {
+            queued_ids
+                .extend(core_actions::queue_remediations_in(tx, &self.actions, &to_queue).await?);
         }
         Ok(Outcome::Done(
             Detail {
@@ -1302,6 +1398,12 @@ impl Service {
             None,
         ))
     }
+}
+
+#[derive(Default)]
+struct PrelockedDeliveries {
+    values: BTreeSet<String>,
+    greater_roots: Vec<Uuid>,
 }
 
 /// Where a rule's sweep is.

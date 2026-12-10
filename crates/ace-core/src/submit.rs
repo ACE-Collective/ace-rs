@@ -200,6 +200,41 @@ pub fn prepare(
     })
 }
 
+fn observable_pairs<'a>(
+    submission: &'a Submission,
+    origin: &'a Origin,
+) -> impl Iterator<Item = (ObservableKind, &'a str)> {
+    submission
+        .observables
+        .iter()
+        .map(|o| (o.kind, o.value.as_str()))
+        .chain(
+            origin
+                .observables
+                .iter()
+                .map(|o| (o.kind, o.value.as_str())),
+        )
+}
+
+fn delivery_values_from(
+    submission: &Submission,
+    origin: &Origin,
+    rewrites: &Rewrites,
+) -> Vec<String> {
+    observable_pairs(submission, origin)
+        .filter(|(kind, _)| *kind == ObservableKind::EmailDelivery)
+        .filter_map(|(kind, value)| rewrites.kept(kind, value))
+        .collect()
+}
+
+/// Normalized `email_delivery` values that [`create`] will insert for `submission` and `origin`,
+/// for callers submitting multiple roots in one transaction to take level-1 shared locks once in
+/// ascending order before looping over [`create`].
+pub fn delivery_values(submission: &Submission, origin: &Origin) -> Vec<String> {
+    let rewrites = Rewrites::of(observable_pairs(submission, origin), |_, _, _| {});
+    delivery_values_from(submission, origin, &rewrites)
+}
+
 /// Creates `prepare`'s root in the caller's transaction with the submission's observables and
 /// files, and queues its first tasks. The caller commits, and may run this again on a retry. The
 /// observables' directives are recorded as `from`'s (PLAN.md decision 44): a hunt's, or another
@@ -215,6 +250,21 @@ pub async fn create(
     files: &[SubmittedFile],
     from: tree::DirectivesFrom<'_>,
 ) -> Result<Vec<TaskId>, SubmitError> {
+    // ace3's API and hunter build each observable through its type's class, and leave out one it
+    // refuses, saying so. Compute rewrites up front so email_delivery values can take level-1
+    // shared locks before creating/locking the root.
+    let rewrites = Rewrites::of(observable_pairs(submission, origin), |kind, value, why| {
+        tracing::warn!(
+            root = %root.id, observable_type = %kind, observable_value = value,
+            "a submitted observable isn't added: {why}"
+        );
+    });
+    let delivery_values = delivery_values_from(submission, origin, &rewrites);
+    if !delivery_values.is_empty() {
+        let refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+        crate::remediation_coverage::lock_delivery_values_shared_in(tx, &refs).await?;
+    }
+
     let hold = Hold::root(root.id);
     tree::create_root(tx, root).await?;
     // a correlation root is an alert at once (decision 54); a detection makes one in `start`
@@ -261,27 +311,8 @@ pub async fn create(
         .await
         .map_err(DbError::from)?;
     }
-    // ace3's API and hunter build each observable through its type's class, and leave out one it
-    // refuses, saying so
-    let rewrites = Rewrites::of(
-        submission
-            .observables
-            .iter()
-            .map(|o| (o.kind, o.value.as_str()))
-            .chain(
-                origin
-                    .observables
-                    .iter()
-                    .map(|o| (o.kind, o.value.as_str())),
-            ),
-        |kind, value, why| {
-            tracing::warn!(
-                root = %root.id, observable_type = %kind, observable_value = value,
-                "a submitted observable isn't added: {why}"
-            );
-        },
-    );
     let mut added = tree::Added::default();
+    let mut refresh_coverage = false;
     for observable in &submission.observables {
         let Some(value) = rewrites.kept(observable.kind, &observable.value) else {
             continue;
@@ -291,8 +322,9 @@ pub async fn create(
         new.tags = observable.tags.clone();
         new.directives = observable.directives.clone();
         new.exclude_modules = observable.exclude_modules.clone();
+        refresh_coverage |= new.kind == ObservableKind::EmailDelivery;
         let id = added
-            .observable(tree::upsert_observable(tx, root.id, &new).await?)
+            .observable(tree::upsert_observable_unrefreshed(tx, root.id, &new, 0).await?)
             .id;
         tree::record_directive_sources(tx, root.id, id, &new.directives, from).await?;
     }
@@ -302,13 +334,17 @@ pub async fn create(
             continue;
         }
         let observable = &observable;
+        refresh_coverage |= observable.kind == ObservableKind::EmailDelivery;
         let id = added
-            .observable(tree::upsert_observable(tx, root.id, observable).await?)
+            .observable(tree::upsert_observable_unrefreshed(tx, root.id, observable, 0).await?)
             .id;
         tree::record_directive_sources(tx, root.id, id, &observable.directives, from).await?;
         for detection in &observable.detections {
             tree::add_detection(tx, root.id, id, None, detection).await?;
         }
+    }
+    if alerts && refresh_coverage {
+        crate::remediation_coverage::refresh_roots_in(tx, &[root.id]).await?;
     }
     // Put and lock bucket objects in ascending sha256 order so multi-file submissions cannot
     // deadlock with concurrent landings or root cleanup on store.objects (issue #63).

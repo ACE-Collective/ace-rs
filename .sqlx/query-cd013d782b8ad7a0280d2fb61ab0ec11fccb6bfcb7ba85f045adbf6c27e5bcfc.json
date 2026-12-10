@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO queue.remediation_coverage (root_id, coverage)\n             SELECT * FROM unnest($1::uuid[], $2::jsonb[])\n             ON CONFLICT (root_id) DO UPDATE\n                 SET coverage = EXCLUDED.coverage\n                 WHERE queue.remediation_coverage.coverage IS DISTINCT FROM EXCLUDED.coverage",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "JsonbArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cd013d782b8ad7a0280d2fb61ab0ec11fccb6bfcb7ba85f045adbf6c27e5bcfc"
+}
