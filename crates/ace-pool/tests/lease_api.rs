@@ -7844,24 +7844,6 @@ async fn a_remediation_check_read_and_a_landing_in_the_same_root_both_commit() {
     let deadlocks = deadlocks_counted(db).await;
     let holder = hold_root(db, root).await;
 
-    let read_client = client.clone();
-    let read_fut = tokio::spawn(async move {
-        read_client
-            .read(
-                read_task.id,
-                "remediation-check",
-                &serde_json::json!({
-                    "probe": "fake_vendor",
-                    "outcome": {"outcome": "pending", "message": "from read"},
-                }),
-                false,
-            )
-            .await
-            .map(|_| ())
-            .map_err(|e| format!("{e:#}"))
-    });
-    until_sessions_wait(db, 1, "the remediation-check read").await;
-
     let write_client = client.clone();
     let write_fut = tokio::spawn(async move {
         write_client
@@ -7871,14 +7853,32 @@ async fn a_remediation_check_read_and_a_landing_in_the_same_root_both_commit() {
                     reason: "asked".to_owned(),
                     writes: vec![check_write(serde_json::json!({
                         "probe": "fake_vendor",
-                        "outcome": {"outcome": "not_found", "message": "from write"},
+                        "outcome": {"outcome": "pending", "message": "from write"},
                     }))],
                 },
             )
             .await
             .map_err(|e| format!("{e:#}"))
     });
-    until_sessions_wait(db, 2, "the task end").await;
+    until_sessions_wait(db, 1, "the task end").await;
+
+    let read_client = client.clone();
+    let read_fut = tokio::spawn(async move {
+        read_client
+            .read(
+                read_task.id,
+                "remediation-check",
+                &serde_json::json!({
+                    "probe": "fake_vendor",
+                    "outcome": {"outcome": "not_found", "message": "from read"},
+                }),
+                false,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 2, "the remediation-check read").await;
 
     holder.rollback().await.expect("releases root lock");
     // hang guard: both go on once the root's row is released, or Postgres's deadlock detector
