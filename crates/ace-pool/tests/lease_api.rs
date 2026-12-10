@@ -5897,10 +5897,13 @@ async fn the_queue_retries_cancels_expires_and_supersedes_actions() {
     .fetch_one(db.pool())
     .await
     .expect("reads");
-    // the delay is 60 s from the end, less the time since, which `since` measures from before it
+    // the delay is 60 s from the end, less the time since, which `since` measures from before it.
+    // Postgres's clock and this process's are different clocks, and Postgres's can step while the
+    // test runs, so allow `CLOCKS` on both ends; 1 s is far less than the 60 s delay.
+    const CLOCKS: f64 = 1.0;
     let since = ending.elapsed().as_secs_f64();
     assert!(
-        wait <= 60.0 && wait >= 60.0 - since,
+        wait <= 60.0 + CLOCKS && wait >= 60.0 - since - CLOCKS,
         "{wait}, {since} s since the end"
     );
     // a cancel while it waits completes it, and a pool holding it learns at its renewal
@@ -6422,7 +6425,10 @@ async fn a_rate_limit_pauses_its_probe_everywhere_without_spending_a_try() {
     );
     assert_eq!(tries_on_history(&core, first).await, 0);
     // the vendor's 1000 seconds, capped at 240 from the end, less the time since, which `since`
-    // measures from before it
+    // measures from before it. Postgres's clock and this process's are different clocks, and
+    // Postgres's can step while the test runs, so allow `CLOCKS` on both ends; 1 s is far less
+    // than the 240 s cap.
+    const CLOCKS: f64 = 1.0;
     let left: f64 = sqlx::query_scalar(
         "SELECT extract(epoch FROM paused_until - now())::float8 FROM queue.action_pauses
          WHERE kind = 'remediation_check' AND handler = 'flaky_vendor'",
@@ -6432,7 +6438,7 @@ async fn a_rate_limit_pauses_its_probe_everywhere_without_spending_a_try() {
     .expect("a pause");
     let since = ending.elapsed().as_secs_f64();
     assert!(
-        left <= 240.0 && left >= 240.0 - since,
+        left <= 240.0 + CLOCKS && left >= 240.0 - since - CLOCKS,
         "{left}, {since} s since the end"
     );
     let pause = paused_until(&core, "flaky_vendor").await;
