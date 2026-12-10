@@ -53301,9 +53301,10 @@ mod ai_tests {
             );
         }
 
-        // but the alert list's query, which names that function, still runs for the role when it
-        // doesn't filter by remediation, in a generic plan too, which can't fold the filter away
-        // (migration 0100)
+        // but the alert list's query, which calls analysis.filtered_alerts (which in turn names
+        // analysis.remediation_matches), still runs for the role when it doesn't filter by
+        // remediation, in a generic plan too, which can't fold the filter away (migrations 0100,
+        // 0110)
         let mut tx = as_role.pool().begin().await.expect("begins");
         sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
             .execute(&mut *tx)
@@ -53321,6 +53322,13 @@ mod ai_tests {
         .await
         .expect("plans and runs as the role");
         assert_eq!(counted, 0);
+        let filtered_counted: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM analysis.filtered_alerts($1)")
+                .bind(serde_json::json!({}))
+                .fetch_one(&mut *tx)
+                .await
+                .expect("plans and runs filtered_alerts as the role");
+        assert_eq!(filtered_counted, 0);
     }
 
     #[tokio::test]
@@ -55411,7 +55419,7 @@ mod observable_pattern_tests {
         .expect("lists");
         let plans: Vec<(i64, i64)> = sqlx::query_as(
             "SELECT generic_plans, custom_plans FROM pg_prepared_statements
-             WHERE statement LIKE 'WITH remediation_in AS%'",
+             WHERE statement LIKE 'WITH matched AS%'",
         )
         .fetch_all(one.pool())
         .await
@@ -62887,45 +62895,94 @@ mod alert_observable_tests {
     }
 }
 
-/// Guard against SQL predicate drift: `alert_counts` and `alert_page` must carry the exact same
-/// filter WHERE block between their start and end markers.
-#[test]
-fn alert_count_and_alert_page_share_identical_filter_where_clause() {
-    let source = include_str!("../src/alerts.rs");
-    let start = "-- ALERT_FILTER_WHERE_START";
-    let end = "-- ALERT_FILTER_WHERE_END";
-    let mut blocks = Vec::new();
-    let mut cursor = source;
-    while let Some(s) = cursor.find(start) {
-        let after_start = &cursor[s + start.len()..];
-        if after_start.starts_with('"') || after_start.starts_with('`') {
-            cursor = after_start;
-            continue;
-        }
-        let e = after_start
-            .find(end)
-            .expect("every start marker has an end marker");
-        let normalized: Vec<&str> = after_start[..e]
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        blocks.push(normalized);
-        cursor = &after_start[e + end.len()..];
+/// `analysis.filtered_alerts`, `analysis.jsonb_texts`, and `analysis.jsonb_timestamptzs` handle
+/// SQL NULL, empty objects, and non-array JSONB values without erroring, and enforce caller rights
+/// on `queue` when a remediation filter is supplied (migration 0110).
+#[tokio::test]
+async fn filtered_alerts_function_handles_null_non_array_and_ai_role() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let _fixtures = list_fixtures(db).await;
+
+    // SQL NULL and `{}` both return all 4 alerted roots (excluding the unalerted root).
+    let null_count: i64 = sqlx::query_scalar("SELECT count(*) FROM analysis.filtered_alerts(NULL)")
+        .fetch_one(db.pool())
+        .await
+        .expect("filtered_alerts(NULL)");
+    assert_eq!(null_count, 4);
+
+    let empty_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM analysis.filtered_alerts('{}'::jsonb)")
+            .fetch_one(db.pool())
+            .await
+            .expect("filtered_alerts({})");
+    assert_eq!(empty_count, 4);
+
+    // Helper functions return NULL for SQL NULL and non-array JSONB values (such as JSON null or
+    // scalar strings) instead of throwing a jsonb_array_elements error.
+    let texts_null: Option<Vec<String>> =
+        sqlx::query_scalar("SELECT analysis.jsonb_texts(NULL::jsonb)")
+            .fetch_one(db.pool())
+            .await
+            .expect("jsonb_texts(NULL)");
+    assert_eq!(texts_null, None);
+
+    let texts_json_null: Option<Vec<String>> =
+        sqlx::query_scalar("SELECT analysis.jsonb_texts('null'::jsonb)")
+            .fetch_one(db.pool())
+            .await
+            .expect("jsonb_texts('null')");
+    assert_eq!(texts_json_null, None);
+
+    let texts_scalar: Option<Vec<String>> =
+        sqlx::query_scalar("SELECT analysis.jsonb_texts('\"not-an-array\"'::jsonb)")
+            .fetch_one(db.pool())
+            .await
+            .expect("jsonb_texts(scalar)");
+    assert_eq!(texts_scalar, None);
+
+    let ts_null: Option<Vec<chrono::DateTime<Utc>>> =
+        sqlx::query_scalar("SELECT analysis.jsonb_timestamptzs('null'::jsonb)")
+            .fetch_one(db.pool())
+            .await
+            .expect("jsonb_timestamptzs('null')");
+    assert_eq!(ts_null, None);
+
+    // `ace_rs_ai` can run `analysis.filtered_alerts` under `force_generic_plan` with no
+    // remediation filter, and is refused with permission denied when either remediation or
+    // not_remediation is supplied.
+    let ai_config = test_db.config().clone().role(ace_service::ai::role::ROLE);
+    let ai_db = Db::connect(&ai_config)
+        .await
+        .expect("connects as ace_rs_ai");
+    let mut tx = ai_db.pool().begin().await.expect("begins");
+    sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
+        .execute(&mut *tx)
+        .await
+        .expect("sets force_generic_plan");
+    let ai_count: i64 = sqlx::query_scalar("SELECT count(*) FROM analysis.filtered_alerts($1)")
+        .bind(serde_json::json!({"disposition": ["OPEN"]}))
+        .fetch_one(&mut *tx)
+        .await
+        .expect("filtered_alerts runs as ace_rs_ai under generic plan");
+    assert_eq!(ai_count, 2);
+    tx.rollback().await.expect("rolls back");
+
+    for payload in [
+        serde_json::json!({"remediation": {"sources": ["Any"], "states": ["none"]}}),
+        serde_json::json!({"not_remediation": {"sources": ["Any"], "states": ["remediated"]}}),
+    ] {
+        let err = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM analysis.filtered_alerts($1)")
+            .bind(&payload)
+            .fetch_one(ai_db.pool())
+            .await
+            .expect_err("remediation filter must fail for ace_rs_ai")
+            .to_string();
+        assert!(
+            err.contains("permission denied"),
+            "expected permission denied for {payload}: {err}"
+        );
     }
-    assert_eq!(
-        blocks.len(),
-        2,
-        "expected exactly two filter WHERE blocks (alert_counts and alert_page)"
-    );
-    assert!(
-        !blocks[0].is_empty(),
-        "filter WHERE block must not be empty"
-    );
-    assert_eq!(
-        blocks[0], blocks[1],
-        "alert_counts and alert_page filter WHERE blocks must stay identical"
-    );
 }
 
 /// `Service::alert_counts` matches `Service::alerts` totals across filter families, enforces
@@ -62994,10 +63051,41 @@ async fn alert_counts_matches_alert_list_and_isolates_failures_and_permissions()
     // Parity with `Service::alerts` across filter families.
     let filter_lists: Vec<Vec<FilterEntry>> = vec![
         vec![],
+        vec![text(
+            "Alert Date",
+            false,
+            &["01-10-2026 00:00 - 01-10-2026 23:59"],
+        )],
+        vec![text(
+            "Alert Date",
+            true,
+            &["01-10-2026 00:00 - 01-10-2026 23:59"],
+        )],
+        vec![text(
+            "Event Date",
+            false,
+            &["01-10-2026 08:00 - 01-10-2026 10:00"],
+        )],
+        vec![text(
+            "Event Date",
+            true,
+            &["01-10-2026 08:00 - 01-10-2026 10:00"],
+        )],
+        vec![text(
+            "Disposition Date",
+            false,
+            &["01-12-2026 00:00 - 01-12-2026 23:59"],
+        )],
+        vec![text(
+            "Disposition Date",
+            true,
+            &["01-12-2026 00:00 - 01-12-2026 23:59"],
+        )],
         vec![text("Disposition", false, &["OPEN"])],
         vec![text("Disposition", true, &["OPEN"])],
         vec![text("Disposition By", false, &["alice"])],
         vec![text("Disposition By", false, &["None"])],
+        vec![text("Disposition By", true, &["None"])],
         vec![text("Description", false, &["PHISH"])],
         vec![text("Description", false, &["%"])],
         vec![pair(false, "fqdn", "evil.example.com")],
@@ -63009,12 +63097,29 @@ async fn alert_counts_matches_alert_list_and_isolates_failures_and_permissions()
         vec![text("Detection Point", false, &[SIGNATURE_ONE])],
         vec![text("Owner", false, &["$USER"])],
         vec![text("Owner", false, &["None"])],
+        vec![text("Owner", true, &["None"])],
         vec![FilterEntry::new(
             "Observable Pattern",
             false,
             vec![FilterValue::Pair(
                 "fqdn".to_owned(),
                 "*.example.com".to_owned(),
+            )],
+        )],
+        vec![FilterEntry::new(
+            "Observable Pattern",
+            false,
+            vec![FilterValue::Pair(
+                "fqdn".to_owned(),
+                "*.nomatch.invalid".to_owned(),
+            )],
+        )],
+        vec![FilterEntry::new(
+            "Observable Pattern",
+            true,
+            vec![FilterValue::Pair(
+                "fqdn".to_owned(),
+                "*.nomatch.invalid".to_owned(),
             )],
         )],
         vec![FilterEntry::new(

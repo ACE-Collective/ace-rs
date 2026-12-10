@@ -18,20 +18,20 @@
 //! at all, as in any keyset. When it became an alert and its title don't change. The page says how many
 //! alerts the filters match in all, as ace3's list does.
 //!
-//! The list is one static query: each filter is a fixed condition that a NULL parameter turns off, so every
-//! value is a bound parameter and the SQL is checked against the schema when it's built. A text filter is
-//! `ILIKE` over a bounded value, and the query has `LIST_TIMEOUT` to run, past which it's refused as a
-//! filter to narrow.
+//! The alert screen's filter predicates and remediation CTEs live in `analysis.filtered_alerts`
+//! (migration 0110), which takes the resolved filter inputs in one `jsonb` parameter so `alert_page`
+//! and `alert_counts` share one definition. A text filter is `ILIKE` over a bounded value, and the
+//! query has `LIST_TIMEOUT` to run, past which it's refused as a filter to narrow.
 
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::filters::{FilterEntry, FilterScreen, Resolved, split};
+use crate::filters::{FilterEntry, FilterScreen, Resolved};
 use crate::gate::{Audited, Change, Recorded, Target};
 use crate::permission::{ALERT_READ, REMEDIATION_READ};
 use crate::{Service, ServiceError};
@@ -615,154 +615,97 @@ pub(crate) fn timed_out(error: sqlx::Error) -> ServiceError {
     }
 }
 
-/// Filter parameters resolved once from an alert screen's filter list, shared by `alert_page` and
-/// `alert_counts` so both apply the same predicates and checks.
+/// Filter parameters resolved once from an alert screen's filter list into the `jsonb` shape
+/// `analysis.filtered_alerts` reads (migration 0110), shared by `alert_page` and `alert_counts`.
 struct AlertFilterParams {
-    a1: Option<Vec<DateTime<Utc>>>,
-    a2: Option<Vec<DateTime<Utc>>>,
-    a3: Option<Vec<DateTime<Utc>>>,
-    a4: Option<Vec<DateTime<Utc>>>,
-    e1: Option<Vec<DateTime<Utc>>>,
-    e2: Option<Vec<DateTime<Utc>>>,
-    e3: Option<Vec<DateTime<Utc>>>,
-    e4: Option<Vec<DateTime<Utc>>>,
-    d1: Option<Vec<DateTime<Utc>>>,
-    d2: Option<Vec<DateTime<Utc>>>,
-    d3: Option<Vec<DateTime<Utc>>>,
-    d4: Option<Vec<DateTime<Utc>>>,
-    o1: Option<Vec<String>>,
-    o2: Option<Vec<String>>,
-    o3: Option<Vec<String>>,
-    o4: Option<Vec<String>>,
-    s1: Option<Vec<String>>,
-    s2: Option<Vec<String>>,
-    s3: Option<Vec<String>>,
-    s4: Option<Vec<String>>,
-    described: Option<Vec<String>>,
-    not_described: Option<Vec<String>>,
-    disposition: Option<Vec<String>>,
-    not_disposition: Option<Vec<String>>,
-    by: Option<Vec<String>>,
-    by_none: bool,
-    not_by: Option<Vec<String>>,
-    not_by_none: bool,
-    tagged: Option<Vec<String>>,
-    not_tagged: Option<Vec<String>>,
-    analysis: Option<Vec<String>>,
-    not_analysis: Option<Vec<String>>,
-    queued: Option<Vec<String>>,
-    not_queued: Option<Vec<String>>,
-    owned: Option<Vec<String>>,
-    owned_none: bool,
-    not_owned: Option<Vec<String>>,
-    not_owned_none: bool,
-    unconfirmed: Option<Vec<String>>,
-    not_unconfirmed: Option<Vec<String>>,
-    r1: Option<Vec<String>>,
-    r2: Option<Vec<String>>,
-    r3: Option<Vec<String>>,
-    r4: Option<Vec<String>>,
+    base: Map<String, Value>,
     patterned: Option<Vec<(String, String)>>,
     not_patterned: Option<Vec<(String, String)>>,
+    uses_remediation: bool,
+    uses_unconfirmed: bool,
 }
 
 struct MatchedPatterns {
-    m1: Option<Vec<String>>,
-    m2: Option<Vec<String>>,
-    m3: Option<Vec<String>>,
-    m4: Option<Vec<String>>,
+    matched: Option<(Vec<String>, Vec<String>)>,
+    not_matched: Option<(Vec<String>, Vec<String>)>,
 }
 
 impl AlertFilterParams {
     fn resolve(filters: &[FilterEntry], now: DateTime<Utc>, tz: Tz) -> Result<Self, ServiceError> {
         let f = Resolved::new(FilterScreen::Alerts, filters, now, tz)?;
-        let window = |slug, inverted| f.windows(slug, inverted).map(split);
-        let ((a1, a2), (a3, a4)) = (window("alert_date", false)?, window("alert_date", true)?);
-        let ((e1, e2), (e3, e4)) = (window("event_date", false)?, window("event_date", true)?);
-        let ((d1, d2), (d3, d4)) = (
-            window("disposition_date", false)?,
-            window("disposition_date", true)?,
-        );
-        let ((o1, o2), (o3, o4)) = (split(f.observables(false)), split(f.observables(true)));
+        let mut base = Map::new();
+        let key = |slug: &str, inverted: bool| {
+            if inverted {
+                format!("not_{slug}")
+            } else {
+                slug.to_owned()
+            }
+        };
+        let mut uses_remediation = false;
+        let mut uses_unconfirmed = false;
+        for inverted in [false, true] {
+            for slug in ["alert_date", "event_date", "disposition_date"] {
+                if let Some((starts, ends)) = f.windows(slug, inverted)? {
+                    base.insert(
+                        key(slug, inverted),
+                        json!({ "starts": starts, "ends": ends }),
+                    );
+                }
+            }
+            if let Some(patterns) = f.patterns("description", inverted, false) {
+                base.insert(key("description", inverted), json!(patterns));
+            }
+            if let Some(patterns) = f.patterns("tag", inverted, true) {
+                base.insert(key("tag", inverted), json!(patterns));
+            }
+            for slug in ["disposition", "analysis", "queue"] {
+                if let Some(values) = f.names(slug, inverted) {
+                    base.insert(key(slug, inverted), json!(values));
+                }
+            }
+            if let Some(values) = f.names("unconfirmed_detections", inverted) {
+                uses_unconfirmed = true;
+                base.insert(key("unconfirmed_detections", inverted), json!(values));
+            }
+            for slug in ["disposition_by", "owner"] {
+                let (names, none) = f.names_or_none(slug, inverted);
+                if let Some(names) = names {
+                    base.insert(key(slug, inverted), json!({ "names": names, "none": none }));
+                }
+            }
+            if let Some((types, values)) = f.observables(inverted) {
+                base.insert(
+                    key("observable", inverted),
+                    json!({ "types": types, "values": values }),
+                );
+            }
+            if let Some((uuids, versions)) = f.signatures("detection_point", inverted) {
+                base.insert(
+                    key("detection_point", inverted),
+                    json!({ "uuids": uuids, "versions": versions }),
+                );
+            }
+            if let Some((sources, states)) = f.remediations(inverted) {
+                uses_remediation = true;
+                base.insert(
+                    key("remediation", inverted),
+                    json!({ "sources": sources, "states": states }),
+                );
+            }
+        }
         let (patterned, not_patterned) =
             (f.observable_patterns(false), f.observable_patterns(true));
-        let ((s1, s2), (s3, s4)) = (
-            split(f.signatures("detection_point", false)),
-            split(f.signatures("detection_point", true)),
-        );
-        let (described, not_described) = (
-            f.patterns("description", false, false),
-            f.patterns("description", true, false),
-        );
-        let (disposition, not_disposition) =
-            (f.names("disposition", false), f.names("disposition", true));
-        let (by, by_none) = f.names_or_none("disposition_by", false);
-        let (not_by, not_by_none) = f.names_or_none("disposition_by", true);
-        let (tagged, not_tagged) = (
-            f.patterns("tag", false, true),
-            f.patterns("tag", true, true),
-        );
-        let (analysis, not_analysis) = (f.names("analysis", false), f.names("analysis", true));
-        let (queued, not_queued) = (f.names("queue", false), f.names("queue", true));
-        let (owned, owned_none) = f.names_or_none("owner", false);
-        let (not_owned, not_owned_none) = f.names_or_none("owner", true);
-        let (unconfirmed, not_unconfirmed) = (
-            f.names("unconfirmed_detections", false),
-            f.names("unconfirmed_detections", true),
-        );
-        let ((r1, r2), (r3, r4)) = (split(f.remediations(false)), split(f.remediations(true)));
         Ok(AlertFilterParams {
-            a1,
-            a2,
-            a3,
-            a4,
-            e1,
-            e2,
-            e3,
-            e4,
-            d1,
-            d2,
-            d3,
-            d4,
-            o1,
-            o2,
-            o3,
-            o4,
-            s1,
-            s2,
-            s3,
-            s4,
-            described,
-            not_described,
-            disposition,
-            not_disposition,
-            by,
-            by_none,
-            not_by,
-            not_by_none,
-            tagged,
-            not_tagged,
-            analysis,
-            not_analysis,
-            queued,
-            not_queued,
-            owned,
-            owned_none,
-            not_owned,
-            not_owned_none,
-            unconfirmed,
-            not_unconfirmed,
-            r1,
-            r2,
-            r3,
-            r4,
+            base,
             patterned,
             not_patterned,
+            uses_remediation,
+            uses_unconfirmed,
         })
     }
 
     fn uses_remediation(&self) -> bool {
-        self.r1.is_some() || self.r3.is_some()
+        self.uses_remediation
     }
 
     /// Observable Pattern: each pattern's observables first, bounded in number and time.
@@ -784,83 +727,41 @@ impl AlertFilterParams {
             }
         }
         let [matched, not_matched] = matched;
-        let ((m1, m2), (m3, m4)) = (split(matched), split(not_matched));
-        Ok(MatchedPatterns { m1, m2, m3, m4 })
+        Ok(MatchedPatterns {
+            matched,
+            not_matched,
+        })
     }
-}
 
-/// Shared `$1..$51` alert-filter parameter bindings used by both `alert_page` and `alert_counts`.
-/// `sqlx::query!` requires a direct string literal, so each caller passes its own SQL literal
-/// containing the `-- ALERT_FILTER_WHERE_START` .. `-- ALERT_FILTER_WHERE_END` block; the unit test
-/// `alert_count_and_alert_page_share_identical_filter_where_clause` checks that both blocks stay
-/// byte-for-byte identical.
-macro_rules! bind_alert_filters {
-    (
-        $sqlx_macro:ident,
-        $sql:literal,
-        $p:expr,
-        $m:expr,
-        $tp:expr,
-        $fp:expr,
-        $viewer:expr
-        $(, $extra:expr)* $(,)?
-    ) => {
-        sqlx::$sqlx_macro!(
-            $sql,
-            $p.a1.as_deref(),
-            $p.a2.as_deref(),
-            $p.a3.as_deref(),
-            $p.a4.as_deref(),
-            $p.e1.as_deref(),
-            $p.e2.as_deref(),
-            $p.e3.as_deref(),
-            $p.e4.as_deref(),
-            $p.d1.as_deref(),
-            $p.d2.as_deref(),
-            $p.d3.as_deref(),
-            $p.d4.as_deref(),
-            $p.described.as_deref(),
-            $p.not_described.as_deref(),
-            $p.disposition.as_deref(),
-            $p.not_disposition.as_deref(),
-            $p.by.as_deref(),
-            $p.by_none,
-            $p.not_by.as_deref(),
-            $p.not_by_none,
-            $p.o1.as_deref(),
-            $p.o2.as_deref(),
-            $p.o3.as_deref(),
-            $p.o4.as_deref(),
-            $p.tagged.as_deref(),
-            $p.not_tagged.as_deref(),
-            $p.analysis.as_deref(),
-            $p.not_analysis.as_deref(),
-            $p.s1.as_deref(),
-            $p.s2.as_deref(),
-            $p.s3.as_deref(),
-            $p.s4.as_deref(),
-            $p.unconfirmed.as_deref(),
-            $p.not_unconfirmed.as_deref(),
-            $tp,
-            $fp,
-            $p.queued.as_deref(),
-            $p.not_queued.as_deref(),
-            $viewer,
-            $p.owned.as_deref(),
-            $p.owned_none,
-            $p.not_owned.as_deref(),
-            $p.not_owned_none,
-            $m.m1.as_deref(),
-            $m.m2.as_deref(),
-            $m.m3.as_deref(),
-            $m.m4.as_deref(),
-            $p.r1.as_deref(),
-            $p.r2.as_deref(),
-            $p.r3.as_deref(),
-            $p.r4.as_deref()
-            $(, $extra)*
-        )
-    };
+    fn to_json(
+        &self,
+        matched: MatchedPatterns,
+        tp: &[String],
+        fp: &[String],
+        viewer: Option<Uuid>,
+    ) -> Value {
+        let mut doc = self.base.clone();
+        if let Some((types, values)) = matched.matched {
+            doc.insert(
+                "observable_pattern".to_owned(),
+                json!({ "types": types, "values": values }),
+            );
+        }
+        if let Some((types, values)) = matched.not_matched {
+            doc.insert(
+                "not_observable_pattern".to_owned(),
+                json!({ "types": types, "values": values }),
+            );
+        }
+        if let Some(viewer) = viewer {
+            doc.insert("viewer".to_owned(), json!(viewer));
+        }
+        if self.uses_unconfirmed {
+            doc.insert("tp_dispositions".to_owned(), json!(tp));
+            doc.insert("fp_dispositions".to_owned(), json!(fp));
+        }
+        Value::Object(doc)
+    }
 }
 
 /// Whether a query was cancelled by its statement timeout.
@@ -986,7 +887,8 @@ impl Service {
                         true
                     };
                     let deadline = Instant::now() + budget;
-                    let tighten_below = LIST_TIMEOUT_DURATION.saturating_sub(Duration::from_secs(1));
+                    let tighten_below =
+                        LIST_TIMEOUT_DURATION.saturating_sub(Duration::from_secs(1));
                     let mut out = Vec::with_capacity(filters.len());
                     for entry in resolved {
                         let params = match entry {
@@ -1027,207 +929,24 @@ impl Service {
                                 let ms = format!("{}ms", remaining.as_millis().max(1));
                                 // Only runs once >1s of the batch budget has elapsed, to cap this
                                 // savepoint's statement timeout to the remaining budget.
-                                sqlx::query!("SELECT set_config('statement_timeout', $1, true)", ms)
-                                    // per-savepoint timeout cap; skipped on the fast path
-                                    .fetch_one(sp.conn())
-                                    .await
-                                    .map_err(timed_out)?;
+                                sqlx::query!(
+                                    "SELECT set_config('statement_timeout', $1, true)",
+                                    ms
+                                )
+                                // per-savepoint timeout cap; skipped on the fast path
+                                .fetch_one(sp.conn())
+                                .await
+                                .map_err(timed_out)?;
                             }
-                            let total = bind_alert_filters!(
-                                query_scalar,
-                                r#"WITH remediation_in AS MATERIALIZED (
-                                     SELECT * FROM analysis.remediation_matches($48::text[], $49::text[])
-                                   ),
-                                   remediation_out AS MATERIALIZED (
-                                     SELECT * FROM analysis.remediation_matches($50::text[], $51::text[])
-                                   )
-                                   SELECT count(*) AS "total!"
-                                   FROM analysis.roots r
-                                   -- ALERT_FILTER_WHERE_START
-                                   WHERE r.alerted_at IS NOT NULL
-                                     -- Alert Date, Event Date and Disposition Date: any of the windows, or none
-                                     AND ($1::timestamptz[] IS NULL OR EXISTS (
-                                           SELECT FROM unnest($1::timestamptz[], $2::timestamptz[]) w(s, e)
-                                           WHERE r.alerted_at BETWEEN w.s AND w.e))
-                                     AND ($3::timestamptz[] IS NULL OR NOT EXISTS (
-                                           SELECT FROM unnest($3::timestamptz[], $4::timestamptz[]) w(s, e)
-                                           WHERE r.alerted_at BETWEEN w.s AND w.e))
-                                     AND ($5::timestamptz[] IS NULL OR EXISTS (
-                                           SELECT FROM unnest($5::timestamptz[], $6::timestamptz[]) w(s, e)
-                                           WHERE r.event_time BETWEEN w.s AND w.e))
-                                     AND ($7::timestamptz[] IS NULL OR NOT EXISTS (
-                                           SELECT FROM unnest($7::timestamptz[], $8::timestamptz[]) w(s, e)
-                                           WHERE r.event_time BETWEEN w.s AND w.e))
-                                     AND ($9::timestamptz[] IS NULL OR EXISTS (
-                                           SELECT FROM unnest($9::timestamptz[], $10::timestamptz[]) w(s, e)
-                                           WHERE r.dispositioned_at BETWEEN w.s AND w.e))
-                                     AND ($11::timestamptz[] IS NULL OR NOT EXISTS (
-                                           SELECT FROM unnest($11::timestamptz[], $12::timestamptz[]) w(s, e)
-                                           WHERE r.dispositioned_at BETWEEN w.s AND w.e))
-                                     -- Description: contains any, case-insensitive
-                                     AND ($13::text[] IS NULL OR r.description ILIKE ANY ($13::text[]))
-                                     AND ($14::text[] IS NULL OR NOT r.description ILIKE ANY ($14::text[]))
-                                     -- Disposition, with OPEN for none
-                                     AND ($15::text[] IS NULL
-                                          OR COALESCE(r.disposition, 'OPEN') = ANY ($15::text[]))
-                                     AND ($16::text[] IS NULL
-                                          OR NOT COALESCE(r.disposition, 'OPEN') = ANY ($16::text[]))
-                                     -- Disposition By: the name the row recorded, or None for no disposition
-                                     AND ($17::text[] IS NULL
-                                          OR (r.dispositioned_by ->> 'name') = ANY ($17::text[])
-                                          OR ($18::boolean AND r.dispositioned_by IS NULL))
-                                     AND ($19::text[] IS NULL OR NOT COALESCE(
-                                          (r.dispositioned_by ->> 'name') = ANY ($19::text[])
-                                          OR ($20::boolean AND r.dispositioned_by IS NULL), false))
-                                     -- Observable: a (type, value) the alert holds, '' for any type
-                                     AND ($21::text[] IS NULL OR EXISTS (
-                                           SELECT FROM analysis.observables o
-                                           JOIN unnest($21::text[], $22::text[]) p(t, v)
-                                             ON (p.t = '' OR o.type = p.t)
-                                            AND o.value_hash = analysis.value_hash(p.v) AND o.value = p.v
-                                           WHERE o.root_id = r.id))
-                                     AND ($23::text[] IS NULL OR NOT EXISTS (
-                                           SELECT FROM analysis.observables o
-                                           JOIN unnest($23::text[], $24::text[]) p(t, v)
-                                             ON (p.t = '' OR o.type = p.t)
-                                            AND o.value_hash = analysis.value_hash(p.v) AND o.value = p.v
-                                           WHERE o.root_id = r.id))
-                                     -- Tag: on the root, any of its observables or its results, * matching
-                                     -- anything, as ace3's `all_tags`
-                                     AND ($25::text[] IS NULL
-                                          OR EXISTS (SELECT FROM unnest(r.tags) t(tag)
-                                                     WHERE t.tag ILIKE ANY ($25::text[]))
-                                          OR EXISTS (SELECT FROM analysis.observables o, unnest(o.tags) t(tag)
-                                                     WHERE o.root_id = r.id AND t.tag ILIKE ANY ($25::text[]))
-                                          OR EXISTS (SELECT FROM analysis.results x, unnest(x.tags) t(tag)
-                                                     WHERE x.root_id = r.id AND t.tag ILIKE ANY ($25::text[])))
-                                     AND ($26::text[] IS NULL OR NOT (
-                                          EXISTS (SELECT FROM unnest(r.tags) t(tag)
-                                                  WHERE t.tag ILIKE ANY ($26::text[]))
-                                          OR EXISTS (SELECT FROM analysis.observables o, unnest(o.tags) t(tag)
-                                                  WHERE o.root_id = r.id AND t.tag ILIKE ANY ($26::text[]))
-                                          OR EXISTS (SELECT FROM analysis.results x, unnest(x.tags) t(tag)
-                                                     WHERE x.root_id = r.id AND t.tag ILIKE ANY ($26::text[]))))
-                                     -- Observable Pattern: one of the (type, value)s its patterns matched
-                                     AND ($44::text[] IS NULL OR EXISTS (
-                                           SELECT FROM analysis.observables o
-                                           JOIN unnest($44::text[], $45::text[]) p(t, v)
-                                             ON o.type = p.t
-                                            AND o.value_hash = analysis.value_hash(p.v) AND o.value = p.v
-                                           WHERE o.root_id = r.id))
-                                     AND ($46::text[] IS NULL OR NOT EXISTS (
-                                           SELECT FROM analysis.observables o
-                                           JOIN unnest($46::text[], $47::text[]) p(t, v)
-                                             ON o.type = p.t
-                                            AND o.value_hash = analysis.value_hash(p.v) AND o.value = p.v
-                                           WHERE o.root_id = r.id))
-                                     -- Analysis: a result of one of the modules
-                                     AND ($27::text[] IS NULL OR EXISTS (
-                                           SELECT FROM analysis.results x
-                                           WHERE x.root_id = r.id AND x.module = ANY ($27::text[])))
-                                     AND ($28::text[] IS NULL OR NOT EXISTS (
-                                           SELECT FROM analysis.results x
-                                           WHERE x.root_id = r.id AND x.module = ANY ($28::text[])))
-                                     -- Detection Point: a detection by the signature, '' for any version
-                                     AND ($29::text[] IS NULL OR EXISTS (
-                                           SELECT FROM analysis.detections d
-                                           JOIN unnest($29::text[], $30::text[]) g(u, v)
-                                             ON lower(d.signature_uuid) = g.u
-                                            AND (g.v = '' OR d.signature_version = g.v)
-                                           WHERE d.root_id = r.id))
-                                     AND ($31::text[] IS NULL OR NOT EXISTS (
-                                           SELECT FROM analysis.detections d
-                                           JOIN unnest($31::text[], $32::text[]) g(u, v)
-                                             ON lower(d.signature_uuid) = g.u
-                                            AND (g.v = '' OR d.signature_version = g.v)
-                                           WHERE d.root_id = r.id))
-                                     -- Queue: the alert's, $USER_QUEUE standing for the viewer's own (7.13)
-                                     AND ($37::text[] IS NULL OR r.queue = ANY ($37::text[])
-                                          OR ('$USER_QUEUE' = ANY ($37::text[]) AND COALESCE(r.queue = (
-                                                SELECT u.queue FROM service.users u WHERE u.id = $39), false)))
-                                     AND ($38::text[] IS NULL OR NOT (r.queue = ANY ($38::text[])
-                                          OR ('$USER_QUEUE' = ANY ($38::text[]) AND COALESCE(r.queue = (
-                                                SELECT u.queue FROM service.users u WHERE u.id = $39), false))))
-                                     -- Owner: what the owner is called or their username, None for nobody, and
-                                     -- $USER standing for the viewer (7.17)
-                                     AND ($40::text[] IS NULL
-                                          OR ($41::boolean AND r.owner_id IS NULL)
-                                          OR EXISTS (SELECT FROM service.users u
-                                                     WHERE u.id = r.owner_id
-                                                       AND (COALESCE(u.display_name, u.username::text) = ANY ($40::text[])
-                                                            OR u.username::text = ANY ($40::text[])
-                                                            OR ('$USER' = ANY ($40::text[]) AND u.id = $39))))
-                                     AND ($42::text[] IS NULL OR NOT (
-                                          ($43::boolean AND r.owner_id IS NULL)
-                                          OR EXISTS (SELECT FROM service.users u
-                                                     WHERE u.id = r.owner_id
-                                                       AND (COALESCE(u.display_name, u.username::text) = ANY ($42::text[])
-                                                            OR u.username::text = ANY ($42::text[])
-                                                            OR ('$USER' = ANY ($42::text[]) AND u.id = $39)))))
-                                     -- Unconfirmed Detections: an inherited TP of several signatures' (7.14)
-                                     AND ($33::text[] IS NULL
-                                          OR ('True' = ANY ($33::text[]) AND EXISTS (
-                                           SELECT FROM analysis.detections d
-                                           LEFT JOIN analysis.detection_verdicts v ON v.detection_id = d.id
-                                           WHERE d.root_id = r.id
-                                             AND analysis.detection_verdict_source(
-                                                   r.disposition, $35, $36, v.verdict,
-                                                   EXISTS (SELECT FROM analysis.detections x
-                                                           WHERE x.root_id = d.root_id
-                                                             AND x.signature_uuid IS DISTINCT FROM d.signature_uuid), svs.unreviewed_run(d.root_id))
-                                                 = 'inherited_multi'))
-                                          OR ('False' = ANY ($33::text[]) AND NOT EXISTS (
-                                           SELECT FROM analysis.detections d
-                                           LEFT JOIN analysis.detection_verdicts v ON v.detection_id = d.id
-                                           WHERE d.root_id = r.id
-                                             AND analysis.detection_verdict_source(
-                                                   r.disposition, $35, $36, v.verdict,
-                                                   EXISTS (SELECT FROM analysis.detections x
-                                                           WHERE x.root_id = d.root_id
-                                                             AND x.signature_uuid IS DISTINCT FROM d.signature_uuid), svs.unreviewed_run(d.root_id))
-                                                 = 'inherited_multi')))
-                                     AND ($34::text[] IS NULL OR NOT (
-                                          ('True' = ANY ($34::text[]) AND EXISTS (
-                                           SELECT FROM analysis.detections d
-                                           LEFT JOIN analysis.detection_verdicts v ON v.detection_id = d.id
-                                           WHERE d.root_id = r.id
-                                             AND analysis.detection_verdict_source(
-                                                   r.disposition, $35, $36, v.verdict,
-                                                   EXISTS (SELECT FROM analysis.detections x
-                                                           WHERE x.root_id = d.root_id
-                                                             AND x.signature_uuid IS DISTINCT FROM d.signature_uuid), svs.unreviewed_run(d.root_id))
-                                                 = 'inherited_multi'))
-                                          OR ('False' = ANY ($34::text[]) AND NOT EXISTS (
-                                           SELECT FROM analysis.detections d
-                                           LEFT JOIN analysis.detection_verdicts v ON v.detection_id = d.id
-                                           WHERE d.root_id = r.id
-                                             AND analysis.detection_verdict_source(
-                                                   r.disposition, $35, $36, v.verdict,
-                                                   EXISTS (SELECT FROM analysis.detections x
-                                                           WHERE x.root_id = d.root_id
-                                                             AND x.signature_uuid IS DISTINCT FROM d.signature_uuid), svs.unreviewed_run(d.root_id))
-                                                 = 'inherited_multi'))))
-                                     -- Remediation: the state the Remediation column shows, by source
-                                     -- (5.16); an alert with no rows from the sources is 'none'
-                                     AND ($48::text[] IS NULL
-                                          OR r.id IN (SELECT x.root_id FROM remediation_in x WHERE x.matched)
-                                          OR ('none' = ANY ($49::text[])
-                                              AND r.id NOT IN (SELECT x.root_id FROM remediation_in x)))
-                                     AND ($50::text[] IS NULL
-                                          OR NOT (r.id IN (SELECT x.root_id FROM remediation_out x WHERE x.matched)
-                                                  OR ('none' = ANY ($51::text[])
-                                                      AND r.id NOT IN (SELECT x.root_id FROM remediation_out x))))
-                                   -- ALERT_FILTER_WHERE_END"#,
-                                params,
-                                matched,
-                                tp,
-                                fp,
-                                viewer,
+                            let filter = params.to_json(matched, tp, fp, viewer);
+                            let total = sqlx::query_scalar!(
+                                r#"SELECT count(*) AS "total!"
+                                   FROM analysis.filtered_alerts($1)"#,
+                                filter,
                             )
-                            // Each saved filter carries its own 51-parameter predicate and runs
-                            // in its own savepoint (bounded by MAX_ALERT_COUNTS and the batch
-                            // timeout budget) so one timeout or refused pattern does not fail
-                            // the other quick filters.
+                            // Each saved filter runs in its own savepoint (bounded by
+                            // MAX_ALERT_COUNTS and the batch timeout budget) so one timeout or
+                            // refused pattern does not fail the other quick filters.
                             .fetch_one(sp.conn())
                             .await
                             .map_err(timed_out)?;
@@ -1312,241 +1031,63 @@ impl Service {
                             )));
                         }
                     }
-                    // `alert_page` keeps `OFFSET $58` solely for `crate::search`'s `Scope::offset`
-                    // (PLAN.md 7.11); alert list paging uses the keyset cursor ($54, $55) with 0.
-                    let rows = bind_alert_filters!(
-                        query,
-                        r#"WITH remediation_in AS MATERIALIZED (
-                             SELECT * FROM analysis.remediation_matches($48::text[], $49::text[])
-                           ),
-                           remediation_out AS MATERIALIZED (
-                             SELECT * FROM analysis.remediation_matches($50::text[], $51::text[])
-                           ),
-                           matched AS (
-                             SELECT r.id, r.alerted_at,
-                                    (CASE $52::text WHEN 'description' THEN r.description
-                                                    WHEN 'disposition' THEN COALESCE(r.disposition, 'OPEN')
-                                                    WHEN 'queue' THEN r.queue::text
-                                                    WHEN 'owner' THEN COALESCE((
-                                                      SELECT COALESCE(u.display_name, u.username::text)
-                                                      FROM service.users u WHERE u.id = r.owner_id), '')
+                    let filter = params.to_json(matched, tp, fp, viewer);
+                    // `alert_page` keeps `OFFSET $8` solely for `crate::search`'s `Scope::offset`
+                    // (PLAN.md 7.11); alert list paging uses the keyset cursor ($4, $5) with 0.
+                    let rows = sqlx::query!(
+                        r#"WITH matched AS (
+                             SELECT r.id, r.description, r.analysis_mode, r.event_time,
+                                    r.event_time_source::text AS event_time_source,
+                                    r.created_at, r.alerted_at, r.disposition,
+                                    r.dispositioned_at, r.dispositioned_by, r.submitted_by,
+                                    r.pass, r.completed_pass,
+                                    r.cancelled_at IS NOT NULL AS cancelled,
+                                    r.queue::text AS queue, r.tags,
+                                    (CASE $2::text WHEN 'description' THEN r.description
+                                                   WHEN 'disposition' THEN COALESCE(r.disposition, 'OPEN')
+                                                   WHEN 'queue' THEN r.queue::text
+                                                   WHEN 'owner' THEN COALESCE((
+                                                     SELECT COALESCE(u.display_name, u.username::text)
+                                                     FROM service.users u WHERE u.id = r.owner_id), '')
                                      END) COLLATE "C" AS k,
                                     count(*) OVER () AS total
-                             FROM analysis.roots r
-                             -- ALERT_FILTER_WHERE_START
-                             WHERE r.alerted_at IS NOT NULL
-                               -- Alert Date, Event Date and Disposition Date: any of the windows, or none
-                               AND ($1::timestamptz[] IS NULL OR EXISTS (
-                                     SELECT FROM unnest($1::timestamptz[], $2::timestamptz[]) w(s, e)
-                                     WHERE r.alerted_at BETWEEN w.s AND w.e))
-                               AND ($3::timestamptz[] IS NULL OR NOT EXISTS (
-                                     SELECT FROM unnest($3::timestamptz[], $4::timestamptz[]) w(s, e)
-                                     WHERE r.alerted_at BETWEEN w.s AND w.e))
-                               AND ($5::timestamptz[] IS NULL OR EXISTS (
-                                     SELECT FROM unnest($5::timestamptz[], $6::timestamptz[]) w(s, e)
-                                     WHERE r.event_time BETWEEN w.s AND w.e))
-                               AND ($7::timestamptz[] IS NULL OR NOT EXISTS (
-                                     SELECT FROM unnest($7::timestamptz[], $8::timestamptz[]) w(s, e)
-                                     WHERE r.event_time BETWEEN w.s AND w.e))
-                               AND ($9::timestamptz[] IS NULL OR EXISTS (
-                                     SELECT FROM unnest($9::timestamptz[], $10::timestamptz[]) w(s, e)
-                                     WHERE r.dispositioned_at BETWEEN w.s AND w.e))
-                               AND ($11::timestamptz[] IS NULL OR NOT EXISTS (
-                                     SELECT FROM unnest($11::timestamptz[], $12::timestamptz[]) w(s, e)
-                                     WHERE r.dispositioned_at BETWEEN w.s AND w.e))
-                               -- Description: contains any, case-insensitive
-                               AND ($13::text[] IS NULL OR r.description ILIKE ANY ($13::text[]))
-                               AND ($14::text[] IS NULL OR NOT r.description ILIKE ANY ($14::text[]))
-                               -- Disposition, with OPEN for none
-                               AND ($15::text[] IS NULL
-                                    OR COALESCE(r.disposition, 'OPEN') = ANY ($15::text[]))
-                               AND ($16::text[] IS NULL
-                                    OR NOT COALESCE(r.disposition, 'OPEN') = ANY ($16::text[]))
-                               -- Disposition By: the name the row recorded, or None for no disposition
-                               AND ($17::text[] IS NULL
-                                    OR (r.dispositioned_by ->> 'name') = ANY ($17::text[])
-                                    OR ($18::boolean AND r.dispositioned_by IS NULL))
-                               AND ($19::text[] IS NULL OR NOT COALESCE(
-                                    (r.dispositioned_by ->> 'name') = ANY ($19::text[])
-                                    OR ($20::boolean AND r.dispositioned_by IS NULL), false))
-                               -- Observable: a (type, value) the alert holds, '' for any type
-                               AND ($21::text[] IS NULL OR EXISTS (
-                                     SELECT FROM analysis.observables o
-                                     JOIN unnest($21::text[], $22::text[]) p(t, v)
-                                       ON (p.t = '' OR o.type = p.t)
-                                      AND o.value_hash = analysis.value_hash(p.v) AND o.value = p.v
-                                     WHERE o.root_id = r.id))
-                               AND ($23::text[] IS NULL OR NOT EXISTS (
-                                     SELECT FROM analysis.observables o
-                                     JOIN unnest($23::text[], $24::text[]) p(t, v)
-                                       ON (p.t = '' OR o.type = p.t)
-                                      AND o.value_hash = analysis.value_hash(p.v) AND o.value = p.v
-                                     WHERE o.root_id = r.id))
-                               -- Tag: on the root, any of its observables or its results, * matching
-                               -- anything, as ace3's `all_tags`
-                               AND ($25::text[] IS NULL
-                                    OR EXISTS (SELECT FROM unnest(r.tags) t(tag)
-                                               WHERE t.tag ILIKE ANY ($25::text[]))
-                                    OR EXISTS (SELECT FROM analysis.observables o, unnest(o.tags) t(tag)
-                                               WHERE o.root_id = r.id AND t.tag ILIKE ANY ($25::text[]))
-                                    OR EXISTS (SELECT FROM analysis.results x, unnest(x.tags) t(tag)
-                                               WHERE x.root_id = r.id AND t.tag ILIKE ANY ($25::text[])))
-                               AND ($26::text[] IS NULL OR NOT (
-                                    EXISTS (SELECT FROM unnest(r.tags) t(tag)
-                                            WHERE t.tag ILIKE ANY ($26::text[]))
-                                    OR EXISTS (SELECT FROM analysis.observables o, unnest(o.tags) t(tag)
-                                            WHERE o.root_id = r.id AND t.tag ILIKE ANY ($26::text[]))
-                                    OR EXISTS (SELECT FROM analysis.results x, unnest(x.tags) t(tag)
-                                               WHERE x.root_id = r.id AND t.tag ILIKE ANY ($26::text[]))))
-                               -- Observable Pattern: one of the (type, value)s its patterns matched
-                               AND ($44::text[] IS NULL OR EXISTS (
-                                     SELECT FROM analysis.observables o
-                                     JOIN unnest($44::text[], $45::text[]) p(t, v)
-                                       ON o.type = p.t
-                                      AND o.value_hash = analysis.value_hash(p.v) AND o.value = p.v
-                                     WHERE o.root_id = r.id))
-                               AND ($46::text[] IS NULL OR NOT EXISTS (
-                                     SELECT FROM analysis.observables o
-                                     JOIN unnest($46::text[], $47::text[]) p(t, v)
-                                       ON o.type = p.t
-                                      AND o.value_hash = analysis.value_hash(p.v) AND o.value = p.v
-                                     WHERE o.root_id = r.id))
-                               -- Analysis: a result of one of the modules
-                               AND ($27::text[] IS NULL OR EXISTS (
-                                     SELECT FROM analysis.results x
-                                     WHERE x.root_id = r.id AND x.module = ANY ($27::text[])))
-                               AND ($28::text[] IS NULL OR NOT EXISTS (
-                                     SELECT FROM analysis.results x
-                                     WHERE x.root_id = r.id AND x.module = ANY ($28::text[])))
-                               -- Detection Point: a detection by the signature, '' for any version
-                               AND ($29::text[] IS NULL OR EXISTS (
-                                     SELECT FROM analysis.detections d
-                                     JOIN unnest($29::text[], $30::text[]) g(u, v)
-                                       ON lower(d.signature_uuid) = g.u
-                                      AND (g.v = '' OR d.signature_version = g.v)
-                                     WHERE d.root_id = r.id))
-                               AND ($31::text[] IS NULL OR NOT EXISTS (
-                                     SELECT FROM analysis.detections d
-                                     JOIN unnest($31::text[], $32::text[]) g(u, v)
-                                       ON lower(d.signature_uuid) = g.u
-                                      AND (g.v = '' OR d.signature_version = g.v)
-                                     WHERE d.root_id = r.id))
-                               -- Queue: the alert's, $USER_QUEUE standing for the viewer's own (7.13)
-                               AND ($37::text[] IS NULL OR r.queue = ANY ($37::text[])
-                                    OR ('$USER_QUEUE' = ANY ($37::text[]) AND COALESCE(r.queue = (
-                                          SELECT u.queue FROM service.users u WHERE u.id = $39), false)))
-                               AND ($38::text[] IS NULL OR NOT (r.queue = ANY ($38::text[])
-                                    OR ('$USER_QUEUE' = ANY ($38::text[]) AND COALESCE(r.queue = (
-                                          SELECT u.queue FROM service.users u WHERE u.id = $39), false))))
-                               -- Owner: what the owner is called or their username, None for nobody, and
-                               -- $USER standing for the viewer (7.17)
-                               AND ($40::text[] IS NULL
-                                    OR ($41::boolean AND r.owner_id IS NULL)
-                                    OR EXISTS (SELECT FROM service.users u
-                                               WHERE u.id = r.owner_id
-                                                 AND (COALESCE(u.display_name, u.username::text) = ANY ($40::text[])
-                                                      OR u.username::text = ANY ($40::text[])
-                                                      OR ('$USER' = ANY ($40::text[]) AND u.id = $39))))
-                               AND ($42::text[] IS NULL OR NOT (
-                                    ($43::boolean AND r.owner_id IS NULL)
-                                    OR EXISTS (SELECT FROM service.users u
-                                               WHERE u.id = r.owner_id
-                                                 AND (COALESCE(u.display_name, u.username::text) = ANY ($42::text[])
-                                                      OR u.username::text = ANY ($42::text[])
-                                                      OR ('$USER' = ANY ($42::text[]) AND u.id = $39)))))
-                               -- Unconfirmed Detections: an inherited TP of several signatures' (7.14)
-                               AND ($33::text[] IS NULL
-                                    OR ('True' = ANY ($33::text[]) AND EXISTS (
-                                     SELECT FROM analysis.detections d
-                                     LEFT JOIN analysis.detection_verdicts v ON v.detection_id = d.id
-                                     WHERE d.root_id = r.id
-                                       AND analysis.detection_verdict_source(
-                                             r.disposition, $35, $36, v.verdict,
-                                             EXISTS (SELECT FROM analysis.detections x
-                                                     WHERE x.root_id = d.root_id
-                                                       AND x.signature_uuid IS DISTINCT FROM d.signature_uuid), svs.unreviewed_run(d.root_id))
-                                           = 'inherited_multi'))
-                                    OR ('False' = ANY ($33::text[]) AND NOT EXISTS (
-                                     SELECT FROM analysis.detections d
-                                     LEFT JOIN analysis.detection_verdicts v ON v.detection_id = d.id
-                                     WHERE d.root_id = r.id
-                                       AND analysis.detection_verdict_source(
-                                             r.disposition, $35, $36, v.verdict,
-                                             EXISTS (SELECT FROM analysis.detections x
-                                                     WHERE x.root_id = d.root_id
-                                                       AND x.signature_uuid IS DISTINCT FROM d.signature_uuid), svs.unreviewed_run(d.root_id))
-                                           = 'inherited_multi')))
-                               AND ($34::text[] IS NULL OR NOT (
-                                    ('True' = ANY ($34::text[]) AND EXISTS (
-                                     SELECT FROM analysis.detections d
-                                     LEFT JOIN analysis.detection_verdicts v ON v.detection_id = d.id
-                                     WHERE d.root_id = r.id
-                                       AND analysis.detection_verdict_source(
-                                             r.disposition, $35, $36, v.verdict,
-                                             EXISTS (SELECT FROM analysis.detections x
-                                                     WHERE x.root_id = d.root_id
-                                                       AND x.signature_uuid IS DISTINCT FROM d.signature_uuid), svs.unreviewed_run(d.root_id))
-                                           = 'inherited_multi'))
-                                    OR ('False' = ANY ($34::text[]) AND NOT EXISTS (
-                                     SELECT FROM analysis.detections d
-                                     LEFT JOIN analysis.detection_verdicts v ON v.detection_id = d.id
-                                     WHERE d.root_id = r.id
-                                       AND analysis.detection_verdict_source(
-                                             r.disposition, $35, $36, v.verdict,
-                                             EXISTS (SELECT FROM analysis.detections x
-                                                     WHERE x.root_id = d.root_id
-                                                       AND x.signature_uuid IS DISTINCT FROM d.signature_uuid), svs.unreviewed_run(d.root_id))
-                                           = 'inherited_multi'))))
-                               -- Remediation: the state the Remediation column shows, by source
-                               -- (5.16); an alert with no rows from the sources is 'none'
-                               AND ($48::text[] IS NULL
-                                    OR r.id IN (SELECT x.root_id FROM remediation_in x WHERE x.matched)
-                                    OR ('none' = ANY ($49::text[])
-                                        AND r.id NOT IN (SELECT x.root_id FROM remediation_in x)))
-                               AND ($50::text[] IS NULL
-                                    OR NOT (r.id IN (SELECT x.root_id FROM remediation_out x WHERE x.matched)
-                                            OR ('none' = ANY ($51::text[])
-                                                AND r.id NOT IN (SELECT x.root_id FROM remediation_out x))))
-                             -- ALERT_FILTER_WHERE_END
-                               -- search's: only the alerts it found
-                               AND ($57::uuid[] IS NULL OR r.id = ANY ($57::uuid[]))
-                               AND ($59::uuid[] IS NULL OR NOT r.id = ANY ($59::uuid[]))
-                               AND ($60::timestamptz IS NULL OR r.alerted_at BETWEEN $60 AND $61)
+                             FROM analysis.filtered_alerts($1) r
+                             -- search's: only the alerts it found
+                             WHERE ($7::uuid[] IS NULL OR r.id = ANY ($7::uuid[]))
+                               AND ($9::uuid[] IS NULL OR NOT r.id = ANY ($9::uuid[]))
+                               AND ($10::timestamptz IS NULL OR r.alerted_at BETWEEN $10 AND $11)
                            )
-                           SELECT r.id, r.description, r.analysis_mode, r.event_time,
-                                  r.event_time_source::text AS "event_time_source!",
-                                  r.created_at, r.alerted_at AS "alerted_at!", r.disposition,
-                                  r.dispositioned_at,
-                                  r.dispositioned_by AS "dispositioned_by: Value",
-                                  r.submitted_by AS "submitted_by: Value",
-                                  r.pass, r.completed_pass,
-                                  r.cancelled_at IS NOT NULL AS "cancelled!",
-                                  r.queue::text AS "queue!", r.tags,
+                           SELECT m.id AS "id!", m.description AS "description!",
+                                  m.analysis_mode AS "analysis_mode!", m.event_time,
+                                  m.event_time_source AS "event_time_source!",
+                                  m.created_at AS "created_at!", m.alerted_at AS "alerted_at!",
+                                  m.disposition, m.dispositioned_at,
+                                  m.dispositioned_by AS "dispositioned_by: Value",
+                                  m.submitted_by AS "submitted_by: Value",
+                                  m.pass AS "pass!", m.completed_pass AS "completed_pass!",
+                                  m.cancelled AS "cancelled!",
+                                  m.queue AS "queue!", m.tags AS "tags!",
                                   m.k AS "key?", m.total AS "total!"
-                           FROM matched m JOIN analysis.roots r ON r.id = m.id
-                           WHERE $54::uuid IS NULL OR CASE
-                             WHEN $52 = 'alert_date' AND $53::boolean THEN (m.alerted_at, m.id) <
-                               (SELECT a.alerted_at, a.id FROM analysis.roots a WHERE a.id = $54)
-                             WHEN $52 = 'alert_date' THEN (m.alerted_at, m.id) >
-                               (SELECT a.alerted_at, a.id FROM analysis.roots a WHERE a.id = $54)
-                             WHEN $53 THEN (m.k, m.id) < (COALESCE($55::text,
-                               (SELECT a.description FROM analysis.roots a WHERE a.id = $54)) COLLATE "C", $54)
-                             ELSE (m.k, m.id) > (COALESCE($55::text,
-                               (SELECT a.description FROM analysis.roots a WHERE a.id = $54)) COLLATE "C", $54)
+                           FROM matched m
+                           WHERE $4::uuid IS NULL OR CASE
+                             WHEN $2 = 'alert_date' AND $3::boolean THEN (m.alerted_at, m.id) <
+                               (SELECT a.alerted_at, a.id FROM analysis.roots a WHERE a.id = $4)
+                             WHEN $2 = 'alert_date' THEN (m.alerted_at, m.id) >
+                               (SELECT a.alerted_at, a.id FROM analysis.roots a WHERE a.id = $4)
+                             WHEN $3 THEN (m.k, m.id) < (COALESCE($5::text,
+                               (SELECT a.description FROM analysis.roots a WHERE a.id = $4)) COLLATE "C", $4)
+                             ELSE (m.k, m.id) > (COALESCE($5::text,
+                               (SELECT a.description FROM analysis.roots a WHERE a.id = $4)) COLLATE "C", $4)
                            END
                            ORDER BY
-                             CASE WHEN $52 = 'alert_date' AND $53 THEN m.alerted_at END DESC,
-                             CASE WHEN $52 = 'alert_date' AND NOT $53 THEN m.alerted_at END ASC,
-                             CASE WHEN $52 <> 'alert_date' AND $53 THEN m.k END DESC,
-                             CASE WHEN $52 <> 'alert_date' AND NOT $53 THEN m.k END ASC,
-                             CASE WHEN $53 THEN m.id END DESC,
-                             CASE WHEN NOT $53 THEN m.id END ASC
-                           LIMIT $56 OFFSET $58"#,
-                        params,
-                        matched,
-                        tp,
-                        fp,
-                        viewer,
+                             CASE WHEN $2 = 'alert_date' AND $3 THEN m.alerted_at END DESC,
+                             CASE WHEN $2 = 'alert_date' AND NOT $3 THEN m.alerted_at END ASC,
+                             CASE WHEN $2 <> 'alert_date' AND $3 THEN m.k END DESC,
+                             CASE WHEN $2 <> 'alert_date' AND NOT $3 THEN m.k END ASC,
+                             CASE WHEN $3 THEN m.id END DESC,
+                             CASE WHEN NOT $3 THEN m.id END ASC
+                           LIMIT $6 OFFSET $8"#,
+                        filter,
                         sort.as_str(),
                         descending,
                         after_id,

@@ -1,0 +1,152 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH matched AS (\n                             SELECT r.id, r.description, r.analysis_mode, r.event_time,\n                                    r.event_time_source::text AS event_time_source,\n                                    r.created_at, r.alerted_at, r.disposition,\n                                    r.dispositioned_at, r.dispositioned_by, r.submitted_by,\n                                    r.pass, r.completed_pass,\n                                    r.cancelled_at IS NOT NULL AS cancelled,\n                                    r.queue::text AS queue, r.tags,\n                                    (CASE $2::text WHEN 'description' THEN r.description\n                                                   WHEN 'disposition' THEN COALESCE(r.disposition, 'OPEN')\n                                                   WHEN 'queue' THEN r.queue::text\n                                                   WHEN 'owner' THEN COALESCE((\n                                                     SELECT COALESCE(u.display_name, u.username::text)\n                                                     FROM service.users u WHERE u.id = r.owner_id), '')\n                                     END) COLLATE \"C\" AS k,\n                                    count(*) OVER () AS total\n                             FROM analysis.filtered_alerts($1) r\n                             -- search's: only the alerts it found\n                             WHERE ($7::uuid[] IS NULL OR r.id = ANY ($7::uuid[]))\n                               AND ($9::uuid[] IS NULL OR NOT r.id = ANY ($9::uuid[]))\n                               AND ($10::timestamptz IS NULL OR r.alerted_at BETWEEN $10 AND $11)\n                           )\n                           SELECT m.id AS \"id!\", m.description AS \"description!\",\n                                  m.analysis_mode AS \"analysis_mode!\", m.event_time,\n                                  m.event_time_source AS \"event_time_source!\",\n                                  m.created_at AS \"created_at!\", m.alerted_at AS \"alerted_at!\",\n                                  m.disposition, m.dispositioned_at,\n                                  m.dispositioned_by AS \"dispositioned_by: Value\",\n                                  m.submitted_by AS \"submitted_by: Value\",\n                                  m.pass AS \"pass!\", m.completed_pass AS \"completed_pass!\",\n                                  m.cancelled AS \"cancelled!\",\n                                  m.queue AS \"queue!\", m.tags AS \"tags!\",\n                                  m.k AS \"key?\", m.total AS \"total!\"\n                           FROM matched m\n                           WHERE $4::uuid IS NULL OR CASE\n                             WHEN $2 = 'alert_date' AND $3::boolean THEN (m.alerted_at, m.id) <\n                               (SELECT a.alerted_at, a.id FROM analysis.roots a WHERE a.id = $4)\n                             WHEN $2 = 'alert_date' THEN (m.alerted_at, m.id) >\n                               (SELECT a.alerted_at, a.id FROM analysis.roots a WHERE a.id = $4)\n                             WHEN $3 THEN (m.k, m.id) < (COALESCE($5::text,\n                               (SELECT a.description FROM analysis.roots a WHERE a.id = $4)) COLLATE \"C\", $4)\n                             ELSE (m.k, m.id) > (COALESCE($5::text,\n                               (SELECT a.description FROM analysis.roots a WHERE a.id = $4)) COLLATE \"C\", $4)\n                           END\n                           ORDER BY\n                             CASE WHEN $2 = 'alert_date' AND $3 THEN m.alerted_at END DESC,\n                             CASE WHEN $2 = 'alert_date' AND NOT $3 THEN m.alerted_at END ASC,\n                             CASE WHEN $2 <> 'alert_date' AND $3 THEN m.k END DESC,\n                             CASE WHEN $2 <> 'alert_date' AND NOT $3 THEN m.k END ASC,\n                             CASE WHEN $3 THEN m.id END DESC,\n                             CASE WHEN NOT $3 THEN m.id END ASC\n                           LIMIT $6 OFFSET $8",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "description!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "analysis_mode!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "event_time",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "event_time_source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "created_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "alerted_at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "disposition",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "dispositioned_at",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "dispositioned_by: Value",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "submitted_by: Value",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "pass!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "completed_pass!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "cancelled!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "queue!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "tags!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "key?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Text",
+        "Bool",
+        "Uuid",
+        "Text",
+        "Int8",
+        "UuidArray",
+        "Int8",
+        "UuidArray",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "c2cd67e9bd711c6d6616d6f3fd604ddc58363d02569d6dcc9f3bde321462117d"
+}
