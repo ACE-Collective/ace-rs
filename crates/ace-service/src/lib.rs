@@ -680,6 +680,9 @@ pub struct Service {
     directives: std::sync::Arc<ace_sdk::directives::DirectiveList>,
     /// The Observable Patterns refused for a bound, remembered for a while (`filters::patterns`).
     pattern_refusals: std::sync::Arc<filters::patterns::Refusals>,
+    /// How long one Observable Pattern lookup may run before Postgres cancels it
+    /// (`filters::patterns::PATTERN_LOOKUP_TIMEOUT`).
+    pattern_lookup_timeout: std::time::Duration,
     /// The overlay's alert automation rules (PLAN.md 7.22), `alert_automation`'s docs. None by default.
     automation: std::sync::Arc<alert_automation::AlertAutomation>,
     /// The types the Commonalities panel lists first (PLAN.md 7.23), the overlay's
@@ -711,6 +714,7 @@ impl Service {
             ai: None,
             directives: std::sync::Arc::default(),
             pattern_refusals: std::sync::Arc::default(),
+            pattern_lookup_timeout: filters::patterns::PATTERN_LOOKUP_TIMEOUT_DURATION,
             automation: std::sync::Arc::default(),
             ranking: std::sync::Arc::default(),
             cache_summary: std::sync::Arc::new(cache::SummaryCache::new(
@@ -722,6 +726,14 @@ impl Service {
     /// The service with YARA validation's settings (PLAN.md 7.10 batch 3).
     pub fn with_validation(mut self, config: ace_core::svs::yara::ValidationConfig) -> Self {
         self.validation = std::sync::Arc::new(config);
+        self
+    }
+
+    /// Overrides the per-pattern lookup `statement_timeout` for tests that expect lookups to
+    /// succeed under load without racing the production 1 s bound.
+    #[cfg(feature = "testing")]
+    pub fn with_pattern_lookup_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.pattern_lookup_timeout = timeout;
         self
     }
 

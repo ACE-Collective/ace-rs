@@ -54850,6 +54850,14 @@ mod observable_pattern_tests {
         root
     }
 
+    /// Generous per-pattern lookup timeout for tests that expect lookups to succeed under load
+    /// without racing the production 1 s `PATTERN_LOOKUP_TIMEOUT`.
+    const PATTERN_TEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+    fn generous_service(db: &Db) -> Service {
+        super::service(db).with_pattern_lookup_timeout(PATTERN_TEST_TIMEOUT)
+    }
+
     fn refused(result: Result<Vec<Uuid>, ServiceError>) -> String {
         match result {
             Err(ServiceError::FilterRefused(why)) => why,
@@ -54861,7 +54869,7 @@ mod observable_pattern_tests {
     async fn a_pattern_matches_a_start_or_an_end() {
         let test_db = TestDb::new().await;
         let db = test_db.db();
-        let service = service(db);
+        let service = generous_service(db);
         let actor = admin(db).await;
         let p = fixtures(db).await;
         let everyone = sorted(vec![p.subdomain, p.lookalike, p.shouty, p.literal, p.plain]);
@@ -55124,7 +55132,7 @@ mod observable_pattern_tests {
     async fn a_pattern_matching_more_than_its_bound_is_refused_and_remembered() {
         let test_db = TestDb::new().await;
         let db = test_db.db();
-        let service = service(db);
+        let service = generous_service(db);
         let actor = admin(db).await;
         assert_eq!(MAX_PATTERN_OBSERVABLES, 500);
         let at_the_bound = many(db, 500, ".bound.example").await;
@@ -55195,7 +55203,7 @@ mod observable_pattern_tests {
         );
         assert_eq!(
             listing(
-                &super::service(db),
+                &generous_service(db),
                 &actor,
                 vec![patterned(false, &[("fqdn", "*.past.example")])]
             )
@@ -55236,7 +55244,7 @@ mod observable_pattern_tests {
     async fn the_bound_counts_observables_not_the_alerts_that_hold_them() {
         let test_db = TestDb::new().await;
         let db = test_db.db();
-        let service = service(db);
+        let service = generous_service(db);
         let actor = admin(db).await;
         // one value in 501 alerts is one observable, as ace3's observables table holds it once
         let mut roots = Vec::new();
@@ -55273,18 +55281,41 @@ mod observable_pattern_tests {
         let service = service(db);
         let actor = admin(db).await;
         let p = fixtures(db).await;
-        // another transaction holds the table, so the lookup waits past its second
+        // Wrap analysis.observables in a view that asserts the exact 1 s statement_timeout
+        // patterns::matched sets under force_custom_plan, then waits on an advisory lock held by
+        // another transaction so Postgres's real statement_timeout cancels the query with 57014.
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION analysis.block_pattern_lookup(val text) RETURNS boolean
+               LANGUAGE plpgsql VOLATILE AS $$
+               BEGIN
+                   IF current_setting('plan_cache_mode') = 'force_custom_plan' THEN
+                       IF current_setting('statement_timeout') <> '1s' THEN
+                           RAISE EXCEPTION 'expected statement_timeout = 1s, got %',
+                               current_setting('statement_timeout');
+                       END IF;
+                       PERFORM pg_advisory_lock_shared(1);
+                       PERFORM pg_advisory_unlock_shared(1);
+                   END IF;
+                   RETURN true;
+               END;
+               $$;
+               ALTER TABLE analysis.observables RENAME TO observables_base;
+               CREATE VIEW analysis.observables AS
+               SELECT * FROM analysis.observables_base WHERE analysis.block_pattern_lookup(value);"#,
+        )
+        .execute(db.pool())
+        .await
+        .expect("installs pattern timeout probe");
         let mut holder = db.begin().await.expect("begins");
-        sqlx::raw_sql("LOCK TABLE analysis.observables IN ACCESS EXCLUSIVE MODE")
+        sqlx::raw_sql("SELECT pg_advisory_xact_lock(1)")
             .execute(holder.conn())
             .await
             .expect("locks");
-        let started = Instant::now();
-        // the lock is held until the test lets go, so without the lookup's own timeout this would
-        // wait forever; a hang guard, far past that timeout's second
+        // hang guard: the advisory lock stays held until the test rolls back, so without
+        // Postgres's 1 s statement_timeout this would wait forever; 60 s covers heavy load.
         let why = refused(
             tokio::time::timeout(
-                Duration::from_secs(30),
+                Duration::from_secs(60),
                 listing(
                     &service,
                     &actor,
@@ -55294,20 +55325,30 @@ mod observable_pattern_tests {
             .await
             .expect("the lookup gives up"),
         );
-        let waited = started.elapsed();
         assert_eq!(
             why,
             "observable pattern fqdn:*.evil.com took too long to look up; make its text longer or pick a type"
         );
-        // it waited out its timeout before giving up
-        assert!(waited >= Duration::from_millis(900), "{waited:?}");
         holder.rollback().await.expect("lets go");
+        sqlx::raw_sql(
+            "DROP VIEW analysis.observables;
+             ALTER TABLE analysis.observables_base RENAME TO observables;
+             DROP FUNCTION analysis.block_pattern_lookup(text);",
+        )
+        .execute(db.pool())
+        .await
+        .expect("restores observables");
+        // Share the same refusal cache while giving non-refused lookups a generous timeout so a
+        // slow Postgres under load cannot turn them into false FilterRefused errors.
+        let generous = service
+            .clone()
+            .with_pattern_lookup_timeout(PATTERN_TEST_TIMEOUT);
         // remembered: the table is free now, so the lookup would answer at once if it ran, and a
         // refusal can only be the remembered one
         assert_eq!(
             refused(
                 listing(
-                    &service,
+                    &generous,
                     &actor,
                     vec![patterned(false, &[("fqdn", "*.evil.com")])]
                 )
@@ -55318,7 +55359,7 @@ mod observable_pattern_tests {
         // another pattern isn't, nor the same in another process
         assert_eq!(
             listing(
-                &service,
+                &generous,
                 &actor,
                 vec![patterned(false, &[("url", "https://evil.com/*")])]
             )
@@ -55328,7 +55369,7 @@ mod observable_pattern_tests {
         );
         assert_eq!(
             listing(
-                &super::service(db),
+                &generous_service(db),
                 &actor,
                 vec![patterned(false, &[("fqdn", "*.evil.com")])]
             )
@@ -55413,7 +55454,7 @@ mod observable_pattern_tests {
             .await
             .expect("connects");
         listing(
-            &service(&one),
+            &generous_service(&one),
             &actor,
             vec![patterned(false, &[("fqdn", "*.evil.com")])],
         )
@@ -55483,7 +55524,7 @@ mod observable_pattern_tests {
 
         let test_db = TestDb::new().await;
         let db = test_db.db();
-        let service = service(db);
+        let service = generous_service(db);
         let actor = admin(db).await;
         let p = fixtures(db).await;
         many(db, 501, ".past.example").await;
