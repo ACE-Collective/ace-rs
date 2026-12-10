@@ -453,6 +453,7 @@ pub(crate) async fn confirm_module(
                 Some(stats.active_entries),
                 Some(format_bytes(stats.active_bytes)),
             ),
+            Err(ServiceError::Unavailable(_)) => (None, None),
             Err(error) => return Failure::from_service(error, &parts).into_response(),
         },
         Ok(false) => (None, None),
@@ -482,18 +483,6 @@ pub(crate) async fn invalidate_module(
     if let Err(failure) = enter(&gui, &viewer.actor, &parts, "gui:cache_invalidate_module").await {
         return failure.into_response();
     }
-    if let Err(failure) = crate::session::require(
-        &gui,
-        &viewer.actor,
-        &CACHE_WRITE,
-        "gui:cache_invalidate_module",
-        "Invalidating cached analysis results needs cache:write.",
-        &parts,
-    )
-    .await
-    {
-        return failure.into_response();
-    }
     let Ok(Path(module)) = module else {
         return Failure::new(StatusCode::BAD_REQUEST, "Invalid module name.", &parts)
             .into_response();
@@ -508,6 +497,18 @@ pub(crate) async fn invalidate_module(
     }
     let form = pairs(&body);
     if one(&form, "confirm") != Some("yes") {
+        if let Err(failure) = crate::session::require(
+            &gui,
+            &viewer.actor,
+            &CACHE_WRITE,
+            "gui:cache_invalidate_module",
+            "Invalidating cached analysis results needs cache:write.",
+            &parts,
+        )
+        .await
+        {
+            return failure.into_response();
+        }
         return see_other(&format!("{PAGE}/modules/{module}/invalidate"), None);
     }
     match gui

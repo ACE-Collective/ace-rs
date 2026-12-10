@@ -13064,6 +13064,17 @@ async fn admin_cache_inspects_filters_pages_and_invalidates_with_permissions() {
             post(
                 refused_sess,
                 "/admin/cache/modules/rdap_analyzer/invalidate",
+                &[]
+            )
+            .await
+            .expect("answered")
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post(
+                refused_sess,
+                "/admin/cache/modules/rdap_analyzer/invalidate",
                 &[("confirm", "yes")]
             )
             .await
@@ -13228,6 +13239,96 @@ async fn admin_cache_inspects_filters_pages_and_invalidates_with_permissions() {
         "{after_mod}"
     );
     assert_eq!(stack.audit_count().await, audits_before + 2);
+}
+
+/// R2-2: when Postgres cancels a cache stats query (`ServiceError::Unavailable`), `/admin/cache`
+/// returns HTTP 503 with the timeout message (never 500 "internal error"), and
+/// `/admin/cache/modules/{module}/invalidate` still renders the count-less confirmation form so an
+/// operator can invalidate a bloated module.
+#[tokio::test]
+async fn admin_cache_maps_unavailable_to_503_and_confirm_module_degrades() {
+    async fn cancel_blocked_cache_query(pool: &sqlx::PgPool, lock_pid: i32) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let pid: Option<i32> = sqlx::query_scalar(
+                "SELECT pid FROM pg_stat_activity
+                 WHERE datname = current_database()
+                   AND pid <> pg_backend_pid()
+                   AND pid <> $1
+                   AND wait_event_type = 'Lock'
+                   AND query LIKE '%cache.results%'
+                 LIMIT 1",
+            )
+            .bind(lock_pid)
+            .fetch_optional(pool)
+            .await
+            .expect("query pg_stat_activity");
+            if let Some(pid) = pid {
+                let cancelled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
+                    .bind(pid)
+                    .fetch_one(pool)
+                    .await
+                    .expect("pg_cancel_backend");
+                assert!(cancelled, "pg_cancel_backend({pid}) returned false");
+                return;
+            }
+            // hang guard: the concurrent HTTP request hits the table lock immediately; this only
+            // stops a missing query from hanging the test
+            assert!(
+                std::time::Instant::now() < deadline,
+                "blocked cache.results query never appeared in pg_stat_activity"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    let stack = detection_stack().await;
+    let db = stack.test_db.db();
+    let operator = user(&stack, "cache-timeout-operator").await;
+    grant_to(&stack, &operator, "admin", "read").await;
+    grant_to(&stack, &operator, "cache", "read").await;
+    grant_to(&stack, &operator, "cache", "write").await;
+    let op = session_of(&stack, "cache-timeout-operator").await;
+    let get = |path: &str| stack.get(path).header("cookie", cookie(&op)).send();
+
+    let mut lock_tx = db.begin().await.expect("begin lock tx");
+    let lock_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(lock_tx.conn())
+        .await
+        .expect("lock pid");
+    sqlx::query("LOCK TABLE cache.results IN ACCESS EXCLUSIVE MODE")
+        .execute(lock_tx.conn())
+        .await
+        .expect("lock cache.results");
+
+    let (page_resp, ()) = tokio::join!(
+        get("/admin/cache"),
+        cancel_blocked_cache_query(db.pool(), lock_pid),
+    );
+    let page_resp = page_resp.expect("answered");
+    assert_eq!(page_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let page_body = page_resp.text().await.expect("body");
+    assert!(
+        page_body.contains("reading the analysis cache summary took longer than")
+            && !page_body.contains("internal error"),
+        "{page_body}"
+    );
+
+    let (confirm_resp, ()) = tokio::join!(
+        get("/admin/cache/modules/rdap_analyzer/invalidate"),
+        cancel_blocked_cache_query(db.pool(), lock_pid),
+    );
+    let confirm_resp = confirm_resp.expect("answered");
+    assert_eq!(confirm_resp.status(), StatusCode::OK);
+    let confirm_body = confirm_resp.text().await.expect("confirm body");
+    assert!(
+        confirm_body
+            .contains("This will expire every active cached entry for <code>rdap_analyzer</code>.")
+            && confirm_body.contains(r#"name="confirm" value="yes""#),
+        "{confirm_body}"
+    );
+
+    drop(lock_tx);
 }
 
 /// Issue #79: alert pages and result pages show an inline "Invalidate cache" control beside the

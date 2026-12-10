@@ -2261,18 +2261,6 @@ pub(crate) async fn invalidate_result_cache(
     Path((raw, result)): Path<(String, String)>,
     body: Bytes,
 ) -> Response {
-    if let Err(failure) = crate::session::require(
-        &gui,
-        &viewer.actor,
-        &CACHE_WRITE,
-        "gui:invalidate_result_cache",
-        "Invalidating cached analysis results needs cache:write.",
-        &parts,
-    )
-    .await
-    {
-        return failure.into_response();
-    }
     let id = match alert_id(&raw, &parts) {
         Ok(id) => id,
         Err(failure) => return failure.into_response(),
