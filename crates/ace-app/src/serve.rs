@@ -656,249 +656,468 @@ async fn serve_with(
     };
     let stopping_api = api.clone();
 
+    let mut supervisor = Supervisor::new();
+
     // a file's type step whose lease runs out on its last attempt ends as any other end of it does
-    let sqs_task = sqs_dispatcher
-        .map(|dispatcher| tokio::spawn(dispatcher.run(Duration::from_secs(5), stop.clone())));
-    let reaper = api.as_ref().map(|api| {
-        tokio::spawn(run_reaper(
-            db.clone(),
+    if let Some(dispatcher) = sqs_dispatcher {
+        supervisor.spawn_worker(
+            "SQS dispatcher",
+            FailurePolicy::Shutdown,
             Duration::from_secs(5),
-            stop.clone(),
-            Some(api.task_ended()),
-        ))
-    });
-    let recorder = mode.runs_core().then(|| {
-        tokio::spawn(ace_core::yara_qa::run_recorder(
-            ace_core::yara_qa::recorder_worker(db.clone()),
-            bucket.clone(),
+            dispatcher.run(Duration::from_secs(5), stop.clone()),
+        );
+    }
+    if let Some(api) = api.as_ref() {
+        supervisor.spawn_worker(
+            "reaper",
+            FailurePolicy::Shutdown,
             Duration::from_secs(5),
-            stop.clone(),
-        ))
-    });
-    let s3_files_watcher = s3_files_settings.map(|settings| {
-        tokio::spawn(crate::s3_config::watch_mirrored_files(
-            mirrored_files,
-            settings,
-            crate::s3_config::poll_interval(),
-            stop.clone(),
-        ))
-    });
-    let s3_signatures_watcher = s3_signatures.map(|(prefix, dest, state, settings)| {
-        tokio::spawn(crate::s3_config::watch_signatures_s3(
-            prefix,
-            dest,
-            state,
-            settings,
-            crate::s3_config::poll_interval(),
-            stop.clone(),
-        ))
-    });
+            run_reaper(
+                db.clone(),
+                Duration::from_secs(5),
+                stop.clone(),
+                Some(api.task_ended()),
+            ),
+        );
+    }
+    if mode.runs_core() {
+        supervisor.spawn_worker(
+            "QA recorder",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            ace_core::yara_qa::run_recorder(
+                ace_core::yara_qa::recorder_worker(db.clone()),
+                bucket.clone(),
+                Duration::from_secs(5),
+                stop.clone(),
+            ),
+        );
+    }
+    if let Some(settings) = s3_files_settings {
+        supervisor.spawn_worker(
+            "S3 config files watcher",
+            FailurePolicy::LogOnly,
+            Duration::from_secs(5),
+            crate::s3_config::watch_mirrored_files(
+                mirrored_files,
+                settings,
+                crate::s3_config::poll_interval(),
+                stop.clone(),
+            ),
+        );
+    }
+    if let Some((prefix, dest, state, settings)) = s3_signatures {
+        supervisor.spawn_worker(
+            "S3 signatures watcher",
+            FailurePolicy::LogOnly,
+            Duration::from_secs(5),
+            crate::s3_config::watch_signatures_s3(
+                prefix,
+                dest,
+                state,
+                settings,
+                crate::s3_config::poll_interval(),
+                stop.clone(),
+            ),
+        );
+    }
     // the observable modifier's rules file, read again when it changes, as ace3 watches it
-    let rules_watcher = rules_file.map(|rules| {
-        tokio::spawn(ace_core::hooks::watch_rules(
-            rules,
-            RULES_FILE_POLL,
-            stop.clone(),
-        ))
-    });
+    if let Some(rules) = rules_file {
+        supervisor.spawn_worker(
+            "rules file watcher",
+            FailurePolicy::LogOnly,
+            Duration::from_secs(5),
+            ace_core::hooks::watch_rules(rules, RULES_FILE_POLL, stop.clone()),
+        );
+    }
     // the modules' settings files, read again when they change, so the core's declarations and
     // cache periods follow what the pools now run (PLAN.md decision 65)
-    let settings_watcher = {
+    let settings_files = ace_sdk::overlay::settings_files(&overlay);
+    if !settings_files.is_empty() {
         let orchestrator = hooks_orchestrator.clone();
         let manifests = app.registry().manifests();
         let overlay = overlay.clone();
-        let files = ace_sdk::overlay::settings_files(&overlay);
         let stop = stop.clone();
-        tokio::spawn(async move {
-            crate::pools::on_settings_change(files, stop, &|files| match overlay
-                .components(&manifests)
-            {
-                Ok(components) => {
-                    orchestrator.replace_catalog(Catalog::of(components));
-                    tracing::info!(
+        supervisor.spawn_worker(
+            "settings files watcher",
+            FailurePolicy::LogOnly,
+            Duration::from_secs(5),
+            async move {
+                crate::pools::on_settings_change(settings_files, stop, &|files| match overlay
+                    .components(&manifests)
+                {
+                    Ok(components) => {
+                        orchestrator.replace_catalog(Catalog::of(components));
+                        tracing::info!(
+                            ?files,
+                            "a settings file changed; the core's catalog is made again with it"
+                        );
+                    }
+                    Err(e) => tracing::error!(
                         ?files,
-                        "a settings file changed; the core's catalog is made again with it"
-                    );
-                }
-                Err(e) => tracing::error!(
-                    ?files,
-                    "a settings file changed and the overlay's components don't load, so the \
-                         catalog running stays: {e}"
-                ),
-            })
-            .await
-        })
-    };
-    let hook_runner = mode.runs_core().then(|| {
-        tokio::spawn(ace_core::hooks::run_worker(
-            hooks_orchestrator,
-            ace_core::hooks::hooks_worker(db.clone()),
+                        error = &e as &dyn std::error::Error,
+                        "a settings file changed and the overlay's components don't load, so the \
+                         catalog running stays"
+                    ),
+                })
+                .await
+            },
+        );
+    }
+    if mode.runs_core() {
+        supervisor.spawn_worker(
+            "hooks worker",
+            FailurePolicy::Shutdown,
             Duration::from_secs(5),
-            stop.clone(),
-        ))
-    });
-    let router = mode.runs_core().then(|| {
-        tokio::spawn(ace_service::routing::run_worker(
-            routing_service,
+            ace_core::hooks::run_worker(
+                hooks_orchestrator,
+                ace_core::hooks::hooks_worker(db.clone()),
+                Duration::from_secs(5),
+                stop.clone(),
+            ),
+        );
+        supervisor.spawn_worker(
+            "routing worker",
+            FailurePolicy::Shutdown,
             Duration::from_secs(5),
-            stop.clone(),
-        ))
-    });
-    let indexer = (mode.runs_core() && indexing).then(|| {
-        tokio::spawn(ace_service::search::run_worker(
-            indexing_service,
+            ace_service::routing::run_worker(routing_service, Duration::from_secs(5), stop.clone()),
+        );
+    }
+    // an alert the indexer was embedding stays due: its claim lapses, and the next start takes it
+    if mode.runs_core() && indexing {
+        supervisor.spawn_worker(
+            "search indexer",
+            FailurePolicy::Shutdown,
             Duration::from_secs(5),
-            stop.clone(),
-        ))
-    });
-    let scheduler = scheduler.map(|scheduler| tokio::spawn(scheduler.run(stop.clone())));
-    let validators = validators.map(|workers| tokio::spawn(workers.run(stop.clone())));
-    let builder = signatures.map(|repo| {
+            ace_service::search::run_worker(indexing_service, Duration::from_secs(5), stop.clone()),
+        );
+    }
+    // the scheduler stops its running tasks and waits STOP_WAIT for their ends to be recorded
+    if let Some(scheduler) = scheduler {
+        supervisor.spawn_worker(
+            "scheduler",
+            FailurePolicy::Shutdown,
+            crate::scheduler::STOP_WAIT + Duration::from_secs(5),
+            scheduler.run(stop.clone()),
+        );
+    }
+    // a running validation's scan is killed and the validation goes back to the queue
+    if let Some(workers) = validators {
+        supervisor.spawn_worker(
+            "svs validation workers",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(10),
+            workers.run(stop.clone()),
+        );
+    }
+    if let Some(repo) = signatures {
         let every = std::env::var("ACE_RS_RULESET_POLL_SECONDS")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(60);
         tracing::info!(repo = %repo.repo.display(), every, "building rulesets");
-        tokio::spawn(run_builder(
-            db,
-            bucket,
-            repo,
-            yara_export,
-            Duration::from_secs(every),
-            stop.clone(),
-        ))
-    });
-    let server = match (api_listener, api) {
-        (Some(listener), Some(api)) => {
-            let stopping = stop.clone();
-            Some(tokio::spawn(ace_core::api::serve(
-                listener,
-                api,
-                async move {
-                    stopping.cancelled().await;
-                },
-            )))
-        }
-        _ => None,
-    };
-    let web_server = match (web_listener, web_router) {
-        (Some(listener), Some(router)) => {
-            let stopping = stop.clone();
-            Some(tokio::spawn(ace_api::serve(listener, router, async move {
-                stopping.cancelled().await;
-            })))
-        }
-        _ => None,
-    };
-
-    stop.cancelled().await;
-    if let Some(stopping_api) = stopping_api {
-        stopping_api.shut_down();
+        supervisor.spawn_worker(
+            "ruleset builder",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            run_builder(
+                db,
+                bucket,
+                repo,
+                yara_export,
+                Duration::from_secs(every),
+                stop.clone(),
+            ),
+        );
     }
     // a lease request may wait up to its limit for a task; shutdown waits no longer than this
-    if let Some(server) = server {
-        match tokio::time::timeout(SHUTDOWN_DEADLINE, server).await {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(e))) => tracing::error!("serving failed: {e:#}"),
-            Ok(Err(e)) => tracing::error!("the server's task failed: {e:#}"),
-            Err(_) => tracing::warn!("requests were still open at the shutdown deadline"),
+    if let (Some(listener), Some(api)) = (api_listener, api) {
+        let stopping = stop.clone();
+        supervisor.spawn_fallible(
+            "lease API server",
+            FailurePolicy::Shutdown,
+            SHUTDOWN_DEADLINE,
+            ace_core::api::serve(listener, api, async move {
+                stopping.cancelled().await;
+            }),
+        );
+    }
+    if let (Some(listener), Some(router)) = (web_listener, web_router) {
+        let stopping = stop.clone();
+        supervisor.spawn_fallible(
+            "web server",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            ace_api::serve(listener, router, async move {
+                stopping.cancelled().await;
+            }),
+        );
+    }
+
+    let code = supervisor
+        .run(stop, || {
+            if let Some(stopping_api) = stopping_api {
+                stopping_api.shut_down();
+            }
+        })
+        .await;
+    Ok(code)
+}
+
+/// How `Supervisor` handles a task that exits before `stop` is cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailurePolicy {
+    /// Log `ERROR`, cancel `stop`, drain remaining tasks, and return `ExitCode::FAILURE`.
+    Shutdown,
+    /// Log `ERROR` immediately and keep the remaining servers and workers running.
+    LogOnly,
+}
+
+struct TaskEntry {
+    name: &'static str,
+    policy: FailurePolicy,
+    shutdown_timeout: Duration,
+    abort: tokio::task::AbortHandle,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EarlyExit {
+    Continue,
+    Shutdown { failed: bool },
+}
+
+/// Supervises the HTTP servers and background workers spawned by `ace serve`.
+struct Supervisor {
+    tasks: tokio::task::JoinSet<std::io::Result<()>>,
+    entries: std::collections::HashMap<tokio::task::Id, TaskEntry>,
+}
+
+impl Supervisor {
+    fn new() -> Self {
+        Self {
+            tasks: tokio::task::JoinSet::new(),
+            entries: std::collections::HashMap::new(),
         }
     }
-    if let Some(web_server) = web_server {
-        match tokio::time::timeout(Duration::from_secs(5), web_server).await {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(e))) => tracing::error!("serving the JSON API failed: {e:#}"),
-            Ok(Err(e)) => tracing::error!("the JSON API's task failed: {e:#}"),
-            Err(_) => {
-                tracing::warn!("JSON API requests were still open 5 seconds after the deadline")
+
+    fn spawn_worker<F>(
+        &mut self,
+        name: &'static str,
+        policy: FailurePolicy,
+        shutdown_timeout: Duration,
+        fut: F,
+    ) where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.spawn_fallible(name, policy, shutdown_timeout, async move {
+            fut.await;
+            Ok(())
+        });
+    }
+
+    fn spawn_fallible<F>(
+        &mut self,
+        name: &'static str,
+        policy: FailurePolicy,
+        shutdown_timeout: Duration,
+        fut: F,
+    ) where
+        F: std::future::Future<Output = std::io::Result<()>> + Send + 'static,
+    {
+        let abort = self.tasks.spawn(fut);
+        self.entries.insert(
+            abort.id(),
+            TaskEntry {
+                name,
+                policy,
+                shutdown_timeout,
+                abort,
+            },
+        );
+    }
+
+    /// Runs until `stop` is cancelled or a `FailurePolicy::Shutdown` task exits early, runs
+    /// `on_shutdown`, then drains all remaining tasks within their per-task shutdown timeouts.
+    ///
+    /// Returns `ExitCode::FAILURE` if any `FailurePolicy::Shutdown` task exited unexpectedly
+    /// before shutdown or failed during shutdown; otherwise `ExitCode::SUCCESS`.
+    async fn run(mut self, stop: CancellationToken, on_shutdown: impl FnOnce()) -> ExitCode {
+        let mut failed = false;
+        // Bounded by `stop.cancelled()` (SIGTERM/SIGINT or a fatal task exit).
+        loop {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => break,
+                Some(res) = self.tasks.join_next_with_id(), if !self.entries.is_empty() => {
+                    match self.handle_early_exit(res, &stop) {
+                        EarlyExit::Continue => {}
+                        EarlyExit::Shutdown { failed: task_failed } => {
+                            failed |= task_failed;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        stop.cancel();
+        on_shutdown();
+        failed |= self.drain().await;
+        if failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        }
+    }
+
+    fn handle_early_exit(
+        &mut self,
+        result: Result<(tokio::task::Id, std::io::Result<()>), tokio::task::JoinError>,
+        stop: &CancellationToken,
+    ) -> EarlyExit {
+        let (id, outcome) = match result {
+            Ok((id, res)) => (id, Ok(res)),
+            Err(e) => (e.id(), Err(e)),
+        };
+        let Some(entry) = self.entries.remove(&id) else {
+            return EarlyExit::Continue;
+        };
+        if stop.is_cancelled() {
+            let errored = log_shutdown_exit(&entry, outcome);
+            return EarlyExit::Shutdown {
+                failed: errored && entry.policy == FailurePolicy::Shutdown,
+            };
+        }
+        match entry.policy {
+            FailurePolicy::Shutdown => {
+                match outcome {
+                    Ok(Ok(())) => tracing::error!(
+                        worker = entry.name,
+                        "critical task exited unexpectedly; shutting down"
+                    ),
+                    Ok(Err(e)) => tracing::error!(
+                        worker = entry.name,
+                        error = &e as &dyn std::error::Error,
+                        "critical task failed; shutting down"
+                    ),
+                    Err(e) => tracing::error!(
+                        worker = entry.name,
+                        error = &e as &dyn std::error::Error,
+                        "critical task failed; shutting down"
+                    ),
+                }
+                stop.cancel();
+                EarlyExit::Shutdown { failed: true }
+            }
+            FailurePolicy::LogOnly => {
+                match outcome {
+                    Ok(Ok(())) => tracing::error!(
+                        worker = entry.name,
+                        "background watcher exited unexpectedly; continuing degraded"
+                    ),
+                    Ok(Err(e)) => tracing::error!(
+                        worker = entry.name,
+                        error = &e as &dyn std::error::Error,
+                        "background watcher failed; continuing degraded"
+                    ),
+                    Err(e) => tracing::error!(
+                        worker = entry.name,
+                        error = &e as &dyn std::error::Error,
+                        "background watcher failed; continuing degraded"
+                    ),
+                }
+                EarlyExit::Continue
             }
         }
     }
-    join_workers([
-        ("SQS dispatcher", Duration::from_secs(5), sqs_task),
-        ("reaper", Duration::from_secs(5), reaper),
-        ("QA recorder", Duration::from_secs(5), recorder),
-        (
-            "S3 config files watcher",
-            Duration::from_secs(5),
-            s3_files_watcher,
-        ),
-        (
-            "S3 signatures watcher",
-            Duration::from_secs(5),
-            s3_signatures_watcher,
-        ),
-        ("rules file watcher", Duration::from_secs(5), rules_watcher),
-        (
-            "settings files watcher",
-            Duration::from_secs(5),
-            Some(settings_watcher),
-        ),
-        ("hooks worker", Duration::from_secs(5), hook_runner),
-        ("routing worker", Duration::from_secs(5), router),
-        // an alert the indexer was embedding stays due: its claim lapses, and the next start takes it
-        ("search indexer", Duration::from_secs(5), indexer),
-        // the scheduler stops its running tasks and waits STOP_WAIT for their ends to be recorded
-        (
-            "scheduler",
-            crate::scheduler::STOP_WAIT + Duration::from_secs(5),
-            scheduler,
-        ),
-        // a running validation's scan is killed and the validation goes back to the queue
-        (
-            "svs validation workers",
-            Duration::from_secs(10),
-            validators,
-        ),
-        ("ruleset builder", Duration::from_secs(5), builder),
-    ])
-    .await;
-    Ok(ExitCode::SUCCESS)
-}
+    /// Drains every remaining supervised task concurrently, each bounded by its own shutdown
+    /// timeout.
+    ///
+    /// Every task shares the same `CancellationToken` and begins stopping at once, so polling them
+    /// concurrently bounds shutdown at `max(timeouts)` (25 s in core/all mode, 15 s for the
+    /// background workers alone, 5 s in web mode) instead of `sum(timeouts)`.
+    async fn drain(&mut self) -> bool {
+        let mut failed = false;
+        let started = tokio::time::Instant::now();
+        let mut deadlines: std::collections::HashMap<tokio::task::Id, tokio::time::Instant> = self
+            .entries
+            .iter()
+            .map(|(&id, entry)| (id, started + entry.shutdown_timeout))
+            .collect();
 
-/// Joins every background worker handle concurrently, each bounded by its own `timeout`.
-///
-/// Every worker shares the same `CancellationToken` and already begins stopping at once, so
-/// polling them concurrently bounds the worker shutdown phase at `max(timeouts)` (15 s) instead of
-/// `sum(timeouts)` (80 s).
-async fn join_workers(
-    workers: impl IntoIterator<Item = (&'static str, Duration, Option<tokio::task::JoinHandle<()>>)>,
-) {
-    let mut pending: Vec<_> = workers
-        .into_iter()
-        .filter_map(|(name, timeout, handle)| {
-            handle.map(|handle| Box::pin(join_worker(name, timeout, handle)))
-        })
-        .collect();
-    // Each inner future is bounded by `join_worker`'s `tokio::time::timeout`.
-    std::future::poll_fn(|cx| {
-        pending.retain_mut(|fut| std::future::Future::poll(fut.as_mut(), cx).is_pending());
-        if pending.is_empty() {
-            std::task::Poll::Ready(())
-        } else {
-            std::task::Poll::Pending
+        while !self.entries.is_empty() {
+            let next_deadline = deadlines
+                .values()
+                .copied()
+                .min()
+                .expect("entries and deadlines are kept in sync");
+
+            tokio::select! {
+                biased;
+                res = self.tasks.join_next_with_id() => {
+                    let Some(res) = res else {
+                        break;
+                    };
+                    let (id, outcome) = match res {
+                        Ok((id, res)) => (id, Ok(res)),
+                        Err(e) => (e.id(), Err(e)),
+                    };
+                    deadlines.remove(&id);
+                    if let Some(entry) = self.entries.remove(&id)
+                        && log_shutdown_exit(&entry, outcome)
+                        && entry.policy == FailurePolicy::Shutdown
+                    {
+                        failed = true;
+                    }
+                }
+                () = tokio::time::sleep_until(next_deadline) => {
+                    let cutoff = tokio::time::Instant::now().max(next_deadline);
+                    let expired: Vec<tokio::task::Id> = deadlines
+                        .iter()
+                        .filter_map(|(&id, &deadline)| (deadline <= cutoff).then_some(id))
+                        .collect();
+                    for id in expired {
+                        deadlines.remove(&id);
+                        if let Some(entry) = self.entries.remove(&id) {
+                            tracing::warn!(
+                                worker = entry.name,
+                                timeout = ?entry.shutdown_timeout,
+                                "worker task didn't stop within {:?}",
+                                entry.shutdown_timeout
+                            );
+                            entry.abort.abort();
+                        }
+                    }
+                }
+            }
         }
-    })
-    .await;
+        failed
+    }
 }
 
-/// Waits up to `timeout` for a background worker task to finish during shutdown.
-///
-/// Logs an `ERROR` record if the task panicked or was aborted, and a `WARN` record if it did not
-/// stop before `timeout`.
-async fn join_worker(name: &str, timeout: Duration, handle: tokio::task::JoinHandle<()>) {
-    match tokio::time::timeout(timeout, handle).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => tracing::error!(
-            worker = name,
-            error = &e as &dyn std::error::Error,
-            "worker task failed during shutdown"
-        ),
-        Err(_) => tracing::warn!(
-            worker = name,
-            timeout = ?timeout,
-            "worker task didn't stop within {timeout:?}"
-        ),
+/// Logs an `ERROR` record if a task ended with an error, panic, or abort during shutdown.
+/// Returns `true` when an error was logged.
+fn log_shutdown_exit(
+    entry: &TaskEntry,
+    outcome: Result<std::io::Result<()>, tokio::task::JoinError>,
+) -> bool {
+    match outcome {
+        Ok(Ok(())) => false,
+        Ok(Err(e)) => {
+            tracing::error!(
+                worker = entry.name,
+                error = &e as &dyn std::error::Error,
+                "worker task failed during shutdown"
+            );
+            true
+        }
+        Err(e) => {
+            tracing::error!(
+                worker = entry.name,
+                error = &e as &dyn std::error::Error,
+                "worker task failed during shutdown"
+            );
+            true
+        }
     }
 }
 
@@ -967,6 +1186,7 @@ mod tests {
     #[tokio::test]
     async fn serve_mode_core_serves_only_internal_api_and_workers() {
         ace_results::install_types(&[]).expect("types");
+        let captured = ace_testkit::LogCapture::this_thread();
         let test_db = ace_core::testing::TestDb::new().await;
         let db = test_db.db().clone();
         let (bucket, _cache) = test_bucket(&db).await;
@@ -1028,6 +1248,11 @@ mod tests {
             .expect("core task did not panic")
             .expect("core returned Ok");
         assert_eq!(code, ExitCode::SUCCESS);
+        let logs = captured.text();
+        assert!(
+            !logs.contains("settings files watcher"),
+            "empty settings_files must not spawn or log errors for settings files watcher:\n{logs}"
+        );
     }
 
     /// PLAN.md 8.5 / 0007 *Fargate*: `ServeMode::Web` serves only the public JSON API and GUI,
@@ -1035,6 +1260,7 @@ mod tests {
     #[tokio::test]
     async fn serve_mode_web_serves_only_json_api_and_gui_without_lease_api() {
         ace_results::install_types(&[]).expect("types");
+        let captured = ace_testkit::LogCapture::this_thread();
         let test_db = ace_core::testing::TestDb::new().await;
         let db = test_db.db().clone();
         let (bucket, _cache) = test_bucket(&db).await;
@@ -1108,6 +1334,11 @@ mod tests {
             .expect("web task did not panic")
             .expect("web returned Ok");
         assert_eq!(code, ExitCode::SUCCESS);
+        let logs = captured.text();
+        assert!(
+            !logs.contains("settings files watcher"),
+            "empty settings_files must not spawn or log errors for settings files watcher:\n{logs}"
+        );
     }
 
     /// Issue #107: cancelling `stop` closes open `/alerts/{id}/live` SSE streams with EOF so
@@ -1274,7 +1505,7 @@ mod tests {
             root.id
         );
         assert!(
-            !logs.contains("JSON API requests were still open 5 seconds after the deadline"),
+            !logs.contains("didn't stop within"),
             "web_server stalled on shutdown:\n{logs}"
         );
     }
@@ -1291,44 +1522,378 @@ mod tests {
         assert!(scheduler_enabled_opt(Some("maybe")).is_err());
     }
 
-    #[tokio::test]
-    async fn join_worker_logs_nothing_when_worker_stops_cleanly() {
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_shuts_down_and_returns_failure_when_critical_worker_panics() {
         let captured = ace_testkit::LogCapture::this_thread();
-        let handle = tokio::spawn(async {});
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let peer_stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let peer_flag = peer_stopped.clone();
+        let peer_stop = stop.clone();
 
-        join_worker("reaper", Duration::from_secs(5), handle).await;
+        supervisor.spawn_worker(
+            "reaper",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async {
+                panic!("reaper exploded");
+            },
+        );
+        supervisor.spawn_worker(
+            "hooks worker",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async move {
+                peer_stop.cancelled().await;
+                peer_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            },
+        );
 
+        let shutdown_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let shutdown_flag = shutdown_called.clone();
+        let code = tokio::time::timeout(
+            Duration::from_secs(5),
+            supervisor.run(stop.clone(), move || {
+                shutdown_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }),
+        )
+        .await
+        .expect("supervisor must shut down immediately on critical panic");
+
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(stop.is_cancelled(), "stop token must be cancelled");
+        assert!(
+            shutdown_called.load(std::sync::atomic::Ordering::SeqCst),
+            "on_shutdown callback must run"
+        );
+        assert!(
+            peer_stopped.load(std::sync::atomic::Ordering::SeqCst),
+            "peer workers must be drained"
+        );
+        let logs = captured.text();
+        assert!(
+            logs.contains("ERROR")
+                && logs.contains("worker=\"reaper\"")
+                && logs.contains("reaper exploded"),
+            "expected ERROR naming worker and panic reason, got:\n{logs}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_shuts_down_and_returns_failure_when_critical_worker_exits_early() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let peer_stop = stop.clone();
+
+        supervisor.spawn_worker(
+            "SQS dispatcher",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async {},
+        );
+        supervisor.spawn_worker(
+            "reaper",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async move {
+                peer_stop.cancelled().await;
+            },
+        );
+
+        let code =
+            tokio::time::timeout(Duration::from_secs(5), supervisor.run(stop.clone(), || {}))
+                .await
+                .expect("supervisor must shut down when critical worker exits early");
+
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(stop.is_cancelled());
+        let logs = captured.text();
+        assert!(
+            logs.contains("ERROR") && logs.contains("worker=\"SQS dispatcher\""),
+            "expected ERROR naming worker, got:\n{logs}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_shuts_down_and_returns_failure_when_server_returns_io_error() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let peer_stop = stop.clone();
+
+        supervisor.spawn_fallible(
+            "web server",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "listener closed",
+                ))
+            },
+        );
+        supervisor.spawn_worker(
+            "reaper",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async move {
+                peer_stop.cancelled().await;
+            },
+        );
+
+        let code =
+            tokio::time::timeout(Duration::from_secs(5), supervisor.run(stop.clone(), || {}))
+                .await
+                .expect("supervisor must shut down when server returns error");
+
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(stop.is_cancelled());
+        let logs = captured.text();
+        assert!(
+            logs.contains("ERROR")
+                && logs.contains("worker=\"web server\"")
+                && logs.contains("listener closed"),
+            "expected ERROR naming server and io error, got:\n{logs}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_shuts_down_and_returns_failure_when_server_exits_early() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let peer_stop = stop.clone();
+
+        supervisor.spawn_fallible(
+            "lease API server",
+            FailurePolicy::Shutdown,
+            SHUTDOWN_DEADLINE,
+            async { Ok(()) },
+        );
+        supervisor.spawn_worker(
+            "reaper",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async move {
+                peer_stop.cancelled().await;
+            },
+        );
+
+        let code =
+            tokio::time::timeout(Duration::from_secs(5), supervisor.run(stop.clone(), || {}))
+                .await
+                .expect("supervisor must shut down when server exits early");
+
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(stop.is_cancelled());
+        let logs = captured.text();
+        assert!(
+            logs.contains("ERROR") && logs.contains("worker=\"lease API server\""),
+            "expected ERROR naming server, got:\n{logs}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_logs_error_and_keeps_serving_when_non_critical_watcher_panics() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let server_stop = stop.clone();
+        let watcher_started = std::sync::Arc::new(tokio::sync::Notify::new());
+        let notify_watcher = watcher_started.clone();
+
+        supervisor.spawn_worker(
+            "S3 config files watcher",
+            FailurePolicy::LogOnly,
+            Duration::from_secs(5),
+            async move {
+                notify_watcher.notify_one();
+                panic!("s3 watcher boom");
+            },
+        );
+        supervisor.spawn_fallible(
+            "web server",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async move {
+                server_stop.cancelled().await;
+                Ok(())
+            },
+        );
+
+        let run_stop = stop.clone();
+        let mut run = tokio::spawn(supervisor.run(run_stop, || {}));
+
+        watcher_started.notified().await;
+        // Let the supervisor observe the watcher's panic without cancelling `stop`.
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+
+        assert!(
+            !stop.is_cancelled(),
+            "non-critical watcher panic must not cancel stop"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), &mut run)
+                .await
+                .is_err(),
+            "supervisor must keep serving after non-critical watcher panic"
+        );
+        let logs_while_running = captured.text();
+        assert!(
+            logs_while_running.contains("ERROR")
+                && logs_while_running.contains("worker=\"S3 config files watcher\"")
+                && logs_while_running.contains("s3 watcher boom"),
+            "expected immediate ERROR log while still running, got:\n{logs_while_running}"
+        );
+
+        captured.clear();
+        stop.cancel();
+        let code = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("supervisor stopped cleanly")
+            .expect("supervisor task did not panic");
+        assert_eq!(code, ExitCode::SUCCESS);
+        let shutdown_logs = captured.text();
+        assert!(
+            shutdown_logs.is_empty(),
+            "already-logged watcher must not re-log on shutdown, got:\n{shutdown_logs}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_logs_error_and_keeps_serving_when_non_critical_watcher_exits_early() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let server_stop = stop.clone();
+
+        supervisor.spawn_worker(
+            "S3 signatures watcher",
+            FailurePolicy::LogOnly,
+            Duration::from_secs(5),
+            async {},
+        );
+        supervisor.spawn_fallible(
+            "lease API server",
+            FailurePolicy::Shutdown,
+            SHUTDOWN_DEADLINE,
+            async move {
+                server_stop.cancelled().await;
+                Ok(())
+            },
+        );
+
+        let run_stop = stop.clone();
+        let mut run = tokio::spawn(supervisor.run(run_stop, || {}));
+
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), &mut run)
+                .await
+                .is_err(),
+            "supervisor must keep serving after non-critical watcher exits cleanly"
+        );
+        assert!(!stop.is_cancelled());
+        let logs_while_running = captured.text();
+        assert!(
+            logs_while_running.contains("ERROR")
+                && logs_while_running.contains("worker=\"S3 signatures watcher\""),
+            "expected immediate ERROR log while still running, got:\n{logs_while_running}"
+        );
+
+        stop.cancel();
+        let code = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("supervisor stopped cleanly")
+            .expect("supervisor task did not panic");
+        assert_eq!(code, ExitCode::SUCCESS);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_logs_nothing_when_all_tasks_stop_cleanly() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let worker_stop = stop.clone();
+
+        supervisor.spawn_worker(
+            "reaper",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async move {
+                worker_stop.cancelled().await;
+            },
+        );
+
+        stop.cancel();
+        let code = supervisor.run(stop, || {}).await;
+
+        assert_eq!(code, ExitCode::SUCCESS);
         let logs = captured.text();
         assert!(logs.is_empty(), "expected no logs, got:\n{logs}");
     }
 
-    #[tokio::test]
-    async fn join_worker_logs_error_when_worker_panics() {
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_logs_error_when_worker_panics_during_shutdown() {
         let captured = ace_testkit::LogCapture::this_thread();
-        let handle = tokio::spawn(async {
-            panic!("worker exploded");
-        });
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let worker_stop = stop.clone();
 
-        join_worker("reaper", Duration::from_secs(5), handle).await;
+        supervisor.spawn_worker(
+            "reaper",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async move {
+                worker_stop.cancelled().await;
+                panic!("worker exploded on shutdown");
+            },
+        );
 
+        stop.cancel();
+        let code = supervisor.run(stop, || {}).await;
+
+        assert_eq!(code, ExitCode::FAILURE);
         let logs = captured.text();
         assert!(
             logs.contains("ERROR")
                 && !logs.contains("WARN")
                 && logs.contains("worker=\"reaper\"")
-                && logs.contains("worker exploded"),
+                && logs.contains("worker exploded on shutdown"),
             "expected ERROR record naming worker and panic reason, got:\n{logs}"
         );
     }
 
-    #[tokio::test]
-    async fn join_worker_logs_error_when_worker_is_aborted() {
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_logs_error_when_worker_is_aborted_during_shutdown() {
         let captured = ace_testkit::LogCapture::this_thread();
-        let handle = tokio::spawn(std::future::pending::<()>());
-        handle.abort();
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let worker_stop = stop.clone();
 
-        join_worker("routing worker", Duration::from_secs(5), handle).await;
+        supervisor.spawn_worker(
+            "routing worker",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async move {
+                worker_stop.cancelled().await;
+                std::future::pending::<()>().await;
+            },
+        );
+        let abort = supervisor
+            .entries
+            .values()
+            .next()
+            .expect("entry")
+            .abort
+            .clone();
 
+        stop.cancel();
+        abort.abort();
+        let code = supervisor.run(stop, || {}).await;
+
+        assert_eq!(code, ExitCode::FAILURE);
         let logs = captured.text();
         assert!(
             logs.contains("ERROR")
@@ -1340,133 +1905,343 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn join_worker_warns_when_worker_exceeds_timeout() {
+    async fn supervisor_returns_failure_when_server_returns_io_error_during_shutdown() {
         let captured = ace_testkit::LogCapture::this_thread();
-        let handle = tokio::spawn(std::future::pending::<()>());
-        let abort = handle.abort_handle();
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let server_stop = stop.clone();
 
-        join_worker("scheduler", Duration::from_secs(15), handle).await;
-        abort.abort();
+        supervisor.spawn_fallible(
+            "web server",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async move {
+                server_stop.cancelled().await;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "shutdown socket error",
+                ))
+            },
+        );
 
+        stop.cancel();
+        let code = supervisor.run(stop, || {}).await;
+
+        assert_eq!(code, ExitCode::FAILURE);
         let logs = captured.text();
         assert!(
-            logs.contains("WARN")
-                && !logs.contains("ERROR")
-                && logs.contains("worker=\"scheduler\"")
-                && logs.contains("15s"),
-            "expected WARN record naming worker and timeout, got:\n{logs}"
+            logs.contains("ERROR")
+                && !logs.contains("WARN")
+                && logs.contains("worker=\"web server\"")
+                && logs.contains("shutdown socket error"),
+            "expected ERROR record naming server and error, got:\n{logs}"
         );
     }
 
     #[tokio::test(start_paused = true)]
-    async fn join_workers_waits_concurrently_up_to_longest_timeout() {
+    async fn supervisor_logs_error_and_returns_success_when_non_critical_watcher_panics_during_shutdown()
+     {
         let captured = ace_testkit::LogCapture::this_thread();
-        let specs = [
-            ("SQS dispatcher", Duration::from_secs(5)),
-            ("reaper", Duration::from_secs(5)),
-            ("QA recorder", Duration::from_secs(5)),
-            ("S3 config files watcher", Duration::from_secs(5)),
-            ("S3 signatures watcher", Duration::from_secs(5)),
-            ("rules file watcher", Duration::from_secs(5)),
-            ("settings files watcher", Duration::from_secs(5)),
-            ("hooks worker", Duration::from_secs(5)),
-            ("routing worker", Duration::from_secs(5)),
-            ("search indexer", Duration::from_secs(5)),
-            (
-                "scheduler",
-                crate::scheduler::STOP_WAIT + Duration::from_secs(5),
-            ),
-            ("svs validation workers", Duration::from_secs(10)),
-            ("ruleset builder", Duration::from_secs(5)),
-        ];
-        let mut aborts = Vec::with_capacity(specs.len());
-        let workers: Vec<_> = specs
-            .iter()
-            .map(|&(name, timeout)| {
-                let handle = tokio::spawn(std::future::pending::<()>());
-                aborts.push(handle.abort_handle());
-                (name, timeout, Some(handle))
-            })
-            .collect();
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let watcher_stop = stop.clone();
 
-        let started = tokio::time::Instant::now();
-        let longest = crate::scheduler::STOP_WAIT + Duration::from_secs(5);
-        // Under paused Tokio time, sequential joins sum to 80s while concurrent joins finish at
-        // max(timeouts) (15s).
-        let completed =
-            tokio::time::timeout(longest + Duration::from_secs(1), join_workers(workers)).await;
-        for abort in aborts {
-            abort.abort();
-        }
+        supervisor.spawn_worker(
+            "rules file watcher",
+            FailurePolicy::LogOnly,
+            Duration::from_secs(5),
+            async move {
+                watcher_stop.cancelled().await;
+                panic!("watcher exploded on shutdown");
+            },
+        );
+
+        stop.cancel();
+        let code = supervisor.run(stop, || {}).await;
+
+        assert_eq!(code, ExitCode::SUCCESS);
+        let logs = captured.text();
         assert!(
-            completed.is_ok(),
-            "join_workers exceeded max worker timeout ({longest:?}) under paused time: took {:?}",
-            started.elapsed()
+            logs.contains("ERROR")
+                && !logs.contains("WARN")
+                && logs.contains("worker=\"rules file watcher\"")
+                && logs.contains("watcher exploded on shutdown"),
+            "expected ERROR record naming watcher and panic reason, got:\n{logs}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_warns_on_shutdown_timeout_and_still_drains_longer_timeout_task() {
+        struct DropFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let captured = ace_testkit::LogCapture::this_thread();
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let stuck_dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stuck_dropped_flag = stuck_dropped.clone();
+        let slow_finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let slow_flag = slow_finished.clone();
+        let slow_stop = stop.clone();
+        let release_scheduler = std::sync::Arc::new(tokio::sync::Notify::new());
+        let wait_release = release_scheduler.clone();
+
+        supervisor.spawn_worker(
+            "stuck worker",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async move {
+                let _guard = DropFlag(stuck_dropped_flag);
+                std::future::pending::<()>().await;
+            },
+        );
+        supervisor.spawn_worker(
+            "scheduler",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(15),
+            async move {
+                slow_stop.cancelled().await;
+                wait_release.notified().await;
+                slow_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            },
+        );
+
+        let shutdown_entered = std::sync::Arc::new(tokio::sync::Notify::new());
+        let notify_shutdown = shutdown_entered.clone();
+        let run_stop = stop.clone();
+        let run = tokio::spawn(supervisor.run(run_stop, move || {
+            notify_shutdown.notify_one();
+        }));
+
+        stop.cancel();
+        shutdown_entered.notified().await;
+        // Let `drain()` register its `sleep_until(started + 5s)` timer before advancing paused time.
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+
+        assert!(
+            stuck_dropped.load(std::sync::atomic::Ordering::SeqCst),
+            "timed-out worker must be aborted and dropped once its 5s timeout elapses"
         );
         assert!(
+            !slow_finished.load(std::sync::atomic::Ordering::SeqCst),
+            "scheduler must still be draining after stuck worker's 5s timeout"
+        );
+        let mid_logs = captured.text();
+        assert!(
+            mid_logs.contains("WARN")
+                && !mid_logs.contains("ERROR")
+                && mid_logs.contains("worker=\"stuck worker\"")
+                && mid_logs.contains("5s"),
+            "expected WARN for timed-out worker at 5s and no ERROR, got:\n{mid_logs}"
+        );
+
+        release_scheduler.notify_one();
+        let code = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("supervisor finished once scheduler drained")
+            .expect("supervisor task did not panic");
+
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(
+            slow_finished.load(std::sync::atomic::Ordering::SeqCst),
+            "task with longer shutdown timeout must finish cleanly after shorter task times out"
+        );
+        let logs = captured.text();
+        assert!(
+            !logs.contains("ERROR"),
+            "aborting timed-out worker must not emit ERROR:\n{logs}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_drains_all_workers_concurrently_up_to_longest_timeout() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let specs = [
+            (
+                "SQS dispatcher",
+                FailurePolicy::Shutdown,
+                Duration::from_secs(5),
+            ),
+            ("reaper", FailurePolicy::Shutdown, Duration::from_secs(5)),
+            (
+                "QA recorder",
+                FailurePolicy::Shutdown,
+                Duration::from_secs(5),
+            ),
+            (
+                "S3 config files watcher",
+                FailurePolicy::LogOnly,
+                Duration::from_secs(5),
+            ),
+            (
+                "S3 signatures watcher",
+                FailurePolicy::LogOnly,
+                Duration::from_secs(5),
+            ),
+            (
+                "rules file watcher",
+                FailurePolicy::LogOnly,
+                Duration::from_secs(5),
+            ),
+            (
+                "settings files watcher",
+                FailurePolicy::LogOnly,
+                Duration::from_secs(5),
+            ),
+            (
+                "hooks worker",
+                FailurePolicy::Shutdown,
+                Duration::from_secs(5),
+            ),
+            (
+                "routing worker",
+                FailurePolicy::Shutdown,
+                Duration::from_secs(5),
+            ),
+            (
+                "search indexer",
+                FailurePolicy::Shutdown,
+                Duration::from_secs(5),
+            ),
+            (
+                "scheduler",
+                FailurePolicy::Shutdown,
+                crate::scheduler::STOP_WAIT + Duration::from_secs(5),
+            ),
+            (
+                "svs validation workers",
+                FailurePolicy::Shutdown,
+                Duration::from_secs(10),
+            ),
+            (
+                "ruleset builder",
+                FailurePolicy::Shutdown,
+                Duration::from_secs(5),
+            ),
+        ];
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        for &(name, policy, timeout) in &specs {
+            supervisor.spawn_worker(name, policy, timeout, std::future::pending::<()>());
+        }
+
+        stop.cancel();
+        let started = tokio::time::Instant::now();
+        let longest = crate::scheduler::STOP_WAIT + Duration::from_secs(5);
+        // Under paused Tokio time, sequential joins sum to 80s while concurrent drain finishes at
+        // max(timeouts) (15s).
+        let completed = tokio::time::timeout(
+            longest + Duration::from_secs(1),
+            supervisor.run(stop, || {}),
+        )
+        .await;
+        let code = completed.unwrap_or_else(|_| {
+            panic!(
+                "Supervisor::drain exceeded max worker timeout ({longest:?}) under paused time: took {:?}",
+                started.elapsed()
+            )
+        });
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(
             started.elapsed() >= longest,
-            "join_workers returned before the longest timeout ({longest:?}): took {:?}",
+            "Supervisor::drain returned before the longest timeout ({longest:?}): took {:?}",
             started.elapsed()
         );
 
         let logs = captured.text();
         assert!(!logs.contains("ERROR"), "unexpected ERROR logs:\n{logs}");
-        for &(name, _) in &specs {
+        for &(name, _, _) in &specs {
             assert!(
-                logs.contains(&format!("worker=\"{name}\"")),
+                logs.lines()
+                    .any(|line| line.contains("WARN")
+                        && line.contains(&format!("worker=\"{name}\""))),
                 "expected WARN log for worker {name:?} in:\n{logs}"
             );
         }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn join_workers_logs_errors_and_warnings_across_mixed_worker_outcomes() {
+    async fn supervisor_drain_logs_errors_and_warnings_across_mixed_worker_outcomes() {
         let captured = ace_testkit::LogCapture::this_thread();
-        let clean = tokio::spawn(async {});
-        let panicked = tokio::spawn(async {
-            panic!("worker exploded");
-        });
-        let aborted = tokio::spawn(std::future::pending::<()>());
-        aborted.abort();
-        let hung_short = tokio::spawn(std::future::pending::<()>());
-        let hung_long = tokio::spawn(std::future::pending::<()>());
-        let abort_short = hung_short.abort_handle();
-        let abort_long = hung_long.abort_handle();
+        let stop = CancellationToken::new();
+        let mut supervisor = Supervisor::new();
+        let clean_stop = stop.clone();
+        let panic_stop = stop.clone();
 
-        let started = tokio::time::Instant::now();
+        supervisor.spawn_worker(
+            "QA recorder",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async move {
+                clean_stop.cancelled().await;
+            },
+        );
+        supervisor.spawn_worker(
+            "reaper",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async move {
+                panic_stop.cancelled().await;
+                panic!("worker exploded");
+            },
+        );
+        supervisor.spawn_worker(
+            "routing worker",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            std::future::pending::<()>(),
+        );
+        let abort_router = supervisor
+            .entries
+            .values()
+            .find(|entry| entry.name == "routing worker")
+            .expect("routing worker entry")
+            .abort
+            .clone();
         let longest = Duration::from_secs(15);
+        supervisor.spawn_worker(
+            "svs validation workers",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(10),
+            std::future::pending::<()>(),
+        );
+        supervisor.spawn_worker(
+            "scheduler",
+            FailurePolicy::Shutdown,
+            longest,
+            std::future::pending::<()>(),
+        );
+
+        stop.cancel();
+        abort_router.abort();
+        let started = tokio::time::Instant::now();
         let completed = tokio::time::timeout(
             longest + Duration::from_secs(1),
-            join_workers([
-                ("absent worker", Duration::from_secs(5), None),
-                ("QA recorder", Duration::from_secs(5), Some(clean)),
-                ("reaper", Duration::from_secs(5), Some(panicked)),
-                ("routing worker", Duration::from_secs(5), Some(aborted)),
-                (
-                    "svs validation workers",
-                    Duration::from_secs(10),
-                    Some(hung_short),
-                ),
-                ("scheduler", longest, Some(hung_long)),
-            ]),
+            supervisor.run(stop, || {}),
         )
         .await;
-        abort_short.abort();
-        abort_long.abort();
 
-        assert!(
-            completed.is_ok(),
-            "join_workers exceeded max worker timeout ({longest:?}): took {:?}",
-            started.elapsed()
-        );
+        let code = completed.unwrap_or_else(|_| {
+            panic!(
+                "Supervisor::drain exceeded max worker timeout ({longest:?}): took {:?}",
+                started.elapsed()
+            )
+        });
+        assert_eq!(code, ExitCode::FAILURE);
         assert!(
             started.elapsed() >= longest,
-            "join_workers returned before longest timeout ({longest:?}): took {:?}",
+            "Supervisor::drain returned before longest timeout ({longest:?}): took {:?}",
             started.elapsed()
         );
 
         let logs = captured.text();
-        assert!(!logs.contains("absent worker"), "unexpected log:\n{logs}");
         assert!(!logs.contains("QA recorder"), "unexpected log:\n{logs}");
         let line_for = |worker: &str| -> &str {
             logs.lines()
@@ -1492,6 +2267,96 @@ mod tests {
         assert!(
             scheduler_line.contains("WARN") && scheduler_line.contains("15s"),
             "expected WARN with 15s timeout for scheduler, got: {scheduler_line}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_handle_early_exit_during_shutdown_race() {
+        let captured = ace_testkit::LogCapture::this_thread();
+        let stop = CancellationToken::new();
+        stop.cancel();
+
+        let mut supervisor = Supervisor::new();
+        supervisor.spawn_worker(
+            "web server",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async {},
+        );
+        let res = supervisor
+            .tasks
+            .join_next_with_id()
+            .await
+            .expect("task completed");
+        assert_eq!(
+            supervisor.handle_early_exit(res, &stop),
+            EarlyExit::Shutdown { failed: false }
+        );
+        assert!(
+            captured.text().is_empty(),
+            "expected no log on clean shutdown race exit, got:\n{}",
+            captured.text()
+        );
+
+        captured.clear();
+        let mut supervisor = Supervisor::new();
+        supervisor.spawn_fallible(
+            "lease API server",
+            FailurePolicy::Shutdown,
+            Duration::from_secs(5),
+            async {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "race shutdown error",
+                ))
+            },
+        );
+        let res = supervisor
+            .tasks
+            .join_next_with_id()
+            .await
+            .expect("task completed");
+        assert_eq!(
+            supervisor.handle_early_exit(res, &stop),
+            EarlyExit::Shutdown { failed: true }
+        );
+        let logs = captured.text();
+        assert!(
+            logs.contains("ERROR")
+                && !logs.contains("WARN")
+                && logs.contains("worker=\"lease API server\"")
+                && logs.contains("race shutdown error")
+                && logs.contains("failed during shutdown"),
+            "expected shutdown ERROR for critical task, got:\n{logs}"
+        );
+
+        captured.clear();
+        let mut supervisor = Supervisor::new();
+        supervisor.spawn_worker(
+            "rules file watcher",
+            FailurePolicy::LogOnly,
+            Duration::from_secs(5),
+            async {
+                panic!("watcher race panic");
+            },
+        );
+        let res = supervisor
+            .tasks
+            .join_next_with_id()
+            .await
+            .expect("task completed");
+        assert_eq!(
+            supervisor.handle_early_exit(res, &stop),
+            EarlyExit::Shutdown { failed: false }
+        );
+        let logs = captured.text();
+        assert!(
+            logs.contains("ERROR")
+                && !logs.contains("WARN")
+                && logs.contains("worker=\"rules file watcher\"")
+                && logs.contains("watcher race panic")
+                && logs.contains("failed during shutdown"),
+            "expected shutdown ERROR for non-critical watcher, got:\n{logs}"
         );
     }
 }
