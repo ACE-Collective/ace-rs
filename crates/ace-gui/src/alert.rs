@@ -2517,7 +2517,11 @@ impl Streaming {
                     {
                         Ok(actor) if actor == self.actor => {}
                         Ok(_) | Err(ServiceError::NotAuthenticated) => {
-                            tracing::debug!(actor = %self.actor, "an alert stream's session ended");
+                            tracing::debug!(
+                                actor = %self.actor,
+                                root = %self.watch.root(),
+                                "an alert stream's session ended",
+                            );
                             return None;
                         }
                         Err(error) => {
