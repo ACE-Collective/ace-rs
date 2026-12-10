@@ -1637,12 +1637,33 @@ mod tests {
         );
         assert!(lines[4].contains("mod_a:"), "{log}");
 
-        // 2. Global byte cap: allow zero bytes so even the first callsite falls back.
-        let tiny = Mutex::new(CallsiteCache::new(100, 16));
+        // 2. Global byte cap: allow one callsite (counting both struct and interned string bytes)
+        // to fit while a second callsite exceeds `max_bytes`.
+        let target_e = format!("mod_e_{}", "a".repeat(194));
+        let target_f = format!("mod_f_{}", "b".repeat(194));
+        let struct_bytes = std::mem::size_of::<RelayCallsite>() + 10 * std::mem::size_of::<&str>();
+        let one_callsite_bytes = struct_bytes + target_e.len();
+        let tight = Mutex::new(CallsiteCache::new(100, one_callsite_bytes * 2 - 1));
         let (res, log) = ace_testkit::capture_logs(|| {
-            relay_with_cache(&tiny, &identity(41), &make("mod_e"), None)
+            assert!(
+                relay_with_cache(&tight, &identity(41), &make(&target_e), None)
+                    .expect("ok")
+                    .is_none()
+            );
+            let after_first = tight.lock().expect("tight").interned_bytes;
+            assert_eq!(after_first, one_callsite_bytes);
+
+            let second = relay_with_cache(&tight, &identity(41), &make(&target_f), None);
+            // Already-cached callsite still relays directly after hitting the byte cap.
+            assert!(
+                relay_with_cache(&tight, &identity(41), &make(&target_e), None)
+                    .expect("ok")
+                    .is_none()
+            );
+            (second, after_first)
         });
-        let info = res.expect("ok").expect("byte capped");
+        let (second, after_first) = res;
+        let info = second.expect("ok").expect("byte capped");
         assert_eq!(
             info,
             FallbackInfo::Global {
@@ -1650,9 +1671,17 @@ mod tests {
                 first: true,
             }
         );
-        assert!(log.contains(FALLBACK_TARGET), "{log}");
-        assert_eq!(tiny.lock().expect("tiny").callsites.len(), 0);
-        assert_eq!(tiny.lock().expect("tiny").interned_bytes, 0);
+        assert!(
+            log.contains(FALLBACK_TARGET) && log.contains(&format!("task_target=\"{target_f}\"")),
+            "{log}"
+        );
+        let guard = tight.lock().expect("tight");
+        assert_eq!(guard.callsites.len(), 1);
+        assert_eq!(
+            guard.interned_bytes, after_first,
+            "capped callsite must not increase interned_bytes"
+        );
+        drop(guard);
 
         // 3. Per-task budget cap: a single task can only intern up to its budget.
         let cache = Mutex::new(CallsiteCache::new(100, 64 * 1024));
