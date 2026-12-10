@@ -55,8 +55,8 @@ Follow `.agents/skills/ace-review/SKILL.md` step 7 (*Fixing findings*):
    (`pr-description` skill) when the rework changed what a site must do:
    `$F pr-body TICKET --repo <name> --body-file <file>`.
    If rework on `ace-rs` added or changed a *Site operators* item, run `implement.md` step 7 again
-   (updating or opening a tag-independent sibling PR, or filing a tag-dependent follow-up work item
-   with `$F issue-create --repo <site> --type Task --dedupe "<ace-rs PR URL>"`).
+   (updating or opening a tag-independent sibling PR, or filing a tag-dependent follow-up issue in
+   the site workspace's configured tracker with `$F issue-create --repo <site> --dedupe "<ace-rs PR URL>"`).
    When the rework changed what kind of change the PR is, what it touches, or moved it through a door
    (a fix that adds or removes an irreversible step), update its labels and *Merge danger* section
    too: `$F pr-labels TICKET --repo <name> --add <label> --remove <label>` (`implement.md`, step 6).

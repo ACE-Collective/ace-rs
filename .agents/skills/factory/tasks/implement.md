@@ -146,19 +146,23 @@ For each configured site workspace `<site>`:
      `$F pr-labels TICKET --repo <site>`.
 4. For **tag-dependent** changes in `<site>` (including the tag-dependent portion of a split
    change, such as updating `bin/check-stack` or running `terraform apply` after the tag bump):
-   - Write a work item body to a scratch file following `issue-authoring` and `unslop`: link the
+   - Write an issue body to a scratch file following `issue-authoring` and `unslop`: link the
      `ace-rs` PR URL (and any sibling `<site>` PR opened above), list the concrete files, keys, and
      commands to run once the `ace-rs` PR merges and is tagged, name the checks to run, and include
      a **Risks** section.
-   - File it in `<site>`'s Azure DevOps tracker with deduplication against the `ace-rs` PR URL:
+   - File it in `<site>`'s configured issue tracker (for example GitHub or Azure DevOps, from
+     `<site>`'s `.factory/config.toml`) with deduplication against the `ace-rs` PR URL:
      ```bash
-     $F issue-create --repo <site> --type Task --dedupe "<ace-rs PR URL>" \
+     $F issue-create --repo <site> --dedupe "<ace-rs PR URL>" \
        --title "<title>" --body-file <file>
      ```
-   - `issue-create` tags it `factory:backlog` and `<site>` and refuses `factory:*` state tags; an
-     owner adds `factory:ready` once the `ace-rs` tag exists.
-   - Never mention `<site>`, its sibling PR, or the work item in the public `ace-rs` PR, commits,
-     or comments.
+   - `issue-create` dispatches to whichever tracker `<site>` configures (defaulting to a `Task` on
+     trackers with work-item types) and refuses `factory:*` state tags; an owner adds
+     `factory:ready` once the `ace-rs` tag exists. If `<site>` has no issue tracker configured in
+     `.factory/config.toml`, note the tag-dependent follow-up in your final reply to the operator
+     instead of failing.
+   - Never mention `<site>`, its sibling PR, or the follow-up issue in the public `ace-rs` PR,
+     commits, or comments.
 
 ## 8. Hand off
 

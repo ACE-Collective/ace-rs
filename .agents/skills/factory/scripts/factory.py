@@ -41,7 +41,7 @@ Every command prints JSON and exits 0 on success, 1 on refusal or error.
                                                     file or record each backlog candidate from $B/backlog.json
     factory.py promote TICKET                       mark all open draft PRs ready for review
     factory.py issue-create --title T --body-file F [--repo NAME] [--type TYPE] [--dedupe TEXT] [--label L ...]
-                                                    file an ace-rs GitHub issue (public-text checked) or site Azure DevOps work item
+                                                    file an issue in ace-rs (public-text checked) or a site workspace's configured tracker
     factory.py retro-data [--since ISO] [--mark]    merged ace-rs factory PRs since the last retro
     factory.py handoff FILE                         validate a task's handoff JSON against live state
 """
@@ -220,14 +220,25 @@ def discover_repos(main: str) -> dict[str, dict]:
         cfg = load_site_config(path)
         if cfg is None:
             continue
-        host = "azure-devops" if "azure_devops" in cfg else "git"
-        repos[name] = {
+        if "azure_devops" in cfg:
+            host = "azure-devops"
+            slug = None
+        elif "github" in cfg:
+            host = "github"
+            slug = cfg["github"].get("repo") or github_slug(path)
+        else:
+            host = "git"
+            slug = None
+        entry = {
             "name": name,
             "path": path,
             "public": False,
             "host": host,
             "config": cfg,
         }
+        if slug:
+            entry["slug"] = slug
+        repos[name] = entry
     return repos
 
 
@@ -1548,6 +1559,17 @@ def ado_find_existing(repo: dict, dedupe: str) -> dict | None:
     }
 
 
+def gh_find_existing(cwd: str, slug: str, dedupe: str) -> dict | None:
+    rows = json.loads(gh(
+        cwd, "issue", "list", "--repo", slug, "--state", "open",
+        "--search", f'"{dedupe}"', "--json", "number,title,url", "--limit", "5",
+    ) or "[]")
+    if not rows:
+        return None
+    first = rows[0]
+    return {"ref": f"#{first['number']}", "title": first.get("title", ""), "url": first["url"]}
+
+
 def issue_create(
     ctx: Context,
     title: str,
@@ -1560,32 +1582,46 @@ def issue_create(
     repo = ctx.repos.get(repo_name)
     if not repo:
         raise FactoryError(f"unknown repo {repo_name!r}")
-    if repo["public"]:
+    if repo["host"] == "github":
         if work_item_type is not None:
-            raise FactoryError("--type applies only to Azure DevOps site workspaces")
-        if dedupe is not None:
-            raise FactoryError("--dedupe applies only to Azure DevOps site workspaces")
-        publish_text(ctx, repo, f"{title}\n{body}")
-        args = ["issue", "create", "--repo", ctx.slug, "--title", title, "--body-file", "-"]
+            raise FactoryError("--type applies only to trackers with work-item types (such as Azure DevOps)")
+        slug = repo.get("slug") or ctx.slug
+        if repo["public"]:
+            publish_text(ctx, repo, f"{title}\n{body}")
+        elif bad := sorted(l for l in labels if l in LABELS):
+            raise FactoryError(f"refusing to add factory state label(s) {', '.join(bad)} when filing a follow-up issue; an owner adds {READY} once ready")
+        if dedupe:
+            existing = gh_find_existing(ctx.main, slug, dedupe)
+            if existing:
+                return {
+                    "issue": existing["url"],
+                    "existing": existing["ref"],
+                    "created": False,
+                    "repo": repo_name,
+                }
+        args = ["issue", "create", "--repo", slug, "--title", title, "--body-file", "-"]
         for label in labels:
             args += ["--label", label]
-        return {"issue": gh(ctx.main, *args, stdin=body).strip()}
-    if repo["host"] != "azure-devops":
-        raise FactoryError(f"{repo_name} has no Azure DevOps tracker configured in {CONFIG}")
-    if bad := sorted(l for l in labels if l in LABELS):
-        raise FactoryError(f"refusing to add factory state tag(s) {', '.join(bad)} when filing a work item; an owner adds {READY} once ready")
-    if dedupe:
-        existing = ado_find_existing(repo, dedupe)
-        if existing:
-            return {
-                "issue": existing["url"] or existing["ref"],
-                "existing": existing["ref"],
-                "created": False,
-                "repo": repo_name,
-            }
-    wi_type = work_item_type or "Task"
-    url = ado_work_item(repo, title, body, [repo["name"], *labels], work_item_type=wi_type)
-    return {"issue": url, "created": True, "repo": repo_name, "type": wi_type}
+        url = gh(ctx.main, *args, stdin=body).strip()
+        if repo["public"] and not dedupe:
+            return {"issue": url}
+        return {"issue": url, "created": True, "repo": repo_name}
+    if repo["host"] == "azure-devops":
+        if bad := sorted(l for l in labels if l in LABELS):
+            raise FactoryError(f"refusing to add factory state tag(s) {', '.join(bad)} when filing a work item; an owner adds {READY} once ready")
+        if dedupe:
+            existing = ado_find_existing(repo, dedupe)
+            if existing:
+                return {
+                    "issue": existing["url"] or existing["ref"],
+                    "existing": existing["ref"],
+                    "created": False,
+                    "repo": repo_name,
+                }
+        wi_type = work_item_type or "Task"
+        url = ado_work_item(repo, title, body, [repo["name"], *labels], work_item_type=wi_type)
+        return {"issue": url, "created": True, "repo": repo_name, "type": wi_type}
+    raise FactoryError(f"{repo_name} has no issue tracker configured in {CONFIG} (add [github] or [azure_devops])")
 
 
 # ---------------------------------------------------------------- backlog
@@ -2196,8 +2232,8 @@ def main() -> int:
     sub.add_parser("handoff").add_argument("file")
     command = sub.add_parser("issue-create")
     command.add_argument("--repo", default=CORE, help="target tracker repo (default: ace-rs, or a site workspace name)")
-    command.add_argument("--type", dest="work_item_type", default=None, help="Azure DevOps work item type (default: Task)")
-    command.add_argument("--dedupe", default=None, help="skip creating an Azure DevOps work item if an open one already contains this substring")
+    command.add_argument("--type", dest="work_item_type", default=None, help="work-item type for trackers that use them (Azure DevOps default: Task)")
+    command.add_argument("--dedupe", default=None, help="skip creating an issue if an open one in the target tracker already contains this substring")
     command.add_argument("--title", required=True)
     command.add_argument("--body-file", required=True)
     command.add_argument("--label", action="append", default=[])

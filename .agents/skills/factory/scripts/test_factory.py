@@ -660,6 +660,14 @@ class SiteFollowupTests(unittest.TestCase):
                     }
                 },
             },
+            "site-gh": {
+                "name": "site-gh",
+                "path": "/tmp/site-gh",
+                "public": False,
+                "host": "github",
+                "slug": "example-org/site-gh",
+                "config": {"github": {"repo": "example-org/site-gh"}},
+            },
             "site-git": {
                 "name": "site-git",
                 "path": "/tmp/site-git",
@@ -692,7 +700,7 @@ class SiteFollowupTests(unittest.TestCase):
             mock.patch.object(factory, "list_ticket_prs", return_value=[]),
         ):
             state = factory.ticket_state(ctx, "116")
-        self.assertEqual(state["site_workspaces"], ["site-a", "site-git"])
+        self.assertEqual(state["site_workspaces"], ["site-a", "site-gh", "site-git"])
 
     def test_issue_create_ado_creates_task_tagged_backlog_and_repo(self) -> None:
         ctx = self.make_ctx()
@@ -748,12 +756,56 @@ class SiteFollowupTests(unittest.TestCase):
         self.assertIn(factory.READY, str(err.exception))
         az_mock.assert_not_called()
 
-    def test_issue_create_rejects_ado_only_flags_on_github_and_missing_tracker(self) -> None:
+    def test_issue_create_github_site_creates_and_dedupes_without_public_denylist(self) -> None:
+        ctx = self.make_ctx()
+        with (
+            mock.patch.object(factory, "publish_text") as publish_mock,
+            mock.patch.object(
+                factory,
+                "gh",
+                side_effect=["[]", "https://github.com/example-org/site-gh/issues/7\n"],
+            ) as gh_mock,
+        ):
+            res = factory.issue_create(
+                ctx,
+                "Update site after ace-rs#120",
+                "Details",
+                ["upgrade"],
+                repo_name="site-gh",
+                dedupe="https://github.com/ACE-Collective/ace-rs/pull/120",
+            )
+        publish_mock.assert_not_called()
+        self.assertEqual(res, {
+            "issue": "https://github.com/example-org/site-gh/issues/7",
+            "created": True,
+            "repo": "site-gh",
+        })
+        self.assertEqual(gh_mock.call_count, 2)
+
+        existing = __import__("json").dumps([
+            {"number": 7, "title": "Update site after ace-rs#120", "url": "https://github.com/example-org/site-gh/issues/7"}
+        ])
+        with mock.patch.object(factory, "gh", return_value=existing) as gh_mock:
+            res = factory.issue_create(
+                ctx,
+                "Update site after ace-rs#120",
+                "Details",
+                [],
+                repo_name="site-gh",
+                dedupe="https://github.com/ACE-Collective/ace-rs/pull/120",
+            )
+        gh_mock.assert_called_once()
+        self.assertFalse(res["created"])
+        self.assertEqual(res["existing"], "#7")
+
+    def test_issue_create_rejects_type_on_github_factory_labels_and_missing_tracker(self) -> None:
         ctx = self.make_ctx()
         with self.assertRaises(factory.FactoryError):
             factory.issue_create(ctx, "Title", "Body", [], repo_name="ace-rs", work_item_type="Task")
         with self.assertRaises(factory.FactoryError):
-            factory.issue_create(ctx, "Title", "Body", [], repo_name="ace-rs", dedupe="term")
+            factory.issue_create(ctx, "Title", "Body", [], repo_name="site-gh", work_item_type="Task")
+        with self.assertRaises(factory.FactoryError):
+            factory.issue_create(ctx, "Title", "Body", [factory.READY], repo_name="site-gh")
         with self.assertRaises(factory.FactoryError):
             factory.issue_create(ctx, "Title", "Body", [], repo_name="site-git")
         with self.assertRaises(factory.FactoryError):
