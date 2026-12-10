@@ -2059,7 +2059,16 @@ async fn record_check_try_refreshes_coverage_when_created_or_completed() {
     );
 
     // A follow-up non-terminal `Pending` try on the existing check keeps `watching` without
-    // writing to `queue.remediation_coverage`.
+    // writing to `queue.remediation_coverage`. Replace the persisted JSONB with a sentinel so a
+    // spurious `refresh_roots_in` cannot be hidden by `IS DISTINCT FROM` skipping identical JSONB.
+    let sentinel = json!({"sentinel": "record_check_try_pending"});
+    sqlx::query("UPDATE queue.remediation_coverage SET coverage = $2 WHERE root_id = $1")
+        .bind(root_pending)
+        .bind(&sentinel)
+        .execute(db.pool())
+        .await
+        .expect("writes sentinel coverage row");
+
     let mut tx = db.begin().await.expect("begins");
     let (ins_before, upd_before): (i64, i64) = sqlx::query_as(
         "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
@@ -2098,9 +2107,16 @@ async fn record_check_try_refreshes_coverage_when_created_or_completed() {
         (0, 0),
         "follow-up non-terminal Pending try must not refresh persisted coverage"
     );
+    let stored_json: serde_json::Value = sqlx::query_scalar(
+        "SELECT coverage FROM queue.remediation_coverage WHERE root_id = $1",
+    )
+    .bind(root_pending)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads raw coverage json");
     assert_eq!(
-        read_coverage(db, root_pending).await.filter_value(),
-        "watching"
+        stored_json, sentinel,
+        "follow-up non-terminal Pending try must leave persisted coverage row untouched"
     );
     assert_eq!(
         stored_states(db, root_pending).await,
@@ -2163,8 +2179,11 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
         held_back: None,
     };
 
-    // Batch of two new `Checked::RemediationCheck` writes with non-terminal `Pending` outcomes:
-    // defers one coverage refresh until after the loop and persists `watching` for both probes.
+    // Batch of two new `Checked::RemediationCheck` writes with distinct JSONB transitions: a
+    // concluding `FoundEvents` write (`fake_probe`, sets `sources = {"Vendor"}` with `pending =
+    // false`) followed by a `Pending` write (`other_probe`, sets `pending = true`). Deferred
+    // batching performs one update `(0, 1)`; eager `request_check` or eager `record_outcome`
+    // produces `(0, 2)` or `(0, 3)`.
     let mut tx = db.begin().await.expect("begins");
     ace_core::queue::lock_root(&mut tx, root)
         .await
@@ -2184,7 +2203,21 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
             ace_core::writes::Checked::RemediationCheck {
                 probe: "fake_probe",
                 context: None,
-                outcome: Some(ProbeOutcome::Pending { message: None }),
+                outcome: Some(ProbeOutcome::FoundEvents {
+                    events: vec![RemediationEvent {
+                        source: "Vendor".to_owned(),
+                        event_type: "removed".to_owned(),
+                        timestamp: Utc::now(),
+                        description: "quarantined".to_owned(),
+                        event_time: None,
+                        actor: None,
+                        target: Some("erin@example.com".to_owned()),
+                        folder: None,
+                        portal_url: None,
+                        metadata: serde_json::Map::new(),
+                    }],
+                    message: Some("confirmed".to_owned()),
+                }),
             },
             ace_core::writes::Checked::RemediationCheck {
                 probe: "other_probe",
@@ -2203,12 +2236,12 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
     .await
     .expect("reads pg_stat_xact_user_tables after batch");
     tx.commit().await.expect("commits");
-    assert_eq!(read_coverage(db, root).await.filter_value(), "watching");
+    assert_eq!(read_coverage(db, root).await.filter_value(), "remediated");
     assert_eq!(
         stored_states(db, root).await,
         vec![
-            ("Any".to_owned(), "watching".to_owned()),
-            ("fake_probe".to_owned(), "watching".to_owned()),
+            ("Any".to_owned(), "remediated".to_owned()),
+            ("fake_probe".to_owned(), "remediated".to_owned()),
             ("other_probe".to_owned(), "watching".to_owned()),
         ]
     );
@@ -2219,6 +2252,16 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
     );
 
     // A follow-up non-terminal `Pending` write on an existing check does not refresh coverage.
+    // Replace the stored JSONB with a distinct sentinel so a spurious refresh overwrites it and
+    // registers an update.
+    let sentinel = json!({"sentinel": "writes_apply_repeat_pending"});
+    sqlx::query("UPDATE queue.remediation_coverage SET coverage = $2 WHERE root_id = $1")
+        .bind(root)
+        .bind(&sentinel)
+        .execute(db.pool())
+        .await
+        .expect("writes sentinel coverage row");
+
     let mut tx = db.begin().await.expect("begins");
     ace_core::queue::lock_root(&mut tx, root)
         .await
@@ -2235,7 +2278,7 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
         stores,
         &task,
         &[ace_core::writes::Checked::RemediationCheck {
-            probe: "fake_probe",
+            probe: "other_probe",
             context: None,
             outcome: Some(ProbeOutcome::Pending { message: None }),
         }],
@@ -2255,10 +2298,19 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
         (0, 0),
         "repeat non-terminal write on an existing check must not refresh persisted coverage"
     );
-    assert_eq!(read_coverage(db, root).await.filter_value(), "watching");
+    let stored_json: serde_json::Value =
+        sqlx::query_scalar("SELECT coverage FROM queue.remediation_coverage WHERE root_id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads raw coverage json");
+    assert_eq!(
+        stored_json, sentinel,
+        "repeat non-terminal write must leave persisted coverage row untouched"
+    );
 
-    // Concluding the existing `fake_probe` check with `FoundEvents` refreshes persisted coverage
-    // and filter states to `remediated` (`other_probe` remains `watching`).
+    // Concluding the existing `other_probe` check with `FoundEvents` refreshes persisted coverage
+    // (replacing the sentinel) and updates `other_probe`'s filter state to `remediated`.
     let mut tx = db.begin().await.expect("begins");
     ace_core::queue::lock_root(&mut tx, root)
         .await
@@ -2275,11 +2327,11 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
         stores,
         &task,
         &[ace_core::writes::Checked::RemediationCheck {
-            probe: "fake_probe",
+            probe: "other_probe",
             context: None,
             outcome: Some(ProbeOutcome::FoundEvents {
                 events: vec![RemediationEvent {
-                    source: "Vendor".to_owned(),
+                    source: "VendorB".to_owned(),
                     event_type: "removed".to_owned(),
                     timestamp: Utc::now(),
                     description: "quarantined".to_owned(),
@@ -2310,7 +2362,7 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
         vec![
             ("Any".to_owned(), "remediated".to_owned()),
             ("fake_probe".to_owned(), "remediated".to_owned()),
-            ("other_probe".to_owned(), "watching".to_owned()),
+            ("other_probe".to_owned(), "remediated".to_owned()),
         ]
     );
     assert_eq!(
