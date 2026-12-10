@@ -2518,8 +2518,20 @@ impl Streaming {
                     };
                     let (tree, comments) = match read.await {
                         Ok(read) => read,
-                        Err(error) => {
+                        Err(
+                            error @ (ServiceError::PermissionDenied { .. }
+                            | ServiceError::NotFound(_)),
+                        ) => {
                             tracing::info!(actor = %self.actor, %root, "an alert stream ends: {error}");
+                            return None;
+                        }
+                        Err(error) => {
+                            tracing::error!(
+                                actor = %self.actor,
+                                %root,
+                                error = &error as &dyn std::error::Error,
+                                "an alert stream failed",
+                            );
                             return None;
                         }
                     };
