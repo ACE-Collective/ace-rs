@@ -55247,6 +55247,110 @@ mod add_observable_tests {
     }
 
     #[tokio::test]
+    async fn bulk_add_observable_checks_permission_once_prefilters_and_preserves_order_and_source_ip()
+    {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let actor = admin(db).await;
+        let svc = obs_service(db);
+
+        let mut valid_alerts = Vec::new();
+        for _ in 0..6 {
+            let (id, _) = seeded_alert(db, &obs_orchestrator()).await;
+            valid_alerts.push(id);
+        }
+        let (not_alert, _) = seeded_alert(db, &obs_orchestrator()).await;
+        sqlx::query("UPDATE analysis.roots SET alerted_at = NULL WHERE id = $1")
+            .bind(not_alert)
+            .execute(db.pool())
+            .await
+            .expect("unmakes alert");
+        let (frozen, _) = seeded_alert(db, &obs_orchestrator()).await;
+        sqlx::query(
+            "UPDATE analysis.roots SET disposition = 'SIMULATED', dispositioned_at = now(),
+                    dispositioned_by = '{\"kind\": \"internal\", \"id\": \"svs\"}'
+             WHERE id = $1",
+        )
+        .bind(frozen)
+        .execute(db.pool())
+        .await
+        .expect("freezes alert");
+        let missing = Uuid::new_v4();
+
+        let batch = vec![
+            valid_alerts[0],
+            missing,
+            valid_alerts[1],
+            not_alert,
+            valid_alerts[2],
+            frozen,
+            valid_alerts[3],
+            valid_alerts[0], // duplicate
+            valid_alerts[4],
+            valid_alerts[5],
+        ];
+        let src: std::net::IpAddr = "198.51.100.99".parse().expect("ip");
+        let captured = ace_testkit::LogCapture::this_thread();
+        let done = ace_service::with_source_ip(
+            Some(src),
+            svc.bulk_add_observable(
+                &actor,
+                &batch,
+                &AddObservable {
+                    kind: "ipv4".to_owned(),
+                    value: "203.0.113.55".to_owned(),
+                    time: None,
+                    directives: vec!["crawl".to_owned()],
+                },
+            ),
+        )
+        .await
+        .expect("bulk adds");
+
+        // Exact input order is preserved across bounded concurrency and pre-filtering.
+        let added_ids: Vec<Uuid> = done.added.iter().map(|e| e.alert).collect();
+        assert_eq!(added_ids, valid_alerts);
+        let failed_ids: Vec<Uuid> = done.failed.iter().map(|f| f.alert).collect();
+        assert_eq!(failed_ids, vec![missing, not_alert, frozen]);
+        assert!(done.failed[0].reason.contains(&missing.to_string()));
+        assert!(done.failed[1].reason.contains(&not_alert.to_string()));
+        assert!(done.failed[2].reason.contains("set only by ACE"));
+
+        // Source IP task-local survives across all bulk writes.
+        let src_ips: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT host(src_ip) FROM service.audit WHERE action = 'add_observable' ORDER BY id",
+        )
+        .fetch_all(db.pool())
+        .await
+        .expect("reads audit src_ips");
+        assert_eq!(src_ips.len(), 6);
+        assert!(
+            src_ips.iter().all(|ip| ip.as_deref() == Some("198.51.100.99")),
+            "expected src_ip on every audit row: {src_ips:?}"
+        );
+
+        // Permission is checked once up front and missing/non-alert/frozen alerts are pre-filtered
+        // without opening per-alert write transactions.
+        let logs = captured.text();
+        let perm_queries = logs
+            .lines()
+            .filter(|line| line.contains("FROM service.permissions"))
+            .count();
+        assert_eq!(
+            perm_queries, 1,
+            "expected 1 permission query for bulk_add_observable, saw {perm_queries}"
+        );
+        let root_locks = logs
+            .lines()
+            .filter(|line| line.contains("FROM analysis.roots WHERE id = $1 FOR UPDATE"))
+            .count();
+        assert_eq!(
+            root_locks, 6,
+            "expected only the 6 valid alerts to lock analysis.roots, saw {root_locks}"
+        );
+    }
+
+    #[tokio::test]
     async fn adding_an_email_delivery_observable_normalizes_and_refreshes_coverage() {
         let test_db = TestDb::new().await;
         let db = test_db.db();

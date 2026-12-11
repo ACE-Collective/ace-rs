@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT time, directives FROM analysis.observables\n                         WHERE root_id = $1 AND id = $2",
+  "query": "SELECT time, directives FROM analysis.observables\n             WHERE root_id = $1 AND id = $2",
   "describe": {
     "columns": [
       {
@@ -37,5 +37,5 @@
       false
     ]
   },
-  "hash": "d35679158f0e040f399255f65b0e731f55814f0ccc4a42c115d531b83951839b"
+  "hash": "82f8695f5e0d3fa74bb7f3c0ad1ffc7c149223e3dd0a238e02a5f17297f608c9"
 }

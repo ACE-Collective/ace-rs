@@ -23,6 +23,12 @@
 //! then runs `add_observable` per alert so each modified alert has its own transaction and audit row
 //! and a missing or frozen alert fails only itself.
 
+use std::collections::{HashMap, HashSet};
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
+use std::task::Poll;
+
+use ace_core::db::Tx;
 use ace_core::modes::CORRELATION;
 use ace_core::queue;
 use ace_results::{NewObservable, ObservableKind};
@@ -38,6 +44,10 @@ use crate::{Service, ServiceError};
 
 /// The most alerts one bulk add-observable request accepts, matching `MAX_OWNER_ALERTS`.
 pub const MAX_BULK_OBSERVABLE_ALERTS: usize = 500;
+
+/// Cap on concurrent per-alert transactions inside one bulk add-observable request, keeping web
+/// pool connections free for other requests (further bounded to half the pool size).
+const MAX_BULK_CONCURRENCY: usize = 4;
 
 /// Input for adding an observable to one or more existing alerts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,13 +131,37 @@ struct ObservableRequest<'a> {
 
 impl Recorded for ObservableRequest<'_> {}
 
+/// Validated and normalized observable input shared across single and bulk writes.
+struct CheckedObservable {
+    kind: ObservableKind,
+    value: String,
+    time: Option<DateTime<Utc>>,
+    directives: Vec<String>,
+}
+
+fn frozen_reason(disposition: Option<&str>) -> String {
+    format!(
+        "the alert's disposition {} is set only by ACE, so it isn't analyzed again",
+        disposition.unwrap_or_default()
+    )
+}
+
+fn log_added(root: Uuid, actor: &Actor, done: &ObservableAdded) {
+    tracing::info!(
+        root = %root,
+        observable = done.id,
+        observable_type = %done.kind,
+        created = done.created,
+        queued = done.queued,
+        actor = %actor,
+        "an analyst added an observable to an alert",
+    );
+}
+
 impl Service {
     /// Validates and normalizes `input` against the binary's observable types, value rules, and
     /// analyst directives without touching the database.
-    fn checked_observable(
-        &self,
-        input: &AddObservable,
-    ) -> Result<(ObservableKind, String, Vec<String>), ServiceError> {
+    fn checked_observable(&self, input: &AddObservable) -> Result<CheckedObservable, ServiceError> {
         let kind: ObservableKind = input.kind.parse().map_err(|_| {
             let shown: String = input.kind.chars().take(64).collect();
             ServiceError::InvalidRequest(format!("unknown observable type {shown:?}"))
@@ -146,7 +180,171 @@ impl Service {
             .map_err(|why| ServiceError::InvalidRequest(format!("invalid {kind} value: {why}")))?
             .into_owned();
         let directives = self.checked_optional_directives(&input.directives)?;
-        Ok((kind, value, directives))
+        Ok(CheckedObservable {
+            kind,
+            value,
+            time: input.time,
+            directives,
+        })
+    }
+
+    async fn add_observable_in(
+        &self,
+        tx: &mut Tx<'_>,
+        actor: &Actor,
+        root: Uuid,
+        checked: &CheckedObservable,
+    ) -> Result<Audited<ObservableAdded>, ServiceError> {
+        let kind = checked.kind;
+        let value = &checked.value;
+        let requested = &checked.directives;
+
+        // Level 1 before locking `analysis.roots` (remediation_coverage lock order).
+        if kind == ObservableKind::EmailDelivery {
+            ace_core::remediation_coverage::lock_delivery_values_shared_in(tx, &[value.as_str()])
+                .await?;
+        }
+        let found = sqlx::query!(
+            r#"SELECT disposition, analysis_mode, alerted_at IS NOT NULL AS "alert!"
+               FROM analysis.roots WHERE id = $1 FOR UPDATE"#,
+            root,
+        )
+        .fetch_optional(tx.conn())
+        .await?
+        .filter(|found| found.alert)
+        .ok_or_else(|| ServiceError::NotFound(format!("no alert {root}")))?;
+        if self.dispositions.is_frozen(found.disposition.as_deref()) {
+            return Err(ServiceError::Conflict(frozen_reason(
+                found.disposition.as_deref(),
+            )));
+        }
+        let existing = sqlx::query!(
+            "SELECT id, time, directives FROM analysis.observables
+             WHERE root_id = $1 AND type = $2 AND value_hash = analysis.value_hash($3)",
+            root,
+            kind.as_str(),
+            value,
+        )
+        .fetch_optional(tx.conn())
+        .await?;
+
+        let mut new = NewObservable::new(kind, value.clone());
+        new.time = checked.time;
+        new.directives = requested.clone();
+        let mut added = ace_core::tree::Added::default();
+        let upserted = added
+            .observable(ace_core::tree::upsert_observable_unrefreshed(tx, root, &new, 0).await?);
+        if upserted.inserted {
+            sqlx::query!(
+                "UPDATE analysis.observables SET added_by = $3::jsonb
+                 WHERE root_id = $1 AND id = $2",
+                root,
+                upserted.id.0,
+                Json(actor) as _,
+            )
+            .execute(tx.conn())
+            .await?;
+        }
+        // Count inserted rows before `hooks::pre` reads `observables_added`.
+        added.count(tx, root).await?;
+
+        let identity = actor.to_string();
+        ace_core::tree::record_directive_sources(
+            tx,
+            root,
+            upserted.id,
+            requested,
+            ace_core::tree::DirectivesFrom::analyst(&identity),
+        )
+        .await?;
+
+        if kind == ObservableKind::EmailDelivery {
+            ace_core::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
+        }
+
+        let prior_directives = existing
+            .as_ref()
+            .map(|row| row.directives.as_slice())
+            .unwrap_or(&[]);
+        let added_directives: Vec<String> = requested
+            .iter()
+            .filter(|name| !prior_directives.contains(name))
+            .cloned()
+            .collect();
+
+        let touched = if upserted.inserted || !added_directives.is_empty() {
+            vec![upserted.id]
+        } else {
+            Vec::new()
+        };
+        let queued = self
+            .orchestrator
+            .new_pass_with_added(tx, root, CORRELATION, &touched)
+            .await?;
+        let completed = queue::check_completion(tx, root)
+            .await
+            .map_err(ace_core::orchestrator::OrchestratorError::from)?;
+        if upserted.inserted && completed.is_none() {
+            queue::index_again(tx.conn(), &[root]).await?;
+        }
+        let notice = format!("{root}/observable");
+        sqlx::query!("SELECT pg_notify('ace_rs_results', $1)", notice)
+            .execute(tx.conn())
+            .await?;
+
+        let stored = sqlx::query!(
+            "SELECT time, directives FROM analysis.observables
+             WHERE root_id = $1 AND id = $2",
+            root,
+            upserted.id.0,
+        )
+        .fetch_one(tx.conn())
+        .await?;
+
+        let after = ObservableState {
+            kind: kind.as_str(),
+            value,
+            time: stored.time,
+            directives: &stored.directives,
+            analysis_mode: CORRELATION,
+        };
+        let target = Target::observable(root, upserted.id.0);
+        let change = match &existing {
+            None => Change::added(target, &after)?,
+            Some(prev) => Change::updated(
+                target,
+                &ObservableState {
+                    kind: kind.as_str(),
+                    value,
+                    time: prev.time,
+                    directives: &prev.directives,
+                    analysis_mode: &found.analysis_mode,
+                },
+                &after,
+            )?,
+        }
+        .details(&ObservableRequest {
+            kind: kind.as_str(),
+            value,
+            created: upserted.inserted,
+            requested_directives: requested,
+            added_directives: &added_directives,
+            queued: queued.len(),
+        })?;
+
+        Ok(Audited::changed(
+            ObservableAdded {
+                id: upserted.id.0,
+                kind: kind.as_str().to_owned(),
+                value: value.clone(),
+                time: stored.time,
+                created: upserted.inserted,
+                added_directives,
+                directives: stored.directives,
+                queued: queued.len(),
+            },
+            change,
+        ))
     }
 
     /// Adds an observable to an existing alert and analyzes the alert again in correlation mode,
@@ -165,190 +363,31 @@ impl Service {
             .gate
             .write(actor, "add_observable", &ALERT_WRITE, &|tx| {
                 Box::pin(async move {
-                    let (kind, value, requested) = self.checked_observable(input)?;
-                    // Level 1 before locking `analysis.roots` (remediation_coverage lock order).
-                    if kind == ObservableKind::EmailDelivery {
-                        ace_core::remediation_coverage::lock_delivery_values_shared_in(
-                            tx,
-                            &[value.as_str()],
-                        )
-                        .await?;
-                    }
-                    let found = sqlx::query!(
-                        r#"SELECT disposition, analysis_mode, alerted_at IS NOT NULL AS "alert!"
-                           FROM analysis.roots WHERE id = $1 FOR UPDATE"#,
-                        root,
-                    )
-                    .fetch_optional(tx.conn())
-                    .await?
-                    .filter(|found| found.alert)
-                    .ok_or_else(|| ServiceError::NotFound(format!("no alert {root}")))?;
-                    if self.dispositions.is_frozen(found.disposition.as_deref()) {
-                        return Err(ServiceError::Conflict(format!(
-                            "the alert's disposition {} is set only by ACE, so it isn't analyzed again",
-                            found.disposition.as_deref().unwrap_or_default()
-                        )));
-                    }
-                    let existing = sqlx::query!(
-                        "SELECT id, time, directives FROM analysis.observables
-                         WHERE root_id = $1 AND type = $2 AND value_hash = analysis.value_hash($3)",
-                        root,
-                        kind.as_str(),
-                        &value,
-                    )
-                    .fetch_optional(tx.conn())
-                    .await?;
-
-                    let mut new = NewObservable::new(kind, value.clone());
-                    new.time = input.time;
-                    new.directives = requested.clone();
-                    let mut added = ace_core::tree::Added::default();
-                    let upserted = added.observable(
-                        ace_core::tree::upsert_observable_unrefreshed(tx, root, &new, 0).await?,
-                    );
-                    if upserted.inserted {
-                        sqlx::query!(
-                            "UPDATE analysis.observables SET added_by = $3::jsonb
-                             WHERE root_id = $1 AND id = $2",
-                            root,
-                            upserted.id.0,
-                            Json(actor) as _,
-                        )
-                        .execute(tx.conn())
-                        .await?;
-                    }
-                    // Count inserted rows before `hooks::pre` reads `observables_added`.
-                    added.count(tx, root).await?;
-
-                    let identity = actor.to_string();
-                    ace_core::tree::record_directive_sources(
-                        tx,
-                        root,
-                        upserted.id,
-                        &requested,
-                        ace_core::tree::DirectivesFrom::analyst(&identity),
-                    )
-                    .await?;
-
-                    if kind == ObservableKind::EmailDelivery {
-                        ace_core::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
-                    }
-
-                    let prior_directives = existing
-                        .as_ref()
-                        .map(|row| row.directives.as_slice())
-                        .unwrap_or(&[]);
-                    let added_directives: Vec<String> = requested
-                        .iter()
-                        .filter(|name| !prior_directives.contains(name))
-                        .cloned()
-                        .collect();
-
-                    let touched = if upserted.inserted || !added_directives.is_empty() {
-                        vec![upserted.id]
-                    } else {
-                        Vec::new()
-                    };
-                    let queued = self
-                        .orchestrator
-                        .new_pass_with_added(tx, root, CORRELATION, &touched)
-                        .await?;
-                    let completed = queue::check_completion(tx, root)
-                        .await
-                        .map_err(ace_core::orchestrator::OrchestratorError::from)?;
-                    if upserted.inserted && completed.is_none() {
-                        queue::index_again(tx.conn(), &[root]).await?;
-                    }
-                    let notice = format!("{root}/observable");
-                    sqlx::query!("SELECT pg_notify('ace_rs_results', $1)", notice)
-                        .execute(tx.conn())
-                        .await?;
-
-                    let stored = sqlx::query!(
-                        "SELECT time, directives FROM analysis.observables
-                         WHERE root_id = $1 AND id = $2",
-                        root,
-                        upserted.id.0,
-                    )
-                    .fetch_one(tx.conn())
-                    .await?;
-
-                    let after = ObservableState {
-                        kind: kind.as_str(),
-                        value: &value,
-                        time: stored.time,
-                        directives: &stored.directives,
-                        analysis_mode: CORRELATION,
-                    };
-                    let target = Target::observable(root, upserted.id.0);
-                    let change = match &existing {
-                        None => Change::added(target, &after)?,
-                        Some(prev) => Change::updated(
-                            target,
-                            &ObservableState {
-                                kind: kind.as_str(),
-                                value: &value,
-                                time: prev.time,
-                                directives: &prev.directives,
-                                analysis_mode: &found.analysis_mode,
-                            },
-                            &after,
-                        )?,
-                    }
-                    .details(&ObservableRequest {
-                        kind: kind.as_str(),
-                        value: &value,
-                        created: upserted.inserted,
-                        requested_directives: &requested,
-                        added_directives: &added_directives,
-                        queued: queued.len(),
-                    })?;
-
-                    Ok(Audited::changed(
-                        ObservableAdded {
-                            id: upserted.id.0,
-                            kind: kind.as_str().to_owned(),
-                            value,
-                            time: stored.time,
-                            created: upserted.inserted,
-                            added_directives,
-                            directives: stored.directives,
-                            queued: queued.len(),
-                        },
-                        change,
-                    ))
+                    let checked = self.checked_observable(input)?;
+                    self.add_observable_in(tx, actor, root, &checked).await
                 })
             })
             .await?;
 
-        tracing::info!(
-            root = %root,
-            observable = done.id,
-            observable_type = %done.kind,
-            created = done.created,
-            queued = done.queued,
-            actor = %actor,
-            "an analyst added an observable to an alert",
-        );
+        log_added(root, actor, &done);
         Ok(done)
     }
 
     /// Adds one observable to up to `MAX_BULK_OBSERVABLE_ALERTS` alerts, under `alert:write`.
     ///
     /// Checks `alert:write`, the alert list bounds, and the observable's type, value, and
-    /// directives once up front so an invalid request touches no alert. Each alert then runs in
-    /// its own transaction with its own `add_observable` audit row; missing, non-alert, or frozen
-    /// alerts are reported in `failed` while the remaining alerts succeed.
+    /// directives once up front so an invalid request touches no alert, pre-filters missing,
+    /// non-alert, and frozen alerts in one query, then runs the remaining alerts with small
+    /// bounded concurrency (each in its own audited transaction re-checking under the row lock).
     pub async fn bulk_add_observable(
         &self,
         actor: &Actor,
         alerts: &[Uuid],
         input: &AddObservable,
     ) -> Result<BulkObservablesAdded, ServiceError> {
-        self.gate
-            .read(actor, "bulk_add_observable", &ALERT_WRITE, &|_tx| {
-                Box::pin(async { Ok(()) })
-            })
+        let auth = self
+            .gate
+            .authorize(actor, &ALERT_WRITE, "bulk_add_observable")
             .await?;
         if alerts.is_empty() {
             return Err(ServiceError::InvalidRequest(
@@ -360,38 +399,133 @@ impl Service {
                 "at most {MAX_BULK_OBSERVABLE_ALERTS} alerts can be changed at once"
             )));
         }
-        let _ = self.checked_observable(input)?;
+        let checked = self.checked_observable(input)?;
 
-        let mut unique: Vec<Uuid> = Vec::with_capacity(alerts.len());
-        for alert in alerts {
-            if !unique.contains(alert) {
-                unique.push(*alert);
+        let mut seen = HashSet::with_capacity(alerts.len());
+        let mut unique = Vec::with_capacity(alerts.len());
+        for &alert in alerts {
+            if seen.insert(alert) {
+                unique.push(alert);
+            }
+        }
+        let total = unique.len();
+
+        let existing: HashMap<Uuid, (Option<String>, bool)> = sqlx::query!(
+            r#"SELECT id, disposition, alerted_at IS NOT NULL AS "alert!"
+               FROM analysis.roots
+               WHERE id = ANY($1)"#,
+            &unique,
+        )
+        .fetch_all(self.gate.db().pool())
+        .await?
+        .into_iter()
+        .map(|row| (row.id, (row.disposition, row.alert)))
+        .collect();
+
+        let mut outcomes: Vec<Option<Result<ObservableAdded, String>>> = vec![None; total];
+        let mut candidates: Vec<(usize, Uuid)> = Vec::with_capacity(total);
+        let mut added_count = 0usize;
+        let mut failed_count = 0usize;
+        for (idx, &alert) in unique.iter().enumerate() {
+            match existing.get(&alert) {
+                Some((disposition, true)) => {
+                    if self.dispositions.is_frozen(disposition.as_deref()) {
+                        outcomes[idx] = Some(Err(frozen_reason(disposition.as_deref())));
+                        failed_count += 1;
+                    } else {
+                        candidates.push((idx, alert));
+                    }
+                }
+                _ => {
+                    outcomes[idx] = Some(Err(format!("no alert {alert}")));
+                    failed_count += 1;
+                }
             }
         }
 
-        let total = unique.len();
-        let mut added = Vec::new();
-        let mut failed = Vec::new();
-        for alert in unique {
-            match self.add_observable(actor, alert, input).await {
-                Ok(observable) => added.push(BulkObservableEntry { alert, observable }),
+        let concurrency = (self.gate.db().pool().options().get_max_connections() as usize / 2)
+            .clamp(1, MAX_BULK_CONCURRENCY);
+        type ItemFuture<'a> =
+            Pin<Box<dyn Future<Output = (usize, Uuid, Result<ObservableAdded, ServiceError>)> + Send + 'a>>;
+        let mut pending = candidates.into_iter();
+        let mut in_flight: Vec<ItemFuture<'_>> = Vec::with_capacity(concurrency);
+
+        let spawn_one = |idx: usize, alert: Uuid| -> ItemFuture<'_> {
+            let auth = &auth;
+            let checked = &checked;
+            Box::pin(async move {
+                let result = auth
+                    .write("add_observable", &|tx| {
+                        Box::pin(
+                            async move { self.add_observable_in(tx, actor, alert, checked).await },
+                        )
+                    })
+                    .await;
+                if let Ok(ref done) = result {
+                    log_added(alert, actor, done);
+                }
+                (idx, alert, result)
+            })
+        };
+
+        while in_flight.len() < concurrency {
+            let Some((idx, alert)) = pending.next() else {
+                break;
+            };
+            in_flight.push(spawn_one(idx, alert));
+        }
+
+        // Each in-flight future is bounded by Postgres pool acquire_timeout and statement_timeout;
+        // polling up to MAX_BULK_CONCURRENCY (4) futures on the caller's task preserves task-local
+        // source_ip and tracing context without spawning detached tasks.
+        while !in_flight.is_empty() {
+            let (idx, alert, result) = poll_fn(|cx| {
+                for pos in 0..in_flight.len() {
+                    if let Poll::Ready(done) = in_flight[pos].as_mut().poll(cx) {
+                        drop(in_flight.swap_remove(pos));
+                        return Poll::Ready(done);
+                    }
+                }
+                Poll::Pending
+            })
+            .await;
+
+            match result {
+                Ok(observable) => {
+                    outcomes[idx] = Some(Ok(observable));
+                    added_count += 1;
+                }
                 Err(ServiceError::NotFound(reason) | ServiceError::Conflict(reason)) => {
-                    failed.push(BulkObservableFailure { alert, reason });
+                    outcomes[idx] = Some(Err(reason));
+                    failed_count += 1;
                 }
                 Err(other @ ServiceError::PermissionDenied { .. }) => return Err(other),
                 Err(other) => {
                     tracing::error!(
                         root = %alert,
                         actor = %actor,
-                        observable_type = %input.kind,
-                        added = added.len(),
-                        failed = failed.len(),
+                        observable_type = %checked.kind,
+                        added = added_count,
+                        failed = failed_count,
                         total,
                         error = &other as &dyn std::error::Error,
                         "bulk add observable aborted on an alert",
                     );
                     return Err(other);
                 }
+            }
+
+            if let Some((next_idx, next_alert)) = pending.next() {
+                in_flight.push(spawn_one(next_idx, next_alert));
+            }
+        }
+
+        let mut added = Vec::with_capacity(added_count);
+        let mut failed = Vec::with_capacity(failed_count);
+        for (alert, outcome) in unique.into_iter().zip(outcomes) {
+            match outcome.expect("every deduplicated alert has an outcome") {
+                Ok(observable) => added.push(BulkObservableEntry { alert, observable }),
+                Err(reason) => failed.push(BulkObservableFailure { alert, reason }),
             }
         }
 
