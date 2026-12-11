@@ -2210,7 +2210,7 @@ pub async fn state(db: &Db, task: TaskId) -> Result<Option<TaskState>, QueueErro
 
 /// Advisory lock serializing concurrent `Db::migrate` calls while backfilling `queue.tasks.depth`
 /// and building `queue.tasks_pending_depth`.
-const TASK_DEPTH_INDEX_LOCK: i64 = 0x0ace_7a5c_0113;
+const TASK_DEPTH_INDEX_LOCK: i64 = 0x0ace_7a5c_0114;
 
 /// Partial index on `queue.tasks (root_id, depth)` over unfinished tasks.
 const TASK_DEPTH_INDEX: &str = "tasks_pending_depth";
@@ -2360,7 +2360,7 @@ async fn backfill_and_create_task_depth_index(
     )
     .await?;
 
-    // Snapshot the highest existing task id once. Migration 0113 already installed the
+    // Snapshot the highest existing task id once. Migration 0114 already installed the
     // tasks_fill_depth trigger, so rows inserted after this id already carry depth and the
     // loop is bounded even under continuous writes.
     let max_id: Option<i64> = bound_task_depth_sql(

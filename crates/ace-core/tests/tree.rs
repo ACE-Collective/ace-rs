@@ -1535,7 +1535,7 @@ async fn ensure_task_depth_backfills_in_batches_and_recovers_invalid_index() {
     .expect("seeds 1,050 tasks");
 
     // Simulate an interrupted concurrent build leaving queue.tasks_pending_depth INVALID, and
-    // pre-0113 rows still carrying NULL depth.
+    // pre-0114 rows still carrying NULL depth.
     sqlx::query("DROP INDEX IF EXISTS queue.tasks_pending_depth")
         .execute(db.pool())
         .await
