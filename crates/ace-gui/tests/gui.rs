@@ -4495,6 +4495,341 @@ async fn the_graph_page_loads_vis_and_its_script_with_the_nonce() {
     );
 }
 
+/// Executes the real `vendor/vis/vis-4.1.0.js` and `crates/ace-gui/static/graph.js` in Node against a
+/// minimal DOM and Canvas2D shim, returning the post-layout and post-drag state as JSON.
+fn run_graph_script(mode: &str) -> serde_json::Value {
+    let manifest = ace_testkit::manifest_dir();
+    let vis_path = manifest.join("../../vendor/vis/vis-4.1.0.js");
+    let graph_js_path = manifest.join("static/graph.js");
+    let harness = r#"
+const fs = require("fs");
+const vm = require("vm");
+
+const [visPath, graphJsPath, mode] = process.argv.slice(1);
+const consoleMessages = [];
+
+const doc = {
+  createElement: makeEl,
+  addEventListener() {},
+  removeEventListener() {},
+  getElementById(id) {
+    if (id === "graph") return graphEl;
+    if (id === "graph-status") return statusEl;
+    return null;
+  },
+};
+
+function makeEl(tag) {
+  return {
+    tagName: tag.toUpperCase(),
+    nodeName: tag.toUpperCase(),
+    ownerDocument: doc,
+    style: {},
+    dataset: {},
+    className: "",
+    children: [],
+    childNodes: [],
+    parentNode: null,
+    clientWidth: 800,
+    clientHeight: 600,
+    offsetWidth: 800,
+    offsetHeight: 600,
+    width: 800,
+    height: 600,
+    tabIndex: 0,
+    textContent: "",
+    hasChildNodes() { return this.childNodes.length > 0; },
+    get firstChild() { return this.childNodes[0] ?? null; },
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      this.childNodes.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const idx = this.childNodes.indexOf(child);
+      if (idx >= 0) {
+        this.childNodes.splice(idx, 1);
+        this.children.splice(idx, 1);
+      }
+      child.parentNode = null;
+      return child;
+    },
+    insertBefore(child) { return this.appendChild(child); },
+    addEventListener() {},
+    removeEventListener() {},
+    setAttribute(k, v) { this[k] = v; },
+    getAttribute(k) { return this[k] ?? null; },
+    getBoundingClientRect() {
+      return { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 };
+    },
+    getContext() {
+      return new Proxy(
+        { measureText(t) { return { width: String(t).length * 7 }; } },
+        { get(target, prop) { return prop in target ? target[prop] : () => {}; } }
+      );
+    },
+  };
+}
+
+doc.documentElement = makeEl("html");
+doc.body = makeEl("body");
+const graphEl = makeEl("div");
+graphEl.id = "graph";
+graphEl.dataset.source = "/api/alerts/v1/alerts/test/graph";
+const statusEl = makeEl("p");
+statusEl.id = "graph-status";
+
+let phase = "init";
+let rafBudget = 0;
+const rafEntries = [];
+
+const sandbox = {
+  console: {
+    log(...args) { consoleMessages.push(args.join(" ")); },
+    warn(...args) { consoleMessages.push(args.join(" ")); },
+    error(...args) { consoleMessages.push(args.join(" ")); },
+  },
+  setTimeout,
+  clearTimeout,
+  // vis.js's Canvas installs a 1 s auto-resize interval; unref it so `beforeExit` fires as soon
+  // as stabilization, redraws, and any physics frames finish.
+  setInterval(fn, ms) {
+    const handle = setInterval(fn, ms);
+    handle.unref();
+    return handle;
+  },
+  clearInterval,
+  Date,
+  Math,
+  Array,
+  Object,
+  String,
+  Number,
+  Boolean,
+  RegExp,
+  Error,
+  Promise,
+  navigator: { userAgent: "node" },
+  devicePixelRatio: 1,
+  requestAnimationFrame(cb) {
+    const entry = { cb, cancelled: false };
+    const id = rafEntries.push(entry);
+    // Cap animation frames after stabilization or a simulated drag so an unbounded loop exits
+    // promptly and lets the test assert on it rather than hanging.
+    if (phase === "post_done" || phase === "drag") {
+      rafBudget += 1;
+      if (rafBudget > 10) {
+        return id;
+      }
+    }
+    setImmediate(() => {
+      if (!entry.cancelled) entry.cb(Date.now());
+    });
+    return id;
+  },
+  cancelAnimationFrame(id) {
+    if (rafEntries[id - 1]) rafEntries[id - 1].cancelled = true;
+  },
+  document: doc,
+  addEventListener() {},
+  removeEventListener() {},
+  fetch() {
+    if (mode === "error") {
+      return Promise.resolve({ ok: false, status: 503 });
+    }
+    const count = mode === "small" ? 5 : 120;
+    const nodes = [];
+    const edges = [];
+    for (let i = 0; i < count; i++) {
+      nodes.push({ id: "n" + i, label: "node " + i, kind: i === 0 ? "alert" : "observable" });
+      if (i > 0) edges.push({ from: "n" + Math.floor((i - 1) / 3), to: "n" + i });
+    }
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ nodes, edges }),
+    });
+  },
+};
+doc.defaultView = sandbox;
+sandbox.window = sandbox;
+sandbox.self = sandbox;
+sandbox.Element = function () {};
+sandbox.HTMLElement = function () {};
+sandbox.Node = function () {};
+
+// Safety guard if vis.js ever leaves a ref'd timer open; unref'd so normal runs exit immediately.
+setTimeout(() => {
+  process.stderr.write("graph.js harness timed out in phase=" + phase + "\n");
+  process.exit(2);
+}, 20000).unref();
+
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(visPath, "utf8"), sandbox, { filename: "vis-4.1.0.js" });
+
+let firstPositions = null;
+let fitCalls = 0;
+let stabilizationDone = false;
+let ticksBeforeDone = 0;
+let ticksAfterDone = 0;
+let ticksAfterDrag = 0;
+
+const OriginalNetwork = sandbox.vis.Network;
+sandbox.vis.Network = function (container, data, options) {
+  const net = new OriginalNetwork(container, data, options);
+  firstPositions = net.getPositions();
+  const origFit = net.fit.bind(net);
+  net.fit = function (...args) {
+    fitCalls += 1;
+    return origFit(...args);
+  };
+  const origTick = net.physics.physicsTick.bind(net.physics);
+  net.physics.physicsTick = function (...args) {
+    if (phase === "init") ticksBeforeDone += 1;
+    else if (phase === "post_done") ticksAfterDone += 1;
+    else if (phase === "drag") ticksAfterDrag += 1;
+    return origTick(...args);
+  };
+  net.once("stabilizationIterationsDone", () => {
+    stabilizationDone = true;
+    phase = "post_done";
+    rafBudget = 0;
+  });
+  return net;
+};
+sandbox.vis.Network.prototype = OriginalNetwork.prototype;
+
+vm.runInContext(fs.readFileSync(graphJsPath, "utf8"), sandbox, { filename: "graph.js" });
+
+let snapshot = null;
+process.on("beforeExit", () => {
+  if (mode === "error") {
+    if (snapshot) return;
+    snapshot = {
+      drawn: graphEl.dataset.drawn ?? null,
+      status: statusEl.textContent,
+      consoleMessages,
+    };
+    process.stdout.write(JSON.stringify(snapshot));
+    return;
+  }
+
+  const net = graphEl.aceGraph.network;
+  if (!snapshot) {
+    const now = net.getPositions();
+    const ids = graphEl.aceGraph.nodes.getIds();
+    const unmoved = ids.filter(
+      (id) => !firstPositions[id] || !now[id] || (firstPositions[id].x === now[id].x && firstPositions[id].y === now[id].y)
+    ).length;
+    snapshot = {
+      drawn: graphEl.dataset.drawn ?? null,
+      status: statusEl.textContent,
+      stabilizationDone,
+      physicsEnabled: net.physics.physicsEnabled,
+      stabilized: net.physics.stabilized,
+      renderingActive: net.renderer.renderingActive,
+      viewFunctionSet: net.physics.viewFunction !== undefined,
+      fitCalls,
+      ticksBeforeDone,
+      ticksAfterDone,
+      unmoved,
+      consoleMessages,
+    };
+    // Simulate dragging a node: vis.js's InteractionHandler emits startSimulation on drag/dragEnd.
+    // Schedule via setImmediate so beforeExit fires again even if startSimulation schedules no work.
+    phase = "drag";
+    rafBudget = 0;
+    setImmediate(() => {
+      net.body.emitter.emit("startSimulation");
+    });
+    return;
+  }
+
+  if (phase === "drag") {
+    phase = "finished";
+    snapshot.afterDragPhysicsEnabled = net.physics.physicsEnabled;
+    snapshot.afterDragRenderingActive = net.renderer.renderingActive;
+    snapshot.ticksAfterDrag = ticksAfterDrag;
+    net.destroy();
+    process.stdout.write(JSON.stringify(snapshot));
+  }
+});
+"#;
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(harness)
+        .arg("--")
+        .arg(&vis_path)
+        .arg(&graph_js_path)
+        .arg(mode)
+        .output()
+        .expect("node runs in the dev container");
+    assert!(
+        output.status.success(),
+        "node exited with {}: stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "valid JSON from graph.js harness: {e}; stdout={}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    })
+}
+
+/// Issue #53: `static/graph.js` stops vis.js physics on `stabilizationIterationsDone` so the layout
+/// never runs an unbounded per-frame animation phase, fires `stabilized` to fit the view, and keeps
+/// subsequent node drags local without restarting physics.
+#[test]
+fn graph_script_stops_physics_after_initial_stabilization() {
+    let unsettled = run_graph_script("unsettled");
+    assert_eq!(unsettled["drawn"], "true", "{unsettled}");
+    assert_eq!(
+        unsettled["status"], "120 nodes and 119 edges.",
+        "{unsettled}"
+    );
+    assert_eq!(unsettled["stabilizationDone"], true, "{unsettled}");
+    assert_eq!(unsettled["unmoved"], 0, "{unsettled}");
+    assert_eq!(unsettled["physicsEnabled"], false, "{unsettled}");
+    assert_eq!(unsettled["stabilized"], true, "{unsettled}");
+    assert_eq!(unsettled["renderingActive"], false, "{unsettled}");
+    assert_eq!(unsettled["viewFunctionSet"], false, "{unsettled}");
+    assert_eq!(unsettled["ticksAfterDone"], 0, "{unsettled}");
+    assert_eq!(unsettled["fitCalls"], 1, "{unsettled}");
+    assert_eq!(unsettled["afterDragPhysicsEnabled"], false, "{unsettled}");
+    assert_eq!(unsettled["afterDragRenderingActive"], false, "{unsettled}");
+    assert_eq!(unsettled["ticksAfterDrag"], 0, "{unsettled}");
+    assert_eq!(
+        unsettled["consoleMessages"],
+        serde_json::json!([]),
+        "{unsettled}"
+    );
+
+    let small = run_graph_script("small");
+    assert_eq!(small["drawn"], "true", "{small}");
+    assert_eq!(small["status"], "5 nodes and 4 edges.", "{small}");
+    assert_eq!(small["stabilizationDone"], true, "{small}");
+    assert_eq!(small["unmoved"], 0, "{small}");
+    assert_eq!(small["physicsEnabled"], false, "{small}");
+    assert_eq!(small["stabilized"], true, "{small}");
+    assert_eq!(small["renderingActive"], false, "{small}");
+    assert_eq!(small["ticksAfterDone"], 0, "{small}");
+    assert_eq!(small["fitCalls"], 1, "{small}");
+    assert_eq!(small["afterDragPhysicsEnabled"], false, "{small}");
+    assert_eq!(small["afterDragRenderingActive"], false, "{small}");
+    assert_eq!(small["ticksAfterDrag"], 0, "{small}");
+    assert_eq!(small["consoleMessages"], serde_json::json!([]), "{small}");
+
+    let error = run_graph_script("error");
+    assert!(error["drawn"].is_null(), "{error}");
+    assert_eq!(
+        error["status"], "The graph couldn't be drawn: the API answered 503.",
+        "{error}"
+    );
+}
+
 /// The open-source observable actions (PLAN.md 5.9, #1032): Add Comment on every observable the tree draws
 /// in full, and Download File As ZIP on a file with bytes, as links, which a reference doesn't repeat.
 #[test]

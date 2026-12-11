@@ -47,12 +47,13 @@
     );
     // what a test reads to see what the library holds
     container.aceGraph = { network: network, nodes: nodes, edges: edges };
-    // Drawn means the layout's first stabilization, capped at physics.stabilization.iterations
-    // (vis's default, 1000), has ended and the canvas has been painted after it. vis then animates
-    // the physics a tick or two a frame until the layout settles, which on the end-to-end test's
-    // alert of 117 nodes took 3,000 to 4,500 ticks more, 25 to 80 s in headless Chrome: nothing
-    // bounds it, so the mark doesn't wait for it (issue #33).
+    // Stop physics once vis's capped first pass (physics.stabilization.iterations, default 1000)
+    // ends. Without this, vis keeps animating physics on every frame until the layout settles,
+    // with no bound (issues #33, #53). Disabling physics here prevents that animated phase,
+    // triggers `stabilized` to fit the view, and keeps later node drags local. Drawn means this
+    // pass has ended and the canvas has been painted once after it.
     network.once("stabilizationIterationsDone", function () {
+      network.setOptions({ physics: false });
       network.once("afterDrawing", function () {
         container.dataset.drawn = "true";
       });
