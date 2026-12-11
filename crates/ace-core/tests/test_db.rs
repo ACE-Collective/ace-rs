@@ -62,9 +62,14 @@ async fn tests_run_in_parallel_on_separate_databases() {
         assert_eq!(marks, [test_db.name()]);
     }
 
-    // one template, named for the current migrations and seed
+    // the current migrations and seed template exists (concurrent worktrees may keep their own
+    // active templates until STALE_AFTER)
     let templates = databases("ace_rs_template_").await;
-    assert_eq!(templates, BTreeSet::from([template_name()]));
+    assert!(
+        templates.contains(&template_name()),
+        "expected {} in {templates:?}",
+        template_name()
+    );
 
     // dropping a test's database handle drops the database
     let gone: Vec<String> = test_dbs.iter().map(|t| t.name().to_owned()).collect();
@@ -73,4 +78,102 @@ async fn tests_run_in_parallel_on_separate_databases() {
     for name in gone {
         assert!(!left.contains(&name), "{name} is still there");
     }
+}
+
+async fn drop_test_template(admin: &mut PgConnection, name: &str) {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)")
+            .bind(name)
+            .fetch_one(&mut *admin)
+            .await
+            .expect("checks template existence");
+    if exists {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"ALTER DATABASE "{name}" WITH IS_TEMPLATE false"#
+        )))
+        .execute(&mut *admin)
+        .await
+        .expect("unmarks test template");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"DROP DATABASE IF EXISTS "{name}" WITH (FORCE)"#
+        )))
+        .execute(&mut *admin)
+        .await
+        .expect("drops test template");
+    }
+}
+
+#[tokio::test]
+async fn fresh_sibling_template_survives_while_stale_template_is_swept() {
+    let options = DbConfig::from_env("ace-core-test")
+        .expect("ACE_RS_DATABASE_URL")
+        .database("postgres")
+        .connect_options();
+    let mut admin = PgConnection::connect_with(&options)
+        .await
+        .expect("connects");
+
+    let pid = std::process::id();
+    let fresh = format!("ace_rs_template_f{pid:015x}");
+    let stale = format!("ace_rs_template_0{pid:015x}");
+    drop_test_template(&mut admin, &fresh).await;
+    drop_test_template(&mut admin, &stale).await;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_secs();
+    let old = now.saturating_sub(7200);
+
+    for (name, used_at) in [(&fresh, now), (&stale, old)] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(r#"CREATE DATABASE "{name}""#)))
+            .execute(&mut admin)
+            .await
+            .expect("creates fake sibling template");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"ALTER DATABASE "{name}" WITH IS_TEMPLATE true ALLOW_CONNECTIONS false"#
+        )))
+        .execute(&mut admin)
+        .await
+        .expect("marks fake sibling template");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r#"COMMENT ON DATABASE "{name}" IS 'used_at={used_at}'"#
+        )))
+        .execute(&mut admin)
+        .await
+        .expect("stamps fake sibling template");
+    }
+
+    // Trigger TestDb::new() in this process so build_template runs its sweep.
+    let test_db = TestDb::new().await;
+    let templates = databases("ace_rs_template_").await;
+    let current = template_name();
+    let current_comment: Option<String> = sqlx::query_scalar(
+        "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = $1",
+    )
+    .bind(&current)
+    .fetch_one(&mut admin)
+    .await
+    .expect("reads current template comment");
+
+    drop(test_db);
+    drop_test_template(&mut admin, &fresh).await;
+    drop_test_template(&mut admin, &stale).await;
+
+    assert!(
+        templates.contains(&fresh),
+        "fresh sibling template {fresh} was dropped by build_template; templates={templates:?}"
+    );
+    assert!(
+        !templates.contains(&stale),
+        "stale template {stale} was not swept; templates={templates:?}"
+    );
+    assert!(
+        current_comment
+            .as_deref()
+            .and_then(|c| c.strip_prefix("used_at="))
+            .and_then(|s| s.parse::<u64>().ok())
+            .is_some(),
+        "current template {current} missing used_at comment: {current_comment:?}"
+    );
 }

@@ -9,9 +9,12 @@
 //!
 //! The template is named after a hash of the migrations and the seed, so it is built again
 //! only when one of them changes. The first test in a process that needs it takes a Postgres
-//! advisory lock, builds it under a temporary name if it is missing, renames it, and drops
-//! templates with other hashes and test databases a killed run left behind. Each test then
-//! runs `CREATE DATABASE ... TEMPLATE`, which copies the template's files and runs no SQL.
+//! advisory lock, builds it under a temporary name if it is missing, renames it, stamps its
+//! last-used time in its database comment, and drops stale templates (other hashes unused for
+//! longer than `STALE_AFTER`) and test databases a killed run left behind. Keeping recently used
+//! templates for other hashes lets parallel worktrees with different migrations run tests at the
+//! same time without dropping each other's templates. Each test then runs `CREATE DATABASE ...
+//! TEMPLATE`, which copies the template's files and runs no SQL.
 //!
 //! The server is the one `ACE_RS_DATABASE_URL` names. The URL's user needs `CREATEDB`.
 
@@ -36,8 +39,12 @@ pub const SEED: &str = include_str!("testing/seed.sql");
 const TEMPLATE_PREFIX: &str = "ace_rs_template_";
 const BUILD_PREFIX: &str = "ace_rs_build_";
 const TEST_PREFIX: &str = "ace_rs_test_";
-/// A test database older than this was left by a run that was killed before it could drop it.
+/// A test database or template for another migration hash older than this was left by an earlier
+/// or killed run and can be dropped safely.
 const STALE_AFTER: Duration = Duration::from_secs(3600);
+/// Refresh a template's `used_at` comment at most this often so active templates stay fresh
+/// without writing `pg_shdescription` on every test process startup.
+const TEMPLATE_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
 /// The advisory lock that serializes template builds across test processes.
 const TEMPLATE_LOCK: i64 = 0x0ace_4000_7e57;
 
@@ -182,20 +189,44 @@ async fn build_template(config: &DbConfig) -> Result<String, DbError> {
     Ok(template)
 }
 
+fn parse_template_used_at(comment: Option<&str>) -> Option<u64> {
+    comment?.strip_prefix("used_at=")?.parse::<u64>().ok()
+}
+
+async fn touch_template_used_at(
+    admin: &mut PgConnection,
+    template: &str,
+    now: u64,
+) -> Result<(), DbError> {
+    sqlx::raw_sql(database_statement(format!(
+        r#"COMMENT ON DATABASE "{template}" IS 'used_at={now}'"#
+    )))
+    .execute(admin)
+    .await?;
+    Ok(())
+}
+
 async fn build_locked(
     config: &DbConfig,
     admin: &mut PgConnection,
     template: &str,
 ) -> Result<(), DbError> {
-    let databases: Vec<String> = sqlx::query_scalar(
-        "SELECT datname::text FROM pg_database WHERE datname LIKE 'ace\\_rs\\_%'",
+    let databases: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT datname::text, shobj_description(oid, 'pg_database') \
+         FROM pg_database WHERE datname LIKE 'ace\\_rs\\_%'",
     )
     .fetch_all(&mut *admin)
     .await?;
-    let stale_before = unix_seconds().saturating_sub(STALE_AFTER.as_secs());
-    for name in &databases {
+    let now = unix_seconds();
+    let stale_before = now.saturating_sub(STALE_AFTER.as_secs());
+    let mut existing_used_at: Option<Option<u64>> = None;
+    for (name, comment) in &databases {
+        if name == template {
+            existing_used_at = Some(parse_template_used_at(comment.as_deref()));
+            continue;
+        }
         let stale = if name.starts_with(TEMPLATE_PREFIX) {
-            name != template
+            parse_template_used_at(comment.as_deref()).is_none_or(|used_at| used_at < stale_before)
         } else if name.starts_with(BUILD_PREFIX) {
             true
         } else if let Some(rest) = name.strip_prefix(TEST_PREFIX) {
@@ -217,7 +248,11 @@ async fn build_locked(
             drop_database(admin, name).await?;
         }
     }
-    if databases.iter().any(|name| name == template) {
+    if let Some(used_at) = existing_used_at {
+        let touch_before = now.saturating_sub(TEMPLATE_TOUCH_INTERVAL.as_secs());
+        if used_at.is_none_or(|ts| ts < touch_before) {
+            touch_template_used_at(admin, template, now).await?;
+        }
         return Ok(());
     }
 
@@ -245,6 +280,7 @@ async fn build_locked(
     )))
     .execute(&mut *admin)
     .await?;
+    touch_template_used_at(admin, template, now).await?;
     Ok(())
 }
 
