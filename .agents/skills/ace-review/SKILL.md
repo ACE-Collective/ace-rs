@@ -131,9 +131,9 @@ already exists from `--resume`, and omitting `skip_dimensions`). The `tests` rev
 the checks have finished, because it reads their output.
 
 - **Model tiering (harness-agnostic):** When `$F models` (from `.agents/skills/factory/scripts/factory.py models`)
-  is available, use `review_dimension`'s tier (`standard` on `compact` rounds, `heavy` on `standard`
-  rounds unless overridden in `local/factory/models.toml`), `verify_batch` (`standard`) for the
-  batch verifier, and `heavy` for `fixes` and single-finding verifiers (`verify_single`).
+  is available, use `review_dimension`'s tier (`heavy` by default unless overridden in
+  `local/factory/models.toml`), `verify_batch` (`standard`) for the batch verifier, and `heavy` for
+  `fixes` and single-finding verifiers (`verify_single`).
 - **Standard group (1 dimension `<dim>`):** Give the subagent this prompt, with placeholders filled in:
 
 > You are the `<dim>` reviewer for /ace-review. Read `$S/rubric.md`, then `$S/dimensions/<dim>.md`,
