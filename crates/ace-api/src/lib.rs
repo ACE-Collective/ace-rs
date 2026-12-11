@@ -9,7 +9,7 @@
 //!
 //! The routes keep nothing of ace3's `/api/v2` (PLAN.md decision 7). They follow the core's
 //! `/api/<area>/v1/` paths, and `GET /api/openapi.json` serves the document utoipa derives from them,
-//! which `openapi.json` in this crate holds and `tests/api.rs` keeps current. Every route takes an API key
+//! which `openapi.json` in this crate holds and `tests/openapi.rs` keeps current. Every route takes an API key
 //! as `Authorization: Bearer <token>`, or a GUI session's cookie with the same-origin check
 //! (`Service::authenticate_request`), but the document itself and `GET /api/health/v1/ping`, which the
 //! document marks as taking none.

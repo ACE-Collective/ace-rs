@@ -21,7 +21,7 @@
 //! gate writes the row in the write's transaction (`gate::audit`). To add a write: call `Gate::write`
 //! once, with the function's own name as its action, and add the function to
 //! `every_write_function_has_an_audit_test` and `every_write_fails_when_its_audit_fails` in
-//! `tests/service.rs`, which read this crate's source and fail until both cover it.
+//! `tests/audit.rs`, which read this crate's source and fail until both cover it.
 //!
 //! Reads go through `Gate::read`, which checks a permission the same way and writes no row: `alerts` and
 //! `observables`. Optional reads wanted only when the actor holds a permission go through

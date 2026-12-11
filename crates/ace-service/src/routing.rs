@@ -59,7 +59,7 @@
 //!
 //! # ace3's tests
 //!
-//! `ace3/tests/saq/alert_routing/`'s cases are `tests/service.rs`'s `routing_*` tests, each named for its
+//! `ace3/tests/saq/alert_routing/`'s cases are `tests/routing_tests.rs`, each named for its
 //! case, and `ace-site-example`'s for the example integration's router; that file's docs map each one.
 //!
 //! # What differs from ace3
