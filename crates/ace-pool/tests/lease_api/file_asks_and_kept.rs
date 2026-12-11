@@ -2007,18 +2007,21 @@ async fn a_recorder_a_late_insert_and_a_purge_all_commit_without_deadlock() {
     assert_eq!(m2_ids.len(), 1);
     let m2 = m2_ids[0];
 
-    // Hold root1 so Recorder 1 pauses right after lock_matches (and on the old code, right after
-    // taking the exclusive object lock via bucket.lock_in).
-    let mut root1_holder = db.begin().await.expect("begins root1_holder");
-    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
-        .bind(root1)
-        .execute(root1_holder.conn())
+    // Lock the shared file's `store.objects` row `FOR UPDATE` so Recorder 1 finishes `lock_matches`,
+    // locks `root1`, upserts M1, and blocks inside M1's `bucket.hold_in` before reaching M2.
+    let sha256_hex = Sha256(sha2::Sha256::digest(bytes).into()).to_hex();
+    let mut object_holder = db.begin().await.expect("begins object_holder");
+    sqlx::query("SELECT 1 FROM store.objects WHERE pool = $1 AND sha256 = $2 FOR UPDATE")
+        .bind(ALERT_FILES)
+        .bind(&sha256_hex)
+        .execute(object_holder.conn())
         .await
-        .expect("locks root1");
+        .expect("locks store.objects");
     m1_holder.rollback().await.expect("releases M1");
-    until_sessions_wait(db, 1, "recorder 1 waiting on root1").await;
+    until_sessions_wait(db, 1, "recorder 1 waiting on store.objects in hold_in").await;
 
-    // Spawn the purge of M2 while Recorder 1 is parked on root1.
+    // Spawn the purge of M2 while Recorder 1 is parked in `hold_in`: purge deletes M2 and then
+    // blocks behind `object_holder` on `store.objects` in `release_in`.
     let purge_db = db.clone();
     let purge = tokio::spawn(async move {
         let ids = [m2];
@@ -2037,20 +2040,10 @@ async fn a_recorder_a_late_insert_and_a_purge_all_commit_without_deadlock() {
             .await
             .map_err(|e| format!("{e:#}"))
     });
-    let started = std::time::Instant::now();
-    while !purge.is_finished() && sessions_waiting(db).await < 2 {
-        // hang guard: purge either completes immediately (shared holds) or blocks on the old
-        // exclusive object lock; 60 s only prevents a lost wake hanging the run
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "purge never finished or waited"
-        );
-        // polls pg_locks / task completion for the state this waits for
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    root1_holder.rollback().await.expect("releases root1");
+    until_sessions_wait(db, 2, "purge waiting on store.objects in release_in").await;
+    object_holder.rollback().await.expect("releases store.objects");
 
-    // hang guard: both finish once root1 is released (or Postgres aborts one on deadlock_timeout)
+    // hang guard: both finish once store.objects is released (or Postgres aborts one on deadlock_timeout)
     let (r1, purged) = tokio::time::timeout(Duration::from_secs(60), async {
         tokio::join!(recorder1, purge)
     })
