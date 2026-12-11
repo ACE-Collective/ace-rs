@@ -82,9 +82,11 @@ pub async fn queue(
     let root = locked.root();
     let inputs = serde_json::to_value(&request.inputs)
         .map_err(|e| DbError::Decode(format!("a scan's inputs: {e}")))?;
-    Ok(sqlx::query_scalar!(
+    sqlx::query_scalar!(
         "INSERT INTO queue.scans (task_id, root_id, scanner, args, inputs, timeout_seconds, proxy)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         SELECT t.id, t.root_id, $3, $4, $5, $6, $7
+         FROM queue.tasks t
+         WHERE t.id = $1 AND t.root_id = $2
          RETURNING id",
         task as TaskId,
         root,
@@ -94,8 +96,13 @@ pub async fn queue(
         i32::try_from(request.timeout_seconds).unwrap_or(i32::MAX),
         request.proxy,
     )
-    .fetch_one(locked.tx().conn())
-    .await?)
+    .fetch_optional(locked.tx().conn())
+    .await?
+    .ok_or_else(|| {
+        DbError::Decode(format!(
+            "scans::queue locked root {root} does not own task {task}"
+        ))
+    })
 }
 
 /// A task's latest scan, as its lease carries it.

@@ -2435,17 +2435,36 @@ async fn a_mismatched_locked_root_guard_is_rejected_without_writing() {
     drop(locked_a);
     tx.rollback().await.expect("rolls back");
 
-    // Task B is still running and has no result stored.
-    let (state, results): (String, i64) = sqlx::query_as(
+    // 5. scans::queue rejects a guard for root A when given a task of root B without inserting.
+    let mut tx = db.begin().await.expect("begins");
+    let mut locked_a = queue::lock_root(&mut tx, root_a).await.expect("locks a");
+    let err = ace_core::scans::queue(
+        &mut locked_a,
+        task_b.id,
+        &ace_sdk::scanners::ScanRequest::new("test-scanner", Duration::from_secs(60)),
+    )
+    .await
+    .expect_err("scans::queue must reject mismatched root guard");
+    assert!(
+        err.to_string().contains(&root_a.to_string())
+            && err.to_string().contains(&task_b.id.to_string()),
+        "{err:#}"
+    );
+    drop(locked_a);
+    tx.commit().await.expect("commits");
+
+    // Task B is still running, has no result stored, and no scan was queued.
+    let (state, results, scans): (String, i64, i64) = sqlx::query_as(
         "SELECT (SELECT state::text FROM queue.tasks WHERE id = $2),
-                (SELECT count(*) FROM analysis.results WHERE root_id = $1)",
+                (SELECT count(*) FROM analysis.results WHERE root_id = $1),
+                (SELECT count(*) FROM queue.scans)",
     )
     .bind(root_b)
     .bind(task_b.id.0)
     .fetch_one(db.pool())
     .await
     .expect("reads");
-    assert_eq!((state.as_str(), results), ("running", 0));
+    assert_eq!((state.as_str(), results, scans), ("running", 0, 0));
 }
 
 /// Issue #58: ending a task under a plain `queue::lock_root` (which did not pre-check `scanning`)

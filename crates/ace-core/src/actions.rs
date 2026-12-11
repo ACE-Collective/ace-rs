@@ -445,7 +445,7 @@ pub async fn record_outcome(
     if !matches!(outcome, ProbeOutcome::RateLimited { .. }) {
         prelock_action_in(tx, id).await?;
     }
-    let (recorded, completed_target) = record_outcome_core(tx, catalog, id, &end).await?;
+    let (recorded, completed_target) = record_outcome_core(tx, catalog, id, None, &end).await?;
     if let Some((observable_type, observable_value)) = completed_target {
         crate::remediation_coverage::refresh_for_action_in(
             tx,
@@ -468,24 +468,39 @@ pub(crate) async fn record_outcome_unrefreshed(
     id: i64,
     end: &ActionEnd,
 ) -> Result<(bool, Option<(String, String)>), ActionError> {
-    record_outcome_core(locked.tx(), catalog, id, end).await
+    let root = locked.root();
+    record_outcome_core(locked.tx(), catalog, id, Some(root), end).await
 }
 
 async fn record_outcome_core(
     tx: &mut Tx<'_>,
     catalog: &ActionCatalog,
     id: i64,
+    root: Option<Uuid>,
     end: &ActionEnd,
 ) -> Result<(bool, Option<(String, String)>), ActionError> {
     let row = sqlx::query!(
-        r#"SELECT handler, observable_type, observable_value, attempts, error_streak, max_attempts,
-                  status, (lease_owner IS NOT NULL AND lease_expires_at > now()) AS "leased!"
-           FROM queue.actions WHERE id = $1 AND kind = 'remediation_check' FOR UPDATE"#,
+        r#"SELECT a.handler, a.observable_type, a.observable_value, a.attempts, a.error_streak,
+                  a.max_attempts, a.status,
+                  (a.lease_owner IS NOT NULL AND a.lease_expires_at > now()) AS "leased!"
+           FROM queue.actions a
+           WHERE a.id = $1 AND a.kind = 'remediation_check'
+             AND ($2::uuid IS NULL OR EXISTS (
+                 SELECT 1 FROM queue.action_roots r
+                 WHERE r.action_id = a.id AND r.root_id = $2
+             ))
+           FOR UPDATE OF a"#,
         id,
+        root,
     )
     .fetch_optional(tx.conn())
     .await?
-    .ok_or_else(|| ActionError::Invalid(format!("action {id} isn't a remediation check")))?;
+    .ok_or_else(|| match root {
+        Some(root) => ActionError::Invalid(format!(
+            "action {id} isn't a remediation check attached to root {root}"
+        )),
+        None => ActionError::Invalid(format!("action {id} isn't a remediation check")),
+    })?;
     if row.status == COMPLETED || row.leased {
         return Ok((false, None));
     }
@@ -2888,5 +2903,109 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn record_outcome_unrefreshed_rejects_a_mismatched_locked_root_without_writing() {
+        static TEST_PROBE: ActionSpec = ActionSpec::new(
+            ActionKind::RemediationCheck,
+            "test_probe",
+            "Test probe",
+            "Checks remediation state in tests.",
+            "fqdn",
+        );
+
+        let test_db = crate::testing::TestDb::new().await;
+        let db = test_db.db();
+        let catalog = ActionCatalog::new(&[&TEST_PROBE]).expect("catalog");
+        let root_a_row = crate::tree::NewRoot::new("analysis");
+        let root_b_row = crate::tree::NewRoot::new("analysis");
+        let root_a = root_a_row.id;
+        let root_b = root_b_row.id;
+        let mut tx = db.begin().await.expect("begins");
+        for root in [&root_a_row, &root_b_row] {
+            crate::tree::create_root(&mut tx, root)
+                .await
+                .expect("creates root");
+        }
+        tx.commit().await.expect("commits roots");
+
+        // Queue a remediation check attached only to root_b.
+        let mut tx = db.begin().await.expect("begins");
+        let mut locked_b = crate::queue::lock_root(&mut tx, root_b)
+            .await
+            .expect("locks b");
+        let (check_id, created) = request_check_unrefreshed(
+            &mut locked_b,
+            &catalog,
+            &NewCheck {
+                handler: "test_probe",
+                observable_type: "fqdn",
+                observable_value: "example.com",
+                context: None,
+            },
+        )
+        .await
+        .expect("requests check");
+        assert!(created);
+        tx.commit().await.expect("commits check");
+
+        // A guard for root_a must reject recording an outcome on root_b's check and leave it untouched.
+        let end = ActionEnd::RemediationCheck {
+            outcome: ProbeOutcome::NotFound { message: None },
+        };
+        let mut tx = db.begin().await.expect("begins");
+        let mut locked_a = crate::queue::lock_root(&mut tx, root_a)
+            .await
+            .expect("locks a");
+        let err = record_outcome_unrefreshed(&mut locked_a, &catalog, check_id, &end)
+            .await
+            .expect_err("record_outcome_unrefreshed must reject mismatched root guard");
+        assert!(
+            matches!(err, ActionError::Invalid(_)),
+            "expected ActionError::Invalid, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains(&check_id.to_string())
+                && err.to_string().contains(&root_a.to_string()),
+            "{err:#}"
+        );
+        drop(locked_a);
+        tx.commit().await.expect("commits rejected tx");
+
+        let (status, attempts, result): (String, i32, Option<String>) =
+            sqlx::query_as("SELECT status, attempts, result FROM queue.actions WHERE id = $1")
+                .bind(check_id)
+                .fetch_one(db.pool())
+                .await
+                .expect("reads action");
+        assert_eq!(
+            (status.as_str(), attempts, result.as_deref()),
+            (NEW, 0, None)
+        );
+
+        // Recording under root_b's guard succeeds and completes the check.
+        let mut tx = db.begin().await.expect("begins");
+        let mut locked_b = crate::queue::lock_root(&mut tx, root_b)
+            .await
+            .expect("locks b");
+        let (recorded, completed) =
+            record_outcome_unrefreshed(&mut locked_b, &catalog, check_id, &end)
+                .await
+                .expect("records outcome under matching root");
+        assert!(recorded);
+        assert_eq!(
+            completed,
+            Some(("fqdn".to_owned(), "example.com".to_owned()))
+        );
+        tx.commit().await.expect("commits outcome");
+
+        let (status, attempts): (String, i32) =
+            sqlx::query_as("SELECT status, attempts FROM queue.actions WHERE id = $1")
+                .bind(check_id)
+                .fetch_one(db.pool())
+                .await
+                .expect("reads completed action");
+        assert_eq!((status.as_str(), attempts), (COMPLETED, 1));
     }
 }
