@@ -2830,12 +2830,20 @@ mod tests {
 
         // Now backfill has nothing left to update (empty queue.tasks), and SHARE lock on
         // queue.tasks blocks CREATE INDEX CONCURRENTLY (which needs SHARE UPDATE EXCLUSIVE) while
-        // still letting the read-only max(id) check succeed.
+        // still letting the read-only max(id) check succeed. Keep backfill_lock_timeout_sql long
+        // and statement_timeout short so deleting concurrent_lock_timeout_sql fails with 57014
+        // instead of inheriting a short lock_timeout from the backfill step.
         sqlx::query("DELETE FROM queue.tasks WHERE root_id = $1")
             .bind(root.id)
             .execute(db.pool())
             .await
             .expect("deletes task");
+        let concurrent_locks = TaskDepthTimeouts {
+            statement_timeout_sql: "SET statement_timeout = '1s'",
+            backfill_lock_timeout_sql: "SET lock_timeout = '10min'",
+            concurrent_lock_timeout_sql: "SET lock_timeout = '50ms'",
+            ..DEFAULT_TASK_DEPTH_TIMEOUTS
+        };
         {
             let mut lock_tx = db.begin().await.expect("begin lock tx 2");
             sqlx::query("LOCK TABLE queue.tasks IN SHARE MODE")
@@ -2844,7 +2852,7 @@ mod tests {
                 .expect("share lock queue.tasks");
 
             let logs = ace_testkit::LogCapture::this_thread();
-            let err = ensure_task_depth_with(db, TASK_DEPTH_BACKFILL_BATCH_SIZE, &short_locks)
+            let err = ensure_task_depth_with(db, TASK_DEPTH_BACKFILL_BATCH_SIZE, &concurrent_locks)
                 .await
                 .expect_err("lock_timeout must abort blocked CREATE INDEX CONCURRENTLY");
             match err {

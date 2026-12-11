@@ -1655,7 +1655,9 @@ async fn ensure_task_depth_backfills_in_batches_and_recovers_invalid_index() {
     let second_text = second_logs.text();
     assert!(
         !second_text.contains("creating queue.tasks_pending_depth")
-            && !second_text.contains("dropping invalid queue.tasks_pending_depth"),
+            && !second_text.contains("dropping invalid queue.tasks_pending_depth")
+            && !second_text.contains("waiting to backfill queue.tasks.depth")
+            && !second_text.contains("queue.tasks_pending_depth is already valid"),
         "second migrate must fast-path, got:\n{second_text}"
     );
     let oid_second: i64 = sqlx::query_scalar(
