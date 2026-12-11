@@ -30461,6 +30461,66 @@ async fn bulk_add_observable_from_alert_list_updates_ticked_alerts_and_reports_f
             "set only by ACE",
         ],
     );
+
+    // 400 validation paths leave audit_count unchanged: empty alerts, > MAX_BULK alerts,
+    // non-UUID alert id, invalid time, unknown type, invalid value, and file type.
+    let audits_before_400 = stack.audit_count().await;
+    let mut too_many: Vec<(&'static str, String)> = (0..=ace_service::MAX_BULK_OBSERVABLE_ALERTS)
+        .map(|_| ("alert", uuid::Uuid::new_v4().to_string()))
+        .collect();
+    too_many.push(("type", "ipv4".to_owned()));
+    too_many.push(("value", "198.51.100.1".to_owned()));
+    for bad in [
+        vec![
+            ("type", "ipv4".to_owned()),
+            ("value", "198.51.100.1".to_owned()),
+        ],
+        too_many,
+        vec![
+            ("alert", "not-a-uuid".to_owned()),
+            ("type", "ipv4".to_owned()),
+            ("value", "198.51.100.1".to_owned()),
+        ],
+        vec![
+            ("alert", one.to_string()),
+            ("type", "ipv4".to_owned()),
+            ("value", "198.51.100.1".to_owned()),
+            ("time", "not-a-time".to_owned()),
+        ],
+        vec![
+            ("alert", one.to_string()),
+            ("type", "no_such_type".to_owned()),
+            ("value", "x".to_owned()),
+        ],
+        vec![
+            ("alert", one.to_string()),
+            ("type", "ipv4".to_owned()),
+            ("value", "not-an-ip".to_owned()),
+        ],
+        vec![
+            ("alert", one.to_string()),
+            ("type", "file".to_owned()),
+            ("value", "a".repeat(64)),
+        ],
+    ] {
+        let resp = post_bulk(&alices, bad).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(stack.audit_count().await, audits_before_400);
+
+    // Non-local next URLs are sanitized to "/" instead of open-redirecting.
+    let external_next = post_bulk(
+        &alices,
+        vec![
+            ("alert", one.to_string()),
+            ("type", "ipv4".to_owned()),
+            ("value", "198.51.100.70".to_owned()),
+            ("next", "https://evil.example/phish".to_owned()),
+        ],
+    )
+    .await;
+    assert_eq!(external_next.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&external_next), "/");
 }
 
 #[test]
