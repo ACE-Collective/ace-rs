@@ -1267,10 +1267,11 @@ def check_graph(page, root, expect):
     the layout has moved every node from where vis first placed it. The page's policy refuses nothing and
     nothing throws.
 
-    The page marks the graph drawn once vis's stabilization, capped at a number of iterations, has
-    ended and the canvas has been painted, not when the physics settles, which nothing bounds (issue
-    #33). So the check runs with vis's `stabilized` event dropped: a page that waits for it never
-    marks the graph drawn, and the check fails on it however fast the machine is."""
+    The page stops physics (`network.setOptions({ physics: false })`) and marks the graph drawn once
+    vis's stabilization, capped at a number of iterations, has ended and the canvas has been painted,
+    rather than letting the unbounded animated physics phase run until the layout settles (issues
+    #33, #53). The check runs with vis's `stabilized` event dropped so a page that waits for it
+    never marks the graph drawn, and verifies physics and rendering are both stopped afterwards."""
     page.events.clear()
     page.call("Page.navigate", url=f"{GUI_IN_STACK}/alerts/{root}")
     page.wait("the alert page", "document.readyState === 'complete' && "
@@ -1327,6 +1328,9 @@ def check_graph(page, root, expect):
                         || (first[id].x === now[id].x && first[id].y === now[id].y)).length,
                     edges: edges.length,
                     canvas: canvas ? [canvas.width, canvas.height] : null,
+                    physicsEnabled: network.physics.physicsEnabled,
+                    stabilized: network.physics.stabilized,
+                    renderingActive: network.renderer.renderingActive,
                 };
             })()"""
         )
@@ -1355,6 +1359,10 @@ def check_graph(page, root, expect):
            and min(state["canvas"]) > 0,
            f"vis.js laid out every node on its canvas, moving each from where it first placed it: "
            f"{state['unmoved']} unmoved, {state['edges']} edges, canvas {state['canvas']}")
+    expect(not state["physicsEnabled"] and state["stabilized"] and not state["renderingActive"],
+           f"vis.js stopped physics after stabilization rather than animating on: "
+           f"physicsEnabled={state['physicsEnabled']}, stabilized={state['stabilized']}, "
+           f"renderingActive={state['renderingActive']}")
     refused = [
         e["params"]["entry"]["text"] for e in page.events
         if e["method"] == "Log.entryAdded"
