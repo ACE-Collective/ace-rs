@@ -1353,3 +1353,211 @@ async fn a_submission_merges_duplicate_observables_and_duplicate_sha256_files() 
     .expect("counts holds");
     assert_eq!(holds, 2, "duplicate-sha256 files share one bucket hold");
 }
+
+/// Issue #154: `submit::create_in` batches `store.objects` lock/insert queries and `store.holds`
+/// inserts through `Bucket::put_all_in` rather than looping over `Bucket::put_in` per distinct
+/// file.
+#[tokio::test(flavor = "current_thread")]
+async fn a_multi_file_submission_batches_bucket_sql_writes() {
+    let stack = stack().await;
+    let db = stack.test_db.db();
+    let run_id = Uuid::new_v4();
+
+    let existing_a_bytes = format!("submit-batch-existing-a-{run_id}").into_bytes();
+    let existing_b_bytes = format!("submit-batch-existing-b-{run_id}").into_bytes();
+    let new_a_bytes = format!("submit-batch-new-a-{run_id}").into_bytes();
+    let new_b_bytes = format!("submit-batch-new-b-{run_id}").into_bytes();
+
+    // Seed two objects in both S3 and `store.objects` so the first submission is a mixed batch.
+    let existing_a_sha = stack
+        .bucket
+        .put_bytes(ALERT_FILES, &existing_a_bytes, None)
+        .await
+        .expect("seeds existing_a")
+        .object
+        .sha256;
+    let existing_b_sha = stack
+        .bucket
+        .put_bytes(ALERT_FILES, &existing_b_bytes, None)
+        .await
+        .expect("seeds existing_b")
+        .object
+        .sha256;
+
+    let count_bucket_stmts = |logs: &str| {
+        let mut locks = 0usize;
+        let mut object_inserts = 0usize;
+        let mut hold_inserts = 0usize;
+        for part in logs.split("db.statement=\"").skip(1) {
+            let Some((stmt, _)) = part.split_once("\" rows_affected=") else {
+                continue;
+            };
+            let normalized = stmt.replace("\\n", " ");
+            if normalized.contains("FROM store.objects") && normalized.contains("FOR KEY SHARE") {
+                locks += 1;
+            }
+            if normalized.contains("INSERT INTO store.objects") {
+                object_inserts += 1;
+            }
+            if normalized.contains("INSERT INTO store.holds") {
+                hold_inserts += 1;
+            }
+        }
+        (locks, object_inserts, hold_inserts)
+    };
+
+    async fn spool_files(bucket: &Bucket, entries: &[(&str, &[u8])]) -> Vec<SubmittedFile> {
+        let mut files = Vec::with_capacity(entries.len());
+        for (name, bytes) in entries {
+            files.push(SubmittedFile {
+                path: AlertPath::new((*name).to_owned()).expect("a path"),
+                spooled: bucket.store().spool_bytes(bytes).await.expect("spools"),
+            });
+        }
+        // Sort descending by sha256 so the caller order is the reverse of lock order.
+        files.sort_by_key(|a| std::cmp::Reverse(a.spooled.sha256));
+        files
+    }
+
+    // 1. Mixed batch: 2 already-present files, 2 brand-new files, and 1 duplicate sha256 at a
+    //    second path. Expect 1 lock query, 1 batched object insert, and 1 batched hold insert.
+    let mixed_files = spool_files(
+        &stack.bucket,
+        &[
+            ("existing-a.bin", &existing_a_bytes),
+            ("existing-b.bin", &existing_b_bytes),
+            ("new-a.bin", &new_a_bytes),
+            ("new-a-copy.bin", &new_a_bytes),
+            ("new-b.bin", &new_b_bytes),
+        ],
+    )
+    .await;
+    let new_a_sha = Sha256(sha2::Sha256::digest(&new_a_bytes).into());
+    let new_b_sha = Sha256(sha2::Sha256::digest(&new_b_bytes).into());
+
+    let submission: Submission = serde_json::from_value(json!({
+        "description": "mixed multi-file submission",
+        "analysis_mode": "analysis",
+    }))
+    .expect("a submission");
+    let origin = submit::Origin::default();
+    let root1 =
+        submit::prepare(&stack.orchestrator, &submission, &origin, &mixed_files).expect("prepares");
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    submit::create(
+        &mut tx,
+        &stack.bucket,
+        &stack.orchestrator,
+        &root1,
+        &submission,
+        &origin,
+        &mixed_files,
+        ace_core::tree::DirectivesFrom::submission("api_key:1"),
+    )
+    .await
+    .expect("creates mixed submission");
+    tx.commit().await.expect("commits");
+    let mixed_logs = logs.text();
+    drop(logs);
+
+    assert_eq!(
+        count_bucket_stmts(&mixed_logs),
+        (1, 1, 1),
+        "mixed 4-distinct-file submission must batch store.objects locks, inserts, and holds"
+    );
+
+    let mut expected_shas = vec![
+        existing_a_sha.to_hex(),
+        existing_b_sha.to_hex(),
+        new_a_sha.to_hex(),
+        new_b_sha.to_hex(),
+    ];
+    expected_shas.sort();
+    let held_shas: Vec<String> = sqlx::query_scalar(
+        "SELECT sha256 FROM store.holds
+         WHERE pool = $1 AND holder_kind = 'root' AND holder_id = $2
+         ORDER BY sha256",
+    )
+    .bind(ALERT_FILES)
+    .bind(root1.id.to_string())
+    .fetch_all(db.pool())
+    .await
+    .expect("reads root1 holds");
+    assert_eq!(held_shas, expected_shas);
+
+    for sha in [existing_a_sha, existing_b_sha, new_a_sha, new_b_sha] {
+        assert!(
+            stack
+                .bucket
+                .store()
+                .exists(ALERT_FILES, &sha)
+                .await
+                .expect("checks S3"),
+            "{sha} must be present in S3"
+        );
+    }
+
+    // 2. All-present batch: submitting the same 4 distinct files again (with a duplicate) locks in
+    //    1 statement, skips `INSERT INTO store.objects` completely, and inserts holds in 1 statement.
+    let present_files = spool_files(
+        &stack.bucket,
+        &[
+            ("existing-a.bin", &existing_a_bytes),
+            ("existing-b.bin", &existing_b_bytes),
+            ("new-a.bin", &new_a_bytes),
+            ("new-b.bin", &new_b_bytes),
+            ("existing-b-copy.bin", &existing_b_bytes),
+        ],
+    )
+    .await;
+    let root2 = submit::prepare(&stack.orchestrator, &submission, &origin, &present_files)
+        .expect("prepares");
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    submit::create(
+        &mut tx,
+        &stack.bucket,
+        &stack.orchestrator,
+        &root2,
+        &submission,
+        &origin,
+        &present_files,
+        ace_core::tree::DirectivesFrom::submission("api_key:1"),
+    )
+    .await
+    .expect("creates all-present submission");
+    tx.commit().await.expect("commits");
+    let present_logs = logs.text();
+    drop(logs);
+
+    assert_eq!(
+        count_bucket_stmts(&present_logs),
+        (1, 0, 1),
+        "all-present 4-distinct-file submission must lock once, skip object inserts, and hold once"
+    );
+
+    let held_shas2: Vec<String> = sqlx::query_scalar(
+        "SELECT sha256 FROM store.holds
+         WHERE pool = $1 AND holder_kind = 'root' AND holder_id = $2
+         ORDER BY sha256",
+    )
+    .bind(ALERT_FILES)
+    .bind(root2.id.to_string())
+    .fetch_all(db.pool())
+    .await
+    .expect("reads root2 holds");
+    assert_eq!(held_shas2, expected_shas);
+
+    // Tidy the shared S3 bucket.
+    for sha in [existing_a_sha, existing_b_sha, new_a_sha, new_b_sha] {
+        stack
+            .bucket
+            .store()
+            .delete(ALERT_FILES, &sha)
+            .await
+            .expect("deletes test object from S3");
+    }
+}

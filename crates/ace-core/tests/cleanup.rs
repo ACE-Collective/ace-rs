@@ -2,7 +2,8 @@
 //!
 //! `cleanup::delete_batch` deletes finished roots and releases their holds on `store.objects`.
 //! Every path that locks multiple `store.objects` rows in one transaction (`bucket::release_holders_in`,
-//! `submit::create`, `Api::land`, `Api::delay_for_scan`, `Bucket::hold_all_in`, `cache::hold_files`)
+//! `submit::create`, `Api::land`, `Api::delay_for_scan`, `Bucket::hold_all_in`,
+//! `Bucket::put_all_in`, `cache::hold_files`)
 //! must lock them in canonical `(pool, sha256)` order so concurrent cleanups and concurrent first
 //! uploads or holds commit in either order without deadlocking.
 
