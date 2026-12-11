@@ -1012,8 +1012,8 @@ async fn add_observable_email_delivery_and_queue_remediations_do_not_deadlock() 
             .expect("reads observables_added before");
 
     // Hold level-1 exclusive lock on `delivery` so both `queue_remediations` and `add_observable`
-    // line up on level 1 before either acquires `analysis.roots`, then release and verify zero
-    // deadlocks and consistent persisted coverage.
+    // block on level 1, then take the level-2 `analysis.roots` lock before committing so an
+    // inverted lock order in `add_observable` deadlocks deterministically.
     let mut tx_hold = db.begin().await.expect("begins tx_hold");
     ace_core::remediation_coverage::lock_delivery_values_exclusive_in(&mut tx_hold, &[delivery])
         .await
@@ -1071,6 +1071,16 @@ async fn add_observable_email_delivery_and_queue_remediations_do_not_deadlock() 
         // polls pg_locks for the wait, the state this waits for
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+
+    // Acquire level-2 `analysis.roots` while holding level-1 `delivery` so inverting level-1 and
+    // level-2 in `add_observable` forms a deterministic AB-BA deadlock cycle.
+    sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT id FROM analysis.roots WHERE id = $1 FOR KEY SHARE",
+    )
+    .bind(root)
+    .fetch_one(tx_hold.conn())
+    .await
+    .expect("locks root FOR KEY SHARE while holding level-1 delivery lock");
 
     tx_hold.commit().await.expect("releases tx_hold");
 
