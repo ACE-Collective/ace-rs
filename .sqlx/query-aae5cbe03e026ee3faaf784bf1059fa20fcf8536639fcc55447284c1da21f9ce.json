@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH given AS (\n               SELECT a.n, a.type, a.value, a.path, a.role, a.lists\n               FROM unnest($4::text[], $5::text[], $10::text[], $11::text[], $12::jsonb[])\n                    WITH ORDINALITY AS a (type, value, path, role, lists, n)\n           ),\n           upserted AS MATERIALIZED (\n               SELECT id, inserted, type, value\n               FROM analysis.upsert_observables(\n                   $1, $3, $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],\n                   $9::text[], $12::jsonb[]\n               )\n           ),\n           added AS MATERIALIZED (\n               SELECT g.n, g.path, g.role, g.lists, u.id, u.inserted\n               FROM given g\n               JOIN upserted u ON u.type = g.type AND u.value = g.value\n           ),\n           rel_batch AS (\n               SELECT array_agg(a.id ORDER BY a.n) AS ids,\n                      array_agg(a.lists -> 'relationships' ORDER BY a.n) AS rels\n               FROM added a\n               WHERE jsonb_array_length(a.lists -> 'relationships') > 0\n           ),\n           dir_batch AS (\n               SELECT array_agg(a.id ORDER BY a.n, d.dn) AS ids,\n                      array_agg(d.directive ORDER BY a.n, d.dn) AS directives\n               FROM added a\n               CROSS JOIN LATERAL jsonb_array_elements_text(a.lists -> 'directives')\n                    WITH ORDINALITY AS d (directive, dn)\n           ),\n           file_batch AS (\n               SELECT array_agg(a.id ORDER BY a.n) AS ids,\n                      array_agg(a.path ORDER BY a.n) AS paths,\n                      array_agg(a.lists -> 'yara_meta' ORDER BY a.n) AS yara_metas,\n                      array_agg(a.role ORDER BY a.n) AS roles\n               FROM added a\n               WHERE a.path IS NOT NULL\n           ),\n           add_batch AS (\n               SELECT array_agg(a.id ORDER BY a.n) AS ids,\n                      array_agg(a.path ORDER BY a.n) AS paths\n               FROM added a\n           ),\n           written AS MATERIALIZED (\n               SELECT\n                   (SELECT analysis.add_relationships($1, r.ids, r.rels)\n                    FROM rel_batch r WHERE r.ids IS NOT NULL) AS rel,\n                   (SELECT analysis.record_directive_sources($1, d.ids, d.directives, $13, $14)\n                    FROM dir_batch d WHERE d.ids IS NOT NULL) AS src,\n                   (SELECT analysis.add_files($1, $3, f.ids, f.paths, f.yara_metas, f.roles)\n                    FROM file_batch f WHERE f.ids IS NOT NULL) AS files,\n                   (SELECT analysis.add_result_additions($1, $2, ab.ids, ab.paths, $15)\n                    FROM add_batch ab WHERE ab.ids IS NOT NULL) AS added\n           )\n           SELECT a.id AS \"id!: ObservableId\", a.inserted AS \"inserted!\"\n           FROM added a\n           CROSS JOIN written\n           ORDER BY a.n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!: ObservableId",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "inserted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int4",
+        "TextArray",
+        "TextArray",
+        "TimestamptzArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "JsonbArray",
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "aae5cbe03e026ee3faaf784bf1059fa20fcf8536639fcc55447284c1da21f9ce"
+}
