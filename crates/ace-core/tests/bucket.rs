@@ -656,3 +656,61 @@ async fn concurrent_first_uploads_serialize_and_upload_once() {
     }
     bucket.gc(&pool).await.expect("collects");
 }
+
+/// `put_in` rejects an object whose `store.objects.state` is `'deleting'` with
+/// `BucketError::Deleting` without inserting a hold in `store.holds`.
+#[tokio::test]
+async fn put_in_rejects_deleting_object_without_taking_hold() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (pool, settings) = test_pool(Retention::Held {
+        grace: Duration::ZERO,
+    });
+    let node = node(&test_db, &settings).await;
+    let bucket = &node.bucket;
+    let bytes = b"object marked deleting before put_in";
+    let sha256 = bucket
+        .put_bytes(&pool, bytes, None)
+        .await
+        .expect("puts object")
+        .object
+        .sha256;
+    sqlx::query("UPDATE store.objects SET state = 'deleting' WHERE pool = $1 AND sha256 = $2")
+        .bind(&pool)
+        .bind(sha256.to_hex())
+        .execute(db.pool())
+        .await
+        .expect("marks deleting");
+
+    let spooled = bucket.store().spool_bytes(bytes).await.expect("spools");
+    let hold = Hold::new("test", "deleting-put");
+    let mut tx = db.begin().await.expect("begins");
+    let err = bucket
+        .put_in(&mut tx, &pool, &spooled, Some(&hold))
+        .await
+        .expect_err("deleting object must fail put_in");
+    assert!(
+        matches!(
+            err,
+            ace_core::bucket::BucketError::Deleting {
+                pool: ref p,
+                sha256: s,
+            } if p == &pool && s == sha256
+        ),
+        "{err:?}"
+    );
+    tx.commit().await.expect("commits");
+    assert_eq!(
+        count(
+            &test_db,
+            "SELECT count(*) FROM store.holds WHERE pool = $1",
+            &pool,
+        )
+        .await,
+        0,
+        "no hold taken on a deleting object"
+    );
+
+    // tidy the shared bucket
+    bucket.gc(&pool).await.expect("collects");
+}
