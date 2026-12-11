@@ -61,10 +61,9 @@ The tracker is the state machine. Never trust memory over `$F state TICKET`.
 Skills declare abstract capability tiers (`heavy`, `standard`, `fast`) instead of vendor-specific
 model names so every developer can use their own harness and models:
 
-- `heavy`: `implement`, `rework`, `review` (orchestrator), `review_fixes`, and single-finding
-  verifiers (`verify_single`).
-- `standard`: conflict-free/mechanical `rebase`, compact-diff dimension reviewers
-  (`review_dimension`), and batched finding verifiers (`verify_batch`).
+- `heavy`: `implement`, `rework`, `review` (orchestrator), dimension reviewers (`review_dimension`),
+  `review_fixes`, and single-finding verifiers (`verify_single`).
+- `standard`: conflict-free/mechanical `rebase` and batched finding verifiers (`verify_batch`).
 - `fast`: `backlog_triage` (matching backlog candidates against similar issues).
 - `inline`: `promote` (runs in the orchestrator without spawning a subagent).
 

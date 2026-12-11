@@ -583,6 +583,8 @@ class ConcurrencyAndOverlapTests(unittest.TestCase):
         self.assertEqual(res["tiers"]["standard"]["model"], "auto-standard")
         self.assertEqual(res["tiers"]["fast"]["model"], "auto-fast")
         self.assertEqual(res["tasks"]["implement"]["tier"], "heavy")
+        self.assertEqual(res["tasks"]["review_dimension"]["tier"], "heavy")
+        self.assertEqual(res["tasks"]["review_dimension"]["model"], "inherit")
         self.assertEqual(res["tasks"]["rebase"]["tier"], "standard")
         self.assertEqual(res["tasks"]["promote"]["tier"], "inline")
 

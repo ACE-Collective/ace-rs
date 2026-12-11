@@ -2204,7 +2204,7 @@ DEFAULT_TASK_TIERS: dict[str, str] = {
     "rework": "heavy",
     "review": "heavy",
     "rebase": "standard",
-    "review_dimension": "standard",
+    "review_dimension": "heavy",
     "review_fixes": "heavy",
     "verify_single": "heavy",
     "verify_batch": "standard",
