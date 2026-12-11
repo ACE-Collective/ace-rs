@@ -49,6 +49,7 @@ dependencies = [
  "ace-sdk",
  "ace-service",
  "ace-store",
+ "ace-testkit",
  "ace-yara",
  "axum",
  "chrono",
