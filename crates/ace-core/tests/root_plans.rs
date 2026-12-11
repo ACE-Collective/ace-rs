@@ -4,8 +4,9 @@
 //! statements now look each task's row up by its key, so what they read doesn't grow with the root.
 //!
 //! Eligibility's read and the declarations' facts, each one statement under the root's lock now
-//! (issue #32, B1 and B2), are checked here too: they answer as the statements they replaced, and
-//! read the same rows however large the root, under a custom plan and a generic one.
+//! (issue #32, B1 and B2; issue #38 splits eligibility's read into scoped and unscoped statements),
+//! are checked here too: they answer as the statements they replaced, and read the same rows
+//! however large the root, under a custom plan and a generic one.
 //!
 //! The recursive walks over a root's results and additions (issue #36) read each step's rows in a
 //! fenced subquery now: they answer as their joins did, and read the same rows however large the root.
@@ -618,6 +619,176 @@ async fn the_rerun_read_reads_the_same_rows_however_many_observables_the_root_ha
     }
 }
 
+/// The rows per table that a scoped `orchestrator::eligibility_read` reads for 20 observables
+/// (each with two results and two incomplete tasks) after `more` other observables in id order,
+/// under `plan` with stale or fresh statistics.
+async fn scoped_eligibility_reads(
+    more: i64,
+    fresh: bool,
+    plan: Plan,
+) -> std::collections::BTreeMap<String, i64> {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    analyzed_beside_others(db).await;
+    let root = new_root(db).await;
+    // added first so a scan of the root by `root_id` alone walks past all `more` rows
+    add(db, root, more, 1, &["mod_a", "mod_b"], "done", true).await;
+    let target = add(db, root, 20, 1, &["mod_a", "mod_b"], "done", true).await;
+    sqlx::query("UPDATE queue.tasks SET incomplete = true, seen_changes = 0 WHERE root_id = $1")
+        .bind(root)
+        .execute(db.pool())
+        .await
+        .expect("marks the tasks incomplete");
+    if fresh {
+        sqlx::query("ANALYZE analysis.observables, analysis.results, queue.tasks")
+            .execute(db.pool())
+            .await
+            .expect("analyzes");
+    }
+    reads_by_table(&test_db, plan, async |tx| {
+        let read = ace_core::orchestrator::eligibility_read(tx.conn(), root, Some(&target), false)
+            .await
+            .expect("reads");
+        assert_eq!(read.observables.len(), 20);
+        assert_eq!(read.results.len(), 40);
+        assert_eq!(read.tasks.len(), 40);
+    })
+    .await
+}
+
+/// Under a generic plan, a scoped `orchestrator::eligibility_read` uses the observable list on
+/// every branch (`analysis.observables`, `analysis.results`, `queue.tasks`) so its rows read do
+/// not grow with the rest of the root, with stale or fresh statistics. Before issue #38, one
+/// statement handled both scoped and unscoped reads with `($2 IS NULL OR observable_id = ANY($2))`,
+/// which a generic plan cannot push into the index conditions, scanning every row of the root.
+#[tokio::test]
+async fn the_scoped_eligibility_read_reads_the_same_rows_however_large_the_root() {
+    const MORE: i64 = 1000;
+    const PLANS: i64 = 10;
+    for fresh in [false, true] {
+        let small = scoped_eligibility_reads(0, fresh, Plan::Generic).await;
+        let large = scoped_eligibility_reads(MORE, fresh, Plan::Generic).await;
+        for table in ["analysis.observables", "analysis.results", "queue.tasks"] {
+            let s = small.get(table).copied().unwrap_or(0);
+            let l = large.get(table).copied().unwrap_or(0);
+            assert!(s > 0, "fresh={fresh}, {table}: it read something: {s}");
+            assert!(
+                l <= s + PLANS,
+                "fresh={fresh}, {table}: rows read, on the root and with {MORE} more observables: \
+                 {s}, {l}"
+            );
+        }
+    }
+}
+
+/// Under Postgres's default `plan_cache_mode = auto`, seven unscoped calls on one connection
+/// switch a combined `($2 IS NULL OR observable_id = ANY($2))` statement to a generic whole-root
+/// scan; with separate scoped and unscoped statements (issue #38), a scoped call after seven
+/// unscoped calls on the same connection still reads only the requested observables, and an empty
+/// list reads no rows.
+#[tokio::test]
+async fn unscoped_eligibility_reads_do_not_switch_scoped_reads_to_a_whole_root_scan() {
+    const MORE: i64 = 1000;
+    const PLANS: i64 = 10;
+
+    async fn xact_rows(conn: &mut sqlx::PgConnection) -> std::collections::BTreeMap<String, i64> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT schemaname || '.' || relname,
+                    (COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0))::bigint
+             FROM pg_stat_xact_user_tables
+             WHERE COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0) > 0",
+        )
+        .fetch_all(conn)
+        .await
+        .expect("reads counts");
+        rows.into_iter().collect()
+    }
+
+    async fn reads_after_unscoped(more: i64) -> (std::collections::BTreeMap<String, i64>, i64) {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        analyzed_beside_others(db).await;
+        let root = new_root(db).await;
+        add(db, root, more, 1, &["mod_a", "mod_b"], "done", true).await;
+        let target = add(db, root, 20, 1, &["mod_a", "mod_b"], "done", true).await;
+        sqlx::query("ANALYZE analysis.observables, analysis.results, queue.tasks")
+            .execute(db.pool())
+            .await
+            .expect("analyzes");
+        let fresh = ace_core::db::Db::connect(test_db.config())
+            .await
+            .expect("connects");
+        // warm the same connection with 7 unscoped calls under default plan_cache_mode = auto
+        let mut conn = fresh.pool().acquire().await.expect("a connection");
+        for _ in 0..7 {
+            let read = ace_core::orchestrator::eligibility_read(&mut conn, root, None, false)
+                .await
+                .expect("unscoped read");
+            assert_eq!(read.observables.len() as i64, 20 + more);
+        }
+        // now run a scoped call on the same warmed connection; take the delta inside one
+        // transaction since pg_stat_xact_user_tables carries unflushed counts from prior statements
+        let mut tx = sqlx::Connection::begin(&mut *conn)
+            .await
+            .expect("begins scoped check");
+        for setting in [
+            "SET LOCAL enable_seqscan = off",
+            "SET LOCAL enable_indexonlyscan = off",
+        ] {
+            sqlx::query(setting).execute(&mut *tx).await.expect("sets");
+        }
+        let before = xact_rows(&mut tx).await;
+        let read = ace_core::orchestrator::eligibility_read(&mut tx, root, Some(&target), false)
+            .await
+            .expect("scoped read");
+        assert_eq!(read.observables.len(), 20);
+        assert_eq!(read.results.len(), 40);
+        assert_eq!(read.tasks.len(), 40);
+        let after = xact_rows(&mut tx).await;
+        tx.rollback().await.expect("rolls back");
+
+        // an empty list short-circuits without touching any table
+        let mut tx = sqlx::Connection::begin(&mut *conn)
+            .await
+            .expect("begins empty check");
+        let empty_before = xact_rows(&mut tx).await;
+        let empty = ace_core::orchestrator::eligibility_read(&mut tx, root, Some(&[]), false)
+            .await
+            .expect("empty read");
+        assert_eq!(empty, ace_core::orchestrator::EligibilityRead::default());
+        let empty_after = xact_rows(&mut tx).await;
+        tx.rollback().await.expect("rolls back");
+        let empty_delta: i64 = empty_after
+            .iter()
+            .map(|(table, &count)| count - empty_before.get(table).copied().unwrap_or(0))
+            .sum();
+
+        let scoped_delta = after
+            .into_iter()
+            .map(|(table, count)| {
+                let prev = before.get(&table).copied().unwrap_or(0);
+                (table, count - prev)
+            })
+            .collect();
+        (scoped_delta, empty_delta)
+    }
+
+    let (small, small_empty) = reads_after_unscoped(0).await;
+    let (large, large_empty) = reads_after_unscoped(MORE).await;
+    for table in ["analysis.observables", "analysis.results", "queue.tasks"] {
+        let s = small.get(table).copied().unwrap_or(0);
+        let l = large.get(table).copied().unwrap_or(0);
+        assert!(s > 0, "{table}: it read something: {s}");
+        assert!(
+            l <= s + PLANS,
+            "{table}: rows read after 7 unscoped calls, on the root and with {MORE} more \
+             observables: {s}, {l}"
+        );
+    }
+    assert_eq!(small_empty, 0, "empty scope reads no rows on small root");
+    assert_eq!(large_empty, 0, "empty scope reads no rows on large root");
+}
+
 /// The rows of `queue.tasks` that settling `files` files' paths reads, on a root with 20 queued
 /// tasks deeper than the files, the root newer than the statistics; and the files settled.
 async fn settle_paths_task_reads(files: i64) -> (i64, usize) {
@@ -1130,6 +1301,7 @@ async fn the_lookups_answer_as_the_joins_did() {
         }
         for only in [
             None,
+            Some(Vec::new()),
             Some(ids.iter().step_by(2).copied().collect::<Vec<i64>>()),
         ] {
             for rerun_all in [false, true] {

@@ -290,14 +290,36 @@ async fn flush(
     Ok(())
 }
 
+/// One row from either the scoped or unscoped eligibility read (`eligibility_read`). Each row is
+/// an observable (part 1), a result (part 2) or a task (part 3), with the other parts' columns
+/// `None`.
+struct EligibilityRow {
+    part: i32,
+    observable: ObservableId,
+    kind: Option<String>,
+    value: Option<String>,
+    directives: Option<Vec<String>>,
+    exclude_modules: Option<Vec<String>>,
+    limit_modules: Option<Vec<String>>,
+    type_result: Option<bool>,
+    module: Option<String>,
+    task: Option<TaskId>,
+    state: Option<TaskState>,
+    declined: Option<bool>,
+    rerun: Option<bool>,
+}
+
 /// Eligibility's read of a root under its lock: its observables in id order, their results' modules
-/// and their tasks, of the observables in `only` when it's given (issue #32, B1). One statement, so
-/// one round trip and one snapshot: the three reads it was, each a branch of a `UNION ALL` with its
-/// own rows, so each is planned as it was on its own. Nesting each observable's tasks under it would
-/// look them up one observable at a time, where a plan for a root newer than the statistics may
-/// choose `tasks_by_root` and read the root's every task for each (issue #30); and the rows as JSON
-/// aggregates cost Postgres about 35 ms more than the three reads on a root of 20,000 observables
-/// (docs/measurements/task-cost.md, *Steps 5 to 7*).
+/// and their tasks, of the observables in `only` when it's given (issue #32, B1). One statement per
+/// call, so one round trip and one snapshot: the three reads it was, each a branch of a `UNION ALL`
+/// with its own rows, so each is planned as it was on its own. Scoped (`Some`) and unscoped
+/// (`None`) use separate statements so Postgres pushes `id = ANY($2)` / `observable_id = ANY($2)`
+/// into each branch's index condition under a generic plan too, and unscoped calls cannot switch
+/// the scoped statement's plan cache to a whole-root scan (issue #38). Nesting each observable's
+/// tasks under it would look them up one observable at a time, where a plan for a root newer than
+/// the statistics may choose `tasks_by_root` and read the root's every task for each (issue #30);
+/// and the rows as JSON aggregates cost Postgres about 35 ms more than the three reads on a root
+/// of 20,000 observables (docs/measurements/task-cost.md, *Steps 5 to 7*).
 ///
 /// A task's observable's changes are a subquery by `(root_id, id)`, evaluated only for a task that
 /// ended incomplete, so no plan reads more than one observable a task (issue #30). As a join, the
@@ -309,37 +331,74 @@ pub async fn eligibility_read(
     only: Option<&[i64]>,
     rerun_all: bool,
 ) -> Result<EligibilityRead, DbError> {
-    // each row is one of the three reads': an observable (1), a result (2) or a task (3), with the
-    // other reads' columns NULL
-    let rows = sqlx::query!(
-        r#"SELECT 1 AS "part!", id AS "observable!: ObservableId", type AS "kind?",
-                  value AS "value?", directives AS "directives?",
-                  exclude_modules AS "exclude_modules?", limit_modules AS "limit_modules?",
-                  type_result AS "type_result?", NULL::text AS "module?",
-                  NULL::bigint AS "task?: TaskId", NULL::queue.task_state AS "state?: TaskState",
-                  NULL::bool AS "declined?", NULL::bool AS "rerun?"
-           FROM analysis.observables
-           WHERE root_id = $1 AND ($2::bigint[] IS NULL OR id = ANY($2))
-           UNION ALL
-           SELECT 2, observable_id, NULL, NULL, NULL, NULL, NULL, NULL, module, NULL, NULL, NULL,
-                  NULL
-           FROM analysis.results
-           WHERE root_id = $1 AND ($2::bigint[] IS NULL OR observable_id = ANY($2))
-           UNION ALL
-           SELECT 3, t.observable_id, NULL, NULL, NULL, NULL, NULL, NULL, t.module, t.id, t.state,
-                  t.declined IS NOT NULL,
-                  t.state = 'done' AND t.incomplete
-                  AND ($3 OR (SELECT o.changes FROM analysis.observables o
-                              WHERE o.root_id = t.root_id AND o.id = t.observable_id)
-                             > COALESCE(t.seen_changes, -1))
-           FROM queue.tasks t
-           WHERE t.root_id = $1 AND ($2::bigint[] IS NULL OR t.observable_id = ANY($2))"#,
-        root,
-        only,
-        rerun_all,
-    )
-    .fetch_all(conn)
-    .await?;
+    let rows = match only {
+        Some([]) => return Ok(EligibilityRead::default()),
+        Some(ids) => {
+            sqlx::query_as!(
+                EligibilityRow,
+                r#"SELECT 1 AS "part!", id AS "observable!: ObservableId", type AS "kind?",
+                          value AS "value?", directives AS "directives?",
+                          exclude_modules AS "exclude_modules?", limit_modules AS "limit_modules?",
+                          type_result AS "type_result?", NULL::text AS "module?",
+                          NULL::bigint AS "task?: TaskId",
+                          NULL::queue.task_state AS "state?: TaskState",
+                          NULL::bool AS "declined?", NULL::bool AS "rerun?"
+                   FROM analysis.observables
+                   WHERE root_id = $1 AND id = ANY($2)
+                   UNION ALL
+                   SELECT 2, observable_id, NULL, NULL, NULL, NULL, NULL, NULL, module, NULL, NULL,
+                          NULL, NULL
+                   FROM analysis.results
+                   WHERE root_id = $1 AND observable_id = ANY($2)
+                   UNION ALL
+                   SELECT 3, t.observable_id, NULL, NULL, NULL, NULL, NULL, NULL, t.module, t.id,
+                          t.state, t.declined IS NOT NULL,
+                          t.state = 'done' AND t.incomplete
+                          AND ($3 OR (SELECT o.changes FROM analysis.observables o
+                                      WHERE o.root_id = t.root_id AND o.id = t.observable_id)
+                                     > COALESCE(t.seen_changes, -1))
+                   FROM queue.tasks t
+                   WHERE t.root_id = $1 AND t.observable_id = ANY($2)"#,
+                root,
+                ids,
+                rerun_all,
+            )
+            .fetch_all(conn)
+            .await?
+        }
+        None => {
+            sqlx::query_as!(
+                EligibilityRow,
+                r#"SELECT 1 AS "part!", id AS "observable!: ObservableId", type AS "kind?",
+                          value AS "value?", directives AS "directives?",
+                          exclude_modules AS "exclude_modules?", limit_modules AS "limit_modules?",
+                          type_result AS "type_result?", NULL::text AS "module?",
+                          NULL::bigint AS "task?: TaskId",
+                          NULL::queue.task_state AS "state?: TaskState",
+                          NULL::bool AS "declined?", NULL::bool AS "rerun?"
+                   FROM analysis.observables
+                   WHERE root_id = $1
+                   UNION ALL
+                   SELECT 2, observable_id, NULL, NULL, NULL, NULL, NULL, NULL, module, NULL, NULL,
+                          NULL, NULL
+                   FROM analysis.results
+                   WHERE root_id = $1
+                   UNION ALL
+                   SELECT 3, t.observable_id, NULL, NULL, NULL, NULL, NULL, NULL, t.module, t.id,
+                          t.state, t.declined IS NOT NULL,
+                          t.state = 'done' AND t.incomplete
+                          AND ($2 OR (SELECT o.changes FROM analysis.observables o
+                                      WHERE o.root_id = t.root_id AND o.id = t.observable_id)
+                                     > COALESCE(t.seen_changes, -1))
+                   FROM queue.tasks t
+                   WHERE t.root_id = $1"#,
+                root,
+                rerun_all,
+            )
+            .fetch_all(conn)
+            .await?
+        }
+    };
     let mut read = EligibilityRead::default();
     for row in rows {
         let observable = row.observable;
