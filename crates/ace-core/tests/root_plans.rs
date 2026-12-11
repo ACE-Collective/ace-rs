@@ -24,6 +24,14 @@ const PENDING_ABOVE_BEFORE: &str = "SELECT EXISTS (
           AND o.depth < $2
           AND t.module <> ALL($3))";
 
+/// `tree::shallowest_pending` before issue #40, for the equivalence test.
+const SHALLOWEST_PENDING_BEFORE: &str = "SELECT min((SELECT o.depth FROM analysis.observables o
+        WHERE o.root_id = t.root_id AND o.id = t.observable_id))
+    FROM queue.tasks t
+    WHERE t.root_id = $1
+      AND t.state IN ('queued', 'delayed', 'running')
+      AND t.module <> ALL($2)";
+
 /// `hooks::load`'s tasks with no result before issue #30, for the equivalence test.
 const TASKS_WITHOUT_RESULT_BEFORE: &str = "SELECT t.observable_id, t.module FROM queue.tasks t
      WHERE t.root_id = $1 AND t.state = 'done' AND t.module <> $2
@@ -307,9 +315,10 @@ where
     rows.into_iter().collect()
 }
 
-/// The rows `pending_above` reads for a root with 20 queued tasks below the file and `more`
-/// observables above it with nothing pending, the root newer than the statistics.
-async fn pending_above_reads(more: i64) -> i64 {
+/// The rows `pending_above` reads (and whether `tasks_pending_depth` was probed) for a root with
+/// 20 queued tasks below the file and `more` observables above it with nothing pending, the root
+/// newer than the statistics.
+async fn pending_above_reads(more: i64) -> (i64, i64) {
     let test_db = TestDb::new().await;
     let db = test_db.db();
     analyzed_beside_others(db).await;
@@ -317,32 +326,110 @@ async fn pending_above_reads(more: i64) -> i64 {
     add(db, root, 1, 0, &["mod_a"], "done", true).await;
     add(db, root, more, 0, &[], "done", false).await;
     add(db, root, 20, 2, &["mod_a"], "queued", false).await;
-    reads(&test_db, async |tx| {
+    let mut scans = 0;
+    let rows = reads(&test_db, async |tx| {
         assert!(
             !tree::pending_above(tx.conn(), root, 1, &[])
                 .await
                 .expect("reads")
         );
+        scans = sqlx::query_scalar(
+            "SELECT COALESCE(idx_scan, 0)::bigint
+             FROM pg_stat_xact_user_tables
+             WHERE relid = 'queue.tasks'::regclass",
+        )
+        .fetch_one(tx.conn())
+        .await
+        .expect("reads index scans");
     })
-    .await
+    .await;
+    (rows, scans)
 }
 
-/// Whether anything is pending above a file reads the root's unfinished tasks and one observable
-/// each, however many observables the root has. Before issue #30 it read each of the root's
-/// observables for each task (about 20,000 rows more with 1,000 more observables).
+/// Whether anything is pending above a file probes `tasks_pending_depth` and reads no rows from
+/// `analysis.observables` or deeper tasks, however many observables the root has. Before issue #30
+/// it read each of the root's observables for each task (about 20,000 rows more with 1,000 more
+/// observables).
 #[tokio::test]
 async fn pending_above_reads_the_same_rows_however_many_observables_the_root_has() {
     const MORE: i64 = 1000;
-    // the plans of a small root and a larger one may differ by a row or two; a read per
-    // observable for each of the 20 tasks is 20,000
     const PLANS: i64 = 10;
-    let small = pending_above_reads(0).await;
-    let large = pending_above_reads(MORE).await;
-    assert!(small > 0, "it read something: {small}");
+    let (small, small_scans) = pending_above_reads(0).await;
+    let (large, large_scans) = pending_above_reads(MORE).await;
+    assert!(small_scans > 0, "probed tasks_pending_depth: {small_scans}");
+    assert!(large_scans > 0, "probed tasks_pending_depth: {large_scans}");
     assert!(
-        large <= small + PLANS,
+        large <= small + PLANS && large <= PLANS,
         "rows read, on the root and with {MORE} more observables: {small}, {large}"
     );
+}
+
+/// The rows `tree::shallowest_pending` and `tree::pending_above` read for a root with `20 + more`
+/// queued tasks at depth 3, one excluded `last_mod` queued task at depth 0, and optionally one
+/// non-excluded queued task at depth 0 added last in id order.
+async fn pending_depth_reads(more: i64, with_shallow: bool, fresh: bool, plan: Plan) -> (i64, i64) {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    analyzed_beside_others(db).await;
+    let root = new_root(db).await;
+    add(db, root, 1, 0, &["mod_a"], "done", true).await;
+    add(db, root, 1, 0, &["last_mod"], "queued", false).await;
+    add(db, root, 20 + more, 3, &["mod_a"], "queued", false).await;
+    if with_shallow {
+        add(db, root, 1, 0, &["mod_a"], "queued", false).await;
+    }
+    if fresh {
+        sqlx::query("ANALYZE analysis.observables, queue.tasks")
+            .execute(db.pool())
+            .await
+            .expect("analyzes");
+    }
+    let except = vec!["last_mod".to_owned()];
+    let expected_shallowest = if with_shallow { Some(0) } else { Some(3) };
+    let shallowest_rows = reads_planned(&test_db, plan, async |tx| {
+        let got = tree::shallowest_pending(tx.conn(), root, &except)
+            .await
+            .expect("reads");
+        assert_eq!(got, expected_shallowest);
+    })
+    .await;
+    let pending_above_rows = reads_planned(&test_db, plan, async |tx| {
+        let got = tree::pending_above(tx.conn(), root, 2, &except)
+            .await
+            .expect("reads");
+        assert_eq!(got, with_shallow);
+    })
+    .await;
+    (shallowest_rows, pending_above_rows)
+}
+
+/// `tree::shallowest_pending` and `tree::pending_above` are bounded by the partial index on
+/// `queue.tasks (root_id, depth)`: rows read stay constant as the root's unfinished tasks grow,
+/// under both custom and generic plans, with stale or fresh statistics, and with or without a
+/// shallow task pending above. Before issue #40 both scanned every unfinished task (about 2,000
+/// rows more with 1,000 more queued tasks).
+#[tokio::test]
+async fn pending_depth_reads_do_not_grow_with_unfinished_tasks() {
+    const MORE: i64 = 1000;
+    const PLANS: i64 = 10;
+    for with_shallow in [false, true] {
+        for fresh in [false, true] {
+            for plan in [Plan::Custom, Plan::Generic] {
+                let (small_s, small_p) = pending_depth_reads(0, with_shallow, fresh, plan).await;
+                let (large_s, large_p) = pending_depth_reads(MORE, with_shallow, fresh, plan).await;
+                assert!(
+                    large_s <= small_s + PLANS && large_s <= PLANS,
+                    "shallowest_pending (with_shallow={with_shallow}, fresh={fresh}, {plan:?}): \
+                     small={small_s}, large={large_s}"
+                );
+                assert!(
+                    large_p <= small_p + PLANS && large_p <= PLANS,
+                    "pending_above (with_shallow={with_shallow}, fresh={fresh}, {plan:?}): \
+                     small={small_p}, large={large_p}"
+                );
+            }
+        }
+    }
 }
 
 /// The rows `hooks::tasks_without_result` reads for a root with 20 done tasks, half of them with
@@ -564,9 +651,10 @@ async fn settle_paths_task_reads(files: i64) -> (i64, usize) {
     (reads, settled.len())
 }
 
-/// Settling the paths of a landing's kept-type files reads the root's unfinished tasks once, not
-/// once a file: as many task rows for ten files as for one. Before, `take_kept_types` asked
-/// `pending_above` for each file, which read the 20 tasks again each time.
+/// Settling the paths of a landing's kept-type files probes `tasks_pending_depth` once for all the
+/// landing's files, not once a file and not scanning every unfinished task: one task row for ten
+/// files as for one. Before #30, `take_kept_types` asked `pending_above` for each file (200 task
+/// reads for ten files); before #40, `shallowest_pending` read all 20 unfinished tasks once.
 #[tokio::test]
 async fn settling_files_reads_the_unfinished_tasks_once() {
     const PLANS: i64 = 10;
@@ -574,9 +662,12 @@ async fn settling_files_reads_the_unfinished_tasks_once() {
     assert_eq!(settled, 1);
     let (ten, settled) = settle_paths_task_reads(10).await;
     assert_eq!(settled, 10);
-    assert!(one >= 20, "the tasks were read: {one}");
     assert!(
-        ten <= one + PLANS,
+        one > 0 && one <= PLANS,
+        "a single index probe reads one task, not all 20: {one}"
+    );
+    assert_eq!(
+        ten, one,
         "task rows read settling one file and ten: {one}, {ten}"
     );
 }
@@ -1006,6 +1097,19 @@ async fn the_lookups_answer_as_the_joins_did() {
                 assert_eq!(now, before, "seed {seed}, observable {id}, last {last:?}");
                 if now { below += 1 } else { not_below += 1 }
             }
+        }
+        for except in excepts {
+            let except: Vec<String> = except.iter().map(|m| (*m).to_owned()).collect();
+            let before: Option<i32> = sqlx::query_scalar(SHALLOWEST_PENDING_BEFORE)
+                .bind(root)
+                .bind(&except)
+                .fetch_one(db.pool())
+                .await
+                .expect("reads");
+            let now = tree::shallowest_pending(db.pool(), root, &except)
+                .await
+                .expect("reads");
+            assert_eq!(now, before, "seed {seed}, shallowest, except {except:?}");
         }
         for depth in 0..6 {
             for except in excepts {

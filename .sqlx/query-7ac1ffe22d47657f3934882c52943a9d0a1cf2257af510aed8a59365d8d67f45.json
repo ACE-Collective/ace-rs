@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.depth AS \"depth!\"\n           FROM queue.tasks t\n           WHERE t.root_id = $1\n             AND t.state IN ('queued', 'delayed', 'running')\n             AND t.depth IS NOT NULL\n             AND t.module <> ALL($2)\n           ORDER BY t.depth ASC\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "depth!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "depth"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "7ac1ffe22d47657f3934882c52943a9d0a1cf2257af510aed8a59365d8d67f45"
+}

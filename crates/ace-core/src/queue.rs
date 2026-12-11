@@ -165,9 +165,10 @@ impl Pending {
         let modules = std::mem::take(&mut self.modules);
         // the rows are inserted, and take their ids, in the order the SELECT gives them
         let rows = sqlx::query!(
-            r#"INSERT INTO queue.tasks (root_id, observable_id, module, max_attempts, input_hashes)
+            r#"INSERT INTO queue.tasks (root_id, observable_id, module, max_attempts, input_hashes, depth)
                SELECT o.root_id, o.id, p.module, $4,
-                      CASE WHEN o.type = 'file' THEN ARRAY[o.value] ELSE '{}' END
+                      CASE WHEN o.type = 'file' THEN ARRAY[o.value] ELSE '{}' END,
+                      o.depth
                FROM unnest($2::bigint[], $3::text[]) WITH ORDINALITY AS p (observable_id, module, n)
                JOIN analysis.observables o ON o.root_id = $1 AND o.id = p.observable_id
                ORDER BY p.n
@@ -430,14 +431,15 @@ async fn wake_held_back(tx: &mut Tx<'_>, root: Uuid) -> Result<bool, QueueError>
 /// ran before, again. Returns None when there's nothing to queue it on, or it failed before.
 async fn queue_hooks(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<TaskId>, QueueError> {
     let id = sqlx::query_scalar!(
-        r#"INSERT INTO queue.tasks AS t (root_id, observable_id, module, max_attempts)
-           SELECT $1, min(o.id), $2, $3 FROM analysis.observables o
-           WHERE o.root_id = $1 HAVING min(o.id) IS NOT NULL
+        r#"INSERT INTO queue.tasks AS t (root_id, observable_id, module, max_attempts, depth)
+           SELECT $1, o.id, $2, $3, o.depth FROM analysis.observables o
+           WHERE o.root_id = $1 ORDER BY o.id LIMIT 1
            ON CONFLICT (root_id, observable_id, module) DO UPDATE
                SET state = 'queued', run_after = now(), attempts = 0, error = NULL,
                    lease_owner = NULL, lease_expires_at = NULL, delay_state = NULL,
                    first_delayed_at = NULL, delays = 0, held_back_by = NULL,
                    held_back_step = NULL, cancel_requested = false,
+                   depth = EXCLUDED.depth,
                    updated_at = now()
                WHERE t.state IN ('done', 'cancelled')
            RETURNING id AS "id: TaskId""#,
