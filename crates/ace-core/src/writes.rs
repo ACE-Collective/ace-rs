@@ -3,8 +3,9 @@
 //!
 //! `api.rs` takes them from a `TaskEnd` that's a result or a skip. `check` refuses a write the task's
 //! module doesn't declare, a body that doesn't read, one past its bound, or one about an email that
-//! isn't the task's own; `apply` then writes them in the transaction that ends the task. ace3 audits
-//! none of these writes, so they are logged, with the task and the root, and write no audit row.
+//! isn't the task's own; `apply_pre_lock` and `apply` then write them in the transaction that ends
+//! the task. ace3 audits none of these writes, so they are logged, with the task and the root, and
+//! write no audit row.
 //! Built: `smtp-log` and `email-thread` (PLAN.md 7.4, `email_logger`), and `email-archive` (7.5 batch
 //! 9, `email_archiver`), which `email_archive` seals in `check` and lands in `apply`; and `svs-capture`
 //! (7.10 batch 2, `svs_yara_sample_capture`), whose bytes `svs::samples::prepare` reads in `check` and
@@ -555,9 +556,125 @@ fn smtp_address(address: &str) -> &[u8] {
     &bytes[..bytes.len().min(SMTP_ADDRESS_BYTES)]
 }
 
-/// Writes the checked writes under `task`'s locked root in the transaction that ends or delays
-/// `task`. Taking [`LockedRoot`] ensures the root is locked before any action target lock,
-/// foreign-key check, or archive/sample write.
+/// Writes the checked writes that need neither `analysis.roots` nor an action target lock, before
+/// `queue::lock_task_end` locks the root. Keeping bucket puts and S3 uploads (`EmailArchive`,
+/// `SvsCapture`) outside [`LockedRoot`] avoids holding `analysis.roots FOR NO KEY UPDATE` across
+/// `store.objects` locks and network I/O. Action writes (`RemediationCheck`, `FileCollection`,
+/// `FileCollectionRelease`) are skipped here and written by [`apply`] under [`LockedRoot`].
+pub async fn apply_pre_lock(
+    tx: &mut Tx<'_>,
+    stores: Stores<'_>,
+    task: &Task,
+    writes: &[Checked],
+) -> Result<(), DbError> {
+    let Stores {
+        archive, bucket, ..
+    } = stores;
+    for write in writes {
+        match write {
+            Checked::SmtpLog(rows) => {
+                // one statement per row, as ace3's, so a recipient twice counts twice
+                for row in &rows.rows {
+                    sqlx::query!(
+                        "INSERT INTO brocess.smtplog AS s
+                             (source, destination, numconnections, firstconnectdate)
+                         VALUES ($1, $2, 1, floor(extract(epoch FROM now())))
+                         ON CONFLICT (source, destination)
+                         DO UPDATE SET numconnections = s.numconnections + 1",
+                        smtp_address(&row.source),
+                        smtp_address(&row.destination),
+                    )
+                    // one statement per row, as ace3's, so a recipient twice counts twice
+                    .execute(tx.conn())
+                    .await?;
+                }
+                tracing::info!(
+                    task = task.id.0,
+                    root = %task.root,
+                    write = "smtp-log",
+                    rows = rows.rows.len(),
+                    "write"
+                );
+            }
+            Checked::EmailThread(record) => record_thread(tx, record).await?,
+            Checked::EmailArchive(prepared) => {
+                let archive = archive.ok_or_else(|| {
+                    DbError::Decode("an email-archive write with no archive".to_owned())
+                })?;
+                archive.land(tx, prepared).await.map_err(|e| match e {
+                    crate::email_archive::ArchiveError::Db(e) => e,
+                    crate::email_archive::ArchiveError::Bucket(crate::bucket::BucketError::Db(
+                        e,
+                    )) => e,
+                    other => {
+                        DbError::Decode(format!("archiving task {}'s email: {other}", task.id))
+                    }
+                })?;
+            }
+            Checked::SvsCapture(prepared) => {
+                let results = crate::svs::samples::land(tx, bucket, prepared).await?;
+                tracing::info!(
+                    task = task.id.0,
+                    root = %task.root,
+                    write = "svs-capture",
+                    captures = results.len(),
+                    "write"
+                );
+            }
+            Checked::SandboxSubmission(record) => {
+                let inserted = sqlx::query_scalar!(
+                    "INSERT INTO analysis.sandbox_submissions
+                         (sha256, sandbox_type, external_id, submitted)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (sha256, sandbox_type) DO NOTHING
+                     RETURNING id",
+                    task.observable.value,
+                    record.sandbox_type,
+                    record.external_id,
+                    record.submitted,
+                )
+                // `writes::check` allows at most one sandbox-submission per task end
+                .fetch_optional(tx.conn())
+                .await?
+                .is_some();
+                if let Some(verdict) = &record.verdict {
+                    sqlx::query!(
+                        "UPDATE analysis.sandbox_submissions
+                         SET verdict = $3, score = $4, completed_at = now()
+                         WHERE sha256 = $1 AND sandbox_type = $2",
+                        task.observable.value,
+                        record.sandbox_type,
+                        verdict,
+                        record.score,
+                    )
+                    // `writes::check` allows at most one sandbox-submission per task end
+                    .execute(tx.conn())
+                    .await?;
+                }
+                tracing::info!(
+                    task = task.id.0,
+                    root = %task.root,
+                    write = "sandbox-submission",
+                    sandbox = %record.sandbox_type,
+                    inserted,
+                    submitted = record.submitted,
+                    verdict = record.verdict.as_deref(),
+                    "write"
+                );
+            }
+            Checked::RemediationCheck { .. }
+            | Checked::FileCollection { .. }
+            | Checked::FileCollectionRelease { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+/// Writes the checked action writes under `task`'s locked root in the transaction that ends or
+/// delays `task`. Taking [`LockedRoot`] ensures the root is locked before any action target lock
+/// or remediation coverage refresh. Pre-lock writes (`EmailArchive`, `SvsCapture`, `SmtpLog`,
+/// `EmailThread`, `SandboxSubmission`) are skipped here and written by [`apply_pre_lock`] before
+/// locking the root.
 ///
 /// ```compile_fail
 /// # async fn bad(tx: &mut ace_core::db::Tx<'_>, stores: ace_core::writes::Stores<'_>, task: &ace_core::queue::Task) {
@@ -578,64 +695,9 @@ pub async fn apply(
             task.root
         )));
     }
-    let Stores {
-        archive, bucket, ..
-    } = stores;
     let mut refresh_coverage = false;
     for write in writes {
         match write {
-            Checked::SmtpLog(rows) => {
-                // one statement per row, as ace3's, so a recipient twice counts twice
-                for row in &rows.rows {
-                    sqlx::query!(
-                        "INSERT INTO brocess.smtplog AS s
-                             (source, destination, numconnections, firstconnectdate)
-                         VALUES ($1, $2, 1, floor(extract(epoch FROM now())))
-                         ON CONFLICT (source, destination)
-                         DO UPDATE SET numconnections = s.numconnections + 1",
-                        smtp_address(&row.source),
-                        smtp_address(&row.destination),
-                    )
-                    // one statement per row, as ace3's, so a recipient twice counts twice
-                    .execute(locked.tx().conn())
-                    .await?;
-                }
-                tracing::info!(
-                    task = task.id.0,
-                    root = %task.root,
-                    write = "smtp-log",
-                    rows = rows.rows.len(),
-                    "write"
-                );
-            }
-            Checked::EmailThread(record) => record_thread(locked.tx(), record).await?,
-            Checked::EmailArchive(prepared) => {
-                let archive = archive.ok_or_else(|| {
-                    DbError::Decode("an email-archive write with no archive".to_owned())
-                })?;
-                archive
-                    .land(locked.tx(), prepared)
-                    .await
-                    .map_err(|e| match e {
-                        crate::email_archive::ArchiveError::Db(e) => e,
-                        crate::email_archive::ArchiveError::Bucket(
-                            crate::bucket::BucketError::Db(e),
-                        ) => e,
-                        other => {
-                            DbError::Decode(format!("archiving task {}'s email: {other}", task.id))
-                        }
-                    })?;
-            }
-            Checked::SvsCapture(prepared) => {
-                let results = crate::svs::samples::land(locked.tx(), bucket, prepared).await?;
-                tracing::info!(
-                    task = task.id.0,
-                    root = %task.root,
-                    write = "svs-capture",
-                    captures = results.len(),
-                    "write"
-                );
-            }
             Checked::RemediationCheck {
                 probe,
                 context,
@@ -697,47 +759,6 @@ pub async fn apply(
                     "write"
                 );
             }
-            Checked::SandboxSubmission(record) => {
-                let inserted = sqlx::query_scalar!(
-                    "INSERT INTO analysis.sandbox_submissions
-                         (sha256, sandbox_type, external_id, submitted)
-                     VALUES ($1, $2, $3, $4)
-                     ON CONFLICT (sha256, sandbox_type) DO NOTHING
-                     RETURNING id",
-                    task.observable.value,
-                    record.sandbox_type,
-                    record.external_id,
-                    record.submitted,
-                )
-                // `writes::check` allows at most one sandbox-submission per task end
-                .fetch_optional(locked.tx().conn())
-                .await?
-                .is_some();
-                if let Some(verdict) = &record.verdict {
-                    sqlx::query!(
-                        "UPDATE analysis.sandbox_submissions
-                         SET verdict = $3, score = $4, completed_at = now()
-                         WHERE sha256 = $1 AND sandbox_type = $2",
-                        task.observable.value,
-                        record.sandbox_type,
-                        verdict,
-                        record.score,
-                    )
-                    // `writes::check` allows at most one sandbox-submission per task end
-                    .execute(locked.tx().conn())
-                    .await?;
-                }
-                tracing::info!(
-                    task = task.id.0,
-                    root = %task.root,
-                    write = "sandbox-submission",
-                    sandbox = %record.sandbox_type,
-                    inserted,
-                    submitted = record.submitted,
-                    verdict = record.verdict.as_deref(),
-                    "write"
-                );
-            }
             Checked::FileCollection { collector } => {
                 request_collection(locked, stores.actions, task, collector).await?;
             }
@@ -766,6 +787,11 @@ pub async fn apply(
                     );
                 }
             }
+            Checked::SmtpLog(_)
+            | Checked::EmailThread(_)
+            | Checked::EmailArchive(_)
+            | Checked::SvsCapture(_)
+            | Checked::SandboxSubmission(_) => {}
         }
     }
     // Defer per-root coverage refresh until all remediation-check writes finish so no coverage

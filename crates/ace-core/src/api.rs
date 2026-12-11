@@ -1791,6 +1791,7 @@ impl Api {
                     for file in files {
                         bucket.put_in(tx, ALERT_FILES, file, Some(hold)).await?;
                     }
+                    crate::writes::apply_pre_lock(tx, stores, task, writes).await?;
                     let mut locked = crate::queue::lock_task_end(tx, task.root, task.id).await?;
                     crate::writes::apply(&mut locked, stores, task, writes).await?;
                     orchestrator
@@ -2040,6 +2041,7 @@ impl Api {
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
+                    crate::writes::apply_pre_lock(tx, stores, owned, writes).await?;
                     let mut locked = crate::queue::lock_task_end(tx, owned.root, task).await?;
                     worker.delay_in(&mut locked, task, after, state).await?;
                     crate::writes::apply(&mut locked, stores, owned, writes).await?;
@@ -2064,6 +2066,7 @@ impl Api {
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
+                    crate::writes::apply_pre_lock(tx, stores, owned, writes).await?;
                     let mut locked = crate::queue::lock_task_end(tx, owned.root, task).await?;
                     let finished = worker
                         .finish_ended(&mut locked, task, crate::queue::TaskState::Done, None)

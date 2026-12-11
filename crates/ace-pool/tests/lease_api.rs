@@ -3385,6 +3385,117 @@ async fn the_archive_write_is_refused_unless_it_s_the_task_s_own_email() {
     assert_eq!(rows(&keyless).await, 0);
 }
 
+/// An `email-archive` write lands its archive row and bucket upload before `Api::land` takes
+/// `analysis.roots FOR NO KEY UPDATE`, so S3 I/O and `store.objects` locking never hold the root
+/// lock across concurrent task endings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_email_archive_landing_uploads_before_locking_the_root() {
+    let journaled = ace_testkit::manifest_dir()
+        .join("../../samples/ace3/email/o365_journaled_multi_rcpt.email.rfc822");
+    let core = archive_core(true).await;
+    let (root, email) = email_root(&core, &journaled, "email_archiver").await;
+    let mine = email.message_id.clone().expect("a Message-ID");
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let task = client
+        .lease(&["email_archiver".to_owned()], Duration::ZERO)
+        .await
+        .expect("leases")
+        .expect("a task");
+
+    let db = core.test_db.db();
+    let mut holder = db.begin().await.expect("begins holder");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(root)
+        .execute(holder.conn())
+        .await
+        .expect("locks root");
+
+    let end = tokio::spawn(async move {
+        let result = ace_results::ResultEnvelope::new(
+            ace_results::types::email_archive::EmailArchiveResults::default(),
+        )
+        .to_raw()
+        .expect("JSON");
+        client
+            .end(
+                task.id,
+                &ace_sdk::wire::TaskEnd::Done {
+                    result,
+                    writes: vec![ace_sdk::writes::WireWrite {
+                        write: "email-archive".to_owned(),
+                        body: serde_json::json!({ "message_id": mine }),
+                    }],
+                    probes: Default::default(),
+                    keep: true,
+                    keep_for_seconds: None,
+                },
+            )
+            .await
+    });
+
+    until_sessions_wait(db, 1, "email_archiver landing").await;
+
+    // While the landing is blocked on `analysis.roots FOR NO KEY UPDATE`, check whether it has
+    // already written to `email_archive.archive` and `store.objects` before taking the root lock.
+    let (archive_locked, objects_locked): (bool, bool) = sqlx::query_as(
+        "SELECT
+             EXISTS (
+                 SELECT 1
+                 FROM pg_locks wait_l
+                 JOIN pg_stat_activity a ON a.pid = wait_l.pid
+                 JOIN pg_locks held_l ON held_l.pid = wait_l.pid
+                 JOIN pg_class c ON c.oid = held_l.relation
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE a.datname = current_database()
+                   AND NOT wait_l.granted
+                   AND held_l.granted
+                   AND held_l.mode = 'RowExclusiveLock'
+                   AND n.nspname = 'email_archive'
+                   AND c.relname = 'archive'
+             ),
+             EXISTS (
+                 SELECT 1
+                 FROM pg_locks wait_l
+                 JOIN pg_stat_activity a ON a.pid = wait_l.pid
+                 JOIN pg_locks held_l ON held_l.pid = wait_l.pid
+                 JOIN pg_class c ON c.oid = held_l.relation
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE a.datname = current_database()
+                   AND NOT wait_l.granted
+                   AND held_l.granted
+                   AND held_l.mode = 'RowExclusiveLock'
+                   AND n.nspname = 'store'
+                   AND c.relname = 'objects'
+             )",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("reads pg_locks for blocked landing");
+
+    holder.rollback().await.expect("releases root lock");
+    // hang guard: releasing the root lock lets the landing finish right away; this only stops a
+    // lost wake hanging the test
+    let landed = tokio::time::timeout(Duration::from_secs(60), end)
+        .await
+        .expect("landing finishes after root lock releases")
+        .expect("landing task does not panic");
+    assert!(landed.is_ok(), "landing failed: {landed:?}");
+    assert_eq!(
+        (archive_locked, objects_locked),
+        (true, true),
+        "expected email_archive.archive and store.objects writes to run before locking analysis.roots"
+    );
+
+    let archived: i64 = sqlx::query_scalar("SELECT count(*) FROM email_archive.archive")
+        .fetch_one(db.pool())
+        .await
+        .expect("counts archive rows");
+    assert_eq!(archived, 1);
+    let (state, _) = common::task_of(&core, root, "email_archiver").await;
+    assert_eq!(state, "done");
+}
+
 // ---- PLAN.md 7.5 batch 13: files a result stores for its root, which another module adds ----
 
 const PCAP_MODULES: [&str; 3] = ["pcap_analyzer", "pcap_files", "pcap_dns"];
