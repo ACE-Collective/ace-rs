@@ -1318,26 +1318,22 @@ pub async fn path_settles(
 /// Whether the root has a task that hasn't finished on an observable shallower than `depth`, of a
 /// module not in `except`: one whose result could still add a path to a file at `depth`.
 ///
-/// It reads the root's tasks and, for each unfinished one, its observable by `(root_id, id)`, so
-/// no plan reads more than one observable a task (issue #30). As a join, the planner read every
-/// observable of the root for each task when it estimated the root at one row, as it does for a
-/// root newer than the table's statistics.
+/// Reads `queue.tasks.depth` through the partial index `tasks_pending_depth` on `(root_id, depth)`
+/// over unfinished tasks (issue #40), so the check is an index range check and does not grow with
+/// the root's unfinished tasks.
 pub async fn pending_above<'e>(
     executor: impl PgExecutor<'e>,
     root: Uuid,
     depth: i32,
     except: &[String],
 ) -> Result<bool, DbError> {
-    // the observable's depth is a subquery, which the planner doesn't turn into a join: one
-    // lookup a task
     Ok(sqlx::query_scalar!(
         r#"SELECT EXISTS (
                SELECT FROM queue.tasks t
                WHERE t.root_id = $1
                  AND t.state IN ('queued', 'delayed', 'running')
+                 AND t.depth < $2
                  AND t.module <> ALL($3)
-                 AND (SELECT o.depth FROM analysis.observables o
-                      WHERE o.root_id = t.root_id AND o.id = t.observable_id) < $2
            ) AS "pending!""#,
         root,
         depth,
@@ -1351,25 +1347,27 @@ pub async fn pending_above<'e>(
 /// not in `except`, or none: a file at that depth or shallower has nothing pending above it
 /// (`pending_above`).
 ///
-/// It reads each unfinished task once, with its observable by `(root_id, id)` in a subquery, as
-/// `pending_above` does, so `settle_paths` reads them once for all its files rather than once a
-/// file (issue #30).
+/// Reads `queue.tasks.depth` through the partial index `tasks_pending_depth` on `(root_id, depth)`
+/// over unfinished tasks (issue #40), using `ORDER BY t.depth ASC LIMIT 1` so even a custom plan
+/// on a root newer than the table's statistics picks an index probe over a full scan.
 pub async fn shallowest_pending<'e>(
     executor: impl PgExecutor<'e>,
     root: Uuid,
     except: &[String],
 ) -> Result<Option<i32>, DbError> {
     Ok(sqlx::query_scalar!(
-        r#"SELECT min((SELECT o.depth FROM analysis.observables o
-                       WHERE o.root_id = t.root_id AND o.id = t.observable_id))
+        r#"SELECT t.depth AS "depth!"
            FROM queue.tasks t
            WHERE t.root_id = $1
              AND t.state IN ('queued', 'delayed', 'running')
-             AND t.module <> ALL($2)"#,
+             AND t.depth IS NOT NULL
+             AND t.module <> ALL($2)
+           ORDER BY t.depth ASC
+           LIMIT 1"#,
         root,
         except,
     )
-    .fetch_one(executor)
+    .fetch_optional(executor)
     .await?)
 }
 

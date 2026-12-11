@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH batch AS (\n                           SELECT id\n                           FROM queue.tasks\n                           WHERE id > $1 AND id <= $2\n                           ORDER BY id\n                           LIMIT $3\n                       ),\n                       updated AS (\n                           UPDATE queue.tasks t\n                           SET depth = o.depth\n                           FROM batch b, analysis.observables o\n                           WHERE t.id = b.id\n                             AND t.depth IS NULL\n                             AND o.root_id = t.root_id\n                             AND o.id = t.observable_id\n                           RETURNING t.id\n                       )\n                       SELECT\n                           (SELECT max(id) FROM batch) AS next_id,\n                           (SELECT count(*) FROM batch) AS \"scanned!\",\n                           (SELECT count(*) FROM updated) AS \"updated!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "next_id",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "scanned!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "updated!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "add83eeb7067df4b349449b66d02a9f6075349143870a07aad329f63a598d640"
+}

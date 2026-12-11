@@ -1234,3 +1234,440 @@ async fn migration_0082_records_an_analyst_s_directives_from_the_audit() {
         )]
     );
 }
+
+/// `queue.tasks.depth` is set on `Pending::flush` and `queue_hooks` (both initial insert and
+/// `ON CONFLICT DO UPDATE` re-queue) without relying on `tasks_fill_depth`, on raw inserts
+/// omitting `depth` via `tasks_fill_depth`, and stays synced when an observable's depth decreases
+/// via `upsert_observable_at` or `add_from_result` (including for finished tasks later requeued).
+#[tokio::test]
+async fn task_depth_tracks_observable_depth_on_queue_and_update() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let root = NewRoot::new("analysis");
+    let mut tx = db.begin().await.expect("begins");
+    tree::create_root(&mut tx, &root).await.expect("creates");
+
+    let shallow_obs = tree::upsert_observable_at(
+        &mut tx,
+        root.id,
+        &NewObservable::new(ObservableKind::Fqdn, "shallow.example.com"),
+        1,
+    )
+    .await
+    .expect("adds shallow")
+    .id;
+    let deep_obs = tree::upsert_observable_at(
+        &mut tx,
+        root.id,
+        &NewObservable::new(ObservableKind::Fqdn, "deep.example.com"),
+        4,
+    )
+    .await
+    .expect("adds deep")
+    .id;
+
+    // Disable the rolling-deploy fallback trigger so Pending::flush must write o.depth itself.
+    sqlx::query("ALTER TABLE queue.tasks DISABLE TRIGGER tasks_fill_depth")
+        .execute(tx.conn())
+        .await
+        .expect("disables trigger");
+    let deep_task = ace_core::queue::enqueue(&mut tx, root.id, deep_obs, "mod_a")
+        .await
+        .expect("enqueues")
+        .expect("new task");
+    let deep_done_task = ace_core::queue::enqueue(&mut tx, root.id, deep_obs, "mod_done")
+        .await
+        .expect("enqueues")
+        .expect("new task");
+    sqlx::query("UPDATE queue.tasks SET state = 'done', incomplete = true WHERE id = $1")
+        .bind(deep_done_task.0)
+        .execute(tx.conn())
+        .await
+        .expect("marks done");
+
+    // Re-enable the trigger to verify raw inserts omitting depth populate depth via tasks_fill_depth.
+    sqlx::query("ALTER TABLE queue.tasks ENABLE TRIGGER tasks_fill_depth")
+        .execute(tx.conn())
+        .await
+        .expect("enables trigger");
+    let raw_task: i64 = sqlx::query_scalar(
+        "INSERT INTO queue.tasks (root_id, observable_id, module, state)
+         VALUES ($1, $2, 'mod_raw', 'queued') RETURNING id",
+    )
+    .bind(root.id)
+    .bind(deep_obs.0)
+    .fetch_one(tx.conn())
+    .await
+    .expect("inserts raw task");
+
+    let depths: Vec<(String, Option<i32>)> =
+        sqlx::query_as("SELECT module, depth FROM queue.tasks WHERE id = ANY($1) ORDER BY module")
+            .bind(&[deep_task.0, deep_done_task.0, raw_task][..])
+            .fetch_all(tx.conn())
+            .await
+            .expect("reads depths");
+    assert_eq!(
+        depths,
+        vec![
+            ("mod_a".to_owned(), Some(4)),
+            ("mod_done".to_owned(), Some(4)),
+            ("mod_raw".to_owned(), Some(4)),
+        ]
+    );
+    assert_eq!(
+        tree::shallowest_pending(tx.conn(), root.id, &[])
+            .await
+            .expect("reads"),
+        Some(4)
+    );
+    assert!(
+        !tree::pending_above(tx.conn(), root.id, 4, &[])
+            .await
+            .expect("reads")
+    );
+
+    // Upserting at a deeper depth leaves both observable and task depths at 4.
+    tree::upsert_observable_at(
+        &mut tx,
+        root.id,
+        &NewObservable::new(ObservableKind::Fqdn, "deep.example.com"),
+        5,
+    )
+    .await
+    .expect("merges deeper");
+    assert_eq!(
+        tree::shallowest_pending(tx.conn(), root.id, &[])
+            .await
+            .expect("reads"),
+        Some(4)
+    );
+
+    // Upserting at a shallower depth lowers observable depth to 3 and syncs all tasks on it.
+    tree::upsert_observable_at(
+        &mut tx,
+        root.id,
+        &NewObservable::new(ObservableKind::Fqdn, "deep.example.com"),
+        3,
+    )
+    .await
+    .expect("merges shallower");
+    assert_eq!(
+        tree::shallowest_pending(tx.conn(), root.id, &[])
+            .await
+            .expect("reads"),
+        Some(3)
+    );
+    assert!(
+        tree::pending_above(tx.conn(), root.id, 4, &[])
+            .await
+            .expect("reads")
+    );
+
+    // Landing a result via add_from_result at a shallower depth lowers observable depth to 2 and
+    // syncs all tasks on it (including finished ones).
+    let parent_result = insert_result(
+        &mut tx,
+        root.id,
+        shallow_obs,
+        "parent_mod",
+        &result(json!({})),
+    )
+    .await
+    .expect("inserts parent result");
+    let deep_again = NewObservable::new(ObservableKind::Fqdn, "deep.example.com");
+    let additions = [tree::ResultAddition {
+        observable: &deep_again,
+        file: None,
+    }];
+    tree::add_from_result(
+        &mut tx,
+        root.id,
+        parent_result,
+        false,
+        2,
+        tree::DirectivesFrom::module("parent_mod"),
+        &additions,
+    )
+    .await
+    .expect("adds from result");
+    assert_eq!(
+        tree::shallowest_pending(tx.conn(), root.id, &[])
+            .await
+            .expect("reads"),
+        Some(2)
+    );
+    assert!(
+        tree::pending_above(tx.conn(), root.id, 3, &[])
+            .await
+            .expect("reads")
+    );
+
+    // Finish the two queued tasks and requeue the previously-done task: it already carries depth 2.
+    sqlx::query("UPDATE queue.tasks SET state = 'done' WHERE id = ANY($1)")
+        .bind(&[deep_task.0, raw_task][..])
+        .execute(tx.conn())
+        .await
+        .expect("finishes tasks");
+    assert!(
+        ace_core::queue::requeue_incomplete(&mut tx, deep_done_task)
+            .await
+            .expect("requeues")
+    );
+    assert_eq!(
+        tree::shallowest_pending(tx.conn(), root.id, &[])
+            .await
+            .expect("reads"),
+        Some(2)
+    );
+
+    // Finish the requeued task and disable tasks_fill_depth so queue_hooks must write o.depth on
+    // both initial insert and ON CONFLICT DO UPDATE re-queue.
+    sqlx::query("UPDATE queue.tasks SET state = 'done' WHERE id = $1")
+        .bind(deep_done_task.0)
+        .execute(tx.conn())
+        .await
+        .expect("finishes task");
+    sqlx::query("ALTER TABLE queue.tasks DISABLE TRIGGER tasks_fill_depth")
+        .execute(tx.conn())
+        .await
+        .expect("disables trigger");
+    sqlx::query("UPDATE analysis.roots SET hooks_due = true WHERE id = $1")
+        .bind(root.id)
+        .execute(tx.conn())
+        .await
+        .expect("marks hooks due");
+    assert_eq!(
+        ace_core::queue::check_completion(&mut tx, root.id)
+            .await
+            .expect("checks completion"),
+        None,
+        "hooks task was queued"
+    );
+    let hooks_row: (i64, Option<i32>) = sqlx::query_as(
+        "SELECT observable_id, depth FROM queue.tasks WHERE root_id = $1 AND module = $2",
+    )
+    .bind(root.id)
+    .bind(ace_core::hooks::HOOKS_MODULE)
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads hooks task");
+    assert_eq!(hooks_row, (shallow_obs.0, Some(1)));
+    assert_eq!(
+        tree::shallowest_pending(tx.conn(), root.id, &[])
+            .await
+            .expect("reads"),
+        Some(1)
+    );
+
+    // Re-queueing the done hooks task after clearing depth must refresh depth via EXCLUDED.depth.
+    sqlx::query(
+        "UPDATE queue.tasks SET state = 'done', depth = NULL
+         WHERE root_id = $1 AND module = $2",
+    )
+    .bind(root.id)
+    .bind(ace_core::hooks::HOOKS_MODULE)
+    .execute(tx.conn())
+    .await
+    .expect("marks hooks done with null depth");
+    sqlx::query("UPDATE analysis.roots SET hooks_due = true WHERE id = $1")
+        .bind(root.id)
+        .execute(tx.conn())
+        .await
+        .expect("marks hooks due again");
+    assert_eq!(
+        ace_core::queue::check_completion(&mut tx, root.id)
+            .await
+            .expect("checks completion again"),
+        None,
+        "hooks task was re-queued"
+    );
+    let hooks_requeued: (i64, Option<i32>) = sqlx::query_as(
+        "SELECT observable_id, depth FROM queue.tasks WHERE root_id = $1 AND module = $2",
+    )
+    .bind(root.id)
+    .bind(ace_core::hooks::HOOKS_MODULE)
+    .fetch_one(tx.conn())
+    .await
+    .expect("reads re-queued hooks task");
+    assert_eq!(hooks_requeued, (shallow_obs.0, Some(1)));
+    assert_eq!(
+        tree::shallowest_pending(tx.conn(), root.id, &[])
+            .await
+            .expect("reads"),
+        Some(1)
+    );
+    sqlx::query("ALTER TABLE queue.tasks ENABLE TRIGGER tasks_fill_depth")
+        .execute(tx.conn())
+        .await
+        .expect("enables trigger");
+    tx.commit().await.expect("commits");
+}
+
+/// `Db::migrate` (`queue::ensure_task_depth`) drops an `INVALID` `queue.tasks_pending_depth`
+/// index, backfills `queue.tasks.depth` in 1,000-row batches, rebuilds `tasks_pending_depth`
+/// concurrently without leaking its raised `statement_timeout` into the pool, and fast-paths
+/// subsequent startups once the index is valid.
+#[tokio::test]
+async fn ensure_task_depth_backfills_in_batches_and_recovers_invalid_index() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let root = NewRoot::new("analysis");
+    let mut tx = db.begin().await.expect("begins");
+    tree::create_root(&mut tx, &root).await.expect("creates");
+    tx.commit().await.expect("commits");
+
+    // 1,050 tasks across depths 0..4 so the 1,000-row batched loop executes two batches and
+    // duplicate (root_id, depth) pairs exist to produce an INVALID index.
+    sqlx::query(
+        "WITH obs AS (
+             INSERT INTO analysis.observables (root_id, type, value, depth)
+             SELECT $1, 'ipv4', '10.0.' || (g / 256) || '.' || (g % 256), (g % 4)::int
+             FROM generate_series(1, 1050) g
+             RETURNING id, depth
+         )
+         INSERT INTO queue.tasks (root_id, observable_id, module, state)
+         SELECT $1, id, 'mod_a', CASE WHEN id % 3 = 0 THEN 'done' ELSE 'queued' END::queue.task_state
+         FROM obs",
+    )
+    .bind(root.id)
+    .execute(db.pool())
+    .await
+    .expect("seeds 1,050 tasks");
+
+    // Simulate an interrupted concurrent build leaving queue.tasks_pending_depth INVALID, and
+    // pre-0113 rows still carrying NULL depth.
+    sqlx::query("DROP INDEX IF EXISTS queue.tasks_pending_depth")
+        .execute(db.pool())
+        .await
+        .expect("drops index");
+    let failed = sqlx::query(
+        "CREATE UNIQUE INDEX CONCURRENTLY tasks_pending_depth
+         ON queue.tasks (root_id, depth)
+         WHERE state IN ('queued', 'delayed', 'running')",
+    )
+    .execute(db.pool())
+    .await;
+    assert!(
+        failed.is_err(),
+        "duplicate (root_id, depth) rows must leave tasks_pending_depth INVALID"
+    );
+    let valid_before: Option<bool> = sqlx::query_scalar(
+        "SELECT i.indisvalid
+         FROM pg_catalog.pg_index i
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'queue' AND c.relname = 'tasks_pending_depth'",
+    )
+    .fetch_optional(db.pool())
+    .await
+    .expect("reads index validity before");
+    assert_eq!(valid_before, Some(false));
+
+    sqlx::query("UPDATE queue.tasks SET depth = NULL WHERE root_id = $1")
+        .bind(root.id)
+        .execute(db.pool())
+        .await
+        .expect("clears depths");
+    let nulls_before: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM queue.tasks WHERE root_id = $1 AND depth IS NULL")
+            .bind(root.id)
+            .fetch_one(db.pool())
+            .await
+            .expect("counts nulls");
+    assert_eq!(nulls_before, 1050);
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    db.migrate()
+        .await
+        .expect("migrate backfills and rebuilds index");
+    let log_text = logs.text();
+    assert!(
+        log_text.lines().any(|line| {
+            line.contains("WARN")
+                && line.contains("dropping invalid queue.tasks_pending_depth index")
+                && line.contains("index=\"tasks_pending_depth\"")
+        }),
+        "expected WARN log for invalid index, got:\n{log_text}"
+    );
+    assert!(
+        log_text.lines().any(|line| {
+            line.contains("INFO")
+                && line.contains("backfilled queue.tasks.depth")
+                && line.contains("batches=2")
+                && line.contains("updated_rows=1050")
+        }),
+        "expected INFO log for 2-batch backfill, got:\n{log_text}"
+    );
+    assert!(
+        log_text.lines().any(|line| {
+            line.contains("INFO")
+                && line.contains("created queue.tasks_pending_depth index")
+                && line.contains("index=\"tasks_pending_depth\"")
+        }),
+        "expected INFO log for created index, got:\n{log_text}"
+    );
+
+    let mismatched: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM queue.tasks t
+         JOIN analysis.observables o ON o.root_id = t.root_id AND o.id = t.observable_id
+         WHERE t.root_id = $1 AND t.depth IS DISTINCT FROM o.depth",
+    )
+    .bind(root.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("checks depths");
+    assert_eq!(mismatched, 0);
+
+    let (oid_after, index_valid): (i64, bool) = sqlx::query_as(
+        "SELECT c.oid::bigint, i.indisvalid
+         FROM pg_catalog.pg_index i
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'queue' AND c.relname = 'tasks_pending_depth'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("checks index validity");
+    assert!(index_valid);
+
+    assert_eq!(
+        tree::shallowest_pending(db.pool(), root.id, &[])
+            .await
+            .expect("reads"),
+        Some(0)
+    );
+    assert!(
+        tree::pending_above(db.pool(), root.id, 1, &[])
+            .await
+            .expect("reads")
+    );
+
+    // Pool connections keep their configured 60s statement_timeout.
+    let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(db.pool())
+        .await
+        .expect("reads pool statement_timeout");
+    assert_eq!(timeout, "1min");
+
+    // Subsequent startups fast-path when tasks_pending_depth is valid without rebuilding it.
+    let second_logs = ace_testkit::LogCapture::this_thread();
+    db.migrate().await.expect("second migrate fast-paths");
+    let second_text = second_logs.text();
+    assert!(
+        !second_text.contains("creating queue.tasks_pending_depth")
+            && !second_text.contains("dropping invalid queue.tasks_pending_depth")
+            && !second_text.contains("waiting to backfill queue.tasks.depth")
+            && !second_text.contains("queue.tasks_pending_depth is already valid"),
+        "second migrate must fast-path, got:\n{second_text}"
+    );
+    let oid_second: i64 = sqlx::query_scalar(
+        "SELECT c.oid::bigint
+         FROM pg_catalog.pg_class c
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'queue' AND c.relname = 'tasks_pending_depth'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("reads index oid after second migrate");
+    assert_eq!(oid_second, oid_after);
+}

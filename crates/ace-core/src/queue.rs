@@ -39,6 +39,7 @@
 //! task again, or fails it when it has used its attempts.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,6 +47,7 @@ use ace_results::ObservableKind;
 use ace_sdk::DelayedRun;
 use ace_sdk::wire::RunCost;
 use chrono::{DateTime, Utc};
+use sqlx::{Connection, PgConnection};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -165,9 +167,10 @@ impl Pending {
         let modules = std::mem::take(&mut self.modules);
         // the rows are inserted, and take their ids, in the order the SELECT gives them
         let rows = sqlx::query!(
-            r#"INSERT INTO queue.tasks (root_id, observable_id, module, max_attempts, input_hashes)
+            r#"INSERT INTO queue.tasks (root_id, observable_id, module, max_attempts, input_hashes, depth)
                SELECT o.root_id, o.id, p.module, $4,
-                      CASE WHEN o.type = 'file' THEN ARRAY[o.value] ELSE '{}' END
+                      CASE WHEN o.type = 'file' THEN ARRAY[o.value] ELSE '{}' END,
+                      o.depth
                FROM unnest($2::bigint[], $3::text[]) WITH ORDINALITY AS p (observable_id, module, n)
                JOIN analysis.observables o ON o.root_id = $1 AND o.id = p.observable_id
                ORDER BY p.n
@@ -430,14 +433,15 @@ async fn wake_held_back(tx: &mut Tx<'_>, root: Uuid) -> Result<bool, QueueError>
 /// ran before, again. Returns None when there's nothing to queue it on, or it failed before.
 async fn queue_hooks(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<TaskId>, QueueError> {
     let id = sqlx::query_scalar!(
-        r#"INSERT INTO queue.tasks AS t (root_id, observable_id, module, max_attempts)
-           SELECT $1, min(o.id), $2, $3 FROM analysis.observables o
-           WHERE o.root_id = $1 HAVING min(o.id) IS NOT NULL
+        r#"INSERT INTO queue.tasks AS t (root_id, observable_id, module, max_attempts, depth)
+           SELECT $1, o.id, $2, $3, o.depth FROM analysis.observables o
+           WHERE o.root_id = $1 ORDER BY o.id LIMIT 1
            ON CONFLICT (root_id, observable_id, module) DO UPDATE
                SET state = 'queued', run_after = now(), attempts = 0, error = NULL,
                    lease_owner = NULL, lease_expires_at = NULL, delay_state = NULL,
                    first_delayed_at = NULL, delays = 0, held_back_by = NULL,
                    held_back_step = NULL, cancel_requested = false,
+                   depth = EXCLUDED.depth,
                    updated_at = now()
                WHERE t.state IN ('done', 'cancelled')
            RETURNING id AS "id: TaskId""#,
@@ -2202,4 +2206,679 @@ pub async fn state(db: &Db, task: TaskId) -> Result<Option<TaskState>, QueueErro
     )
     .fetch_optional(db.pool())
     .await?)
+}
+
+/// Advisory lock serializing concurrent `Db::migrate` calls while backfilling `queue.tasks.depth`
+/// and building `queue.tasks_pending_depth`.
+const TASK_DEPTH_INDEX_LOCK: i64 = 0x0ace_7a5c_0113;
+
+/// Partial index on `queue.tasks (root_id, depth)` over unfinished tasks.
+const TASK_DEPTH_INDEX: &str = "tasks_pending_depth";
+
+/// Rows scanned per autocommitted backfill statement in [`ensure_task_depth`].
+const TASK_DEPTH_BACKFILL_BATCH_SIZE: i64 = 1000;
+
+#[derive(Debug, Clone, Copy)]
+struct TaskDepthTimeouts {
+    /// Bound on opening the dedicated non-pooled Postgres connection (matches `DbConfig::acquire_timeout`).
+    connect: Duration,
+    /// Bound on session `SET`/`RESET` control statements.
+    control: Duration,
+    /// Bound on the initial `tasks_pending_depth` validity check over the pooled connection.
+    check: Duration,
+    /// Session `statement_timeout` for `pg_advisory_lock`, backfill batches, and concurrent DDL.
+    statement_timeout_sql: &'static str,
+    /// Client-side bound slightly above `statement_timeout_sql` so a stalled socket cannot hang startup.
+    statement_wait: Duration,
+    /// Session `lock_timeout` for each 1,000-row backfill batch.
+    backfill_lock_timeout_sql: &'static str,
+    /// Session `lock_timeout` for `CREATE`/`DROP INDEX CONCURRENTLY`.
+    concurrent_lock_timeout_sql: &'static str,
+    /// Bound on teardown (`RESET`, `pg_advisory_unlock`, `conn.close()`).
+    teardown: Duration,
+}
+
+const DEFAULT_TASK_DEPTH_TIMEOUTS: TaskDepthTimeouts = TaskDepthTimeouts {
+    connect: Duration::from_secs(10),
+    control: Duration::from_secs(5),
+    check: Duration::from_secs(65),
+    statement_timeout_sql: "SET statement_timeout = '10min'",
+    statement_wait: Duration::from_secs(10 * 60 + 30),
+    backfill_lock_timeout_sql: "SET lock_timeout = '5s'",
+    concurrent_lock_timeout_sql: "SET lock_timeout = '30s'",
+    teardown: Duration::from_secs(5),
+};
+
+#[derive(Debug, Default, Clone, Copy)]
+struct BackfillProgress {
+    last_id: i64,
+    batches: u64,
+    updated_rows: i64,
+}
+
+enum TaskDepthStepError {
+    Db {
+        step: &'static str,
+        error: DbError,
+        progress: BackfillProgress,
+    },
+    TimedOut {
+        step: &'static str,
+        bound: Duration,
+    },
+}
+
+fn task_depth_timeout_error(step: &'static str, bound: Duration) -> DbError {
+    DbError::Sqlx(sqlx::Error::Io(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!("{step} timed out after {bound:?}"),
+    )))
+}
+
+async fn bound_task_depth_sql<T>(
+    step: &'static str,
+    bound: Duration,
+    progress: BackfillProgress,
+    fut: impl Future<Output = Result<T, sqlx::Error>>,
+) -> Result<T, TaskDepthStepError> {
+    match tokio::time::timeout(bound, fut).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(err)) => Err(TaskDepthStepError::Db {
+            step,
+            error: DbError::Sqlx(err),
+            progress,
+        }),
+        Err(_) => Err(TaskDepthStepError::TimedOut { step, bound }),
+    }
+}
+
+async fn task_depth_index_valid(conn: &mut PgConnection) -> Result<Option<bool>, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT i.indisvalid AS "indisvalid!"
+           FROM pg_catalog.pg_index i
+           JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'queue'
+             AND c.relname = $1"#,
+        TASK_DEPTH_INDEX,
+    )
+    .fetch_optional(&mut *conn)
+    .await
+}
+
+async fn backfill_and_create_task_depth_index(
+    conn: &mut PgConnection,
+    batch_size: i64,
+    timeouts: &TaskDepthTimeouts,
+) -> Result<(), TaskDepthStepError> {
+    let mut progress = BackfillProgress::default();
+    let existing_valid = bound_task_depth_sql(
+        "checking queue.tasks_pending_depth validity",
+        timeouts.statement_wait,
+        progress,
+        task_depth_index_valid(conn),
+    )
+    .await?;
+    if existing_valid == Some(true) {
+        tracing::info!(
+            index = TASK_DEPTH_INDEX,
+            "queue.tasks_pending_depth is already valid"
+        );
+        return Ok(());
+    }
+
+    if existing_valid == Some(false) {
+        tracing::warn!(
+            index = TASK_DEPTH_INDEX,
+            "dropping invalid queue.tasks_pending_depth index before rebuilding"
+        );
+        bound_task_depth_sql(
+            "setting concurrent drop lock_timeout",
+            timeouts.control,
+            progress,
+            sqlx::query(timeouts.concurrent_lock_timeout_sql).execute(&mut *conn),
+        )
+        .await?;
+        // PostgreSQL requires DROP INDEX CONCURRENTLY as a single non-transactional statement.
+        bound_task_depth_sql(
+            "dropping invalid queue.tasks_pending_depth index",
+            timeouts.statement_wait,
+            progress,
+            sqlx::query("DROP INDEX CONCURRENTLY IF EXISTS queue.tasks_pending_depth")
+                .execute(&mut *conn),
+        )
+        .await?;
+    }
+
+    // Set backfill lock_timeout before touching queue.tasks so both the max(id) probe and each
+    // batch fail promptly on a conflicting lock.
+    bound_task_depth_sql(
+        "setting task depth backfill lock_timeout",
+        timeouts.control,
+        progress,
+        sqlx::query(timeouts.backfill_lock_timeout_sql).execute(&mut *conn),
+    )
+    .await?;
+
+    // Snapshot the highest existing task id once. Migration 0113 already installed the
+    // tasks_fill_depth trigger, so rows inserted after this id already carry depth and the
+    // loop is bounded even under continuous writes.
+    let max_id: Option<i64> = bound_task_depth_sql(
+        "reading max queue.tasks id for depth backfill",
+        timeouts.statement_wait,
+        progress,
+        sqlx::query_scalar!("SELECT max(id) FROM queue.tasks").fetch_one(&mut *conn),
+    )
+    .await?;
+
+    if let Some(max_id) = max_id {
+        while progress.last_id < max_id {
+            // Each 1,000-row batch is its own autocommitted statement so Postgres resets
+            // statement_timeout per batch and releases row locks immediately.
+            let row = bound_task_depth_sql(
+                "backfilling queue.tasks.depth batch",
+                timeouts.statement_wait,
+                progress,
+                sqlx::query!(
+                    r#"WITH batch AS (
+                           SELECT id
+                           FROM queue.tasks
+                           WHERE id > $1 AND id <= $2
+                           ORDER BY id
+                           LIMIT $3
+                       ),
+                       updated AS (
+                           UPDATE queue.tasks t
+                           SET depth = o.depth
+                           FROM batch b, analysis.observables o
+                           WHERE t.id = b.id
+                             AND t.depth IS NULL
+                             AND o.root_id = t.root_id
+                             AND o.id = t.observable_id
+                           RETURNING t.id
+                       )
+                       SELECT
+                           (SELECT max(id) FROM batch) AS next_id,
+                           (SELECT count(*) FROM batch) AS "scanned!",
+                           (SELECT count(*) FROM updated) AS "updated!""#,
+                    progress.last_id,
+                    max_id,
+                    batch_size,
+                )
+                // Intentionally batched per 1,000-row keyset slice so each autocommitted
+                // statement resets statement_timeout and keeps row locks short.
+                .fetch_one(&mut *conn),
+            )
+            .await?;
+            let Some(next_id) = row.next_id else {
+                break;
+            };
+            progress.batches += 1;
+            progress.updated_rows += row.updated;
+            progress.last_id = next_id;
+            if row.scanned < batch_size {
+                break;
+            }
+        }
+        if progress.updated_rows > 0 {
+            tracing::info!(
+                batches = progress.batches,
+                updated_rows = progress.updated_rows,
+                "backfilled queue.tasks.depth"
+            );
+        }
+    }
+
+    bound_task_depth_sql(
+        "setting concurrent index lock_timeout",
+        timeouts.control,
+        progress,
+        sqlx::query(timeouts.concurrent_lock_timeout_sql).execute(&mut *conn),
+    )
+    .await?;
+    tracing::info!(
+        index = TASK_DEPTH_INDEX,
+        "creating queue.tasks_pending_depth index concurrently"
+    );
+    // Kept narrow (same 20-byte key width as tasks_by_root, over only unfinished rows) so its
+    // B-tree height stays at or below tasks_by_root's and even a custom plan on a root newer
+    // than statistics picks it over tasks_by_root.
+    bound_task_depth_sql(
+        "creating queue.tasks_pending_depth index concurrently",
+        timeouts.statement_wait,
+        progress,
+        sqlx::query(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS tasks_pending_depth
+             ON queue.tasks (root_id, depth)
+             WHERE state IN ('queued', 'delayed', 'running')",
+        )
+        .execute(&mut *conn),
+    )
+    .await?;
+    tracing::info!(
+        index = TASK_DEPTH_INDEX,
+        "created queue.tasks_pending_depth index"
+    );
+    Ok(())
+}
+
+/// Backfills `queue.tasks.depth` in 1,000-row autocommitted batches and builds the concurrent
+/// partial index `queue.tasks_pending_depth` on a dedicated non-pooled connection with bounded
+/// session timeouts and outer `tokio::time::timeout` guards so populated tables neither hit the
+/// pooled 60s `statement_timeout`, block live writes, leave an `INVALID` index behind, nor leak
+/// timeout settings back into the pool.
+pub(crate) async fn ensure_task_depth(db: &Db) -> Result<(), DbError> {
+    ensure_task_depth_with(
+        db,
+        TASK_DEPTH_BACKFILL_BATCH_SIZE,
+        &DEFAULT_TASK_DEPTH_TIMEOUTS,
+    )
+    .await
+}
+
+async fn ensure_task_depth_with(
+    db: &Db,
+    batch_size: i64,
+    timeouts: &TaskDepthTimeouts,
+) -> Result<(), DbError> {
+    let existing_valid = {
+        // bounded by the pool's acquire timeout (`DbConfig::acquire_timeout`)
+        let mut check = db.pool().acquire().await?;
+        match tokio::time::timeout(timeouts.check, task_depth_index_valid(&mut check)).await {
+            Ok(result) => result?,
+            Err(_) => {
+                tracing::error!(
+                    index = TASK_DEPTH_INDEX,
+                    bound_secs = timeouts.check.as_secs(),
+                    "checking queue.tasks_pending_depth validity timed out"
+                );
+                return Err(task_depth_timeout_error(
+                    "checking queue.tasks_pending_depth validity",
+                    timeouts.check,
+                ));
+            }
+        }
+    };
+    if existing_valid == Some(true) {
+        return Ok(());
+    }
+
+    tracing::info!(
+        index = TASK_DEPTH_INDEX,
+        existing_valid = ?existing_valid,
+        "waiting to backfill queue.tasks.depth and ensure tasks_pending_depth"
+    );
+
+    let options = (*db.pool().connect_options()).clone();
+    let mut conn =
+        match tokio::time::timeout(timeouts.connect, PgConnection::connect_with(&options)).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(err)) => {
+                tracing::error!(
+                    index = TASK_DEPTH_INDEX,
+                    "connecting to ensure queue.tasks.depth index failed: {err}"
+                );
+                return Err(DbError::Sqlx(err));
+            }
+            Err(_) => {
+                tracing::error!(
+                    index = TASK_DEPTH_INDEX,
+                    bound_secs = timeouts.connect.as_secs(),
+                    "connecting to ensure queue.tasks.depth index timed out"
+                );
+                return Err(task_depth_timeout_error(
+                    "connecting to ensure queue.tasks.depth index",
+                    timeouts.connect,
+                ));
+            }
+        };
+
+    let mut lock_acquired = false;
+    let outcome: Result<(), TaskDepthStepError> = async {
+        // Raise statement_timeout before taking the advisory lock so a sibling replica waiting
+        // on a >60s backfill or index build does not abort on the pool's 60s default.
+        bound_task_depth_sql(
+            "setting task depth statement_timeout",
+            timeouts.control,
+            BackfillProgress::default(),
+            sqlx::query(timeouts.statement_timeout_sql).execute(&mut conn),
+        )
+        .await?;
+        // Serializes concurrent startup replicas backfilling depth and building
+        // tasks_pending_depth; bounded by Postgres's session statement_timeout and the outer
+        // tokio timeout, and released on unlock or drop.
+        bound_task_depth_sql(
+            "acquiring task depth advisory lock",
+            timeouts.statement_wait,
+            BackfillProgress::default(),
+            sqlx::query("SELECT pg_advisory_lock($1)")
+                .bind(TASK_DEPTH_INDEX_LOCK)
+                .execute(&mut conn),
+        )
+        .await?;
+        lock_acquired = true;
+        backfill_and_create_task_depth_index(&mut conn, batch_size, timeouts).await
+    }
+    .await;
+
+    match outcome {
+        Err(TaskDepthStepError::TimedOut { step, bound }) => {
+            // A client-side timeout cancelled an in-flight query on `conn`, leaving the protocol
+            // stream in an unknown state. Drop the dedicated connection directly so Postgres
+            // closes the session and releases the advisory lock without writing to the stream.
+            tracing::error!(
+                index = TASK_DEPTH_INDEX,
+                step,
+                bound_secs = bound.as_secs(),
+                "ensuring queue.tasks.depth index timed out; dropping dedicated connection"
+            );
+            drop(conn);
+            Err(task_depth_timeout_error(step, bound))
+        }
+        Ok(()) => {
+            let teardown = tokio::time::timeout(timeouts.teardown, async move {
+                sqlx::query("RESET lock_timeout").execute(&mut conn).await?;
+                sqlx::query("RESET statement_timeout")
+                    .execute(&mut conn)
+                    .await?;
+                if lock_acquired {
+                    sqlx::query("SELECT pg_advisory_unlock($1)")
+                        .bind(TASK_DEPTH_INDEX_LOCK)
+                        .execute(&mut conn)
+                        .await?;
+                }
+                conn.close().await?;
+                Ok::<(), sqlx::Error>(())
+            })
+            .await;
+            match teardown {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(err)) => {
+                    tracing::warn!(
+                        index = TASK_DEPTH_INDEX,
+                        "closing dedicated task depth connection failed: {err}"
+                    );
+                    Err(DbError::Sqlx(err))
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        index = TASK_DEPTH_INDEX,
+                        bound_secs = timeouts.teardown.as_secs(),
+                        "closing dedicated task depth connection timed out"
+                    );
+                    Err(task_depth_timeout_error(
+                        "closing task depth connection",
+                        timeouts.teardown,
+                    ))
+                }
+            }
+        }
+        Err(TaskDepthStepError::Db {
+            step,
+            error,
+            progress,
+        }) => {
+            tracing::error!(
+                index = TASK_DEPTH_INDEX,
+                step,
+                last_id = progress.last_id,
+                batches = progress.batches,
+                updated_rows = progress.updated_rows,
+                "ensuring queue.tasks.depth index failed: {error}"
+            );
+            let teardown = tokio::time::timeout(timeouts.teardown, async move {
+                sqlx::query("RESET lock_timeout").execute(&mut conn).await?;
+                sqlx::query("RESET statement_timeout")
+                    .execute(&mut conn)
+                    .await?;
+                if lock_acquired {
+                    sqlx::query("SELECT pg_advisory_unlock($1)")
+                        .bind(TASK_DEPTH_INDEX_LOCK)
+                        .execute(&mut conn)
+                        .await?;
+                }
+                conn.close().await?;
+                Ok::<(), sqlx::Error>(())
+            })
+            .await;
+            match teardown {
+                Ok(Ok(())) => {}
+                Ok(Err(teardown_err)) => tracing::warn!(
+                    index = TASK_DEPTH_INDEX,
+                    "closing dedicated task depth connection after error failed: {teardown_err}"
+                ),
+                Err(_) => tracing::warn!(
+                    index = TASK_DEPTH_INDEX,
+                    bound_secs = timeouts.teardown.as_secs(),
+                    "closing dedicated task depth connection after error timed out"
+                ),
+            }
+            Err(error)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestDb;
+    use crate::tree::{self, NewRoot};
+    use ace_results::NewObservable;
+
+    /// `SET statement_timeout` runs before `pg_advisory_lock`, and a client-side timeout on
+    /// `pg_advisory_lock` returns `TimedOut`, logs ERROR, and drops the dedicated connection.
+    #[tokio::test]
+    async fn ensure_task_depth_bounds_advisory_lock_statement_and_client_timeouts() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        sqlx::query("DROP INDEX IF EXISTS queue.tasks_pending_depth")
+            .execute(db.pool())
+            .await
+            .expect("drops index");
+
+        let options = (*db.pool().connect_options()).clone();
+        let mut holder = PgConnection::connect_with(&options)
+            .await
+            .expect("lock holder connect");
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(TASK_DEPTH_INDEX_LOCK)
+            .execute(&mut holder)
+            .await
+            .expect("hold advisory lock");
+
+        // Subtest A: session statement_timeout cancels pg_advisory_lock (57014) and logs ERROR.
+        let stmt_timeouts = TaskDepthTimeouts {
+            statement_timeout_sql: "SET statement_timeout = '50ms'",
+            statement_wait: Duration::from_secs(30),
+            ..DEFAULT_TASK_DEPTH_TIMEOUTS
+        };
+        let stmt_logs = ace_testkit::LogCapture::this_thread();
+        let err = ensure_task_depth_with(db, TASK_DEPTH_BACKFILL_BATCH_SIZE, &stmt_timeouts)
+            .await
+            .expect_err("statement_timeout must cancel advisory lock wait");
+        match err {
+            DbError::Sqlx(sqlx::Error::Database(ref db_err)) => {
+                assert_eq!(
+                    db_err.code().as_deref(),
+                    Some("57014"),
+                    "expected query_canceled (57014), got {db_err:?}"
+                );
+            }
+            other => panic!("expected Postgres 57014 error, got {other:?}"),
+        }
+        let stmt_log_text = stmt_logs.text();
+        assert!(
+            stmt_log_text.lines().any(|line| {
+                line.contains("ERROR")
+                    && line.contains("ensuring queue.tasks.depth index failed")
+                    && line.contains("step=\"acquiring task depth advisory lock\"")
+            }),
+            "expected ERROR log on advisory lock cancellation, got:\n{stmt_log_text}"
+        );
+
+        // Subtest B: client-side tokio timeout aborts and drops conn without touching it.
+        let client_timeouts = TaskDepthTimeouts {
+            statement_timeout_sql: "SET statement_timeout = '10min'",
+            statement_wait: Duration::from_millis(50),
+            ..DEFAULT_TASK_DEPTH_TIMEOUTS
+        };
+        let client_logs = ace_testkit::LogCapture::this_thread();
+        let err = ensure_task_depth_with(db, TASK_DEPTH_BACKFILL_BATCH_SIZE, &client_timeouts)
+            .await
+            .expect_err("client-side timeout must abort advisory lock wait");
+        match err {
+            DbError::Sqlx(sqlx::Error::Io(ref io_err)) => {
+                assert_eq!(io_err.kind(), std::io::ErrorKind::TimedOut, "{io_err:?}");
+            }
+            other => panic!("expected IO TimedOut error, got {other:?}"),
+        }
+        let client_log_text = client_logs.text();
+        assert!(
+            client_log_text.lines().any(|line| {
+                line.contains("ERROR")
+                    && line.contains("ensuring queue.tasks.depth index timed out")
+            }),
+            "expected ERROR log on client timeout, got:\n{client_log_text}"
+        );
+
+        // Once the holder releases the lock, normal migration completes cleanly.
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(TASK_DEPTH_INDEX_LOCK)
+            .execute(&mut holder)
+            .await
+            .expect("unlock advisory lock");
+        holder.close().await.expect("close holder");
+        db.migrate().await.expect("migrate succeeds after unlock");
+    }
+
+    /// `lock_timeout` bounds both the batched backfill and `CREATE INDEX CONCURRENTLY`, logging
+    /// ERROR with progress fields on `55P03`, and `Db::migrate` recovers once the lock clears.
+    #[tokio::test]
+    async fn ensure_task_depth_applies_lock_timeout_and_logs_errors() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let root = NewRoot::new("analysis");
+        let mut tx = db.begin().await.expect("begins");
+        tree::create_root(&mut tx, &root).await.expect("creates");
+        let obs = tree::upsert_observable_at(
+            &mut tx,
+            root.id,
+            &NewObservable::new(ObservableKind::Fqdn, "locked.example.com"),
+            2,
+        )
+        .await
+        .expect("upserts")
+        .id;
+        enqueue(&mut tx, root.id, obs, "mod_a")
+            .await
+            .expect("enqueues");
+        tx.commit().await.expect("commits");
+
+        sqlx::query("UPDATE queue.tasks SET depth = NULL WHERE root_id = $1")
+            .bind(root.id)
+            .execute(db.pool())
+            .await
+            .expect("clears depth");
+        sqlx::query("DROP INDEX IF EXISTS queue.tasks_pending_depth")
+            .execute(db.pool())
+            .await
+            .expect("drops index");
+
+        let short_locks = TaskDepthTimeouts {
+            backfill_lock_timeout_sql: "SET lock_timeout = '50ms'",
+            concurrent_lock_timeout_sql: "SET lock_timeout = '50ms'",
+            ..DEFAULT_TASK_DEPTH_TIMEOUTS
+        };
+
+        // Hold a SHARE lock on queue.tasks so SELECT max(id) succeeds while the backfill UPDATE
+        // hits backfill_lock_timeout_sql (55P03).
+        {
+            let mut lock_tx = db.begin().await.expect("begin lock tx");
+            sqlx::query("LOCK TABLE queue.tasks IN SHARE MODE")
+                .execute(lock_tx.conn())
+                .await
+                .expect("share lock queue.tasks");
+
+            let logs = ace_testkit::LogCapture::this_thread();
+            let err = ensure_task_depth_with(db, TASK_DEPTH_BACKFILL_BATCH_SIZE, &short_locks)
+                .await
+                .expect_err("lock_timeout must abort blocked backfill");
+            match err {
+                DbError::Sqlx(sqlx::Error::Database(ref db_err)) => {
+                    assert_eq!(
+                        db_err.code().as_deref(),
+                        Some("55P03"),
+                        "expected lock_not_available (55P03), got {db_err:?}"
+                    );
+                }
+                other => panic!("expected Postgres 55P03 error, got {other:?}"),
+            }
+            let log_text = logs.text();
+            assert!(
+                log_text.lines().any(|line| {
+                    line.contains("ERROR")
+                        && line.contains("ensuring queue.tasks.depth index failed")
+                        && line.contains("index=\"tasks_pending_depth\"")
+                        && line.contains("step=\"backfilling queue.tasks.depth batch\"")
+                        && line.contains("last_id=")
+                        && line.contains("batches=")
+                        && line.contains("updated_rows=")
+                }),
+                "expected structured ERROR log on blocked backfill, got:\n{log_text}"
+            );
+        }
+
+        // Now backfill has nothing left to update (empty queue.tasks), and SHARE lock on
+        // queue.tasks blocks CREATE INDEX CONCURRENTLY (which needs SHARE UPDATE EXCLUSIVE) while
+        // still letting the read-only max(id) check succeed. Keep backfill_lock_timeout_sql long
+        // and statement_timeout short so deleting concurrent_lock_timeout_sql fails with 57014
+        // instead of inheriting a short lock_timeout from the backfill step.
+        sqlx::query("DELETE FROM queue.tasks WHERE root_id = $1")
+            .bind(root.id)
+            .execute(db.pool())
+            .await
+            .expect("deletes task");
+        let concurrent_locks = TaskDepthTimeouts {
+            statement_timeout_sql: "SET statement_timeout = '1s'",
+            backfill_lock_timeout_sql: "SET lock_timeout = '10min'",
+            concurrent_lock_timeout_sql: "SET lock_timeout = '50ms'",
+            ..DEFAULT_TASK_DEPTH_TIMEOUTS
+        };
+        {
+            let mut lock_tx = db.begin().await.expect("begin lock tx 2");
+            sqlx::query("LOCK TABLE queue.tasks IN SHARE MODE")
+                .execute(lock_tx.conn())
+                .await
+                .expect("share lock queue.tasks");
+
+            let logs = ace_testkit::LogCapture::this_thread();
+            let err = ensure_task_depth_with(db, TASK_DEPTH_BACKFILL_BATCH_SIZE, &concurrent_locks)
+                .await
+                .expect_err("lock_timeout must abort blocked CREATE INDEX CONCURRENTLY");
+            match err {
+                DbError::Sqlx(sqlx::Error::Database(ref db_err)) => {
+                    assert_eq!(
+                        db_err.code().as_deref(),
+                        Some("55P03"),
+                        "expected lock_not_available (55P03), got {db_err:?}"
+                    );
+                }
+                other => panic!("expected Postgres 55P03 error, got {other:?}"),
+            }
+            let log_text = logs.text();
+            assert!(
+                log_text.lines().any(|line| {
+                    line.contains("ERROR")
+                        && line.contains("ensuring queue.tasks.depth index failed")
+                        && line.contains(
+                            "step=\"creating queue.tasks_pending_depth index concurrently\"",
+                        )
+                }),
+                "expected structured ERROR log on blocked index create, got:\n{log_text}"
+            );
+        }
+
+        // Recovery succeeds once no conflicting lock is held.
+        db.migrate().await.expect("migrate recovers");
+    }
 }
