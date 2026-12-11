@@ -2074,7 +2074,10 @@ async fn a_recorder_a_late_insert_and_a_purge_all_commit_without_deadlock() {
             .map_err(|e| format!("{e:#}"))
     });
     until_sessions_wait(db, 2, "purge waiting on store.objects in release_in").await;
-    object_holder.rollback().await.expect("releases store.objects");
+    object_holder
+        .rollback()
+        .await
+        .expect("releases store.objects");
 
     // hang guard: both finish once store.objects is released (or Postgres aborts one on deadlock_timeout)
     let (r1, purged) = tokio::time::timeout(Duration::from_secs(60), async {
@@ -2323,9 +2326,27 @@ async fn two_concurrent_end_actions_with_opposite_root_orders_both_commit() {
         .sha256;
 
     let mut roots = [
-        root_of(&core, ObservableKind::FileLocation, &[LOCATION], "test_file_collection").await,
-        root_of(&core, ObservableKind::FileLocation, &[LOCATION], "test_file_collection").await,
-        root_of(&core, ObservableKind::FileLocation, &[LOCATION], "test_file_collection").await,
+        root_of(
+            &core,
+            ObservableKind::FileLocation,
+            &[LOCATION],
+            "test_file_collection",
+        )
+        .await,
+        root_of(
+            &core,
+            ObservableKind::FileLocation,
+            &[LOCATION],
+            "test_file_collection",
+        )
+        .await,
+        root_of(
+            &core,
+            ObservableKind::FileLocation,
+            &[LOCATION],
+            "test_file_collection",
+        )
+        .await,
     ];
     roots.sort_unstable();
     let [r_lo, r_mid, r_hi] = roots;

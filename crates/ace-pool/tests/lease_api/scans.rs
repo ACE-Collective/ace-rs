@@ -422,13 +422,11 @@ fn delay_with_input(extra: &[u8]) -> ace_sdk::wire::TaskEnd {
     }
 }
 
-/// Issue #48: a delay that queues a scan, and a scan's end, put the same bytes in one root. A scan's
-/// end (as a landing) takes the bucket object's row and then the root's; the delay took the root's
-/// and then the object's, so the two waited in a cycle, and Postgres aborted one (40P01), which
-/// `Db::transaction` ran again. The root's row is held while each starts, so that each reaches the
-/// first lock it takes before either goes on: the delay waits for the root, the scan's end for
-/// whatever it takes after what it holds. Every path now takes the object first, and both commit
-/// at the first try.
+/// Issue #48 / #55: a delay that queues a scan, and a scan's end, put the same bytes in one root.
+/// Originally the delay locked the root before the object while a scan's end took the object's
+/// `FOR UPDATE` lock first, causing a 40P01 deadlock. Both paths now put bytes outside the root
+/// lock (locking existing objects `FOR KEY SHARE`) and take `Hold::root` under `LockedRoot`, so
+/// both commit at the first try.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delay_with_a_scan_and_a_scans_end_putting_the_same_bytes_both_commit() {
     let core = scans_core(Duration::from_secs(30)).await;
