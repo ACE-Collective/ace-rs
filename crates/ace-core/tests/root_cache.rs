@@ -665,10 +665,10 @@ async fn reap_expired_deletes_in_batches_and_root_delete_cascades() {
     assert_eq!(count, 0);
 }
 
-/// Regression test for R1-1: if a concurrent `root_cache::claim` holds `FOR KEY SHARE` on
+/// Regression test for R1-1: if a concurrent `root_cache::claim` holds `FOR SHARE` on
 /// `analysis.roots` while `Worker::finish_ended` or `orchestrator::lock_root_for` / `finish_storing`
-/// waits for `FOR UPDATE`, the task ending must still see and release the claim after taking the
-/// root lock, while a lost lease must leave an active claim intact.
+/// waits for `FOR NO KEY UPDATE`, the task ending must still see and release the claim after taking
+/// the root lock, while a lost lease must leave an active claim intact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_claim_while_ending_waits_for_root_lock_is_still_released() {
     let test_db = TestDb::new().await;
@@ -699,13 +699,27 @@ async fn concurrent_claim_while_ending_waits_for_root_lock_is_still_released() {
     let done_task = claimed.remove(0);
     let sibling = caller(root, "rdap_analyzer", claimed.remove(0).id);
 
-    // 1. finish_ended (Cancelled) waiting on FOR UPDATE while a claim commits under FOR KEY SHARE.
+    // 1. finish_ended (Cancelled) waiting on FOR NO KEY UPDATE while a claim commits under FOR SHARE.
     let mut hold = db.begin().await.expect("begins hold");
-    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR KEY SHARE")
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR SHARE")
         .bind(root)
         .fetch_one(hold.conn())
         .await
-        .expect("locks root FOR KEY SHARE");
+        .expect("locks root FOR SHARE");
+
+    // Concurrent claims on another key still proceed under `FOR SHARE` without blocking.
+    // hang guard: `FOR SHARE` does not conflict with `FOR SHARE`
+    let concurrent = tokio::time::timeout(
+        Duration::from_secs(15),
+        claim(db, sibling, "concurrent-share", MINUTE),
+    )
+    .await
+    .expect("concurrent claim must not block on FOR SHARE")
+    .expect("concurrent claim succeeds");
+    assert_eq!(concurrent, RootCacheClaim::Claimed);
+    release(db, sibling, "concurrent-share")
+        .await
+        .expect("cleanup concurrent claim");
 
     let ending = {
         let worker = worker.clone();
@@ -741,7 +755,7 @@ async fn concurrent_claim_while_ending_waits_for_root_lock_is_still_released() {
     );
     release(db, sibling, "race-cancel").await.expect("cleanup");
 
-    // 2. lock_root_for + finish_storing (Done) waiting on FOR UPDATE while a claim commits.
+    // 2. lock_root_for + finish_storing (Done) waiting on FOR NO KEY UPDATE while a claim commits.
     let orchestrator = Orchestrator::new(
         Catalog::of(vec![Component::of(ace_mod_rdap::MANIFEST)]),
         Modes::ace3(),
@@ -754,11 +768,11 @@ async fn concurrent_claim_while_ending_waits_for_root_lock_is_still_released() {
     .expect("envelope");
 
     let mut hold = db.begin().await.expect("begins hold for done");
-    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR KEY SHARE")
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR SHARE")
         .bind(root)
         .fetch_one(hold.conn())
         .await
-        .expect("locks root FOR KEY SHARE");
+        .expect("locks root FOR SHARE");
 
     let landing = {
         let db = db.clone();
@@ -944,8 +958,8 @@ async fn put_replaces_nul_bytes_in_json_strings_and_object_keys() {
 }
 
 /// Regression test for R1-4: live `Hit` and `InFlight` answers in `root_cache::claim` take a
-/// single non-locking SELECT without acquiring `FOR KEY SHARE` on `analysis.roots` or `FOR UPDATE`
-/// on `queue.root_cache`, while still emitting their `tracing::debug!` records.
+/// single non-locking SELECT without acquiring `FOR SHARE` / `FOR KEY SHARE` on `analysis.roots`
+/// or `FOR UPDATE` on `queue.root_cache`, while still emitting their `tracing::debug!` records.
 #[tokio::test(flavor = "current_thread")]
 async fn hit_and_in_flight_claims_do_not_lock_root_or_cache_row() {
     let test_db = TestDb::new().await;
@@ -979,7 +993,9 @@ async fn hit_and_in_flight_claims_do_not_lock_root_or_cache_row() {
         "missing debug log: {in_flight_logs}"
     );
     assert!(
-        !in_flight_logs.contains("FOR KEY SHARE") && !in_flight_logs.contains("FOR UPDATE"),
+        !in_flight_logs.contains("FOR SHARE")
+            && !in_flight_logs.contains("FOR KEY SHARE")
+            && !in_flight_logs.contains("FOR UPDATE"),
         "InFlight fast path must not lock rows: {in_flight_logs}"
     );
 
@@ -996,7 +1012,9 @@ async fn hit_and_in_flight_claims_do_not_lock_root_or_cache_row() {
         "missing debug log: {hit_logs}"
     );
     assert!(
-        !hit_logs.contains("FOR KEY SHARE") && !hit_logs.contains("FOR UPDATE"),
+        !hit_logs.contains("FOR SHARE")
+            && !hit_logs.contains("FOR KEY SHARE")
+            && !hit_logs.contains("FOR UPDATE"),
         "Hit fast path must not lock rows: {hit_logs}"
     );
 

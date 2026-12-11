@@ -10,7 +10,7 @@ It reads Postgres's log of a collection that logged every statement, as `measure
       > target/task-cost/NAME/pg.log
 
 groups each backend's statements into transactions, and keeps those that lock a root (`SELECT ...
-FROM analysis.roots ... FOR UPDATE`). A transaction is an end by the task its `UPDATE queue.tasks`
+FROM analysis.roots ... FOR [NO KEY] UPDATE`). A transaction is an end by the task its `UPDATE queue.tasks`
 ends or delays (its first parameter), alone or with its result (`WITH ended AS ( UPDATE ...`). Each
 end is classed by its task's module's pool, from a collection's `pools.json`, and by whether it
 stored a result. The kept run's tasks are those in
@@ -89,7 +89,7 @@ def param(params, n):
 
 
 def is_lock(sql):
-    return "FROM analysis.roots" in sql and sql.endswith("FOR UPDATE")
+    return "FROM analysis.roots" in sql and sql.endswith(("FOR UPDATE", "FOR NO KEY UPDATE"))
 
 
 def ends(trace, pools):

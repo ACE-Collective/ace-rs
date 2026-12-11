@@ -2030,7 +2030,7 @@ pub async fn judge(
         ..Judged::default()
     };
     let before = sqlx::query_scalar!(
-        "SELECT tags FROM analysis.roots WHERE id = $1 FOR UPDATE",
+        "SELECT tags FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE",
         root
     )
     .fetch_one(&mut *conn)

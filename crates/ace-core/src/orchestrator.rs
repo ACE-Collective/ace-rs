@@ -1441,7 +1441,7 @@ impl Orchestrator {
             {
                 // A remediation write holds the exclusive delivery-value lock; defer the cache hit
                 // to the task lease (`Api::land_kept`) so we never wait on level 1 while holding
-                // `analysis.roots FOR UPDATE` (level 2).
+                // `analysis.roots FOR NO KEY UPDATE` (level 2).
                 tracing::info!(
                     %root, module = %component.key, observable = observable.0, kept = kept.id,
                     "a kept result's email_delivery is locked by a remediation write; queueing the \
@@ -2540,12 +2540,13 @@ struct Locked {
     marked: hooks::Marked,
 }
 
-/// Locks the root's row until the transaction ends and returns its mode and the hooks' marks.
+/// Locks the root's row `FOR NO KEY UPDATE` until the transaction ends and returns its mode and
+/// the hooks' marks.
 async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<Locked, OrchestratorError> {
     let row = sqlx::query!(
         r#"SELECT analysis_mode, cancelled_at, (alerted_at IS NOT NULL) AS "alerted!",
                   hooks_due, svs_gate_extra_seconds
-           FROM analysis.roots WHERE id = $1 FOR UPDATE"#,
+           FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE"#,
         root,
     )
     .fetch_optional(tx.conn())
@@ -2570,7 +2571,7 @@ async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<Locked, OrchestratorEr
 /// (`scans::cancel_for_task`).
 ///
 /// The marks and the pass are read from the locked row itself, as `lock_root` reads the marks: a
-/// `FOR UPDATE` that waited for another transaction's lock reads the row as that transaction
+/// `FOR NO KEY UPDATE` that waited for another transaction's lock reads the row as that transaction
 /// committed it, so they are current when `hooks::mark_due` trusts them. A subquery or a read
 /// before the lock would see them as they were before the wait (the tests
 /// `a_landing_while_the_hooks_clear_their_marks_marks_them_again` and
@@ -2590,7 +2591,7 @@ async fn lock_root_for(
                             AND (s.state = 'queued'
                                  OR (s.state = 'running' AND NOT s.cancel_requested)))
                       AS "scanning!"
-           FROM analysis.roots r WHERE r.id = $1 FOR UPDATE"#,
+           FROM analysis.roots r WHERE r.id = $1 FOR NO KEY UPDATE"#,
         root,
         task as TaskId,
     )

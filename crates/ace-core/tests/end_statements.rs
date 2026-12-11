@@ -89,7 +89,7 @@ fn under_the_lock(logs: &str) -> Vec<String> {
     let all = statements(logs);
     let lock = all
         .iter()
-        .position(|s| s.contains("FROM analysis.roots") && s.ends_with("FOR UPDATE"))
+        .position(|s| s.contains("FROM analysis.roots") && s.ends_with("FOR NO KEY UPDATE"))
         .unwrap_or_else(|| panic!("no root's lock in {all:#?}"));
     all[lock + 1..].to_vec()
 }
@@ -1922,4 +1922,341 @@ async fn a_landing_while_the_hooks_clear_their_marks_marks_them_again() {
         tx.commit().await.expect("commits");
     })
     .await;
+}
+
+/// Issue #59: `queue::lock_root`, `orchestrator::lock_root` (`set_mode`), and
+/// `orchestrator::lock_root_for` (`land_result`) lock `analysis.roots` with `FOR NO KEY UPDATE`,
+/// which does not conflict with the `FOR KEY SHARE` lock taken by inserts into tables referencing
+/// `analysis.roots`. Two transactions that each insert a child row and then take any of those
+/// locks commit with zero deadlocks, while `queue::lock_root` still serializes a second
+/// `queue::lock_root` and makes `cleanup::delete_batch` (`FOR UPDATE SKIP LOCKED`) skip the root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn root_locks_do_not_conflict_with_child_foreign_keys_and_still_serialize() {
+    use crate::common::until_sessions_wait;
+
+    async fn deadlocks_counted(db: &Db) -> i64 {
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(db.pool())
+            .await
+            .expect("flushes pg stats");
+        sqlx::query_scalar(
+            "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("reads deadlocks")
+    }
+
+    async fn hold_root_for_update(db: &Db, root: Uuid) -> ace_core::db::Tx<'static> {
+        let mut holder = db.begin().await.expect("begins holder");
+        sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(root)
+            .execute(holder.conn())
+            .await
+            .expect("holds root FOR UPDATE");
+        holder
+    }
+
+    async fn insert_child_observable(tx: &mut ace_core::db::Tx<'_>, root: Uuid, value: &str) {
+        sqlx::query(
+            "INSERT INTO analysis.observables (root_id, type, value) VALUES ($1, 'fqdn', $2)",
+        )
+        .bind(root)
+        .bind(value)
+        .execute(tx.conn())
+        .await
+        .expect("inserts child row");
+    }
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let deadlocks = deadlocks_counted(db).await;
+
+    // 1. Two transactions insert a child row (taking `FOR KEY SHARE`) then call `queue::lock_root`.
+    let (root_q, _) = root_with(db, "analysis", &[]).await;
+    let holder = hold_root_for_update(db, root_q).await;
+    let t1 = {
+        let db = db.clone();
+        tokio::spawn(async move {
+            let mut tx = db.begin().await.map_err(|e| format!("{e:#}"))?;
+            insert_child_observable(&mut tx, root_q, "q1.example.com").await;
+            ace_core::queue::lock_root(&mut tx, root_q)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            tx.commit().await.map_err(|e| format!("{e:#}"))
+        })
+    };
+    until_sessions_wait(db, 1, "first queue::lock_root tx").await;
+    let t2 = {
+        let db = db.clone();
+        tokio::spawn(async move {
+            let mut tx = db.begin().await.map_err(|e| format!("{e:#}"))?;
+            insert_child_observable(&mut tx, root_q, "q2.example.com").await;
+            ace_core::queue::lock_root(&mut tx, root_q)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            tx.commit().await.map_err(|e| format!("{e:#}"))
+        })
+    };
+    until_sessions_wait(db, 2, "second queue::lock_root tx").await;
+    holder.rollback().await.expect("releases holder");
+    // hang guard: both transactions finish once the holder rolls back, or Postgres aborts one
+    let (r1, r2) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(t1, t2) })
+        .await
+        .expect("both queue::lock_root txs finish");
+    assert_eq!(r1.expect("t1 join"), Ok(()));
+    assert_eq!(r2.expect("t2 join"), Ok(()));
+
+    // 2. Two transactions insert a child row then call `orchestrator.land_result` (`lock_root_for`).
+    //    Run before `set_mode` so `started` claims only this root's two `rdap_analyzer` tasks.
+    let orch = orchestrator();
+    let (root_l, tasks) = started(&test_db, &orch).await;
+    let rdap = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let holder = hold_root_for_update(db, root_l).await;
+    let l1 = {
+        let db = db.clone();
+        let rdap = rdap.clone();
+        let task = tasks[0].clone();
+        tokio::spawn(async move {
+            let mut tx = db.begin().await.map_err(|e| format!("{e:#}"))?;
+            insert_child_observable(&mut tx, root_l, "l1.example.com").await;
+            orchestrator()
+                .land_result(
+                    &mut tx,
+                    &rdap,
+                    &task,
+                    &result(json!({
+                        "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+                    })),
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            tx.commit().await.map_err(|e| format!("{e:#}"))
+        })
+    };
+    until_sessions_wait(db, 1, "first land_result tx").await;
+    let l2 = {
+        let db = db.clone();
+        let rdap = rdap.clone();
+        let task = tasks[1].clone();
+        tokio::spawn(async move {
+            let mut tx = db.begin().await.map_err(|e| format!("{e:#}"))?;
+            insert_child_observable(&mut tx, root_l, "l2.example.com").await;
+            orchestrator()
+                .land_result(
+                    &mut tx,
+                    &rdap,
+                    &task,
+                    &result(json!({
+                        "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+                    })),
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            tx.commit().await.map_err(|e| format!("{e:#}"))
+        })
+    };
+    until_sessions_wait(db, 2, "second land_result tx").await;
+    holder.rollback().await.expect("releases holder");
+    // hang guard: both land_result transactions finish once the holder rolls back
+    let (r1, r2) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(l1, l2) })
+        .await
+        .expect("both land_result txs finish");
+    assert_eq!(r1.expect("l1 join"), Ok(()));
+    assert_eq!(r2.expect("l2 join"), Ok(()));
+
+    // 3. Two transactions insert a child row then call `orchestrator.set_mode` (`lock_root`).
+    let (root_m, _) = root_with(db, "ends", &[(ObservableKind::Fqdn, "m0.example.com")]).await;
+    let holder = hold_root_for_update(db, root_m).await;
+    let m1 = {
+        let db = db.clone();
+        tokio::spawn(async move {
+            let mut tx = db.begin().await.map_err(|e| format!("{e:#}"))?;
+            insert_child_observable(&mut tx, root_m, "m1.example.com").await;
+            orchestrator()
+                .set_mode(&mut tx, root_m, "ends")
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            tx.commit().await.map_err(|e| format!("{e:#}"))
+        })
+    };
+    until_sessions_wait(db, 1, "first set_mode tx").await;
+    let m2 = {
+        let db = db.clone();
+        tokio::spawn(async move {
+            let mut tx = db.begin().await.map_err(|e| format!("{e:#}"))?;
+            insert_child_observable(&mut tx, root_m, "m2.example.com").await;
+            orchestrator()
+                .set_mode(&mut tx, root_m, "ends")
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            tx.commit().await.map_err(|e| format!("{e:#}"))
+        })
+    };
+    until_sessions_wait(db, 2, "second set_mode tx").await;
+    holder.rollback().await.expect("releases holder");
+    // hang guard: both set_mode transactions finish once the holder rolls back
+    let (r1, r2) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(m1, m2) })
+        .await
+        .expect("both set_mode txs finish");
+    assert_eq!(r1.expect("m1 join"), Ok(()));
+    assert_eq!(r2.expect("m2 join"), Ok(()));
+
+    assert_eq!(
+        deadlocks_counted(db).await,
+        deadlocks,
+        "none of the root locks should deadlock with a child row's foreign key"
+    );
+
+    // 4. Holding `queue::lock_root` still serializes a second `queue::lock_root` and makes
+    //    `cleanup::delete_batch` (`FOR UPDATE SKIP LOCKED`) skip the root, while a concurrent
+    //    child-row insert does not wait.
+    let (root_s, _) = root_with(db, "analysis", &[]).await;
+    sqlx::query(
+        "UPDATE analysis.roots
+         SET created_at = now() - interval '2 hours',
+             pass = 1,
+             completed_pass = 1,
+             hooks_due = false
+         WHERE id = $1",
+    )
+    .bind(root_s)
+    .execute(db.pool())
+    .await
+    .expect("ages root");
+
+    let mut lock_a = db.begin().await.expect("begins lock_a");
+    ace_core::queue::lock_root(&mut lock_a, root_s)
+        .await
+        .expect("locks root_s");
+
+    // Child-row insert completes without waiting on `FOR NO KEY UPDATE`.
+    // hang guard: child FK insert does not conflict with FOR NO KEY UPDATE
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        sqlx::query("INSERT INTO analysis.observables (root_id, type, value) VALUES ($1, 'fqdn', 'concurrent.example.com')")
+            .bind(root_s)
+            .execute(db.pool()),
+    )
+    .await
+    .expect("child insert did not wait")
+    .expect("child insert succeeded");
+
+    // Cleanup (`FOR UPDATE OF r SKIP LOCKED`) skips the root while `FOR NO KEY UPDATE` is held.
+    let deleted = ace_core::cleanup::delete_batch(
+        db,
+        &["analysis".to_owned()],
+        Duration::from_secs(60),
+        10,
+        &[],
+    )
+    .await
+    .expect("cleanup runs");
+    assert!(
+        !deleted.roots.contains(&root_s),
+        "cleanup must skip a root held by queue::lock_root: {deleted:?}"
+    );
+
+    // A second `queue::lock_root` still blocks until `lock_a` commits.
+    let second = {
+        let db = db.clone();
+        tokio::spawn(async move {
+            let mut tx = db.begin().await.expect("begins lock_b");
+            ace_core::queue::lock_root(&mut tx, root_s)
+                .await
+                .expect("locks root_s second");
+            tx.commit().await.expect("commits lock_b");
+        })
+    };
+    until_sessions_wait(db, 1, "second queue::lock_root waiting on first").await;
+    lock_a.commit().await.expect("commits lock_a");
+    // hang guard: second lock completes once lock_a commits
+    tokio::time::timeout(Duration::from_secs(30), second)
+        .await
+        .expect("second lock finished")
+        .expect("second lock did not panic");
+
+    // 5. `svs::attribution::judge` locks `analysis.roots` `FOR NO KEY UPDATE` (not `FOR UPDATE`),
+    //    so holding `FOR KEY SHARE` on the root does not block it even when it writes a
+    //    maintenance alert and updates `analysis.roots.tags`.
+    let (root_svs, _) = root_with(
+        db,
+        "correlation",
+        &[(ObservableKind::Hostname, "svs-lock-host")],
+    )
+    .await;
+    let now = chrono::Utc::now();
+    sqlx::query(
+        "UPDATE analysis.roots
+         SET alerted_at = $2, event_time = $2, event_time_source = 'event'
+         WHERE id = $1",
+    )
+    .bind(root_svs)
+    .bind(now)
+    .execute(db.pool())
+    .await
+    .expect("marks root alerted");
+    sqlx::query(
+        "INSERT INTO analysis.detections (root_id, observable_id, description)
+         VALUES ($1, NULL, 'lock test detection')",
+    )
+    .bind(root_svs)
+    .execute(db.pool())
+    .await
+    .expect("inserts detection");
+    sqlx::query(
+        "INSERT INTO svs.test_hosts (hostname, platform, created_by)
+         VALUES ('svs-lock-host', 'windows', '{\"kind\":\"internal\",\"id\":\"test\"}'::jsonb)",
+    )
+    .execute(db.pool())
+    .await
+    .expect("inserts test host");
+    sqlx::query(
+        "INSERT INTO svs.maintenance_windows (uuid, host, reason, opened_by, opened_at, ends_at)
+         VALUES ($1, 'svs-lock-host', 'lock test', '{\"kind\":\"internal\",\"id\":\"test\"}'::jsonb, $2, $3)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(now - chrono::TimeDelta::minutes(1))
+    .bind(now + chrono::TimeDelta::minutes(5))
+    .execute(db.pool())
+    .await
+    .expect("opens maintenance window so SVS gate is open");
+
+    let mut ks_hold = db.begin().await.expect("begins key-share hold");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR KEY SHARE")
+        .bind(root_svs)
+        .execute(ks_hold.conn())
+        .await
+        .expect("locks root FOR KEY SHARE");
+
+    let mut judge_tx = db.begin().await.expect("begins judge tx");
+    // hang guard: `judge` locks `analysis.roots` FOR NO KEY UPDATE, which does not wait on FOR KEY SHARE
+    let judged = tokio::time::timeout(
+        Duration::from_secs(15),
+        ace_core::svs::attribution::judge(
+            judge_tx.conn(),
+            root_svs,
+            &ace_core::svs::attribution::HookConfig::default(),
+            now,
+        ),
+    )
+    .await
+    .expect("svs::attribution::judge must not wait on FOR KEY SHARE")
+    .expect("judge succeeds")
+    .expect("SVS gate was open and root was alerted");
+    assert!(
+        judged
+            .tags
+            .as_deref()
+            .is_some_and(|tags| tags.iter().any(|t| t == "svs:maintenance")),
+        "expected svs:maintenance tag after judge: {judged:?}"
+    );
+    judge_tx.commit().await.expect("commits judge tx");
+    ks_hold.rollback().await.expect("releases key-share hold");
 }

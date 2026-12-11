@@ -8157,7 +8157,7 @@ async fn a_remediation_check_read_and_a_landing_in_the_same_root_both_commit() {
                 "remediation-check",
                 &serde_json::json!({
                     "probe": "fake_vendor",
-                    "outcome": {"outcome": "not_found", "message": "from read"},
+                    "outcome": {"outcome": "pending", "message": "from read"},
                 }),
                 false,
             )
@@ -10994,9 +10994,9 @@ async fn a_request_for_several_alerts_locks_them_in_the_order_others_do() {
 /// Issue #54, review round 85: a landing with a `file-collection-release` write, and a request for
 /// the same file for its root. The release takes the target's lock; had the landing taken it
 /// before the root's, the request, holding the root's key share, would wait for the target while
-/// the landing waited for the root behind that key share. The request reaches the root first and
-/// the landing second, while a holder keeps it. The landing now locks the root before the release,
-/// and both commit at the first try: the request's collection, then the release of it.
+/// the landing waited for the root. With `FOR NO KEY UPDATE` (issue #59), the request's key share
+/// and the landing's root lock no longer conflict with each other, so once the `FOR UPDATE` holder
+/// rolls back they serialize on the target lock in either order, and both commit at the first try.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_landing_releasing_a_file_and_a_request_for_it_both_commit() {
     let core = asks_core().await;
@@ -11042,12 +11042,15 @@ async fn a_landing_releasing_a_file_and_a_request_for_it_both_commit() {
         deadlocks,
         "the two waited in a cycle"
     );
-    // the analyst asked, so the root letting go leaves the collection standing
+    // The analyst's collection stands in either target-lock order: if the request ran first, the
+    // release detached `root` leaving `[]`; if the release ran first, the request attached `[root]`.
     let asked = collections(&core).await;
     assert_eq!(asked.len(), 1, "{asked:?}");
-    assert_eq!(
-        (asked[0].1.as_str(), asked[0].3.as_slice()),
-        ("NEW", &[][..])
+    assert_eq!(asked[0].1.as_str(), "NEW");
+    assert!(
+        asked[0].3.is_empty() || asked[0].3.as_slice() == [root],
+        "unexpected attached roots: {:?}",
+        asked[0].3
     );
 }
 

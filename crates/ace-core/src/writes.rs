@@ -575,12 +575,11 @@ fn smtp_address(address: &str) -> &[u8] {
 
 /// Writes the checked writes in the transaction that ends `task`, or delays it.
 ///
-/// A write that `locks_target` takes the action's target lock and then a key share on the root,
-/// through `queue.action_roots`, so the caller locks the task's root first (issue #54): a delay and
-/// a skip lock it before they call this, and a landing does when one of its writes locks a target.
-/// Taken the other way round, two landings in one root each hold the key share and wait to upgrade
-/// it, and a landing and a request for the same file (`actions::ask_for_collection`) wait on each
-/// other's target and root.
+/// A write that `locks_target` takes the action's target lock, so the caller locks the task's root
+/// first (issues #54 and #58): a delay and a skip lock it before they call this, and a landing does
+/// when one of its writes locks a target. Taken the other way round, a landing holding the target
+/// and waiting for the root's `FOR NO KEY UPDATE` deadlocks with a delay or skip holding the root
+/// and waiting for the target.
 pub async fn apply(
     tx: &mut Tx<'_>,
     stores: Stores<'_>,

@@ -465,7 +465,7 @@ pub struct RefreshSummary {
 ///
 /// Follows the core's lock order: locks existing `analysis.roots` rows `FOR KEY SHARE` in
 /// ascending `id` order first (preventing foreign-key failures on concurrent root deletion and
-/// avoiding AB-BA deadlocks with landings holding `analysis.roots FOR UPDATE`), then takes a
+/// matching the ascending root-lock order of multi-root callers), then takes a
 /// per-root transaction-scoped advisory lock in the same order so concurrent `READ COMMITTED`
 /// writers on different targets of the same alert never overwrite each other.
 pub async fn refresh_roots_in(tx: &mut Tx<'_>, roots: &[Uuid]) -> Result<RefreshSummary, DbError> {
@@ -537,7 +537,7 @@ pub async fn lock_delivery_values_shared_in(
 }
 
 /// Non-blocking shared advisory lock for `values`, used by cache hits that already hold
-/// `analysis.roots FOR UPDATE` (`orchestrator::try_hit`) so they never invert the lock order.
+/// `analysis.roots FOR NO KEY UPDATE` (`orchestrator::try_hit`) so they never invert the lock order.
 /// Returns `false` when an exclusive remediation write holds any value's lock.
 pub async fn try_lock_delivery_values_shared_in(
     tx: &mut Tx<'_>,
@@ -683,7 +683,7 @@ async fn refresh_batch_in(
 
     // If any root was unalerted before acquiring COVERAGE_LOCK_SEED, re-check `alerted_at` in a
     // fresh READ COMMITTED snapshot under the lock so a concurrent `NULL -> NOT NULL` transition
-    // cannot be missed even if root locks move to `FOR NO KEY UPDATE` (#59).
+    // cannot be missed now that root locks use `FOR NO KEY UPDATE` (#59).
     let alerted: Vec<Uuid> = if pinned.iter().all(|r| r.alerted) {
         existing.clone()
     } else {

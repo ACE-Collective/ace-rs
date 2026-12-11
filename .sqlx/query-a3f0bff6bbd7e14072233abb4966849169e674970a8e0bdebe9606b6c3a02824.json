@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.analysis_mode, r.cancelled_at, (r.alerted_at IS NOT NULL) AS \"alerted!\",\n                  r.pass, r.hooks_due, r.svs_gate_extra_seconds,\n                  EXISTS (SELECT 1 FROM queue.scans s\n                          WHERE s.task_id = $2\n                            AND (s.state = 'queued'\n                                 OR (s.state = 'running' AND NOT s.cancel_requested)))\n                      AS \"scanning!\"\n           FROM analysis.roots r WHERE r.id = $1 FOR UPDATE",
+  "query": "SELECT r.analysis_mode, r.cancelled_at, (r.alerted_at IS NOT NULL) AS \"alerted!\",\n                  r.pass, r.hooks_due, r.svs_gate_extra_seconds,\n                  EXISTS (SELECT 1 FROM queue.scans s\n                          WHERE s.task_id = $2\n                            AND (s.state = 'queued'\n                                 OR (s.state = 'running' AND NOT s.cancel_requested)))\n                      AS \"scanning!\"\n           FROM analysis.roots r WHERE r.id = $1 FOR NO KEY UPDATE",
   "describe": {
     "columns": [
       {
@@ -87,5 +87,5 @@
       null
     ]
   },
-  "hash": "bb81ceaa971d45cd035cf31fb351db29e6dfa45a4aac56acb11afaceb9d09716"
+  "hash": "a3f0bff6bbd7e14072233abb4966849169e674970a8e0bdebe9606b6c3a02824"
 }

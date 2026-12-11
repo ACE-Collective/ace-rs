@@ -213,8 +213,11 @@ pub struct Flushed {
     pub id: Option<TaskId>,
 }
 
-/// Locks the root's row until the transaction ends. Every change that queues or ends tasks
-/// takes this lock first, so completion is decided by one transaction at a time.
+/// Locks the root's row `FOR NO KEY UPDATE` until the transaction ends. Every change that queues
+/// or ends tasks takes this lock first, so completion is decided by one transaction at a time.
+/// `FOR NO KEY UPDATE` serializes concurrent ends and non-key root updates without conflicting
+/// with the `FOR KEY SHARE` lock a child row's foreign key takes on `analysis.roots`, while still
+/// conflicting with root deletion (`FOR UPDATE`) and `root_cache::claim` (`FOR SHARE`).
 pub async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<(), QueueError> {
     lock_root_in_pass(tx, root).await?;
     Ok(())
@@ -225,7 +228,7 @@ pub async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<(), QueueError> {
 /// (`Worker::finish_in`).
 async fn lock_root_in_pass(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>, QueueError> {
     Ok(sqlx::query_scalar!(
-        "SELECT pass FROM analysis.roots WHERE id = $1 FOR UPDATE",
+        "SELECT pass FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE",
         root
     )
     .fetch_optional(tx.conn())
@@ -1475,8 +1478,8 @@ impl Worker {
         // its claim to now(), this transaction's start, by the database's clock at both ends. A
         // task's end with a result sets the same in its own statement (`finish_storing`): change
         // them together. Checking `queue.root_cache` here (after `analysis.roots` is locked
-        // `FOR UPDATE`) sees any claim that committed while waiting for the root lock, without an
-        // extra round trip when the task holds no claims.
+        // `FOR NO KEY UPDATE`) sees any claim that committed while waiting for the root lock,
+        // without an extra round trip when the task holds no claims.
         let ended = sqlx::query!(
             r#"UPDATE queue.tasks
                SET state = $3, error = $4, lease_owner = NULL, lease_expires_at = NULL,

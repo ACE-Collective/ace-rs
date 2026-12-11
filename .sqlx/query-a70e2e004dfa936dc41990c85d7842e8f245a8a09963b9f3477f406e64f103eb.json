@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT pass FROM analysis.roots WHERE id = $1 FOR UPDATE",
+  "query": "SELECT pass FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE",
   "describe": {
     "columns": [
       {
@@ -24,5 +24,5 @@
       false
     ]
   },
-  "hash": "950c59d72b8c57925ec00205fabd86509138c6f4b786080dd5dd477695905eba"
+  "hash": "a70e2e004dfa936dc41990c85d7842e8f245a8a09963b9f3477f406e64f103eb"
 }
