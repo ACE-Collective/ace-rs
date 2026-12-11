@@ -2961,11 +2961,11 @@ async fn one_row_writers_and_add_from_result_call_shared_sql_functions() {
 
     for func in [
         "analysis.store_result(",
-        "analysis.upsert_observable(",
+        "analysis.upsert_observables(",
         "analysis.add_relationships(",
         "analysis.record_directive_sources(",
-        "analysis.add_file(",
-        "analysis.add_result_addition(",
+        "analysis.add_files(",
+        "analysis.add_result_additions(",
     ] {
         assert!(
             one_row.iter().any(|s| s.contains(func)),
@@ -2996,11 +2996,11 @@ async fn one_row_writers_and_add_from_result_call_shared_sql_functions() {
         "add_from_result sends one statement: {batched:#?}"
     );
     for func in [
-        "analysis.upsert_observable(",
+        "analysis.upsert_observables(",
         "analysis.add_relationships(",
         "analysis.record_directive_sources(",
-        "analysis.add_file(",
-        "analysis.add_result_addition(",
+        "analysis.add_files(",
+        "analysis.add_result_additions(",
     ] {
         assert!(
             batched[0].contains(func),
@@ -3027,5 +3027,231 @@ async fn one_row_writers_and_add_from_result_call_shared_sql_functions() {
     assert_eq!(
         addition_paths,
         [Some("a.eml".to_owned()), Some("b.eml".to_owned())]
+    );
+}
+
+/// R1-1 (#45): `tree::add_from_result` calls each shared tree-write SQL function at most once per
+/// chunk (set-based over batch arrays) rather than once per row, and skips empty optional writes.
+#[tokio::test(flavor = "current_thread")]
+async fn add_from_result_calls_each_tree_write_function_at_most_once_per_chunk() {
+    use ace_results::{FileRole, NewObservable, ObservableRef, Relationship, RelationshipKind};
+    use std::collections::BTreeMap;
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (root, ids) = root_with(db, "ends", &[(ObservableKind::Fqdn, "root.example.com")]).await;
+    let envelope = result(json!({
+        "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+    }));
+    let mut tx = db.begin().await.expect("begins");
+    let (result_id, _) =
+        tree::store_result(&mut tx, root, ids[0], "rdap_analyzer", &envelope, None)
+            .await
+            .expect("stores result");
+    tx.commit().await.expect("commits");
+
+    let from = tree::DirectivesFrom::module("rdap_analyzer");
+    let rel = Relationship::new(
+        RelationshipKind::RelatedTo,
+        ObservableRef::new(ObservableKind::Fqdn, "root.example.com"),
+    );
+
+    let mut fqdn1 = NewObservable::new(ObservableKind::Fqdn, "one.example.com");
+    fqdn1.directives = vec!["render".to_owned()];
+    fqdn1.relationships = vec![rel.clone()];
+
+    let mut fqdn2 = NewObservable::new(ObservableKind::Fqdn, "two.example.com");
+    fqdn2.directives = vec!["crawl".to_owned(), "sandbox".to_owned()];
+    fqdn2.relationships = vec![rel.clone()];
+
+    let fqdn3 = NewObservable::new(ObservableKind::Fqdn, "three.example.com");
+
+    let mut file1 = NewObservable::new(ObservableKind::File, "11".repeat(32));
+    file1.directives = vec!["render".to_owned()];
+    file1.relationships = vec![rel];
+
+    let file2 = NewObservable::new(ObservableKind::File, "22".repeat(32));
+
+    let meta1 = ["kind=outer".to_owned()];
+    let meta2 = ["kind=inner".to_owned(), "extra=yes".to_owned()];
+    let full_batch = [
+        tree::ResultAddition {
+            observable: &fqdn1,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &fqdn2,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &fqdn3,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &file1,
+            file: Some(tree::AddedFile {
+                path: "one.eml",
+                yara_meta: &meta1,
+                role: Some(FileRole::EMAIL),
+            }),
+        },
+        tree::ResultAddition {
+            observable: &file2,
+            file: Some(tree::AddedFile {
+                path: "two.pdf",
+                yara_meta: &meta2,
+                role: None,
+            }),
+        },
+    ];
+
+    let read_tree_fn_calls = || async {
+        let mut conn = db.pool().acquire().await.expect("acquires");
+        sqlx::query("SELECT pg_stat_clear_snapshot()")
+            .execute(&mut *conn)
+            .await
+            .expect("clears snapshot");
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT funcname, calls FROM pg_stat_user_functions
+             WHERE schemaname = 'analysis'
+               AND funcname IN (
+                   'upsert_observables',
+                   'add_relationships',
+                   'record_directive_sources',
+                   'add_files',
+                   'add_result_additions'
+               )
+             ORDER BY funcname",
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .expect("reads pg_stat_user_functions");
+        rows.into_iter().collect::<BTreeMap<_, _>>()
+    };
+
+    // 1. Chunk of 5 distinct observables with 3 relationships, 3 directive lists, and 2 files:
+    //    each tree-write function must be called exactly once, not once per row.
+    sqlx::query("SELECT pg_stat_reset()")
+        .execute(db.pool())
+        .await
+        .expect("resets stats");
+    let mut tx = db.begin().await.expect("begins");
+    sqlx::query("SET LOCAL track_functions = 'all'")
+        .execute(tx.conn())
+        .await
+        .expect("enables track_functions");
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(tx.conn())
+        .await
+        .expect("schedules stats flush");
+    let upserted = tree::add_from_result(&mut tx, root, result_id, false, 1, from, &full_batch)
+        .await
+        .expect("adds full batch");
+    tx.commit().await.expect("commits");
+    assert_eq!(upserted.len(), 5);
+
+    let full_calls = read_tree_fn_calls().await;
+    let expected_full = BTreeMap::from([
+        ("add_files".to_owned(), 1),
+        ("add_relationships".to_owned(), 1),
+        ("add_result_additions".to_owned(), 1),
+        ("record_directive_sources".to_owned(), 1),
+        ("upsert_observables".to_owned(), 1),
+    ]);
+    assert_eq!(
+        full_calls, expected_full,
+        "chunk of 5 additions must call each tree-write function once, not per row"
+    );
+
+    // 2. Plain chunk of 5 observables (3 already recorded + 2 new, replaced=true) with no
+    //    relationships, directives, or files: only upsert and result_additions run (once each),
+    //    empty optional functions are skipped, and replaced=true keeps only the 2 new additions.
+    let plain_new1 = NewObservable::new(ObservableKind::Fqdn, "four.example.com");
+    let plain_new2 = NewObservable::new(ObservableKind::Fqdn, "five.example.com");
+    let plain_dup1 = NewObservable::new(ObservableKind::Fqdn, "one.example.com");
+    let plain_dup2 = NewObservable::new(ObservableKind::Fqdn, "two.example.com");
+    let plain_dup3 = NewObservable::new(ObservableKind::Fqdn, "three.example.com");
+    let plain_batch = [
+        tree::ResultAddition {
+            observable: &plain_dup1,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &plain_new1,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &plain_dup2,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &plain_new2,
+            file: None,
+        },
+        tree::ResultAddition {
+            observable: &plain_dup3,
+            file: None,
+        },
+    ];
+
+    sqlx::query("SELECT pg_stat_reset()")
+        .execute(db.pool())
+        .await
+        .expect("resets stats");
+    let mut tx = db.begin().await.expect("begins");
+    sqlx::query("SET LOCAL track_functions = 'all'")
+        .execute(tx.conn())
+        .await
+        .expect("enables track_functions");
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(tx.conn())
+        .await
+        .expect("schedules stats flush");
+    let plain_upserted =
+        tree::add_from_result(&mut tx, root, result_id, true, 1, from, &plain_batch)
+            .await
+            .expect("adds plain batch");
+    tx.commit().await.expect("commits");
+    assert_eq!(
+        plain_upserted
+            .iter()
+            .map(|u| u.inserted)
+            .collect::<Vec<_>>(),
+        [false, true, false, true, false]
+    );
+
+    let plain_calls = read_tree_fn_calls().await;
+    let expected_plain = BTreeMap::from([
+        ("add_files".to_owned(), 0),
+        ("add_relationships".to_owned(), 0),
+        ("add_result_additions".to_owned(), 1),
+        ("record_directive_sources".to_owned(), 0),
+        ("upsert_observables".to_owned(), 1),
+    ]);
+    assert_eq!(
+        plain_calls, expected_plain,
+        "plain chunk must call only upsert_observables and add_result_additions once each"
+    );
+
+    let addition_values: Vec<String> = sqlx::query_scalar(
+        "SELECT o.value FROM analysis.result_additions a
+           JOIN analysis.observables o ON o.root_id = a.root_id AND o.id = a.observable_id
+         WHERE a.root_id = $1 ORDER BY a.id",
+    )
+    .bind(root)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads result_additions");
+    assert_eq!(
+        addition_values,
+        [
+            "one.example.com".to_owned(),
+            "two.example.com".to_owned(),
+            "three.example.com".to_owned(),
+            "11".repeat(32),
+            "22".repeat(32),
+            "four.example.com".to_owned(),
+            "five.example.com".to_owned(),
+        ]
     );
 }

@@ -13,8 +13,8 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Int8",
-        "Jsonb"
+        "Int8Array",
+        "JsonbArray"
       ]
     },
     "nullable": [

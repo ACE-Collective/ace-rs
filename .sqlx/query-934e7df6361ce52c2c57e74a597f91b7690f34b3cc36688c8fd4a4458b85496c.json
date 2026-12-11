@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT analysis.add_result_addition($1, $2, $3, $4, false)",
+  "query": "SELECT analysis.add_result_additions($1, $2, $3, $4, false)",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "add_result_addition",
+        "name": "add_result_additions",
         "type_info": "Void",
         "origin": "Expression"
       }
@@ -14,13 +14,13 @@
       "Left": [
         "Uuid",
         "Int8",
-        "Int8",
-        "Text"
+        "Int8Array",
+        "TextArray"
       ]
     },
     "nullable": [
       null
     ]
   },
-  "hash": "de468daee969bd75c5c349d4efeeeea1e8312b19fd25878e956537989e31ab15"
+  "hash": "934e7df6361ce52c2c57e74a597f91b7690f34b3cc36688c8fd4a4458b85496c"
 }

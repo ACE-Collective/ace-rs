@@ -266,7 +266,7 @@ pub async fn upsert_observable(
 /// `upsert_observable` for an observable at `depth`, one more than the observable whose result
 /// added it, or 0 for one a submission or an analyst added. Of two depths the least is kept. The
 /// caller counts an insert in its transaction's `Added`. Both this and `add_from_result` write
-/// through `analysis.upsert_observable`.
+/// through `analysis.upsert_observables`.
 pub async fn upsert_observable_at(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -298,23 +298,26 @@ pub async fn upsert_observable_unrefreshed(
     observable: &NewObservable,
     depth: i32,
 ) -> Result<Upserted, DbError> {
+    let lists = serde_json::json!({
+        "tags": observable.tags,
+        "directives": observable.directives,
+        "exclude_modules": observable.exclude_modules,
+        "limit_modules": observable.limit_modules,
+    });
     let row = sqlx::query!(
         r#"SELECT id AS "id!: ObservableId", inserted AS "inserted!"
-           FROM analysis.upsert_observable(
-               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+           FROM analysis.upsert_observables(
+               $1, $2, $3, $4, $5, $6, $7, $8, $9
            )"#,
         root,
-        observable.kind.as_str(),
-        observable.value,
-        observable.time,
-        &observable.tags,
-        &observable.directives,
-        &observable.exclude_modules,
-        observable.redirection.as_ref().map(|r| r.kind.as_str()),
-        observable.redirection.as_ref().map(|r| r.value.as_str()),
-        observable.display_type,
         depth,
-        &observable.limit_modules,
+        &[observable.kind.as_str()] as &[&str],
+        &[observable.value.as_str()] as &[&str],
+        &[observable.time] as &[Option<DateTime<Utc>>],
+        &[observable.redirection.as_ref().map(|r| r.kind.as_str())] as &[Option<&str>],
+        &[observable.redirection.as_ref().map(|r| r.value.as_str())] as &[Option<&str>],
+        &[observable.display_type.as_deref()] as &[Option<&str>],
+        &[lists] as &[Value],
     )
     .fetch_one(tx.conn())
     .await?;
@@ -342,8 +345,8 @@ async fn add_relationships(
     sqlx::query!(
         "SELECT analysis.add_relationships($1, $2, $3)",
         root,
-        observable as ObservableId,
-        encoded,
+        &[observable.0],
+        &[encoded],
     )
     .execute(tx.conn())
     .await?;
@@ -541,14 +544,15 @@ pub struct AddedFile<'a> {
 /// (`add_result_addition`), which a replaced result (`replaced`) keeps once each, as its earlier
 /// runs wrote them. Returns each observable's upsert, in the order given.
 ///
-/// It sends them in one statement (issue #32), calling the same SQL functions as the one-row
-/// writers (`analysis.upsert_observable`, `analysis.add_relationships`,
-/// `analysis.record_directive_sources`, `analysis.add_file`, and `analysis.add_result_addition`,
-/// issue #45). An observable takes its id, and an addition its own, in the order given, as each
-/// statement in turn gave them, and every row and trigger matches what those writers make. An
-/// observable listed twice (a file at two paths) starts a statement of its own, which sees what
-/// the one before it wrote. `end_statements::a_results_additions_in_one_statement_write_what_they_wrote_apart`
-/// compares the rows each path writes.
+/// It sends them in one statement (issue #32), calling the same batch SQL functions as the one-row
+/// writers (`analysis.upsert_observables`, `analysis.add_relationships`,
+/// `analysis.record_directive_sources`, `analysis.add_files`, and `analysis.add_result_additions`,
+/// issue #45), each at most once per chunk. An observable takes its id, and an addition its own,
+/// in the order given, as each statement in turn gave them, and every row and trigger matches what
+/// those writers make. An observable listed twice (a file at two paths) starts a statement of its
+/// own, which sees what the one before it wrote.
+/// `end_statements::a_results_additions_in_one_statement_write_what_they_wrote_apart` compares the
+/// rows each path writes.
 pub async fn add_from_result(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -654,48 +658,70 @@ async fn add_once_each(
             "relationships": relationships,
         }));
     }
-    // Calls the five shared SQL functions in one statement, processing additions in `n` order.
-    // Materializing `ordered` and `upserted` preserves `n` order across the volatile calls.
+    // Calls the five shared batch SQL functions at most once per chunk in one statement, keeping
+    // set-based writes and `n` order across all five tables. Each observable is named once per
+    // chunk, so joining `given` to `upserted` on `(type, value)` is 1-to-1 and recovers `n`.
+    // Materializing `written` evaluates the four scalar subqueries once for the chunk, and each
+    // `WHERE ... IS NOT NULL` skips that function when the chunk has no rows for it.
     let rows = sqlx::query!(
         r#"WITH given AS (
-               SELECT a.n, a.type, a.value, a.time, a.redirection_type, a.redirection_value,
-                      a.display_type, a.path, a.role, l.tags, l.directives, l.exclude_modules,
-                      l.limit_modules, l.yara_meta, l.relationships
-               FROM unnest($4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],
-                           $9::text[], $10::text[], $11::text[], $12::jsonb[])
-                    WITH ORDINALITY AS a (type, value, time, redirection_type, redirection_value,
-                                          display_type, path, role, lists, n)
-               CROSS JOIN LATERAL jsonb_to_record(a.lists) AS l (
-                   tags text[], directives text[], exclude_modules text[], limit_modules text[],
-                   yara_meta text[], relationships jsonb)
-           ),
-           ordered AS MATERIALIZED (
-               SELECT * FROM given ORDER BY n
+               SELECT a.n, a.type, a.value, a.path, a.role, a.lists
+               FROM unnest($4::text[], $5::text[], $10::text[], $11::text[], $12::jsonb[])
+                    WITH ORDINALITY AS a (type, value, path, role, lists, n)
            ),
            upserted AS MATERIALIZED (
-               SELECT g.n, g.path, g.role, g.directives, g.yara_meta, g.relationships,
-                      u.id, u.inserted
-               FROM ordered g
-               CROSS JOIN LATERAL analysis.upsert_observable(
-                   $1, g.type, g.value, g.time, g.tags, g.directives, g.exclude_modules,
-                   g.redirection_type, g.redirection_value, g.display_type, $3, g.limit_modules
-               ) AS u
-           )
-           SELECT u.id AS "id!: ObservableId", u.inserted AS "inserted!"
-           FROM upserted u
-           CROSS JOIN LATERAL (
+               SELECT id, inserted, type, value
+               FROM analysis.upsert_observables(
+                   $1, $3, $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],
+                   $9::text[], $12::jsonb[]
+               )
+           ),
+           added AS MATERIALIZED (
+               SELECT g.n, g.path, g.role, g.lists, u.id, u.inserted
+               FROM given g
+               JOIN upserted u ON u.type = g.type AND u.value = g.value
+           ),
+           rel_batch AS (
+               SELECT array_agg(a.id ORDER BY a.n) AS ids,
+                      array_agg(a.lists -> 'relationships' ORDER BY a.n) AS rels
+               FROM added a
+               WHERE jsonb_array_length(a.lists -> 'relationships') > 0
+           ),
+           dir_batch AS (
+               SELECT array_agg(a.id ORDER BY a.n, d.dn) AS ids,
+                      array_agg(d.directive ORDER BY a.n, d.dn) AS directives
+               FROM added a
+               CROSS JOIN LATERAL jsonb_array_elements_text(a.lists -> 'directives')
+                    WITH ORDINALITY AS d (directive, dn)
+           ),
+           file_batch AS (
+               SELECT array_agg(a.id ORDER BY a.n) AS ids,
+                      array_agg(a.path ORDER BY a.n) AS paths,
+                      array_agg(a.lists -> 'yara_meta' ORDER BY a.n) AS yara_metas,
+                      array_agg(a.role ORDER BY a.n) AS roles
+               FROM added a
+               WHERE a.path IS NOT NULL
+           ),
+           add_batch AS (
+               SELECT array_agg(a.id ORDER BY a.n) AS ids,
+                      array_agg(a.path ORDER BY a.n) AS paths
+               FROM added a
+           ),
+           written AS MATERIALIZED (
                SELECT
-                   CASE WHEN jsonb_array_length(u.relationships) > 0
-                        THEN analysis.add_relationships($1, u.id, u.relationships) END AS rel,
-                   CASE WHEN cardinality(u.directives) > 0
-                        THEN analysis.record_directive_sources($1, u.id, u.directives, $13, $14)
-                   END AS src,
-                   CASE WHEN u.path IS NOT NULL
-                        THEN analysis.add_file($1, u.id, u.path, u.yara_meta, $3, u.role)
-                   END AS file,
-                   analysis.add_result_addition($1, $2, u.id, u.path, $15) AS added
-           ) AS _written
-           ORDER BY u.n"#,
+                   (SELECT analysis.add_relationships($1, r.ids, r.rels)
+                    FROM rel_batch r WHERE r.ids IS NOT NULL) AS rel,
+                   (SELECT analysis.record_directive_sources($1, d.ids, d.directives, $13, $14)
+                    FROM dir_batch d WHERE d.ids IS NOT NULL) AS src,
+                   (SELECT analysis.add_files($1, $3, f.ids, f.paths, f.yara_metas, f.roles)
+                    FROM file_batch f WHERE f.ids IS NOT NULL) AS files,
+                   (SELECT analysis.add_result_additions($1, $2, ab.ids, ab.paths, $15)
+                    FROM add_batch ab WHERE ab.ids IS NOT NULL) AS added
+           )
+           SELECT a.id AS "id!: ObservableId", a.inserted AS "inserted!"
+           FROM added a
+           CROSS JOIN written
+           ORDER BY a.n"#,
         root,
         result as ResultId,
         depth,
@@ -866,10 +892,11 @@ pub async fn record_directive_sources(
         return Ok(());
     }
     let by = from.added_by();
+    let observable_ids = vec![observable.0; directives.len()];
     sqlx::query!(
         "SELECT analysis.record_directive_sources($1, $2, $3, $4, $5)",
         root,
-        observable as ObservableId,
+        &observable_ids,
         directives,
         from.source.as_str(),
         by,
@@ -1076,7 +1103,7 @@ pub async fn add_file(
 /// `add_file` for a path a result wrote, at `depth`, the depth of the file it adds
 /// (`upsert_observable_at`), with the role its producer gave it, whose `type=` tag joins its
 /// `yara_meta`. The same path at two depths keeps the least, and a path already given a role keeps
-/// it. Both this and `add_from_result` write through `analysis.add_file`.
+/// it. Both this and `add_from_result` write through `analysis.add_files`.
 pub async fn add_file_at(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -1086,15 +1113,15 @@ pub async fn add_file_at(
     role: Option<FileRole>,
     depth: i32,
 ) -> Result<(), DbError> {
-    let yara_meta = with_role(yara_meta, role);
+    let yara_meta = Value::from(with_role(yara_meta, role));
     sqlx::query!(
-        "SELECT analysis.add_file($1, $2, $3, $4, $5, $6)",
+        "SELECT analysis.add_files($1, $2, $3, $4, $5, $6)",
         root,
-        observable as ObservableId,
-        path,
-        &yara_meta,
         depth,
-        role.map(FileRole::as_str),
+        &[observable.0],
+        &[path] as &[&str],
+        &[yara_meta],
+        &[role.map(FileRole::as_str)] as &[Option<&str>],
     )
     .execute(tx.conn())
     .await?;
@@ -1311,7 +1338,7 @@ pub async fn settle_paths(
 }
 
 /// Records that a result added an observable, and under what path if it's a file. Both this and
-/// `add_from_result` write through `analysis.add_result_addition`.
+/// `add_from_result` write through `analysis.add_result_additions`.
 pub async fn add_result_addition(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -1320,11 +1347,11 @@ pub async fn add_result_addition(
     path: Option<&str>,
 ) -> Result<(), DbError> {
     sqlx::query!(
-        "SELECT analysis.add_result_addition($1, $2, $3, $4, false)",
+        "SELECT analysis.add_result_additions($1, $2, $3, $4, false)",
         root,
         result as ResultId,
-        observable as ObservableId,
-        path,
+        &[observable.0],
+        &[path] as &[Option<&str>],
     )
     .execute(tx.conn())
     .await?;

@@ -68,29 +68,39 @@ AS $$
     RETURNING r.id, (xmax <> 0)
 $$;
 
--- Inserts an observable into a root or merges into the existing row for (root_id, type,
--- value_hash). Called by tree::upsert_observable_unrefreshed and tree::add_from_result.
-CREATE FUNCTION analysis.upsert_observable(
+-- Inserts observables into a root or merges into existing rows for (root_id, type, value_hash),
+-- in input order. Each element of p_lists is a JSON object carrying that observable's ragged
+-- arrays (tags, directives, exclude_modules, limit_modules). Called by
+-- tree::upsert_observable_unrefreshed (single-element arrays) and tree::add_from_result.
+CREATE FUNCTION analysis.upsert_observables(
     p_root_id uuid,
-    p_type text,
-    p_value text,
-    p_time timestamptz,
-    p_tags text[],
-    p_directives text[],
-    p_exclude_modules text[],
-    p_redirection_type text,
-    p_redirection_value text,
-    p_display_type text,
     p_depth integer,
-    p_limit_modules text[]
-) RETURNS TABLE (id bigint, inserted boolean)
-LANGUAGE sql VOLATILE ROWS 1
+    p_types text[],
+    p_values text[],
+    p_times timestamptz[],
+    p_redirection_types text[],
+    p_redirection_values text[],
+    p_display_types text[],
+    p_lists jsonb[]
+) RETURNS TABLE (id bigint, inserted boolean, type text, value text)
+LANGUAGE sql VOLATILE
 AS $$
     INSERT INTO analysis.observables AS o
         (root_id, type, value, time, tags, directives, exclude_modules, redirection_type,
          redirection_value, display_type, depth, limit_modules)
-    VALUES (p_root_id, p_type, p_value, p_time, p_tags, p_directives, p_exclude_modules,
-            p_redirection_type, p_redirection_value, p_display_type, p_depth, p_limit_modules)
+    SELECT p_root_id, a.type, a.value, a.time,
+           COALESCE(l.tags, '{}'::text[]),
+           COALESCE(l.directives, '{}'::text[]),
+           COALESCE(l.exclude_modules, '{}'::text[]),
+           a.redirection_type, a.redirection_value, a.display_type, p_depth,
+           COALESCE(l.limit_modules, '{}'::text[])
+    FROM unnest(p_types, p_values, p_times, p_redirection_types, p_redirection_values,
+                p_display_types, p_lists)
+         WITH ORDINALITY AS a (type, value, time, redirection_type, redirection_value,
+                               display_type, lists, n)
+    CROSS JOIN LATERAL jsonb_to_record(COALESCE(a.lists, '{}'::jsonb)) AS l (
+        tags text[], directives text[], exclude_modules text[], limit_modules text[])
+    ORDER BY a.n
     ON CONFLICT (root_id, type, value_hash) DO UPDATE SET
         time = COALESCE(o.time, EXCLUDED.time),
         depth = LEAST(o.depth, EXCLUDED.depth),
@@ -109,31 +119,36 @@ AS $$
         directives = analysis.merged(o.directives, EXCLUDED.directives),
         exclude_modules = analysis.merged(o.exclude_modules, EXCLUDED.exclude_modules),
         limit_modules = analysis.merged(o.limit_modules, EXCLUDED.limit_modules)
-    RETURNING o.id, (xmax = 0)
+    RETURNING o.id, (xmax = 0), o.type, o.value
 $$;
 
--- Inserts relationships from an observable, skipping any already recorded. Called by
--- tree::add_relationships and tree::add_from_result.
+-- Inserts relationships for a batch of observables, skipping any already recorded. Each element
+-- of p_relationships is a JSON array of {kind, target_type, target_value} objects for the
+-- matching observable id. Called by tree::add_relationships and tree::add_from_result.
 CREATE FUNCTION analysis.add_relationships(
     p_root_id uuid,
-    p_observable_id bigint,
-    p_relationships jsonb
+    p_observable_ids bigint[],
+    p_relationships jsonb[]
 ) RETURNS void
 LANGUAGE sql VOLATILE
 AS $$
     INSERT INTO analysis.relationships
         (root_id, observable_id, kind, target_type, target_value)
-    SELECT p_root_id, p_observable_id, r.kind, r.target_type, r.target_value
-    FROM jsonb_to_recordset(COALESCE(p_relationships, '[]'::jsonb))
-        AS r (kind text, target_type text, target_value text)
+    SELECT p_root_id, a.observable_id, r.kind, r.target_type, r.target_value
+    FROM unnest(p_observable_ids, p_relationships)
+         WITH ORDINALITY AS a (observable_id, relationships, n)
+    CROSS JOIN LATERAL jsonb_to_recordset(COALESCE(a.relationships, '[]'::jsonb))
+         AS r (kind text, target_type text, target_value text)
+    ORDER BY a.n
     ON CONFLICT DO NOTHING
 $$;
 
--- Records where an observable's directives came from, skipping duplicates. Called by
+-- Records where observables' directives came from, skipping duplicates. Takes flattened parallel
+-- observable_id and directive arrays because Postgres arrays cannot be ragged. Called by
 -- tree::record_directive_sources and tree::add_from_result.
 CREATE FUNCTION analysis.record_directive_sources(
     p_root_id uuid,
-    p_observable_id bigint,
+    p_observable_ids bigint[],
     p_directives text[],
     p_source text,
     p_added_by text
@@ -142,53 +157,66 @@ LANGUAGE sql VOLATILE
 AS $$
     INSERT INTO analysis.directive_sources
         (root_id, observable_id, directive, source, added_by)
-    SELECT p_root_id, p_observable_id, d, p_source, p_added_by
-    FROM unnest(p_directives) AS d
+    SELECT p_root_id, a.observable_id, a.directive, p_source, p_added_by
+    FROM unnest(p_observable_ids, p_directives)
+         WITH ORDINALITY AS a (observable_id, directive, n)
+    ORDER BY a.n
     ON CONFLICT DO NOTHING
 $$;
 
--- Records a file observable's path in a root, merging yara_meta, depth, and role on conflict.
--- Called by tree::add_file_at and tree::add_from_result.
-CREATE FUNCTION analysis.add_file(
+-- Records file observables' paths in a root, merging yara_meta, depth, and role on conflict. Each
+-- element of p_yara_metas is a JSON string array for the matching file row. Called by
+-- tree::add_file_at and tree::add_from_result.
+CREATE FUNCTION analysis.add_files(
     p_root_id uuid,
-    p_observable_id bigint,
-    p_path text,
-    p_yara_meta text[],
     p_depth integer,
-    p_role text
+    p_observable_ids bigint[],
+    p_paths text[],
+    p_yara_metas jsonb[],
+    p_roles text[]
 ) RETURNS void
 LANGUAGE sql VOLATILE
 AS $$
     INSERT INTO analysis.files AS f
         (root_id, observable_id, path, yara_meta, depth, role)
-    VALUES (p_root_id, p_observable_id, p_path, p_yara_meta, p_depth, p_role)
+    SELECT p_root_id, a.observable_id, a.path,
+           COALESCE(
+               ARRAY(SELECT jsonb_array_elements_text(COALESCE(a.yara_meta, '[]'::jsonb))),
+               '{}'::text[]
+           ),
+           p_depth, a.role
+    FROM unnest(p_observable_ids, p_paths, p_yara_metas, p_roles)
+         WITH ORDINALITY AS a (observable_id, path, yara_meta, role, n)
+    ORDER BY a.n
     ON CONFLICT (root_id, observable_id, path)
     DO UPDATE SET yara_meta = analysis.merged(f.yara_meta, EXCLUDED.yara_meta),
                   depth = LEAST(f.depth, EXCLUDED.depth),
                   role = COALESCE(f.role, EXCLUDED.role)
 $$;
 
--- Records that a result added an observable, and under what path when it is a file. When
--- p_skip_existing is true (a replaced result), skips additions the result already recorded.
--- Called by tree::add_result_addition and tree::add_from_result.
-CREATE FUNCTION analysis.add_result_addition(
+-- Records that a result added observables, and under what path for files, in input order. When
+-- p_skip_existing is true (a replaced result), skips additions the result already recorded with
+-- one anti-join. Called by tree::add_result_addition and tree::add_from_result.
+CREATE FUNCTION analysis.add_result_additions(
     p_root_id uuid,
     p_result_id bigint,
-    p_observable_id bigint,
-    p_path text,
+    p_observable_ids bigint[],
+    p_paths text[],
     p_skip_existing boolean DEFAULT false
 ) RETURNS void
 LANGUAGE sql VOLATILE
 AS $$
     INSERT INTO analysis.result_additions (root_id, result_id, observable_id, path)
-    SELECT p_root_id, p_result_id, p_observable_id, p_path
-    WHERE NOT (
-        p_skip_existing AND EXISTS (
-            SELECT 1 FROM analysis.result_additions x
-            WHERE x.root_id = p_root_id
-              AND x.result_id = p_result_id
-              AND x.observable_id = p_observable_id
-              AND x.path IS NOT DISTINCT FROM p_path
-        )
+    SELECT p_root_id, p_result_id, a.observable_id, a.path
+    FROM unnest(p_observable_ids, p_paths)
+         WITH ORDINALITY AS a (observable_id, path, n)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM analysis.result_additions x
+        WHERE p_skip_existing
+          AND x.root_id = p_root_id
+          AND x.result_id = p_result_id
+          AND x.observable_id = a.observable_id
+          AND x.path IS NOT DISTINCT FROM a.path
     )
+    ORDER BY a.n
 $$;
