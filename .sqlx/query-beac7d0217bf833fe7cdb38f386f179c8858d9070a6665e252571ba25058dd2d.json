@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE queue.tasks\n               SET state = $3, error = $4, lease_owner = NULL, lease_expires_at = NULL,\n                   updated_at = now(), incomplete = false,\n                   run_seconds = CASE WHEN run_pass = $5 THEN run_seconds ELSE 0 END\n                       + GREATEST(COALESCE(EXTRACT(EPOCH FROM now() - claimed_at)::float8, 0), 0),\n                   runs = CASE WHEN run_pass = $5 THEN runs ELSE 0 END + 1,\n                   analyze_seconds = queue.add_known(\n                       CASE WHEN run_pass = $5 THEN analyze_seconds END, $6),\n                   cpu_seconds = queue.add_known(CASE WHEN run_pass = $5 THEN cpu_seconds END, $7),\n                   run_pass = $5\n               WHERE id = $1 AND root_id = $8 AND lease_owner = $2 AND state = 'running'\n               RETURNING module, declined, observable_id,\n                         EXISTS (SELECT 1 FROM queue.root_cache rc\n                                 WHERE rc.claim_task_id = queue.tasks.id AND rc.value IS NULL)\n                             AS \"has_cache_claims!\"",
+  "query": "UPDATE queue.tasks\n               SET state = $3, error = $4, lease_owner = NULL, lease_expires_at = NULL,\n                   updated_at = now(), incomplete = false,\n                   (run_seconds, runs, analyze_seconds, cpu_seconds, run_pass) = (\n                       SELECT r.run_seconds, r.runs, r.analyze_seconds, r.cpu_seconds, r.run_pass\n                       FROM queue.ended_run(tasks, $5, $6, $7) AS r\n                   )\n               WHERE id = $1 AND root_id = $8 AND lease_owner = $2 AND state = 'running'\n               RETURNING module, declined, observable_id,\n                         EXISTS (SELECT 1 FROM queue.root_cache rc\n                                 WHERE rc.claim_task_id = queue.tasks.id AND rc.value IS NULL)\n                             AS \"has_cache_claims!\"",
   "describe": {
     "columns": [
       {
@@ -76,5 +76,5 @@
       null
     ]
   },
-  "hash": "81ab7b930694525eaa62ab75ba44e4c6f51bd02bcccd8ab78c22ada8f74523c8"
+  "hash": "beac7d0217bf833fe7cdb38f386f179c8858d9070a6665e252571ba25058dd2d"
 }

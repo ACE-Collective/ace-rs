@@ -1347,13 +1347,10 @@ impl Worker {
                    delays = delays + 1, attempts = 0, lease_owner = NULL,
                    lease_expires_at = NULL, held_back_by = NULL, held_back_step = NULL,
                    updated_at = now(),
-                   run_seconds = CASE WHEN run_pass = $5 THEN run_seconds ELSE 0 END
-                       + GREATEST(COALESCE(EXTRACT(EPOCH FROM now() - claimed_at)::float8, 0), 0),
-                   runs = CASE WHEN run_pass = $5 THEN runs ELSE 0 END + 1,
-                   analyze_seconds = queue.add_known(
-                       CASE WHEN run_pass = $5 THEN analyze_seconds END, $6),
-                   cpu_seconds = queue.add_known(CASE WHEN run_pass = $5 THEN cpu_seconds END, $7),
-                   run_pass = $5
+                   (run_seconds, runs, analyze_seconds, cpu_seconds, run_pass) = (
+                       SELECT r.run_seconds, r.runs, r.analyze_seconds, r.cpu_seconds, r.run_pass
+                       FROM queue.ended_run(tasks, $5, $6, $7) AS r
+                   )
                WHERE id = $1 AND root_id = $8 AND lease_owner = $2 AND state = 'running'
                RETURNING run_after, state AS "state: TaskState""#,
             task as TaskId,
@@ -1505,15 +1502,11 @@ impl Worker {
                                        $4 * power(2, GREATEST(attempts - 1, 0)), $5)),
                                    error = $3, lease_owner = NULL, lease_expires_at = NULL,
                                    updated_at = now(),
-                                   run_seconds = CASE WHEN run_pass = $6 THEN run_seconds ELSE 0 END
-                                       + GREATEST(COALESCE(
-                                           EXTRACT(EPOCH FROM now() - claimed_at)::float8, 0), 0),
-                                   runs = CASE WHEN run_pass = $6 THEN runs ELSE 0 END + 1,
-                                   analyze_seconds = queue.add_known(
-                                       CASE WHEN run_pass = $6 THEN analyze_seconds END, $7),
-                                   cpu_seconds = queue.add_known(
-                                       CASE WHEN run_pass = $6 THEN cpu_seconds END, $8),
-                                   run_pass = $6
+                                   (run_seconds, runs, analyze_seconds, cpu_seconds, run_pass) = (
+                                       SELECT r.run_seconds, r.runs, r.analyze_seconds,
+                                              r.cpu_seconds, r.run_pass
+                                       FROM queue.ended_run(tasks, $6, $7, $8) AS r
+                                   )
                                WHERE id = $1 AND root_id = $9 AND lease_owner = $2
                                  AND state = 'running' AND attempts < max_attempts
                                RETURNING run_after, state AS "state: TaskState", module, attempts"#,
@@ -1643,23 +1636,19 @@ impl Worker {
         self.stop_scan(locked, task).await?;
         let root = locked.root();
         let pass = locked.pass();
-        // the run that ends here is added to the task's runs in this pass (`crate::metrics`): from
-        // its claim to now(), this transaction's start, by the database's clock at both ends. A
-        // task's end with a result sets the same in its own statement (`finish_storing`): change
-        // them together. Checking `queue.root_cache` here (after `analysis.roots` is locked
-        // `FOR NO KEY UPDATE`) sees any claim that committed while waiting for the root lock,
-        // without an extra round trip when the task holds no claims.
+        // `queue.ended_run` adds this run's time and cost to the pass (`crate::metrics`), shared
+        // with `delay_in`, `retry_later`, and `finish_storing`. Checking `queue.root_cache` here
+        // (after `analysis.roots` is locked `FOR NO KEY UPDATE`) sees any claim that committed
+        // while waiting for the root lock, without an extra round trip when the task holds no
+        // claims.
         let ended = sqlx::query!(
             r#"UPDATE queue.tasks
                SET state = $3, error = $4, lease_owner = NULL, lease_expires_at = NULL,
                    updated_at = now(), incomplete = false,
-                   run_seconds = CASE WHEN run_pass = $5 THEN run_seconds ELSE 0 END
-                       + GREATEST(COALESCE(EXTRACT(EPOCH FROM now() - claimed_at)::float8, 0), 0),
-                   runs = CASE WHEN run_pass = $5 THEN runs ELSE 0 END + 1,
-                   analyze_seconds = queue.add_known(
-                       CASE WHEN run_pass = $5 THEN analyze_seconds END, $6),
-                   cpu_seconds = queue.add_known(CASE WHEN run_pass = $5 THEN cpu_seconds END, $7),
-                   run_pass = $5
+                   (run_seconds, runs, analyze_seconds, cpu_seconds, run_pass) = (
+                       SELECT r.run_seconds, r.runs, r.analyze_seconds, r.cpu_seconds, r.run_pass
+                       FROM queue.ended_run(tasks, $5, $6, $7) AS r
+                   )
                WHERE id = $1 AND root_id = $8 AND lease_owner = $2 AND state = 'running'
                RETURNING module, declined, observable_id,
                          EXISTS (SELECT 1 FROM queue.root_cache rc
@@ -1713,45 +1702,32 @@ impl Worker {
         self.stop_scan(locked, task).await?;
         let root = locked.root();
         let pass = locked.pass();
-        // the UPDATE is `finish_ended`'s with `incomplete` set, and the INSERT `store_result`'s
-        // with the task's root, observable and module: change them together
+        // Uses `queue.ended_run` for the run bookkeeping and `analysis.store_result` for the
+        // result upsert (`tree::store_result`). `CROSS JOIN LATERAL` runs `analysis.store_result`
+        // only for the row `ended` updated, so a lost lease writes nothing.
         let row = sqlx::query!(
             r#"WITH ended AS (
                    UPDATE queue.tasks
                    SET state = 'done', error = NULL, lease_owner = NULL, lease_expires_at = NULL,
                        updated_at = now(), incomplete = $5,
-                       run_seconds = CASE WHEN run_pass = $3 THEN run_seconds ELSE 0 END
-                           + GREATEST(COALESCE(EXTRACT(EPOCH FROM now() - claimed_at)::float8, 0),
-                                      0),
-                       runs = CASE WHEN run_pass = $3 THEN runs ELSE 0 END + 1,
-                       analyze_seconds = queue.add_known(
-                           CASE WHEN run_pass = $3 THEN analyze_seconds END, $4),
-                       cpu_seconds = queue.add_known(
-                           CASE WHEN run_pass = $3 THEN cpu_seconds END, $6),
-                       run_pass = $3
+                       (run_seconds, runs, analyze_seconds, cpu_seconds, run_pass) = (
+                           SELECT r.run_seconds, r.runs, r.analyze_seconds, r.cpu_seconds,
+                                  r.run_pass
+                           FROM queue.ended_run(tasks, $3, $4, $6) AS r
+                       )
                    WHERE id = $1 AND root_id = $15 AND lease_owner = $2 AND state = 'running'
                    RETURNING root_id, observable_id, module, declined
-               ), stored AS (
-                   INSERT INTO analysis.results AS r
-                       (root_id, observable_id, module, analysis_type, schema_version, details,
-                        summary, tags, error, cached_at, pivot_links)
-                   SELECT root_id, observable_id, module, $7::text, $8::int4, $9::jsonb, $10::text,
-                          $11::text[], $12::text, $13::timestamptz, $14::jsonb
-                   FROM ended
-                   ON CONFLICT (root_id, observable_id, module) DO UPDATE
-                       SET analysis_type = EXCLUDED.analysis_type,
-                           schema_version = EXCLUDED.schema_version,
-                           details = EXCLUDED.details, summary = EXCLUDED.summary,
-                           tags = EXCLUDED.tags, error = EXCLUDED.error,
-                           cached_at = EXCLUDED.cached_at, pivot_links = EXCLUDED.pivot_links
-                   RETURNING id, (xmax <> 0) AS replaced
                )
                SELECT e.module AS "module!", e.declined, e.observable_id AS "observable_id!",
                       s.id AS "result!: crate::tree::ResultId", s.replaced AS "replaced!",
                       EXISTS (SELECT 1 FROM queue.root_cache rc
                               WHERE rc.claim_task_id = $1 AND rc.value IS NULL)
                           AS "has_cache_claims!"
-               FROM ended e, stored s"#,
+               FROM ended e
+               CROSS JOIN LATERAL analysis.store_result(
+                   e.root_id, e.observable_id, e.module, $7::text, $8::int4, $9::jsonb, $10::text,
+                   $11::text[], $12::text, $13::timestamptz, $14::jsonb
+               ) AS s"#,
             task as TaskId,
             self.name,
             pass,

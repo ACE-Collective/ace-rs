@@ -1,0 +1,86 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE queue.tasks\n                               SET state = CASE WHEN cancel_requested\n                                                THEN 'cancelled'::queue.task_state\n                                                ELSE 'queued'::queue.task_state END,\n                                   run_after = now() + make_interval(secs => LEAST(\n                                       $4 * power(2, GREATEST(attempts - 1, 0)), $5)),\n                                   error = $3, lease_owner = NULL, lease_expires_at = NULL,\n                                   updated_at = now(),\n                                   (run_seconds, runs, analyze_seconds, cpu_seconds, run_pass) = (\n                                       SELECT r.run_seconds, r.runs, r.analyze_seconds,\n                                              r.cpu_seconds, r.run_pass\n                                       FROM queue.ended_run(tasks, $6, $7, $8) AS r\n                                   )\n                               WHERE id = $1 AND root_id = $9 AND lease_owner = $2\n                                 AND state = 'running' AND attempts < max_attempts\n                               RETURNING run_after, state AS \"state: TaskState\", module, attempts",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "run_after",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "run_after"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "state: TaskState",
+        "type_info": {
+          "Custom": {
+            "name": "queue.task_state",
+            "kind": {
+              "Enum": [
+                "queued",
+                "delayed",
+                "running",
+                "done",
+                "failed",
+                "cancelled"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "module",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "module"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "queue.tasks",
+            "name": "attempts"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Float8",
+        "Float8",
+        "Int4",
+        "Float8",
+        "Float8",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7138191d63f5e7a56f49a07bbd63084fd5048fbc888ec6f26534bc0e428f58af"
+}

@@ -2646,3 +2646,386 @@ async fn a_landing_with_action_writes_locks_the_root_once_before_applying_writes
         task_end
     );
 }
+
+/// #45: all four run-ending paths (`delay_in`, `retry_later`, `finish_ended`, `finish_storing`)
+/// call `queue.ended_run` and agree on same-pass accumulation, future and NULL `claimed_at`
+/// clamping, and pass-change resets.
+#[tokio::test(flavor = "current_thread")]
+async fn all_four_run_ends_share_ended_run_bookkeeping() {
+    use ace_sdk::wire::RunCost;
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let orchestrator = orchestrator();
+    let (root, _) = root_with(
+        db,
+        "ends",
+        &[
+            (ObservableKind::Fqdn, "delay.example.com"),
+            (ObservableKind::Fqdn, "retry.example.com"),
+            (ObservableKind::Fqdn, "ended.example.com"),
+            (ObservableKind::Fqdn, "storing.example.com"),
+        ],
+    )
+    .await;
+    let mut tx = db.begin().await.expect("begins");
+    orchestrator.start(&mut tx, root).await.expect("starts");
+    tx.commit().await.expect("commits");
+
+    let base_worker = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let mut tasks = Vec::new();
+    while let Some(task) = base_worker.claim().await.expect("claims") {
+        tasks.push(task);
+    }
+    tasks.sort_by(|a, b| a.observable.value.cmp(&b.observable.value));
+    assert_eq!(tasks.len(), 4);
+    let [delay_task, ended_task, retry_task, storing_task] = tasks
+        .try_into()
+        .expect("four tasks sorted by observable value");
+
+    let read_bookkeeping = |task_id: queue::TaskId| async move {
+        sqlx::query_as::<_, (f64, i32, Option<f64>, Option<f64>, Option<i32>)>(
+            "SELECT run_seconds, runs, analyze_seconds, cpu_seconds, run_pass
+             FROM queue.tasks WHERE id = $1",
+        )
+        .bind(task_id.0)
+        .fetch_one(db.pool())
+        .await
+        .expect("reads bookkeeping")
+    };
+
+    let reset_running = |task_id: queue::TaskId, claimed_offset_secs: Option<f64>| async move {
+        sqlx::query(
+            "UPDATE queue.tasks
+             SET state = 'running', lease_owner = 'rdap', attempts = 1, max_attempts = 5,
+                 lease_expires_at = now() + interval '5 minutes',
+                 claimed_at = CASE WHEN $2::float8 IS NULL THEN NULL
+                                   ELSE now() + make_interval(secs => $2) END
+             WHERE id = $1",
+        )
+        .bind(task_id.0)
+        .bind(claimed_offset_secs)
+        .execute(db.pool())
+        .await
+        .expect("resets task to running");
+    };
+
+    let envelope = result(json!({
+        "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+    }));
+    let columns = tree::ResultColumns::of(&envelope, None).expect("encodes");
+
+    // Three rounds exercise: (0) first run in pass 1 with 10s elapsed and both costs,
+    // (1) second run in pass 1 with future claimed_at (clamped to 0) and null cpu_seconds,
+    // (2) first run in pass 2 with NULL claimed_at (clamped to 0) and null analyze_seconds
+    //     clearing pass 1's totals.
+    let rounds = [
+        (
+            Some(-10.0),
+            RunCost {
+                analyze_seconds: Some(0.5),
+                cpu_seconds: Some(0.25),
+            },
+        ),
+        (
+            Some(3600.0),
+            RunCost {
+                analyze_seconds: Some(0.25),
+                cpu_seconds: None,
+            },
+        ),
+        (
+            None,
+            RunCost {
+                analyze_seconds: None,
+                cpu_seconds: Some(0.125),
+            },
+        ),
+    ];
+
+    let mut retry_pass1_seconds = 0.0;
+    for (round, (claimed_offset_secs, cost)) in rounds.into_iter().enumerate() {
+        if round == 2 {
+            sqlx::query("UPDATE analysis.roots SET pass = 2 WHERE id = $1")
+                .bind(root)
+                .execute(db.pool())
+                .await
+                .expect("advances pass");
+        }
+        let rdap = base_worker.clone().with_cost(cost);
+
+        // 1. delay_in
+        reset_running(delay_task.id, claimed_offset_secs).await;
+        let logs = ace_testkit::LogCapture::this_thread();
+        let mut tx = db.begin().await.expect("begins");
+        if round == 0 {
+            sqlx::query(
+                "UPDATE queue.tasks SET claimed_at = now() - interval '10 seconds' WHERE id = $1",
+            )
+            .bind(delay_task.id.0)
+            .execute(tx.conn())
+            .await
+            .expect("aligns claim to tx now");
+        }
+        let mut locked = queue::lock_task_end(&mut tx, root, delay_task.id)
+            .await
+            .expect("locks");
+        rdap.delay_in(
+            &mut locked,
+            delay_task.id,
+            Duration::from_secs(10),
+            &json!({}),
+        )
+        .await
+        .expect("delays");
+        tx.commit().await.expect("commits");
+        let sent = statements(&logs.text());
+        drop(logs);
+        assert!(
+            sent.iter().any(|s| s.contains("queue.ended_run(")),
+            "delay_in must call queue.ended_run: {sent:#?}"
+        );
+
+        // 2. retry_later (opens its own transaction, so round 0 elapsed is >= 10s)
+        reset_running(retry_task.id, claimed_offset_secs).await;
+        let logs = ace_testkit::LogCapture::this_thread();
+        let requeued = rdap
+            .retry_later(retry_task.id, "unavailable")
+            .await
+            .expect("retries");
+        assert!(requeued.is_some());
+        let sent = statements(&logs.text());
+        drop(logs);
+        assert!(
+            sent.iter().any(|s| s.contains("queue.ended_run(")),
+            "retry_later must call queue.ended_run: {sent:#?}"
+        );
+
+        // 3. finish_ended
+        reset_running(ended_task.id, claimed_offset_secs).await;
+        let logs = ace_testkit::LogCapture::this_thread();
+        let mut tx = db.begin().await.expect("begins");
+        if round == 0 {
+            sqlx::query(
+                "UPDATE queue.tasks SET claimed_at = now() - interval '10 seconds' WHERE id = $1",
+            )
+            .bind(ended_task.id.0)
+            .execute(tx.conn())
+            .await
+            .expect("aligns claim to tx now");
+        }
+        let mut locked = queue::lock_task_end(&mut tx, root, ended_task.id)
+            .await
+            .expect("locks");
+        rdap.finish_ended(&mut locked, ended_task.id, queue::TaskState::Done, None)
+            .await
+            .expect("finishes");
+        tx.commit().await.expect("commits");
+        let sent = statements(&logs.text());
+        drop(logs);
+        assert!(
+            sent.iter().any(|s| s.contains("queue.ended_run(")),
+            "finish_ended must call queue.ended_run: {sent:#?}"
+        );
+
+        // 4. finish_storing
+        reset_running(storing_task.id, claimed_offset_secs).await;
+        let logs = ace_testkit::LogCapture::this_thread();
+        let mut tx = db.begin().await.expect("begins");
+        if round == 0 {
+            sqlx::query(
+                "UPDATE queue.tasks SET claimed_at = now() - interval '10 seconds' WHERE id = $1",
+            )
+            .bind(storing_task.id.0)
+            .execute(tx.conn())
+            .await
+            .expect("aligns claim to tx now");
+        }
+        let mut locked = queue::lock_task_end(&mut tx, root, storing_task.id)
+            .await
+            .expect("locks");
+        rdap.finish_storing(&mut locked, storing_task.id, false, &columns)
+            .await
+            .expect("finish_storing");
+        tx.commit().await.expect("commits");
+        let sent = statements(&logs.text());
+        drop(logs);
+        assert!(
+            sent.iter()
+                .any(|s| s.contains("queue.ended_run(") && s.contains("analysis.store_result(")),
+            "finish_storing must call queue.ended_run and analysis.store_result: {sent:#?}"
+        );
+
+        let expected = match round {
+            0 => (10.0, 1, Some(0.5), Some(0.25), Some(1)),
+            1 => (10.0, 2, Some(0.75), Some(0.25), Some(1)),
+            2 => (0.0, 1, None, Some(0.125), Some(2)),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            read_bookkeeping(delay_task.id).await,
+            expected,
+            "delay_in round {round}"
+        );
+        assert_eq!(
+            read_bookkeeping(ended_task.id).await,
+            expected,
+            "finish_ended round {round}"
+        );
+        assert_eq!(
+            read_bookkeeping(storing_task.id).await,
+            expected,
+            "finish_storing round {round}"
+        );
+
+        let retry_got = read_bookkeeping(retry_task.id).await;
+        if round == 0 {
+            assert!(
+                retry_got.0 >= 10.0,
+                "retry_later round 0 run_seconds: {retry_got:?}"
+            );
+            retry_pass1_seconds = retry_got.0;
+            assert_eq!(
+                (retry_got.1, retry_got.2, retry_got.3, retry_got.4),
+                (expected.1, expected.2, expected.3, expected.4),
+                "retry_later round 0"
+            );
+        } else if round == 1 {
+            // future claimed_at clamps to 0, so run_seconds does not change
+            assert_eq!(
+                retry_got,
+                (
+                    retry_pass1_seconds,
+                    expected.1,
+                    expected.2,
+                    expected.3,
+                    expected.4
+                ),
+                "retry_later round 1"
+            );
+        } else {
+            assert_eq!(retry_got, expected, "retry_later round 2");
+        }
+    }
+}
+
+/// #45: `tree::store_result`, the five one-row tree writers, and `tree::add_from_result` all
+/// execute through the shared SQL functions in `analysis.*`.
+#[tokio::test(flavor = "current_thread")]
+async fn one_row_writers_and_add_from_result_call_shared_sql_functions() {
+    use ace_results::{FileRole, NewObservable, ObservableRef, Relationship, RelationshipKind};
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (root, ids) = root_with(db, "ends", &[(ObservableKind::Fqdn, "root.example.com")]).await;
+    let envelope = result(json!({
+        "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+    }));
+
+    let mut obs = NewObservable::new(ObservableKind::File, EMAIL_SHA256);
+    obs.directives = vec!["render".to_owned()];
+    obs.relationships = vec![Relationship::new(
+        RelationshipKind::RelatedTo,
+        ObservableRef::new(ObservableKind::Fqdn, "root.example.com"),
+    )];
+    let from = tree::DirectivesFrom::module("rdap_analyzer");
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    let (result_id, replaced) =
+        tree::store_result(&mut tx, root, ids[0], "rdap_analyzer", &envelope, None)
+            .await
+            .expect("stores result");
+    assert!(!replaced);
+    let up = tree::upsert_observable_at(&mut tx, root, &obs, 1)
+        .await
+        .expect("upserts");
+    tree::record_directive_sources(&mut tx, root, up.id, &obs.directives, from)
+        .await
+        .expect("records directive sources");
+    tree::add_file_at(&mut tx, root, up.id, "a.eml", &[], Some(FileRole::EMAIL), 1)
+        .await
+        .expect("adds file");
+    tree::add_result_addition(&mut tx, root, result_id, up.id, Some("a.eml"))
+        .await
+        .expect("adds result addition");
+    tx.commit().await.expect("commits");
+    let one_row = statements(&logs.text());
+    drop(logs);
+
+    for func in [
+        "analysis.store_result(",
+        "analysis.upsert_observable(",
+        "analysis.add_relationships(",
+        "analysis.record_directive_sources(",
+        "analysis.add_file(",
+        "analysis.add_result_addition(",
+    ] {
+        assert!(
+            one_row.iter().any(|s| s.contains(func)),
+            "one-row writers must call {func}: {one_row:#?}"
+        );
+    }
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    let additions = [tree::ResultAddition {
+        observable: &obs,
+        file: Some(tree::AddedFile {
+            path: "b.eml",
+            yara_meta: &[],
+            role: Some(FileRole::EMAIL),
+        }),
+    }];
+    tree::add_from_result(&mut tx, root, result_id, true, 1, from, &additions)
+        .await
+        .expect("adds from result");
+    tx.commit().await.expect("commits");
+    let batched = statements(&logs.text());
+    drop(logs);
+
+    assert_eq!(
+        batched.len(),
+        1,
+        "add_from_result sends one statement: {batched:#?}"
+    );
+    for func in [
+        "analysis.upsert_observable(",
+        "analysis.add_relationships(",
+        "analysis.record_directive_sources(",
+        "analysis.add_file(",
+        "analysis.add_result_addition(",
+    ] {
+        assert!(
+            batched[0].contains(func),
+            "add_from_result must call {func}: {}",
+            batched[0]
+        );
+    }
+
+    let paths: Vec<String> =
+        sqlx::query_scalar("SELECT path FROM analysis.files WHERE root_id = $1 ORDER BY path")
+            .bind(root)
+            .fetch_all(db.pool())
+            .await
+            .expect("reads files");
+    assert_eq!(paths, ["a.eml", "b.eml"]);
+
+    let addition_paths: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT path FROM analysis.result_additions WHERE root_id = $1 ORDER BY id",
+    )
+    .bind(root)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads additions");
+    assert_eq!(
+        addition_paths,
+        [Some("a.eml".to_owned()), Some("b.eml".to_owned())]
+    );
+}

@@ -265,9 +265,8 @@ pub async fn upsert_observable(
 
 /// `upsert_observable` for an observable at `depth`, one more than the observable whose result
 /// added it, or 0 for one a submission or an analyst added. Of two depths the least is kept. The
-/// caller counts an insert in its transaction's `Added`. A landing upserts what its result adds
-/// with the same columns and conflict in its own statement (`add_from_result`): change them
-/// together.
+/// caller counts an insert in its transaction's `Added`. Both this and `add_from_result` write
+/// through `analysis.upsert_observable`.
 pub async fn upsert_observable_at(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -300,29 +299,10 @@ pub async fn upsert_observable_unrefreshed(
     depth: i32,
 ) -> Result<Upserted, DbError> {
     let row = sqlx::query!(
-        r#"INSERT INTO analysis.observables AS o
-               (root_id, type, value, time, tags, directives, exclude_modules, redirection_type,
-                redirection_value, display_type, depth, limit_modules)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-           ON CONFLICT (root_id, type, value_hash) DO UPDATE SET
-               time = COALESCE(o.time, EXCLUDED.time),
-               depth = LEAST(o.depth, EXCLUDED.depth),
-               display_type = COALESCE(EXCLUDED.display_type, o.display_type),
-               redirection_type = CASE
-                   WHEN o.redirection_value IS NULL
-                     OR (EXCLUDED.redirection_type, EXCLUDED.redirection_value)
-                        < (o.redirection_type, o.redirection_value)
-                   THEN EXCLUDED.redirection_type ELSE o.redirection_type END,
-               redirection_value = CASE
-                   WHEN o.redirection_value IS NULL
-                     OR (EXCLUDED.redirection_type, EXCLUDED.redirection_value)
-                        < (o.redirection_type, o.redirection_value)
-                   THEN EXCLUDED.redirection_value ELSE o.redirection_value END,
-               tags = analysis.merged(o.tags, EXCLUDED.tags),
-               directives = analysis.merged(o.directives, EXCLUDED.directives),
-               exclude_modules = analysis.merged(o.exclude_modules, EXCLUDED.exclude_modules),
-               limit_modules = analysis.merged(o.limit_modules, EXCLUDED.limit_modules)
-           RETURNING id AS "id: ObservableId", (xmax = 0) AS "inserted!""#,
+        r#"SELECT id AS "id!: ObservableId", inserted AS "inserted!"
+           FROM analysis.upsert_observable(
+               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+           )"#,
         root,
         observable.kind.as_str(),
         observable.value,
@@ -347,31 +327,42 @@ pub async fn upsert_observable_unrefreshed(
 
 /// Relationships from `observable` that it doesn't have yet. A new one counts as a change to the
 /// observable, which runs again a task of it that ended incomplete (PLAN.md decision 34, migration
-/// 0078's trigger); one it already has doesn't. A landing writes its result's relationships with
-/// the same conflict in its own statement (`add_from_result`): change them together.
+/// 0078's trigger); one it already has doesn't. Both this and `add_from_result` write through
+/// `analysis.add_relationships`.
 async fn add_relationships(
     tx: &mut Tx<'_>,
     root: Uuid,
     observable: ObservableId,
     relationships: &[Relationship],
 ) -> Result<(), DbError> {
-    for relationship in relationships {
-        let kind = relationship_kind(relationship)?;
-        sqlx::query!(
-            "INSERT INTO analysis.relationships
-                 (root_id, observable_id, kind, target_type, target_value)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT DO NOTHING",
-            root,
-            observable as ObservableId,
-            kind,
-            relationship.target.kind.as_str(),
-            relationship.target.value,
-        )
-        .execute(tx.conn())
-        .await?;
+    if relationships.is_empty() {
+        return Ok(());
     }
+    let encoded = relationships_json(relationships)?;
+    sqlx::query!(
+        "SELECT analysis.add_relationships($1, $2, $3)",
+        root,
+        observable as ObservableId,
+        encoded,
+    )
+    .execute(tx.conn())
+    .await?;
     Ok(())
+}
+
+/// Encodes `relationships` as the JSON array `analysis.add_relationships` accepts.
+fn relationships_json(relationships: &[Relationship]) -> Result<Value, DbError> {
+    let encoded = relationships
+        .iter()
+        .map(|relationship| {
+            Ok(serde_json::json!({
+                "kind": relationship_kind(relationship)?,
+                "target_type": relationship.target.kind.as_str(),
+                "target_value": relationship.target.value,
+            }))
+        })
+        .collect::<Result<Vec<_>, DbError>>()?;
+    Ok(Value::Array(encoded))
 }
 
 /// A relationship's kind as `analysis.relationships.kind` stores it.
@@ -436,6 +427,7 @@ pub async fn insert_result_from(
     result: &ResultEnvelope<Value>,
     cached_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<ResultId, DbError> {
+    let columns = ResultColumns::of(result, cached_at)?;
     let id = sqlx::query_scalar!(
         r#"INSERT INTO analysis.results
                (root_id, observable_id, module, analysis_type, schema_version, details, summary,
@@ -445,16 +437,14 @@ pub async fn insert_result_from(
         root,
         observable as ObservableId,
         module,
-        result.analysis_type(),
-        i32::try_from(result.schema_version())
-            .map_err(|_| DbError::Decode("schema version past i32".to_owned()))?,
-        result.details,
-        result.summary,
-        &result.tags,
-        result.error,
-        cached_at,
-        serde_json::to_value(&result.pivot_links)
-            .map_err(|e| DbError::Decode(format!("the pivot links don't encode: {e}")))?,
+        columns.analysis_type,
+        columns.schema_version,
+        columns.details,
+        columns.summary,
+        columns.tags,
+        columns.error,
+        columns.cached_at,
+        columns.pivot_links,
     )
     .fetch_one(tx.conn())
     .await?;
@@ -464,10 +454,9 @@ pub async fn insert_result_from(
 /// `insert_result_from`, or, for a module whose earlier task on the observable ended incomplete
 /// (PLAN.md decision 34), the same result row with what this run made in place of what the last
 /// one did. True when it replaced one; the caller counts a result it didn't replace in its
-/// transaction's `Added`. ace3 runs the module again on the same analysis, whose
-/// details it writes again; what it added to the tree before stays there. A task's end stores its
-/// result with the same columns and conflict in its own statement (`queue::Worker::finish_storing`):
-/// change them together.
+/// transaction's `Added`. ace3 runs the module again on the same analysis, whose details it writes
+/// again; what it added to the tree before stays there. Both this and
+/// `queue::Worker::finish_storing` write through `analysis.store_result`.
 pub async fn store_result(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -478,16 +467,8 @@ pub async fn store_result(
 ) -> Result<(ResultId, bool), DbError> {
     let columns = ResultColumns::of(result, cached_at)?;
     let row = sqlx::query!(
-        r#"INSERT INTO analysis.results AS r
-               (root_id, observable_id, module, analysis_type, schema_version, details, summary,
-                tags, error, cached_at, pivot_links)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-           ON CONFLICT (root_id, observable_id, module) DO UPDATE
-               SET analysis_type = EXCLUDED.analysis_type, schema_version = EXCLUDED.schema_version,
-                   details = EXCLUDED.details, summary = EXCLUDED.summary, tags = EXCLUDED.tags,
-                   error = EXCLUDED.error, cached_at = EXCLUDED.cached_at,
-                   pivot_links = EXCLUDED.pivot_links
-           RETURNING id AS "id: ResultId", (xmax <> 0) AS "replaced!""#,
+        r#"SELECT id AS "id!: ResultId", replaced AS "replaced!"
+           FROM analysis.store_result($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
         root,
         observable as ObservableId,
         module,
@@ -560,14 +541,14 @@ pub struct AddedFile<'a> {
 /// (`add_result_addition`), which a replaced result (`replaced`) keeps once each, as its earlier
 /// runs wrote them. Returns each observable's upsert, in the order given.
 ///
-/// It sends them in one statement (issue #32), where those functions sent two to five statements
-/// for each. An observable takes its id, and an addition its own, in the order given, as each
-/// statement in turn gave them, and every row and trigger is what those statements made: an
-/// `INSERT … ON CONFLICT DO UPDATE` can't touch one row twice, so an observable listed twice (a file
-/// at two paths) starts a statement of its own, which sees what the one before it wrote as the next
-/// of those statements did. Its SQL copies theirs, and
-/// `end_statements::a_results_additions_in_one_statement_write_what_they_wrote_apart` compares the
-/// rows each writes: change them together.
+/// It sends them in one statement (issue #32), calling the same SQL functions as the one-row
+/// writers (`analysis.upsert_observable`, `analysis.add_relationships`,
+/// `analysis.record_directive_sources`, `analysis.add_file`, and `analysis.add_result_addition`,
+/// issue #45). An observable takes its id, and an addition its own, in the order given, as each
+/// statement in turn gave them, and every row and trigger matches what those writers make. An
+/// observable listed twice (a file at two paths) starts a statement of its own, which sees what
+/// the one before it wrote. `end_statements::a_results_additions_in_one_statement_write_what_they_wrote_apart`
+/// compares the rows each path writes.
 pub async fn add_from_result(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -659,17 +640,7 @@ async fn add_once_each(
                 .and_then(|file| file.role)
                 .map(|role| role.as_str().to_owned()),
         );
-        let relationships = observable
-            .relationships
-            .iter()
-            .map(|relationship| {
-                Ok(serde_json::json!({
-                    "kind": relationship_kind(relationship)?,
-                    "target_type": relationship.target.kind.as_str(),
-                    "target_value": relationship.target.value,
-                }))
-            })
-            .collect::<Result<Vec<_>, DbError>>()?;
+        let relationships = relationships_json(&observable.relationships)?;
         let yara_meta = addition
             .file
             .map(|file| with_role(file.yara_meta, file.role))
@@ -683,12 +654,8 @@ async fn add_once_each(
             "relationships": relationships,
         }));
     }
-    // `upsert_observable_at`'s, `add_relationships`', `record_directive_sources`', `add_file_at`'s
-    // and `add_result_addition`'s statements, each over every addition; the rows take their ids in
-    // the order the SELECT gives them. Each observable is named once, so each join to `upserted`
-    // finds its own row, and the check for an addition a replaced result has reads none this
-    // statement writes. The flag sits inside NOT EXISTS so that the check plans as an anti-join,
-    // which reads the result's earlier additions once, not once per addition.
+    // Calls the five shared SQL functions in one statement, processing additions in `n` order.
+    // Materializing `ordered` and `upserted` preserves `n` order across the volatile calls.
     let rows = sqlx::query!(
         r#"WITH given AS (
                SELECT a.n, a.type, a.value, a.time, a.redirection_type, a.redirection_value,
@@ -702,76 +669,33 @@ async fn add_once_each(
                    tags text[], directives text[], exclude_modules text[], limit_modules text[],
                    yara_meta text[], relationships jsonb)
            ),
-           upserted AS (
-               INSERT INTO analysis.observables AS o
-                   (root_id, type, value, time, tags, directives, exclude_modules, redirection_type,
-                    redirection_value, display_type, depth, limit_modules)
-               SELECT $1, type, value, time, tags, directives, exclude_modules, redirection_type,
-                      redirection_value, display_type, $3, limit_modules
-               FROM given ORDER BY n
-               ON CONFLICT (root_id, type, value_hash) DO UPDATE SET
-                   time = COALESCE(o.time, EXCLUDED.time),
-                   depth = LEAST(o.depth, EXCLUDED.depth),
-                   display_type = COALESCE(EXCLUDED.display_type, o.display_type),
-                   redirection_type = CASE
-                       WHEN o.redirection_value IS NULL
-                         OR (EXCLUDED.redirection_type, EXCLUDED.redirection_value)
-                            < (o.redirection_type, o.redirection_value)
-                       THEN EXCLUDED.redirection_type ELSE o.redirection_type END,
-                   redirection_value = CASE
-                       WHEN o.redirection_value IS NULL
-                         OR (EXCLUDED.redirection_type, EXCLUDED.redirection_value)
-                            < (o.redirection_type, o.redirection_value)
-                       THEN EXCLUDED.redirection_value ELSE o.redirection_value END,
-                   tags = analysis.merged(o.tags, EXCLUDED.tags),
-                   directives = analysis.merged(o.directives, EXCLUDED.directives),
-                   exclude_modules = analysis.merged(o.exclude_modules, EXCLUDED.exclude_modules),
-                   limit_modules = analysis.merged(o.limit_modules, EXCLUDED.limit_modules)
-               RETURNING id, (xmax = 0) AS inserted, type, value
+           ordered AS MATERIALIZED (
+               SELECT * FROM given ORDER BY n
            ),
-           added AS (
-               SELECT g.*, u.id, u.inserted
-               FROM given g JOIN upserted u ON u.type = g.type AND u.value = g.value
-           ),
-           related AS (
-               INSERT INTO analysis.relationships
-                   (root_id, observable_id, kind, target_type, target_value)
-               SELECT $1, a.id, r.kind, r.target_type, r.target_value
-               FROM added a
-               CROSS JOIN LATERAL jsonb_to_recordset(a.relationships)
-                   AS r (kind text, target_type text, target_value text)
-               ORDER BY a.n
-               ON CONFLICT DO NOTHING
-           ),
-           sourced AS (
-               INSERT INTO analysis.directive_sources
-                   (root_id, observable_id, directive, source, added_by)
-               SELECT $1, a.id, d, $13, $14
-               FROM added a CROSS JOIN LATERAL unnest(a.directives) AS d
-               ORDER BY a.n
-               ON CONFLICT DO NOTHING
-           ),
-           filed AS (
-               INSERT INTO analysis.files AS f (root_id, observable_id, path, yara_meta, depth, role)
-               SELECT $1, a.id, a.path, a.yara_meta, $3, a.role
-               FROM added a WHERE a.path IS NOT NULL
-               ORDER BY a.n
-               ON CONFLICT (root_id, observable_id, path)
-               DO UPDATE SET yara_meta = analysis.merged(f.yara_meta, EXCLUDED.yara_meta),
-                             depth = LEAST(f.depth, EXCLUDED.depth),
-                             role = COALESCE(f.role, EXCLUDED.role)
-           ),
-           recorded AS (
-               INSERT INTO analysis.result_additions (root_id, result_id, observable_id, path)
-               SELECT $1, $2, a.id, a.path
-               FROM added a
-               WHERE NOT EXISTS (
-                   SELECT 1 FROM analysis.result_additions x
-                   WHERE $15 AND x.result_id = $2 AND x.observable_id = a.id
-                     AND x.path IS NOT DISTINCT FROM a.path)
-               ORDER BY a.n
+           upserted AS MATERIALIZED (
+               SELECT g.n, g.path, g.role, g.directives, g.yara_meta, g.relationships,
+                      u.id, u.inserted
+               FROM ordered g
+               CROSS JOIN LATERAL analysis.upsert_observable(
+                   $1, g.type, g.value, g.time, g.tags, g.directives, g.exclude_modules,
+                   g.redirection_type, g.redirection_value, g.display_type, $3, g.limit_modules
+               ) AS u
            )
-           SELECT id AS "id!: ObservableId", inserted AS "inserted!" FROM added ORDER BY n"#,
+           SELECT u.id AS "id!: ObservableId", u.inserted AS "inserted!"
+           FROM upserted u
+           CROSS JOIN LATERAL (
+               SELECT
+                   CASE WHEN jsonb_array_length(u.relationships) > 0
+                        THEN analysis.add_relationships($1, u.id, u.relationships) END AS rel,
+                   CASE WHEN cardinality(u.directives) > 0
+                        THEN analysis.record_directive_sources($1, u.id, u.directives, $13, $14)
+                   END AS src,
+                   CASE WHEN u.path IS NOT NULL
+                        THEN analysis.add_file($1, u.id, u.path, u.yara_meta, $3, u.role)
+                   END AS file,
+                   analysis.add_result_addition($1, $2, u.id, u.path, $15) AS added
+           ) AS _written
+           ORDER BY u.n"#,
         root,
         result as ResultId,
         depth,
@@ -929,9 +853,8 @@ impl<'a> DirectivesFrom<'a> {
 /// `add_to_observable` or its own update), came from. The observable's directives are what every rule
 /// reads; this is what a declaration's `Condition::DirectiveFrom` reads (`directive_sources`). A
 /// directive and source recorded already for the same `by` is left as it is. Every writer of an
-/// observable's directives in the core and the service records their source, through this or, for
-/// the observables and files a result adds, in the landing's own statement (`add_from_result`),
-/// which has the same conflict: change them together.
+/// observable's directives in the core and the service records their source through this or
+/// `add_from_result`, both calling `analysis.record_directive_sources`.
 pub async fn record_directive_sources(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -944,9 +867,7 @@ pub async fn record_directive_sources(
     }
     let by = from.added_by();
     sqlx::query!(
-        "INSERT INTO analysis.directive_sources (root_id, observable_id, directive, source, added_by)
-         SELECT $1, $2, d, $4, $5 FROM unnest($3::text[]) AS d
-         ON CONFLICT DO NOTHING",
+        "SELECT analysis.record_directive_sources($1, $2, $3, $4, $5)",
         root,
         observable as ObservableId,
         directives,
@@ -1155,8 +1076,7 @@ pub async fn add_file(
 /// `add_file` for a path a result wrote, at `depth`, the depth of the file it adds
 /// (`upsert_observable_at`), with the role its producer gave it, whose `type=` tag joins its
 /// `yara_meta`. The same path at two depths keeps the least, and a path already given a role keeps
-/// it. A landing writes its result's paths with the same conflict in its own statement
-/// (`add_from_result`): change them together.
+/// it. Both this and `add_from_result` write through `analysis.add_file`.
 pub async fn add_file_at(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -1168,12 +1088,7 @@ pub async fn add_file_at(
 ) -> Result<(), DbError> {
     let yara_meta = with_role(yara_meta, role);
     sqlx::query!(
-        "INSERT INTO analysis.files AS f (root_id, observable_id, path, yara_meta, depth, role)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (root_id, observable_id, path)
-         DO UPDATE SET yara_meta = analysis.merged(f.yara_meta, EXCLUDED.yara_meta),
-                       depth = LEAST(f.depth, EXCLUDED.depth),
-                       role = COALESCE(f.role, EXCLUDED.role)",
+        "SELECT analysis.add_file($1, $2, $3, $4, $5, $6)",
         root,
         observable as ObservableId,
         path,
@@ -1395,9 +1310,8 @@ pub async fn settle_paths(
     Ok(settled)
 }
 
-/// Records that a result added an observable, and under what path if it's a file. A landing records
-/// its result's additions in its own statement (`add_from_result`), which a replaced result keeps
-/// once each: change them together.
+/// Records that a result added an observable, and under what path if it's a file. Both this and
+/// `add_from_result` write through `analysis.add_result_addition`.
 pub async fn add_result_addition(
     tx: &mut Tx<'_>,
     root: Uuid,
@@ -1406,8 +1320,7 @@ pub async fn add_result_addition(
     path: Option<&str>,
 ) -> Result<(), DbError> {
     sqlx::query!(
-        "INSERT INTO analysis.result_additions (root_id, result_id, observable_id, path)
-         VALUES ($1, $2, $3, $4)",
+        "SELECT analysis.add_result_addition($1, $2, $3, $4, false)",
         root,
         result as ResultId,
         observable as ObservableId,
