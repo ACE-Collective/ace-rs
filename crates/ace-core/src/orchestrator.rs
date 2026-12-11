@@ -2174,14 +2174,14 @@ impl Orchestrator {
     /// its task done and marked so, which runs it again when its observable changes; neither it
     /// nor a `DoneNotKept` ending (decision 47) is kept by the analysis cache.
     ///
-    /// ```compile_fail
-    /// # async fn bad(
+    /// ```compile_fail,E0308
+    /// # async fn bad<'c>(
     /// #     orch: &ace_core::orchestrator::Orchestrator,
-    /// #     tx: &mut ace_core::db::Tx<'_>,
+    /// #     tx: &mut ace_core::db::Tx<'c>,
     /// #     worker: &ace_core::queue::Worker,
     /// #     task: &ace_core::queue::Task,
     /// #     result: &ace_results::ResultEnvelope<serde_json::Value>,
-    /// #     prepared: ace_core::orchestrator::PreparedLanding<'_, '_>,
+    /// #     prepared: ace_core::orchestrator::PreparedLanding<'_, 'c>,
     /// # ) {
     /// let _ = orch.land_ending(tx, worker, task, result, prepared).await;
     /// # }

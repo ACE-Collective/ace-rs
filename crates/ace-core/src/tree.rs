@@ -311,10 +311,10 @@ pub async fn upsert_observable_at(
 /// # }
 /// ```
 ///
-/// ```compile_fail
-/// # async fn bad_unrefreshed(
-/// #     tx: &mut ace_core::db::Tx<'_>,
-/// #     locks: &ace_core::remediation_coverage::DeliveryLocks<'_>,
+/// ```compile_fail,E0603
+/// # async fn bad_unrefreshed<'c>(
+/// #     tx: &mut ace_core::db::Tx<'c>,
+/// #     locks: &ace_core::remediation_coverage::DeliveryLocks<'c>,
 /// #     root: uuid::Uuid,
 /// #     obs: &ace_results::NewObservable,
 /// # ) {
