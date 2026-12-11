@@ -28,6 +28,8 @@ Every command prints JSON and exits 0 on success, 1 on refusal or error.
                                                     open a draft PR (public-text checked for ace-rs)
     factory.py pr-body TICKET --body-file F [--repo NAME]
                                                     replace a draft PR's body
+    factory.py pr-asset TICKET --file PATH [--name NAME] [--alt TEXT] [--repo NAME]
+                                                    upload a PR screenshot or GIF and print its URL and Markdown
     factory.py pr-draft TICKET [--repo NAME]        convert a ready PR back to draft before rebasing
     factory.py pr-labels TICKET [--repo NAME] [--add L ...] [--remove L ...]
                                                     list or update a PR's labels (never factory:*)
@@ -107,6 +109,12 @@ ADO_COMMENTS_API = f"{ADO_API}-preview"
 ADO_AAD_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798"
 ADO_DESCRIPTION_LIMIT = 4000
 ADO_CLOSED_STATES = ("Closed", "Done", "Removed", "Resolved")
+
+PR_ASSETS_TAG = "pr-assets"
+PR_ASSETS_TITLE = "PR visual assets"
+PR_ASSETS_NOTES = "Screenshots and GIFs embedded in pull request descriptions. Not a software release."
+PR_ASSET_MAX_BYTES = 10 * 1024 * 1024
+PR_ASSET_EXTENSIONS = frozenset({".png", ".gif", ".jpg", ".jpeg", ".webp"})
 
 READY = "factory:ready"
 IN_PROGRESS = "factory:in-progress"
@@ -1297,6 +1305,139 @@ def pr_body(ctx: Context, ref: str, repo_name: str, body: str) -> dict:
         check_ado_description(body)
         az("repos", "pr", "update", "--id", str(pr["id"]), *ado_args(repo), "--description", body)
     return {"updated": pr["url"]}
+
+
+def _check_image_magic(ext: str, data: bytes) -> bool:
+    if ext == ".png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext == ".gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if ext in (".jpg", ".jpeg"):
+        return data.startswith(b"\xff\xd8\xff")
+    if ext == ".webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False
+
+
+def _ensure_pr_assets_release(ctx: Context) -> None:
+    try:
+        gh(ctx.main, "release", "view", PR_ASSETS_TAG, "--repo", ctx.slug, "--json", "tagName")
+        return
+    except FactoryError as e:
+        msg = str(e).lower()
+        if "not found" not in msg and "404" not in msg:
+            raise
+    gh(
+        ctx.main, "release", "create", PR_ASSETS_TAG, "--repo", ctx.slug,
+        "--target", base_branch(ctx.main),
+        "--title", PR_ASSETS_TITLE,
+        "--notes", PR_ASSETS_NOTES,
+        "--prerelease", "--latest=false",
+    )
+
+
+def _ado_auth_header() -> str:
+    pat = os.environ.get("AZURE_DEVOPS_EXT_PAT")
+    if pat:
+        token = base64.b64encode(f":{pat}".encode()).decode("ascii")
+        return f"Basic {token}"
+    token_resp = az("account", "get-access-token", "--resource", ADO_AAD_RESOURCE)
+    token = (token_resp or {}).get("accessToken")
+    if not token:
+        raise FactoryError("az account get-access-token returned no accessToken for Azure DevOps")
+    return f"Bearer {token}"
+
+
+def pr_asset(ctx: Context, ref: str, repo_name: str, file_path: str,
+             name: str | None = None, alt: str | None = None) -> dict:
+    if repo_name not in ctx.repos:
+        raise FactoryError(f"unknown repo {repo_name}")
+    repo = ctx.repos[repo_name]
+    ticket = parse_ticket(ref)
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext not in PR_ASSET_EXTENSIONS:
+        allowed = ", ".join(sorted(PR_ASSET_EXTENSIONS))
+        raise FactoryError(f"unsupported PR asset extension {ext or '(none)'}; allowed: {allowed}")
+    try:
+        with open(file_path, "rb") as fp:
+            data = fp.read(PR_ASSET_MAX_BYTES + 1)
+    except OSError as e:
+        raise FactoryError(f"cannot read {file_path}: {e}") from e
+    if not data:
+        raise FactoryError(f"PR asset {file_path} is empty")
+    if len(data) > PR_ASSET_MAX_BYTES:
+        raise FactoryError(f"PR asset {file_path} exceeds {PR_ASSET_MAX_BYTES} bytes; compress or trim it first")
+    if not _check_image_magic(ext, data):
+        raise FactoryError(f"PR asset {file_path} does not match {ext} file header")
+
+    if name:
+        base = os.path.basename(name)
+        raw_stem, name_ext = os.path.splitext(base)
+        if name_ext and name_ext.lower() != ext:
+            raise FactoryError(f"--name extension {name_ext} does not match source file extension {ext}")
+    else:
+        raw_stem = os.path.splitext(os.path.basename(file_path))[0]
+    stem = re.sub(r"[^a-z0-9]+", "-", raw_stem.lower()).strip("-")
+    if not stem:
+        raise FactoryError("PR asset name has no alphanumeric characters")
+
+    prefix = f"ticket-{ticket['id']}-" if ticket["kind"] == "github" else f"ticket-ado-{ticket['id']}-"
+    asset_name = f"{stem if stem.startswith(prefix) else prefix + stem}{ext}"
+    alt_text = (alt.strip() if alt else stem.removeprefix(prefix).replace("-", " "))
+    alt_md = alt_text.replace("[", r"\[").replace("]", r"\]")
+
+    if repo["public"]:
+        publish_text(ctx, repo, f"{asset_name}\n{alt_text}")
+
+    if repo["host"] == "github":
+        _ensure_pr_assets_release(ctx)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            staged = os.path.join(tmpdir, asset_name)
+            with open(staged, "wb") as fp:
+                fp.write(data)
+            gh(ctx.main, "release", "upload", PR_ASSETS_TAG, staged, "--repo", ctx.slug, "--clobber")
+        url = f"https://github.com/{ctx.slug}/releases/download/{PR_ASSETS_TAG}/{asset_name}"
+        return {
+            "repo": repo_name,
+            "tag": PR_ASSETS_TAG,
+            "name": asset_name,
+            "bytes": len(data),
+            "url": url,
+            "markdown": f"![{alt_md}]({url})",
+        }
+
+    pr = find_pr(ctx, ref, repo_name)
+    ado = repo["config"]["azure_devops"]
+    org = ado["organization"].rstrip("/")
+    proj = urllib.parse.quote(ado["project"], safe="")
+    ado_repo = urllib.parse.quote(ado["repository"], safe="")
+    quoted_name = urllib.parse.quote(asset_name, safe="")
+    upload_url = f"{org}/{proj}/_apis/git/repositories/{ado_repo}/pullRequests/{pr['id']}/attachments/{quoted_name}?api-version={ADO_API}"
+    req = urllib.request.Request(
+        upload_url,
+        data=data,
+        method="POST",
+        headers={
+            "Content-Type": "application/octet-stream",
+            "Authorization": _ado_auth_header(),
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, ValueError) as e:
+        raise FactoryError(f"Azure DevOps PR attachment upload failed for {asset_name}: {e}") from e
+    url = payload.get("url")
+    if not url:
+        raise FactoryError(f"Azure DevOps PR attachment response omitted url for {asset_name}")
+    return {
+        "repo": repo_name,
+        "pr": pr["url"],
+        "name": asset_name,
+        "bytes": len(data),
+        "url": url,
+        "markdown": f"![{alt_md}]({url})",
+    }
 
 
 def pr_draft(ctx: Context, ref: str, repo_name: str) -> dict:
@@ -2585,6 +2726,12 @@ def main() -> int:
         command.add_argument("--repo", default=CORE)
         command.add_argument("--body-file", required=True)
     sub.choices["pr-create"].add_argument("--title", required=True)
+    command = sub.add_parser("pr-asset")
+    command.add_argument("ticket")
+    command.add_argument("--repo", default=CORE)
+    command.add_argument("--file", required=True)
+    command.add_argument("--name", default=None)
+    command.add_argument("--alt", default=None)
     command = sub.add_parser("pr-draft")
     command.add_argument("ticket")
     command.add_argument("--repo", default=CORE)
@@ -2662,6 +2809,8 @@ def main() -> int:
             result = pr_create(ctx, args.ticket, args.repo, args.title, read_body(args.body_file))
         elif args.command == "pr-body":
             result = pr_body(ctx, args.ticket, args.repo, read_body(args.body_file))
+        elif args.command == "pr-asset":
+            result = pr_asset(ctx, args.ticket, args.repo, args.file, name=args.name, alt=args.alt)
         elif args.command == "pr-draft":
             result = pr_draft(ctx, args.ticket, args.repo)
         elif args.command == "comment":

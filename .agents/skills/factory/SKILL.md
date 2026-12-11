@@ -102,10 +102,10 @@ current harness's native subagent model selector without crossing providers:
 ## Rules that always hold
 
 - **No site or vendor detail in ace-rs.** Every write to `ACE-Collective/ace-rs` (push, PR title/body,
-  comment, issue) goes through `$F`, which checks it against every site workspace's
-  `.factory/public-denylist.toml` (discovered via `.site-workspaces`). Never bypass `$F` with raw
-  `git push` or `gh`. A denylist catches names, not descriptions, so write all public prose
-  generically too.
+  PR asset filename/alt, comment, issue) goes through `$F`, which checks it against every site
+  workspace's `.factory/public-denylist.toml` (discovered via `.site-workspaces`). Never bypass `$F`
+  with raw `git push` or `gh`. A denylist catches names, not descriptions or pixels, so write all
+  public prose generically and capture screenshots only from synthetic fixtures.
 - **One heavy build at a time (serialized by build lock).** `dev_exec` and `/ace-review`'s
   `checks.sh` acquire a bounded `flock` on `/workspace/target/.ace-build.lock` inside `dev`. Let
   the lock serialize concurrent runs at full build parallelism: do not poll `ps` or `sysctl`, and

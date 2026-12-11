@@ -51,8 +51,11 @@ Follow `.agents/skills/ace-review/SKILL.md` step 7 (*Fixing findings*):
 1. Commit in the worktree (each commit message names which finding id or comment it addresses), run
    `$F verify TICKET --repo <name>` on the final committed tree so the next `/ace-review` round
    reuses the passing checks, then run `$F push TICKET --repo <name>`.
-2. Update the PR body's *Testing* section with this round's runs, and its *Site operators* section
-   (`pr-description` skill) when the rework changed what a site must do:
+2. Refresh the PR body (`pr-description` skill) to reflect the current tree: update the *Testing*
+   verification table and behavior bullets instead of appending round-by-round logs (keep
+   per-finding red/green proofs in the reply comment below), refresh *Performance* numbers or
+   re-upload *Visuals* via `$F pr-asset` if rework changed timings or rendered UI, and update
+   *Site operators* when rework changed what a site must do:
    `$F pr-body TICKET --repo <name> --body-file <file>`.
    If rework on `ace-rs` added or changed a *Site operators* item, run `implement.md` step 7 again
    (updating or opening a tag-independent sibling PR, or filing a tag-dependent follow-up issue in
