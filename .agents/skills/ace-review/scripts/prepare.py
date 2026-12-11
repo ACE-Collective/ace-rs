@@ -1477,14 +1477,17 @@ def compute_delta(repo: str, previous_target: dict, merge_base: str, tree: str,
     """Compute whether this round is a delta over the previous finished round.
 
     When the merge-base moved (a rebase onto an updated base branch), replay the previous
-    round's tree onto the new merge-base with `git merge-tree --write-tree --merge-base=...`.
-    If the 3-way merge is conflict-free, diff the rebased previous tree against `tree` so a
-    mechanical rebase stays an incremental fix round instead of triggering a full re-review.
+    round's tree onto the new merge-base with `git merge-tree --write-tree --name-only
+    --no-messages --merge-base=...`. Cleanly merged files are diffed against the 3-way
+    merged tree (so untouched PR files drop out); any conflicted files are diffed cleanly
+    against the new `merge_base` so conflict markers never enter `delta.patch` and the
+    reviewer still inspects only the conflicted files plus any post-rebase edits.
     """
     result = {
         "delta": False,
         "rebased": False,
         "rebased_overlap": [],
+        "rebased_conflicts": [],
         "delta_reason": None,
         "delta_diff": "",
         "delta_files": "",
@@ -1508,6 +1511,7 @@ def compute_delta(repo: str, previous_target: dict, merge_base: str, tree: str,
         result["delta_reason"] = "the last round's tree is no longer in the object store"
         return result
 
+    conflicted: list[str] = []
     if same_base:
         base_tree = previous_tree
     else:
@@ -1517,19 +1521,41 @@ def compute_delta(repo: str, previous_target: dict, merge_base: str, tree: str,
             result["delta_reason"] = "the previous merge-base is no longer in the object store"
             return result
         mt = subprocess.run(
-            ["git", "-C", repo, "merge-tree", "--write-tree", f"--merge-base={prev_base}", merge_base, previous_tree],
+            ["git", "-C", repo, "merge-tree", "--write-tree", "--name-only", "--no-messages",
+             f"--merge-base={prev_base}", merge_base, previous_tree],
             capture_output=True, text=True)
-        if mt.returncode != 0:
+        lines = mt.stdout.splitlines()
+        base_tree = lines[0].strip() if lines else ""
+        if mt.returncode == 0 and re.fullmatch(r"[0-9a-f]{40,64}", base_tree):
+            conflicted = []
+        elif mt.returncode == 1 and re.fullmatch(r"[0-9a-f]{40,64}", base_tree):
+            conflicted = sorted({unquote(line.strip()) for line in lines[1:] if line.strip()})
+            if not conflicted:
+                result["delta_reason"] = "the rebase conflicted with the base branch"
+                return result
+        else:
             result["delta_reason"] = "the rebase conflicted with the base branch"
             return result
-        base_tree = mt.stdout.splitlines()[0].strip()
         base_changed = set(git(repo, "diff", "--name-only", prev_base, merge_base, check=False).splitlines())
         result["rebased"] = True
         result["rebased_overlap"] = sorted(base_changed & changed_paths)
-        result["unchanged"] = not git(repo, "diff", "--name-only", base_tree, tree).strip()
+        result["rebased_conflicts"] = conflicted
+        result["unchanged"] = False if conflicted else not git(repo, "diff", "--name-only", base_tree, tree).strip()
 
-    delta_diff = git(repo, "diff", *DIFF_FLAGS, base_tree, tree)
-    delta_files = git(repo, "diff", *DIFF_FLAGS, "--name-status", base_tree, tree)
+    if conflicted:
+        excludes = [f":(exclude,literal){path}" for path in conflicted]
+        includes = [f":(literal){path}" for path in conflicted]
+        clean_diff = git(repo, "diff", *DIFF_FLAGS, base_tree, tree, "--", ".", *excludes)
+        clean_files = git(repo, "diff", *DIFF_FLAGS, "--name-status", base_tree, tree, "--", ".", *excludes)
+        conflict_diff = git(repo, "diff", *DIFF_FLAGS, merge_base, tree, "--", *includes)
+        conflict_files = git(repo, "diff", *DIFF_FLAGS, "--name-status", merge_base, tree, "--", *includes)
+        parts_diff = [p for p in (clean_diff, conflict_diff) if p]
+        parts_files = [p for p in (clean_files, conflict_files) if p]
+        delta_diff = "".join(p if p.endswith("\n") else p + "\n" for p in parts_diff)
+        delta_files = "".join(p if p.endswith("\n") else p + "\n" for p in parts_files)
+    else:
+        delta_diff = git(repo, "diff", *DIFF_FLAGS, base_tree, tree)
+        delta_files = git(repo, "diff", *DIFF_FLAGS, "--name-status", base_tree, tree)
     result["delta"] = True
     result["delta_diff"] = delta_diff
     result["delta_files"] = delta_files
@@ -1929,6 +1955,7 @@ def main() -> None:
     delta = dinfo["delta"]
     rebased = dinfo["rebased"]
     rebased_overlap = dinfo["rebased_overlap"]
+    rebased_conflicts = dinfo["rebased_conflicts"]
     delta_reason = dinfo["delta_reason"]
     delta_diff = dinfo["delta_diff"]
     delta_changed = dinfo["delta_changed"]
@@ -2027,6 +2054,7 @@ def main() -> None:
         "delta": delta,
         "rebased": rebased,
         "rebased_overlap": rebased_overlap,
+        "rebased_conflicts": rebased_conflicts,
         "delta_reason": delta_reason,
         "history": history,
         "rules": rules_sources,
