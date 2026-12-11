@@ -318,11 +318,13 @@ impl Db {
     }
 
     /// Applies the migrations that haven't run. Each runs in its own transaction, so one that
-    /// fails leaves no part of itself behind. Then attaches any missing `cache.results` partition
-    /// indexes concurrently outside a transaction so existing partitions do not block live writes.
+    /// fails leaves no part of itself behind. Then runs post-migration concurrent backfill and
+    /// index helpers outside a transaction (`cache::ensure_partition_indexes`,
+    /// `queue::ensure_task_depth`) so existing populated tables do not block live writes.
     pub async fn migrate(&self) -> Result<(), DbError> {
         MIGRATOR.run(&self.pool).await?;
         crate::cache::ensure_partition_indexes(self).await?;
+        crate::queue::ensure_task_depth(self).await?;
         Ok(())
     }
 

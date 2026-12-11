@@ -1,7 +1,9 @@
 -- Keep an observable's depth on its task so tree::shallowest_pending and tree::pending_above read
 -- a partial index on (root_id, depth) instead of scanning every unfinished task of the root
--- (issue #40). Added nullable here; 0114 backfills existing rows in batches and 0115 builds the
--- partial index CONCURRENTLY so live, populated tables stay writable.
+-- (issue #40). Added nullable here; Db::migrate (queue::ensure_task_depth) backfills existing
+-- rows in 1,000-row autocommitted batches and builds tasks_pending_depth CONCURRENTLY on a
+-- dedicated connection so live, populated tables stay writable and never hit the pooled 60s
+-- statement_timeout.
 
 SET LOCAL lock_timeout = '5s';
 

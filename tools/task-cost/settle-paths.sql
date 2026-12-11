@@ -19,6 +19,9 @@
 -- where `shallowest_pending` still reads every unfinished task.
 \set ON_ERROR_STOP 1
 SET statement_timeout = '300s';
+CREATE INDEX IF NOT EXISTS tasks_pending_depth
+    ON queue.tasks (root_id, depth)
+    WHERE state IN ('queued', 'delayed', 'running');
 SET session_replication_role = replica;
 INSERT INTO analysis.roots (id, analysis_mode, event_time_source, event_time)
 SELECT ('00000000-0000-0000-0000-0000000000' || lpad(g::text,2,'0'))::uuid, 'analysis', 'now', now()

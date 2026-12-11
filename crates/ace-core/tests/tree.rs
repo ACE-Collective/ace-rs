@@ -1503,10 +1503,12 @@ async fn task_depth_tracks_observable_depth_on_queue_and_update() {
     tx.commit().await.expect("commits");
 }
 
-/// Migration 0114 backfills `queue.tasks.depth` in 1,000-row batches and is idempotent on rerun;
-/// migration 0115 leaves `queue.tasks_pending_depth` valid.
+/// `Db::migrate` (`queue::ensure_task_depth`) drops an `INVALID` `queue.tasks_pending_depth`
+/// index, backfills `queue.tasks.depth` in 1,000-row batches, rebuilds `tasks_pending_depth`
+/// concurrently without leaking its raised `statement_timeout` into the pool, and fast-paths
+/// subsequent startups once the index is valid.
 #[tokio::test]
-async fn migration_0114_backfills_task_depth_in_batches_and_is_idempotent() {
+async fn ensure_task_depth_backfills_in_batches_and_recovers_invalid_index() {
     let test_db = TestDb::new().await;
     let db = test_db.db();
     let root = NewRoot::new("analysis");
@@ -1514,7 +1516,8 @@ async fn migration_0114_backfills_task_depth_in_batches_and_is_idempotent() {
     tree::create_root(&mut tx, &root).await.expect("creates");
     tx.commit().await.expect("commits");
 
-    // 1,050 tasks across depths 0..4 so the 1,000-row batched loop executes more than one batch.
+    // 1,050 tasks across depths 0..4 so the 1,000-row batched loop executes two batches and
+    // duplicate (root_id, depth) pairs exist to produce an INVALID index.
     sqlx::query(
         "WITH obs AS (
              INSERT INTO analysis.observables (root_id, type, value, depth)
@@ -1531,7 +1534,35 @@ async fn migration_0114_backfills_task_depth_in_batches_and_is_idempotent() {
     .await
     .expect("seeds 1,050 tasks");
 
-    // Simulate pre-0114 rows with NULL depth.
+    // Simulate an interrupted concurrent build leaving queue.tasks_pending_depth INVALID, and
+    // pre-0113 rows still carrying NULL depth.
+    sqlx::query("DROP INDEX IF EXISTS queue.tasks_pending_depth")
+        .execute(db.pool())
+        .await
+        .expect("drops index");
+    let failed = sqlx::query(
+        "CREATE UNIQUE INDEX CONCURRENTLY tasks_pending_depth
+         ON queue.tasks (root_id, depth)
+         WHERE state IN ('queued', 'delayed', 'running')",
+    )
+    .execute(db.pool())
+    .await;
+    assert!(
+        failed.is_err(),
+        "duplicate (root_id, depth) rows must leave tasks_pending_depth INVALID"
+    );
+    let valid_before: Option<bool> = sqlx::query_scalar(
+        "SELECT i.indisvalid
+         FROM pg_catalog.pg_index i
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'queue' AND c.relname = 'tasks_pending_depth'",
+    )
+    .fetch_optional(db.pool())
+    .await
+    .expect("reads index validity before");
+    assert_eq!(valid_before, Some(false));
+
     sqlx::query("UPDATE queue.tasks SET depth = NULL WHERE root_id = $1")
         .bind(root.id)
         .execute(db.pool())
@@ -1545,14 +1576,36 @@ async fn migration_0114_backfills_task_depth_in_batches_and_is_idempotent() {
             .expect("counts nulls");
     assert_eq!(nulls_before, 1050);
 
-    // Run 0114 twice outside an explicit transaction so its internal COMMIT per batch runs.
-    let backfill = include_str!("../migrations/0114_task_depth_backfill.sql");
-    for _ in 0..2 {
-        sqlx::raw_sql(backfill)
-            .execute(db.pool())
-            .await
-            .expect("backfills");
-    }
+    let logs = ace_testkit::LogCapture::this_thread();
+    db.migrate()
+        .await
+        .expect("migrate backfills and rebuilds index");
+    let log_text = logs.text();
+    assert!(
+        log_text.lines().any(|line| {
+            line.contains("WARN")
+                && line.contains("dropping invalid queue.tasks_pending_depth index")
+                && line.contains("index=\"tasks_pending_depth\"")
+        }),
+        "expected WARN log for invalid index, got:\n{log_text}"
+    );
+    assert!(
+        log_text.lines().any(|line| {
+            line.contains("INFO")
+                && line.contains("backfilled queue.tasks.depth")
+                && line.contains("batches=2")
+                && line.contains("updated_rows=1050")
+        }),
+        "expected INFO log for 2-batch backfill, got:\n{log_text}"
+    );
+    assert!(
+        log_text.lines().any(|line| {
+            line.contains("INFO")
+                && line.contains("created queue.tasks_pending_depth index")
+                && line.contains("index=\"tasks_pending_depth\"")
+        }),
+        "expected INFO log for created index, got:\n{log_text}"
+    );
 
     let mismatched: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM queue.tasks t
@@ -1565,9 +1618,12 @@ async fn migration_0114_backfills_task_depth_in_batches_and_is_idempotent() {
     .expect("checks depths");
     assert_eq!(mismatched, 0);
 
-    let index_valid: bool = sqlx::query_scalar(
-        "SELECT i.indisvalid FROM pg_index i
-         WHERE i.indexrelid = 'queue.tasks_pending_depth'::regclass",
+    let (oid_after, index_valid): (i64, bool) = sqlx::query_as(
+        "SELECT c.oid::bigint, i.indisvalid
+         FROM pg_catalog.pg_index i
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'queue' AND c.relname = 'tasks_pending_depth'",
     )
     .fetch_one(db.pool())
     .await
@@ -1585,4 +1641,31 @@ async fn migration_0114_backfills_task_depth_in_batches_and_is_idempotent() {
             .await
             .expect("reads")
     );
+
+    // Pool connections keep their configured 60s statement_timeout.
+    let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(db.pool())
+        .await
+        .expect("reads pool statement_timeout");
+    assert_eq!(timeout, "1min");
+
+    // Subsequent startups fast-path when tasks_pending_depth is valid without rebuilding it.
+    let second_logs = ace_testkit::LogCapture::this_thread();
+    db.migrate().await.expect("second migrate fast-paths");
+    let second_text = second_logs.text();
+    assert!(
+        !second_text.contains("creating queue.tasks_pending_depth")
+            && !second_text.contains("dropping invalid queue.tasks_pending_depth"),
+        "second migrate must fast-path, got:\n{second_text}"
+    );
+    let oid_second: i64 = sqlx::query_scalar(
+        "SELECT c.oid::bigint
+         FROM pg_catalog.pg_class c
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'queue' AND c.relname = 'tasks_pending_depth'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("reads index oid after second migrate");
+    assert_eq!(oid_second, oid_after);
 }
