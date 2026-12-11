@@ -206,7 +206,7 @@ async fn land(
 }
 
 /// Asserts `ended` is the lease's loss of `task`.
-fn lost(ended: Result<ace_core::orchestrator::Landed, OrchestratorError>, task: &Task) {
+fn lost<T: std::fmt::Debug>(ended: Result<T, OrchestratorError>, task: &Task) {
     assert!(
         matches!(
             ended,
@@ -447,9 +447,10 @@ async fn a_tasks_end_writes_what_it_wrote_before() {
         .expect("a kept result");
     let envelope = ace_core::cache::for_path(&component, &kept, None).expect("the envelope");
     orchestrator
-        .land_kept(&mut tx, &kept_pool, &task, &envelope, kept.created_at)
+        .land_kept(&mut tx, &kept_pool, &task, &envelope, &kept)
         .await
-        .expect("lands");
+        .expect("lands")
+        .expect("files are present");
     tx.commit().await.expect("commits");
     committed(&mut recording, db, "a hit at the lease").await;
 
@@ -458,7 +459,7 @@ async fn a_tasks_end_writes_what_it_wrote_before() {
     take_the_lease(db, &task).await;
     let mut tx = db.begin().await.expect("begins");
     let ended = orchestrator
-        .land_kept(&mut tx, &kept_pool, &task, &envelope, kept.created_at)
+        .land_kept(&mut tx, &kept_pool, &task, &envelope, &kept)
         .await;
     lost(ended, &task);
     step(&mut recording, tx.conn(), "a hit's lease lost").await;

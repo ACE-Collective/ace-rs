@@ -1128,3 +1128,98 @@ async fn summary_logs_warn_and_falls_back_on_malformed_probes_json() {
         "expected WARN log, got: {logs}"
     );
 }
+
+/// Issue #55, review round 1 (R1-6): `cache::hold_files` is all-or-nothing across multi-file kept
+/// results: a missing `store.objects` row or a `'deleting'` row returns `Ok(false)` and leaves
+/// zero holds in `store.holds`, while all `'present'` rows return `Ok(true)` and hold every file.
+#[tokio::test]
+async fn hold_files_rejects_missing_or_deleting_files_without_partial_holds() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let new_root = NewRoot::new("analysis");
+    let root = new_root.id;
+    let mut tx = db.begin().await.expect("begins");
+    tree::create_root(&mut tx, &new_root)
+        .await
+        .expect("creates root");
+    tx.commit().await.expect("commits");
+
+    let present_a = "1".repeat(64);
+    let present_b = "2".repeat(64);
+    let deleting = "3".repeat(64);
+    let missing = "4".repeat(64);
+    for (sha, state) in [
+        (&present_a, "present"),
+        (&present_b, "present"),
+        (&deleting, "deleting"),
+    ] {
+        sqlx::query(
+            "INSERT INTO store.objects (pool, sha256, size, state)
+             VALUES ($1, $2, 16, $3::store.object_state)",
+        )
+        .bind(ALERT_FILES)
+        .bind(sha)
+        .bind(state)
+        .execute(db.pool())
+        .await
+        .expect("inserts object");
+    }
+
+    let make_kept = |files: Vec<String>| cache::Kept {
+        id: 1,
+        envelope: envelope("kept"),
+        file_paths: Vec::new(),
+        files,
+        created_at: chrono::Utc::now(),
+    };
+    let root_holds = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM store.holds
+             WHERE pool = $1 AND holder_kind = 'root' AND holder_id = $2",
+        )
+        .bind(ALERT_FILES)
+        .bind(root.to_string())
+        .fetch_one(db.pool())
+        .await
+        .expect("counts holds")
+    };
+
+    // Present + missing row -> miss, zero partial holds.
+    let mut tx = db.begin().await.expect("begins");
+    let held = cache::hold_files(
+        &mut tx,
+        root,
+        &make_kept(vec![present_a.clone(), missing.clone()]),
+    )
+    .await
+    .expect("hold_files with missing");
+    tx.commit().await.expect("commits");
+    assert!(!held, "missing object must be a cache miss");
+    assert_eq!(root_holds().await, 0, "no partial hold on missing object");
+
+    // Present + deleting row -> miss, zero partial holds.
+    let mut tx = db.begin().await.expect("begins");
+    let held = cache::hold_files(
+        &mut tx,
+        root,
+        &make_kept(vec![present_a.clone(), deleting.clone()]),
+    )
+    .await
+    .expect("hold_files with deleting");
+    tx.commit().await.expect("commits");
+    assert!(!held, "deleting object must be a cache miss");
+    assert_eq!(root_holds().await, 0, "no partial hold on deleting object");
+
+    // Both present -> hit, both held.
+    let mut tx = db.begin().await.expect("begins");
+    let held = cache::hold_files(
+        &mut tx,
+        root,
+        &make_kept(vec![present_a.clone(), present_b.clone()]),
+    )
+    .await
+    .expect("hold_files with all present");
+    tx.commit().await.expect("commits");
+    assert!(held, "all present objects must succeed");
+    assert_eq!(root_holds().await, 2);
+}

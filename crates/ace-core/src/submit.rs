@@ -346,8 +346,8 @@ pub async fn create(
     if alerts && refresh_coverage {
         crate::remediation_coverage::refresh_roots_in(tx, &[root.id]).await?;
     }
-    // Put and lock bucket objects in ascending sha256 order so multi-file submissions cannot
-    // deadlock with concurrent landings or root cleanup on store.objects (issue #63).
+    // Put bucket objects in ascending sha256 order so concurrent first uploads of the same new
+    // objects cannot deadlock on `store.objects`'s primary key.
     let mut by_sha: Vec<&SubmittedFile> = files.iter().collect();
     by_sha.sort_unstable_by_key(|a| a.spooled.sha256);
     by_sha.dedup_by(|a, b| a.spooled.sha256 == b.spooled.sha256);

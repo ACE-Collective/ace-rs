@@ -559,8 +559,8 @@ fn smtp_address(address: &str) -> &[u8] {
 /// Writes the checked writes that need neither `analysis.roots` nor an action target lock, before
 /// `queue::lock_task_end` locks the root. Keeping bucket puts and S3 uploads (`EmailArchive`,
 /// `SvsCapture`) outside [`LockedRoot`] avoids holding `analysis.roots FOR NO KEY UPDATE` across
-/// `store.objects` locks and network I/O. Action writes (`RemediationCheck`, `FileCollection`,
-/// `FileCollectionRelease`) are skipped here and written by [`apply`] under [`LockedRoot`].
+/// S3 network I/O. Action writes (`RemediationCheck`, `FileCollection`, `FileCollectionRelease`)
+/// are skipped here and written by [`apply`] under [`LockedRoot`].
 pub async fn apply_pre_lock(
     tx: &mut Tx<'_>,
     stores: Stores<'_>,

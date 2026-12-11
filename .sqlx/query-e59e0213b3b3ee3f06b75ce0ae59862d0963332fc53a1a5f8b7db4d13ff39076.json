@@ -1,0 +1,51 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT sha256, state AS \"state: ObjectState\" FROM store.objects\n               WHERE pool = $1 AND sha256 = ANY($2)\n               ORDER BY sha256\n               FOR KEY SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "store.objects",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "state: ObjectState",
+        "type_info": {
+          "Custom": {
+            "name": "store.object_state",
+            "kind": {
+              "Enum": [
+                "present",
+                "deleting"
+              ]
+            }
+          }
+        },
+        "origin": {
+          "Table": {
+            "table": "store.objects",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e59e0213b3b3ee3f06b75ce0ae59862d0963332fc53a1a5f8b7db4d13ff39076"
+}

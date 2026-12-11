@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT state AS \"state: ObjectState\" FROM store.objects\n               WHERE pool = $1 AND sha256 = $2 FOR UPDATE",
+  "query": "SELECT state AS \"state: ObjectState\" FROM store.objects\n               WHERE pool = $1 AND sha256 = $2 FOR KEY SHARE",
   "describe": {
     "columns": [
       {
@@ -35,5 +35,5 @@
       false
     ]
   },
-  "hash": "30174c9acf2a377ed0e0fa5ef92eb7dbb0b56686dbe103c5228c6ffa50b1fa65"
+  "hash": "6c28a0860ff1a2f8df545512baa1c0751a15eb591d1b009049142de2b88ef96f"
 }
