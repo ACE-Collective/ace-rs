@@ -2010,6 +2010,52 @@ The stale custom scoped plan still scans the root's observables by `root_id` alo
 
 **What these numbers include.** Warm shared buffers in `EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF)` on PostgreSQL 18.7 in the dev stack, comparing the SQL statements directly. Full-stack `tools/task-cost/measure` runs on the small 8-sample and `many_hosts.pcap` roots were not re-run.
 
+## Root statistics on `root_id` (#37)
+
+Measured 2026-12-11 on the dev stack's PostgreSQL 18.7, ace-rs at `809e847a`, comparing default statistics (`default_statistics_target = 100`) against `ALTER COLUMN root_id SET STATISTICS 1` (`0116_root_id_statistics.sql`) on eight per-root tables (`analysis.observables`, `analysis.results`, `analysis.result_additions`, `analysis.files`, `analysis.relationships`, `analysis.directive_sources`, `analysis.detections`, and `queue.tasks`).
+
+**The short answer.** Capping `root_id` to one most-common value stops an un-analyzed root from being estimated at one row on small databases (2 to 100 roots) and on skewed large databases (500 roots where a few huge roots consume over 95% of MCV frequency). Every pre-#30 join, every pre-#36 walk, and every remaining HEAD join on those eight tables stays bounded on a stale root under custom plans. On a 500-root database with heavy size skew, setting `STATISTICS 1` cuts stale-root custom queries from 244 to 5,214 ms (up to 25 million rows read) down to 0.02 to 9.3 ms, while adding 1.6 to 4.4 ms at most on the already-analyzed second-largest root (`known_huge2`, dropped from MCV) and leaving generic plans unchanged.
+
+**Why eight tables, not four.** Setting `STATISTICS 1` on only the four tables originally named in #37 (`observables`, `results`, `result_additions`, `tasks`) left `analysis.files` and `analysis.relationships` with 100-entry MCV lists that still estimated a new root at one row. On a 3-root base with 10,000 extra rows in the stale root (custom plan, 3 runs after a warm-up):
+
+| Statement | Default (100) | `STATISTICS 1` (4 tables) | `STATISTICS 1` (8 tables) |
+|---|---|---|---|
+| `ace-search` additions + files | 150,225,021 rows; 33,447.41 ms | 100,220,002 rows; 7,658.88 ms | 20,002 rows; 20.08 ms |
+| `Orchestrator::take_kept_types` (whole root) | 38,214,754 rows; 2,840.15 ms | 15,374 rows; 963.15 ms | 20,404 rows; 2.39 ms |
+| `Orchestrator::take_kept_types` (20 ids) | 111,053 rows; 12.62 ms | 5,263 rows; 0.40 ms | 263 rows; 0.04 ms |
+| `type_step::kept` (20 files) | 50,311,327 rows; 21,791.67 ms | 5,061 rows; 0.56 ms | 61 rows; 0.06 ms |
+| `takes::origins` (1 file) | 10,177 rows; 4.34 ms | 137 rows; 0.20 ms | 137 rows; 0.22 ms |
+| `pre-#30 pending_above` | 200,842 rows; 91.03 ms | 42 rows; 0.03 ms | 42 rows; 0.03 ms |
+| `pre-#30 tasks_without_result` | 200,575 rows; 15.36 ms | 230 rows; 0.05 ms | 230 rows; 0.04 ms |
+| `pre-#30 root_tasks` | 401,302 rows; 182.36 ms | 242 rows; 0.05 ms | 242 rows; 0.05 ms |
+
+**Many roots of skewed sizes (500 roots).** Two 500-root bases were built from the migrated template, each large enough (44,000+ observables, 77,000+ results, 66,000+ tasks) that `ANALYZE` samples 30,000 rows rather than scanning whole tables, with autovacuum disabled on the eight tables:
+
+- `skewed500`: 400 roots of 10 observables (3 files), 80 of 100 (20 files), 15 of 600 (100 files), 3 of 4,000 (700 files), plus three analyzed test roots: `known_huge1` (6,041 observables, the single MCV kept under `STATISTICS 1`), `known_huge2` (5,041 observables, in MCV under default 100 but dropped under `STATISTICS 1`), and `known_tiny` (41 observables). Two un-analyzed stale roots (`stale_huge` with 5,041 observables and `stale_tiny` with 41) were inserted after `ANALYZE`.
+- `extreme500`: 490 roots of 3 observables (1 file) and 8 of 4,000 (700 files), plus the same five test roots. Under default statistics, the 11 huge roots took 96% to 97% of `most_common_freqs`, leaving non-MCV roots estimated at 1.0 row in `analysis.files` and 3.0 rows in `analysis.observables` even with 501 analyzed roots.
+
+Custom plans on `stale_huge` and `known_huge2` (rows read; shared buffers; median ms over 3 runs after a warm-up):
+
+| Statement | `skewed500` `stale_huge` default vs `STATISTICS 1` | `extreme500` `stale_huge` default vs `STATISTICS 1` | `skewed500` `known_huge2` default vs `STATISTICS 1` |
+|---|---|---|---|
+| `type_step::kept` (20 files) | 5,082; 12,638; 2.23 vs 62; 105; 0.07 | 12,656,435; 29,377,067; 5,214.30 vs 62; 105; 0.06 | 62; 128; 0.06 vs 62; 128; 0.05 |
+| `ace-search` additions + files | 10,021; 37,996; 8.78 vs 10,002; 37,954; 10.77 | 25,110,061; 656,843; 1,877.80 vs 10,002; 37,861; 9.30 | 32,542; 855; 4.69 vs 10,002; 37,328; 9.09 |
+| `Orchestrator::take_kept_types` (all) | 7,564; 12,622; 244.37 vs 7,564; 12,622; 3.97 | 9,531,904; 338,869; 770.20 vs 7,564; 11,785; 4.07 | 7,564; 626; 1.43 vs 7,564; 12,630; 3.00 |
+| `Orchestrator::take_kept_types` (20 ids) | 5,064; 12,658; 2.55 vs 44; 125; 0.05 | 55,254; 13,381; 7.46 vs 44; 125; 0.04 | 44; 148; 0.05 vs 44; 148; 0.05 |
+| `Orchestrator::show_types` (20 ids) | 5,042; 12,598; 2.72 vs 22; 65; 0.03 | 5,042; 11,761; 2.68 vs 22; 65; 0.03 | 22; 88; 0.03 vs 22; 88; 0.03 |
+| `tree::relationships` | 10,051; 12,727; 4.63 vs 10,051; 14,488; 4.65 | 10,051; 11,892; 802.30 vs 10,051; 14,670; 4.79 | 98,255; 5,475; 6.63 vs 10,051; 14,624; 4.33 |
+| `remediation_timeline` | 5,042; 12,654; 4.49 vs 5,042; 12,654; 5.32 | 5,042; 601,381; 343.02 vs 5,042; 11,818; 4.72 | 5,042; 658; 2.65 vs 5,042; 12,662; 4.77 |
+| `takes::origins` (1 file) | 5,183; 14,746; 2.51 vs 143; 450; 0.22 | 5,183; 14,926; 2.56 vs 143; 450; 0.24 | 143; 522; 0.21 vs 143; 522; 0.22 |
+| `pre-#30 pending_above` | 42; 63; 0.02 vs 42; 63; 0.04 | 100,842; 289,602; 47.88 vs 42; 62; 0.02 | 42; 62; 0.03 vs 42; 62; 0.02 |
+| `pre-#36 observables_below` | 100,638; 15,088; 9.59 vs 65; 193; 0.11 | 100,638; 14,251; 10.59 vs 65; 193; 0.10 | 65; 215; 0.10 vs 65; 215; 0.09 |
+| `pre-#36 yara_rules_below` | 100,718; 2,685; 7.42 vs 137; 144; 0.13 | 100,718; 2,684; 7.67 vs 137; 143; 0.12 | 137; 144; 0.10 vs 137; 144; 0.12 |
+
+Generic plans were identical between default and `STATISTICS 1` across every root and statement. On `known_tiny` and `stale_tiny`, `STATISTICS 1` matched or beat default statistics on every statement. On `known_huge2` under custom plans, dropping the second-largest root from MCV switched a few whole-root reads from bitmap/hash plans to linear index nested loops (+1.6 to +4.4 ms on 5,000 observables, while `tree::relationships` sped up from 6.63 to 4.33 ms because default statistics scanned the whole table). One edge case stays: when a brand-new database has only one analyzed root, a single MCV still covers 100% of rows (`mcv_sum = 1.0`), so the second root can still see a one-row estimate until a second root is analyzed; #30's, #36's, and #40's query shapes remain in place and cover that window and generic plans.
+
+**The tests.** `root_plans::root_id_statistics_leave_unknown_roots_above_one_row` verifies `attstattarget = 1` on `root_id` for all eight tables and that `ANALYZE` on three populated roots leaves at most one MCV with `sum(most_common_freqs) < 1.0`. `root_plans::the_walks_read_the_same_rows_however_large_the_root` removes the `#37` carve-out that allowed `takes::origins` under `Plan::Custom` to scan the larger root's observables once (before `0116_root_id_statistics.sql`, it failed with `99, 1099`). `root_plans::original_joins_stay_bounded_on_a_stale_root` checks all four pre-#30 joins (`PENDING_ABOVE_BEFORE`, `LAST_PENDING_BELOW_BEFORE`, `TASKS_WITHOUT_RESULT_BEFORE`, `ROOT_TASKS_BEFORE`) on a stale root under `Plan::Custom` (failed before 0116 with `PENDING_ABOVE_BEFORE: 442, 20442`). `root_plans::file_and_relationship_joins_stay_bounded_on_a_stale_root` checks `type_step::kept` and the root relationships join on a stale root under `Plan::Custom` (failed before 0116 with `type_step::kept: 254, 1030661`).
+
+**What these numbers include.** Warm shared buffers in `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)` on PostgreSQL 18.7 in the dev stack on synthetic roots with autovacuum disabled. Not measured: production data with cold disk buffers, or full-stack `tools/task-cost/measure` runs.
+
 ## Ranked, and what could be cut
 
 The ranking is by the mean share of a declined parser task's 11.11 ms, the most common task that runs a process. Containment itself is 0.10 ms and stays.

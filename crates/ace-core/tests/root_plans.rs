@@ -10,6 +10,11 @@
 //!
 //! The recursive walks over a root's results and additions (issue #36) read each step's rows in a
 //! fenced subquery now: they answer as their joins did, and read the same rows however large the root.
+//!
+//! Migration `0116_root_id_statistics.sql` (issue #37) caps `root_id` statistics at one MCV on the
+//! eight per-root tables joined by `(root_id, ...)` so an un-analyzed root is no longer estimated
+//! at one row once at least two roots have been analyzed, keeping `takes::origins`, pre-#30 joins,
+//! and file/relationship joins bounded under custom plans.
 
 use ace_core::testing::TestDb;
 use ace_core::tree::{self, ObservableId};
@@ -235,8 +240,10 @@ async fn add(
 }
 
 /// Three finished roots, then the statistics, as a running database has them before a new root
-/// arrives: every root in them is among the most common values, so the planner estimates a root
-/// they don't hold at one row. In each, the first observable's result added the rest, so the
+/// arrives. Under default statistics all three entered `most_common_vals` and an un-analyzed root
+/// was estimated at one row; with `root_id` capped at `STATISTICS 1` (migration 0116), at most one
+/// root is an MCV and un-analyzed roots keep non-zero selectivity while `n_distinct = 3` keeps
+/// generic plans realistic. In each, the first observable's result added the rest, so the
 /// additions have statistics of the same kind.
 async fn analyzed_beside_others(db: &ace_core::db::Db) {
     for _ in 0..3 {
@@ -1029,12 +1036,12 @@ async fn walk_reads(
 
 /// Each recursive walk reads the same rows of each table however many results and additions the
 /// root has beyond what it walks, under a custom plan and a generic one: each step looks its
-/// observable's rows up by `(root_id, observable_id)`. Before issue #36 a step's join could scan
-/// every result or addition of the root, under a custom plan for a root the statistics don't hold,
-/// and `takes::origins` under a generic plan too (about 20,000 rows more with 1,000 more files).
-/// Under a custom plan the files `origins` starts from may still be found among the root's every
-/// observable, read once (issue #37), so that walk's observables may grow by the larger root's
-/// observables; its results and additions may not.
+/// observable's rows up by `(root_id, observable_id)`, and `takes::origins` finds its starting
+/// files by key as well once `root_id` statistics keep at most one MCV (issue #37). Before issue
+/// #36 a step's join could scan every result or addition of the root, under a custom plan for a
+/// root the statistics don't hold, and `takes::origins` under a generic plan too (about 20,000
+/// rows more with 1,000 more files). Before issue #37, `origins`'s custom plan still scanned all
+/// of the larger root's observables once to find its starting files.
 #[tokio::test]
 async fn the_walks_read_the_same_rows_however_large_the_root() {
     const MORE: i64 = 1000;
@@ -1045,12 +1052,6 @@ async fn the_walks_read_the_same_rows_however_large_the_root() {
     let large_db = TestDb::new().await;
     analyzed_beside_others(large_db.db()).await;
     let large_root = chained_root(large_db.db(), MORE).await;
-    let large_observables: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM analysis.observables WHERE root_id = $1")
-            .bind(large_root.0)
-            .fetch_one(large_db.db().pool())
-            .await
-            .expect("counts the observables");
     let mut grew = Vec::new();
     for walk in [
         Walk::LastPendingBelow,
@@ -1068,11 +1069,7 @@ async fn the_walks_read_the_same_rows_however_large_the_root() {
             );
             for (table, &rows) in &large {
                 let before = small.get(table).copied().unwrap_or(0);
-                let once = match (walk, plan, table.as_str()) {
-                    (Walk::Origins, Plan::Custom, "analysis.observables") => large_observables,
-                    _ => 0,
-                };
-                if rows > before + once + PLANS {
+                if rows > before + PLANS {
                     grew.push(format!("{walk:?}, {plan:?}, {table}: {before}, {rows}"));
                 }
             }
@@ -2337,4 +2334,445 @@ async fn the_walks_answer_as_the_joins_did() {
     ] {
         assert!(count > 50, "{count} {what}");
     }
+}
+
+/// Stops autovacuum and autoanalyze on the eight per-root tables in this test database so a
+/// stale-root plan test keeps its post-`ANALYZE` statistics while inserting the un-analyzed root.
+async fn disable_autovacuum(db: &ace_core::db::Db) {
+    for stmt in [
+        "ALTER TABLE analysis.observables SET (autovacuum_enabled = false)",
+        "ALTER TABLE analysis.results SET (autovacuum_enabled = false)",
+        "ALTER TABLE analysis.result_additions SET (autovacuum_enabled = false)",
+        "ALTER TABLE analysis.files SET (autovacuum_enabled = false)",
+        "ALTER TABLE analysis.relationships SET (autovacuum_enabled = false)",
+        "ALTER TABLE analysis.directive_sources SET (autovacuum_enabled = false)",
+        "ALTER TABLE analysis.detections SET (autovacuum_enabled = false)",
+        "ALTER TABLE queue.tasks SET (autovacuum_enabled = false)",
+    ] {
+        sqlx::query(stmt)
+            .execute(db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("{stmt}: {e}"));
+    }
+}
+
+/// Every per-root table joined by `(root_id, ...)` sets `attstattarget = 1` on `root_id` (issue
+/// #37, migration 0116), so after `ANALYZE` on a database with 2..=100 roots `pg_stats` holds at
+/// most one most-common value whose frequency is strictly below 1.0 instead of listing every root
+/// and estimating any newer root at one row.
+#[tokio::test]
+async fn root_id_statistics_leave_unknown_roots_above_one_row() {
+    const TABLES: [&str; 8] = [
+        "analysis.observables",
+        "analysis.results",
+        "analysis.result_additions",
+        "analysis.files",
+        "analysis.relationships",
+        "analysis.directive_sources",
+        "analysis.detections",
+        "queue.tasks",
+    ];
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    for _ in 0..3 {
+        let root = new_root(db).await;
+        let ids = add(db, root, 30, 1, &["mod_a", "mod_b"], "done", true).await;
+        add_result_adding(db, root, ids[0], "mod_a", &ids[1..]).await;
+        make_files(db, root, &ids).await;
+        sqlx::query(
+            "INSERT INTO analysis.relationships (root_id, observable_id, kind, target_type,
+                                                 target_value)
+             SELECT $1, o, 'related_to', 'ipv4', '192.0.2.1' FROM unnest($2::bigint[]) o",
+        )
+        .bind(root)
+        .bind(&ids)
+        .execute(db.pool())
+        .await
+        .expect("adds relationships");
+        sqlx::query(
+            "INSERT INTO analysis.directive_sources (root_id, observable_id, directive, source,
+                                                     added_by)
+             SELECT $1, o, 'sandbox', 'analyst', 'user:1' FROM unnest($2::bigint[]) o",
+        )
+        .bind(root)
+        .bind(&ids)
+        .execute(db.pool())
+        .await
+        .expect("adds directive sources");
+        sqlx::query(
+            "INSERT INTO analysis.detections (root_id, observable_id, description)
+             SELECT $1, o, 'det ' || o FROM unnest($2::bigint[]) o",
+        )
+        .bind(root)
+        .bind(&ids[..5])
+        .execute(db.pool())
+        .await
+        .expect("adds detections");
+    }
+    sqlx::query("ANALYZE")
+        .execute(db.pool())
+        .await
+        .expect("analyzes");
+
+    let targets: Vec<(String, Option<i16>)> = sqlx::query_as(
+        "SELECT n.nspname || '.' || c.relname, a.attstattarget
+         FROM pg_attribute a
+         JOIN pg_class c ON c.oid = a.attrelid
+         JOIN pg_namespace n ON n.nspname IN ('analysis', 'queue') AND n.oid = c.relnamespace
+         WHERE a.attname = 'root_id'
+           AND n.nspname || '.' || c.relname = ANY($1)
+         ORDER BY 1",
+    )
+    .bind(TABLES.as_slice())
+    .fetch_all(db.pool())
+    .await
+    .expect("reads attstattarget");
+    assert_eq!(targets.len(), TABLES.len());
+    for (table, target) in targets {
+        assert_eq!(
+            target,
+            Some(1),
+            "{table}.root_id should have statistics target 1, got {target:?}"
+        );
+    }
+
+    let stats: Vec<(String, i32, f64)> = sqlx::query_as(
+        "SELECT schemaname || '.' || tablename,
+                COALESCE(array_length(most_common_vals, 1), 0),
+                COALESCE((SELECT sum(f)::float8 FROM unnest(most_common_freqs) f), 0.0)
+         FROM pg_stats
+         WHERE attname = 'root_id'
+           AND schemaname || '.' || tablename = ANY($1)
+         ORDER BY 1",
+    )
+    .bind(TABLES.as_slice())
+    .fetch_all(db.pool())
+    .await
+    .expect("reads pg_stats");
+    assert_eq!(stats.len(), TABLES.len());
+    for (table, mcv_len, mcv_sum) in stats {
+        assert!(
+            mcv_len <= 1,
+            "{table}.root_id MCV list should hold at most 1 root, got {mcv_len}"
+        );
+        assert!(
+            mcv_sum < 1.0,
+            "{table}.root_id MCV frequencies must leave probability mass for unknown roots: {mcv_sum}"
+        );
+    }
+}
+
+/// With `root_id` statistics capped at one MCV (issue #37), the original pre-#30 join statements
+/// choose bounded plans under `Plan::Custom` on a root newer than statistics instead of scanning
+/// the whole root per row.
+#[tokio::test]
+async fn original_joins_stay_bounded_on_a_stale_root() {
+    const MORE: i64 = 1000;
+    const PLANS: i64 = 10;
+
+    async fn pre30_pending_reads(more: i64) -> i64 {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        disable_autovacuum(db).await;
+        analyzed_beside_others(db).await;
+        let root = new_root(db).await;
+        add(db, root, 1, 0, &["mod_a"], "done", true).await;
+        add(db, root, more, 0, &[], "done", false).await;
+        add(db, root, 20, 2, &["mod_a"], "queued", false).await;
+        reads(&test_db, async |tx| {
+            let pending: bool = sqlx::query_scalar(PENDING_ABOVE_BEFORE)
+                .bind(root)
+                .bind(1_i32)
+                .bind(Vec::<String>::new())
+                .fetch_one(tx.conn())
+                .await
+                .expect("reads");
+            assert!(!pending);
+        })
+        .await
+    }
+
+    async fn pre30_no_result_reads(more: i64) -> i64 {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        disable_autovacuum(db).await;
+        analyzed_beside_others(db).await;
+        let root = new_root(db).await;
+        add(db, root, 10, 1, &["mod_a"], "done", true).await;
+        add(db, root, 10, 1, &["mod_a"], "done", false).await;
+        if more > 0 {
+            let ids = add(db, root, more, 1, &[], "done", false).await;
+            sqlx::query(
+                "INSERT INTO analysis.results (root_id, observable_id, module, analysis_type,
+                                               schema_version, details)
+                 SELECT $1, o, 'mod_b', 't', 1, '{}' FROM unnest($2::bigint[]) o",
+            )
+            .bind(root)
+            .bind(&ids)
+            .execute(db.pool())
+            .await
+            .expect("adds results");
+        }
+        reads(&test_db, async |tx| {
+            let ended: Vec<(i64, String)> = sqlx::query_as(TASKS_WITHOUT_RESULT_BEFORE)
+                .bind(root)
+                .bind(TYPE_STEP)
+                .fetch_all(tx.conn())
+                .await
+                .expect("reads");
+            assert_eq!(ended.len(), 10);
+        })
+        .await
+    }
+
+    async fn pre30_rerun_reads(more: i64) -> i64 {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        disable_autovacuum(db).await;
+        analyzed_beside_others(db).await;
+        let root = new_root(db).await;
+        add(db, root, more, 1, &[], "done", false).await;
+        add(db, root, 20, 1, &["mod_a"], "done", false).await;
+        sqlx::query(
+            "UPDATE queue.tasks SET incomplete = true, seen_changes = 0 WHERE root_id = $1",
+        )
+        .bind(root)
+        .execute(db.pool())
+        .await
+        .expect("marks tasks incomplete");
+        reads(&test_db, async |tx| {
+            let rows: Vec<(i64, i64, String, String, bool, bool)> =
+                sqlx::query_as(ROOT_TASKS_BEFORE)
+                    .bind(root)
+                    .bind(None::<&[i64]>)
+                    .bind(false)
+                    .fetch_all(tx.conn())
+                    .await
+                    .expect("reads");
+            assert_eq!(rows.len(), 20);
+        })
+        .await
+    }
+
+    async fn pre30_last_pending_reads(more: i64) -> i64 {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        disable_autovacuum(db).await;
+        for _ in 0..3 {
+            let root = new_root(db).await;
+            let ids = add(db, root, 30, 1, &["mod_a", "mod_b"], "done", true).await;
+            make_files(db, root, &ids).await;
+            add_result_adding(db, root, ids[0], "mod_a", &ids[1..]).await;
+        }
+        sqlx::query("ANALYZE")
+            .execute(db.pool())
+            .await
+            .expect("analyzes");
+        let root = new_root(db).await;
+        sqlx::query(
+            "INSERT INTO analysis.observables (root_id, type, value, depth)
+             SELECT $1, 'file', gen_random_uuid()::text, 1 FROM generate_series(1, $2)",
+        )
+        .bind(root)
+        .bind(more)
+        .execute(db.pool())
+        .await
+        .expect("adds files");
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "INSERT INTO analysis.observables (root_id, type, value, depth)
+             SELECT $1, 'file', gen_random_uuid()::text, 0 FROM generate_series(1, 22)
+             RETURNING id",
+        )
+        .bind(root)
+        .fetch_all(db.pool())
+        .await
+        .expect("adds files");
+        let (file, below, elsewhere) = (ids[0], ids[1], &ids[2..]);
+        add_result_adding(db, root, file, "mod_a", &[below]).await;
+        for &id in elsewhere {
+            add_task(db, root, id, "last_mod", "queued").await;
+        }
+        reads(&test_db, async |tx| {
+            let last = vec!["last_mod".to_owned()];
+            let pending: bool = sqlx::query_scalar(LAST_PENDING_BELOW_BEFORE)
+                .bind(root)
+                .bind(file)
+                .bind(&last)
+                .bind("file")
+                .fetch_one(tx.conn())
+                .await
+                .expect("reads");
+            assert!(!pending);
+        })
+        .await
+    }
+
+    let (p_small, p_large) = (
+        pre30_pending_reads(0).await,
+        pre30_pending_reads(MORE).await,
+    );
+    assert!(
+        p_large <= p_small + PLANS,
+        "PENDING_ABOVE_BEFORE grew with {MORE} observables: {p_small}, {p_large}"
+    );
+
+    let (l_small, l_large) = (
+        pre30_last_pending_reads(0).await,
+        pre30_last_pending_reads(MORE).await,
+    );
+    assert!(
+        l_large <= l_small + PLANS,
+        "LAST_PENDING_BELOW_BEFORE grew with {MORE} files: {l_small}, {l_large}"
+    );
+
+    // Hash anti-join / hash join reads the root once linearly rather than scanning once per task
+    // (which read 10,000..20,000 extra rows before issue #37).
+    let (n_small, n_large) = (
+        pre30_no_result_reads(0).await,
+        pre30_no_result_reads(MORE).await,
+    );
+    assert!(
+        n_large <= n_small + MORE + PLANS,
+        "TASKS_WITHOUT_RESULT_BEFORE went quadratic with {MORE} results: {n_small}, {n_large}"
+    );
+
+    let (r_small, r_large) = (pre30_rerun_reads(0).await, pre30_rerun_reads(MORE).await);
+    assert!(
+        r_large <= r_small + MORE + PLANS,
+        "ROOT_TASKS_BEFORE went quadratic with {MORE} observables: {r_small}, {r_large}"
+    );
+}
+
+/// Joins against `analysis.files` (`type_step::kept`) and `analysis.relationships` (root
+/// relationship targets) stay bounded on a stale root under `Plan::Custom` when `root_id`
+/// statistics cap the MCV list on those tables too (issue #37). Without `STATISTICS 1` on
+/// `analysis.files` and `analysis.relationships`, both went quadratic on a stale root.
+#[tokio::test]
+async fn file_and_relationship_joins_stay_bounded_on_a_stale_root() {
+    const MORE: i64 = 1000;
+    const PLANS: i64 = 10;
+
+    async fn kept_reads(more: i64) -> i64 {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        disable_autovacuum(db).await;
+        for _ in 0..3 {
+            let root = new_root(db).await;
+            let ids = add(db, root, 40, 1, &["mod_a"], "done", true).await;
+            make_files(db, root, &ids).await;
+        }
+        sqlx::query("ANALYZE")
+            .execute(db.pool())
+            .await
+            .expect("analyzes");
+
+        let root = new_root(db).await;
+        if more > 0 {
+            let extra = add(db, root, more, 1, &[], "done", false).await;
+            sqlx::query(
+                "WITH files AS (
+                     UPDATE analysis.observables
+                     SET type = 'file', value = encode(sha256(id::text::bytea), 'hex')
+                     WHERE root_id = $1 AND id = ANY($2)
+                     RETURNING id, value)
+                 INSERT INTO analysis.files (root_id, observable_id, path, depth, analyzed)
+                 SELECT $1, id, 'extra/' || id, 1, true FROM files",
+            )
+            .bind(root)
+            .bind(&extra)
+            .execute(db.pool())
+            .await
+            .expect("adds extra files");
+        }
+        let target_ids = add(db, root, 80, 1, &[], "done", false).await;
+        make_files(db, root, &target_ids).await;
+        let files: Vec<ObservableId> = target_ids
+            .iter()
+            .copied()
+            .step_by(4)
+            .map(ObservableId)
+            .collect();
+        reads(&test_db, async |tx| {
+            let kept = ace_core::type_step::kept(tx.conn(), root, &files, &[])
+                .await
+                .expect("reads");
+            assert_eq!(kept.len(), files.len());
+        })
+        .await
+    }
+
+    async fn rel_join_reads(more: i64) -> i64 {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        disable_autovacuum(db).await;
+        for _ in 0..3 {
+            let root = new_root(db).await;
+            let ids = add(db, root, 30, 1, &["mod_a"], "done", true).await;
+            sqlx::query(
+                "INSERT INTO analysis.relationships (root_id, observable_id, kind, target_type,
+                                                     target_value)
+                 SELECT $1, o, 'related_to', 'ipv4', '192.0.2.1' FROM unnest($2::bigint[]) o",
+            )
+            .bind(root)
+            .bind(&ids)
+            .execute(db.pool())
+            .await
+            .expect("adds relationships");
+        }
+        sqlx::query("ANALYZE")
+            .execute(db.pool())
+            .await
+            .expect("analyzes");
+
+        let root = new_root(db).await;
+        let target: i64 = sqlx::query_scalar(
+            "INSERT INTO analysis.observables (root_id, type, value, depth)
+             VALUES ($1, 'ipv4', '192.0.2.1', 0) RETURNING id",
+        )
+        .bind(root)
+        .fetch_one(db.pool())
+        .await
+        .expect("adds target");
+        let obs = add(db, root, 20 + more, 1, &[], "done", false).await;
+        sqlx::query(
+            "INSERT INTO analysis.relationships (root_id, observable_id, kind, target_type,
+                                                 target_value)
+             SELECT $1, o, 'related_to', 'ipv4', '192.0.2.1' FROM unnest($2::bigint[]) o",
+        )
+        .bind(root)
+        .bind(&obs)
+        .execute(db.pool())
+        .await
+        .expect("adds relationships");
+        reads(&test_db, async |tx| {
+            let rows: Vec<(i64, String, i64)> = sqlx::query_as(
+                "SELECT r.observable_id, r.kind, t.id
+                 FROM analysis.relationships r
+                 JOIN analysis.observables t
+                   ON t.root_id = r.root_id AND t.type = r.target_type
+                  AND t.value_hash = r.target_value_hash
+                 WHERE r.root_id = $1
+                 ORDER BY r.observable_id, r.kind, r.target_type, r.target_value",
+            )
+            .bind(root)
+            .fetch_all(tx.conn())
+            .await
+            .expect("reads");
+            assert_eq!(rows.len() as i64, 20 + more);
+            assert!(rows.iter().all(|(_, _, tid)| *tid == target));
+        })
+        .await
+    }
+
+    let (k_small, k_large) = (kept_reads(0).await, kept_reads(MORE).await);
+    assert!(
+        k_large <= k_small + PLANS,
+        "type_step::kept grew with {MORE} extra files: {k_small}, {k_large}"
+    );
+
+    let (rel_small, rel_large) = (rel_join_reads(0).await, rel_join_reads(MORE).await);
+    assert!(
+        rel_large <= rel_small + 2 * MORE + PLANS,
+        "relationships join went quadratic with {MORE} extra rows: {rel_small}, {rel_large}"
+    );
 }
