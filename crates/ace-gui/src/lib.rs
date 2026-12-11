@@ -115,6 +115,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 
 pub mod actions;
+pub mod add_observable;
 pub mod admin;
 pub mod alert;
 pub mod alert_actions;
@@ -326,6 +327,18 @@ impl Gui {
                 "/alerts/comment",
                 post(alert_comments::bulk).layer(DefaultBodyLimit::max(
                     alert_comments::MAX_COMMENT_FORM_BYTES,
+                )),
+            )
+            .route(
+                "/alerts/observables",
+                post(add_observable::bulk).layer(DefaultBodyLimit::max(
+                    add_observable::MAX_ADD_OBSERVABLE_FORM_BYTES,
+                )),
+            )
+            .route(
+                "/alerts/{id}/observables",
+                post(add_observable::add).layer(DefaultBodyLimit::max(
+                    add_observable::MAX_ADD_OBSERVABLE_FORM_BYTES,
                 )),
             )
             .route(

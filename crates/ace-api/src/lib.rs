@@ -24,6 +24,7 @@
 //! | `GET /alerts/{uuid}/observables/{o}/zip`, `/download` | `GET /api/alerts/v1/alerts/{id}/observables/{o}/file`, one file, audited |
 //! | the GUI's disposition | `PUT /api/alerts/v1/alerts/{id}/disposition`, with `take_from` for an alert another analyst owns (7.17) |
 //! | `PUT /alerts/owner` | `PUT /api/alerts/v1/owner` (7.17): take, assign or unassign alerts, `alerts.rs`' docs |
+//! | `POST /alerts/bulk-add-observable` | `POST /api/alerts/v1/observables` (bulk) and `POST /api/alerts/v1/alerts/{id}/observables` (single), under `alert:write` |
 //! | `POST /analysis` | `POST /api/analysis/v1/submit` |
 //! | `POST /observables/lookup` | `POST /api/observables/v1/lookup` |
 //! | `GET /alerts/export/csv`, `/export/ndjson` (5.10) | `GET /api/alerts/v1/alerts/export/csv`, `/export/ndjson`, up to 100,000 alerts, or 413 |
@@ -39,8 +40,9 @@
 //! - `/download` of a whole alert's directory: ace-rs has none, and each file downloads on its own.
 //! - `/text`, `/hex` and `/image` views of a file, and the alert's `saq.log`, belong to the alert view
 //!   (5.8, 5.9). ace-rs keeps a task's error on its row, not in a log file.
-//! - Comment editing and `bulk-add-observable`: roots have no comments yet, and an observable added by
-//!   hand needs a decision about what it does to a dispositioned alert's analysis.
+//! - Comment editing is at `PATCH /api/alerts/v1/alerts/{id}/comments/{comment}`, and adding an
+//!   observable to one or several alerts is at `POST /api/alerts/v1/alerts/{id}/observables` and
+//!   `POST /api/alerts/v1/observables`.
 //! - `collect-file`, `render`, `crawl`, `check-for-clickers` and `clicker-searches` ask modules for more
 //!   analysis on one observable. File collection is 7.9 and phishkit 7.7, and the clicker check needs the
 //!   core to rerun a module on an observable that has its result, which nothing does yet.
@@ -718,6 +720,10 @@ impl Web {
             .route("/api/alerts/v1/alerts/{id}", get(alerts::one))
             .route("/api/alerts/v1/dispositions", get(alerts::dispositions))
             .route("/api/alerts/v1/directives", get(alerts::directives))
+            .route(
+                "/api/alerts/v1/observables",
+                post(alerts::bulk_add_observable).layer(json_limit),
+            )
             .route("/api/alerts/v1/owner", put(alerts::owner).layer(json_limit))
             .route(
                 "/api/alerts/v1/commonalities",
@@ -764,7 +770,9 @@ impl Web {
             .route("/api/alerts/v1/alerts/{id}/graph", get(alerts::graph))
             .route(
                 "/api/alerts/v1/alerts/{id}/observables",
-                get(alerts::observables),
+                get(alerts::observables)
+                    .post(alerts::add_observable)
+                    .layer(json_limit),
             )
             .route(
                 "/api/alerts/v1/alerts/{id}/observables/{observable}/file",
@@ -1477,6 +1485,8 @@ impl Web {
         alerts::dispositions,
         alerts::directives,
         alerts::add_directives,
+        alerts::add_observable,
+        alerts::bulk_add_observable,
         alerts::owner,
         alerts::commonalities,
         alerts::export_csv,

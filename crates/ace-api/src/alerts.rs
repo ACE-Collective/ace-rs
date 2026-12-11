@@ -11,11 +11,11 @@
 //! route for: its GUI's forms carry it.
 //!
 //! `GET /api/alerts/v1/directives` and `POST .../alerts/{id}/observables/{observable}/directives` are the
-//! directives an analyst may add to an observable and their adding (PLAN.md decision 31). ace3 adds them
-//! through its GUI's Add Observable form and `POST /api/v2/alerts/observables` (several alerts at once),
-//! and one at a time through its observable actions (`.../observables/{uuid}/render` and the like); here
-//! one route takes any of the binary's list for one observable, under `observable:write` as ace3's
-//! observable actions are.
+//! directives an analyst may add to an observable and their adding (PLAN.md decision 31).
+//! `POST /api/alerts/v1/alerts/{id}/observables` and `POST /api/alerts/v1/observables` add an
+//! observable (with optional time and directives) to one alert or several alerts at once under
+//! `alert:write`, ace3's Add Observable form and `POST /api/v2/alerts/bulk-add-observable` (issue #61),
+//! putting the alert back in correlation mode and refusing alerts whose disposition only ACE sets.
 //!
 //! `POST /api/alerts/v1/commonalities` is ace3's `POST /api/v2/alerts/commonalities` (PLAN.md 7.23):
 //! a page's alerts grouped by the observable values they share. ace3's `alert_uuids` are `alerts` here,
@@ -562,6 +562,13 @@ pub(crate) struct ObservableBody {
     /// API's observables, which can't read the task queue.
     #[serde(skip_serializing_if = "Option::is_none")]
     failed_modules: Option<Vec<FailedModuleBody>>,
+    /// Who manually added this observable to an existing alert; absent for observables added at
+    /// submission or by a module's result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added_by: Option<ActorBody>,
+    /// When an analyst manually added this observable; absent when `added_by` is absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added_at: Option<DateTime<Utc>>,
     detections: Vec<DetectionBody>,
 }
 
@@ -637,6 +644,8 @@ impl From<AlertObservable> for ObservableBody {
                     })
                     .collect()
             }),
+            added_by: observable.added_by.map(ActorBody::from),
+            added_at: observable.added_at,
             detections: observable
                 .detections
                 .into_iter()
@@ -1444,6 +1453,189 @@ pub(crate) async fn add_directives(
         added: done.added,
         directives: done.directives,
         queued: done.queued,
+    }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddObservableRequest {
+    /// One of `GET /api/observables/v1/types`' names.
+    #[serde(rename = "type")]
+    kind: String,
+    /// The observable's value, validated and normalized by its type's rule.
+    value: String,
+    /// Optional timestamp for the observable, in UTC (RFC 3339).
+    #[serde(default)]
+    time: Option<DateTime<Utc>>,
+    /// Zero or more of `GET /api/alerts/v1/directives`' names.
+    #[serde(default)]
+    directives: Vec<String>,
+}
+
+/// What adding an observable to an alert did.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ObservableAddedBody {
+    /// The observable's id in the alert.
+    id: i64,
+    #[serde(rename = "type")]
+    kind: String,
+    /// The stored value, after its type's normalization.
+    value: String,
+    time: Option<DateTime<Utc>>,
+    /// True when the observable wasn't in the alert yet; false when it merged into the existing one.
+    created: bool,
+    /// The directives the observable didn't have, in the order asked for.
+    added_directives: Vec<String>,
+    /// The observable's directives now.
+    directives: Vec<String>,
+    /// How many tasks the alert queued, anew or again.
+    queued: usize,
+}
+
+impl From<ace_service::ObservableAdded> for ObservableAddedBody {
+    fn from(done: ace_service::ObservableAdded) -> Self {
+        ObservableAddedBody {
+            id: done.id,
+            kind: done.kind,
+            value: done.value,
+            time: done.time,
+            created: done.created,
+            added_directives: done.added_directives,
+            directives: done.directives,
+            queued: done.queued,
+        }
+    }
+}
+
+/// Adds an observable to an existing alert and analyzes the alert again in correlation mode, under
+/// `alert:write` (issue #61). A new observable records the caller as its source; an observable
+/// already in the alert merges any missing time and new directives without changing its original
+/// source. An alert whose disposition only ACE sets is refused.
+#[utoipa::path(
+    post,
+    path = "/api/alerts/v1/alerts/{id}/observables",
+    tag = "alerts",
+    params(
+        ("id" = Uuid, Path, description = "The alert's id"),
+    ),
+    request_body = AddObservableRequest,
+    responses(
+        (status = 200, description = "The observable is on the alert, and the alert is analyzed again", body = ObservableAddedBody),
+        (status = 400, description = "Unknown type, value rejected by its type, unlisted directive, or a body that isn't one", body = ErrorBody),
+        (status = 401, description = "No credential, or one that isn't valid", body = ErrorBody),
+        (status = 403, description = "The actor doesn't hold alert:write, or a session's request came from another site", body = ErrorBody),
+        (status = 404, description = "No such alert", body = ErrorBody),
+        (status = 409, description = "The alert's disposition is one only ACE sets, so it isn't analyzed again", body = ErrorBody),
+        (status = 413, description = "The body is too large", body = ErrorBody),
+    )
+)]
+pub(crate) async fn add_observable(
+    Authenticated(actor): Authenticated,
+    State(web): State<Web>,
+    path: Result<Path<Uuid>, PathRejection>,
+    body: Result<Json<AddObservableRequest>, JsonRejection>,
+) -> Result<Json<ObservableAddedBody>, ApiError> {
+    let (Path(id), Json(body)) = (path?, body?);
+    let input = ace_service::AddObservable {
+        kind: body.kind,
+        value: body.value,
+        time: body.time,
+        directives: body.directives,
+    };
+    let done = web.service.add_observable(&actor, id, &input).await?;
+    Ok(Json(ObservableAddedBody::from(done)))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BulkAddObservableRequest {
+    /// 1 to 500 alert ids.
+    #[schema(min_items = 1, max_items = 500)]
+    alerts: Vec<Uuid>,
+    /// One of `GET /api/observables/v1/types`' names.
+    #[serde(rename = "type")]
+    kind: String,
+    /// The observable's value, validated and normalized by its type's rule.
+    value: String,
+    /// Optional timestamp for the observable, in UTC (RFC 3339).
+    #[serde(default)]
+    time: Option<DateTime<Utc>>,
+    /// Zero or more of `GET /api/alerts/v1/directives`' names.
+    #[serde(default)]
+    directives: Vec<String>,
+}
+
+/// One alert that received the observable in a bulk request.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct BulkObservableEntryBody {
+    alert: Uuid,
+    observable: ObservableAddedBody,
+}
+
+/// One alert left alone in a bulk request, and why.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct BulkObservableFailureBody {
+    alert: Uuid,
+    reason: String,
+}
+
+/// What adding an observable to several alerts did.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct BulkObservableAddedBody {
+    added: Vec<BulkObservableEntryBody>,
+    failed: Vec<BulkObservableFailureBody>,
+}
+
+/// Adds one observable to up to 500 alerts, ace3's `POST /api/v2/alerts/bulk-add-observable`
+/// (issue #61), under `alert:write`. An unknown type, rejected value, unlisted directive, or
+/// out-of-bounds alert list fails the request before any alert is changed; missing, non-alert, or
+/// frozen alerts fail only themselves and appear in `failed`.
+#[utoipa::path(
+    post,
+    path = "/api/alerts/v1/observables",
+    tag = "alerts",
+    request_body = BulkAddObservableRequest,
+    responses(
+        (status = 200, description = "Each alert updated or left alone with its reason", body = BulkObservableAddedBody),
+        (status = 400, description = "No alerts, too many alerts, unknown type, invalid value, unlisted directive, or a body that isn't one", body = ErrorBody),
+        (status = 401, description = "No credential, or one that isn't valid", body = ErrorBody),
+        (status = 403, description = "The actor doesn't hold alert:write, or a session's request came from another site", body = ErrorBody),
+        (status = 413, description = "The body is too large", body = ErrorBody),
+    )
+)]
+pub(crate) async fn bulk_add_observable(
+    Authenticated(actor): Authenticated,
+    State(web): State<Web>,
+    body: Result<Json<BulkAddObservableRequest>, JsonRejection>,
+) -> Result<Json<BulkObservableAddedBody>, ApiError> {
+    let Json(body) = body?;
+    let input = ace_service::AddObservable {
+        kind: body.kind,
+        value: body.value,
+        time: body.time,
+        directives: body.directives,
+    };
+    let done = web
+        .service
+        .bulk_add_observable(&actor, &body.alerts, &input)
+        .await?;
+    Ok(Json(BulkObservableAddedBody {
+        added: done
+            .added
+            .into_iter()
+            .map(|entry| BulkObservableEntryBody {
+                alert: entry.alert,
+                observable: ObservableAddedBody::from(entry.observable),
+            })
+            .collect(),
+        failed: done
+            .failed
+            .into_iter()
+            .map(|failure| BulkObservableFailureBody {
+                alert: failure.alert,
+                reason: failure.reason,
+            })
+            .collect(),
     }))
 }
 

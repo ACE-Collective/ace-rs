@@ -1431,6 +1431,8 @@ fn observable(id: i64, kind: &str, value: &str) -> AlertObservable {
         relationships: Vec::new(),
         results: Vec::new(),
         failed: Some(Vec::new()),
+        added_by: None,
+        added_at: None,
         detections: Vec::new(),
     }
 }
@@ -30133,4 +30135,335 @@ async fn alert_list_owner_options_failure_logs_actor_and_error_chain() {
         line.contains("error.sources=[simulated owner choices error"),
         "error chain missing: {line}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn add_observable_from_alert_page_adds_displays_source_and_enforces_guards() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    let carol = user(&stack, "carol").await;
+    for actor in [&alice, &carol] {
+        grant_alert_read(&stack, actor).await;
+    }
+    grant_to(&stack, &alice, "alert", "write").await;
+    let (alices, carols) = (
+        session_of(&stack, "alice").await,
+        session_of(&stack, "carol").await,
+    );
+    let (root, _) = splunk_alert(&stack).await;
+    let action = format!("/alerts/{root}/observables");
+
+    // Reader without alert:write sees no Add Observable form and is refused with 403 on POST
+    let reader_page = stack
+        .get(&format!("/alerts/{root}"))
+        .header("cookie", cookie(&carols))
+        .send()
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("a page");
+    assert!(
+        !reader_page.contains(&format!(r#"action="{action}""#)),
+        "{reader_page}"
+    );
+    let refused = stack
+        .post(&action, &[("type", "ipv4"), ("value", "198.51.100.25")])
+        .header("cookie", cookie(&carols))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    // Writer sees the Add Observable form with no inline script
+    let writer_page = stack
+        .get(&format!("/alerts/{root}"))
+        .header("cookie", cookie(&alices))
+        .send()
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("a page");
+    assert!(inline_free(&writer_page), "{writer_page}");
+    contains_all(
+        &writer_page,
+        &[
+            r#"<details class="add-observable">"#,
+            &format!(r#"<form method="post" action="{action}">"#),
+            r#"<option value="ipv4">ipv4</option>"#,
+            r#"name="directive" value="crawl""#,
+        ],
+    );
+
+    // Adding an observable redirects to the full tree anchored on the new observable
+    let audits = stack.audit_count().await;
+    let added = stack
+        .post(
+            &action,
+            &[
+                ("type", "ipv4"),
+                ("value", "198.51.100.25"),
+                ("time", "2026-06-01 12:00:00"),
+                ("directive", "crawl"),
+            ],
+        )
+        .header("cookie", cookie(&alices))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(added.status(), StatusCode::SEE_OTHER);
+    let dest = location(&added);
+    assert!(
+        dest.starts_with(&format!("/alerts/{root}?tree=full#o")),
+        "{dest}"
+    );
+    assert_eq!(stack.audit_count().await, audits + 1);
+
+    // Reloading shows the observable and who added it
+    let after = stack
+        .get(&format!("/alerts/{root}?tree=full"))
+        .header("cookie", cookie(&alices))
+        .send()
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("a page");
+    assert!(inline_free(&after), "{after}");
+    contains_all(
+        &after,
+        &[
+            "198.51.100.25",
+            "added by alice at ",
+            "2026-06-01 12:00:00 +0000",
+        ],
+    );
+
+    // Validation errors return 400 and unknown alert returns 404
+    for bad in [
+        vec![("type", "no_such_type"), ("value", "x")],
+        vec![("type", "ipv4"), ("value", "not-an-ip")],
+        vec![
+            ("type", "ipv4"),
+            ("value", "198.51.100.26"),
+            ("time", "not-a-date"),
+        ],
+    ] {
+        let resp = stack
+            .post(&action, &bad)
+            .header("cookie", cookie(&alices))
+            .send()
+            .await
+            .expect("answered");
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad:?}");
+    }
+    let missing = stack
+        .post(
+            &format!("/alerts/{}/observables", uuid::Uuid::new_v4()),
+            &[("type", "ipv4"), ("value", "198.51.100.26")],
+        )
+        .header("cookie", cookie(&alices))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // Frozen alert hides the form and refuses POST with 409
+    sqlx::query(
+        "UPDATE analysis.roots SET disposition = 'SIMULATED', dispositioned_at = now(),
+                dispositioned_by = '{\"kind\": \"internal\", \"id\": \"svs\"}'
+         WHERE id = $1",
+    )
+    .bind(root)
+    .execute(stack.test_db.db().pool())
+    .await
+    .expect("freezes alert");
+    let frozen_page = stack
+        .get(&format!("/alerts/{root}"))
+        .header("cookie", cookie(&alices))
+        .send()
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("a page");
+    assert!(
+        !frozen_page.contains(&format!(r#"action="{action}""#)),
+        "{frozen_page}"
+    );
+    let frozen_post = stack
+        .post(&action, &[("type", "ipv4"), ("value", "198.51.100.27")])
+        .header("cookie", cookie(&alices))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(frozen_post.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_add_observable_from_alert_list_updates_ticked_alerts_and_reports_failures() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    let carol = user(&stack, "carol").await;
+    for actor in [&alice, &carol] {
+        grant_alert_read(&stack, actor).await;
+    }
+    grant_to(&stack, &alice, "alert", "write").await;
+    let (alices, carols) = (
+        session_of(&stack, "alice").await,
+        session_of(&stack, "carol").await,
+    );
+    let one = list_alert(&stack, "bulk obs one", "2026-05-01T10:00:00Z", None).await;
+    let two = list_alert(
+        &stack,
+        "bulk obs disp",
+        "2026-05-01T11:00:00Z",
+        Some("FALSE_POSITIVE"),
+    )
+    .await;
+    let frozen = list_alert(
+        &stack,
+        "bulk obs frozen",
+        "2026-05-01T12:00:00Z",
+        Some("SIMULATED"),
+    )
+    .await;
+
+    // Alert list shows bulk Add Observable only for alert:write
+    let reader_list = stack
+        .get("/")
+        .header("cookie", cookie(&carols))
+        .send()
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("a page");
+    assert!(
+        !reader_list.contains(r#"formaction="/alerts/observables""#),
+        "{reader_list}"
+    );
+    let writer_list = stack
+        .get("/")
+        .header("cookie", cookie(&alices))
+        .send()
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("a page");
+    assert!(inline_free(&writer_list), "{writer_list}");
+    assert!(
+        writer_list.contains(
+            r#"<button type="submit" formaction="/alerts/observables">Add Observable</button>"#
+        ),
+        "{writer_list}"
+    );
+
+    let post_bulk = |session: &str, form: Vec<(&'static str, String)>| {
+        let request = stack
+            .http
+            .post(format!("{}/alerts/observables", stack.url))
+            .header("origin", &stack.url)
+            .header("cookie", cookie(session))
+            .form(&form);
+        async move { request.send().await.expect("answered") }
+    };
+
+    // Reader gets 403
+    let forbidden = post_bulk(
+        &carols,
+        vec![
+            ("alert", one.to_string()),
+            ("type", "fqdn".to_owned()),
+            ("value", "bulk.example.com".to_owned()),
+        ],
+    )
+    .await;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    // Succeeding on all ticked alerts redirects back to next and restores correlation mode
+    let ok = post_bulk(
+        &alices,
+        vec![
+            ("alert", one.to_string()),
+            ("alert", two.to_string()),
+            ("type", "fqdn".to_owned()),
+            ("value", "bulk.example.com".to_owned()),
+            ("directive", "crawl".to_owned()),
+            ("next", "/?f=disposition:OPEN".to_owned()),
+        ],
+    )
+    .await;
+    assert_eq!(ok.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&ok), "/?f=disposition:OPEN");
+    let mode: String = sqlx::query_scalar("SELECT analysis_mode FROM analysis.roots WHERE id = $1")
+        .bind(two)
+        .fetch_one(stack.test_db.db().pool())
+        .await
+        .expect("reads mode");
+    assert_eq!(mode, "correlation");
+
+    // Partial failure (valid + missing + frozen) renders the summary page with escaped values
+    let missing = uuid::Uuid::new_v4();
+    let partial = post_bulk(
+        &alices,
+        vec![
+            ("alert", one.to_string()),
+            ("alert", missing.to_string()),
+            ("alert", frozen.to_string()),
+            ("type", "email_subject".to_owned()),
+            ("value", "Invoice <b>#1</b>".to_owned()),
+            ("next", "/".to_owned()),
+        ],
+    )
+    .await;
+    assert_eq!(partial.status(), StatusCode::OK);
+    let body = partial.text().await.expect("a page");
+    assert!(inline_free(&body), "{body}");
+    contains_all(
+        &body,
+        &[
+            "Invoice &#60;b&#62;#1&#60;/b&#62;",
+            &one.to_string(),
+            &missing.to_string(),
+            &frozen.to_string(),
+            "set only by ACE",
+        ],
+    );
+}
+
+#[test]
+fn parse_utc_time_accepts_blank_rfc3339_datetime_local_and_ace3_formats() {
+    use ace_gui::add_observable::parse_utc_time;
+    use chrono::TimeZone;
+
+    assert_eq!(parse_utc_time("").expect("blank"), None);
+    assert_eq!(parse_utc_time("   ").expect("whitespace"), None);
+    let expected = chrono::Utc
+        .with_ymd_and_hms(2026, 6, 1, 12, 30, 45)
+        .unwrap();
+    assert_eq!(
+        parse_utc_time("2026-06-01T12:30:45Z").expect("rfc3339"),
+        Some(expected)
+    );
+    assert_eq!(
+        parse_utc_time("2026-06-01T12:30:45").expect("datetime-local with seconds"),
+        Some(expected)
+    );
+    assert_eq!(
+        parse_utc_time("2026-06-01 12:30:45").expect("ace3 format"),
+        Some(expected)
+    );
+    let no_secs = chrono::Utc.with_ymd_and_hms(2026, 6, 1, 12, 30, 0).unwrap();
+    assert_eq!(
+        parse_utc_time("2026-06-01T12:30").expect("datetime-local without seconds"),
+        Some(no_secs)
+    );
+    assert_eq!(
+        parse_utc_time("2026-06-01 12:30").expect("ace3 without seconds"),
+        Some(no_secs)
+    );
+    assert!(parse_utc_time("not-a-time").is_err());
 }

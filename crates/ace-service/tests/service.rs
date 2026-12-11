@@ -1614,6 +1614,7 @@ async fn every_write_function_has_an_audit_test_in_turn() {
         prune_qa_matches_records_its_row(db).await,
         add_observable_comment_records_its_row(db).await,
         directive_tests::add_directives_records_its_row(db).await,
+        add_observable_tests::add_observable_records_its_row(db).await,
         edit_observable_comment_records_its_row(db).await,
         delete_observable_comment_records_its_row(db).await,
         update_user_records_its_row(db).await,
@@ -4373,6 +4374,23 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
             "add_directives",
             service
                 .add_directives(&actor, directed, directed_observable, &["crawl".to_owned()])
+                .await
+                .map(|_| ())
+                .expect_err("refused"),
+        ),
+        (
+            "add_observable",
+            service
+                .add_observable(
+                    &actor,
+                    directed,
+                    &ace_service::AddObservable {
+                        kind: "ipv4".to_owned(),
+                        value: "198.51.100.7".to_owned(),
+                        time: None,
+                        directives: Vec::new(),
+                    },
+                )
                 .await
                 .map(|_| ())
                 .expect_err("refused"),
@@ -14282,6 +14300,8 @@ fn graph_observable(id: i64, kind: &str, value: &str) -> AlertObservable {
         relationships: Vec::new(),
         results: Vec::new(),
         failed: Some(Vec::new()),
+        added_by: None,
+        added_at: None,
         detections: Vec::new(),
     }
 }
@@ -54589,6 +54609,634 @@ mod directive_tests {
                 source("upload_to_scanner", "submission", &by),
             ]
         );
+    }
+}
+
+mod add_observable_tests {
+    use ace_service::{AddObservable, MAX_BULK_OBSERVABLE_ALERTS};
+
+    use super::*;
+
+    struct IpStub;
+    impl Module for IpStub {
+        const NAME: &'static str = "ip_stub";
+        const INPUTS: &'static [ObservableKind] = &[ObservableKind::Ipv4];
+        type Output = StubOutput;
+        type Settings = ();
+
+        fn init(_: &()) -> Result<Self, ModuleError> {
+            Ok(IpStub)
+        }
+    }
+
+    impl Lookup for IpStub {
+        const TCP_PORTS: &'static [u16] = &[];
+
+        async fn analyze(&self, _: &TaskContext<()>) -> Result<Outcome<StubOutput>, ModuleError> {
+            Ok(Outcome::Skipped("a stub".to_owned()))
+        }
+    }
+
+    const UPLOAD_TO_SCANNER: ace_service::Directive =
+        ace_service::Directive::new("upload_to_scanner", "upload to a scanning service");
+
+    struct AnalystIpOnly;
+    impl Module for AnalystIpOnly {
+        const NAME: &'static str = "analyst_ip_only";
+        const INPUTS: &'static [ObservableKind] = &[ObservableKind::Ipv4];
+        const REQUIRED_DIRECTIVES: &'static [&'static str] = &["upload_to_scanner"];
+        type Output = StubOutput;
+        type Settings = ();
+
+        fn init(_: &()) -> Result<Self, ModuleError> {
+            Ok(AnalystIpOnly)
+        }
+
+        fn takes(_: &()) -> ace_sdk::takes::Takes {
+            ace_sdk::takes::Takes::everything().and(
+                ace_sdk::takes::Condition::directive_from(
+                    "upload_to_scanner",
+                    &[ace_sdk::directives::DirectiveSource::Analyst],
+                ),
+                "only when an analyst asked",
+            )
+        }
+    }
+
+    impl Lookup for AnalystIpOnly {
+        const TCP_PORTS: &'static [u16] = &[];
+
+        async fn analyze(&self, _: &TaskContext<()>) -> Result<Outcome<StubOutput>, ModuleError> {
+            Ok(Outcome::Skipped("a stub".to_owned()))
+        }
+    }
+
+    struct FqdnStub;
+    impl Module for FqdnStub {
+        const NAME: &'static str = "fqdn_stub";
+        const INPUTS: &'static [ObservableKind] = &[ObservableKind::Fqdn];
+        type Output = StubOutput;
+        type Settings = ();
+
+        fn init(_: &()) -> Result<Self, ModuleError> {
+            Ok(FqdnStub)
+        }
+    }
+
+    impl Lookup for FqdnStub {
+        const TCP_PORTS: &'static [u16] = &[];
+
+        async fn analyze(&self, _: &TaskContext<()>) -> Result<Outcome<StubOutput>, ModuleError> {
+            Ok(Outcome::Skipped("a stub".to_owned()))
+        }
+    }
+
+    fn obs_orchestrator() -> Orchestrator {
+        let catalog = Catalog::new(vec![
+            Manifest::lookup::<IpStub>(),
+            Manifest::lookup::<AnalystIpOnly>(),
+            Manifest::lookup::<FqdnStub>(),
+            Manifest::lookup::<DispositionedStub>(),
+        ]);
+        Orchestrator::new(
+            catalog,
+            Modes::ace3()
+                .with_module_in_mode("correlation", IpStub::NAME)
+                .with_module_in_mode("correlation", AnalystIpOnly::NAME)
+                .with_module_in_mode("correlation", FqdnStub::NAME),
+        )
+    }
+
+    fn obs_service(db: &Db) -> Service {
+        Service::new(db.clone(), obs_orchestrator())
+            .with_actions(test_actions())
+            .with_directives(
+                ace_sdk::directives::directive_list(&[UPLOAD_TO_SCANNER]).expect("a valid list"),
+            )
+    }
+
+    async fn seeded_alert(db: &Db, orchestrator: &Orchestrator) -> (Uuid, i64) {
+        let root = NewRoot::new("correlation");
+        let mut tx = db.begin().await.expect("begins");
+        tree::create_root(&mut tx, &root).await.expect("creates");
+        let id = tree::upsert_observable(
+            &mut tx,
+            root.id,
+            &NewObservable::new(ObservableKind::Fqdn, "initial.example.com"),
+        )
+        .await
+        .expect("adds")
+        .id;
+        orchestrator.start(&mut tx, root.id).await.expect("starts");
+        tx.commit().await.expect("commits");
+        sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+            .bind(root.id)
+            .execute(db.pool())
+            .await
+            .expect("makes it an alert");
+        (root.id, id.0)
+    }
+
+    async fn task_state(db: &Db, root: Uuid, observable: i64, module: &str) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT state::text FROM queue.tasks
+             WHERE root_id = $1 AND observable_id = $2 AND module = $3",
+        )
+        .bind(root)
+        .bind(observable)
+        .bind(module)
+        .fetch_optional(db.pool())
+        .await
+        .expect("reads")
+    }
+
+    async fn mode_of(db: &Db, root: Uuid) -> String {
+        sqlx::query_scalar("SELECT analysis_mode FROM analysis.roots WHERE id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads")
+    }
+
+    #[tokio::test]
+    async fn adding_a_new_observable_queues_eligible_modules_and_records_analyst_source() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let actor = admin(db).await;
+        let svc = obs_service(db);
+        let (root, initial) = seeded_alert(db, &obs_orchestrator()).await;
+        let seen_at = chrono::DateTime::parse_from_rfc3339("2026-05-01T12:34:56Z")
+            .expect("time")
+            .with_timezone(&chrono::Utc);
+
+        let added = svc
+            .add_observable(
+                &actor,
+                root,
+                &AddObservable {
+                    kind: "ipv4".to_owned(),
+                    value: "198.51.100.42".to_owned(),
+                    time: Some(seen_at),
+                    directives: vec![
+                        "upload_to_scanner".to_owned(),
+                        "crawl".to_owned(),
+                        "upload_to_scanner".to_owned(),
+                    ],
+                },
+            )
+            .await
+            .expect("adds observable");
+
+        assert!(added.created);
+        assert_eq!(added.kind, "ipv4");
+        assert_eq!(added.value, "198.51.100.42");
+        assert_eq!(added.time, Some(seen_at));
+        assert_eq!(added.added_directives, ["upload_to_scanner", "crawl"]);
+        assert_eq!(added.directives, ["upload_to_scanner", "crawl"]);
+        assert_eq!(added.queued, 2, "ip_stub and analyst_ip_only");
+
+        assert_eq!(
+            task_state(db, root, added.id, IpStub::NAME)
+                .await
+                .as_deref(),
+            Some("queued")
+        );
+        assert_eq!(
+            task_state(db, root, added.id, AnalystIpOnly::NAME)
+                .await
+                .as_deref(),
+            Some("queued")
+        );
+
+        let tree = svc.alert_tree(&actor, root).await.expect("reads tree");
+        assert_eq!(tree.top, [initial, added.id]);
+        let initial_obs = tree
+            .observables
+            .iter()
+            .find(|o| o.id == initial)
+            .expect("initial");
+        assert_eq!(initial_obs.added_by, None);
+        assert_eq!(initial_obs.added_at, None);
+        let added_obs = tree
+            .observables
+            .iter()
+            .find(|o| o.id == added.id)
+            .expect("added");
+        assert_eq!(
+            added_obs.added_by.as_ref().and_then(|a| a.name.as_deref()),
+            Some("alice")
+        );
+        assert!(added_obs.added_at.is_some());
+
+        let sources: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT directive, source, added_by FROM analysis.directive_sources
+             WHERE root_id = $1 AND observable_id = $2 ORDER BY directive",
+        )
+        .bind(root)
+        .bind(added.id)
+        .fetch_all(db.pool())
+        .await
+        .expect("reads sources");
+        assert_eq!(
+            sources,
+            [
+                ("crawl".to_owned(), "analyst".to_owned(), actor.to_string()),
+                (
+                    "upload_to_scanner".to_owned(),
+                    "analyst".to_owned(),
+                    actor.to_string()
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn adding_an_observable_to_a_dispositioned_alert_returns_it_to_correlation_mode() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let actor = admin(db).await;
+        let svc = obs_service(db);
+        let (root, initial) = seeded_alert(db, &obs_orchestrator()).await;
+
+        svc.disposition(&actor, root, "FALSE_POSITIVE", None, None)
+            .await
+            .expect("dispositions");
+        assert_eq!(mode_of(db, root).await, "dispositioned");
+        assert_eq!(
+            task_state(db, root, initial, FqdnStub::NAME)
+                .await
+                .as_deref(),
+            Some("cancelled")
+        );
+
+        let added = svc
+            .add_observable(
+                &actor,
+                root,
+                &AddObservable {
+                    kind: "ipv4".to_owned(),
+                    value: "203.0.113.9".to_owned(),
+                    time: None,
+                    directives: Vec::new(),
+                },
+            )
+            .await
+            .expect("adds observable");
+
+        assert!(added.created);
+        assert_eq!(added.queued, 2, "new ip_stub and requeued fqdn_stub");
+        assert_eq!(mode_of(db, root).await, "correlation");
+        assert_eq!(
+            task_state(db, root, added.id, IpStub::NAME)
+                .await
+                .as_deref(),
+            Some("queued")
+        );
+        assert_eq!(
+            task_state(db, root, initial, FqdnStub::NAME)
+                .await
+                .as_deref(),
+            Some("queued")
+        );
+        let disposition: Option<String> =
+            sqlx::query_scalar("SELECT disposition FROM analysis.roots WHERE id = $1")
+                .bind(root)
+                .fetch_one(db.pool())
+                .await
+                .expect("reads");
+        assert_eq!(disposition.as_deref(), Some("FALSE_POSITIVE"));
+    }
+
+    #[tokio::test]
+    async fn adding_an_existing_observable_merges_without_mislabelling_source() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let actor = admin(db).await;
+        let svc = obs_service(db);
+        let (root, initial) = seeded_alert(db, &obs_orchestrator()).await;
+        let seen_at = chrono::DateTime::parse_from_rfc3339("2026-05-02T00:00:00Z")
+            .expect("time")
+            .with_timezone(&chrono::Utc);
+
+        let merged = svc
+            .add_observable(
+                &actor,
+                root,
+                &AddObservable {
+                    kind: "fqdn".to_owned(),
+                    value: "initial.example.com".to_owned(),
+                    time: Some(seen_at),
+                    directives: vec!["crawl".to_owned()],
+                },
+            )
+            .await
+            .expect("merges");
+
+        assert!(!merged.created);
+        assert_eq!(merged.id, initial);
+        assert_eq!(merged.time, Some(seen_at));
+        assert_eq!(merged.added_directives, ["crawl"]);
+        assert_eq!(merged.directives, ["crawl"]);
+
+        let tree = svc.alert_tree(&actor, root).await.expect("reads tree");
+        let obs = tree
+            .observables
+            .iter()
+            .find(|o| o.id == initial)
+            .expect("initial");
+        assert_eq!(
+            obs.added_by, None,
+            "an existing submission observable must not be mislabeled as analyst-added"
+        );
+        let row = last_audit(db).await;
+        assert_eq!(row.action, "add_observable");
+        assert!(row.before.is_some());
+        assert_eq!(row.details["created"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn refused_add_observable_changes_nothing() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let actor = admin(db).await;
+        let svc = obs_service(db);
+        let (root, _) = seeded_alert(db, &obs_orchestrator()).await;
+
+        let reader = UserId(Uuid::from_u128(0xD1));
+        exists(db, &Holder::User(reader)).await;
+        for (major, minor) in [("alert", "read"), ("observable", "write")] {
+            grant(db, &Holder::User(reader), major, minor, Effect::Allow).await;
+        }
+        let before_audit = audit_rows(db).await.len();
+
+        // Permission check runs before input validation so an unauthorized actor learns nothing.
+        assert!(matches!(
+            svc.add_observable(
+                &user(reader),
+                root,
+                &AddObservable {
+                    kind: "not_a_type".to_owned(),
+                    value: "".to_owned(),
+                    time: None,
+                    directives: Vec::new(),
+                },
+            )
+            .await,
+            Err(ServiceError::PermissionDenied { ref permission, .. })
+                if permission.to_string() == "alert:write"
+        ));
+
+        for bad in [
+            AddObservable {
+                kind: "not_a_type".to_owned(),
+                value: "1.2.3.4".to_owned(),
+                time: None,
+                directives: Vec::new(),
+            },
+            AddObservable {
+                kind: "ipv4".to_owned(),
+                value: "not-an-ip".to_owned(),
+                time: None,
+                directives: Vec::new(),
+            },
+            AddObservable {
+                kind: "fqdn".to_owned(),
+                value: "bad\0host.example".to_owned(),
+                time: None,
+                directives: Vec::new(),
+            },
+            AddObservable {
+                kind: "ipv4".to_owned(),
+                value: "198.51.100.1".to_owned(),
+                time: None,
+                directives: vec!["not_a_directive".to_owned()],
+            },
+        ] {
+            assert!(
+                matches!(
+                    svc.add_observable(&actor, root, &bad).await,
+                    Err(ServiceError::InvalidRequest(_))
+                ),
+                "{bad:?}"
+            );
+        }
+
+        let valid = AddObservable {
+            kind: "ipv4".to_owned(),
+            value: "198.51.100.1".to_owned(),
+            time: None,
+            directives: Vec::new(),
+        };
+        assert!(matches!(
+            svc.add_observable(&actor, Uuid::new_v4(), &valid).await,
+            Err(ServiceError::NotFound(_))
+        ));
+
+        let (not_alert, _) = seeded_alert(db, &obs_orchestrator()).await;
+        sqlx::query("UPDATE analysis.roots SET alerted_at = NULL WHERE id = $1")
+            .bind(not_alert)
+            .execute(db.pool())
+            .await
+            .expect("unmakes alert");
+        assert!(matches!(
+            svc.add_observable(&actor, not_alert, &valid).await,
+            Err(ServiceError::NotFound(_))
+        ));
+
+        sqlx::query(
+            "UPDATE analysis.roots SET disposition = 'SIMULATED', dispositioned_at = now(),
+                    dispositioned_by = '{\"kind\": \"internal\", \"id\": \"svs\"}'
+             WHERE id = $1",
+        )
+        .bind(root)
+        .execute(db.pool())
+        .await
+        .expect("freezes alert");
+        assert!(matches!(
+            svc.add_observable(&actor, root, &valid).await,
+            Err(ServiceError::Conflict(ref why)) if why.contains("set only by ACE")
+        ));
+
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM analysis.observables WHERE root_id = $1")
+                .bind(root)
+                .fetch_one(db.pool())
+                .await
+                .expect("counts");
+        assert_eq!(count, 1);
+        assert_eq!(audit_rows(db).await.len(), before_audit);
+    }
+
+    #[tokio::test]
+    async fn bulk_add_observable_adds_across_alerts_and_reports_per_alert_failures() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let actor = admin(db).await;
+        let svc = obs_service(db);
+        let (open_alert, _) = seeded_alert(db, &obs_orchestrator()).await;
+        let (disp_alert, _) = seeded_alert(db, &obs_orchestrator()).await;
+        let (frozen_alert, _) = seeded_alert(db, &obs_orchestrator()).await;
+        let missing_alert = Uuid::new_v4();
+
+        svc.disposition(&actor, disp_alert, "FALSE_POSITIVE", None, None)
+            .await
+            .expect("dispositions");
+        sqlx::query(
+            "UPDATE analysis.roots SET disposition = 'SIMULATED', dispositioned_at = now(),
+                    dispositioned_by = '{\"kind\": \"internal\", \"id\": \"svs\"}'
+             WHERE id = $1",
+        )
+        .bind(frozen_alert)
+        .execute(db.pool())
+        .await
+        .expect("freezes");
+
+        let reader = UserId(Uuid::from_u128(0xD2));
+        exists(db, &Holder::User(reader)).await;
+        grant(db, &Holder::User(reader), "alert", "read", Effect::Allow).await;
+        assert!(matches!(
+            svc.bulk_add_observable(
+                &user(reader),
+                &[],
+                &AddObservable {
+                    kind: "bad".to_owned(),
+                    value: "".to_owned(),
+                    time: None,
+                    directives: Vec::new(),
+                },
+            )
+            .await,
+            Err(ServiceError::PermissionDenied { ref permission, .. })
+                if permission.to_string() == "alert:write"
+        ));
+
+        let valid = AddObservable {
+            kind: "ipv4".to_owned(),
+            value: "198.51.100.77".to_owned(),
+            time: None,
+            directives: vec!["crawl".to_owned()],
+        };
+        assert!(matches!(
+            svc.bulk_add_observable(&actor, &[], &valid).await,
+            Err(ServiceError::InvalidRequest(_))
+        ));
+        let too_many: Vec<Uuid> = (0..=MAX_BULK_OBSERVABLE_ALERTS)
+            .map(|_| Uuid::new_v4())
+            .collect();
+        assert!(matches!(
+            svc.bulk_add_observable(&actor, &too_many, &valid).await,
+            Err(ServiceError::InvalidRequest(_))
+        ));
+        assert!(matches!(
+            svc.bulk_add_observable(
+                &actor,
+                &[open_alert],
+                &AddObservable {
+                    kind: "ipv4".to_owned(),
+                    value: "invalid".to_owned(),
+                    time: None,
+                    directives: Vec::new(),
+                },
+            )
+            .await,
+            Err(ServiceError::InvalidRequest(_))
+        ));
+
+        let result = svc
+            .bulk_add_observable(
+                &actor,
+                &[
+                    open_alert,
+                    disp_alert,
+                    open_alert,
+                    missing_alert,
+                    frozen_alert,
+                ],
+                &valid,
+            )
+            .await
+            .expect("bulk adds");
+
+        assert_eq!(result.added.len(), 2);
+        assert_eq!(result.added[0].alert, open_alert);
+        assert_eq!(result.added[1].alert, disp_alert);
+        assert_eq!(mode_of(db, disp_alert).await, "correlation");
+        assert_eq!(result.failed.len(), 2);
+        assert_eq!(result.failed[0].alert, missing_alert);
+        assert_eq!(result.failed[1].alert, frozen_alert);
+        assert!(result.failed[1].reason.contains("set only by ACE"));
+    }
+
+    #[tokio::test]
+    async fn adding_an_email_delivery_observable_normalizes_and_refreshes_coverage() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let actor = admin(db).await;
+        let svc = obs_service(db);
+        let (root, _) = seeded_alert(db, &obs_orchestrator()).await;
+
+        let added = svc
+            .add_observable(
+                &actor,
+                root,
+                &AddObservable {
+                    kind: "email_delivery".to_owned(),
+                    value: "msg@example.com|Victim@Example.COM".to_owned(),
+                    time: None,
+                    directives: Vec::new(),
+                },
+            )
+            .await
+            .expect("adds email_delivery");
+
+        assert!(added.created);
+        assert_eq!(added.kind, "email_delivery");
+        assert_eq!(added.value, "<msg@example.com>|victim@example.com");
+    }
+
+    pub(super) async fn add_observable_records_its_row(db: &Db) -> String {
+        let actor = admin(db).await;
+        let (root, _) = seeded_alert(db, &orchestrator()).await;
+        let added = service(db)
+            .add_observable(
+                &actor,
+                root,
+                &AddObservable {
+                    kind: "ipv4".to_owned(),
+                    value: "198.51.100.5".to_owned(),
+                    time: None,
+                    directives: vec!["crawl".to_owned()],
+                },
+            )
+            .await
+            .expect("adds");
+        assert!(added.created);
+        let row = last_audit(db).await;
+        assert_eq!(
+            row,
+            AuditRow {
+                actor: boss_json(),
+                action: "add_observable".to_owned(),
+                target: ("observable".to_owned(), format!("{root}/{}", added.id)),
+                before: None,
+                after: Some(json!({
+                    "type": "ipv4",
+                    "value": "198.51.100.5",
+                    "time": null,
+                    "directives": ["crawl"],
+                    "analysis_mode": "correlation",
+                })),
+                details: json!({
+                    "type": "ipv4",
+                    "value": "198.51.100.5",
+                    "created": true,
+                    "requested_directives": ["crawl"],
+                    "added_directives": ["crawl"],
+                    "queued": 1,
+                }),
+            }
+        );
+        row.action
     }
 }
 

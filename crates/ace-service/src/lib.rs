@@ -119,6 +119,7 @@
 //!   (5.12), which its pool makes; its start and cancel are here.
 
 mod actor;
+mod add_observable;
 pub mod ai;
 mod alert_automation;
 mod alert_automation_report;
@@ -215,6 +216,10 @@ pub use ace_sdk::actions::{ActionKind, RemediationAction};
 pub use ace_sdk::directives::{Directive, DirectiveList};
 pub use ace_sdk::lists::MatchKind;
 pub use actor::{Actor, ApiKeyId, Component, InvalidComponent, UserId};
+pub use add_observable::{
+    AddObservable, BulkObservableEntry, BulkObservableFailure, BulkObservablesAdded,
+    MAX_BULK_OBSERVABLE_ALERTS, ObservableAdded,
+};
 pub use alert_automation::{
     ActionRecord, ActionStatus, AlertAutomation, AutomationSweep, Confirmation, Detail, Evidence,
     Rule as AutomationRule, RunStatus,

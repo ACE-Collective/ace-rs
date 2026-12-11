@@ -289,9 +289,11 @@ pub async fn upsert_observable_at(
 }
 
 /// [`upsert_observable_at`] without acquiring the delivery-value lock or refreshing coverage.
-/// Callers (`submit::create`) acquire `lock_delivery_values_shared_in` before locking the root
-/// and call `refresh_roots_in` once after inserting the batch.
-pub(crate) async fn upsert_observable_unrefreshed(
+/// Callers (`submit::create`, `ace_service`'s `add_observable`) must acquire
+/// `remediation_coverage::lock_delivery_values_shared_in` before locking `analysis.roots` when
+/// inserting an `email_delivery` observable, and call `remediation_coverage::refresh_roots_in`
+/// once after inserting.
+pub async fn upsert_observable_unrefreshed(
     tx: &mut Tx<'_>,
     root: Uuid,
     observable: &NewObservable,
