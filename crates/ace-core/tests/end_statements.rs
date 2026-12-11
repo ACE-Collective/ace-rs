@@ -194,18 +194,25 @@ async fn a_landing_that_adds_nothing_sends_only_what_changes_or_decides_somethin
 
     let logs = ace_testkit::LogCapture::this_thread();
     let mut tx = db.begin().await.expect("begins");
-    orchestrator
-        .land_ending(
+    let envelope = result(json!({
+        "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+    }));
+    let prepared = orchestrator
+        .prepare_landing(
             &mut tx,
-            &rdap,
             &tasks[0],
-            &result(json!({
-                "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
-            })),
+            &envelope,
             &std::collections::BTreeMap::new(),
             false,
             Ending::DoneNotKept,
         )
+        .await
+        .expect("prepares");
+    let mut locked = queue::lock_task_end(&mut tx, tasks[0].root, tasks[0].id)
+        .await
+        .expect("locks");
+    orchestrator
+        .land_ending(&mut locked, &rdap, &tasks[0], &envelope, prepared)
         .await
         .expect("lands");
     tx.commit().await.expect("commits");
@@ -761,18 +768,25 @@ async fn an_incomplete_landing_marks_its_task_in_the_ends_statement() {
 
     let logs = ace_testkit::LogCapture::this_thread();
     let mut tx = db.begin().await.expect("begins");
-    orchestrator
-        .land_ending(
+    let envelope = result(json!({
+        "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+    }));
+    let prepared = orchestrator
+        .prepare_landing(
             &mut tx,
-            &rdap,
             &tasks[0],
-            &result(json!({
-                "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
-            })),
+            &envelope,
             &std::collections::BTreeMap::new(),
             false,
             Ending::Incomplete,
         )
+        .await
+        .expect("prepares");
+    let mut locked = queue::lock_task_end(&mut tx, tasks[0].root, tasks[0].id)
+        .await
+        .expect("locks");
+    orchestrator
+        .land_ending(&mut locked, &rdap, &tasks[0], &envelope, prepared)
         .await
         .expect("lands");
     tx.commit().await.expect("commits");
@@ -820,20 +834,28 @@ async fn a_lost_lease_stores_no_result() {
         .expect("takes the lease");
 
     let mut tx = db.begin().await.expect("begins");
-    let lost = orchestrator
-        .land_ending(
+    let envelope = result(json!({
+        "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+        "observables": [{"type": "fqdn", "value": "c.example.com"}],
+    }));
+    let prepared = orchestrator
+        .prepare_landing(
             &mut tx,
-            &rdap,
             &tasks[0],
-            &result(json!({
-                "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
-                "observables": [{"type": "fqdn", "value": "c.example.com"}],
-            })),
+            &envelope,
             &std::collections::BTreeMap::new(),
             false,
             Ending::Incomplete,
         )
+        .await
+        .expect("prepares");
+    let mut locked = queue::lock_task_end(&mut tx, tasks[0].root, tasks[0].id)
+        .await
+        .expect("locks");
+    let lost = orchestrator
+        .land_ending(&mut locked, &rdap, &tasks[0], &envelope, prepared)
         .await;
+    drop(locked);
     assert!(
         matches!(
             lost,
@@ -939,12 +961,15 @@ async fn the_ends_statement_writes_what_the_end_and_the_result_apart_write() {
         }));
 
         let mut tx = running_again(db, &rdap, apart).await;
+        let mut locked = queue::lock_task_end(&mut tx, root, apart.id)
+            .await
+            .expect("locks");
         let finished = rdap
-            .finish_ended(&mut tx, apart.id, queue::TaskState::Done, None)
+            .finish_ended(&mut locked, apart.id, queue::TaskState::Done, None)
             .await
             .expect("ends");
         tree::store_result(
-            &mut tx,
+            locked.tx(),
             root,
             finished.observable,
             &finished.module,
@@ -953,24 +978,18 @@ async fn the_ends_statement_writes_what_the_end_and_the_result_apart_write() {
         )
         .await
         .expect("stores");
+        drop(locked);
         let ended_apart = ended_rows(tx, apart).await;
 
         let mut tx = running_again(db, &rdap, together).await;
-        let pass: i32 =
-            sqlx::query_scalar("SELECT pass FROM analysis.roots WHERE id = $1 FOR UPDATE")
-                .bind(root)
-                .fetch_one(tx.conn())
-                .await
-                .expect("locks the root");
-        let locked = queue::LockedRoot {
-            root,
-            pass: Some(pass),
-            scanning: false,
-        };
+        let mut locked = queue::lock_task_end(&mut tx, root, together.id)
+            .await
+            .expect("locks the root");
         let columns = tree::ResultColumns::of(&envelope, None).expect("encodes");
-        rdap.finish_storing(&mut tx, together.id, &locked, false, &columns)
+        rdap.finish_storing(&mut locked, together.id, false, &columns)
             .await
             .expect("ends and stores");
+        drop(locked);
         let ended_together = ended_rows(tx, together).await;
 
         assert_eq!(ended_apart, ended_together, "run {run}");
@@ -1359,19 +1378,26 @@ async fn a_kept_results_reads_go_before_the_lock_and_its_writes_under_it() {
 
     let logs = ace_testkit::LogCapture::this_thread();
     let mut tx = db.begin().await.expect("begins");
-    orchestrator
-        .land_ending(
+    let envelope = result(json!({
+        "analysis_type": "qr_code_analysis", "schema_version": 1,
+        "details": {"extracted_text": "kept", "inverted": false},
+    }));
+    let prepared = orchestrator
+        .prepare_landing(
             &mut tx,
-            &pool,
             &task,
-            &result(json!({
-                "analysis_type": "qr_code_analysis", "schema_version": 1,
-                "details": {"extracted_text": "kept", "inverted": false},
-            })),
+            &envelope,
             &std::collections::BTreeMap::from([("library:stub".to_owned(), "1.0".to_owned())]),
             false,
             Ending::Done,
         )
+        .await
+        .expect("prepares");
+    let mut locked = queue::lock_task_end(&mut tx, task.root, task.id)
+        .await
+        .expect("locks");
+    orchestrator
+        .land_ending(&mut locked, &pool, &task, &envelope, prepared)
         .await
         .expect("lands");
     tx.commit().await.expect("commits");
@@ -1582,10 +1608,11 @@ async fn completed_root(db: &Db) -> (Uuid, Vec<ObservableId>) {
     )
     .await;
     let mut tx = db.begin().await.expect("begins");
-    queue::begin_pass(&mut tx, root)
+    let mut locked = queue::lock_root(&mut tx, root).await.expect("locks");
+    queue::begin_pass(locked.tx(), root)
         .await
         .expect("begins the pass");
-    queue::check_completion(&mut tx, root)
+    queue::check_completion(&mut locked)
         .await
         .expect("completes it");
     tx.commit().await.expect("commits");
@@ -1660,13 +1687,14 @@ async fn a_task_queued_after_its_pass_completed_in_the_same_transaction_begins_t
         .execute(tx.conn())
         .await
         .expect("cancels");
+    let mut locked = queue::lock_root(&mut tx, root).await.expect("locks");
     assert_eq!(
-        queue::check_completion(&mut tx, root)
+        queue::check_completion(&mut locked)
             .await
             .expect("completes"),
         Some(2)
     );
-    queue::enqueue(&mut tx, root, ids[1], "rdap_analyzer")
+    queue::enqueue(locked.tx(), root, ids[1], "rdap_analyzer")
         .await
         .expect("queues");
     tx.commit().await.expect("commits");
@@ -1733,10 +1761,9 @@ async fn with_nothing_active_the_wake_would_change_nothing() {
         .expect("wakes")
         .rows_affected();
     assert_eq!(woken, 0);
+    let mut locked = queue::lock_root(&mut tx, root).await.expect("locks");
     assert_eq!(
-        queue::check_completion(&mut tx, root)
-            .await
-            .expect("checks"),
+        queue::check_completion(&mut locked).await.expect("checks"),
         Some(2)
     );
     tx.commit().await.expect("commits");
@@ -2259,4 +2286,363 @@ async fn root_locks_do_not_conflict_with_child_foreign_keys_and_still_serialize(
     );
     judge_tx.commit().await.expect("commits judge tx");
     ks_hold.rollback().await.expect("releases key-share hold");
+}
+
+/// Issue #58: a `LockedRoot` guard taken for root A is rejected by every task-end and write
+/// function when called for a task belonging to root B, leaving root B's task and rows untouched.
+#[tokio::test(flavor = "current_thread")]
+async fn a_mismatched_locked_root_guard_is_rejected_without_writing() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let orchestrator = orchestrator();
+    let (root_a, tasks_a) = started(&test_db, &orchestrator).await;
+    let (root_b, tasks_b) = started(&test_db, &orchestrator).await;
+    let rdap = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let task_a = &tasks_a[0];
+    let task_b = &tasks_b[0];
+    let envelope = result(json!({
+        "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+    }));
+    let columns = tree::ResultColumns::of(&envelope, None).expect("columns");
+
+    // 1. writes::apply rejects a guard for root A when given a task of root B.
+    let cache = tempfile::tempdir().expect("cache dir");
+    let store = ace_store::Store::new(
+        &ace_store::BucketConfig::from_env().expect("bucket config"),
+        ace_store::NodeCache::new(cache.path(), 1 << 20).expect("cache"),
+    )
+    .await;
+    let bucket = ace_core::bucket::Bucket::new(
+        db.clone(),
+        store,
+        ace_core::bucket::BucketSettings::default(),
+    );
+    let catalog = ace_core::actions::ActionCatalog::new(&[]).expect("empty catalog");
+    let stores = ace_core::writes::Stores {
+        archive: None,
+        bucket: &bucket,
+        actions: &catalog,
+    };
+    let mut tx = db.begin().await.expect("begins");
+    let mut locked_a = queue::lock_root(&mut tx, root_a).await.expect("locks a");
+    let err = ace_core::writes::apply(&mut locked_a, stores, task_b, &[])
+        .await
+        .expect_err("writes::apply must reject mismatched root guard");
+    assert!(
+        err.to_string().contains(&root_a.to_string())
+            && err.to_string().contains(&root_b.to_string()),
+        "{err:#}"
+    );
+    drop(locked_a);
+    tx.rollback().await.expect("rolls back");
+
+    // 2. land_ending rejects a guard for root A when landing task B.
+    let mut tx = db.begin().await.expect("begins");
+    let prepared_b = orchestrator
+        .prepare_landing(
+            &mut tx,
+            task_b,
+            &envelope,
+            &std::collections::BTreeMap::new(),
+            false,
+            Ending::DoneNotKept,
+        )
+        .await
+        .expect("prepares b");
+    let mut locked_a = queue::lock_task_end(&mut tx, root_a, task_a.id)
+        .await
+        .expect("locks a");
+    let err = orchestrator
+        .land_ending(&mut locked_a, &rdap, task_b, &envelope, prepared_b)
+        .await
+        .expect_err("land_ending must reject mismatched root guard");
+    assert!(
+        err.to_string().contains(&root_a.to_string())
+            && err.to_string().contains(&root_b.to_string()),
+        "{err:#}"
+    );
+    drop(locked_a);
+    tx.rollback().await.expect("rolls back");
+
+    // 3. land_ending rejects a PreparedLanding prepared for task A when landing task B.
+    let mut tx = db.begin().await.expect("begins");
+    let prepared_a = orchestrator
+        .prepare_landing(
+            &mut tx,
+            task_a,
+            &envelope,
+            &std::collections::BTreeMap::new(),
+            false,
+            Ending::DoneNotKept,
+        )
+        .await
+        .expect("prepares a");
+    let mut locked_b = queue::lock_task_end(&mut tx, root_b, task_b.id)
+        .await
+        .expect("locks b");
+    let err = orchestrator
+        .land_ending(&mut locked_b, &rdap, task_b, &envelope, prepared_a)
+        .await
+        .expect_err("land_ending must reject mismatched PreparedLanding");
+    assert!(
+        err.to_string().contains(&task_a.id.to_string())
+            && err.to_string().contains(&task_b.id.to_string()),
+        "{err:#}"
+    );
+    drop(locked_b);
+    tx.rollback().await.expect("rolls back");
+
+    // 4. Worker::delay_in, finish_ended, and finish_storing reject a guard for root A on task B.
+    let mut tx = db.begin().await.expect("begins");
+    let mut locked_a = queue::lock_task_end(&mut tx, root_a, task_a.id)
+        .await
+        .expect("locks a");
+    assert!(matches!(
+        rdap.delay_in(&mut locked_a, task_b.id, Duration::from_secs(10), &json!({}))
+            .await,
+        Err(queue::QueueError::LeaseLost(id)) if id == task_b.id
+    ));
+    assert!(matches!(
+        rdap.finish_ended(&mut locked_a, task_b.id, queue::TaskState::Done, None)
+            .await,
+        Err(queue::QueueError::LeaseLost(id)) if id == task_b.id
+    ));
+    assert!(matches!(
+        rdap.finish_storing(&mut locked_a, task_b.id, false, &columns)
+            .await,
+        Err(queue::QueueError::LeaseLost(id)) if id == task_b.id
+    ));
+    let finished_b = queue::Finished {
+        root: root_b,
+        module: task_b.module.clone(),
+        observable: task_b.observable.id,
+    };
+    let err = rdap
+        .ended_without_result(&mut locked_a, &finished_b)
+        .await
+        .expect_err("ended_without_result must reject mismatched root guard");
+    assert!(
+        err.to_string().contains(&root_a.to_string())
+            && err.to_string().contains(&root_b.to_string()),
+        "{err:#}"
+    );
+    drop(locked_a);
+    tx.rollback().await.expect("rolls back");
+
+    // 5. scans::queue rejects a guard for root A when given a task of root B without inserting.
+    let mut tx = db.begin().await.expect("begins");
+    let mut locked_a = queue::lock_root(&mut tx, root_a).await.expect("locks a");
+    let err = ace_core::scans::queue(
+        &mut locked_a,
+        task_b.id,
+        &ace_sdk::scanners::ScanRequest::new("test-scanner", Duration::from_secs(60)),
+    )
+    .await
+    .expect_err("scans::queue must reject mismatched root guard");
+    assert!(
+        err.to_string().contains(&root_a.to_string())
+            && err.to_string().contains(&task_b.id.to_string()),
+        "{err:#}"
+    );
+    drop(locked_a);
+    tx.commit().await.expect("commits");
+
+    // Task B is still running, has no result stored, and no scan was queued.
+    let (state, results, scans): (String, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT state::text FROM queue.tasks WHERE id = $2),
+                (SELECT count(*) FROM analysis.results WHERE root_id = $1),
+                (SELECT count(*) FROM queue.scans)",
+    )
+    .bind(root_b)
+    .bind(task_b.id.0)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads");
+    assert_eq!((state.as_str(), results, scans), ("running", 0, 0));
+
+    // 6. scans::cancel_for_task with a guard for root A leaves task B's queued scan untouched.
+    let mut tx = db.begin().await.expect("begins");
+    let mut locked_b = queue::lock_root(&mut tx, root_b).await.expect("locks b");
+    let scan_id = ace_core::scans::queue(
+        &mut locked_b,
+        task_b.id,
+        &ace_sdk::scanners::ScanRequest::new("test-scanner", Duration::from_secs(60)),
+    )
+    .await
+    .expect("queues scan for task b");
+    drop(locked_b);
+    tx.commit().await.expect("commits");
+
+    let mut tx = db.begin().await.expect("begins");
+    let mut locked_a = queue::lock_root(&mut tx, root_a).await.expect("locks a");
+    ace_core::scans::cancel_for_task(&mut locked_a, task_b.id)
+        .await
+        .expect("cancel_for_task runs without error");
+    drop(locked_a);
+    tx.commit().await.expect("commits");
+
+    let (scan_state, cancel_requested): (String, bool) =
+        sqlx::query_as("SELECT state::text, cancel_requested FROM queue.scans WHERE id = $1")
+            .bind(scan_id)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads scan");
+    assert_eq!((scan_state.as_str(), cancel_requested), ("queued", false));
+}
+
+/// Issue #58: ending a task under a plain `queue::lock_root` (which did not pre-check `scanning`)
+/// still cancels any queued scan belonging to that task.
+#[tokio::test(flavor = "current_thread")]
+async fn finish_ended_with_plain_lock_root_still_cancels_active_scans() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let orchestrator = orchestrator();
+    let (root, tasks) = started(&test_db, &orchestrator).await;
+    let rdap = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let task = &tasks[0];
+
+    let mut tx = db.begin().await.expect("begins");
+    let mut locked = queue::lock_root(&mut tx, root).await.expect("locks");
+    let scan_id = ace_core::scans::queue(
+        &mut locked,
+        task.id,
+        &ace_sdk::scanners::ScanRequest::new("test-scanner", Duration::from_secs(60)),
+    )
+    .await
+    .expect("queues scan");
+    tx.commit().await.expect("commits");
+
+    let mut tx = db.begin().await.expect("begins");
+    let mut locked = queue::lock_root(&mut tx, root).await.expect("locks");
+    rdap.finish_ended(&mut locked, task.id, queue::TaskState::Done, None)
+        .await
+        .expect("ends task");
+    tx.commit().await.expect("commits");
+
+    let state: String = sqlx::query_scalar("SELECT state::text FROM queue.scans WHERE id = $1")
+        .bind(scan_id)
+        .fetch_one(db.pool())
+        .await
+        .expect("reads scan state");
+    assert_eq!(state, "cancelled");
+}
+
+/// Issue #58: a landing carrying an action write locks `analysis.roots` once (`FOR NO KEY UPDATE`)
+/// before `writes::apply` takes the action target lock, and reuses that same guard in
+/// `land_ending` instead of locking the root a second time.
+#[tokio::test(flavor = "current_thread")]
+async fn a_landing_with_action_writes_locks_the_root_once_before_applying_writes() {
+    static TEST_COLLECTOR: ace_sdk::actions::ActionSpec = ace_sdk::actions::ActionSpec::new(
+        ace_sdk::actions::ActionKind::FileCollection,
+        "test_edr",
+        "Test EDR",
+        "Collects files in tests.",
+        "fqdn",
+    );
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let orchestrator = orchestrator();
+    let (root, tasks) = started(&test_db, &orchestrator).await;
+    let rdap = worker(
+        &test_db,
+        "rdap",
+        &["rdap_analyzer"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let task = &tasks[0];
+    let cache = tempfile::tempdir().expect("cache dir");
+    let store = ace_store::Store::new(
+        &ace_store::BucketConfig::from_env().expect("bucket config"),
+        ace_store::NodeCache::new(cache.path(), 1 << 20).expect("cache"),
+    )
+    .await;
+    let bucket = ace_core::bucket::Bucket::new(
+        db.clone(),
+        store,
+        ace_core::bucket::BucketSettings::default(),
+    );
+    let catalog =
+        ace_core::actions::ActionCatalog::new(&[&TEST_COLLECTOR]).expect("builds catalog");
+    let stores = ace_core::writes::Stores {
+        archive: None,
+        bucket: &bucket,
+        actions: &catalog,
+    };
+    let envelope = result(json!({
+        "analysis_type": "rdap_analysis", "schema_version": 1, "details": {},
+    }));
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    let prepared = orchestrator
+        .prepare_landing(
+            &mut tx,
+            task,
+            &envelope,
+            &std::collections::BTreeMap::new(),
+            true,
+            Ending::DoneNotKept,
+        )
+        .await
+        .expect("prepares");
+    let mut locked = queue::lock_task_end(&mut tx, root, task.id)
+        .await
+        .expect("locks");
+    ace_core::writes::apply(
+        &mut locked,
+        stores,
+        task,
+        &[ace_core::writes::Checked::FileCollection {
+            collector: "test_edr",
+        }],
+    )
+    .await
+    .expect("applies writes");
+    orchestrator
+        .land_ending(&mut locked, &rdap, task, &envelope, prepared)
+        .await
+        .expect("lands");
+    tx.commit().await.expect("commits");
+    let all = statements(&logs.text());
+    drop(logs);
+
+    let root_locks: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.contains("FROM analysis.roots") && s.ends_with("FOR NO KEY UPDATE"))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        root_locks.len(),
+        1,
+        "expected exactly one root FOR NO KEY UPDATE lock:\n{all:#?}"
+    );
+    let target_lock = all
+        .iter()
+        .position(|s| s.contains("pg_advisory_xact_lock"))
+        .expect("action write takes target lock");
+    let task_end = all
+        .iter()
+        .position(|s| s.starts_with("WITH ended AS ( UPDATE queue.tasks"))
+        .expect("landing ends task");
+    assert!(
+        root_locks[0] < target_lock && target_lock < task_end,
+        "expected root lock ({}) before target lock ({}) before task end ({}):\n{all:#?}",
+        root_locks[0],
+        target_lock,
+        task_end
+    );
 }

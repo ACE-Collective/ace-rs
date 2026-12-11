@@ -14774,14 +14774,16 @@ async fn remediations_and_collections_are_worked_through_the_gui() {
     // the file collections
     let alert = list_alert(&stack, "an alert", "2026-11-01T10:00:00Z", None).await;
     let mut tx = stack.test_db.db().begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, alert)
+        .await
+        .expect("locks");
     let collection = ace_core::actions::request_collection(
-        &mut tx,
+        &mut locked,
         &test_actions(),
         &ace_core::actions::NewCollection {
             handler: "edr",
             observable_type: "file_location",
             observable_value: "host@C:\\evil.ps1",
-            root: Some(alert),
             requested_by: None,
             user: None,
         },

@@ -3385,6 +3385,117 @@ async fn the_archive_write_is_refused_unless_it_s_the_task_s_own_email() {
     assert_eq!(rows(&keyless).await, 0);
 }
 
+/// An `email-archive` write lands its archive row and bucket upload before `Api::land` takes
+/// `analysis.roots FOR NO KEY UPDATE`, so S3 I/O and `store.objects` locking never hold the root
+/// lock across concurrent task endings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_email_archive_landing_uploads_before_locking_the_root() {
+    let journaled = ace_testkit::manifest_dir()
+        .join("../../samples/ace3/email/o365_journaled_multi_rcpt.email.rfc822");
+    let core = archive_core(true).await;
+    let (root, email) = email_root(&core, &journaled, "email_archiver").await;
+    let mine = email.message_id.clone().expect("a Message-ID");
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w1").expect("a client");
+    let task = client
+        .lease(&["email_archiver".to_owned()], Duration::ZERO)
+        .await
+        .expect("leases")
+        .expect("a task");
+
+    let db = core.test_db.db();
+    let mut holder = db.begin().await.expect("begins holder");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(root)
+        .execute(holder.conn())
+        .await
+        .expect("locks root");
+
+    let end = tokio::spawn(async move {
+        let result = ace_results::ResultEnvelope::new(
+            ace_results::types::email_archive::EmailArchiveResults::default(),
+        )
+        .to_raw()
+        .expect("JSON");
+        client
+            .end(
+                task.id,
+                &ace_sdk::wire::TaskEnd::Done {
+                    result,
+                    writes: vec![ace_sdk::writes::WireWrite {
+                        write: "email-archive".to_owned(),
+                        body: serde_json::json!({ "message_id": mine }),
+                    }],
+                    probes: Default::default(),
+                    keep: true,
+                    keep_for_seconds: None,
+                },
+            )
+            .await
+    });
+
+    until_sessions_wait(db, 1, "email_archiver landing").await;
+
+    // While the landing is blocked on `analysis.roots FOR NO KEY UPDATE`, check whether it has
+    // already written to `email_archive.archive` and `store.objects` before taking the root lock.
+    let (archive_locked, objects_locked): (bool, bool) = sqlx::query_as(
+        "SELECT
+             EXISTS (
+                 SELECT 1
+                 FROM pg_locks wait_l
+                 JOIN pg_stat_activity a ON a.pid = wait_l.pid
+                 JOIN pg_locks held_l ON held_l.pid = wait_l.pid
+                 JOIN pg_class c ON c.oid = held_l.relation
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE a.datname = current_database()
+                   AND NOT wait_l.granted
+                   AND held_l.granted
+                   AND held_l.mode = 'RowExclusiveLock'
+                   AND n.nspname = 'email_archive'
+                   AND c.relname = 'archive'
+             ),
+             EXISTS (
+                 SELECT 1
+                 FROM pg_locks wait_l
+                 JOIN pg_stat_activity a ON a.pid = wait_l.pid
+                 JOIN pg_locks held_l ON held_l.pid = wait_l.pid
+                 JOIN pg_class c ON c.oid = held_l.relation
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE a.datname = current_database()
+                   AND NOT wait_l.granted
+                   AND held_l.granted
+                   AND held_l.mode = 'RowExclusiveLock'
+                   AND n.nspname = 'store'
+                   AND c.relname = 'objects'
+             )",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("reads pg_locks for blocked landing");
+
+    holder.rollback().await.expect("releases root lock");
+    // hang guard: releasing the root lock lets the landing finish right away; this only stops a
+    // lost wake hanging the test
+    let landed = tokio::time::timeout(Duration::from_secs(60), end)
+        .await
+        .expect("landing finishes after root lock releases")
+        .expect("landing task does not panic");
+    assert!(landed.is_ok(), "landing failed: {landed:?}");
+    assert_eq!(
+        (archive_locked, objects_locked),
+        (true, true),
+        "expected email_archive.archive and store.objects writes to run before locking analysis.roots"
+    );
+
+    let archived: i64 = sqlx::query_scalar("SELECT count(*) FROM email_archive.archive")
+        .fetch_one(db.pool())
+        .await
+        .expect("counts archive rows");
+    assert_eq!(archived, 1);
+    let (state, _) = common::task_of(&core, root, "email_archiver").await;
+    assert_eq!(state, "done");
+}
+
 // ---- PLAN.md 7.5 batch 13: files a result stores for its root, which another module adds ----
 
 const PCAP_MODULES: [&str; 3] = ["pcap_analyzer", "pcap_files", "pcap_dns"];
@@ -5701,34 +5812,47 @@ async fn remediation_checks_and_file_collections_run_from_the_queue() {
     .await
     .expect("queues");
     let context = serde_json::json!({"recipient": "bob@example.com"});
-    let (check, new) = ace_core::actions::request_check(
-        &mut tx,
-        &catalog,
-        &ace_core::actions::NewCheck {
-            handler: "fake_vendor",
-            observable_type: "email_delivery",
-            observable_value: "<m@example.com>|bob@example.com",
-            root: first,
-            context: Some(&context),
-        },
-    )
-    .await
-    .expect("queues");
+    let (check, new) = {
+        let mut locked = ace_core::queue::lock_root(&mut tx, first)
+            .await
+            .expect("locks");
+        ace_core::actions::request_check(
+            &mut locked,
+            &catalog,
+            &ace_core::actions::NewCheck {
+                handler: "fake_vendor",
+                observable_type: "email_delivery",
+                observable_value: "<m@example.com>|bob@example.com",
+                context: Some(&context),
+            },
+        )
+        .await
+        .expect("queues")
+    };
     assert!(new);
-    let collection = |root| ace_core::actions::NewCollection {
+    let collection = || ace_core::actions::NewCollection {
         handler: "fake_edr",
         observable_type: "file_location",
         observable_value: "host1@C:\\Users\\bob\\evil.ps1",
-        root: Some(root),
         requested_by: None,
         user: None,
     };
-    let queued = ace_core::actions::request_collection(&mut tx, &catalog, &collection(first))
-        .await
-        .expect("queues");
-    let joined = ace_core::actions::request_collection(&mut tx, &catalog, &collection(second))
-        .await
-        .expect("joins");
+    let queued = {
+        let mut locked = ace_core::queue::lock_root(&mut tx, first)
+            .await
+            .expect("locks");
+        ace_core::actions::request_collection(&mut locked, &catalog, &collection())
+            .await
+            .expect("queues")
+    };
+    let joined = {
+        let mut locked = ace_core::queue::lock_root(&mut tx, second)
+            .await
+            .expect("locks");
+        ace_core::actions::request_collection(&mut locked, &catalog, &collection())
+            .await
+            .expect("joins")
+    };
     assert!(matches!(queued, ace_core::actions::Requested::Queued(_)));
     assert_eq!(
         joined,
@@ -5736,33 +5860,42 @@ async fn remediation_checks_and_file_collections_run_from_the_queue() {
         "the second alert joins the first's collection"
     );
     // a pending check for the same alert and target isn't queued twice
-    let (again, new) = ace_core::actions::request_check(
-        &mut tx,
-        &catalog,
-        &ace_core::actions::NewCheck {
-            handler: "fake_vendor",
-            observable_type: "email_delivery",
-            observable_value: "<m@example.com>|bob@example.com",
-            root: first,
-            context: None,
-        },
-    )
-    .await
-    .expect("finds it");
-    assert_eq!((again, new), (check, false));
-    // a handler this server hasn't, or a type its handler doesn't act on, is refused
-    assert!(
-        ace_core::actions::request_collection(
-            &mut tx,
+    let (again, new) = {
+        let mut locked = ace_core::queue::lock_root(&mut tx, first)
+            .await
+            .expect("locks");
+        ace_core::actions::request_check(
+            &mut locked,
             &catalog,
-            &ace_core::actions::NewCollection {
-                observable_type: "ipv4",
-                ..collection(first)
-            }
+            &ace_core::actions::NewCheck {
+                handler: "fake_vendor",
+                observable_type: "email_delivery",
+                observable_value: "<m@example.com>|bob@example.com",
+                context: None,
+            },
         )
         .await
-        .is_err()
-    );
+        .expect("finds it")
+    };
+    assert_eq!((again, new), (check, false));
+    // a handler this server hasn't, or a type its handler doesn't act on, is refused
+    {
+        let mut locked = ace_core::queue::lock_root(&mut tx, first)
+            .await
+            .expect("locks");
+        assert!(
+            ace_core::actions::request_collection(
+                &mut locked,
+                &catalog,
+                &ace_core::actions::NewCollection {
+                    observable_type: "ipv4",
+                    ..collection()
+                }
+            )
+            .await
+            .is_err()
+        );
+    }
     tx.commit().await.expect("commits");
 
     let stop = tokio_util::sync::CancellationToken::new();
@@ -5867,12 +6000,16 @@ async fn remediation_checks_and_file_collections_run_from_the_queue() {
     assert_eq!(roots, [second]);
     // the second alert asking again gets its own collection back
     let mut tx = db.begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, second)
+        .await
+        .expect("locks");
     assert_eq!(
-        ace_core::actions::request_collection(&mut tx, &catalog, &collection(second))
+        ace_core::actions::request_collection(&mut locked, &catalog, &collection())
             .await
             .expect("finds it"),
         ace_core::actions::Requested::Collected(queued.id())
     );
+    drop(locked);
     tx.rollback().await.expect("rolls back");
 
     // a prune lets go of the collection's own hold once its retention passed; the alert's stays
@@ -5946,10 +6083,12 @@ async fn the_queue_retries_cancels_expires_and_supersedes_actions() {
         handler: "fake_vendor",
         observable_type: "email_delivery",
         observable_value: value,
-        root,
         context: None,
     };
-    let (expired, _) = ace_core::actions::request_check(&mut tx, &catalog, &check(delivery))
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks");
+    let (expired, _) = ace_core::actions::request_check(&mut locked, &catalog, &check(delivery))
         .await
         .expect("queues");
     tx.commit().await.expect("commits");
@@ -6104,7 +6243,10 @@ async fn the_queue_retries_cancels_expires_and_supersedes_actions() {
     .await
     .expect("inserts");
     let mut tx = db.begin().await.expect("begins");
-    let (fresh, new) = ace_core::actions::request_check(&mut tx, &catalog, &check(delivery))
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks");
+    let (fresh, new) = ace_core::actions::request_check(&mut locked, &catalog, &check(delivery))
         .await
         .expect("queues");
     assert!(new, "the expired one completed, so a new one is queued");
@@ -6191,14 +6333,16 @@ async fn queue_check(
     value: &str,
 ) -> i64 {
     let mut tx = core.test_db.db().begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks");
     let (id, new) = ace_core::actions::request_check(
-        &mut tx,
+        &mut locked,
         catalog,
         &ace_core::actions::NewCheck {
             handler,
             observable_type: "email_delivery",
             observable_value: value,
-            root,
             context: None,
         },
     )
@@ -7901,11 +8045,11 @@ async fn a_remediation_check_read_is_refused_as_the_contract_says() {
     let err = ace_core::actions::record_check_try(
         &mut tx,
         &catalog,
+        uuid::Uuid::new_v4(),
         &ace_core::actions::NewCheck {
             handler: "fake_vendor",
             observable_type: "email_delivery",
             observable_value: DELIVERY,
-            root: uuid::Uuid::new_v4(),
             context: None,
         },
         None,

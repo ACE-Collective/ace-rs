@@ -164,8 +164,14 @@ impl Service {
                     // what the directive lets in, and what its disposition cancelled
                     // a new pass, as ace3's `request_analyst_analysis` queues the alert again, which
                     // runs again what ended incomplete (PLAN.md decision 34)
-                    let queued = self.orchestrator.new_pass(tx, root, CORRELATION).await?;
-                    queue::check_completion(tx, root)
+                    let mut locked = queue::lock_root(tx, root)
+                        .await
+                        .map_err(ace_core::orchestrator::OrchestratorError::from)?;
+                    let queued = self
+                        .orchestrator
+                        .new_pass_locked(&mut locked, CORRELATION)
+                        .await?;
+                    queue::check_completion(&mut locked)
                         .await
                         .map_err(ace_core::orchestrator::OrchestratorError::from)?;
                     let change = Change::updated(

@@ -597,14 +597,15 @@ async fn a_pass_whose_end_rolls_back_emits_nothing_until_one_commits() {
     let task = worker.claim().await.expect("claims").expect("a task");
 
     let mut tx = db.begin().await.expect("begins");
-    let ended = worker
-        .finish_in(&mut tx, task.id, queue::TaskState::Done, None)
+    let mut locked = queue::lock_task_end(&mut tx, task.root, task.id)
+        .await
+        .expect("locks");
+    worker
+        .finish_in(&mut locked, task.id, queue::TaskState::Done, None)
         .await
         .expect("ends the task");
     assert_eq!(
-        queue::check_completion(&mut tx, ended)
-            .await
-            .expect("checks"),
+        queue::check_completion(&mut locked).await.expect("checks"),
         Some(1),
         "the transaction ended the pass"
     );

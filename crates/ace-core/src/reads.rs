@@ -1233,11 +1233,11 @@ async fn remediation_check(
     let outcome = crate::actions::record_check_try(
         &mut tx,
         actions,
+        task.root,
         &crate::actions::NewCheck {
             handler: probe,
             observable_type: task.observable.kind.as_str(),
             observable_value: &task.observable.value,
-            root: task.root,
             context: context.as_ref(),
         },
         request.outcome.as_ref(),

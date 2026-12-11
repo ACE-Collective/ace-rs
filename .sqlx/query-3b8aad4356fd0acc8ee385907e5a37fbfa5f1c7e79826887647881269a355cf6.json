@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT analysis_mode, cancelled_at, (alerted_at IS NOT NULL) AS \"alerted!\",\n                  hooks_due, svs_gate_extra_seconds\n           FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE",
+  "query": "SELECT analysis_mode, cancelled_at, (alerted_at IS NOT NULL) AS \"alerted!\",\n                  pass, hooks_due, svs_gate_extra_seconds\n           FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE",
   "describe": {
     "columns": [
       {
@@ -33,6 +33,17 @@
       },
       {
         "ordinal": 3,
+        "name": "pass",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "pass"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "hooks_due",
         "type_info": "Bool",
         "origin": {
@@ -43,7 +54,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "svs_gate_extra_seconds",
         "type_info": "Int8",
         "origin": {
@@ -64,8 +75,9 @@
       true,
       null,
       false,
+      false,
       true
     ]
   },
-  "hash": "9da7bf2e0a3a074f97d7e36a90149390b64e30f6d9303afdd0bc827185fc4938"
+  "hash": "3b8aad4356fd0acc8ee385907e5a37fbfa5f1c7e79826887647881269a355cf6"
 }

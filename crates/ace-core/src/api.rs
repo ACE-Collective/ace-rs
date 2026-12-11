@@ -1000,10 +1000,11 @@ impl Api {
                     for (_, spooled) in files {
                         bucket.put_in(tx, ALERT_FILES, spooled, Some(hold)).await?;
                     }
-                    let Some((_, root)) = worker.delay_in(tx, task, after, state).await? else {
+                    let mut locked = crate::queue::lock_task_end(tx, owned.root, task).await?;
+                    let Some(_) = worker.delay_in(&mut locked, task, after, state).await? else {
                         return Ok::<_, LandError>(None);
                     };
-                    Ok(Some(crate::scans::queue(tx, task, root, request).await?))
+                    Ok(Some(crate::scans::queue(&mut locked, task, request).await?))
                 })
             })
             .await?;
@@ -1780,35 +1781,21 @@ impl Api {
         let stores = self.write_stores();
         let (task, files, hold) = (&task, &files, &hold);
         let result = &result;
-        let delivery_values =
-            crate::orchestrator::ruled_delivery_values(task.root, &task.module, result);
-        let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
-        let delivery_refs = &delivery_refs;
         self.inner
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-                    if !delivery_refs.is_empty() {
-                        // Lock email_delivery values (level 1) before locking analysis.roots
-                        // (level 2) so concurrent remediation writes cannot miss new observables.
-                        crate::remediation_coverage::lock_delivery_values_shared_in(
-                            tx,
-                            delivery_refs,
-                        )
+                    let prepared = orchestrator
+                        .prepare_landing(tx, task, result, probes, !writes.is_empty(), ending)
                         .await?;
-                    }
                     for file in files {
                         bucket.put_in(tx, ALERT_FILES, file, Some(hold)).await?;
                     }
-                    if writes.iter().any(crate::writes::Checked::locks_target) {
-                        // the root before an action's target, as a delay and a skip take them
-                        // (`writes::apply`, issue #54); the other writes don't need the root, so
-                        // an email archive's upload isn't made under its lock
-                        crate::queue::lock_root(tx, task.root).await?;
-                    }
-                    crate::writes::apply(tx, stores, task, writes).await?;
+                    crate::writes::apply_pre_lock(tx, stores, task, writes).await?;
+                    let mut locked = crate::queue::lock_task_end(tx, task.root, task.id).await?;
+                    crate::writes::apply(&mut locked, stores, task, writes).await?;
                     orchestrator
-                        .land_ending(tx, worker, task, result, probes, !writes.is_empty(), ending)
+                        .land_ending(&mut locked, worker, task, result, prepared)
                         .await?;
                     Ok::<_, LandError>(())
                 })
@@ -1875,10 +1862,11 @@ impl Api {
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
+                    let mut locked = crate::queue::lock_task_end(tx, task.root, task.id).await?;
                     worker
-                        .finish_in(tx, task.id, crate::queue::TaskState::Done, None)
+                        .finish_in(&mut locked, task.id, crate::queue::TaskState::Done, None)
                         .await?;
-                    crate::queue::check_completion(tx, task.root).await?;
+                    crate::queue::check_completion(&mut locked).await?;
                     Ok::<_, LandError>(())
                 })
             })
@@ -1900,10 +1888,11 @@ impl Api {
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
                     crate::type_step::store_facts(tx, sha256, facts).await?;
+                    let mut locked = crate::queue::lock_task_end(tx, task.root, task.id).await?;
                     worker
-                        .finish_in(tx, task.id, crate::queue::TaskState::Done, None)
+                        .finish_in(&mut locked, task.id, crate::queue::TaskState::Done, None)
                         .await?;
-                    crate::queue::check_completion(tx, task.root).await?;
+                    crate::queue::check_completion(&mut locked).await?;
                     Ok::<_, LandError>(())
                 })
             })
@@ -2052,8 +2041,10 @@ impl Api {
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-                    worker.delay_in(tx, task, after, state).await?;
-                    crate::writes::apply(tx, stores, owned, writes).await?;
+                    crate::writes::apply_pre_lock(tx, stores, owned, writes).await?;
+                    let mut locked = crate::queue::lock_task_end(tx, owned.root, task).await?;
+                    worker.delay_in(&mut locked, task, after, state).await?;
+                    crate::writes::apply(&mut locked, stores, owned, writes).await?;
                     Ok::<_, QueueError>(())
                 })
             })
@@ -2075,19 +2066,15 @@ impl Api {
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
+                    crate::writes::apply_pre_lock(tx, stores, owned, writes).await?;
+                    let mut locked = crate::queue::lock_task_end(tx, owned.root, task).await?;
                     let finished = worker
-                        .finish_ended(tx, task, crate::queue::TaskState::Done, None)
+                        .finish_ended(&mut locked, task, crate::queue::TaskState::Done, None)
                         .await?;
-                    // under the root's lock, so an svs-capture or email-archive write puts or
-                    // holds its object after the root, the reverse of a landing (issue #48). No
-                    // cycle with a landing comes of it, though an archive reuses an email's object
-                    // another root archived (`EmailArchive::prepare`): those objects are in the
-                    // svs_samples and email_archive pools, which no landing, scan's end or hit puts
-                    // or holds.
-                    crate::writes::apply(tx, stores, owned, writes).await?;
+                    crate::writes::apply(&mut locked, stores, owned, writes).await?;
                     // a skip, which leaves no result
-                    worker.ended_without_result(tx, &finished).await?;
-                    crate::queue::check_completion(tx, finished.root).await?;
+                    worker.ended_without_result(&mut locked, &finished).await?;
+                    crate::queue::check_completion(&mut locked).await?;
                     Ok::<_, QueueError>(())
                 })
             })

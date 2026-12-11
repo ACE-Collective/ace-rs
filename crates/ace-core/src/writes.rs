@@ -3,8 +3,9 @@
 //!
 //! `api.rs` takes them from a `TaskEnd` that's a result or a skip. `check` refuses a write the task's
 //! module doesn't declare, a body that doesn't read, one past its bound, or one about an email that
-//! isn't the task's own; `apply` then writes them in the transaction that ends the task. ace3 audits
-//! none of these writes, so they are logged, with the task and the root, and write no audit row.
+//! isn't the task's own; `apply_pre_lock` and `apply` then write them in the transaction that ends
+//! the task. ace3 audits none of these writes, so they are logged, with the task and the root, and
+//! write no audit row.
 //! Built: `smtp-log` and `email-thread` (PLAN.md 7.4, `email_logger`), and `email-archive` (7.5 batch
 //! 9, `email_archiver`), which `email_archive` seals in `check` and lands in `apply`; and `svs-capture`
 //! (7.10 batch 2, `svs_yara_sample_capture`), whose bytes `svs::samples::prepare` reads in `check` and
@@ -32,7 +33,7 @@ use crate::actions::ActionCatalog;
 use crate::bucket::Bucket;
 use crate::db::{Db, DbError, Tx};
 use crate::email_archive::{EmailArchive, PrepareFailure};
-use crate::queue::Task;
+use crate::queue::{LockedRoot, Task};
 
 /// ace3's `sandbox_submissions.external_id` is a string of 256.
 pub const MAX_SANDBOX_ID_CHARS: usize = 256;
@@ -95,24 +96,6 @@ pub enum Checked {
     },
     /// The task's own file's row for a sandbox (PLAN.md decision 50).
     SandboxSubmission(SandboxSubmissionRecord),
-}
-
-impl Checked {
-    /// Whether landing it takes an action's target lock (`actions::lock_target`), which comes after
-    /// the root's lock on every path (issue #54).
-    pub fn locks_target(&self) -> bool {
-        // No wildcard arm: a new variant must answer whether it calls `actions::lock_target`.
-        match self {
-            Checked::RemediationCheck { .. }
-            | Checked::FileCollection { .. }
-            | Checked::FileCollectionRelease { .. } => true,
-            Checked::SmtpLog(_)
-            | Checked::EmailThread(_)
-            | Checked::EmailArchive(_)
-            | Checked::SvsCapture(_)
-            | Checked::SandboxSubmission(_) => false,
-        }
-    }
 }
 
 /// What the core checks a task's writes against besides the task: its email archive, its bucket,
@@ -573,14 +556,12 @@ fn smtp_address(address: &str) -> &[u8] {
     &bytes[..bytes.len().min(SMTP_ADDRESS_BYTES)]
 }
 
-/// Writes the checked writes in the transaction that ends `task`, or delays it.
-///
-/// A write that `locks_target` takes the action's target lock, so the caller locks the task's root
-/// first (issues #54 and #58): a delay and a skip lock it before they call this, and a landing does
-/// when one of its writes locks a target. Taken the other way round, a landing holding the target
-/// and waiting for the root's `FOR NO KEY UPDATE` deadlocks with a delay or skip holding the root
-/// and waiting for the target.
-pub async fn apply(
+/// Writes the checked writes that need neither `analysis.roots` nor an action target lock, before
+/// `queue::lock_task_end` locks the root. Keeping bucket puts and S3 uploads (`EmailArchive`,
+/// `SvsCapture`) outside [`LockedRoot`] avoids holding `analysis.roots FOR NO KEY UPDATE` across
+/// `store.objects` locks and network I/O. Action writes (`RemediationCheck`, `FileCollection`,
+/// `FileCollectionRelease`) are skipped here and written by [`apply`] under [`LockedRoot`].
+pub async fn apply_pre_lock(
     tx: &mut Tx<'_>,
     stores: Stores<'_>,
     task: &Task,
@@ -589,7 +570,6 @@ pub async fn apply(
     let Stores {
         archive, bucket, ..
     } = stores;
-    let mut refresh_coverage = false;
     for write in writes {
         match write {
             Checked::SmtpLog(rows) => {
@@ -604,6 +584,7 @@ pub async fn apply(
                         smtp_address(&row.source),
                         smtp_address(&row.destination),
                     )
+                    // one statement per row, as ace3's, so a recipient twice counts twice
                     .execute(tx.conn())
                     .await?;
                 }
@@ -640,6 +621,83 @@ pub async fn apply(
                     "write"
                 );
             }
+            Checked::SandboxSubmission(record) => {
+                let inserted = sqlx::query_scalar!(
+                    "INSERT INTO analysis.sandbox_submissions
+                         (sha256, sandbox_type, external_id, submitted)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (sha256, sandbox_type) DO NOTHING
+                     RETURNING id",
+                    task.observable.value,
+                    record.sandbox_type,
+                    record.external_id,
+                    record.submitted,
+                )
+                // `writes::check` allows at most one sandbox-submission per task end
+                .fetch_optional(tx.conn())
+                .await?
+                .is_some();
+                if let Some(verdict) = &record.verdict {
+                    sqlx::query!(
+                        "UPDATE analysis.sandbox_submissions
+                         SET verdict = $3, score = $4, completed_at = now()
+                         WHERE sha256 = $1 AND sandbox_type = $2",
+                        task.observable.value,
+                        record.sandbox_type,
+                        verdict,
+                        record.score,
+                    )
+                    // `writes::check` allows at most one sandbox-submission per task end
+                    .execute(tx.conn())
+                    .await?;
+                }
+                tracing::info!(
+                    task = task.id.0,
+                    root = %task.root,
+                    write = "sandbox-submission",
+                    sandbox = %record.sandbox_type,
+                    inserted,
+                    submitted = record.submitted,
+                    verdict = record.verdict.as_deref(),
+                    "write"
+                );
+            }
+            Checked::RemediationCheck { .. }
+            | Checked::FileCollection { .. }
+            | Checked::FileCollectionRelease { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+/// Writes the checked action writes under `task`'s locked root in the transaction that ends or
+/// delays `task`. Taking [`LockedRoot`] ensures the root is locked before any action target lock
+/// or remediation coverage refresh. Pre-lock writes (`EmailArchive`, `SvsCapture`, `SmtpLog`,
+/// `EmailThread`, `SandboxSubmission`) are skipped here and written by [`apply_pre_lock`] before
+/// locking the root.
+///
+/// ```compile_fail
+/// # async fn bad(tx: &mut ace_core::db::Tx<'_>, stores: ace_core::writes::Stores<'_>, task: &ace_core::queue::Task) {
+/// let _ = ace_core::writes::apply(tx, stores, task, &[]).await;
+/// # }
+/// ```
+pub async fn apply(
+    locked: &mut LockedRoot<'_, '_>,
+    stores: Stores<'_>,
+    task: &Task,
+    writes: &[Checked],
+) -> Result<(), DbError> {
+    if task.root != locked.root() {
+        return Err(DbError::Decode(format!(
+            "writes::apply locked root {} for task {} of root {}",
+            locked.root(),
+            task.id,
+            task.root
+        )));
+    }
+    let mut refresh_coverage = false;
+    for write in writes {
+        match write {
             Checked::RemediationCheck {
                 probe,
                 context,
@@ -653,13 +711,12 @@ pub async fn apply(
                     )),
                 };
                 let (check, new) = crate::actions::request_check_unrefreshed(
-                    tx,
+                    locked,
                     stores.actions,
                     &crate::actions::NewCheck {
                         handler: probe,
                         observable_type: task.observable.kind.as_str(),
                         observable_value: &task.observable.value,
-                        root: task.root,
                         context: context.as_ref(),
                     },
                 )
@@ -677,7 +734,7 @@ pub async fn apply(
                         };
                         let (recorded, completed_target) =
                             crate::actions::record_outcome_unrefreshed(
-                                tx,
+                                locked,
                                 stores.actions,
                                 check,
                                 &end,
@@ -702,47 +759,8 @@ pub async fn apply(
                     "write"
                 );
             }
-            Checked::SandboxSubmission(record) => {
-                let inserted = sqlx::query_scalar!(
-                    "INSERT INTO analysis.sandbox_submissions
-                         (sha256, sandbox_type, external_id, submitted)
-                     VALUES ($1, $2, $3, $4)
-                     ON CONFLICT (sha256, sandbox_type) DO NOTHING
-                     RETURNING id",
-                    task.observable.value,
-                    record.sandbox_type,
-                    record.external_id,
-                    record.submitted,
-                )
-                .fetch_optional(tx.conn())
-                .await?
-                .is_some();
-                if let Some(verdict) = &record.verdict {
-                    sqlx::query!(
-                        "UPDATE analysis.sandbox_submissions
-                         SET verdict = $3, score = $4, completed_at = now()
-                         WHERE sha256 = $1 AND sandbox_type = $2",
-                        task.observable.value,
-                        record.sandbox_type,
-                        verdict,
-                        record.score,
-                    )
-                    .execute(tx.conn())
-                    .await?;
-                }
-                tracing::info!(
-                    task = task.id.0,
-                    root = %task.root,
-                    write = "sandbox-submission",
-                    sandbox = %record.sandbox_type,
-                    inserted,
-                    submitted = record.submitted,
-                    verdict = record.verdict.as_deref(),
-                    "write"
-                );
-            }
             Checked::FileCollection { collector } => {
-                request_collection(tx, stores.actions, task, collector).await?;
+                request_collection(locked, stores.actions, task, collector).await?;
             }
             Checked::FileCollectionRelease {
                 collector,
@@ -750,10 +768,9 @@ pub async fn apply(
             } => {
                 for observable in observables {
                     let released = crate::actions::release_collection(
-                        tx,
+                        locked,
                         stores.actions,
                         collector,
-                        task.root,
                         observable.kind.as_str(),
                         &observable.value,
                     )
@@ -770,12 +787,18 @@ pub async fn apply(
                     );
                 }
             }
+            Checked::SmtpLog(_)
+            | Checked::EmailThread(_)
+            | Checked::EmailArchive(_)
+            | Checked::SvsCapture(_)
+            | Checked::SandboxSubmission(_) => {}
         }
     }
     // Defer per-root coverage refresh until all remediation-check writes finish so no coverage
     // advisory lock (level 4) is held before a later write locks queue.actions (level 3).
     if refresh_coverage {
-        crate::remediation_coverage::refresh_roots_in(tx, &[task.root]).await?;
+        let root = locked.root();
+        crate::remediation_coverage::refresh_roots_in(locked.tx(), &[root]).await?;
     }
     Ok(())
 }
@@ -783,19 +806,18 @@ pub async fn apply(
 /// Lands a `file-collection` write: `actions::request_collection` for the task's own observable and
 /// root, which joins a pending collection, takes the root's own success, or queues one.
 async fn request_collection(
-    tx: &mut Tx<'_>,
+    locked: &mut LockedRoot<'_, '_>,
     actions: &ActionCatalog,
     task: &Task,
     collector: &str,
 ) -> Result<(), DbError> {
     let requested = crate::actions::request_collection(
-        tx,
+        locked,
         actions,
         &crate::actions::NewCollection {
             handler: collector,
             observable_type: task.observable.kind.as_str(),
             observable_value: &task.observable.value,
-            root: Some(task.root),
             requested_by: None,
             user: None,
         },

@@ -16156,20 +16156,44 @@ async fn action_fixtures(db: &Db, service: &Service, actor: &Actor) -> ActionFix
 /// A file collection requested by `root`, or by no alert.
 async fn collection(db: &Db, root: Option<Uuid>, value: &str) -> i64 {
     let mut tx = db.begin().await.expect("begins");
-    let requested = ace_core::actions::request_collection(
-        &mut tx,
-        &test_actions(),
-        &ace_core::actions::NewCollection {
-            handler: "edr",
-            observable_type: "file_location",
-            observable_value: value,
-            root,
-            requested_by: None,
-            user: None,
-        },
-    )
-    .await
-    .expect("requests");
+    let requested = match root {
+        Some(root) => {
+            let mut locked = ace_core::queue::lock_root(&mut tx, root)
+                .await
+                .expect("locks");
+            ace_core::actions::request_collection(
+                &mut locked,
+                &test_actions(),
+                &ace_core::actions::NewCollection {
+                    handler: "edr",
+                    observable_type: "file_location",
+                    observable_value: value,
+                    requested_by: None,
+                    user: None,
+                },
+            )
+            .await
+            .expect("requests")
+        }
+        None => {
+            let caller = serde_json::json!({"kind": "user", "id": Uuid::nil()});
+            ace_core::actions::ask_for_collection(
+                &mut tx,
+                &test_actions(),
+                &ace_core::actions::CollectionRequest {
+                    handler: "edr",
+                    observable_type: "file_location",
+                    observable_value: value,
+                    roots: &[],
+                    requested_by: &caller,
+                    user: None,
+                },
+            )
+            .await
+            .expect("requests")
+            .0
+        }
+    };
     tx.commit().await.expect("commits");
     requested.id()
 }
@@ -16813,15 +16837,18 @@ async fn a_collector_s_limit_refuses_a_requester_past_it() {
     );
     assert_eq!(audit_rows(db).await.len(), rows, "refused, with no row");
     // a module's pending collection isn't counted, and joining it is let through
+    let module_root = an_alert(db).await;
     let mut tx = db.begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, module_root)
+        .await
+        .expect("locks");
     ace_core::actions::request_collection(
-        &mut tx,
+        &mut locked,
         service.actions(),
         &ace_core::actions::NewCollection {
             handler: "capped_edr",
             observable_type: "file_location",
             observable_value: "m1@C:\\a",
-            root: None,
             requested_by: None,
             user: None,
         },
@@ -27151,10 +27178,11 @@ mod routing_tests {
     /// Ends a pass over the root, as the last task of one does.
     async fn complete_pass(db: &Db, root: Uuid) -> Option<i32> {
         let mut tx = db.begin().await.expect("begins");
-        queue::begin_pass(&mut tx, root)
+        let mut locked = queue::lock_root(&mut tx, root).await.expect("locks");
+        queue::begin_pass(locked.tx(), root)
             .await
             .expect("begins a pass");
-        let pass = queue::check_completion(&mut tx, root)
+        let pass = queue::check_completion(&mut locked)
             .await
             .expect("completes");
         tx.commit().await.expect("commits");
@@ -28086,10 +28114,9 @@ mod routing_tests {
             .await
             .expect("delays it");
         let mut tx = db.begin().await.expect("begins");
+        let mut locked = queue::lock_root(&mut tx, root).await.expect("locks");
         assert_eq!(
-            queue::check_completion(&mut tx, root)
-                .await
-                .expect("checks"),
+            queue::check_completion(&mut locked).await.expect("checks"),
             None
         );
         tx.commit().await.expect("commits");
@@ -45378,10 +45405,11 @@ mod svs_attribution_tests {
         async fn pass(db: &Db, service: &Service, root: Uuid) -> Option<RouteOutcome> {
             judge(db, root).await;
             let mut tx = db.begin().await.expect("begins");
-            queue::begin_pass(&mut tx, root)
+            let mut locked = queue::lock_root(&mut tx, root).await.expect("locks");
+            queue::begin_pass(locked.tx(), root)
                 .await
                 .expect("begins a pass");
-            queue::check_completion(&mut tx, root)
+            queue::check_completion(&mut locked)
                 .await
                 .expect("completes");
             tx.commit().await.expect("commits");

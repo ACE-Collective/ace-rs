@@ -36,9 +36,12 @@ async fn waiting_for_its_scan(test_db: &TestDb) -> (Uuid, TaskId) {
     let parser = worker(test_db, "parser", &[MODULE], Duration::from_secs(30)).await;
     let task = parser.claim().await.expect("claims").expect("the task").id;
     let mut tx = db.begin().await.expect("begins");
+    let mut locked = queue::lock_task_end(&mut tx, root, task)
+        .await
+        .expect("locks");
     parser
         .delay_in(
-            &mut tx,
+            &mut locked,
             task,
             Duration::from_secs(3600),
             &serde_json::json!({}),
@@ -47,9 +50,8 @@ async fn waiting_for_its_scan(test_db: &TestDb) -> (Uuid, TaskId) {
         .expect("delays")
         .expect("not cancelled");
     scans::queue(
-        &mut tx,
+        &mut locked,
         task,
-        root,
         &ScanRequest::new(SCANNER, Duration::from_secs(60)),
     )
     .await
@@ -429,10 +431,10 @@ async fn the_scan_reaper_logs_a_root_it_fails_on_and_reaps_the_next() {
     // the failing root has an untaken scan too, so a reaper whose updates reach past their root
     // fails on the next root as well, whichever of the two updates it is
     let mut tx = db.begin().await.expect("begins");
+    let mut locked = queue::lock_root(&mut tx, failing).await.expect("locks");
     scans::queue(
-        &mut tx,
+        &mut locked,
         failing_task,
-        failing,
         &ScanRequest::new(SCANNER, Duration::from_secs(60)),
     )
     .await

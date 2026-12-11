@@ -562,6 +562,15 @@ pub(crate) fn ruled_delivery_values(
 }
 
 /// What keeping a task's result writes, read before its root's lock (`Orchestrator::plan_keep`).
+/// Pre-lock preparation for [`Orchestrator::land_ending`]: read-only analysis-cache checks and
+/// level-1 delivery-value advisory locks taken before locking `analysis.roots`.
+pub struct PreparedLanding<'r> {
+    root: Uuid,
+    task: TaskId,
+    ending: Ending,
+    keep: Option<PlannedKeep<'r>>,
+}
+
 struct PlannedKeep<'a> {
     /// The component's key.
     module: String,
@@ -868,11 +877,12 @@ impl Orchestrator {
         scope: Scope<'_>,
         requeue_cancelled: bool,
     ) -> Result<Vec<TaskId>, OrchestratorError> {
-        let locked = lock_root(tx, root).await?;
-        if locked.cancelled {
+        let mut locked = queue::lock_root(tx, root).await?;
+        let state = root_state(&locked)?;
+        if state.cancelled {
             return Ok(Vec::new());
         }
-        self.queue_eligible_locked(tx, root, &locked.mode, scope, requeue_cancelled)
+        self.queue_eligible_locked(&mut locked, &state.mode, scope, requeue_cancelled)
             .await
     }
 
@@ -880,35 +890,33 @@ impl Orchestrator {
     /// whose eligibility runs this again (`try_hit`).
     fn queue_eligible_locked<'a>(
         &'a self,
-        tx: &'a mut Tx<'_>,
-        root: Uuid,
+        locked: &'a mut queue::LockedRoot<'_, '_>,
         mode: &'a str,
         scope: Scope<'a>,
         requeue_cancelled: bool,
     ) -> QueueFuture<'a> {
-        Box::pin(self.queue_eligible_unboxed(tx, root, mode, scope, requeue_cancelled, false))
+        Box::pin(self.queue_eligible_unboxed(locked, mode, scope, requeue_cancelled, false))
     }
 
     /// `queue_eligible_locked` for a new pass of the root, which runs again every task that ended
     /// incomplete, changed or not (PLAN.md decision 34), as well as what a disposition cancelled.
     fn queue_eligible_pass<'a>(
         &'a self,
-        tx: &'a mut Tx<'_>,
-        root: Uuid,
+        locked: &'a mut queue::LockedRoot<'_, '_>,
         mode: &'a str,
     ) -> QueueFuture<'a> {
-        Box::pin(self.queue_eligible_unboxed(tx, root, mode, Scope::All, true, true))
+        Box::pin(self.queue_eligible_unboxed(locked, mode, Scope::All, true, true))
     }
 
     async fn queue_eligible_unboxed(
         &self,
-        tx: &mut Tx<'_>,
-        root: Uuid,
+        locked: &mut queue::LockedRoot<'_, '_>,
         mode: &str,
         scope: Scope<'_>,
         requeue_cancelled: bool,
         rerun_all: bool,
     ) -> Result<Vec<TaskId>, OrchestratorError> {
+        let root = locked.root();
         // what the mode runs and the binary has: a dependency outside it never has a result
         let components = self.catalog();
         let catalog = components.keys();
@@ -919,7 +927,7 @@ impl Orchestrator {
             Scope::Observables(ids) => Some(ids.iter().map(|id| id.0).collect()),
         };
         // the observables, their results and their tasks, in one statement (issue #32)
-        let read = eligibility_read(tx.conn(), root, only.as_deref(), rerun_all).await?;
+        let read = eligibility_read(locked.tx().conn(), root, only.as_deref(), rerun_all).await?;
         let observables = read.observables;
         let mut results: BTreeMap<ObservableId, BTreeSet<String>> = BTreeMap::new();
         for (observable, module) in read.results {
@@ -978,7 +986,7 @@ impl Orchestrator {
             .map(|o| o.id)
             .collect();
         let kept = if type_step.is_some() && !untyped.is_empty() {
-            type_step::kept(tx.conn(), root, &untyped, catalog.type_tests()).await?
+            type_step::kept(locked.tx().conn(), root, &untyped, catalog.type_tests()).await?
         } else {
             BTreeMap::new()
         };
@@ -1093,7 +1101,7 @@ impl Orchestrator {
         let mut held = if declaring.is_empty() {
             BTreeMap::new()
         } else {
-            declared::held(tx, root, &declaring, &needs).await?
+            declared::held(locked.tx(), root, &declaring, &needs).await?
         };
         let nothing_held = declared::Held::default();
         // the tasks a kept result may stand in for, looked up once everything else is queued
@@ -1121,7 +1129,7 @@ impl Orchestrator {
                 if !held.contains_key(&observable.id)
                     && components.iter().any(|c| !c.takes.is_everything())
                 {
-                    held.extend(declared::held(tx, root, &[observable.id], &needs).await?);
+                    held.extend(declared::held(locked.tx(), root, &[observable.id], &needs).await?);
                 }
                 let facts = held.get(&observable.id).unwrap_or(&nothing_held).facts(
                     kind,
@@ -1174,7 +1182,11 @@ impl Orchestrator {
                         // (`limits::Counts::decided`); a rerun's own result counts, as ace3 counts
                         // the analysis it reruns, and one held back isn't waited for, since its
                         // result is there already
-                        if counts.get(tx, root, analysis_type, &modules).await? >= limit {
+                        if counts
+                            .get(locked.tx(), root, analysis_type, &modules)
+                            .await?
+                            >= limit
+                        {
                             if !again {
                                 writes.hold(observable.id, key, limit);
                             }
@@ -1257,7 +1269,7 @@ impl Orchestrator {
         }
         // every decision is made: the writes go now, before the cache's lookups, which come after
         // them as they would on their own
-        let mut queued = writes.apply(tx, root).await?;
+        let mut queued = writes.apply(locked.tx(), root).await?;
         // a hit lands a result whose own eligibility writes, and the next lookup's count reads what
         // it wrote, so each is decided and written in turn
         for (observable, kind, value, component, limit) in cacheable {
@@ -1265,16 +1277,16 @@ impl Orchestrator {
             // tasks of its own
             if let Some(limit) = limit {
                 let (analysis_type, modules) = self.same_type(component);
-                if limits::count(tx, root, analysis_type, &modules).await? >= limit {
-                    limits::hold(tx, root, observable, &component.key, limit).await?;
+                if limits::count(locked.tx(), root, analysis_type, &modules).await? >= limit {
+                    limits::hold(locked.tx(), root, observable, &component.key, limit).await?;
                     continue;
                 }
-                limits::release(tx, root, observable, &component.key).await?;
+                limits::release(locked.tx(), root, observable, &component.key).await?;
             }
             // a hit's eligibility can reach what's left here, and its detection can change the
             // mode, which reruns all of it
             match self
-                .try_hit(tx, root, mode, observable, kind, value, component)
+                .try_hit(locked, mode, observable, kind, value, component)
                 .await?
             {
                 Hit::Landed(landed) => {
@@ -1285,7 +1297,9 @@ impl Orchestrator {
                 }
                 Hit::Taken => {}
                 Hit::Miss | Hit::Wait => {
-                    queued.extend(queue::enqueue(tx, root, observable, &component.key).await?);
+                    queued.extend(
+                        queue::enqueue(locked.tx(), root, observable, &component.key).await?,
+                    );
                 }
             }
         }
@@ -1320,10 +1334,10 @@ impl Orchestrator {
     /// again, oldest observable first (`crate::limits`).
     pub async fn limit_freed(
         &self,
-        tx: &mut Tx<'_>,
-        root: Uuid,
+        locked: &mut queue::LockedRoot<'_, '_>,
         module: &str,
     ) -> Result<Vec<TaskId>, OrchestratorError> {
+        let root = locked.root();
         let catalog = self.catalog();
         let Some(component) = catalog.component(module) else {
             return Ok(Vec::new());
@@ -1335,11 +1349,15 @@ impl Orchestrator {
         {
             return Ok(Vec::new());
         }
-        let held = limits::held(tx, root, &modules).await?;
+        let held = limits::held(locked.tx(), root, &modules).await?;
         if held.is_empty() {
             return Ok(Vec::new());
         }
-        self.queue_eligible(tx, root, Scope::Observables(&held), false)
+        let state = root_state(locked)?;
+        if state.cancelled {
+            return Ok(Vec::new());
+        }
+        self.queue_eligible_locked(locked, &state.mode, Scope::Observables(&held), false)
             .await
     }
 
@@ -1349,8 +1367,7 @@ impl Orchestrator {
     /// (`type_step_ended`).
     pub async fn dependency_ended(
         &self,
-        tx: &mut Tx<'_>,
-        root: Uuid,
+        locked: &mut queue::LockedRoot<'_, '_>,
         observable: ObservableId,
         module: &str,
     ) -> Result<Vec<TaskId>, OrchestratorError> {
@@ -1362,8 +1379,17 @@ impl Orchestrator {
         {
             return Ok(Vec::new());
         }
-        self.queue_eligible(tx, root, Scope::Observables(&[observable]), false)
-            .await
+        let state = root_state(locked)?;
+        if state.cancelled {
+            return Ok(Vec::new());
+        }
+        self.queue_eligible_locked(
+            locked,
+            &state.mode,
+            Scope::Observables(&[observable]),
+            false,
+        )
+        .await
     }
 
     /// Writes the result kept for `component` on an observable, if there is one, as its task's end
@@ -1371,14 +1397,14 @@ impl Orchestrator {
     #[allow(clippy::too_many_arguments)]
     async fn try_hit(
         &self,
-        tx: &mut Tx<'_>,
-        root: Uuid,
+        locked: &mut queue::LockedRoot<'_, '_>,
         mode: &str,
         observable: ObservableId,
         kind: ObservableKind,
         value: &str,
         component: &ace_sdk::Component,
     ) -> Result<Hit, OrchestratorError> {
+        let root = locked.root();
         // what an earlier hit's eligibility did since this was gathered
         let taken = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT FROM analysis.results
@@ -1390,16 +1416,16 @@ impl Orchestrator {
             observable as ObservableId,
             &component.key,
         )
-        .fetch_one(tx.conn())
+        .fetch_one(locked.tx().conn())
         .await?;
         if taken {
             return Ok(Hit::Taken);
         }
         // a hit or a miss is counted in the pass it lands or queues in (`crate::metrics`)
-        queue::begin_pass(tx, root).await?;
+        queue::begin_pass(locked.tx(), root).await?;
         let started = std::time::Instant::now();
-        let Some(kept) = self.kept_for(tx, component, kind, value).await? else {
-            return missed(tx, root, &component.key, started).await;
+        let Some(kept) = self.kept_for(locked.tx(), component, kind, value).await? else {
+            return missed(locked.tx(), root, &component.key, started).await;
         };
         // a result that adds files names them after its file's path, which is settled first, as a
         // lease would settle it, or else the task waits for its lease to settle it; one that puts
@@ -1411,17 +1437,19 @@ impl Orchestrator {
         let analyzed = if kept.files.is_empty() || !named {
             None
         } else {
-            match settleable_path(tx, &self.catalog(), root, observable).await? {
+            match settleable_path(locked.tx(), &self.catalog(), root, observable).await? {
                 Some(path) => Some(path),
                 None => return Ok(Hit::Wait),
             }
         };
         let Some(envelope) = cache::for_path(component, &kept, analyzed.as_deref()) else {
-            return missed(tx, root, &component.key, started).await;
+            return missed(locked.tx(), root, &component.key, started).await;
         };
-        match cache::hold_files_under_root(tx, root, &kept).await? {
+        match cache::hold_files_under_root(locked.tx(), root, &kept).await? {
             cache::Holding::Held => {}
-            cache::Holding::Gone => return missed(tx, root, &component.key, started).await,
+            cache::Holding::Gone => {
+                return missed(locked.tx(), root, &component.key, started).await;
+            }
             cache::Holding::Locked => {
                 // a fallback taken: the hit waits for the task's lease, whose lookup (`Api::leased`'s
                 // `land_kept`) holds the files with no root's lock and lands the kept result
@@ -1430,14 +1458,17 @@ impl Orchestrator {
                     "a kept result's file is another transaction's now; its task is queued, and its \
                      lease lands the kept result"
                 );
-                return missed(tx, root, &component.key, started).await;
+                return missed(locked.tx(), root, &component.key, started).await;
             }
         }
         let delivery_values = ruled_delivery_values(root, &component.key, &envelope);
         if !delivery_values.is_empty() {
             let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
-            if !crate::remediation_coverage::try_lock_delivery_values_shared_in(tx, &delivery_refs)
-                .await?
+            if !crate::remediation_coverage::try_lock_delivery_values_shared_in(
+                locked.tx(),
+                &delivery_refs,
+            )
+            .await?
             {
                 // A remediation write holds the exclusive delivery-value lock; defer the cache hit
                 // to the task lease (`Api::land_kept`) so we never wait on level 1 while holding
@@ -1447,15 +1478,23 @@ impl Orchestrator {
                     "a kept result's email_delivery is locked by a remediation write; queueing the \
                      task so its lease lands the kept result"
                 );
-                return missed(tx, root, &component.key, started).await;
+                return missed(locked.tx(), root, &component.key, started).await;
             }
         }
         let lookup = started.elapsed();
-        cache::count(tx, root, &component.key, cache::Activity::Hit, lookup).await?;
+        cache::count(
+            locked.tx(),
+            root,
+            &component.key,
+            cache::Activity::Hit,
+            lookup,
+        )
+        .await?;
         tracing::debug!(%root, module = %component.key, kept = kept.id, "a kept result stands in for a task");
         // the mode the caller locked the root in; the hooks' marks aren't passed down, so
         // `mark_due` writes them as before
-        let locked = Locked {
+        let hit_state = queue::RootState {
+            pass: locked.pass().unwrap_or(0),
             mode: mode.to_owned(),
             cancelled: false,
             alerted: true,
@@ -1463,9 +1502,8 @@ impl Orchestrator {
         };
         let landed = self
             .apply_hit(
-                tx,
-                root,
-                &locked,
+                locked,
+                &hit_state,
                 observable,
                 kind,
                 &component.key,
@@ -1510,14 +1548,15 @@ impl Orchestrator {
             let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
             crate::remediation_coverage::lock_delivery_values_shared_in(tx, &delivery_refs).await?;
         }
-        let (locked, end) = lock_root_for(tx, task.root, task.id).await?;
-        let ruled = rule(tx, task.root, &task.module, envelope).await?;
+        let mut locked = queue::lock_task_end(tx, task.root, task.id).await?;
+        let state = root_state(&locked)?;
+        let ruled = rule(locked.tx(), task.root, &task.module, envelope).await?;
         let stored = self
-            .end_storing(tx, worker, task, &end, &ruled, false, Some(cached_at))
+            .end_storing(&mut locked, worker, task, &ruled, false, Some(cached_at))
             .await?;
         // a lookup at the lease counts its hit; a miss there was counted when the task was queued
         cache::count(
-            tx,
+            locked.tx(),
             task.root,
             &task.module,
             cache::Activity::Hit,
@@ -1525,9 +1564,8 @@ impl Orchestrator {
         )
         .await?;
         self.apply_stored(
-            tx,
-            task.root,
-            &locked,
+            &mut locked,
+            &state,
             task.observable.id,
             task.observable.kind,
             &task.module,
@@ -1543,17 +1581,16 @@ impl Orchestrator {
     #[allow(clippy::too_many_arguments)]
     async fn end_storing(
         &self,
-        tx: &mut Tx<'_>,
+        locked: &mut queue::LockedRoot<'_, '_>,
         worker: &Worker,
         task: &Task,
-        end: &queue::LockedRoot,
         ruled: &Ruled<'_>,
         incomplete: bool,
         cached_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<queue::Stored, OrchestratorError> {
         let columns = tree::ResultColumns::of(&ruled.result, cached_at)?;
         let stored = worker
-            .finish_storing(tx, task.id, end, incomplete, &columns)
+            .finish_storing(locked, task.id, incomplete, &columns)
             .await?;
         // the end's statement returns the task's mark, which the audit read again before
         if self.takes == TakesMode::Audit
@@ -1574,57 +1611,59 @@ impl Orchestrator {
         tx: &mut Tx<'_>,
         root: Uuid,
     ) -> Result<Vec<TaskId>, OrchestratorError> {
-        let locked = lock_root(tx, root).await?;
-        queue::begin_pass(tx, root).await?;
+        let mut locked = queue::lock_root(tx, root).await?;
+        let state = root_state(&locked)?;
+        queue::begin_pass(locked.tx(), root).await?;
         let all: Vec<ObservableId> = sqlx::query_scalar!(
             r#"SELECT id AS "id: ObservableId" FROM analysis.observables WHERE root_id = $1 ORDER BY id"#,
             root,
         )
-        .fetch_all(tx.conn())
+        .fetch_all(locked.tx().conn())
         .await?;
         // a file whose bytes were typed before needs no step (`take_kept_types`)
-        self.take_kept_types(tx, root, &locked.mode, Scope::All)
+        self.take_kept_types(locked.tx(), root, &state.mode, Scope::All)
             .await?;
         let pre = hooks::pre(
-            tx,
+            locked.tx(),
             &self.hooks,
             &self.exclusions,
             &self.modes,
             root,
-            &locked.mode,
+            &state.mode,
             &all,
         )
         .await?;
         hooks::mark_due(
-            tx,
+            &mut locked,
             &self.hooks,
             &self.modes,
-            root,
-            &locked.mode,
-            locked.marked,
+            &state.mode,
+            state.marked,
         )
         .await?;
-        let detectable = self.modes.is_detectable(&locked.mode);
+        let detectable = self.modes.is_detectable(&state.mode);
         let detected = pre.detected
             || (detectable
                 && sqlx::query_scalar!(
                     r#"SELECT EXISTS (SELECT FROM analysis.detections WHERE root_id = $1) AS "held!""#,
                     root,
                 )
-                .fetch_one(tx.conn())
+                .fetch_one(locked.tx().conn())
                 .await?);
         if detected && detectable {
-            mark_alerted(tx, root).await?;
-            tracing::info!(%root, from = %locked.mode, "a detection made the new root an alert");
-            let queued = self.set_mode(tx, root, CORRELATION).await?;
-            queue::check_completion(tx, root).await?;
+            mark_alerted(&mut locked).await?;
+            tracing::info!(%root, from = %state.mode, "a detection made the new root an alert");
+            let queued = self
+                .switch_mode_locked(&mut locked, CORRELATION, false, &[])
+                .await?;
+            queue::check_completion(&mut locked).await?;
             return Ok(queued);
         }
         let mut queued = self
-            .queue_eligible_locked(tx, root, &locked.mode, Scope::All, false)
+            .queue_eligible_locked(&mut locked, &state.mode, Scope::All, false)
             .await?;
         queued.extend(pre.requeued);
-        queue::check_completion(tx, root).await?;
+        queue::check_completion(&mut locked).await?;
         Ok(queued)
     }
 
@@ -1637,7 +1676,8 @@ impl Orchestrator {
         root: Uuid,
         mode: &str,
     ) -> Result<Vec<TaskId>, OrchestratorError> {
-        self.switch_mode(tx, root, mode, false, &[]).await
+        let mut locked = queue::lock_root(tx, root).await?;
+        self.switch_mode_locked(&mut locked, mode, false, &[]).await
     }
 
     /// `set_mode`, as a new pass of the root whether or not its mode changes, as ace3's
@@ -1649,7 +1689,8 @@ impl Orchestrator {
         root: Uuid,
         mode: &str,
     ) -> Result<Vec<TaskId>, OrchestratorError> {
-        self.switch_mode(tx, root, mode, true, &[]).await
+        let mut locked = queue::lock_root(tx, root).await?;
+        self.switch_mode_locked(&mut locked, mode, true, &[]).await
     }
 
     /// `new_pass`, after running the observable modifier's `pre` rules over `added` in `mode`:
@@ -1662,18 +1703,39 @@ impl Orchestrator {
         mode: &str,
         added: &[ObservableId],
     ) -> Result<Vec<TaskId>, OrchestratorError> {
-        self.switch_mode(tx, root, mode, true, added).await
+        let mut locked = queue::lock_root(tx, root).await?;
+        self.switch_mode_locked(&mut locked, mode, true, added)
+            .await
     }
 
-    async fn switch_mode(
+    /// [`Self::new_pass`] when the caller already holds the root's lock guard.
+    pub async fn new_pass_locked(
         &self,
-        tx: &mut Tx<'_>,
-        root: Uuid,
+        locked: &mut queue::LockedRoot<'_, '_>,
+        mode: &str,
+    ) -> Result<Vec<TaskId>, OrchestratorError> {
+        self.switch_mode_locked(locked, mode, true, &[]).await
+    }
+
+    /// [`Self::new_pass_with_added`] when the caller already holds the root's lock guard.
+    pub async fn new_pass_with_added_locked(
+        &self,
+        locked: &mut queue::LockedRoot<'_, '_>,
+        mode: &str,
+        added: &[ObservableId],
+    ) -> Result<Vec<TaskId>, OrchestratorError> {
+        self.switch_mode_locked(locked, mode, true, added).await
+    }
+
+    async fn switch_mode_locked(
+        &self,
+        locked: &mut queue::LockedRoot<'_, '_>,
         mode: &str,
         pass: bool,
         added: &[ObservableId],
     ) -> Result<Vec<TaskId>, OrchestratorError> {
-        let locked = lock_root(tx, root).await?;
+        let root = locked.root();
+        let state = root_state(locked)?;
         let before = sqlx::query_scalar!(
             "UPDATE analysis.roots r SET analysis_mode = $2, cancelled_at = NULL
              FROM analysis.roots old WHERE r.id = $1 AND old.id = r.id
@@ -1681,11 +1743,12 @@ impl Orchestrator {
             root,
             mode,
         )
-        .fetch_optional(tx.conn())
+        .fetch_optional(locked.tx().conn())
         .await?;
+        locked.set_mode(mode.to_owned());
         let pre = if !added.is_empty() {
             hooks::pre(
-                tx,
+                locked.tx(),
                 &self.hooks,
                 &self.exclusions,
                 &self.modes,
@@ -1697,14 +1760,15 @@ impl Orchestrator {
         } else {
             hooks::Effects::default()
         };
-        hooks::mark_due(tx, &self.hooks, &self.modes, root, mode, locked.marked).await?;
+        hooks::mark_due(locked, &self.hooks, &self.modes, mode, state.marked).await?;
         // a mode that runs file_type gives typed files ace3's result where an earlier mode didn't
-        self.take_kept_types(tx, root, mode, Scope::All).await?;
+        self.take_kept_types(locked.tx(), root, mode, Scope::All)
+            .await?;
         // ace3 analyzes the root again in its new mode: a new pass
         let mut queued = if pass || before.as_deref() != Some(mode) {
-            self.queue_eligible_pass(tx, root, mode).await?
+            self.queue_eligible_pass(locked, mode).await?
         } else {
-            self.queue_eligible_locked(tx, root, mode, Scope::All, true)
+            self.queue_eligible_locked(locked, mode, Scope::All, true)
                 .await?
         };
         queued.extend(pre.requeued);
@@ -1714,26 +1778,26 @@ impl Orchestrator {
     /// What follows a file's type step, however it ended (`queue::TaskEnded`): the file shows
     /// ace3's file_type result where that module would have run, the observable modifier's `pre`
     /// rules see what that added, as they see what a landing adds, and the file's other tasks are
-    /// queued. Called in the transaction that ended the step, with its root locked.
+    /// queued.
     pub async fn type_step_ended(
         &self,
-        tx: &mut Tx<'_>,
-        root: Uuid,
+        locked: &mut queue::LockedRoot<'_, '_>,
         observable: ObservableId,
     ) -> Result<Vec<TaskId>, OrchestratorError> {
-        let locked = lock_root(tx, root).await?;
-        if locked.cancelled {
+        let root = locked.root();
+        let state = root_state(locked)?;
+        if state.cancelled {
             return Ok(Vec::new());
         }
-        let mode = locked.mode;
+        let mode = state.mode;
         let mut touched = vec![observable];
         let shown = self
-            .show_types(tx, root, &mode, Scope::Observables(&touched))
+            .show_types(locked.tx(), root, &mode, Scope::Observables(&touched))
             .await?;
         let mut pre = hooks::Effects::default();
         if !shown.is_empty() {
             pre = hooks::pre(
-                tx,
+                locked.tx(),
                 &self.hooks,
                 &self.exclusions,
                 &self.modes,
@@ -1743,15 +1807,17 @@ impl Orchestrator {
             )
             .await?;
             touched.extend(pre.touched.iter().copied());
-            hooks::mark_due(tx, &self.hooks, &self.modes, root, &mode, locked.marked).await?;
+            hooks::mark_due(locked, &self.hooks, &self.modes, &mode, state.marked).await?;
         }
         if pre.detected && self.modes.is_detectable(&mode) {
-            mark_alerted(tx, root).await?;
+            mark_alerted(locked).await?;
             tracing::info!(%root, from = %mode, "a hook's detection made the root an alert");
-            return self.set_mode(tx, root, CORRELATION).await;
+            return self
+                .switch_mode_locked(locked, CORRELATION, false, &[])
+                .await;
         }
         let mut queued = self
-            .queue_eligible_locked(tx, root, &mode, Scope::Observables(&touched), false)
+            .queue_eligible_locked(locked, &mode, Scope::Observables(&touched), false)
             .await?;
         queued.extend(pre.requeued);
         Ok(queued)
@@ -1904,20 +1970,22 @@ impl Orchestrator {
     /// hooks touched. Returns the tasks queued and the mode the root changed to.
     pub(crate) async fn after_hooks(
         &self,
-        tx: &mut Tx<'_>,
-        root: Uuid,
+        locked: &mut queue::LockedRoot<'_, '_>,
         mode: &str,
         touched: &[ObservableId],
         detected: bool,
     ) -> Result<(Vec<TaskId>, Option<String>), OrchestratorError> {
+        let root = locked.root();
         if detected && self.modes.is_detectable(mode) {
-            mark_alerted(tx, root).await?;
+            mark_alerted(locked).await?;
             tracing::info!(%root, from = %mode, "a hook's detection made the root an alert");
-            let queued = self.set_mode(tx, root, CORRELATION).await?;
+            let queued = self
+                .switch_mode_locked(locked, CORRELATION, false, &[])
+                .await?;
             return Ok((queued, Some(CORRELATION.to_owned())));
         }
         let queued = self
-            .queue_eligible_locked(tx, root, mode, Scope::Observables(touched), false)
+            .queue_eligible_locked(locked, mode, Scope::Observables(touched), false)
             .await?;
         Ok((queued, None))
     }
@@ -1937,7 +2005,10 @@ impl Orchestrator {
         root: Uuid,
     ) -> Result<Dispositioned, OrchestratorError> {
         let cancelled = queue::cancel_root(tx, root).await?;
-        let mut queued = self.set_mode(tx, root, DISPOSITIONED).await?;
+        let mut locked = queue::lock_root(tx, root).await?;
+        let mut queued = self
+            .switch_mode_locked(&mut locked, DISPOSITIONED, false, &[])
+            .await?;
         let catalog = self.catalog();
         let rerun: Vec<String> = self
             .modes
@@ -1961,15 +2032,15 @@ impl Orchestrator {
                 root,
                 &rerun,
             )
-            .fetch_all(tx.conn())
+            .fetch_all(locked.tx().conn())
             .await?;
             for task in ended {
-                if queue::requeue_ended(tx, task).await? {
+                if queue::requeue_ended(locked.tx(), task).await? {
                     queued.push(task);
                 }
             }
         }
-        queue::check_completion(tx, root).await?;
+        queue::check_completion(&mut locked).await?;
         Ok(Dispositioned { cancelled, queued })
     }
 
@@ -2001,30 +2072,25 @@ impl Orchestrator {
         probes: &BTreeMap<String, String>,
         writes: bool,
     ) -> Result<Landed, OrchestratorError> {
-        self.land_ending(tx, worker, task, result, probes, writes, Ending::Done)
+        let prepared = self
+            .prepare_landing(tx, task, result, probes, writes, Ending::Done)
+            .await?;
+        let mut locked = queue::lock_task_end(tx, task.root, task.id).await?;
+        self.land_ending(&mut locked, worker, task, result, prepared)
             .await
     }
 
-    /// `land_result_with`, for a result that ends as `ending` says: an `Incomplete` one (PLAN.md
-    /// decision 34) ends its task done and marked so, which runs it again when its observable
-    /// changes; neither it nor a `DoneNotKept` one (decision 47) is kept by the analysis cache, as
-    /// ace3's keeps only a `COMPLETED` one and its VirusTotal module only a hash VirusTotal knows.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn land_ending(
+    /// Pre-lock preparation for [`Self::land_ending`]: runs read-only cache checks (`plan_keep`)
+    /// and acquires level-1 shared delivery-value advisory locks before locking `analysis.roots`.
+    pub async fn prepare_landing<'r>(
         &self,
         tx: &mut Tx<'_>,
-        worker: &Worker,
         task: &Task,
-        result: &ResultEnvelope<Value>,
+        result: &'r ResultEnvelope<Value>,
         probes: &BTreeMap<String, String>,
         writes: bool,
         ending: Ending,
-    ) -> Result<Landed, OrchestratorError> {
-        let root = task.root;
-        let analyzed = task.observable.id;
-        // what of the analysis cache's bookkeeping only reads, before `lock_root_for`: none of it
-        // reads the root's state (`plan_keep`). A landing whose writes lock an action's target
-        // holds the root's lock already (`writes::apply`), and has nothing to keep (`cache::refusal`)
+    ) -> Result<PreparedLanding<'r>, OrchestratorError> {
         let keep = match ending {
             Ending::Done => {
                 self.plan_keep(tx, task, result, probes, writes, None)
@@ -2036,31 +2102,77 @@ impl Orchestrator {
             }
             Ending::DoneNotKept | Ending::Incomplete => None,
         };
-        let delivery_values = ruled_delivery_values(root, &task.module, result);
+        let delivery_values = ruled_delivery_values(task.root, &task.module, result);
         if !delivery_values.is_empty() {
             let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
             crate::remediation_coverage::lock_delivery_values_shared_in(tx, &delivery_refs).await?;
         }
-        let (locked, end) = lock_root_for(tx, root, task.id).await?;
-        let ruled = rule(tx, root, &task.module, result).await?;
+        Ok(PreparedLanding {
+            root: task.root,
+            task: task.id,
+            ending,
+            keep,
+        })
+    }
+
+    /// Lands `task`'s result under its locked root (`queue::lock_task_end`), after pre-lock
+    /// preparation (`Self::prepare_landing`). An `Incomplete` ending (PLAN.md decision 34) ends
+    /// its task done and marked so, which runs it again when its observable changes; neither it
+    /// nor a `DoneNotKept` ending (decision 47) is kept by the analysis cache.
+    ///
+    /// ```compile_fail
+    /// # async fn bad(
+    /// #     orch: &ace_core::orchestrator::Orchestrator,
+    /// #     tx: &mut ace_core::db::Tx<'_>,
+    /// #     worker: &ace_core::queue::Worker,
+    /// #     task: &ace_core::queue::Task,
+    /// #     result: &ace_results::ResultEnvelope<serde_json::Value>,
+    /// #     prepared: ace_core::orchestrator::PreparedLanding<'_>,
+    /// # ) {
+    /// let _ = orch.land_ending(tx, worker, task, result, prepared).await;
+    /// # }
+    /// ```
+    pub async fn land_ending(
+        &self,
+        locked: &mut queue::LockedRoot<'_, '_>,
+        worker: &Worker,
+        task: &Task,
+        result: &ResultEnvelope<Value>,
+        prepared: PreparedLanding<'_>,
+    ) -> Result<Landed, OrchestratorError> {
+        let root = task.root;
+        if locked.root() != root {
+            return Err(OrchestratorError::Db(DbError::Decode(format!(
+                "land_ending locked root {} for task {} of root {root}",
+                locked.root(),
+                task.id
+            ))));
+        }
+        if prepared.root != root || prepared.task != task.id {
+            return Err(OrchestratorError::Db(DbError::Decode(format!(
+                "land_ending prepared for task {} of root {} but landed task {} of root {root}",
+                prepared.task, prepared.root, task.id
+            ))));
+        }
+        let analyzed = task.observable.id;
+        let state = root_state(locked)?;
+        let ruled = rule(locked.tx(), root, &task.module, result).await?;
         let stored = self
             .end_storing(
-                tx,
+                locked,
                 worker,
                 task,
-                &end,
                 &ruled,
-                ending == Ending::Incomplete,
+                prepared.ending == Ending::Incomplete,
                 None,
             )
             .await?;
-        if let Some(keep) = keep {
-            keep.write(tx, task).await?;
+        if let Some(keep) = prepared.keep {
+            keep.write(locked.tx(), task).await?;
         }
         self.apply_stored(
-            tx,
-            root,
-            &locked,
+            locked,
+            &state,
             analyzed,
             task.observable.kind,
             &task.module,
@@ -2165,22 +2277,28 @@ impl Orchestrator {
     #[allow(clippy::too_many_arguments)]
     async fn apply_hit(
         &self,
-        tx: &mut Tx<'_>,
-        root: Uuid,
-        locked: &Locked,
+        locked: &mut queue::LockedRoot<'_, '_>,
+        state: &queue::RootState,
         analyzed: ObservableId,
         analyzed_kind: ObservableKind,
         module: &str,
         result: &ResultEnvelope<Value>,
         cached_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<Landed, OrchestratorError> {
-        let ruled = rule(tx, root, module, result).await?;
-        let stored =
-            tree::store_result(tx, root, analyzed, module, &ruled.result, Some(cached_at)).await?;
-        self.apply_stored(
-            tx,
+        let root = locked.root();
+        let ruled = rule(locked.tx(), root, module, result).await?;
+        let stored = tree::store_result(
+            locked.tx(),
             root,
+            analyzed,
+            module,
+            &ruled.result,
+            Some(cached_at),
+        )
+        .await?;
+        self.apply_stored(
             locked,
+            state,
             analyzed,
             analyzed_kind,
             module,
@@ -2198,9 +2316,8 @@ impl Orchestrator {
     #[allow(clippy::too_many_arguments)]
     async fn apply_stored(
         &self,
-        tx: &mut Tx<'_>,
-        root: Uuid,
-        locked: &Locked,
+        locked: &mut queue::LockedRoot<'_, '_>,
+        state: &queue::RootState,
         analyzed: ObservableId,
         analyzed_kind: ObservableKind,
         module: &str,
@@ -2208,7 +2325,8 @@ impl Orchestrator {
         (result_id, replaced): (ResultId, bool),
         complete: bool,
     ) -> Result<Landed, OrchestratorError> {
-        let mode = locked.mode.clone();
+        let root = locked.root();
+        let mode = state.mode.clone();
         // whether what the result touches holds a file, the only observables a kept type serves
         // (`take_kept_types`), kept as each is touched
         let mut touches_file = analyzed_kind == ObservableKind::File;
@@ -2216,19 +2334,30 @@ impl Orchestrator {
         let unlandable: &[ObservableRef] = &ruled.unlandable;
         let mut added = tree::Added::default();
         added.result(!replaced);
-        tree::add_to_observable(tx, root, analyzed, &landable(&result.analyzed, unlandable))
-            .await?;
+        tree::add_to_observable(
+            locked.tx(),
+            root,
+            analyzed,
+            &landable(&result.analyzed, unlandable),
+        )
+        .await?;
         // the directives it adds are the module's (PLAN.md decision 44), a kept result's too
         let from = tree::DirectivesFrom::module(module);
-        tree::record_directive_sources(tx, root, analyzed, &result.analyzed.directives, from)
-            .await?;
+        tree::record_directive_sources(
+            locked.tx(),
+            root,
+            analyzed,
+            &result.analyzed.directives,
+            from,
+        )
+        .await?;
 
         // what the result adds is one deeper than what it analyzed (`tree::upsert_observable_at`),
         // read only when it adds something, which is all the depth is for (issue #32)
         let depth = if result.observables.is_empty() && result.files.is_empty() {
             0
         } else {
-            tree::depth(tx.conn(), root, analyzed)
+            tree::depth(locked.tx().conn(), root, analyzed)
                 .await?
                 .saturating_add(1)
         };
@@ -2290,14 +2419,14 @@ impl Orchestrator {
             )
             .unzip();
         let upserted = tree::add_from_result_locked(
-            tx,
+            locked.tx(),
             root,
             result_id,
             replaced,
             depth,
             from,
             &additions,
-            locked.alerted,
+            state.alerted,
         )
         .await?;
         for ((addition, upserted), theirs) in additions.iter().zip(upserted).zip(theirs) {
@@ -2307,18 +2436,29 @@ impl Orchestrator {
             detections.extend(theirs.iter().map(|d| (id, d)));
         }
         if !result.redirected.is_empty() {
-            let target = match tree::redirection(tx.conn(), root, analyzed).await? {
-                Some(target) => tree::find_observable(tx.conn(), root, &target)
+            let target = match tree::redirection(locked.tx().conn(), root, analyzed).await? {
+                Some(target) => tree::find_observable(locked.tx().conn(), root, &target)
                     .await?
                     .map(|id| (id, target.kind)),
                 None => None,
             };
             if let Some((id, kind)) = target {
                 touches_file |= kind == ObservableKind::File;
-                tree::add_to_observable(tx, root, id, &landable(&result.redirected, unlandable))
-                    .await?;
-                tree::record_directive_sources(tx, root, id, &result.redirected.directives, from)
-                    .await?;
+                tree::add_to_observable(
+                    locked.tx(),
+                    root,
+                    id,
+                    &landable(&result.redirected, unlandable),
+                )
+                .await?;
+                tree::record_directive_sources(
+                    locked.tx(),
+                    root,
+                    id,
+                    &result.redirected.directives,
+                    from,
+                )
+                .await?;
                 touched.push(id);
                 detections.extend(result.redirected.detections.iter().map(|d| (id, d)));
             } else {
@@ -2332,12 +2472,23 @@ impl Orchestrator {
             }
         }
         for other in &result.others {
-            match tree::find_observable(tx.conn(), root, &other.observable).await? {
+            match tree::find_observable(locked.tx().conn(), root, &other.observable).await? {
                 Some(id) => {
-                    tree::add_to_observable(tx, root, id, &landable(&other.additions, unlandable))
-                        .await?;
-                    tree::record_directive_sources(tx, root, id, &other.additions.directives, from)
-                        .await?;
+                    tree::add_to_observable(
+                        locked.tx(),
+                        root,
+                        id,
+                        &landable(&other.additions, unlandable),
+                    )
+                    .await?;
+                    tree::record_directive_sources(
+                        locked.tx(),
+                        root,
+                        id,
+                        &other.additions.directives,
+                        from,
+                    )
+                    .await?;
                     touched.push(id);
                     touches_file |= other.observable.kind == ObservableKind::File;
                     detections.extend(other.additions.detections.iter().map(|d| (id, d)));
@@ -2352,30 +2503,31 @@ impl Orchestrator {
         }
         for (observable, detection) in &detections {
             if replaced
-                && tree::has_detection(tx, result_id, *observable, &detection.description).await?
+                && tree::has_detection(locked.tx(), result_id, *observable, &detection.description)
+                    .await?
             {
                 continue;
             }
-            tree::add_detection(tx, root, *observable, Some(result_id), detection).await?;
+            tree::add_detection(locked.tx(), root, *observable, Some(result_id), detection).await?;
         }
         if let Some(changes) = &result.root {
-            tree::change_root(tx, root, changes).await?;
+            tree::change_root(locked.tx(), root, changes).await?;
         }
         // once for the whole result, and before the pre rules read the counts
-        added.count(tx, root).await?;
+        added.count(locked.tx(), root).await?;
         // the observable modifier's pre rules, before anything is queued for what the result touched
         let mut pre = hooks::Effects::default();
-        if !locked.cancelled {
+        if !state.cancelled {
             // a file it added whose bytes were typed before needs no step, and its tags from that
             // type are there for the pre rules (`take_kept_types`). Both its statements read only
             // the files among what the result touched, so with none they find nothing and write
             // nothing, and aren't sent (issue #32).
             if touches_file {
-                self.take_kept_types(tx, root, &mode, Scope::Observables(&touched))
+                self.take_kept_types(locked.tx(), root, &mode, Scope::Observables(&touched))
                     .await?;
             }
             pre = hooks::pre(
-                tx,
+                locked.tx(),
                 &self.hooks,
                 &self.exclusions,
                 &self.modes,
@@ -2385,13 +2537,13 @@ impl Orchestrator {
             )
             .await?;
             touched.extend(pre.touched.iter().copied());
-            hooks::mark_due(tx, &self.hooks, &self.modes, root, &mode, locked.marked).await?;
+            hooks::mark_due(locked, &self.hooks, &self.modes, &mode, state.marked).await?;
         }
 
         // a result that lands after its root was cancelled is kept, and queues nothing
-        if locked.cancelled {
+        if state.cancelled {
             if complete {
-                queue::check_completion(tx, root).await?;
+                queue::check_completion(locked).await?;
             }
             return Ok(Landed {
                 result: result_id,
@@ -2402,17 +2554,20 @@ impl Orchestrator {
         // a QA rule's match never alerts; a task of the core's records it (PLAN.md 2.27)
         let mut qa_task = Vec::new();
         if !crate::yara_qa::qa_matches(result).is_empty()
-            && let Some(id) = queue::enqueue(tx, root, analyzed, crate::yara_qa::QA_MODULE).await?
+            && let Some(id) =
+                queue::enqueue(locked.tx(), root, analyzed, crate::yara_qa::QA_MODULE).await?
         {
             qa_task.push(id);
         }
         if (!detections.is_empty() || pre.detected) && self.modes.is_detectable(&mode) {
-            mark_alerted(tx, root).await?;
+            mark_alerted(locked).await?;
             tracing::info!(%root, from = %mode, "a detection made the root an alert");
-            let mut queued = self.set_mode(tx, root, CORRELATION).await?;
+            let mut queued = self
+                .switch_mode_locked(locked, CORRELATION, false, &[])
+                .await?;
             queued.extend(qa_task);
             if complete {
-                queue::check_completion(tx, root).await?;
+                queue::check_completion(locked).await?;
             }
             return Ok(Landed {
                 result: result_id,
@@ -2421,12 +2576,12 @@ impl Orchestrator {
             });
         }
         let mut queued = self
-            .queue_eligible_locked(tx, root, &mode, Scope::Observables(&touched), false)
+            .queue_eligible_locked(locked, &mode, Scope::Observables(&touched), false)
             .await?;
         queued.extend(pre.requeued);
         queued.extend(qa_task);
         if complete {
-            queue::check_completion(tx, root).await?;
+            queue::check_completion(locked).await?;
         }
         Ok(Landed {
             result: result_id,
@@ -2439,12 +2594,11 @@ impl Orchestrator {
 impl queue::TaskEnded for Orchestrator {
     fn type_step<'a>(
         &'a self,
-        tx: &'a mut Tx<'_>,
-        root: Uuid,
+        locked: &'a mut queue::LockedRoot<'_, '_>,
         observable: ObservableId,
     ) -> queue::EndedFuture<'a> {
         Box::pin(async move {
-            self.type_step_ended(tx, root, observable)
+            self.type_step_ended(locked, observable)
                 .await
                 .map(drop)
                 .map_err(queue_error)
@@ -2453,16 +2607,15 @@ impl queue::TaskEnded for Orchestrator {
 
     fn without_result<'a>(
         &'a self,
-        tx: &'a mut Tx<'_>,
-        root: Uuid,
+        locked: &'a mut queue::LockedRoot<'_, '_>,
         observable: ObservableId,
         module: &'a str,
     ) -> queue::EndedFuture<'a> {
         Box::pin(async move {
-            self.limit_freed(tx, root, module)
+            self.limit_freed(locked, module)
                 .await
                 .map_err(queue_error)?;
-            self.dependency_ended(tx, root, observable, module)
+            self.dependency_ended(locked, observable, module)
                 .await
                 .map(drop)
                 .map_err(queue_error)
@@ -2543,104 +2696,28 @@ async fn settleable_path(
 
 /// Marks `root` alerted if `alerted_at` is still `NULL`, and refreshes persisted remediation
 /// coverage when transitioning `NULL -> NOT NULL` (unalerted roots skip coverage writes).
-async fn mark_alerted(tx: &mut Tx<'_>, root: Uuid) -> Result<(), OrchestratorError> {
+async fn mark_alerted(locked: &mut queue::LockedRoot<'_, '_>) -> Result<(), OrchestratorError> {
+    let root = locked.root();
     let transitioned = sqlx::query_scalar!(
         "UPDATE analysis.roots SET alerted_at = now()
          WHERE id = $1 AND alerted_at IS NULL
          RETURNING id",
         root,
     )
-    .fetch_optional(tx.conn())
+    .fetch_optional(locked.tx().conn())
     .await?
     .is_some();
+    locked.set_alerted();
     if transitioned {
-        crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
+        crate::remediation_coverage::refresh_roots_in(locked.tx(), &[root]).await?;
     }
     Ok(())
 }
 
-/// A root's state, read with its row locked.
-struct Locked {
-    mode: String,
-    /// Its analysis was cancelled and no mode change has restarted it.
-    cancelled: bool,
-    /// Whether `alerted_at` is already set.
-    alerted: bool,
-    /// What its hooks are marked with when the lock was taken (`hooks::mark_due`).
-    marked: hooks::Marked,
-}
-
-/// Locks the root's row `FOR NO KEY UPDATE` until the transaction ends and returns its mode and
-/// the hooks' marks.
-async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<Locked, OrchestratorError> {
-    let row = sqlx::query!(
-        r#"SELECT analysis_mode, cancelled_at, (alerted_at IS NOT NULL) AS "alerted!",
-                  hooks_due, svs_gate_extra_seconds
-           FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE"#,
-        root,
-    )
-    .fetch_optional(tx.conn())
-    .await?
-    .ok_or(OrchestratorError::NoRoot(root))?;
-    Ok(Locked {
-        mode: row.analysis_mode,
-        cancelled: row.cancelled_at.is_some(),
-        alerted: row.alerted,
-        marked: hooks::Marked {
-            hooks_due: row.hooks_due,
-            svs_gate_extra_seconds: row.svs_gate_extra_seconds,
-        },
-    })
-}
-
-/// `lock_root` for `task`'s end, which also reads the root's pass and whether the task has a scan
-/// still queued or running, for `Worker::finish_storing`. One statement where a landing sent three
-/// before (issue #32): the root found by the task, the lock, and the lock again with the pass. Only
-/// the task's own delay queues a scan for it, so whether it has one doesn't change while its worker
-/// ends it, and a scan that ends meanwhile is passed over by the cancel's own condition
-/// (`scans::cancel_for_task`).
-///
-/// The marks and the pass are read from the locked row itself, as `lock_root` reads the marks: a
-/// `FOR NO KEY UPDATE` that waited for another transaction's lock reads the row as that transaction
-/// committed it, so they are current when `hooks::mark_due` trusts them. A subquery or a read
-/// before the lock would see them as they were before the wait (the tests
-/// `a_landing_while_the_hooks_clear_their_marks_marks_them_again` and
-/// `a_mode_set_while_the_hooks_clear_their_marks_marks_them_again`).
-async fn lock_root_for(
-    tx: &mut Tx<'_>,
-    root: Uuid,
-    task: TaskId,
-) -> Result<(Locked, queue::LockedRoot), OrchestratorError> {
-    // the scan's condition is `Worker::finish_ended`'s, and `scans::cancel_for_task`'s: change
-    // them together
-    let row = sqlx::query!(
-        r#"SELECT r.analysis_mode, r.cancelled_at, (r.alerted_at IS NOT NULL) AS "alerted!",
-                  r.pass, r.hooks_due, r.svs_gate_extra_seconds,
-                  EXISTS (SELECT 1 FROM queue.scans s
-                          WHERE s.task_id = $2
-                            AND (s.state = 'queued'
-                                 OR (s.state = 'running' AND NOT s.cancel_requested)))
-                      AS "scanning!"
-           FROM analysis.roots r WHERE r.id = $1 FOR NO KEY UPDATE"#,
-        root,
-        task as TaskId,
-    )
-    .fetch_optional(tx.conn())
-    .await?
-    .ok_or(OrchestratorError::NoRoot(root))?;
-    let locked = Locked {
-        mode: row.analysis_mode,
-        cancelled: row.cancelled_at.is_some(),
-        alerted: row.alerted,
-        marked: hooks::Marked {
-            hooks_due: row.hooks_due,
-            svs_gate_extra_seconds: row.svs_gate_extra_seconds,
-        },
-    };
-    let end = queue::LockedRoot {
-        root,
-        pass: Some(row.pass),
-        scanning: row.scanning,
-    };
-    Ok((locked, end))
+/// The locked root's analysis state, or `NoRoot` when the root row did not exist.
+fn root_state(locked: &queue::LockedRoot<'_, '_>) -> Result<queue::RootState, OrchestratorError> {
+    locked
+        .state()
+        .cloned()
+        .ok_or_else(|| OrchestratorError::NoRoot(locked.root()))
 }

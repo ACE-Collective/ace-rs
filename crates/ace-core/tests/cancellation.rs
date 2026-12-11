@@ -365,8 +365,11 @@ async fn each_disposition_runs_a_dispositioned_module_that_stores_nothing_again(
         let mut tx = db.begin().await.expect("begins");
         if task.module == "svs_yara_sample_capture" {
             // a skip: the task ends with no result
+            let mut locked = queue::lock_task_end(&mut tx, task.root, task.id)
+                .await
+                .expect("locks");
             everyone
-                .finish_in(&mut tx, task.id, TaskState::Done, None)
+                .finish_in(&mut locked, task.id, TaskState::Done, None)
                 .await
                 .expect("ends");
         } else {

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO queue.scans (task_id, root_id, scanner, args, inputs, timeout_seconds, proxy)\n         VALUES ($1, $2, $3, $4, $5, $6, $7)\n         RETURNING id",
+  "query": "INSERT INTO queue.scans (task_id, root_id, scanner, args, inputs, timeout_seconds, proxy)\n         SELECT t.id, t.root_id, $3, $4, $5, $6, $7\n         FROM queue.tasks t\n         WHERE t.id = $1 AND t.root_id = $2\n         RETURNING id",
   "describe": {
     "columns": [
       {
@@ -30,5 +30,5 @@
       false
     ]
   },
-  "hash": "ea851e05262e07efea6a9c3910305c14ca03647503eb133914a5379d2e468d70"
+  "hash": "232cbc265b1fedfdd96bb03a9445c9007eb3529f04c4fd08cb58b96164408189"
 }

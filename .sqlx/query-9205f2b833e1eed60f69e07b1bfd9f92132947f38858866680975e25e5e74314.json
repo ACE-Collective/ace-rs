@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT a.id FROM queue.actions a\n             JOIN queue.action_roots r ON r.action_id = a.id AND r.root_id = $4\n             WHERE a.kind = 'file_collection' AND a.handler = $1 AND a.observable_type = $2\n               AND a.observable_value = $3 AND a.status = 'COMPLETED' AND a.result = 'SUCCESS'\n             ORDER BY a.id DESC LIMIT 1",
+  "query": "SELECT a.id FROM queue.actions a\n         JOIN queue.action_roots r ON r.action_id = a.id AND r.root_id = $4\n         WHERE a.kind = 'file_collection' AND a.handler = $1 AND a.observable_type = $2\n           AND a.observable_value = $3 AND a.status = 'COMPLETED' AND a.result = 'SUCCESS'\n         ORDER BY a.id DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -27,5 +27,5 @@
       false
     ]
   },
-  "hash": "cfa0b1cbab8af564d9d8712ec7eea48a80397efd47607a3a9210c5b8e9b06bea"
+  "hash": "9205f2b833e1eed60f69e07b1bfd9f92132947f38858866680975e25e5e74314"
 }

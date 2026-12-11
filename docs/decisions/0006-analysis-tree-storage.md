@@ -15,7 +15,7 @@ Two questions are tangled in it, and this record separates them:
 
 The measured problem is coordination. `docs/measurements/task-cost.md` (#27, #31, #32) found that a task's end holds its root's row lock while it decides, and that on one large root the lock is held for most of the run. A different store only helps if it coordinates better, so each storage option below is judged by the coordination it allows.
 
-DESIGN.md's line "they don't conflict because each writes its own rows, so the per-root lock goes away" is half true. Module runs of one root do run in parallel on different workers. The core's handling of each end does not: every end locks the root's row (`orchestrator::lock_root_for`) and decides under it.
+DESIGN.md's line "they don't conflict because each writes its own rows, so the per-root lock goes away" is half true. Module runs of one root do run in parallel on different workers. The core's handling of each end does not: every end locks the root's row (`queue::lock_task_end`) and decides under it.
 
 ## 1. The workload
 

@@ -10750,20 +10750,44 @@ async fn remediation_routers(client: &mut Client<'_>) {
         (None, "=h@C:\\c.exe"),
     ] {
         let mut tx = db.begin().await.expect("begins");
-        let requested = ace_core::actions::request_collection(
-            &mut tx,
-            &catalog,
-            &ace_core::actions::NewCollection {
-                handler: "edr",
-                observable_type: "file_location",
-                observable_value: value,
-                root,
-                requested_by: None,
-                user: None,
-            },
-        )
-        .await
-        .expect("requests");
+        let requested = match root {
+            Some(root) => {
+                let mut locked = ace_core::queue::lock_root(&mut tx, root)
+                    .await
+                    .expect("locks");
+                ace_core::actions::request_collection(
+                    &mut locked,
+                    &catalog,
+                    &ace_core::actions::NewCollection {
+                        handler: "edr",
+                        observable_type: "file_location",
+                        observable_value: value,
+                        requested_by: None,
+                        user: None,
+                    },
+                )
+                .await
+                .expect("requests")
+            }
+            None => {
+                let caller = json!({"kind": "user", "id": uuid::Uuid::nil()});
+                ace_core::actions::ask_for_collection(
+                    &mut tx,
+                    &catalog,
+                    &ace_core::actions::CollectionRequest {
+                        handler: "edr",
+                        observable_type: "file_location",
+                        observable_value: value,
+                        roots: &[],
+                        requested_by: &caller,
+                        user: None,
+                    },
+                )
+                .await
+                .expect("requests")
+                .0
+            }
+        };
         tx.commit().await.expect("commits");
         made.push(json!(requested.id()));
     }

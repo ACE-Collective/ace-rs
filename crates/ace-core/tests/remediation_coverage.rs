@@ -182,14 +182,16 @@ async fn remediation_lifecycle_persists_coverage_and_states_in_same_tx() {
 
     // Requesting a remediation check on bob adds fake_probe=watching while Any stays partial.
     let mut tx = db.begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks root");
     let (check_id, created) = request_check(
-        &mut tx,
+        &mut locked,
         &cat,
         &NewCheck {
             handler: "fake_probe",
             observable_type: "email_delivery",
             observable_value: bob,
-            root,
             context: None,
         },
     )
@@ -309,14 +311,16 @@ async fn claim_expiry_and_superseding_update_persisted_coverage() {
 
     // Queue a check and push its deadline into the past so claim finalizes it as EXPIRED.
     let mut tx = db.begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, root_exp)
+        .await
+        .expect("locks root");
     let (exp_id, _) = request_check(
-        &mut tx,
+        &mut locked,
         &cat,
         &NewCheck {
             handler: "fake_probe",
             observable_type: "email_delivery",
             observable_value: alice,
-            root: root_exp,
             context: None,
         },
     )
@@ -351,27 +355,28 @@ async fn claim_expiry_and_superseding_update_persisted_coverage() {
     // Queue two probes for bob; confirm the first, then claim_by_id on the second so it ends
     // SUPERSEDED and drops its own source row while Any remains remediated.
     let mut tx = db.begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, root_sup)
+        .await
+        .expect("locks root");
     let (c1, _) = request_check(
-        &mut tx,
+        &mut locked,
         &cat,
         &NewCheck {
             handler: "fake_probe",
             observable_type: "email_delivery",
             observable_value: bob,
-            root: root_sup,
             context: None,
         },
     )
     .await
     .expect("requests c1");
     let (c2, _) = request_check(
-        &mut tx,
+        &mut locked,
         &cat,
         &NewCheck {
             handler: "other_probe",
             observable_type: "email_delivery",
             observable_value: bob,
-            root: root_sup,
             context: None,
         },
     )
@@ -379,7 +384,7 @@ async fn claim_expiry_and_superseding_update_persisted_coverage() {
     .expect("requests c2");
     assert!(
         record_outcome(
-            &mut tx,
+            locked.tx(),
             &cat,
             c1,
             &ProbeOutcome::FoundEvents {
@@ -600,14 +605,16 @@ async fn concurrent_updates_to_same_alert_lose_neither_target() {
         )
         .await
         .expect("queues rem");
+        let mut locked = ace_core::queue::lock_root(&mut tx, root)
+            .await
+            .expect("locks root");
         let (check_id, _) = request_check(
-            &mut tx,
+            &mut locked,
             &cat,
             &NewCheck {
                 handler: "fake_probe",
                 observable_type: "email_delivery",
                 observable_value: &bob,
-                root,
                 context: None,
             },
         )
@@ -868,14 +875,16 @@ async fn remediation_check_end_and_claim_expiry_do_not_deadlock_with_task_writes
     // Part 1: `lock_root` + `record_outcome` (as `Api::land` / `writes::apply` does) vs
     // `ActionWorker::end_in` on the same leased check must not AB-BA deadlock.
     let mut tx = db.begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks root");
     let (check_id, _) = request_check(
-        &mut tx,
+        &mut locked,
         &cat,
         &NewCheck {
             handler: "fake_probe",
             observable_type: "email_delivery",
             observable_value: alice,
-            root,
             context: None,
         },
     )
@@ -965,14 +974,16 @@ async fn remediation_check_end_and_claim_expiry_do_not_deadlock_with_task_writes
     let bob = "<r1-1@example.com>|bob@example.com";
     let root_exp = make_alert_with_deliveries(db, &[(bob, &[])]).await;
     let mut tx = db.begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, root_exp)
+        .await
+        .expect("locks root");
     let (exp_id, _) = request_check(
-        &mut tx,
+        &mut locked,
         &cat,
         &NewCheck {
             handler: "other_probe",
             observable_type: "email_delivery",
             observable_value: bob,
-            root: root_exp,
             context: None,
         },
     )
@@ -1154,14 +1165,16 @@ async fn non_terminal_probe_try_does_not_lock_root_or_refresh_coverage() {
     let root = make_alert_with_deliveries(db, &[(alice, &[])]).await;
 
     let mut tx = db.begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks root");
     let (check_id, _) = request_check(
-        &mut tx,
+        &mut locked,
         &cat,
         &NewCheck {
             handler: "fake_probe",
             observable_type: "email_delivery",
             observable_value: alice,
-            root,
             context: None,
         },
     )
@@ -1345,16 +1358,22 @@ async fn unalerted_email_root_skips_coverage_until_alerted() {
         .observables
         .push(NewObservable::new(ObservableKind::EmailDelivery, alice));
     let mut tx = db.begin().await.expect("begins");
-    orchestrator
-        .land_ending(
+    let prepared1 = orchestrator
+        .prepare_landing(
             &mut tx,
-            &pool_worker,
             &task1,
             &result1,
             &std::collections::BTreeMap::new(),
             false,
             ace_core::orchestrator::Ending::DoneNotKept,
         )
+        .await
+        .expect("prepares result1");
+    let mut locked1 = ace_core::queue::lock_task_end(&mut tx, task1.root, task1.id)
+        .await
+        .expect("locks root for result1");
+    orchestrator
+        .land_ending(&mut locked1, &pool_worker, &task1, &result1, prepared1)
         .await
         .expect("lands result1");
     tx.commit().await.expect("commits");
@@ -1380,16 +1399,22 @@ async fn unalerted_email_root_skips_coverage_until_alerted() {
         .detections
         .push(ace_results::Detection::new("suspicious domain"));
     let mut tx = db.begin().await.expect("begins");
-    orchestrator
-        .land_ending(
+    let prepared2 = orchestrator
+        .prepare_landing(
             &mut tx,
-            &pool_worker,
             &task2,
             &result2,
             &std::collections::BTreeMap::new(),
             false,
             ace_core::orchestrator::Ending::DoneNotKept,
         )
+        .await
+        .expect("prepares result2");
+    let mut locked2 = ace_core::queue::lock_task_end(&mut tx, task2.root, task2.id)
+        .await
+        .expect("locks root for result2");
+    orchestrator
+        .land_ending(&mut locked2, &pool_worker, &task2, &result2, prepared2)
         .await
         .expect("lands result2");
     tx.commit().await.expect("commits");
@@ -1760,14 +1785,16 @@ async fn deleting_only_check_removes_empty_coverage_row() {
     assert!(!has_coverage_row(db, root).await);
 
     let mut tx = db.begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks root");
     let (check_id, created) = request_check(
-        &mut tx,
+        &mut locked,
         &cat,
         &NewCheck {
             handler: "fake_probe",
             observable_type: "email_delivery",
             observable_value: "<check-only@example.com>|alice@example.com",
-            root,
             context: None,
         },
     )
@@ -1945,11 +1972,11 @@ async fn record_check_try_refreshes_coverage_when_created_or_completed() {
     let skipped = record_check_try(
         &mut tx,
         &cat,
+        root,
         &NewCheck {
             handler: "fake_probe",
             observable_type: "email_delivery",
             observable_value: delivery,
-            root,
             context: None,
         },
         None,
@@ -1967,11 +1994,11 @@ async fn record_check_try_refreshes_coverage_when_created_or_completed() {
     let created = record_check_try(
         &mut tx,
         &cat,
+        root,
         &NewCheck {
             handler: "fake_probe",
             observable_type: "email_delivery",
             observable_value: delivery,
-            root,
             context: None,
         },
         None,
@@ -1995,11 +2022,11 @@ async fn record_check_try_refreshes_coverage_when_created_or_completed() {
     let concluded = record_check_try(
         &mut tx,
         &cat,
+        root,
         &NewCheck {
             handler: "fake_probe",
             observable_type: "email_delivery",
             observable_value: delivery,
-            root,
             context: None,
         },
         Some(&ProbeOutcome::FoundEvents {
@@ -2041,11 +2068,11 @@ async fn record_check_try_refreshes_coverage_when_created_or_completed() {
     let created_pending = record_check_try(
         &mut tx,
         &cat,
+        root_pending,
         &NewCheck {
             handler: "fake_probe",
             observable_type: "email_delivery",
             observable_value: delivery_pending,
-            root: root_pending,
             context: None,
         },
         Some(&ProbeOutcome::Pending { message: None }),
@@ -2090,11 +2117,11 @@ async fn record_check_try_refreshes_coverage_when_created_or_completed() {
     let repeated_pending = record_check_try(
         &mut tx,
         &cat,
+        root_pending,
         &NewCheck {
             handler: "fake_probe",
             observable_type: "email_delivery",
             observable_value: delivery_pending,
-            root: root_pending,
             context: None,
         },
         Some(&ProbeOutcome::Pending { message: None }),
@@ -2194,18 +2221,18 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
     // batching performs one update `(0, 1)`; eager `request_check` or eager `record_outcome`
     // produces `(0, 2)` or `(0, 3)`.
     let mut tx = db.begin().await.expect("begins");
-    ace_core::queue::lock_root(&mut tx, root)
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
         .await
         .expect("locks root");
     let (ins_before, upd_before): (i64, i64) = sqlx::query_as(
         "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
          WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
     )
-    .fetch_one(tx.conn())
+    .fetch_one(locked.tx().conn())
     .await
     .expect("reads pg_stat_xact_user_tables before batch");
     ace_core::writes::apply(
-        &mut tx,
+        &mut locked,
         stores,
         &task,
         &[
@@ -2241,7 +2268,7 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
         "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
          WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
     )
-    .fetch_one(tx.conn())
+    .fetch_one(locked.tx().conn())
     .await
     .expect("reads pg_stat_xact_user_tables after batch");
     tx.commit().await.expect("commits");
@@ -2272,18 +2299,18 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
         .expect("writes sentinel coverage row");
 
     let mut tx = db.begin().await.expect("begins");
-    ace_core::queue::lock_root(&mut tx, root)
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
         .await
         .expect("locks root");
     let (ins_before, upd_before): (i64, i64) = sqlx::query_as(
         "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
          WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
     )
-    .fetch_one(tx.conn())
+    .fetch_one(locked.tx().conn())
     .await
     .expect("reads pg_stat_xact_user_tables before repeat");
     ace_core::writes::apply(
-        &mut tx,
+        &mut locked,
         stores,
         &task,
         &[ace_core::writes::Checked::RemediationCheck {
@@ -2298,7 +2325,7 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
         "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
          WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
     )
-    .fetch_one(tx.conn())
+    .fetch_one(locked.tx().conn())
     .await
     .expect("reads pg_stat_xact_user_tables after repeat");
     tx.commit().await.expect("commits");
@@ -2321,18 +2348,18 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
     // Concluding the existing `other_probe` check with `FoundEvents` refreshes persisted coverage
     // (replacing the sentinel) and updates `other_probe`'s filter state to `remediated`.
     let mut tx = db.begin().await.expect("begins");
-    ace_core::queue::lock_root(&mut tx, root)
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
         .await
         .expect("locks root");
     let (ins_before, upd_before): (i64, i64) = sqlx::query_as(
         "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
          WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
     )
-    .fetch_one(tx.conn())
+    .fetch_one(locked.tx().conn())
     .await
     .expect("reads pg_stat_xact_user_tables before conclude");
     ace_core::writes::apply(
-        &mut tx,
+        &mut locked,
         stores,
         &task,
         &[ace_core::writes::Checked::RemediationCheck {
@@ -2361,7 +2388,7 @@ async fn writes_apply_refreshes_coverage_for_remediation_check_writes() {
         "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
          WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
     )
-    .fetch_one(tx.conn())
+    .fetch_one(locked.tx().conn())
     .await
     .expect("reads pg_stat_xact_user_tables after conclude");
     tx.commit().await.expect("commits");

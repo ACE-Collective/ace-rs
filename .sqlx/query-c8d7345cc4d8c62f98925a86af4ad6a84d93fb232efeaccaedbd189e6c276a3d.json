@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT handler, observable_type, observable_value, attempts, error_streak, max_attempts,\n                  status, (lease_owner IS NOT NULL AND lease_expires_at > now()) AS \"leased!\"\n           FROM queue.actions WHERE id = $1 AND kind = 'remediation_check' FOR UPDATE",
+  "query": "SELECT a.handler, a.observable_type, a.observable_value, a.attempts, a.error_streak,\n                  a.max_attempts, a.status,\n                  (a.lease_owner IS NOT NULL AND a.lease_expires_at > now()) AS \"leased!\"\n           FROM queue.actions a\n           WHERE a.id = $1 AND a.kind = 'remediation_check'\n             AND ($2::uuid IS NULL OR EXISTS (\n                 SELECT 1 FROM queue.action_roots r\n                 WHERE r.action_id = a.id AND r.root_id = $2\n             ))\n           FOR UPDATE OF a",
   "describe": {
     "columns": [
       {
@@ -89,7 +89,8 @@
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Int8",
+        "Uuid"
       ]
     },
     "nullable": [
@@ -103,5 +104,5 @@
       null
     ]
   },
-  "hash": "ee5b423915a8e2dcca16670e34f6793809811aef38528288a05a8ae5d826c2ce"
+  "hash": "c8d7345cc4d8c62f98925a86af4ad6a84d93fb232efeaccaedbd189e6c276a3d"
 }
