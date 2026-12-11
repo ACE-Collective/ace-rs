@@ -55377,6 +55377,110 @@ mod add_observable_tests {
         assert_eq!(added.value, "<msg@example.com>|victim@example.com");
     }
 
+    #[tokio::test]
+    async fn add_observable_runs_pre_hooks_before_eligibility_and_counts_requeued_tasks() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let actor = admin(db).await;
+        let overlay = ace_sdk::Overlay::from_yaml(
+            r#"
+hooks:
+  observable_modifier:
+    rules:
+      - name: skip ip_stub on added ipv4
+        uuid: 22222222-2222-4222-8222-222222222201
+        phase: pre
+        conditions: {observable_types: [ipv4], value_pattern: '^198\.51\.100\.10$'}
+        actions: {exclude_analysis: [ip_stub], add_tags: [pre_hooked]}
+      - name: reset fqdn_stub when re-touched
+        uuid: 22222222-2222-4222-8222-222222222202
+        phase: pre
+        conditions: {observable_types: [fqdn], value_pattern: '^initial\.example\.com$'}
+        actions: {reset_analysis: [fqdn_stub]}
+"#,
+        )
+        .expect("valid overlay");
+        let hooks = ace_core::hooks::Hooks::from_section(&overlay.hooks);
+        let hooked_orchestrator = obs_orchestrator().with_hooks(hooks);
+        let svc = Service::new(db.clone(), hooked_orchestrator)
+            .with_actions(test_actions())
+            .with_directives(
+                ace_sdk::directives::directive_list(&[UPLOAD_TO_SCANNER]).expect("a valid list"),
+            );
+        let (root, initial) = seeded_alert(db, &obs_orchestrator()).await;
+
+        // 1. Pre-hook excludes ip_stub and tags the newly added ipv4 before eligibility runs.
+        let added = svc
+            .add_observable(
+                &actor,
+                root,
+                &AddObservable {
+                    kind: "ipv4".to_owned(),
+                    value: "198.51.100.10".to_owned(),
+                    time: None,
+                    directives: Vec::new(),
+                },
+            )
+            .await
+            .expect("adds ipv4");
+        assert!(added.created);
+        assert_eq!(added.queued, 0, "ip_stub must be excluded by pre hook");
+        assert_eq!(
+            task_state(db, root, added.id, IpStub::NAME).await,
+            None,
+            "pre hook exclusion must apply before eligibility queues ip_stub"
+        );
+        let tags: Vec<String> = sqlx::query_scalar(
+            "SELECT tags FROM analysis.observables WHERE root_id = $1 AND id = $2",
+        )
+        .bind(root)
+        .bind(added.id)
+        .fetch_one(db.pool())
+        .await
+        .expect("reads tags");
+        assert!(tags.iter().any(|t| t == "pre_hooked"), "tags={tags:?}");
+
+        // 2. Mark initial fqdn's fqdn_stub task done with no analysis.results row, then merge a
+        // directive onto it so pre hook reset_analysis requeues the done task and counts it.
+        sqlx::query(
+            "UPDATE queue.tasks SET state = 'done'
+             WHERE root_id = $1 AND observable_id = $2 AND module = $3",
+        )
+        .bind(root)
+        .bind(initial)
+        .bind(FqdnStub::NAME)
+        .execute(db.pool())
+        .await
+        .expect("completes fqdn_stub without result");
+
+        let merged = svc
+            .add_observable(
+                &actor,
+                root,
+                &AddObservable {
+                    kind: "fqdn".to_owned(),
+                    value: "initial.example.com".to_owned(),
+                    time: None,
+                    directives: vec!["crawl".to_owned()],
+                },
+            )
+            .await
+            .expect("merges directive onto initial fqdn");
+        assert!(!merged.created);
+        assert_eq!(merged.id, initial);
+        assert_eq!(
+            task_state(db, root, initial, FqdnStub::NAME)
+                .await
+                .as_deref(),
+            Some("queued"),
+            "pre hook reset_analysis must requeue the done task with no result"
+        );
+        assert_eq!(
+            merged.queued, 1,
+            "pre.requeued tasks must be counted in ObservableAdded::queued"
+        );
+    }
+
     pub(super) async fn add_observable_records_its_row(db: &Db) -> String {
         let actor = admin(db).await;
         let (root, _) = seeded_alert(db, &orchestrator()).await;
