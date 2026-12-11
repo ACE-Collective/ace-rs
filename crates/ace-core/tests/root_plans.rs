@@ -2336,6 +2336,26 @@ async fn the_walks_answer_as_the_joins_did() {
     }
 }
 
+/// Stops autovacuum and autoanalyze on the eight per-root tables in this test database so a
+/// stale-root plan test keeps its post-`ANALYZE` statistics while inserting the un-analyzed root.
+async fn disable_autovacuum(db: &ace_core::db::Db) {
+    for stmt in [
+        "ALTER TABLE analysis.observables SET (autovacuum_enabled = false)",
+        "ALTER TABLE analysis.results SET (autovacuum_enabled = false)",
+        "ALTER TABLE analysis.result_additions SET (autovacuum_enabled = false)",
+        "ALTER TABLE analysis.files SET (autovacuum_enabled = false)",
+        "ALTER TABLE analysis.relationships SET (autovacuum_enabled = false)",
+        "ALTER TABLE analysis.directive_sources SET (autovacuum_enabled = false)",
+        "ALTER TABLE analysis.detections SET (autovacuum_enabled = false)",
+        "ALTER TABLE queue.tasks SET (autovacuum_enabled = false)",
+    ] {
+        sqlx::query(stmt)
+            .execute(db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("{stmt}: {e}"));
+    }
+}
+
 /// Every per-root table joined by `(root_id, ...)` sets `attstattarget = 1` on `root_id` (issue
 /// #37, migration 0116), so after `ANALYZE` on a database with 2..=100 roots `pg_stats` holds at
 /// most one most-common value whose frequency is strictly below 1.0 instead of listing every root
@@ -2453,6 +2473,7 @@ async fn original_joins_stay_bounded_on_a_stale_root() {
     async fn pre30_pending_reads(more: i64) -> i64 {
         let test_db = TestDb::new().await;
         let db = test_db.db();
+        disable_autovacuum(db).await;
         analyzed_beside_others(db).await;
         let root = new_root(db).await;
         add(db, root, 1, 0, &["mod_a"], "done", true).await;
@@ -2474,6 +2495,7 @@ async fn original_joins_stay_bounded_on_a_stale_root() {
     async fn pre30_no_result_reads(more: i64) -> i64 {
         let test_db = TestDb::new().await;
         let db = test_db.db();
+        disable_autovacuum(db).await;
         analyzed_beside_others(db).await;
         let root = new_root(db).await;
         add(db, root, 10, 1, &["mod_a"], "done", true).await;
@@ -2506,6 +2528,7 @@ async fn original_joins_stay_bounded_on_a_stale_root() {
     async fn pre30_rerun_reads(more: i64) -> i64 {
         let test_db = TestDb::new().await;
         let db = test_db.db();
+        disable_autovacuum(db).await;
         analyzed_beside_others(db).await;
         let root = new_root(db).await;
         add(db, root, more, 1, &[], "done", false).await;
@@ -2534,6 +2557,7 @@ async fn original_joins_stay_bounded_on_a_stale_root() {
     async fn pre30_last_pending_reads(more: i64) -> i64 {
         let test_db = TestDb::new().await;
         let db = test_db.db();
+        disable_autovacuum(db).await;
         for _ in 0..3 {
             let root = new_root(db).await;
             let ids = add(db, root, 30, 1, &["mod_a", "mod_b"], "done", true).await;
@@ -2631,6 +2655,7 @@ async fn file_and_relationship_joins_stay_bounded_on_a_stale_root() {
     async fn kept_reads(more: i64) -> i64 {
         let test_db = TestDb::new().await;
         let db = test_db.db();
+        disable_autovacuum(db).await;
         for _ in 0..3 {
             let root = new_root(db).await;
             let ids = add(db, root, 40, 1, &["mod_a"], "done", true).await;
@@ -2679,6 +2704,7 @@ async fn file_and_relationship_joins_stay_bounded_on_a_stale_root() {
     async fn rel_join_reads(more: i64) -> i64 {
         let test_db = TestDb::new().await;
         let db = test_db.db();
+        disable_autovacuum(db).await;
         for _ in 0..3 {
             let root = new_root(db).await;
             let ids = add(db, root, 30, 1, &["mod_a"], "done", true).await;
