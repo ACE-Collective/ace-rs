@@ -1390,8 +1390,10 @@ async fn land_adding_known(core: &Core, dir: &Path, value: &str) -> uuid::Uuid {
     root
 }
 
-/// A kept result whose file the bucket is deleting is a miss: the module's task is queued, and the
-/// root holds none of the result's files.
+/// A kept result whose file the bucket is deleting is a miss both when the task is queued
+/// (`Orchestrator::try_hit`) and when a pool leases it (`Api::land_kept` -> `Orchestrator::land_kept`):
+/// the module's task is queued, leasing delivers the task to the pool instead of landing the kept
+/// result, and the root holds none of the result's files.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hit_whose_file_is_going_is_a_miss() {
     let core = kept_files_core().await;
@@ -1424,6 +1426,37 @@ async fn a_hit_whose_file_is_going_is_a_miss() {
     .await
     .expect("counts");
     assert_eq!(held, 0);
+
+    // Leasing the queued tasks exercises `Api::land_kept` -> `Orchestrator::land_kept` for
+    // `known.example`: because the kept object is still `deleting`, `land_kept` returns `Ok(None)`
+    // and the pool receives the task rather than landing a cached hit pointing at deleting bytes.
+    let client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w-kept").expect("a client");
+    let mut leased_known = false;
+    for _ in 0..2 {
+        let leased = client
+            .lease(&["test_keeps_files".to_owned()], common::LEASE_WAIT)
+            .await
+            .expect("leases")
+            .expect("pool receives queued test_keeps_files task");
+        if leased.root == root && leased.observable.value == "known.example" {
+            leased_known = true;
+            break;
+        }
+    }
+    assert!(
+        leased_known,
+        "pool must receive the queued test_keeps_files task on known.example when kept file is deleting"
+    );
+    assert_eq!(results_of(&core, root, "test_keeps_files").await, []);
+    let held_after_lease: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM store.holds WHERE holder_kind = 'root' AND holder_id = $1",
+    )
+    .bind(root.to_string())
+    .fetch_one(db.pool())
+    .await
+    .expect("counts after lease");
+    assert_eq!(held_after_lease, 0);
 }
 
 /// Which transaction acquires the root's lock first in
