@@ -55174,6 +55174,79 @@ mod add_observable_tests {
     }
 
     #[tokio::test]
+    async fn bulk_add_observable_logs_failing_alert_and_progress_on_mid_batch_abort() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let actor = admin(db).await;
+        let svc = obs_service(db);
+        let (first, _) = seeded_alert(db, &obs_orchestrator()).await;
+        let (second, _) = seeded_alert(db, &obs_orchestrator()).await;
+
+        sqlx::raw_sql(
+            "CREATE TABLE analysis.fail_obs_target (root_id uuid NOT NULL);
+             CREATE FUNCTION analysis.fail_second_obs() RETURNS trigger AS $$
+             BEGIN
+                 IF EXISTS (SELECT 1 FROM analysis.fail_obs_target WHERE root_id = NEW.root_id) THEN
+                     RAISE EXCEPTION 'simulated observable insert failure';
+                 END IF;
+                 RETURN NEW;
+             END;
+             $$ LANGUAGE plpgsql;
+             CREATE TRIGGER fail_second_obs_trigger
+                 BEFORE INSERT ON analysis.observables
+                 FOR EACH ROW EXECUTE FUNCTION analysis.fail_second_obs();",
+        )
+        .execute(db.pool())
+        .await
+        .expect("installs failure trigger");
+        sqlx::query("INSERT INTO analysis.fail_obs_target (root_id) VALUES ($1)")
+            .bind(second)
+            .execute(db.pool())
+            .await
+            .expect("arms failure trigger");
+
+        let captured = ace_testkit::LogCapture::this_thread();
+        let err = svc
+            .bulk_add_observable(
+                &actor,
+                &[first, second],
+                &AddObservable {
+                    kind: "ipv4".to_owned(),
+                    value: "198.51.100.88".to_owned(),
+                    time: None,
+                    directives: Vec::new(),
+                },
+            )
+            .await
+            .expect_err("mid-batch database error aborts the bulk call");
+        assert!(
+            matches!(err, ServiceError::Orchestrator(OrchestratorError::Db(_))),
+            "{err:?}"
+        );
+
+        let logs = captured.text();
+        let abort_line = logs
+            .lines()
+            .find(|line| line.contains("bulk add observable aborted on an alert"))
+            .unwrap_or_else(|| panic!("missing abort error log in:\n{logs}"));
+        for expected in [
+            " ERROR ",
+            &format!("root={second}"),
+            &format!("actor={actor}"),
+            "observable_type=ipv4",
+            "added=",
+            "failed=0",
+            "total=2",
+            "simulated observable insert failure",
+        ] {
+            assert!(
+                abort_line.contains(expected),
+                "expected {expected:?} in abort log line: {abort_line}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn adding_an_email_delivery_observable_normalizes_and_refreshes_coverage() {
         let test_db = TestDb::new().await;
         let db = test_db.db();

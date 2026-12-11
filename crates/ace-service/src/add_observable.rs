@@ -369,6 +369,7 @@ impl Service {
             }
         }
 
+        let total = unique.len();
         let mut added = Vec::new();
         let mut failed = Vec::new();
         for alert in unique {
@@ -377,7 +378,20 @@ impl Service {
                 Err(ServiceError::NotFound(reason) | ServiceError::Conflict(reason)) => {
                     failed.push(BulkObservableFailure { alert, reason });
                 }
-                Err(other) => return Err(other),
+                Err(other @ ServiceError::PermissionDenied { .. }) => return Err(other),
+                Err(other) => {
+                    tracing::error!(
+                        root = %alert,
+                        actor = %actor,
+                        observable_type = %input.kind,
+                        added = added.len(),
+                        failed = failed.len(),
+                        total,
+                        error = &other as &dyn std::error::Error,
+                        "bulk add observable aborted on an alert",
+                    );
+                    return Err(other);
+                }
             }
         }
 
