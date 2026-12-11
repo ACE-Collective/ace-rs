@@ -54,6 +54,19 @@ Never edit the main checkout. Let `dev_exec`'s build lock serialize concurrent r
 - Keep the change minimal and single-purpose. If a change could be a two-way door instead of a
   one-way door (`pr-description` skill, *Merge danger*), structure it as a two-way door unless the
   ticket requires the irreversible step.
+- **Evidence for performance and GUI tickets (`pr-description` skill):**
+  - If the ticket improves performance, gather before-and-after measurements comparing `origin/<base>`
+    against your implementation on the same synthetic workload: structural counts or query plans
+    (SQL round-trips, rows scanned, lock counts, `EXPLAIN (ANALYZE, BUFFERS)`) plus a quick
+    reproducible timing run in the dev container across representative input sizes. Clean up any
+    temporary benchmark code before committing and never add wall-clock assertions to tests.
+  - If the ticket changes what analysts see or interact with in the GUI (not backend-only GUI
+    logging or shutdown changes), capture before/after screenshot(s) or a short GIF using only
+    synthetic fixture data (reusing the throwaway-database and pinned headless Chromium pattern in
+    `tools/help-screenshots/run`). For `ace-rs`, upload each PNG/GIF with
+    `$F pr-asset TICKET --repo ace-rs --file <path> [--name <slug>] [--alt "<description>"]` and
+    embed the returned Markdown in the PR description. For Azure DevOps site workspaces, open the
+    draft PR first, run `$F pr-asset`, and add the returned Markdown with `$F pr-body`.
 
 ## 5. Definition of done (checks)
 
@@ -94,10 +107,14 @@ image tests.
 4. `$F push TICKET --repo <name>` (for ace-rs, this checks branch name, commit messages, and diff
    against every site workspace's denylist before pushing).
 5. Write the PR description to a scratch file following the `pr-description` skill and `unslop`:
-   opening summary (`Fixes #N` for a GitHub ticket), *Site operators* when the change needs anything
-   from a site on upgrade, *Merge danger* (one-way or two-way door and blast radius), what changed,
-   *Testing* (commands, counts, red/green runs, what was not run), and *Follow-ups*. One body per
-   repo. A site workspace's body may link the ace-rs PR; an ace-rs body never names a site workspace.
+   `Fixes #N` (for a GitHub ticket) plus a 2 to 3 sentence plain-English summary, *Site operators*
+   when the change needs anything from a site on upgrade, *Merge danger* (one-way or two-way door
+   and blast radius), conceptual *How it works* (with a table or Mermaid diagram when flow or
+   structure is clearer visually, avoiding file-by-file diff narration), *Performance* before/after
+   measurements for performance changes, *Visuals* screenshots or GIFs for user-facing GUI changes,
+   and a compact *Testing* summary table plus key red/green behaviors and what was not run. One body
+   per repo. A site workspace's body may link the ace-rs PR; an ace-rs body never names a site
+   workspace.
 6. `$F pr-create TICKET --repo <name> --title <title> --body-file <file>` for each repo (ace-rs
    first if both).
 7. Label each PR: `$F pr-labels TICKET --repo <name>` prints the repo's labels, then `--add <label>`

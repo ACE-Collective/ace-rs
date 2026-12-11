@@ -1192,5 +1192,193 @@ class StalePrTests(unittest.TestCase):
         set_labels_mock.assert_called_once_with(ctx, "40", add={factory.READY}, remove=set())
 
 
+class PrAssetTests(unittest.TestCase):
+    PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    GIF_BYTES = b"GIF89a" + b"\x00" * 32
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def write_bytes(self, name: str, data: bytes) -> str:
+        path = os.path.join(self.tmp.name, name)
+        with open(path, "wb") as fp:
+            fp.write(data)
+        return path
+
+    def make_ctx(self) -> factory.Context:
+        ctx = object.__new__(factory.Context)
+        ctx.main = "/tmp/ace-rs"
+        ctx.slug = "ACE-Collective/ace-rs"
+        ctx.repos = {
+            "ace-rs": {"name": "ace-rs", "path": "/tmp/ace-rs", "host": "github", "public": True},
+            "site-a": {
+                "name": "site-a",
+                "path": "/tmp/site-a",
+                "host": "azure_devops",
+                "public": False,
+                "config": {
+                    "azure_devops": {
+                        "organization": "https://dev.azure.com/example",
+                        "project": "SecOps",
+                        "repository": "site-a",
+                    }
+                },
+            },
+        }
+        return ctx
+
+    def test_github_upload_reuses_existing_pr_assets_release(self) -> None:
+        ctx = self.make_ctx()
+        png = self.write_bytes("Add Observable Form.png", self.PNG_BYTES)
+        calls: list[tuple[str, ...]] = []
+        staged_names: list[str] = []
+
+        def fake_gh(_cwd: str, *args: str, **_kwargs):
+            calls.append(args)
+            if args[:2] == ("release", "view"):
+                return '{"tagName":"pr-assets"}'
+            if args[:2] == ("release", "upload"):
+                staged_names.append(os.path.basename(args[3]))
+                with open(args[3], "rb") as fp:
+                    self.assertEqual(fp.read(), self.PNG_BYTES)
+                return ""
+            raise AssertionError(f"unexpected gh call: {args}")
+
+        with (
+            mock.patch.object(factory, "publish_text") as pub_mock,
+            mock.patch.object(factory, "gh", side_effect=fake_gh),
+        ):
+            res = factory.pr_asset(ctx, "61", "ace-rs", png)
+
+        pub_mock.assert_called_once()
+        self.assertEqual(staged_names, ["ticket-61-add-observable-form.png"])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][:3], ("release", "upload", factory.PR_ASSETS_TAG))
+        self.assertIn("--clobber", calls[1])
+        self.assertEqual(
+            res["url"],
+            "https://github.com/ACE-Collective/ace-rs/releases/download/pr-assets/ticket-61-add-observable-form.png",
+        )
+        self.assertEqual(res["markdown"], f"![add observable form]({res['url']})")
+        self.assertEqual(res["bytes"], len(self.PNG_BYTES))
+
+    def test_github_upload_creates_pr_assets_release_when_missing(self) -> None:
+        ctx = self.make_ctx()
+        png = self.write_bytes("graph.png", self.PNG_BYTES)
+        calls: list[tuple[str, ...]] = []
+
+        def fake_gh(_cwd: str, *args: str, **_kwargs):
+            calls.append(args)
+            if args[:2] == ("release", "view"):
+                raise factory.FactoryError("gh release view failed (exit 1): release not found")
+            if args[:2] == ("release", "create"):
+                return "https://github.com/ACE-Collective/ace-rs/releases/tag/pr-assets"
+            if args[:2] == ("release", "upload"):
+                return ""
+            raise AssertionError(f"unexpected gh call: {args}")
+
+        with (
+            mock.patch.object(factory, "publish_text"),
+            mock.patch.object(factory, "base_branch", return_value="main"),
+            mock.patch.object(factory, "gh", side_effect=fake_gh),
+        ):
+            res = factory.pr_asset(ctx, "53", "ace-rs", png, name="graph-after", alt="Graph after fix")
+
+        self.assertEqual([c[:2] for c in calls], [("release", "view"), ("release", "create"), ("release", "upload")])
+        self.assertIn("--prerelease", calls[1])
+        self.assertIn("--latest=false", calls[1])
+        self.assertIn("main", calls[1])
+        self.assertEqual(res["name"], "ticket-53-graph-after.png")
+        self.assertEqual(res["markdown"], f"![Graph after fix]({res['url']})")
+
+    def test_github_upload_propagates_non_404_release_view_error(self) -> None:
+        ctx = self.make_ctx()
+        png = self.write_bytes("shot.png", self.PNG_BYTES)
+
+        with (
+            mock.patch.object(factory, "publish_text"),
+            mock.patch.object(
+                factory, "gh", side_effect=factory.FactoryError("gh release view failed (exit 1): HTTP 401 unauthorized")
+            ) as gh_mock,
+        ):
+            with self.assertRaises(factory.FactoryError) as err:
+                factory.pr_asset(ctx, "53", "ace-rs", png)
+        self.assertIn("401", str(err.exception))
+        self.assertEqual(gh_mock.call_count, 1)
+
+    def test_github_upload_checks_public_text_on_name_and_alt(self) -> None:
+        ctx = self.make_ctx()
+        png = self.write_bytes("shot.png", self.PNG_BYTES)
+
+        with (
+            mock.patch.object(factory, "publish_text", side_effect=factory.FactoryError("public-text refused")) as pub_mock,
+            mock.patch.object(factory, "gh") as gh_mock,
+        ):
+            with self.assertRaises(factory.FactoryError):
+                factory.pr_asset(ctx, "53", "ace-rs", png, name="secret-site-shot")
+        pub_mock.assert_called_once()
+        gh_mock.assert_not_called()
+
+    def test_rejects_invalid_extensions_magic_bytes_empty_and_oversized_files(self) -> None:
+        ctx = self.make_ctx()
+        svg = self.write_bytes("diagram.svg", b"<svg></svg>")
+        fake_png = self.write_bytes("broken.png", b"<html>500</html>")
+        empty_png = self.write_bytes("empty.png", b"")
+        good_png = self.write_bytes("good.png", self.PNG_BYTES)
+
+        for bad_path in (svg, fake_png, empty_png):
+            with self.assertRaises(factory.FactoryError):
+                factory.pr_asset(ctx, "61", "ace-rs", bad_path)
+
+        with self.assertRaises(factory.FactoryError):
+            factory.pr_asset(ctx, "61", "ace-rs", good_png, name="wrong.gif")
+
+        with mock.patch.object(factory, "PR_ASSET_MAX_BYTES", 10):
+            with self.assertRaises(factory.FactoryError):
+                factory.pr_asset(ctx, "61", "ace-rs", good_png)
+
+    def test_ado_upload_posts_pr_attachment_with_pat(self) -> None:
+        ctx = self.make_ctx()
+        gif = self.write_bytes("demo.gif", self.GIF_BYTES)
+        captured: list[tuple[factory.urllib.request.Request, int]] = []
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self) -> bytes:
+                return b'{"url":"https://dev.azure.com/example/SecOps/_apis/git/repositories/site-a/pullRequests/77/attachments/ticket-ado-42-demo.gif"}'
+
+        def fake_urlopen(req, timeout=None):
+            captured.append((req, timeout))
+            return FakeResp()
+
+        with (
+            mock.patch.dict(os.environ, {"AZURE_DEVOPS_EXT_PAT": "secret-pat"}),
+            mock.patch.object(factory, "find_pr", return_value={"id": 77, "url": "https://dev.azure.com/example/pr/77"}),
+            mock.patch.object(factory.urllib.request, "urlopen", side_effect=fake_urlopen),
+        ):
+            res = factory.pr_asset(ctx, "ado:42", "site-a", gif)
+
+        self.assertEqual(len(captured), 1)
+        req, timeout = captured[0]
+        self.assertEqual(req.get_method(), "POST")
+        self.assertEqual(
+            req.full_url,
+            "https://dev.azure.com/example/SecOps/_apis/git/repositories/site-a/pullRequests/77/attachments/ticket-ado-42-demo.gif?api-version=7.1",
+        )
+        self.assertEqual(req.get_header("Content-type"), "application/octet-stream")
+        self.assertEqual(req.data, self.GIF_BYTES)
+        self.assertEqual(timeout, factory.TIMEOUT)
+        self.assertEqual(res["name"], "ticket-ado-42-demo.gif")
+        self.assertTrue(res["markdown"].startswith("![demo](https://dev.azure.com/"))
+
+
 if __name__ == "__main__":
     unittest.main()
