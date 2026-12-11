@@ -30371,6 +30371,20 @@ async fn bulk_add_observable_from_alert_list_updates_ticked_alerts_and_reports_f
         ),
         "{writer_list}"
     );
+    let form_start = writer_list
+        .find(r#"<form id="bulk""#)
+        .expect("bulk form present");
+    let bulk_html = &writer_list[form_start..];
+    let guard_pos = bulk_html
+        .find(r#"<button type="submit" disabled hidden aria-hidden="true"></button>"#)
+        .expect("disabled default submit guard prevents Enter from submitting Set Disposition");
+    let set_disp_pos = bulk_html
+        .find(r#"<button type="submit" class="primary">Set Disposition</button>"#)
+        .expect("Set Disposition button present");
+    assert!(
+        guard_pos < set_disp_pos,
+        "disabled submit guard must precede Set Disposition in tree order"
+    );
     assert!(
         !writer_list.contains(r#"<option value="file">"#),
         "file observables must not appear in bulk Add Observable: {writer_list}"
@@ -30481,4 +30495,129 @@ fn parse_utc_time_accepts_blank_rfc3339_datetime_local_and_ace3_formats() {
         Some(no_secs)
     );
     assert!(parse_utc_time("not-a-time").is_err());
+}
+
+/// Issue #61 (R1-3): pressing Enter in `#bulk .bulk-observable` inputs runs `select.js`'s keydown
+/// handler to click the Add Observable submit button instead of letting HTML implicit submission
+/// trigger Set Disposition.
+#[test]
+fn bulk_observable_enter_submits_add_observable_not_set_disposition() {
+    let select_js_path = ace_testkit::manifest_dir().join("static/select.js");
+    let harness = r##"
+const fs = require("fs");
+const vm = require("vm");
+const selectJsPath = process.argv[1];
+
+class Element {
+  constructor(opts) {
+    this.tag = opts.tag;
+    this.group = opts.group || null;
+    this.submit = opts.submit || null;
+    this.clicks = 0;
+  }
+  closest(sel) {
+    return sel === "#bulk .bulk-observable" ? this.group : null;
+  }
+  matches(sel) {
+    return sel === "input" && this.tag === "input";
+  }
+  querySelector(sel) {
+    return sel === 'button[type="submit"]' ? this.submit : null;
+  }
+  click() {
+    this.clicks += 1;
+  }
+}
+
+const listeners = {};
+const page = new Element({ tag: "div" });
+const addSubmit = new Element({ tag: "button" });
+const obsGroup = new Element({ tag: "details", submit: addSubmit });
+const valueInput = new Element({ tag: "input", group: obsGroup });
+const timeInput = new Element({ tag: "input", group: obsGroup });
+const otherInput = new Element({ tag: "input", group: null });
+
+const sandbox = {
+  Element,
+  document: {
+    getElementById(id) {
+      return id === "alert-page" ? page : null;
+    },
+    addEventListener(type, fn) {
+      (listeners[type] = listeners[type] || []).push(fn);
+    },
+    querySelectorAll() {
+      return [];
+    },
+  },
+  setTimeout,
+  CustomEvent: function () {},
+};
+vm.runInNewContext(fs.readFileSync(selectJsPath, "utf8"), sandbox);
+
+function press(target, key, isComposing = false) {
+  let prevented = false;
+  const before = addSubmit.clicks;
+  const evt = {
+    key,
+    isComposing,
+    target,
+    preventDefault() {
+      prevented = true;
+    },
+  };
+  for (const fn of listeners.keydown || []) {
+    fn(evt);
+  }
+  return { prevented, clicked: addSubmit.clicks - before };
+}
+
+process.stdout.write(JSON.stringify({
+  valueEnter: press(valueInput, "Enter"),
+  timeEnter: press(timeInput, "Enter"),
+  composingEnter: press(valueInput, "Enter", true),
+  escape: press(valueInput, "Escape"),
+  otherEnter: press(otherInput, "Enter"),
+}));
+"##;
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(harness)
+        .arg("--")
+        .arg(&select_js_path)
+        .output()
+        .expect("node runs in the dev container");
+    assert!(
+        output.status.success(),
+        "node exited with {}: stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("valid JSON from select.js harness");
+    assert_eq!(
+        result["valueEnter"],
+        serde_json::json!({"prevented": true, "clicked": 1}),
+        "{result}"
+    );
+    assert_eq!(
+        result["timeEnter"],
+        serde_json::json!({"prevented": true, "clicked": 1}),
+        "{result}"
+    );
+    assert_eq!(
+        result["composingEnter"],
+        serde_json::json!({"prevented": false, "clicked": 0}),
+        "{result}"
+    );
+    assert_eq!(
+        result["escape"],
+        serde_json::json!({"prevented": false, "clicked": 0}),
+        "{result}"
+    );
+    assert_eq!(
+        result["otherEnter"],
+        serde_json::json!({"prevented": false, "clicked": 0}),
+        "{result}"
+    );
 }

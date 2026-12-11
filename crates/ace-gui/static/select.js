@@ -125,4 +125,22 @@
     }
     anchor = box.value;
   });
+
+  // Pressing Enter in a bulk Add Observable input submits Add Observable rather than the form's
+  // default submit button.
+  document.addEventListener("keydown", function (evt) {
+    if (evt.key !== "Enter" || evt.isComposing || !(evt.target instanceof Element)) {
+      return;
+    }
+    var group = evt.target.closest("#bulk .bulk-observable");
+    if (!group || !evt.target.matches("input")) {
+      return;
+    }
+    var submit = group.querySelector('button[type="submit"]');
+    if (!submit) {
+      return;
+    }
+    evt.preventDefault();
+    submit.click();
+  });
 })();

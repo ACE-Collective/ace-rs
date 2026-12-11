@@ -137,6 +137,9 @@
   <div class="actions-bar">
     <form id="bulk" method="post" action="/alerts/disposition" class="bulk-form">
       <input type="hidden" name="next" value="{{ view.here }}">
+      {#- First submit button in tree order is disabled so pressing Enter in a bulk input never
+          implicitly submits Set Disposition, even without JavaScript (issue #61). -#}
+      <button type="submit" disabled hidden aria-hidden="true"></button>
       <span class="bulk-title" title="Shift+click a box, or drag over the boxes, to tick a range of alerts">Ticked alerts</span>
       <span class="bulk-group">
       <label for="bulk-disposition" title="Set the disposition of the ticked alerts">Disposition</label>
