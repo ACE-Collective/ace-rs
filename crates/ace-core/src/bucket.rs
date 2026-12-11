@@ -9,10 +9,13 @@
 //! is the one operation that lists the bucket, for bytes a put uploaded before its transaction
 //! failed to commit, and `verify` re-hashes a sample.
 //!
-//! A put is one transaction, as in ace3: it inserts the object's row if it is new, locks it,
-//! uploads the bytes while holding the lock unless the bucket has them, and takes the hold.
-//! GC claims an object by flipping its row to `deleting` only while nothing holds it, so a put
-//! or a hold and GC's claim serialize on that row. A put that finds the object `deleting`
+//! A put is one transaction, as in ace3: for bytes already present it locks the object's row
+//! `FOR KEY SHARE`, checks that the bucket has them, and takes the hold without writing
+//! `last_held_at`; only a first upload inserts the row and holds its exclusive insert lock until
+//! commit. Concurrent holds and releases (`FOR NO KEY UPDATE` on `last_held_at`) don't conflict
+//! with `FOR KEY SHARE`, so holders of the same bytes don't wait on each other and need no lock
+//! order against roots. GC and purge claims lock the object's row `FOR UPDATE` before moving it
+//! to `deleting`, serializing against in-flight holds. A put that finds the object `deleting`
 //! waits for GC to finish and puts it again.
 
 use std::collections::BTreeMap;
@@ -340,9 +343,9 @@ impl Bucket {
     }
 
     /// Puts spooled bytes in `pool` and takes `hold` on them inside the caller's transaction:
-    /// inserts the object's row if it is new, locks it, uploads the bytes while holding the
-    /// lock unless the bucket has them, and takes the hold. An object GC is deleting fails with
-    /// `Deleting`; put it again later.
+    /// locks an existing row `FOR KEY SHARE` (or inserts a new row, keeping its exclusive insert
+    /// lock until commit), uploads the bytes unless the bucket has them, and takes the hold. An
+    /// object GC is deleting fails with `Deleting`; put it again later.
     pub async fn put_in(
         &self,
         tx: &mut Tx<'_>,
@@ -352,30 +355,47 @@ impl Bucket {
     ) -> Result<bool, BucketError> {
         self.pool(pool)?;
         let sha256 = spooled.sha256.to_hex();
-        sqlx::query!(
-            "INSERT INTO store.objects (pool, sha256, size) VALUES ($1, $2, $3)
-             ON CONFLICT (pool, sha256) DO NOTHING",
-            pool,
-            sha256,
-            i64::try_from(spooled.size).unwrap_or(i64::MAX),
-        )
-        .execute(tx.conn())
-        .await?;
-        let state = sqlx::query_scalar!(
-            r#"SELECT state AS "state: ObjectState" FROM store.objects
-               WHERE pool = $1 AND sha256 = $2 FOR UPDATE"#,
-            pool,
-            sha256,
-        )
-        .fetch_one(tx.conn())
-        .await?;
-        if state == ObjectState::Deleting {
+        // A concurrent first upload can commit between our `FOR KEY SHARE` miss and our insert,
+        // or GC can delete the row right after that commit; a few turns resolve either race.
+        const PUT_LOCK_RETRIES: usize = 8;
+        let mut locked = false;
+        for _ in 0..PUT_LOCK_RETRIES {
+            if let Some(state) = lock_row_shared(tx, pool, &sha256).await? {
+                if state == ObjectState::Deleting {
+                    return Err(BucketError::Deleting {
+                        pool: pool.to_owned(),
+                        sha256: spooled.sha256,
+                    });
+                }
+                locked = true;
+                break;
+            }
+            let rows = sqlx::query!(
+                "INSERT INTO store.objects (pool, sha256, size) VALUES ($1, $2, $3)
+                 ON CONFLICT (pool, sha256) DO NOTHING",
+                pool,
+                sha256,
+                i64::try_from(spooled.size).unwrap_or(i64::MAX),
+            )
+            // bounded retry for one object, not a per-item loop
+            .execute(tx.conn())
+            .await?
+            .rows_affected();
+            if rows > 0 {
+                // This transaction inserted the row, so it holds the exclusive insert lock until
+                // commit and no concurrent caller sees the row until the upload below commits.
+                locked = true;
+                break;
+            }
+        }
+        if !locked {
             return Err(BucketError::Deleting {
                 pool: pool.to_owned(),
                 sha256: spooled.sha256,
             });
         }
-        // under the row's lock, so GC can't remove the bytes between the check and the hold
+        // Under the shared lock (or uncommitted insert), GC's FOR UPDATE claim can't move the
+        // object to `deleting` between the check and the hold.
         let uploaded = if self.store.exists(pool, &spooled.sha256).await? {
             false
         } else {
@@ -430,8 +450,9 @@ impl Bucket {
         Ok(())
     }
 
-    /// `hold`, inside the caller's transaction. The object's row stays locked until it ends, so
-    /// GC can't claim the object in between.
+    /// `hold`, inside the caller's transaction. The object's row stays locked `FOR KEY SHARE`
+    /// until it ends, so GC's `FOR UPDATE` claim can't take the object in between while concurrent
+    /// holds and releases don't wait on it.
     pub async fn hold_in(
         &self,
         tx: &mut Tx<'_>,
@@ -441,7 +462,7 @@ impl Bucket {
     ) -> Result<(), BucketError> {
         self.pool(pool)?;
         let hex = sha256.to_hex();
-        match lock_row(tx, pool, &hex).await? {
+        match lock_row_shared(tx, pool, &hex).await? {
             None => Err(BucketError::NotFound {
                 pool: pool.to_owned(),
                 sha256: *sha256,
@@ -454,18 +475,66 @@ impl Bucket {
         }
     }
 
-    /// Locks the object's row, if the pool has it, until the caller's transaction ends, as `put_in`
-    /// and `hold_in` do. For a caller that puts or holds the object later in the transaction, after
-    /// it locks a root: every landing locks the object first (`Api::land`), so taking the object
-    /// after the root would wait in a cycle with one in the same root (issue #48).
-    pub async fn lock_in(
+    /// Takes `hold` on every object in `sha256s` inside the caller's transaction, locking their
+    /// rows `FOR KEY SHARE` in ascending sha256 order and inserting the holds in one statement.
+    /// Fails with `NotFound` or `Deleting` without taking any hold if any object is absent or
+    /// being deleted.
+    pub async fn hold_all_in(
         &self,
         tx: &mut Tx<'_>,
         pool: &str,
-        sha256: &Sha256,
+        sha256s: &[Sha256],
+        hold: &Hold,
     ) -> Result<(), BucketError> {
         self.pool(pool)?;
-        lock_row(tx, pool, &sha256.to_hex()).await?;
+        if sha256s.is_empty() {
+            return Ok(());
+        }
+        let mut ordered: Vec<Sha256> = sha256s.to_vec();
+        ordered.sort_unstable();
+        ordered.dedup();
+        let hexes: Vec<String> = ordered.iter().map(Sha256::to_hex).collect();
+        let rows = sqlx::query!(
+            r#"SELECT sha256, state AS "state: ObjectState" FROM store.objects
+               WHERE pool = $1 AND sha256 = ANY($2)
+               ORDER BY sha256
+               FOR KEY SHARE"#,
+            pool,
+            &hexes,
+        )
+        .fetch_all(tx.conn())
+        .await?;
+        for (sha256, hex) in ordered.iter().zip(&hexes) {
+            match rows.iter().find(|r| r.sha256 == *hex) {
+                None => {
+                    return Err(BucketError::NotFound {
+                        pool: pool.to_owned(),
+                        sha256: *sha256,
+                    });
+                }
+                Some(row) if row.state == ObjectState::Deleting => {
+                    return Err(BucketError::Deleting {
+                        pool: pool.to_owned(),
+                        sha256: *sha256,
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+        sqlx::query!(
+            "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
+             SELECT $1, sha256, $3, $4, $5 FROM unnest($2::text[]) AS sha256
+             ON CONFLICT (pool, sha256, holder_kind, holder_id)
+             DO UPDATE SET expires_at = EXCLUDED.expires_at
+             WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at",
+            pool,
+            &hexes,
+            hold.kind,
+            hold.id,
+            hold.expires_at,
+        )
+        .execute(tx.conn())
+        .await?;
         Ok(())
     }
 
@@ -565,24 +634,42 @@ impl Bucket {
             .fetch_all(self.db.pool())
             .await?;
             for sha256 in &candidates {
-                // the claim checks again, so a hold taken since the scan keeps the object
+                // Lock `FOR UPDATE` first so every in-flight `FOR KEY SHARE` hold commits or rolls
+                // back before the separate `UPDATE` checks `store.holds` in a fresh READ COMMITTED
+                // snapshot.
                 let mut tx = self.db.begin().await?;
-                let claimed = sqlx::query!(
-                    "UPDATE store.objects o SET state = 'deleting'
-                     WHERE o.pool = $1 AND o.sha256 = $2 AND o.state = 'present'
-                       AND o.last_held_at < now() - make_interval(secs => $3)
-                       AND NOT EXISTS (
-                           SELECT 1 FROM store.holds h
-                           WHERE h.pool = o.pool AND h.sha256 = o.sha256
-                             AND (h.expires_at IS NULL OR h.expires_at > now()))",
+                let locked = sqlx::query_scalar!(
+                    "SELECT 1 FROM store.objects
+                     WHERE pool = $1 AND sha256 = $2 AND state = 'present'
+                     FOR UPDATE",
                     pool,
                     sha256,
-                    grace,
                 )
-                .execute(tx.conn())
+                // one short transaction per candidate keeps FOR UPDATE locks narrow
+                .fetch_optional(tx.conn())
                 .await?
-                .rows_affected()
-                    > 0;
+                .is_some();
+                let claimed = if locked {
+                    sqlx::query!(
+                        "UPDATE store.objects o SET state = 'deleting'
+                         WHERE o.pool = $1 AND o.sha256 = $2 AND o.state = 'present'
+                           AND o.last_held_at < now() - make_interval(secs => $3)
+                           AND NOT EXISTS (
+                               SELECT 1 FROM store.holds h
+                               WHERE h.pool = o.pool AND h.sha256 = o.sha256
+                                 AND (h.expires_at IS NULL OR h.expires_at > now()))",
+                        pool,
+                        sha256,
+                        grace,
+                    )
+                    // one short transaction per candidate keeps FOR UPDATE locks narrow
+                    .execute(tx.conn())
+                    .await?
+                    .rows_affected()
+                        > 0
+                } else {
+                    false
+                };
                 tx.commit().await?;
                 if claimed {
                     self.finish_deleting(pool, sha256).await?;
@@ -801,25 +888,34 @@ pub async fn claim_purge_in(
     sha256: &Sha256,
 ) -> Result<bool, BucketError> {
     let hex = sha256.to_hex();
-    let claimed = sqlx::query!(
+    // Lock `FOR UPDATE` so in-flight `FOR KEY SHARE` holds commit before this flips the object
+    // to `deleting` and clears every hold on it.
+    let locked = sqlx::query_scalar!(
+        "SELECT 1 FROM store.objects WHERE pool = $1 AND sha256 = $2 FOR UPDATE",
+        pool,
+        hex,
+    )
+    .fetch_optional(tx.conn())
+    .await?
+    .is_some();
+    if !locked {
+        return Ok(false);
+    }
+    sqlx::query!(
         "UPDATE store.objects SET state = 'deleting' WHERE pool = $1 AND sha256 = $2",
         pool,
         hex,
     )
     .execute(tx.conn())
-    .await?
-    .rows_affected()
-        > 0;
-    if claimed {
-        sqlx::query!(
-            "DELETE FROM store.holds WHERE pool = $1 AND sha256 = $2",
-            pool,
-            hex,
-        )
-        .execute(tx.conn())
-        .await?;
-    }
-    Ok(claimed)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM store.holds WHERE pool = $1 AND sha256 = $2",
+        pool,
+        hex,
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(true)
 }
 
 /// `Bucket::release`, inside the caller's transaction, so a row that holds an object and its hold
@@ -903,15 +999,17 @@ pub async fn release_holders_in(
     Ok(holds)
 }
 
-/// Locks the object's row until the transaction ends; its state, or none when the pool hasn't it.
-async fn lock_row(
+/// Locks the object's row `FOR KEY SHARE` until the transaction ends; its state, or none when the
+/// pool hasn't it. Concurrent holds and releases (`FOR NO KEY UPDATE`) don't conflict with it;
+/// only GC and purge claims (`FOR UPDATE`) and deletes do.
+async fn lock_row_shared(
     tx: &mut Tx<'_>,
     pool: &str,
     sha256: &str,
 ) -> Result<Option<ObjectState>, BucketError> {
     Ok(sqlx::query_scalar!(
         r#"SELECT state AS "state: ObjectState" FROM store.objects
-               WHERE pool = $1 AND sha256 = $2 FOR UPDATE"#,
+               WHERE pool = $1 AND sha256 = $2 FOR KEY SHARE"#,
         pool,
         sha256,
     )
@@ -929,19 +1027,13 @@ async fn take_hold(
         "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
          VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (pool, sha256, holder_kind, holder_id)
-         DO UPDATE SET expires_at = EXCLUDED.expires_at",
+         DO UPDATE SET expires_at = EXCLUDED.expires_at
+         WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at",
         pool,
         sha256,
         hold.kind,
         hold.id,
         hold.expires_at,
-    )
-    .execute(tx.conn())
-    .await?;
-    sqlx::query!(
-        "UPDATE store.objects SET last_held_at = now() WHERE pool = $1 AND sha256 = $2",
-        pool,
-        sha256,
     )
     .execute(tx.conn())
     .await?;

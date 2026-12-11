@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT state = 'present' AS \"present!\" FROM store.objects\n           WHERE pool = $1 AND sha256 = ANY($2) FOR UPDATE SKIP LOCKED",
+  "query": "SELECT state = 'present' AS \"present!\" FROM store.objects\n           WHERE pool = $1 AND sha256 = ANY($2)\n           ORDER BY sha256\n           FOR KEY SHARE",
   "describe": {
     "columns": [
       {
@@ -20,5 +20,5 @@
       null
     ]
   },
-  "hash": "734ecabaabe9835f8c0ebcf3860b15e95810f7047ff317ba8017365864119e44"
+  "hash": "c22928dd7d1759aa58496c4433f8c2030fb257ae5a7247c5d830646c6570582a"
 }

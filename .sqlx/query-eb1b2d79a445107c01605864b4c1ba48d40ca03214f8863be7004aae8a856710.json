@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO store.objects (pool, sha256, size) VALUES ($1, $2, $3)\n                 ON CONFLICT (pool, sha256) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eb1b2d79a445107c01605864b4c1ba48d40ca03214f8863be7004aae8a856710"
+}

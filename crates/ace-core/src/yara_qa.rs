@@ -90,16 +90,11 @@ impl Retryable for QaError {
 /// Records a claimed QA task's matches and ends it, in one transaction: the task's end, a row
 /// per match and the holds on the file. Returns the rows' ids.
 ///
-/// It locks in the order every other path takes the same rows: the file's existing match rows
-/// first, in id order, as a purge and a prune take them before they release the matches' holds
-/// on the file; then the file's object, before the task's end locks its root, as a landing in the
-/// same root that adds the same bytes takes them (`Api::land`, issue #48); then it records the
-/// matches and takes their holds. A match recorded for the first time has no row to lock: its
-/// insert comes with the object locked, and no prune can take a row that fresh. One case is left.
-/// A row that another recorder inserts and commits after this one's `lock_matches` isn't locked by
-/// this one, so a purge that holds that row while it waits for the object can deadlock with this
-/// recorder. Postgres aborts one of the two and `Db::transaction` runs it again; issue #55's shared
-/// lock for holds would remove the cycle.
+/// Existing match rows for this file are locked in id order (`lock_matches`), matching `purge_in`
+/// and `prune_expired_in` so a file with multiple QA matches doesn't deadlock on
+/// `yara.qa_matches`. Bucket holds lock `store.objects` `FOR KEY SHARE`, which doesn't conflict
+/// with concurrent holds or a purge's `release_in` (`FOR NO KEY UPDATE`), so no lock order
+/// between `store.objects` and roots or match rows is needed.
 pub async fn record(worker: &Worker, bucket: &Bucket, task: &Task) -> Result<Vec<i64>, QaError> {
     let sha256: Sha256 = task.observable.value.parse().map_err(|_| {
         QaError::Invalid(format!("{} isn't a file's sha256", task.observable.value))
@@ -110,7 +105,6 @@ pub async fn record(worker: &Worker, bucket: &Bucket, task: &Task) -> Result<Vec
             Box::pin(async move {
                 let matches = matches_in(tx, task).await?;
                 lock_matches(tx, &matches, &sha256).await?;
-                bucket.lock_in(tx, ALERT_FILES, &sha256).await?;
                 let mut locked = queue::lock_task_end(tx, task.root, task.id).await?;
                 worker
                     .finish_in(&mut locked, task.id, TaskState::Done, None)
@@ -278,11 +272,8 @@ pub struct Purged {
 ///
 /// The rows are locked in id order, and a purge and a renewal of the same match take turns: a
 /// renewal that commits first is purged with its row, and one that waits finds no row and records
-/// a new one. The recorder locks a file's match rows in id order too, before the file's object
-/// whose hold a purge releases (`record`), so the two don't wait in a cycle over the rows it
-/// locked. A row another recorder commits after that lock isn't among them: a purge holding it
-/// while it waits for the object can deadlock with the recorder, and the transaction Postgres
-/// aborts runs again (issue #55 removes the cycle).
+/// a new one. `release_holds` updates `store.objects.last_held_at` (`FOR NO KEY UPDATE`), which
+/// doesn't conflict with the recorder's `FOR KEY SHARE` holds.
 pub async fn purge_in(
     tx: &mut Tx<'_>,
     signature_uuid: &str,
@@ -328,9 +319,8 @@ pub async fn purge_in(
 /// ace3's daily `ace yara-qa prune`, one batch: removes up to `MAX_PURGE` matches past their expiry,
 /// oldest expiry first, in the caller's transaction, and releases each one's hold on its file as a
 /// purge does, so the bucket's GC takes a file nothing else holds after its grace. A match the
-/// recorder is renewing right now is skipped, and its renewal keeps it; a renewal that reaches a
-/// match the prune took waits for it before it locks the file's object (`record`), so the two
-/// don't wait in a cycle. Returns what it removed; fewer than `MAX_PURGE` means none are left.
+/// recorder is renewing right now is skipped, and its renewal keeps it. Returns what it removed;
+/// fewer than `MAX_PURGE` means none are left.
 pub async fn prune_expired_in(tx: &mut Tx<'_>) -> Result<Vec<Purged>, QaError> {
     let limit = i64::try_from(MAX_PURGE).unwrap_or(i64::MAX);
     let mut pruned: Vec<Purged> = sqlx::query_as!(

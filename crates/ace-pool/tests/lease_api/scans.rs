@@ -535,9 +535,8 @@ async fn a_delay_with_a_scan_and_a_scans_end_putting_the_same_bytes_both_commit(
 }
 
 /// A delay with a scan whose root was cancelled while its task ran ends the task cancelled and
-/// queues no scan. The file the module uploaded for the scan is put in the bucket before the root's
-/// lock (issue #48), and stays the root's, as a landing's files in a cancelled root do; the upload
-/// goes.
+/// queues no scan. The file the module uploaded for the scan stays the root's, as a landing's
+/// files in a cancelled root do; the upload goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delay_with_a_scan_in_a_cancelled_root_keeps_its_input_as_the_roots() {
     let core = scans_core(Duration::from_secs(30)).await;
@@ -607,9 +606,9 @@ async fn a_delay_with_a_scan_in_a_cancelled_root_keeps_its_input_as_the_roots() 
 }
 
 /// A delay with a scan whose lease is lost while it waits for its root ends with the lease lost,
-/// and leaves nothing of what it put before the root's lock (issue #48): no row of the file it
-/// uploaded for the scan, no hold on it, and no scan. The bytes stay in the bucket, which no row
-/// names, as a landing's do when it loses its lease.
+/// and leaves nothing of its input: no row of the file it uploaded for the scan, no hold on it,
+/// and no scan. The bytes stay in the bucket, which no row names, as a landing's do when it loses
+/// its lease.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delay_with_a_scan_that_loses_its_lease_leaves_no_rows_of_its_input() {
     let core = scans_core(Duration::from_secs(30)).await;

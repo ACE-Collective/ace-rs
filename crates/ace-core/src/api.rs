@@ -983,8 +983,8 @@ impl Api {
                 bucket.fetch_upload(task.0, &input.sha256).await?,
             ));
         }
-        // Lock bucket objects in ascending sha256 order so concurrent landings, submissions and
-        // root cleanup never take store.objects locks in opposite orders (issue #63).
+        // Put bucket objects in ascending sha256 order so concurrent first uploads of the same
+        // new objects don't deadlock on `store.objects`'s primary key.
         files.sort_unstable_by_key(|(a, _)| *a);
         let hold = Hold::root(owned.root);
         let (files, hold) = (&files, &hold);
@@ -993,14 +993,18 @@ impl Api {
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-                    // the objects before the root, as a landing and a scan's end take them, so two
-                    // that put the same bytes in one root don't wait in a cycle (issue #48), and the
-                    // upload isn't made under the root's lock. A root cancelled meanwhile keeps
+                    // Put bytes outside the root lock so S3 uploads don't run under it, then take
+                    // the root's own holds under `LockedRoot` so concurrent tasks in one root
+                    // never race on the same `store.holds` row. A root cancelled meanwhile keeps
                     // them, as it keeps a landing's files.
                     for (_, spooled) in files {
-                        bucket.put_in(tx, ALERT_FILES, spooled, Some(hold)).await?;
+                        bucket.put_in(tx, ALERT_FILES, spooled, None).await?;
                     }
                     let mut locked = crate::queue::lock_task_end(tx, owned.root, task).await?;
+                    let shas: Vec<Sha256> = files.iter().map(|(sha, _)| *sha).collect();
+                    bucket
+                        .hold_all_in(locked.tx(), ALERT_FILES, &shas, hold)
+                        .await?;
                     let Some(_) = worker.delay_in(&mut locked, task, after, state).await? else {
                         return Ok::<_, LandError>(None);
                     };
@@ -1773,8 +1777,8 @@ impl Api {
                 Err(e) => return Err(e.into()),
             }
         }
-        // Lock bucket objects in ascending sha256 order so concurrent landings, submissions and
-        // root cleanup never take store.objects locks in opposite orders (issue #63).
+        // Put bucket objects in ascending sha256 order so concurrent first uploads of the same
+        // new objects don't deadlock on `store.objects`'s primary key.
         files.sort_unstable_by_key(|a| a.sha256);
         files.dedup_by(|a, b| a.sha256 == b.sha256);
         let hold = Hold::root(task.root);
@@ -1788,11 +1792,18 @@ impl Api {
                     let prepared = orchestrator
                         .prepare_landing(tx, task, result, probes, !writes.is_empty(), ending)
                         .await?;
+                    // Put bytes outside the root lock so S3 uploads don't run under it, then take
+                    // the root's holds under `LockedRoot` so concurrent tasks in one root never
+                    // race on the same `store.holds` row.
                     for file in files {
-                        bucket.put_in(tx, ALERT_FILES, file, Some(hold)).await?;
+                        bucket.put_in(tx, ALERT_FILES, file, None).await?;
                     }
                     crate::writes::apply_pre_lock(tx, stores, task, writes).await?;
                     let mut locked = crate::queue::lock_task_end(tx, task.root, task.id).await?;
+                    let shas: Vec<Sha256> = files.iter().map(|f| f.sha256).collect();
+                    bucket
+                        .hold_all_in(locked.tx(), ALERT_FILES, &shas, hold)
+                        .await?;
                     crate::writes::apply(&mut locked, stores, task, writes).await?;
                     orchestrator
                         .land_ending(&mut locked, worker, task, result, prepared)
@@ -1838,12 +1849,13 @@ impl Api {
                     let Some(envelope) = crate::cache::for_path(component, &kept, path) else {
                         return Ok(None);
                     };
-                    if !crate::cache::hold_files(tx, task.root, &kept).await? {
+                    if orchestrator
+                        .land_kept(tx, worker, task, &envelope, &kept)
+                        .await?
+                        .is_none()
+                    {
                         return Ok(None);
                     }
-                    orchestrator
-                        .land_kept(tx, worker, task, &envelope, kept.created_at)
-                        .await?;
                     Ok(Some(kept.id))
                 })
             })
@@ -2467,9 +2479,14 @@ async fn end_scan(
         .transaction(Isolation::ReadCommitted, |tx| {
             Box::pin(async move {
                 if let Some(spooled) = spooled {
-                    bucket.put_in(tx, ALERT_FILES, spooled, Some(hold)).await?;
+                    bucket.put_in(tx, ALERT_FILES, spooled, None).await?;
                 }
                 worker.end_in(tx, id, ended).await?;
+                if let Some(spooled) = spooled {
+                    bucket
+                        .hold_in(tx, ALERT_FILES, &spooled.sha256, hold)
+                        .await?;
+                }
                 Ok::<_, LandError>(())
             })
         })

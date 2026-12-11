@@ -2580,9 +2580,10 @@ async fn try_hit_defers_locked_email_delivery_and_land_kept_persists_coverage() 
     let land_handle = tokio::spawn(async move {
         let mut tx = land_db.begin().await.expect("begins land_kept");
         land_orch
-            .land_kept(&mut tx, &worker, &task, &envelope, kept.created_at)
+            .land_kept(&mut tx, &worker, &task, &envelope, &kept)
             .await
-            .expect("lands kept result");
+            .expect("lands kept result")
+            .expect("files are present");
         tx.commit().await.expect("commits land_kept");
     });
 

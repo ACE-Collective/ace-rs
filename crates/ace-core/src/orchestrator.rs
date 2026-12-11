@@ -593,11 +593,7 @@ impl PlannedKeep<'_> {
     /// Writes what was planned, under the root's lock: the versions, the kept result and its
     /// holds, and the root's count of it. `cache::count` reads the root's pass, which a sibling's
     /// end can begin, and adds to the row of the root's pass and module that eligibility's lookups
-    /// add their hits and misses to under the lock, so it stays under the lock. `cache::keep` holds
-    /// and updates the `store.objects` row of each file it keeps, under the lock, without waiting
-    /// for any: each is a file the result adds, which a cacheable module uploads
-    /// (`ace_sdk::cache::refusal` refuses one that adds stored files or reads files into its root),
-    /// so the landing put it and locked its row before the root's (`Api::land`, issue #48).
+    /// add their hits and misses to under the lock, so it stays under the lock.
     /// `cache::record_probes` locks its module's row, which every root's end of the module would
     /// hold through its wait for its own root's lock if it were taken before, so every root's ends
     /// of the module would queue behind each other's waits.
@@ -1445,21 +1441,8 @@ impl Orchestrator {
         let Some(envelope) = cache::for_path(component, &kept, analyzed.as_deref()) else {
             return missed(locked.tx(), root, &component.key, started).await;
         };
-        match cache::hold_files_under_root(locked.tx(), root, &kept).await? {
-            cache::Holding::Held => {}
-            cache::Holding::Gone => {
-                return missed(locked.tx(), root, &component.key, started).await;
-            }
-            cache::Holding::Locked => {
-                // a fallback taken: the hit waits for the task's lease, whose lookup (`Api::leased`'s
-                // `land_kept`) holds the files with no root's lock and lands the kept result
-                tracing::info!(
-                    %root, module = %component.key, observable = observable.0, kept = kept.id,
-                    "a kept result's file is another transaction's now; its task is queued, and its \
-                     lease lands the kept result"
-                );
-                return missed(locked.tx(), root, &component.key, started).await;
-            }
+        if !cache::hold_files(locked.tx(), root, &kept).await? {
+            return missed(locked.tx(), root, &component.key, started).await;
         }
         let delivery_values = ruled_delivery_values(root, &component.key, &envelope);
         if !delivery_values.is_empty() {
@@ -1532,27 +1515,38 @@ impl Orchestrator {
         Ok(cache::find(tx, &key).await?)
     }
 
-    /// Ends a leased task with a kept result in place of its run (`crate::cache`): the task is done,
-    /// and the result lands as a task's would. The caller found it with `kept_for` and holds its
-    /// files for the root (`cache::hold_files`).
+    /// Ends a leased task with a kept result in place of its run (`crate::cache`): locks the
+    /// root, holds the kept result's files for the root (`cache::hold_files`), marks the task done,
+    /// and lands the result as a task's would. Returns `None` without writing anything when a kept
+    /// file is gone or being deleted, making the row a miss.
     pub async fn land_kept(
         &self,
         tx: &mut Tx<'_>,
         worker: &Worker,
         task: &Task,
         envelope: &ResultEnvelope<Value>,
-        cached_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Landed, OrchestratorError> {
+        kept: &cache::Kept,
+    ) -> Result<Option<Landed>, OrchestratorError> {
         let delivery_values = ruled_delivery_values(task.root, &task.module, envelope);
         if !delivery_values.is_empty() {
             let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
             crate::remediation_coverage::lock_delivery_values_shared_in(tx, &delivery_refs).await?;
         }
         let mut locked = queue::lock_task_end(tx, task.root, task.id).await?;
+        if !cache::hold_files(locked.tx(), task.root, kept).await? {
+            return Ok(None);
+        }
         let state = root_state(&locked)?;
         let ruled = rule(locked.tx(), task.root, &task.module, envelope).await?;
         let stored = self
-            .end_storing(&mut locked, worker, task, &ruled, false, Some(cached_at))
+            .end_storing(
+                &mut locked,
+                worker,
+                task,
+                &ruled,
+                false,
+                Some(kept.created_at),
+            )
             .await?;
         // a lookup at the lease counts its hit; a miss there was counted when the task was queued
         cache::count(
@@ -1563,17 +1557,19 @@ impl Orchestrator {
             std::time::Duration::ZERO,
         )
         .await?;
-        self.apply_stored(
-            &mut locked,
-            &state,
-            task.observable.id,
-            task.observable.kind,
-            &task.module,
-            &ruled,
-            (stored.result, stored.replaced),
-            true,
-        )
-        .await
+        let landed = self
+            .apply_stored(
+                &mut locked,
+                &state,
+                task.observable.id,
+                task.observable.kind,
+                &task.module,
+                &ruled,
+                (stored.result, stored.replaced),
+                true,
+            )
+            .await?;
+        Ok(Some(landed))
     }
 
     /// Ends `task` done with `ruled` as its result, stored in the same statement
