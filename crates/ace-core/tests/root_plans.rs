@@ -704,6 +704,17 @@ async fn unscoped_eligibility_reads_do_not_switch_scoped_reads_to_a_whole_root_s
         rows.into_iter().collect()
     }
 
+    async fn prepared_plans(conn: &mut sqlx::PgConnection) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COALESCE(sum(generic_plans + custom_plans), 0)::bigint
+             FROM pg_prepared_statements
+             WHERE statement NOT LIKE '%pg_prepared_statements%'",
+        )
+        .fetch_one(conn)
+        .await
+        .expect("reads prepared statement plan counts")
+    }
+
     async fn reads_after_unscoped(more: i64) -> (std::collections::BTreeMap<String, i64>, i64) {
         let test_db = TestDb::new().await;
         let db = test_db.db();
@@ -747,15 +758,25 @@ async fn unscoped_eligibility_reads_do_not_switch_scoped_reads_to_a_whole_root_s
         let after = xact_rows(&mut tx).await;
         tx.rollback().await.expect("rolls back");
 
-        // an empty list short-circuits without touching any table
+        // an empty list short-circuits without running a statement or touching any table
         let mut tx = sqlx::Connection::begin(&mut *conn)
             .await
             .expect("begins empty check");
         let empty_before = xact_rows(&mut tx).await;
+        let plans_before = prepared_plans(&mut tx).await;
+        assert!(
+            plans_before > 0,
+            "prior statements on the connection are counted in pg_prepared_statements"
+        );
         let empty = ace_core::orchestrator::eligibility_read(&mut tx, root, Some(&[]), false)
             .await
             .expect("empty read");
         assert_eq!(empty, ace_core::orchestrator::EligibilityRead::default());
+        let plans_after = prepared_plans(&mut tx).await;
+        assert_eq!(
+            plans_after, plans_before,
+            "empty scope executes no prepared statement"
+        );
         let empty_after = xact_rows(&mut tx).await;
         tx.rollback().await.expect("rolls back");
         let empty_delta: i64 = empty_after
