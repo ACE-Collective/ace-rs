@@ -111,9 +111,12 @@ pub async fn record(worker: &Worker, bucket: &Bucket, task: &Task) -> Result<Vec
                 let matches = matches_in(tx, task).await?;
                 lock_matches(tx, &matches, &sha256).await?;
                 bucket.lock_in(tx, ALERT_FILES, &sha256).await?;
-                let root = worker.finish_in(tx, task.id, TaskState::Done, None).await?;
-                let ids = record_in(tx, bucket, task, &sha256, matches).await?;
-                queue::check_completion(tx, root).await?;
+                let mut locked = queue::lock_task_end(tx, task.root, task.id).await?;
+                worker
+                    .finish_in(&mut locked, task.id, TaskState::Done, None)
+                    .await?;
+                let ids = record_in(locked.tx(), bucket, task, &sha256, matches).await?;
+                queue::check_completion(&mut locked).await?;
                 Ok::<_, QaError>(ids)
             })
         })

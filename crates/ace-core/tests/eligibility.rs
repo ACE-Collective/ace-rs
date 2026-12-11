@@ -4579,8 +4579,11 @@ async fn a_file_s_type_step_comes_first_and_its_end_queues_the_rest() {
     ace_core::type_step::store_facts(&mut tx, &sha256, &facts)
         .await
         .expect("keeps the facts");
+    let mut locked = ace_core::queue::lock_task_end(&mut tx, task.root, task.id)
+        .await
+        .expect("locks");
     typer
-        .finish_in(&mut tx, task.id, ace_core::queue::TaskState::Done, None)
+        .finish_in(&mut locked, task.id, ace_core::queue::TaskState::Done, None)
         .await
         .expect("ends");
     tx.commit().await.expect("commits");
@@ -4704,8 +4707,11 @@ async fn a_file_is_typed_in_a_mode_without_file_type_and_shows_its_result_once_o
     ace_core::type_step::store_facts(&mut tx, &sha256, &facts)
         .await
         .expect("keeps");
+    let mut locked = ace_core::queue::lock_task_end(&mut tx, task.root, task.id)
+        .await
+        .expect("locks");
     typer
-        .finish_in(&mut tx, task.id, ace_core::queue::TaskState::Done, None)
+        .finish_in(&mut locked, task.id, ace_core::queue::TaskState::Done, None)
         .await
         .expect("ends");
     tx.commit().await.expect("commits");
@@ -4850,8 +4856,11 @@ async fn a_kept_type_serves_a_javascript_name_only_once_it_has_the_javascript_ch
     ace_core::type_step::store_facts(&mut tx, &sha256, &facts)
         .await
         .expect("keeps the facts");
+    let mut locked = ace_core::queue::lock_task_end(&mut tx, task.root, task.id)
+        .await
+        .expect("locks");
     typer
-        .finish_in(&mut tx, task.id, ace_core::queue::TaskState::Done, None)
+        .finish_in(&mut locked, task.id, ace_core::queue::TaskState::Done, None)
         .await
         .expect("ends");
     tx.commit().await.expect("commits");
@@ -5281,20 +5290,27 @@ async fn a_result_its_module_asked_not_to_keep_lands_and_isn_t_kept() {
             .await;
             let task = pool.claim().await.expect("claims").expect("a task");
             let mut tx = test_db.db().begin().await.expect("begins");
-            orchestrator
-                .land_ending(
+            let envelope = result(json!({
+                "analysis_type": "qr_code_analysis", "schema_version": 1,
+                "details": {"extracted_text": "", "inverted": false},
+                "summary": "unknown",
+            }));
+            let prepared = orchestrator
+                .prepare_landing(
                     &mut tx,
-                    &pool,
                     &task,
-                    &result(json!({
-                        "analysis_type": "qr_code_analysis", "schema_version": 1,
-                        "details": {"extracted_text": "", "inverted": false},
-                        "summary": "unknown",
-                    })),
+                    &envelope,
                     &std::collections::BTreeMap::new(),
                     false,
                     ending,
                 )
+                .await
+                .expect("prepares");
+            let mut locked = ace_core::queue::lock_task_end(&mut tx, task.root, task.id)
+                .await
+                .expect("locks");
+            orchestrator
+                .land_ending(&mut locked, &pool, &task, &envelope, prepared)
                 .await
                 .expect("lands");
             tx.commit().await.expect("commits");
@@ -6260,20 +6276,28 @@ async fn land_as(
     let pool = worker(test_db, module, &[module], Duration::from_secs(60)).await;
     let task = pool.claim().await.expect("claims").expect("a task");
     let mut tx = db.begin().await.expect("begins");
-    orchestrator
-        .land_ending(
+    let envelope = result(envelope);
+    let ending = if incomplete {
+        ace_core::orchestrator::Ending::Incomplete
+    } else {
+        ace_core::orchestrator::Ending::Done
+    };
+    let prepared = orchestrator
+        .prepare_landing(
             &mut tx,
-            &pool,
             &task,
-            &result(envelope),
+            &envelope,
             &std::collections::BTreeMap::new(),
             false,
-            if incomplete {
-                ace_core::orchestrator::Ending::Incomplete
-            } else {
-                ace_core::orchestrator::Ending::Done
-            },
+            ending,
         )
+        .await
+        .expect("prepares");
+    let mut locked = ace_core::queue::lock_task_end(&mut tx, task.root, task.id)
+        .await
+        .expect("locks");
+    orchestrator
+        .land_ending(&mut locked, &pool, &task, &envelope, prepared)
         .await
         .expect("lands");
     tx.commit().await.expect("commits");

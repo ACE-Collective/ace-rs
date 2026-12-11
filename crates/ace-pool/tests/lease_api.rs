@@ -5701,34 +5701,47 @@ async fn remediation_checks_and_file_collections_run_from_the_queue() {
     .await
     .expect("queues");
     let context = serde_json::json!({"recipient": "bob@example.com"});
-    let (check, new) = ace_core::actions::request_check(
-        &mut tx,
-        &catalog,
-        &ace_core::actions::NewCheck {
-            handler: "fake_vendor",
-            observable_type: "email_delivery",
-            observable_value: "<m@example.com>|bob@example.com",
-            root: first,
-            context: Some(&context),
-        },
-    )
-    .await
-    .expect("queues");
+    let (check, new) = {
+        let mut locked = ace_core::queue::lock_root(&mut tx, first)
+            .await
+            .expect("locks");
+        ace_core::actions::request_check(
+            &mut locked,
+            &catalog,
+            &ace_core::actions::NewCheck {
+                handler: "fake_vendor",
+                observable_type: "email_delivery",
+                observable_value: "<m@example.com>|bob@example.com",
+                context: Some(&context),
+            },
+        )
+        .await
+        .expect("queues")
+    };
     assert!(new);
-    let collection = |root| ace_core::actions::NewCollection {
+    let collection = || ace_core::actions::NewCollection {
         handler: "fake_edr",
         observable_type: "file_location",
         observable_value: "host1@C:\\Users\\bob\\evil.ps1",
-        root: Some(root),
         requested_by: None,
         user: None,
     };
-    let queued = ace_core::actions::request_collection(&mut tx, &catalog, &collection(first))
-        .await
-        .expect("queues");
-    let joined = ace_core::actions::request_collection(&mut tx, &catalog, &collection(second))
-        .await
-        .expect("joins");
+    let queued = {
+        let mut locked = ace_core::queue::lock_root(&mut tx, first)
+            .await
+            .expect("locks");
+        ace_core::actions::request_collection(&mut locked, &catalog, &collection())
+            .await
+            .expect("queues")
+    };
+    let joined = {
+        let mut locked = ace_core::queue::lock_root(&mut tx, second)
+            .await
+            .expect("locks");
+        ace_core::actions::request_collection(&mut locked, &catalog, &collection())
+            .await
+            .expect("joins")
+    };
     assert!(matches!(queued, ace_core::actions::Requested::Queued(_)));
     assert_eq!(
         joined,
@@ -5736,33 +5749,42 @@ async fn remediation_checks_and_file_collections_run_from_the_queue() {
         "the second alert joins the first's collection"
     );
     // a pending check for the same alert and target isn't queued twice
-    let (again, new) = ace_core::actions::request_check(
-        &mut tx,
-        &catalog,
-        &ace_core::actions::NewCheck {
-            handler: "fake_vendor",
-            observable_type: "email_delivery",
-            observable_value: "<m@example.com>|bob@example.com",
-            root: first,
-            context: None,
-        },
-    )
-    .await
-    .expect("finds it");
-    assert_eq!((again, new), (check, false));
-    // a handler this server hasn't, or a type its handler doesn't act on, is refused
-    assert!(
-        ace_core::actions::request_collection(
-            &mut tx,
+    let (again, new) = {
+        let mut locked = ace_core::queue::lock_root(&mut tx, first)
+            .await
+            .expect("locks");
+        ace_core::actions::request_check(
+            &mut locked,
             &catalog,
-            &ace_core::actions::NewCollection {
-                observable_type: "ipv4",
-                ..collection(first)
-            }
+            &ace_core::actions::NewCheck {
+                handler: "fake_vendor",
+                observable_type: "email_delivery",
+                observable_value: "<m@example.com>|bob@example.com",
+                context: None,
+            },
         )
         .await
-        .is_err()
-    );
+        .expect("finds it")
+    };
+    assert_eq!((again, new), (check, false));
+    // a handler this server hasn't, or a type its handler doesn't act on, is refused
+    {
+        let mut locked = ace_core::queue::lock_root(&mut tx, first)
+            .await
+            .expect("locks");
+        assert!(
+            ace_core::actions::request_collection(
+                &mut locked,
+                &catalog,
+                &ace_core::actions::NewCollection {
+                    observable_type: "ipv4",
+                    ..collection()
+                }
+            )
+            .await
+            .is_err()
+        );
+    }
     tx.commit().await.expect("commits");
 
     let stop = tokio_util::sync::CancellationToken::new();
@@ -5867,12 +5889,16 @@ async fn remediation_checks_and_file_collections_run_from_the_queue() {
     assert_eq!(roots, [second]);
     // the second alert asking again gets its own collection back
     let mut tx = db.begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, second)
+        .await
+        .expect("locks");
     assert_eq!(
-        ace_core::actions::request_collection(&mut tx, &catalog, &collection(second))
+        ace_core::actions::request_collection(&mut locked, &catalog, &collection())
             .await
             .expect("finds it"),
         ace_core::actions::Requested::Collected(queued.id())
     );
+    drop(locked);
     tx.rollback().await.expect("rolls back");
 
     // a prune lets go of the collection's own hold once its retention passed; the alert's stays
@@ -5946,10 +5972,12 @@ async fn the_queue_retries_cancels_expires_and_supersedes_actions() {
         handler: "fake_vendor",
         observable_type: "email_delivery",
         observable_value: value,
-        root,
         context: None,
     };
-    let (expired, _) = ace_core::actions::request_check(&mut tx, &catalog, &check(delivery))
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks");
+    let (expired, _) = ace_core::actions::request_check(&mut locked, &catalog, &check(delivery))
         .await
         .expect("queues");
     tx.commit().await.expect("commits");
@@ -6104,7 +6132,10 @@ async fn the_queue_retries_cancels_expires_and_supersedes_actions() {
     .await
     .expect("inserts");
     let mut tx = db.begin().await.expect("begins");
-    let (fresh, new) = ace_core::actions::request_check(&mut tx, &catalog, &check(delivery))
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks");
+    let (fresh, new) = ace_core::actions::request_check(&mut locked, &catalog, &check(delivery))
         .await
         .expect("queues");
     assert!(new, "the expired one completed, so a new one is queued");
@@ -6191,14 +6222,16 @@ async fn queue_check(
     value: &str,
 ) -> i64 {
     let mut tx = core.test_db.db().begin().await.expect("begins");
+    let mut locked = ace_core::queue::lock_root(&mut tx, root)
+        .await
+        .expect("locks");
     let (id, new) = ace_core::actions::request_check(
-        &mut tx,
+        &mut locked,
         catalog,
         &ace_core::actions::NewCheck {
             handler,
             observable_type: "email_delivery",
             observable_value: value,
-            root,
             context: None,
         },
     )
@@ -7901,11 +7934,11 @@ async fn a_remediation_check_read_is_refused_as_the_contract_says() {
     let err = ace_core::actions::record_check_try(
         &mut tx,
         &catalog,
+        uuid::Uuid::new_v4(),
         &ace_core::actions::NewCheck {
             handler: "fake_vendor",
             observable_type: "email_delivery",
             observable_value: DELIVERY,
-            root: uuid::Uuid::new_v4(),
             context: None,
         },
         None,

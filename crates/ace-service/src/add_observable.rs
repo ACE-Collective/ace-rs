@@ -277,11 +277,14 @@ impl Service {
         } else {
             Vec::new()
         };
+        let mut locked = queue::lock_root(tx, root)
+            .await
+            .map_err(ace_core::orchestrator::OrchestratorError::from)?;
         let queued = self
             .orchestrator
-            .new_pass_with_added(tx, root, CORRELATION, &touched)
+            .new_pass_with_added_locked(&mut locked, CORRELATION, &touched)
             .await?;
-        let completed = queue::check_completion(tx, root)
+        let completed = queue::check_completion(&mut locked)
             .await
             .map_err(ace_core::orchestrator::OrchestratorError::from)?;
         if upserted.inserted && completed.is_none() {

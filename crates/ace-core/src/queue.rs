@@ -216,36 +216,219 @@ pub struct Flushed {
     pub id: Option<TaskId>,
 }
 
-/// Locks the root's row `FOR NO KEY UPDATE` until the transaction ends. Every change that queues
-/// or ends tasks takes this lock first, so completion is decided by one transaction at a time.
-/// `FOR NO KEY UPDATE` serializes concurrent ends and non-key root updates without conflicting
-/// with the `FOR KEY SHARE` lock a child row's foreign key takes on `analysis.roots`, while still
-/// conflicting with root deletion (`FOR UPDATE`) and `root_cache::claim` (`FOR SHARE`).
-pub async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<(), QueueError> {
-    lock_root_in_pass(tx, root).await?;
-    Ok(())
+/// The root's analysis state read from its `analysis.roots` row when the lock was taken.
+#[derive(Debug, Clone)]
+pub(crate) struct RootState {
+    pub pass: i32,
+    pub mode: String,
+    /// Its analysis was cancelled and no mode change has restarted it.
+    pub cancelled: bool,
+    /// Whether `alerted_at` is already set.
+    pub alerted: bool,
+    /// What its hooks are marked with when the lock was taken (`hooks::mark_due`).
+    pub marked: crate::hooks::Marked,
 }
 
-/// `lock_root`, which also returns the root's current pass, or None when there's no such root. One
-/// statement, `lock_root`'s, which a task's end and its delay read the pass from to record its run
-/// (`Worker::finish_in`).
-async fn lock_root_in_pass(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>, QueueError> {
-    Ok(sqlx::query_scalar!(
-        "SELECT pass FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE",
-        root
+/// Proof that `root`'s row in `analysis.roots` is locked `FOR NO KEY UPDATE` in this transaction.
+///
+/// Created only by [`lock_root`], [`lock_task_end`], or [`lock_task_root`]. Every function that
+/// ends or delays a task, applies its writes, lands its result, checks completion, or requests or
+/// releases an action under a root takes `&mut LockedRoot` instead of `&mut Tx`, so the compiler
+/// enforces that the root's lock is taken first in the transaction.
+///
+/// ```compile_fail
+/// # use ace_core::queue::LockedRoot;
+/// # use uuid::Uuid;
+/// // LockedRoot's fields are private: callers must lock the root through `lock_root`,
+/// // `lock_task_end`, or `lock_task_root`.
+/// fn forge(tx: &mut ace_core::db::Tx<'_>, root: Uuid) -> LockedRoot<'_, '_> {
+///     LockedRoot { tx, root, state: None, scanning: None }
+/// }
+/// ```
+pub struct LockedRoot<'a, 'c> {
+    tx: &'a mut Tx<'c>,
+    root: Uuid,
+    /// None when the root row did not exist.
+    state: Option<RootState>,
+    /// When locked for a specific task (`lock_task_end` / `lock_task_root`), that task and
+    /// whether it had a scan still queued or running when the lock was taken.
+    scanning: Option<(TaskId, bool)>,
+}
+
+impl std::fmt::Debug for LockedRoot<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LockedRoot")
+            .field("root", &self.root)
+            .field("state", &self.state)
+            .field("scanning", &self.scanning)
+            .finish()
+    }
+}
+
+impl<'c> LockedRoot<'_, 'c> {
+    /// The locked root's id.
+    pub fn root(&self) -> Uuid {
+        self.root
+    }
+
+    /// The transaction holding the root's lock.
+    pub fn tx(&mut self) -> &mut Tx<'c> {
+        self.tx
+    }
+
+    pub(crate) fn pass(&self) -> Option<i32> {
+        self.state.as_ref().map(|state| state.pass)
+    }
+
+    pub(crate) fn state(&self) -> Option<&RootState> {
+        self.state.as_ref()
+    }
+
+    pub(crate) fn scanning_for(&self, task: TaskId) -> Option<bool> {
+        self.scanning
+            .and_then(|(for_task, scanning)| (for_task == task).then_some(scanning))
+    }
+
+    pub(crate) fn set_mode(&mut self, mode: String) {
+        if let Some(state) = &mut self.state {
+            state.mode = mode;
+            state.cancelled = false;
+        }
+    }
+
+    pub(crate) fn set_cancelled(&mut self, cancelled: bool) {
+        if let Some(state) = &mut self.state {
+            state.cancelled = cancelled;
+        }
+    }
+
+    pub(crate) fn set_alerted(&mut self) {
+        if let Some(state) = &mut self.state {
+            state.alerted = true;
+        }
+    }
+
+    pub(crate) fn set_hooks_due(&mut self) {
+        if let Some(state) = &mut self.state {
+            state.marked.hooks_due = true;
+        }
+    }
+
+    pub(crate) fn set_svs_gate_extra_seconds(&mut self, seconds: i64) {
+        if let Some(state) = &mut self.state {
+            state.marked.svs_gate_extra_seconds = Some(seconds);
+        }
+    }
+
+    pub(crate) fn clear_hooks_marked(&mut self) {
+        if let Some(state) = &mut self.state {
+            state.marked.hooks_due = false;
+            state.marked.svs_gate_extra_seconds = None;
+        }
+    }
+}
+
+/// Locks the root's row `FOR NO KEY UPDATE` until the transaction ends and returns its guard.
+/// Every change that queues or ends tasks takes this lock first, so completion is decided by one
+/// transaction at a time. `FOR NO KEY UPDATE` serializes concurrent ends and non-key root updates
+/// without conflicting with the `FOR KEY SHARE` lock a child row's foreign key takes on
+/// `analysis.roots`, while still conflicting with root deletion (`FOR UPDATE`) and
+/// `root_cache::claim` (`FOR SHARE`).
+pub async fn lock_root<'a, 'c>(
+    tx: &'a mut Tx<'c>,
+    root: Uuid,
+) -> Result<LockedRoot<'a, 'c>, QueueError> {
+    let row = sqlx::query!(
+        r#"SELECT analysis_mode, cancelled_at, (alerted_at IS NOT NULL) AS "alerted!",
+                  pass, hooks_due, svs_gate_extra_seconds
+           FROM analysis.roots WHERE id = $1 FOR NO KEY UPDATE"#,
+        root,
     )
     .fetch_optional(tx.conn())
-    .await?)
+    .await?;
+    let state = row.map(|row| RootState {
+        pass: row.pass,
+        mode: row.analysis_mode,
+        cancelled: row.cancelled_at.is_some(),
+        alerted: row.alerted,
+        marked: crate::hooks::Marked {
+            hooks_due: row.hooks_due,
+            svs_gate_extra_seconds: row.svs_gate_extra_seconds,
+        },
+    });
+    Ok(LockedRoot {
+        tx,
+        root,
+        state,
+        scanning: None,
+    })
 }
 
-/// A task's root as its end locked it: the root, its pass when the lock was taken, and whether the
-/// task had a scan still queued or running to stop (`Worker::finish_storing`).
-#[derive(Debug, Clone, Copy)]
-pub struct LockedRoot {
-    pub root: Uuid,
-    /// None when there's no such root.
-    pub pass: Option<i32>,
-    pub scanning: bool,
+/// Locks `root`'s row `FOR NO KEY UPDATE` for `task`'s end, reading the root's state and whether
+/// `task` still has a queued or running scan in one statement (issue #32).
+///
+/// The marks and pass are read from the locked row itself: a `FOR NO KEY UPDATE` that waited for
+/// another transaction's lock reads the row as that transaction committed it, so they are current
+/// when `hooks::mark_due` trusts them. Only the task's own delay queues a scan for it, so whether
+/// it has one does not change while its worker ends it, and a scan that ends meanwhile is skipped
+/// by `scans::cancel_for_task`'s condition.
+pub async fn lock_task_end<'a, 'c>(
+    tx: &'a mut Tx<'c>,
+    root: Uuid,
+    task: TaskId,
+) -> Result<LockedRoot<'a, 'c>, QueueError> {
+    // The scan's condition matches `scans::cancel_for_task`: change them together.
+    let row = sqlx::query!(
+        r#"SELECT r.analysis_mode, r.cancelled_at, (r.alerted_at IS NOT NULL) AS "alerted!",
+                  r.pass, r.hooks_due, r.svs_gate_extra_seconds,
+                  EXISTS (SELECT 1 FROM queue.scans s
+                          WHERE s.task_id = $2
+                            AND (s.state = 'queued'
+                                 OR (s.state = 'running' AND NOT s.cancel_requested)))
+                      AS "scanning!"
+           FROM analysis.roots r WHERE r.id = $1 FOR NO KEY UPDATE"#,
+        root,
+        task as TaskId,
+    )
+    .fetch_optional(tx.conn())
+    .await?;
+    let (state, scanning) = match row {
+        Some(row) => (
+            Some(RootState {
+                pass: row.pass,
+                mode: row.analysis_mode,
+                cancelled: row.cancelled_at.is_some(),
+                alerted: row.alerted,
+                marked: crate::hooks::Marked {
+                    hooks_due: row.hooks_due,
+                    svs_gate_extra_seconds: row.svs_gate_extra_seconds,
+                },
+            }),
+            row.scanning,
+        ),
+        None => (None, false),
+    };
+    Ok(LockedRoot {
+        tx,
+        root,
+        state,
+        scanning: Some((task, scanning)),
+    })
+}
+
+/// Looks up `task`'s root and locks it for `task`'s end (`lock_task_end`).
+pub async fn lock_task_root<'a, 'c>(
+    tx: &'a mut Tx<'c>,
+    task: TaskId,
+) -> Result<LockedRoot<'a, 'c>, QueueError> {
+    let root = sqlx::query_scalar!(
+        "SELECT root_id FROM queue.tasks WHERE id = $1",
+        task as TaskId,
+    )
+    .fetch_optional(tx.conn())
+    .await?
+    .ok_or(QueueError::LeaseLost(task))?;
+    lock_task_end(tx, root, task).await
 }
 
 /// A task a worker ended (`Worker::finish_ended`): its root, which stays locked, its module and
@@ -289,10 +472,17 @@ async fn start_pass(tx: &mut Tx<'_>, root: Uuid) -> Result<(), DbError> {
 }
 
 /// Ends the root's current pass if it has no queued, delayed or running tasks left, and returns
-/// the pass. Call it last in a transaction that ended tasks, with the root locked.
-pub async fn check_completion(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>, QueueError> {
+/// the pass. Call it last in a transaction that ended tasks.
+///
+/// ```compile_fail
+/// # async fn bad(tx: &mut ace_core::db::Tx<'_>, root: uuid::Uuid) {
+/// let _ = ace_core::queue::check_completion(tx, root).await;
+/// # }
+/// ```
+pub async fn check_completion(locked: &mut LockedRoot<'_, '_>) -> Result<Option<i32>, QueueError> {
+    let root = locked.root();
     // whether anything is left, with the wake's update in the same statement (issue #32)
-    let active = wake_held_back(tx, root).await?;
+    let active = wake_held_back(locked).await?;
     if active {
         return Ok(None);
     }
@@ -303,14 +493,14 @@ pub async fn check_completion(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>
            FROM analysis.roots WHERE id = $1"#,
         root,
     )
-    .fetch_optional(tx.conn())
+    .fetch_optional(locked.tx().conn())
     .await?;
     let (mut due, svs_gate) = hooks.map_or((false, None), |row| (row.due, row.svs_gate));
     if !due && let Some(extra) = svs_gate {
         // only SVS's hook is due: its task is queued while its gate is open, read under the lock that
         // orders this pass's end against a registration (`crate::svs::attribution`'s *The gate*)
         due = crate::svs::attribution::gate_open(
-            tx.conn(),
+            locked.tx().conn(),
             chrono::Utc::now(),
             chrono::TimeDelta::seconds(extra),
         )
@@ -321,7 +511,7 @@ pub async fn check_completion(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>
         }
     }
     // a hooks task that failed doesn't run again; the pass ends without it
-    if due && queue_hooks(tx, root).await?.is_some() {
+    if due && queue_hooks(locked.tx(), root).await?.is_some() {
         return Ok(None);
     }
     if due || svs_gate.is_some() {
@@ -329,8 +519,9 @@ pub async fn check_completion(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>
             "UPDATE analysis.roots SET hooks_due = false, svs_gate_extra_seconds = NULL WHERE id = $1",
             root
         )
-        .execute(tx.conn())
+        .execute(locked.tx().conn())
         .await?;
+        locked.clear_hooks_marked();
     }
     let pass = sqlx::query_scalar!(
         "UPDATE analysis.roots SET completed_pass = pass
@@ -338,22 +529,22 @@ pub async fn check_completion(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>
          RETURNING pass",
         root,
     )
-    .fetch_optional(tx.conn())
+    .fetch_optional(locked.tx().conn())
     .await?;
     if let Some(pass) = pass {
         // the next task queued in this transaction begins the next pass (`start_pass`)
-        tx.set_pass_begun(root, false);
+        locked.tx().set_pass_begun(root, false);
         let completed_at = sqlx::query_scalar!(
             "INSERT INTO queue.root_completions (root_id, pass) VALUES ($1, $2)
              RETURNING completed_at",
             root,
             pass,
         )
-        .fetch_one(tx.conn())
+        .fetch_one(locked.tx().conn())
         .await?;
         tracing::info!(%root, pass, "the root's analysis pass completed");
         // the pass's metrics event, ace3's per-root one, emitted once this has committed
-        crate::metrics::record(tx, root, pass, completed_at).await?;
+        crate::metrics::record(locked.tx(), root, pass, completed_at).await?;
         // an alert's routing runs on its completion (PLAN.md 7.13, `ace_service::routing`)
         sqlx::query!(
             "INSERT INTO queue.routing_due (root_id, pass)
@@ -361,10 +552,10 @@ pub async fn check_completion(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<i32>
             root,
             pass,
         )
-        .execute(tx.conn())
+        .execute(locked.tx().conn())
         .await?;
         // an alert's text is indexed for search on its completion (PLAN.md 7.11, `ace_search`)
-        index_again(tx.conn(), &[root]).await?;
+        index_again(locked.tx().conn(), &[root]).await?;
     }
     Ok(pass)
 }
@@ -407,8 +598,9 @@ pub async fn index_again(conn: &mut sqlx::PgConnection, roots: &[Uuid]) -> Resul
 ///
 /// What isn't marked counts as another module's task here: a task of a module that runs last that
 /// hasn't asked yet, or that its own module delayed. That only puts this off until that task ends
-/// or is held back in its turn. Call it with the root locked.
-async fn wake_held_back(tx: &mut Tx<'_>, root: Uuid) -> Result<bool, QueueError> {
+/// or is held back in its turn.
+async fn wake_held_back(locked: &mut LockedRoot<'_, '_>) -> Result<bool, QueueError> {
+    let root = locked.root();
     Ok(sqlx::query_scalar!(
         r#"WITH woken AS (
                UPDATE queue.tasks SET run_after = now()
@@ -425,7 +617,7 @@ async fn wake_held_back(tx: &mut Tx<'_>, root: Uuid) -> Result<bool, QueueError>
         root,
         crate::tree::HeldBack::ByOthers.as_str(),
     )
-    .fetch_one(tx.conn())
+    .fetch_one(locked.tx().conn())
     .await?)
 }
 
@@ -649,8 +841,7 @@ pub trait TaskEnded: Send + Sync {
     /// lease that ran out on its last attempt) calls this (`Orchestrator::type_step_ended`).
     fn type_step<'a>(
         &'a self,
-        tx: &'a mut Tx<'_>,
-        root: Uuid,
+        locked: &'a mut LockedRoot<'_, '_>,
         observable: ObservableId,
     ) -> EndedFuture<'a>;
 
@@ -662,8 +853,7 @@ pub trait TaskEnded: Send + Sync {
     /// eligibility.
     fn without_result<'a>(
         &'a self,
-        tx: &'a mut Tx<'_>,
-        root: Uuid,
+        locked: &'a mut LockedRoot<'_, '_>,
         observable: ObservableId,
         module: &'a str,
     ) -> EndedFuture<'a>;
@@ -1071,7 +1261,8 @@ impl Worker {
         self.db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-                    let root = self.lock_task_root(tx, task).await?;
+                    let mut locked = lock_task_root(tx, task).await?;
+                    let root = locked.root();
                     let state = sqlx::query_scalar!(
                         r#"UPDATE queue.tasks
                SET state = CASE WHEN cancel_requested THEN 'cancelled'::queue.task_state
@@ -1080,22 +1271,23 @@ impl Worker {
                    attempts = GREATEST(attempts - 1, 0), lease_owner = NULL,
                    lease_expires_at = NULL, held_back_by = $4, held_back_step = $5,
                    updated_at = now()
-               WHERE id = $1 AND lease_owner = $2 AND state = 'running'
+               WHERE id = $1 AND root_id = $6 AND lease_owner = $2 AND state = 'running'
                RETURNING state AS "state: TaskState""#,
                         task as TaskId,
                         self.name,
                         after.as_secs_f64(),
                         by,
                         step,
+                        root,
                     )
-                    .fetch_optional(tx.conn())
+                    .fetch_optional(locked.tx().conn())
                     .await?
                     .ok_or(QueueError::LeaseLost(task))?;
                     if state == TaskState::Cancelled {
-                        check_completion(tx, root).await?;
+                        check_completion(&mut locked).await?;
                     } else if held_back.is_some() {
                         // whether the root is active decides nothing for a hold
-                        let _active = wake_held_back(tx, root).await?;
+                        let _active = wake_held_back(&mut locked).await?;
                     }
                     Ok::<_, QueueError>(())
                 })
@@ -1115,27 +1307,34 @@ impl Worker {
         let run_after = self
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
-                Box::pin(async move { self.delay_in(tx, task, after, state).await })
+                Box::pin(async move {
+                    let mut locked = lock_task_root(tx, task).await?;
+                    self.delay_in(&mut locked, task, after, state).await
+                })
             })
             .await?;
-        run_after
-            .map(|(run_after, _)| run_after)
-            .ok_or(QueueError::Cancelled(task))
+        run_after.ok_or(QueueError::Cancelled(task))
     }
 
-    /// `delay` inside the caller's transaction, which also queues what the task waits for, such as
-    /// its scan (PLAN.md 7.7). The task's root stays locked. None when the root was cancelled while
-    /// the task ran, so the task ended cancelled instead; otherwise when it runs again, and its root.
-    /// A caller that puts bucket objects in the transaction puts them before this, as a landing
-    /// does before the root's lock (issue #48).
+    /// `delay` inside the caller's transaction under its locked root, which also queues what the
+    /// task waits for, such as its scan (PLAN.md 7.7) or its writes. Returns `None` when the root
+    /// was cancelled while the task ran, so the task ended cancelled instead; otherwise when it
+    /// runs again.
+    ///
+    /// ```compile_fail
+    /// # async fn bad(worker: &ace_core::queue::Worker, tx: &mut ace_core::db::Tx<'_>, task: ace_core::queue::TaskId) {
+    /// let _ = worker.delay_in(tx, task, std::time::Duration::from_secs(1), &serde_json::json!({})).await;
+    /// # }
+    /// ```
     pub async fn delay_in(
         &self,
-        tx: &mut Tx<'_>,
+        locked: &mut LockedRoot<'_, '_>,
         task: TaskId,
         after: Duration,
         state: &serde_json::Value,
-    ) -> Result<Option<(DateTime<Utc>, Uuid)>, QueueError> {
-        let (root, pass) = self.lock_task_root_in_pass(tx, task).await?;
+    ) -> Result<Option<DateTime<Utc>>, QueueError> {
+        let root = locked.root();
+        let pass = locked.pass();
         // the run ends here, as at a task's end (`finish_in`). A module that delays itself isn't held
         // back by the core any more, so its next hold's wait starts low, and until then it counts as
         // another module's task for the wake (`wake_held_back`).
@@ -1155,7 +1354,7 @@ impl Worker {
                        CASE WHEN run_pass = $5 THEN analyze_seconds END, $6),
                    cpu_seconds = queue.add_known(CASE WHEN run_pass = $5 THEN cpu_seconds END, $7),
                    run_pass = $5
-               WHERE id = $1 AND lease_owner = $2 AND state = 'running'
+               WHERE id = $1 AND root_id = $8 AND lease_owner = $2 AND state = 'running'
                RETURNING run_after, state AS "state: TaskState""#,
             task as TaskId,
             self.name,
@@ -1164,39 +1363,18 @@ impl Worker {
             pass,
             self.cost.analyze_seconds,
             self.cost.cpu_seconds,
+            root,
         )
-        .fetch_optional(tx.conn())
+        .fetch_optional(locked.tx().conn())
         .await?
         .ok_or(QueueError::LeaseLost(task))?;
-        crate::root_cache::release_for_task(tx, task).await?;
+        crate::root_cache::release_for_task(locked.tx(), task).await?;
         // a task whose root was cancelled while it ran ends here instead
         if row.state == TaskState::Cancelled {
-            check_completion(tx, root).await?;
+            check_completion(locked).await?;
             return Ok(None);
         }
-        Ok(Some((row.run_after, root)))
-    }
-
-    /// The task's root, locked until the transaction ends.
-    async fn lock_task_root(&self, tx: &mut Tx<'_>, task: TaskId) -> Result<Uuid, QueueError> {
-        Ok(self.lock_task_root_in_pass(tx, task).await?.0)
-    }
-
-    /// `lock_task_root`, with the root's current pass, which a run that ends now ends in.
-    async fn lock_task_root_in_pass(
-        &self,
-        tx: &mut Tx<'_>,
-        task: TaskId,
-    ) -> Result<(Uuid, Option<i32>), QueueError> {
-        let root = sqlx::query_scalar!(
-            "SELECT root_id FROM queue.tasks WHERE id = $1",
-            task as TaskId
-        )
-        .fetch_optional(tx.conn())
-        .await?
-        .ok_or(QueueError::LeaseLost(task))?;
-        let pass = lock_root_in_pass(tx, root).await?;
-        Ok((root, pass))
+        Ok(Some(row.run_after))
     }
 
     /// Extends the lease on a task the worker owns to a full lease from now. The answer also
@@ -1262,25 +1440,27 @@ impl Worker {
         self.db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-                    let root = self.lock_task_root(tx, task).await?;
+                    let mut locked = lock_task_root(tx, task).await?;
+                    let root = locked.root();
                     let released = sqlx::query!(
                         r#"UPDATE queue.tasks
                            SET state = CASE WHEN cancel_requested THEN 'cancelled'::queue.task_state
                                             ELSE 'queued'::queue.task_state END,
                                attempts = GREATEST(attempts - 1, 0), lease_owner = NULL,
                                lease_expires_at = NULL, updated_at = now()
-                           WHERE id = $1 AND lease_owner = $2 AND state = 'running'"#,
+                           WHERE id = $1 AND root_id = $3 AND lease_owner = $2 AND state = 'running'"#,
                         task as TaskId,
                         self.name,
+                        root,
                     )
-                    .execute(tx.conn())
+                    .execute(locked.tx().conn())
                     .await?
                     .rows_affected();
                     if released == 0 {
                         return Err(QueueError::LeaseLost(task));
                     }
-                    crate::root_cache::release_for_task(tx, task).await?;
-                    check_completion(tx, root).await?;
+                    crate::root_cache::release_for_task(locked.tx(), task).await?;
+                    check_completion(&mut locked).await?;
                     Ok(())
                 })
             })
@@ -1312,7 +1492,9 @@ impl Worker {
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-                    let (root, pass) = self.lock_task_root_in_pass(tx, task).await?;
+                    let mut locked = lock_task_root(tx, task).await?;
+                    let root = locked.root();
+                    let pass = locked.pass();
                     // the run ends here, as at a task's end (`finish_in`)
                     let row = sqlx::query!(
                         r#"UPDATE queue.tasks
@@ -1332,8 +1514,8 @@ impl Worker {
                                    cpu_seconds = queue.add_known(
                                        CASE WHEN run_pass = $6 THEN cpu_seconds END, $8),
                                    run_pass = $6
-                               WHERE id = $1 AND lease_owner = $2 AND state = 'running'
-                                 AND attempts < max_attempts
+                               WHERE id = $1 AND root_id = $9 AND lease_owner = $2
+                                 AND state = 'running' AND attempts < max_attempts
                                RETURNING run_after, state AS "state: TaskState", module, attempts"#,
                         task as TaskId,
                         self.name,
@@ -1343,11 +1525,12 @@ impl Worker {
                         pass,
                         self.cost.analyze_seconds,
                         self.cost.cpu_seconds,
+                        root,
                     )
-                    .fetch_optional(tx.conn())
+                    .fetch_optional(locked.tx().conn())
                     .await?;
                     if row.is_some() {
-                        crate::root_cache::release_for_task(tx, task).await?;
+                        crate::root_cache::release_for_task(locked.tx(), task).await?;
                     }
                     // a task whose root was cancelled while it ran ends cancelled, as a delay's does.
                     // Its scans were stopped with the root (`cancel_root`), so unlike `finish_in`
@@ -1356,7 +1539,7 @@ impl Worker {
                         .as_ref()
                         .is_some_and(|r| r.state == TaskState::Cancelled)
                     {
-                        check_completion(tx, root).await?;
+                        check_completion(&mut locked).await?;
                     }
                     Ok::<_, QueueError>(row)
                 })
@@ -1396,10 +1579,11 @@ impl Worker {
         self.db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-                    let finished = self.finish_ended(tx, task, state, error).await?;
+                    let mut locked = lock_task_root(tx, task).await?;
+                    let finished = self.finish_ended(&mut locked, task, state, error).await?;
                     // a task ended here leaves no result: a skip, a failure or a cancellation
-                    self.ended_without_result(tx, &finished).await?;
-                    check_completion(tx, finished.root).await?;
+                    self.ended_without_result(&mut locked, &finished).await?;
+                    check_completion(&mut locked).await?;
                     Ok::<_, QueueError>(())
                 })
             })
@@ -1411,73 +1595,54 @@ impl Worker {
     /// own calls this after `finish_ended`, with what it returned.
     pub async fn ended_without_result(
         &self,
-        tx: &mut Tx<'_>,
+        locked: &mut LockedRoot<'_, '_>,
         finished: &Finished,
     ) -> Result<(), QueueError> {
+        if finished.root != locked.root() {
+            return Err(QueueError::Db(DbError::Decode(format!(
+                "ended_without_result locked root {} for finished root {}",
+                locked.root(),
+                finished.root
+            ))));
+        }
         let Some(ended) = &self.ended else {
             return Ok(());
         };
         ended
-            .without_result(tx, finished.root, finished.observable, &finished.module)
+            .without_result(locked, finished.observable, &finished.module)
             .await
     }
 
-    /// Ends a task the worker owns inside a transaction that also writes what the task found,
-    /// and returns its root, which stays locked. The caller checks the root's completion last.
+    /// Ends a task the worker owns inside a transaction under its locked root. The caller checks
+    /// the root's completion last.
     pub async fn finish_in(
         &self,
-        tx: &mut Tx<'_>,
+        locked: &mut LockedRoot<'_, '_>,
         task: TaskId,
         state: TaskState,
         error: Option<&str>,
-    ) -> Result<Uuid, QueueError> {
-        Ok(self.finish_ended(tx, task, state, error).await?.root)
+    ) -> Result<(), QueueError> {
+        self.finish_ended(locked, task, state, error).await?;
+        Ok(())
     }
 
     /// `finish_in`, returning the task's root, module and observable.
+    ///
+    /// ```compile_fail
+    /// # async fn bad(worker: &ace_core::queue::Worker, tx: &mut ace_core::db::Tx<'_>, task: ace_core::queue::TaskId) {
+    /// let _ = worker.finish_ended(tx, task, ace_core::queue::TaskState::Done, None).await;
+    /// # }
+    /// ```
     pub async fn finish_ended(
         &self,
-        tx: &mut Tx<'_>,
+        locked: &mut LockedRoot<'_, '_>,
         task: TaskId,
         state: TaskState,
         error: Option<&str>,
     ) -> Result<Finished, QueueError> {
-        // the task's root, and whether the task has a scan still queued or running, which it no
-        // longer waits for. No scan is queued for a task while it runs but by its own delay. The
-        // scan's condition is `scans::cancel_for_task`'s, and a landing's lock statement's
-        // (`orchestrator::lock_root_for`): change them together.
-        let row = sqlx::query!(
-            r#"SELECT t.root_id,
-                      EXISTS (SELECT 1 FROM queue.scans s
-                              WHERE s.task_id = t.id
-                                AND (s.state = 'queued'
-                                     OR (s.state = 'running' AND NOT s.cancel_requested)))
-                          AS "scanning!"
-               FROM queue.tasks t WHERE t.id = $1"#,
-            task as TaskId
-        )
-        .fetch_optional(tx.conn())
-        .await?
-        .ok_or(QueueError::LeaseLost(task))?;
-        let pass = lock_root_in_pass(tx, row.root_id).await?;
-        let locked = LockedRoot {
-            root: row.root_id,
-            pass,
-            scanning: row.scanning,
-        };
-        self.finish_locked(tx, task, &locked, state, error).await
-    }
-
-    /// `finish_ended`'s end of the task, once its root is locked.
-    async fn finish_locked(
-        &self,
-        tx: &mut Tx<'_>,
-        task: TaskId,
-        locked: &LockedRoot,
-        state: TaskState,
-        error: Option<&str>,
-    ) -> Result<Finished, QueueError> {
-        self.stop_scan(tx, task, locked).await?;
+        self.stop_scan(locked, task).await?;
+        let root = locked.root();
+        let pass = locked.pass();
         // the run that ends here is added to the task's runs in this pass (`crate::metrics`): from
         // its claim to now(), this transaction's start, by the database's clock at both ends. A
         // task's end with a result sets the same in its own statement (`finish_storing`): change
@@ -1495,7 +1660,7 @@ impl Worker {
                        CASE WHEN run_pass = $5 THEN analyze_seconds END, $6),
                    cpu_seconds = queue.add_known(CASE WHEN run_pass = $5 THEN cpu_seconds END, $7),
                    run_pass = $5
-               WHERE id = $1 AND lease_owner = $2 AND state = 'running'
+               WHERE id = $1 AND root_id = $8 AND lease_owner = $2 AND state = 'running'
                RETURNING module, declined, observable_id,
                          EXISTS (SELECT 1 FROM queue.root_cache rc
                                  WHERE rc.claim_task_id = queue.tasks.id AND rc.value IS NULL)
@@ -1504,18 +1669,19 @@ impl Worker {
             self.name,
             state as TaskState,
             error,
-            locked.pass,
+            pass,
             self.cost.analyze_seconds,
             self.cost.cpu_seconds,
+            root,
         )
-        .fetch_optional(tx.conn())
+        .fetch_optional(locked.tx().conn())
         .await?
         .ok_or(QueueError::LeaseLost(task))?;
         if ended.has_cache_claims {
-            crate::root_cache::release_for_task(tx, task).await?;
+            crate::root_cache::release_for_task(locked.tx(), task).await?;
         }
         let finished = Finished {
-            root: locked.root,
+            root,
             module: ended.module,
             observable: ObservableId(ended.observable_id),
         };
@@ -1525,11 +1691,11 @@ impl Worker {
         {
             crate::takes::report_lost(task, &finished.module, declined, "failed");
         }
-        self.after_end(tx, &finished, state).await?;
+        self.after_end(locked, &finished, state).await?;
         Ok(finished)
     }
 
-    /// `finish_locked` for a task that ends done with a result, which this stores
+    /// `finish_ended` for a task that ends done with a result, which this stores
     /// (`tree::store_result`) in the same statement as the end, `incomplete` or not (PLAN.md
     /// decision 34), where three were sent (issue #32, C1). The result is inserted from the row the
     /// end updated, so with the lease lost neither is written, and the caller gets `LeaseLost` and
@@ -1539,14 +1705,15 @@ impl Worker {
     /// on its own, in a column no trigger watches.
     pub async fn finish_storing(
         &self,
-        tx: &mut Tx<'_>,
+        locked: &mut LockedRoot<'_, '_>,
         task: TaskId,
-        locked: &LockedRoot,
         incomplete: bool,
         result: &crate::tree::ResultColumns<'_>,
     ) -> Result<Stored, QueueError> {
-        self.stop_scan(tx, task, locked).await?;
-        // the UPDATE is `finish_locked`'s with `incomplete` set, and the INSERT `store_result`'s
+        self.stop_scan(locked, task).await?;
+        let root = locked.root();
+        let pass = locked.pass();
+        // the UPDATE is `finish_ended`'s with `incomplete` set, and the INSERT `store_result`'s
         // with the task's root, observable and module: change them together
         let row = sqlx::query!(
             r#"WITH ended AS (
@@ -1562,7 +1729,7 @@ impl Worker {
                        cpu_seconds = queue.add_known(
                            CASE WHEN run_pass = $3 THEN cpu_seconds END, $6),
                        run_pass = $3
-                   WHERE id = $1 AND lease_owner = $2 AND state = 'running'
+                   WHERE id = $1 AND root_id = $15 AND lease_owner = $2 AND state = 'running'
                    RETURNING root_id, observable_id, module, declined
                ), stored AS (
                    INSERT INTO analysis.results AS r
@@ -1587,7 +1754,7 @@ impl Worker {
                FROM ended e, stored s"#,
             task as TaskId,
             self.name,
-            locked.pass,
+            pass,
             self.cost.analyze_seconds,
             incomplete,
             self.cost.cpu_seconds,
@@ -1599,21 +1766,22 @@ impl Worker {
             result.error,
             result.cached_at,
             result.pivot_links,
+            root,
         )
-        .fetch_optional(tx.conn())
+        .fetch_optional(locked.tx().conn())
         .await?
         .ok_or(QueueError::LeaseLost(task))?;
         if row.has_cache_claims {
-            crate::root_cache::release_for_task(tx, task).await?;
+            crate::root_cache::release_for_task(locked.tx(), task).await?;
         }
         let finished = Finished {
-            root: locked.root,
+            root,
             module: row.module,
             observable: ObservableId(row.observable_id),
         };
         // a type step's result lands apart (`Api::land_type`) and is never kept, so it doesn't come
         // here; were it to, its end would queue the file's tasks after its result, not before
-        self.after_end(tx, &finished, TaskState::Done).await?;
+        self.after_end(locked, &finished, TaskState::Done).await?;
         Ok(Stored {
             declined: row.declined,
             result: row.result,
@@ -1621,17 +1789,17 @@ impl Worker {
         })
     }
 
-    /// Stops the task's scan, when it has one still queued or running (`LockedRoot::scanning`): a
-    /// task that ends while its scan still runs doesn't wait for it (PLAN.md 7.7); a task with none,
-    /// nearly every one, sends nothing for it. It rolls back with the end if the lease was lost.
+    /// Stops the task's scan, when it may have one still queued or running: a task that ends while
+    /// its scan still runs doesn't wait for it (PLAN.md 7.7). When the root was locked through
+    /// `lock_task_end` for `task` and found no active scan, this sends nothing; otherwise it runs
+    /// `scans::cancel_for_task`. It rolls back with the end if the lease was lost.
     async fn stop_scan(
         &self,
-        tx: &mut Tx<'_>,
+        locked: &mut LockedRoot<'_, '_>,
         task: TaskId,
-        locked: &LockedRoot,
     ) -> Result<(), QueueError> {
-        if locked.scanning {
-            crate::scans::cancel_for_task(tx, task).await?;
+        if locked.scanning_for(task) != Some(false) {
+            crate::scans::cancel_for_task(locked, task).await?;
         }
         Ok(())
     }
@@ -1640,7 +1808,7 @@ impl Worker {
     /// tasks be queued, done or failed alike.
     async fn after_end(
         &self,
-        tx: &mut Tx<'_>,
+        locked: &mut LockedRoot<'_, '_>,
         finished: &Finished,
         state: TaskState,
     ) -> Result<(), QueueError> {
@@ -1648,9 +1816,7 @@ impl Worker {
             && matches!(state, TaskState::Done | TaskState::Failed)
             && let Some(ended) = &self.ended
         {
-            ended
-                .type_step(tx, finished.root, finished.observable)
-                .await?;
+            ended.type_step(locked, finished.observable).await?;
         }
         Ok(())
     }
@@ -1768,20 +1934,21 @@ pub struct CancelledRoot {
 /// stored but queue nothing more, until a mode change restarts analysis. With no task left
 /// running, this ends the root's pass.
 pub async fn cancel_root(tx: &mut Tx<'_>, root: Uuid) -> Result<CancelledRoot, QueueError> {
-    lock_root(tx, root).await?;
+    let mut locked = lock_root(tx, root).await?;
     sqlx::query!(
         "UPDATE analysis.roots SET cancelled_at = now() WHERE id = $1",
         root
     )
-    .execute(tx.conn())
+    .execute(locked.tx().conn())
     .await?;
+    locked.set_cancelled(true);
     let cancelled = sqlx::query_scalar!(
         r#"UPDATE queue.tasks SET state = 'cancelled', updated_at = now()
            WHERE root_id = $1 AND state IN ('queued', 'delayed')
            RETURNING id AS "id: TaskId""#,
         root,
     )
-    .fetch_all(tx.conn())
+    .fetch_all(locked.tx().conn())
     .await?;
     let signalled = sqlx::query_scalar!(
         r#"UPDATE queue.tasks SET cancel_requested = true, updated_at = now()
@@ -1789,11 +1956,11 @@ pub async fn cancel_root(tx: &mut Tx<'_>, root: Uuid) -> Result<CancelledRoot, Q
            RETURNING id AS "id: TaskId""#,
         root,
     )
-    .fetch_all(tx.conn())
+    .fetch_all(locked.tx().conn())
     .await?;
     // the scans its tasks wait for (PLAN.md 7.7): a scanner pool kills a running one's container
-    crate::scans::cancel_for_root(tx, root).await?;
-    check_completion(tx, root).await?;
+    crate::scans::cancel_for_root(&mut locked).await?;
+    check_completion(&mut locked).await?;
     tracing::info!(
         %root,
         cancelled = cancelled.len(),
@@ -1935,7 +2102,7 @@ pub async fn reap_expired_leases(
         let rows = db
             .transaction(Isolation::ReadCommitted, |tx| {
                 Box::pin(async move {
-        lock_root(tx, root).await?;
+        let mut locked = lock_root(tx, root).await?;
         let rows = sqlx::query!(
             r#"UPDATE queue.tasks SET
                    state = CASE WHEN cancel_requested THEN 'cancelled'::queue.task_state
@@ -1951,31 +2118,32 @@ pub async fn reap_expired_leases(
                          observable_id AS "observable_id: ObservableId""#,
             root,
         )
-        .fetch_all(tx.conn())
+        // one transaction per root so one failing root doesn't stop the others
+        .fetch_all(locked.tx().conn())
         .await?;
         let reaped_ids: Vec<TaskId> = rows.iter().map(|row| row.id).collect();
-        crate::root_cache::release_for_tasks(tx, &reaped_ids).await?;
+        crate::root_cache::release_for_tasks(locked.tx(), &reaped_ids).await?;
         // a task that fails here never reaches its worker's end (`Worker::finish_in`), which stops a
         // scan it no longer waits for, so the scan would run on to its timeout for nothing. After
         // the tasks, as `cancel_root` takes them: root, tasks, scans. A cancelled one's scans were
         // stopped with its root, and one queued again may still read its scan.
         for row in rows.iter().filter(|row| row.state == TaskState::Failed) {
-            crate::scans::cancel_for_task(tx, row.id).await?;
+            crate::scans::cancel_for_task(&mut locked, row.id).await?;
         }
         if let Some(ended) = ended {
             for row in &rows {
                 if row.module == TYPE_STEP && row.state == TaskState::Failed {
-                    ended.type_step(tx, root, row.observable_id).await?;
+                    ended.type_step(&mut locked, row.observable_id).await?;
                 }
                 // a task that failed or was cancelled here left no result
                 if matches!(row.state, TaskState::Failed | TaskState::Cancelled) {
                     ended
-                        .without_result(tx, root, row.observable_id, &row.module)
+                        .without_result(&mut locked, row.observable_id, &row.module)
                         .await?;
                 }
             }
         }
-        check_completion(tx, root).await?;
+        check_completion(&mut locked).await?;
         Ok::<_, QueueError>(rows)
                 })
             })

@@ -47,6 +47,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::db::{Db, DbError, Isolation, Tx};
+use crate::queue::LockedRoot;
 
 /// The longest a vendor's rate limit pauses its handler: ace3's `MAX_RATE_LIMIT_PAUSE_SECONDS`, so a bad
 /// `Retry-After` can't stop a probe for long. ace3 keeps it under its collector's lock timeout because its
@@ -352,22 +353,28 @@ pub struct NewCheck<'a> {
     pub handler: &'a str,
     pub observable_type: &'a str,
     pub observable_value: &'a str,
-    pub root: Uuid,
     /// What the module that asked knew, frozen for every try.
     pub context: Option<&'a Value>,
 }
 
-/// Queues a remediation check for an alert unless one for the same probe, target and alert is still
-/// pending, which it returns instead, as ace3's callers check `get_pending_external_check_by_observable`
-/// first. Returns the check's id and whether it's new.
+/// Queues a remediation check for an alert under its locked root unless one for the same probe,
+/// target and alert is still pending, which it returns instead, as ace3's callers check
+/// `get_pending_external_check_by_observable` first. Returns the check's id and whether it's new.
+///
+/// ```compile_fail
+/// # async fn bad(tx: &mut ace_core::db::Tx<'_>, cat: &ace_core::actions::ActionCatalog, new: &ace_core::actions::NewCheck<'_>) {
+/// let _ = ace_core::actions::request_check(tx, cat, new).await;
+/// # }
+/// ```
 pub async fn request_check(
-    tx: &mut Tx<'_>,
+    locked: &mut LockedRoot<'_, '_>,
     catalog: &ActionCatalog,
     new: &NewCheck<'_>,
 ) -> Result<(i64, bool), ActionError> {
-    let (id, created) = request_check_unrefreshed(tx, catalog, new).await?;
+    let root = locked.root();
+    let (id, created) = request_check_unrefreshed(locked, catalog, new).await?;
     if created && new.observable_type == crate::remediation_coverage::COVERAGE_TYPE {
-        crate::remediation_coverage::refresh_roots_in(tx, &[new.root]).await?;
+        crate::remediation_coverage::refresh_roots_in(locked.tx(), &[root]).await?;
     }
     Ok((id, created))
 }
@@ -375,13 +382,14 @@ pub async fn request_check(
 /// [`request_check`] without refreshing persisted coverage, so `writes::apply` can defer one
 /// `refresh_roots_in` until after all `remediation-check` writes in the batch finish.
 pub(crate) async fn request_check_unrefreshed(
-    tx: &mut Tx<'_>,
+    locked: &mut LockedRoot<'_, '_>,
     catalog: &ActionCatalog,
     new: &NewCheck<'_>,
 ) -> Result<(i64, bool), ActionError> {
+    let root = locked.root();
     let spec = catalog.require(ActionKind::RemediationCheck, new.handler)?;
     check_target(spec, new.observable_type, new.observable_value)?;
-    lock_target(tx, ActionKind::RemediationCheck, spec.name, new).await?;
+    lock_target(locked.tx(), ActionKind::RemediationCheck, spec.name, new).await?;
     let pending = sqlx::query_scalar!(
         "SELECT a.id FROM queue.actions a
          JOIN queue.action_roots r ON r.action_id = a.id AND r.root_id = $4
@@ -391,9 +399,9 @@ pub(crate) async fn request_check_unrefreshed(
         spec.name,
         new.observable_type,
         new.observable_value,
-        new.root,
+        root,
     )
-    .fetch_optional(tx.conn())
+    .fetch_optional(locked.tx().conn())
     .await?;
     if let Some(id) = pending {
         return Ok((id, false));
@@ -411,9 +419,9 @@ pub(crate) async fn request_check_unrefreshed(
         limit(spec.retry.max_attempts),
         spec.retry.deadline_seconds.map(seconds),
     )
-    .fetch_one(tx.conn())
+    .fetch_one(locked.tx().conn())
     .await?;
-    attach(tx, id, new.root).await?;
+    attach(locked.tx(), id, root).await?;
     Ok((id, true))
 }
 
@@ -437,7 +445,7 @@ pub async fn record_outcome(
     if !matches!(outcome, ProbeOutcome::RateLimited { .. }) {
         prelock_action_in(tx, id).await?;
     }
-    let (recorded, completed_target) = record_outcome_unrefreshed(tx, catalog, id, &end).await?;
+    let (recorded, completed_target) = record_outcome_core(tx, catalog, id, &end).await?;
     if let Some((observable_type, observable_value)) = completed_target {
         crate::remediation_coverage::refresh_for_action_in(
             tx,
@@ -451,11 +459,19 @@ pub async fn record_outcome(
     Ok(recorded)
 }
 
-/// [`record_outcome`] without refreshing persisted coverage. Returns `(recorded, completed_target)`,
-/// where `completed_target` is `Some((observable_type, observable_value))` only when the check
-/// transitioned to `COMPLETED` (non-terminal tries keep status in `NEW`/`IN_PROGRESS`, which
-/// `apply_check` treats identically without reading attempt details).
+/// [`record_outcome`] under a locked root without refreshing persisted coverage. Returns
+/// `(recorded, completed_target)`, where `completed_target` is
+/// `Some((observable_type, observable_value))` only when the check transitioned to `COMPLETED`.
 pub(crate) async fn record_outcome_unrefreshed(
+    locked: &mut LockedRoot<'_, '_>,
+    catalog: &ActionCatalog,
+    id: i64,
+    end: &ActionEnd,
+) -> Result<(bool, Option<(String, String)>), ActionError> {
+    record_outcome_core(locked.tx(), catalog, id, end).await
+}
+
+async fn record_outcome_core(
     tx: &mut Tx<'_>,
     catalog: &ActionCatalog,
     id: i64,
@@ -509,29 +525,27 @@ pub struct CheckTry {
 /// `FOR UPDATE`, and optionally records the module's own outcome on it, returning the resulting
 /// check state so the caller knows immediately whether its try was recorded or refused.
 ///
-/// Locks the root (`FOR KEY SHARE`) before `lock_target`, matching `writes::apply` and
-/// `ask_for_collection` (issue #54) so this transaction cannot deadlock with a task ending in the
-/// same root. When `create_if_missing` is false, no new check is queued if the root has only a
-/// completed check or no check at all.
+/// Locks `root` (`FOR KEY SHARE`) before `lock_target`, so this transaction cannot deadlock with a
+/// task ending in the same root. When `create_if_missing` is false, no new check is queued if the
+/// root has only a completed check or no check at all.
 pub async fn record_check_try(
     tx: &mut Tx<'_>,
     catalog: &ActionCatalog,
+    root: Uuid,
     new: &NewCheck<'_>,
     outcome: Option<&ProbeOutcome>,
     create_if_missing: bool,
 ) -> Result<CheckTry, ActionError> {
     let spec = catalog.require(ActionKind::RemediationCheck, new.handler)?;
     check_target(spec, new.observable_type, new.observable_value)?;
-    // The root before the target, matching `writes::apply` and `ask_for_collection` (issue #54),
-    // so this call cannot deadlock with a task end in the same root.
     let root_exists = sqlx::query_scalar!(
         "SELECT id FROM analysis.roots WHERE id = $1 FOR KEY SHARE",
-        new.root,
+        root,
     )
     .fetch_optional(tx.conn())
     .await?;
     if root_exists.is_none() {
-        return Err(ActionError::Invalid(format!("no root {}", new.root)));
+        return Err(ActionError::Invalid(format!("no root {root}")));
     }
     lock_target(tx, ActionKind::RemediationCheck, spec.name, new).await?;
     let existing = sqlx::query!(
@@ -548,7 +562,7 @@ pub async fn record_check_try(
         spec.name,
         new.observable_type,
         new.observable_value,
-        new.root,
+        root,
         create_if_missing,
     )
     .fetch_optional(tx.conn())
@@ -602,7 +616,7 @@ pub async fn record_check_try(
             )
             .fetch_one(tx.conn())
             .await?;
-            attach(tx, row.id, new.root).await?;
+            attach(tx, row.id, root).await?;
             let state = CheckState {
                 id: row.id,
                 status: row.status.clone(),
@@ -634,7 +648,7 @@ pub async fn record_check_try(
     }
     let Some(outcome) = outcome else {
         if created && new.observable_type == crate::remediation_coverage::COVERAGE_TYPE {
-            crate::remediation_coverage::refresh_roots_in(tx, &[new.root]).await?;
+            crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
         }
         return Ok(CheckTry {
             check: Some(state),
@@ -660,7 +674,7 @@ pub async fn record_check_try(
     if new.observable_type == crate::remediation_coverage::COVERAGE_TYPE
         && (created || decided.as_ref().is_some_and(|d| d.status == COMPLETED))
     {
-        crate::remediation_coverage::refresh_roots_in(tx, &[new.root]).await?;
+        crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
     }
     let updated = sqlx::query!(
         r#"SELECT id, status, result, result_message, attempts, max_attempts,
@@ -721,14 +735,12 @@ pub async fn latest_check(
     }))
 }
 
-/// A file collection to ask for.
+/// A file collection to ask for under a locked root.
 #[derive(Debug, Clone)]
 pub struct NewCollection<'a> {
     pub handler: &'a str,
     pub observable_type: &'a str,
     pub observable_value: &'a str,
-    /// The alert that asks, or None for an analyst's or a script's request with no alert.
-    pub root: Option<Uuid>,
     pub requested_by: Option<&'a Value>,
     pub user: Option<Uuid>,
 }
@@ -752,20 +764,27 @@ impl Requested {
     }
 }
 
-/// Asks for a file: joins a pending collection of the same file by the same collector, whoever asked
-/// for it, so concurrent alerts share one collection and each holds its file (#1101), as ace3's
-/// `get_pending_file_collection_by_observable` and `resolve_duplicate_pending_file_collection` meant to.
-/// An alert whose own collection of it succeeded gets that one back, and one whose collection failed
-/// asks again, as a site's endpoint file collector does. A lock on the target makes two requests in
-/// flight agree.
+/// Asks for a file under a locked root: joins a pending collection of the same file by the same
+/// collector, whoever asked for it, so concurrent alerts share one collection and each holds its
+/// file (#1101), as ace3's `get_pending_file_collection_by_observable` and
+/// `resolve_duplicate_pending_file_collection` meant to. An alert whose own collection of it
+/// succeeded gets that one back, and one whose collection failed asks again, as a site's endpoint
+/// file collector does. A lock on the target makes two requests in flight agree.
+///
+/// ```compile_fail
+/// # async fn bad(tx: &mut ace_core::db::Tx<'_>, cat: &ace_core::actions::ActionCatalog, new: &ace_core::actions::NewCollection<'_>) {
+/// let _ = ace_core::actions::request_collection(tx, cat, new).await;
+/// # }
+/// ```
 pub async fn request_collection(
-    tx: &mut Tx<'_>,
+    locked: &mut LockedRoot<'_, '_>,
     catalog: &ActionCatalog,
     new: &NewCollection<'_>,
 ) -> Result<Requested, ActionError> {
+    let root = locked.root();
     let spec = catalog.require(ActionKind::FileCollection, new.handler)?;
     check_target(spec, new.observable_type, new.observable_value)?;
-    lock_target(tx, ActionKind::FileCollection, spec.name, new).await?;
+    lock_target(locked.tx(), ActionKind::FileCollection, spec.name, new).await?;
     let pending = sqlx::query_scalar!(
         "SELECT id FROM queue.actions
          WHERE kind = 'file_collection' AND handler = $1 AND observable_type = $2
@@ -775,31 +794,27 @@ pub async fn request_collection(
         new.observable_type,
         new.observable_value,
     )
-    .fetch_optional(tx.conn())
+    .fetch_optional(locked.tx().conn())
     .await?;
     if let Some(id) = pending {
-        if let Some(root) = new.root {
-            attach(tx, id, root).await?;
-        }
+        attach(locked.tx(), id, root).await?;
         return Ok(Requested::Joined(id));
     }
-    if let Some(root) = new.root {
-        let collected = sqlx::query_scalar!(
-            "SELECT a.id FROM queue.actions a
-             JOIN queue.action_roots r ON r.action_id = a.id AND r.root_id = $4
-             WHERE a.kind = 'file_collection' AND a.handler = $1 AND a.observable_type = $2
-               AND a.observable_value = $3 AND a.status = 'COMPLETED' AND a.result = 'SUCCESS'
-             ORDER BY a.id DESC LIMIT 1",
-            spec.name,
-            new.observable_type,
-            new.observable_value,
-            root,
-        )
-        .fetch_optional(tx.conn())
-        .await?;
-        if let Some(id) = collected {
-            return Ok(Requested::Collected(id));
-        }
+    let collected = sqlx::query_scalar!(
+        "SELECT a.id FROM queue.actions a
+         JOIN queue.action_roots r ON r.action_id = a.id AND r.root_id = $4
+         WHERE a.kind = 'file_collection' AND a.handler = $1 AND a.observable_type = $2
+           AND a.observable_value = $3 AND a.status = 'COMPLETED' AND a.result = 'SUCCESS'
+         ORDER BY a.id DESC LIMIT 1",
+        spec.name,
+        new.observable_type,
+        new.observable_value,
+        root,
+    )
+    .fetch_optional(locked.tx().conn())
+    .await?;
+    if let Some(id) = collected {
+        return Ok(Requested::Collected(id));
     }
     let id = sqlx::query_scalar!(
         "INSERT INTO queue.actions
@@ -815,11 +830,9 @@ pub async fn request_collection(
         new.requested_by,
         new.user,
     )
-    .fetch_one(tx.conn())
+    .fetch_one(locked.tx().conn())
     .await?;
-    if let Some(root) = new.root {
-        attach(tx, id, root).await?;
-    }
+    attach(locked.tx(), id, root).await?;
     Ok(Requested::Queued(id))
 }
 
@@ -854,10 +867,9 @@ pub async fn ask_for_collection(
 ) -> Result<(Requested, Vec<Uuid>), ActionError> {
     let spec = catalog.require(ActionKind::FileCollection, new.handler)?;
     check_target(spec, new.observable_type, new.observable_value)?;
-    // the roots before the target, as a task's end in a root takes them (`attach`, issue #54), and
-    // in id order, as a request that locks several roots for update takes them, so neither waits
-    // in a cycle with this. The key share is what `queue.action_roots`'s foreign key takes anyway,
-    // and a missing root is `attach`'s to refuse.
+    // Lock the roots in ascending id order before the target lock so multi-root requests agree
+    // with task ends (root -> target) and multi-root updaters (ascending id order). The key share
+    // is what `queue.action_roots`'s foreign key takes anyway, and `attach` refuses a missing root.
     let _locked = sqlx::query_scalar!(
         "SELECT id FROM analysis.roots WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
         new.roots,
@@ -983,31 +995,36 @@ pub enum Released {
     Cancelled(i64),
 }
 
-/// A root lets go of its unfinished collection of a target by `handler` (PLAN.md decision 49,
-/// `file-collection-release`): the collection stops being the root's, and is cancelled when no
+/// A locked root lets go of its unfinished collection of a target by `handler` (PLAN.md decision
+/// 49, `file-collection-release`): the collection stops being the root's, and is cancelled when no
 /// other root is on it and nobody asked for it through the API (`asked_through_api`, migration
 /// 0084), whether they queued it or joined it. A site's endpoint file collector
 /// cancels a sibling's collection outright (`cancel_file_collection`), though another alert may
 /// wait on it; here that alert keeps it.
+///
+/// ```compile_fail
+/// # async fn bad(tx: &mut ace_core::db::Tx<'_>, cat: &ace_core::actions::ActionCatalog) {
+/// let _ = ace_core::actions::release_collection(tx, cat, "edr", "file_location", "h@x").await;
+/// # }
+/// ```
 pub async fn release_collection(
-    tx: &mut Tx<'_>,
+    locked: &mut LockedRoot<'_, '_>,
     catalog: &ActionCatalog,
     handler: &str,
-    root: Uuid,
     observable_type: &str,
     observable_value: &str,
 ) -> Result<Released, ActionError> {
+    let root = locked.root();
     let spec = catalog.require(ActionKind::FileCollection, handler)?;
     let target = NewCollection {
         handler: spec.name,
         observable_type,
         observable_value,
-        root: Some(root),
         requested_by: None,
         user: None,
     };
     check_target(spec, observable_type, observable_value)?;
-    lock_target(tx, ActionKind::FileCollection, spec.name, &target).await?;
+    lock_target(locked.tx(), ActionKind::FileCollection, spec.name, &target).await?;
     let Some(id) = sqlx::query_scalar!(
         "SELECT a.id FROM queue.actions a
          JOIN queue.action_roots r ON r.action_id = a.id AND r.root_id = $4
@@ -1019,7 +1036,7 @@ pub async fn release_collection(
         observable_value,
         root,
     )
-    .fetch_optional(tx.conn())
+    .fetch_optional(locked.tx().conn())
     .await?
     else {
         return Ok(Released::Nothing);
@@ -1029,7 +1046,7 @@ pub async fn release_collection(
         id,
         root,
     )
-    .execute(tx.conn())
+    .execute(locked.tx().conn())
     .await?;
     let waited = sqlx::query_scalar!(
         r#"SELECT (EXISTS (SELECT FROM queue.action_roots WHERE action_id = $1)
@@ -1037,12 +1054,12 @@ pub async fn release_collection(
            FROM queue.actions WHERE id = $1"#,
         id,
     )
-    .fetch_one(tx.conn())
+    .fetch_one(locked.tx().conn())
     .await?;
     if waited {
         return Ok(Released::Left(id));
     }
-    cancel_in(tx, id, "no alert waits on it any more").await?;
+    cancel_in(locked.tx(), id, "no alert waits on it any more").await?;
     Ok(Released::Cancelled(id))
 }
 
@@ -1082,12 +1099,6 @@ async fn lock_target(
 }
 
 /// Makes the action one of `root`'s. Attaching it again changes nothing.
-///
-/// The row's foreign key takes a key share on the root, which does not conflict with a task end's
-/// `FOR NO KEY UPDATE` lock (`queue::lock_root`, issue #59), and callers that also take an action's
-/// target lock still lock their root(s) before the target (issue #54): a task end holds the root
-/// `FOR NO KEY UPDATE` first, and `ask_for_collection` takes its roots' key shares in ascending id
-/// order first.
 async fn attach(tx: &mut Tx<'_>, action: i64, root: Uuid) -> Result<(), ActionError> {
     sqlx::query!(
         "INSERT INTO queue.action_roots (action_id, root_id) VALUES ($1, $2)

@@ -189,16 +189,16 @@ async fn land(
     let mut tx = db.begin().await.expect("begins");
     recording.begin(&mut tx, name).await;
     claimed_a_run_ago(&mut tx, task).await;
+    let envelope = result(envelope);
+    let prepared = orchestrator
+        .prepare_landing(&mut tx, task, &envelope, probes, false, ending)
+        .await
+        .expect("prepares");
+    let mut locked = queue::lock_task_end(&mut tx, task.root, task.id)
+        .await
+        .expect("locks");
     orchestrator
-        .land_ending(
-            &mut tx,
-            worker,
-            task,
-            &result(envelope),
-            probes,
-            false,
-            ending,
-        )
+        .land_ending(&mut locked, worker, task, &envelope, prepared)
         .await
         .expect("lands");
     tx.commit().await.expect("commits");
@@ -335,15 +335,18 @@ async fn a_tasks_end_writes_what_it_wrote_before() {
     let mut tx = db.begin().await.expect("begins");
     recording.begin(&mut tx, "c declined").await;
     claimed_a_run_ago(&mut tx, &task).await;
+    let mut locked = queue::lock_task_end(&mut tx, task.root, task.id)
+        .await
+        .expect("locks");
     let finished = rdap_pool
-        .finish_ended(&mut tx, task.id, TaskState::Done, None)
+        .finish_ended(&mut locked, task.id, TaskState::Done, None)
         .await
         .expect("ends");
     rdap_pool
-        .ended_without_result(&mut tx, &finished)
+        .ended_without_result(&mut locked, &finished)
         .await
         .expect("follows the end");
-    queue::check_completion(&mut tx, finished.root)
+    queue::check_completion(&mut locked)
         .await
         .expect("checks completion");
     tx.commit().await.expect("commits");
@@ -354,17 +357,18 @@ async fn a_tasks_end_writes_what_it_wrote_before() {
     let task = claim_on(db, &rdap_pool, root, "d.example").await;
     take_the_lease(db, &task).await;
     let mut tx = db.begin().await.expect("begins");
+    let envelope = result(rdap("d", json!([])));
+    let prepared = orchestrator
+        .prepare_landing(&mut tx, &task, &envelope, &none, false, Ending::Done)
+        .await
+        .expect("prepares");
+    let mut locked = queue::lock_task_end(&mut tx, task.root, task.id)
+        .await
+        .expect("locks");
     let ended = orchestrator
-        .land_ending(
-            &mut tx,
-            &rdap_pool,
-            &task,
-            &result(rdap("d", json!([]))),
-            &none,
-            false,
-            Ending::Done,
-        )
+        .land_ending(&mut locked, &rdap_pool, &task, &envelope, prepared)
         .await;
+    drop(locked);
     lost(ended, &task);
     step(&mut recording, tx.conn(), "d's lease lost").await;
     tx.rollback().await.expect("rolls back");

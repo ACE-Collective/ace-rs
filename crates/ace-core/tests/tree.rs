@@ -1436,13 +1436,18 @@ async fn task_depth_tracks_observable_depth_on_queue_and_update() {
         .execute(tx.conn())
         .await
         .expect("marks hooks due");
-    assert_eq!(
-        ace_core::queue::check_completion(&mut tx, root.id)
+    {
+        let mut locked = ace_core::queue::lock_root(&mut tx, root.id)
             .await
-            .expect("checks completion"),
-        None,
-        "hooks task was queued"
-    );
+            .expect("locks root");
+        assert_eq!(
+            ace_core::queue::check_completion(&mut locked)
+                .await
+                .expect("checks completion"),
+            None,
+            "hooks task was queued"
+        );
+    }
     let hooks_row: (i64, Option<i32>) = sqlx::query_as(
         "SELECT observable_id, depth FROM queue.tasks WHERE root_id = $1 AND module = $2",
     )
@@ -1474,13 +1479,18 @@ async fn task_depth_tracks_observable_depth_on_queue_and_update() {
         .execute(tx.conn())
         .await
         .expect("marks hooks due again");
-    assert_eq!(
-        ace_core::queue::check_completion(&mut tx, root.id)
+    {
+        let mut locked = ace_core::queue::lock_root(&mut tx, root.id)
             .await
-            .expect("checks completion again"),
-        None,
-        "hooks task was re-queued"
-    );
+            .expect("locks root");
+        assert_eq!(
+            ace_core::queue::check_completion(&mut locked)
+                .await
+                .expect("checks completion again"),
+            None,
+            "hooks task was re-queued"
+        );
+    }
     let hooks_requeued: (i64, Option<i32>) = sqlx::query_as(
         "SELECT observable_id, depth FROM queue.tasks WHERE root_id = $1 AND module = $2",
     )

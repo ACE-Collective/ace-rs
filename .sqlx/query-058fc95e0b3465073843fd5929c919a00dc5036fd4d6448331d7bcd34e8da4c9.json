@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE queue.scans\n         SET cancel_requested = true,\n             state = CASE WHEN state = 'queued' THEN 'cancelled'::queue.scan_state ELSE state END,\n             finished_at = CASE WHEN state = 'queued' THEN now() ELSE finished_at END,\n             error = CASE WHEN state = 'queued' THEN 'its task ended before a pool took it'\n                     ELSE error END\n         WHERE task_id = $1 AND root_id = $2\n           AND (state = 'queued' OR (state = 'running' AND NOT cancel_requested))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "058fc95e0b3465073843fd5929c919a00dc5036fd4d6448331d7bcd34e8da4c9"
+}

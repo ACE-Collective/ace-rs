@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE queue.tasks SET run_after = now(), updated_at = now()\n         WHERE id = $1 AND root_id = $2 AND state = 'delayed' AND run_after > now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a1a479d2ce44cf87e250ef5e3679ace0b8941d2d2d327f192045e858c423a46d"
+}

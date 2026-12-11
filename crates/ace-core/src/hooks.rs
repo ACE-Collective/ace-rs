@@ -523,13 +523,13 @@ impl Marked {
 /// only where a pass ends or the hooks run (`queue::check_completion`, `run_hooks`), under the same
 /// lock, never between a caller's lock and this. Give `Marked::UNKNOWN` when they weren't read.
 pub(crate) async fn mark_due(
-    tx: &mut Tx<'_>,
+    locked: &mut queue::LockedRoot<'_, '_>,
     hooks: &Hooks,
     modes: &Modes,
-    root: Uuid,
     mode: &str,
     marked: Marked,
 ) -> Result<(), DbError> {
+    let root = locked.root();
     if hooks.runs_whatever_svs_says(modes, mode) {
         if marked.hooks_due {
             return Ok(());
@@ -538,8 +538,9 @@ pub(crate) async fn mark_due(
             "UPDATE analysis.roots SET hooks_due = true WHERE id = $1",
             root
         )
-        .execute(tx.conn())
+        .execute(locked.tx().conn())
         .await?;
+        locked.set_hooks_due();
     } else if let Some(svs) = hooks.svs_in(modes, mode) {
         let seconds = svs.attribution_extra.num_seconds();
         if marked.svs_gate_extra_seconds == Some(seconds) {
@@ -550,8 +551,9 @@ pub(crate) async fn mark_due(
             root,
             seconds,
         )
-        .execute(tx.conn())
+        .execute(locked.tx().conn())
         .await?;
+        locked.set_svs_gate_extra_seconds(seconds);
     }
     Ok(())
 }
@@ -1746,23 +1748,28 @@ impl Orchestrator {
         worker: &Worker,
         task: &Task,
     ) -> Result<Ran, HookError> {
-        let root = worker.finish_in(tx, task.id, TaskState::Done, None).await?;
+        let mut locked = queue::lock_task_end(tx, task.root, task.id).await?;
+        worker
+            .finish_in(&mut locked, task.id, TaskState::Done, None)
+            .await?;
+        let root = locked.root();
         let state = sqlx::query!(
             "UPDATE analysis.roots SET hooks_due = false, svs_gate_extra_seconds = NULL WHERE id = $1
              RETURNING analysis_mode, cancelled_at IS NOT NULL AS \"cancelled!\"",
             root,
         )
-        .fetch_one(tx.conn())
+        .fetch_one(locked.tx().conn())
         .await?;
+        locked.clear_hooks_marked();
         let mut ran = Ran::default();
         if state.cancelled {
-            queue::check_completion(tx, root).await?;
+            queue::check_completion(&mut locked).await?;
             return Ok(ran);
         }
         let mode = state.analysis_mode;
         if let Some(rules) = self.hooks().modifier_in(self.modes(), &mode) {
             let rules: &Rules = &rules;
-            let mut tree = load(tx, root, rules).await?;
+            let mut tree = load(locked.tx(), root, rules).await?;
             let mut budget = Budget::new(rules::STEP_BUDGET);
             let mut matches = Vec::new();
             for node in 0..tree.nodes.len() {
@@ -1771,7 +1778,7 @@ impl Orchestrator {
                 }
                 matches.extend(rules.evaluate(&mut tree, node, Phase::Post, &mut budget)?);
             }
-            ran.effects = write(tx, root, rules, &tree, &matches).await?;
+            ran.effects = write(locked.tx(), root, rules, &tree, &matches).await?;
         }
         if ran.effects.matched {
             // what the rules did may make more work, or other rules match: the hooks run again
@@ -1779,27 +1786,32 @@ impl Orchestrator {
                 "UPDATE analysis.roots SET hooks_due = true WHERE id = $1",
                 root
             )
-            .execute(tx.conn())
+            .execute(locked.tx().conn())
             .await?;
+            locked.set_hooks_due();
         } else {
             if let Some(alertable) = self.hooks().tagging_in(self.modes(), &mode) {
-                ran.effects.detected |= tag_detections(tx, root, alertable).await?;
+                ran.effects.detected |= tag_detections(locked.tx(), root, alertable).await?;
             }
             // last, so its one judgment sees every detection the pass made
             if let Some(config) = self.hooks().svs_in(self.modes(), &mode) {
-                ran.svs =
-                    crate::svs::attribution::judge(tx.conn(), root, config, chrono::Utc::now())
-                        .await?;
+                ran.svs = crate::svs::attribution::judge(
+                    locked.tx().conn(),
+                    root,
+                    config,
+                    chrono::Utc::now(),
+                )
+                .await?;
                 ran.effects.detected |= ran.svs.as_ref().is_some_and(|judged| judged.detected);
             }
         }
         let touched = ran.effects.touched.clone();
         let (queued, changed) = self
-            .after_hooks(tx, root, &mode, &touched, ran.effects.detected)
+            .after_hooks(&mut locked, &mode, &touched, ran.effects.detected)
             .await?;
         ran.queued = queued;
         ran.mode_changed_to = changed;
-        queue::check_completion(tx, root).await?;
+        queue::check_completion(&mut locked).await?;
         Ok(ran)
     }
 }

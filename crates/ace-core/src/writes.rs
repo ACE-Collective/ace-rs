@@ -32,7 +32,7 @@ use crate::actions::ActionCatalog;
 use crate::bucket::Bucket;
 use crate::db::{Db, DbError, Tx};
 use crate::email_archive::{EmailArchive, PrepareFailure};
-use crate::queue::Task;
+use crate::queue::{LockedRoot, Task};
 
 /// ace3's `sandbox_submissions.external_id` is a string of 256.
 pub const MAX_SANDBOX_ID_CHARS: usize = 256;
@@ -95,24 +95,6 @@ pub enum Checked {
     },
     /// The task's own file's row for a sandbox (PLAN.md decision 50).
     SandboxSubmission(SandboxSubmissionRecord),
-}
-
-impl Checked {
-    /// Whether landing it takes an action's target lock (`actions::lock_target`), which comes after
-    /// the root's lock on every path (issue #54).
-    pub fn locks_target(&self) -> bool {
-        // No wildcard arm: a new variant must answer whether it calls `actions::lock_target`.
-        match self {
-            Checked::RemediationCheck { .. }
-            | Checked::FileCollection { .. }
-            | Checked::FileCollectionRelease { .. } => true,
-            Checked::SmtpLog(_)
-            | Checked::EmailThread(_)
-            | Checked::EmailArchive(_)
-            | Checked::SvsCapture(_)
-            | Checked::SandboxSubmission(_) => false,
-        }
-    }
 }
 
 /// What the core checks a task's writes against besides the task: its email archive, its bucket,
@@ -573,19 +555,29 @@ fn smtp_address(address: &str) -> &[u8] {
     &bytes[..bytes.len().min(SMTP_ADDRESS_BYTES)]
 }
 
-/// Writes the checked writes in the transaction that ends `task`, or delays it.
+/// Writes the checked writes under `task`'s locked root in the transaction that ends or delays
+/// `task`. Taking [`LockedRoot`] ensures the root is locked before any action target lock,
+/// foreign-key check, or archive/sample write.
 ///
-/// A write that `locks_target` takes the action's target lock, so the caller locks the task's root
-/// first (issues #54 and #58): a delay and a skip lock it before they call this, and a landing does
-/// when one of its writes locks a target. Taken the other way round, a landing holding the target
-/// and waiting for the root's `FOR NO KEY UPDATE` deadlocks with a delay or skip holding the root
-/// and waiting for the target.
+/// ```compile_fail
+/// # async fn bad(tx: &mut ace_core::db::Tx<'_>, stores: ace_core::writes::Stores<'_>, task: &ace_core::queue::Task) {
+/// let _ = ace_core::writes::apply(tx, stores, task, &[]).await;
+/// # }
+/// ```
 pub async fn apply(
-    tx: &mut Tx<'_>,
+    locked: &mut LockedRoot<'_, '_>,
     stores: Stores<'_>,
     task: &Task,
     writes: &[Checked],
 ) -> Result<(), DbError> {
+    if task.root != locked.root() {
+        return Err(DbError::Decode(format!(
+            "writes::apply locked root {} for task {} of root {}",
+            locked.root(),
+            task.id,
+            task.root
+        )));
+    }
     let Stores {
         archive, bucket, ..
     } = stores;
@@ -604,7 +596,8 @@ pub async fn apply(
                         smtp_address(&row.source),
                         smtp_address(&row.destination),
                     )
-                    .execute(tx.conn())
+                    // one statement per row, as ace3's, so a recipient twice counts twice
+                    .execute(locked.tx().conn())
                     .await?;
                 }
                 tracing::info!(
@@ -615,23 +608,26 @@ pub async fn apply(
                     "write"
                 );
             }
-            Checked::EmailThread(record) => record_thread(tx, record).await?,
+            Checked::EmailThread(record) => record_thread(locked.tx(), record).await?,
             Checked::EmailArchive(prepared) => {
                 let archive = archive.ok_or_else(|| {
                     DbError::Decode("an email-archive write with no archive".to_owned())
                 })?;
-                archive.land(tx, prepared).await.map_err(|e| match e {
-                    crate::email_archive::ArchiveError::Db(e) => e,
-                    crate::email_archive::ArchiveError::Bucket(crate::bucket::BucketError::Db(
-                        e,
-                    )) => e,
-                    other => {
-                        DbError::Decode(format!("archiving task {}'s email: {other}", task.id))
-                    }
-                })?;
+                archive
+                    .land(locked.tx(), prepared)
+                    .await
+                    .map_err(|e| match e {
+                        crate::email_archive::ArchiveError::Db(e) => e,
+                        crate::email_archive::ArchiveError::Bucket(
+                            crate::bucket::BucketError::Db(e),
+                        ) => e,
+                        other => {
+                            DbError::Decode(format!("archiving task {}'s email: {other}", task.id))
+                        }
+                    })?;
             }
             Checked::SvsCapture(prepared) => {
-                let results = crate::svs::samples::land(tx, bucket, prepared).await?;
+                let results = crate::svs::samples::land(locked.tx(), bucket, prepared).await?;
                 tracing::info!(
                     task = task.id.0,
                     root = %task.root,
@@ -653,13 +649,12 @@ pub async fn apply(
                     )),
                 };
                 let (check, new) = crate::actions::request_check_unrefreshed(
-                    tx,
+                    locked,
                     stores.actions,
                     &crate::actions::NewCheck {
                         handler: probe,
                         observable_type: task.observable.kind.as_str(),
                         observable_value: &task.observable.value,
-                        root: task.root,
                         context: context.as_ref(),
                     },
                 )
@@ -677,7 +672,7 @@ pub async fn apply(
                         };
                         let (recorded, completed_target) =
                             crate::actions::record_outcome_unrefreshed(
-                                tx,
+                                locked,
                                 stores.actions,
                                 check,
                                 &end,
@@ -714,7 +709,8 @@ pub async fn apply(
                     record.external_id,
                     record.submitted,
                 )
-                .fetch_optional(tx.conn())
+                // `writes::check` allows at most one sandbox-submission per task end
+                .fetch_optional(locked.tx().conn())
                 .await?
                 .is_some();
                 if let Some(verdict) = &record.verdict {
@@ -727,7 +723,8 @@ pub async fn apply(
                         verdict,
                         record.score,
                     )
-                    .execute(tx.conn())
+                    // `writes::check` allows at most one sandbox-submission per task end
+                    .execute(locked.tx().conn())
                     .await?;
                 }
                 tracing::info!(
@@ -742,7 +739,7 @@ pub async fn apply(
                 );
             }
             Checked::FileCollection { collector } => {
-                request_collection(tx, stores.actions, task, collector).await?;
+                request_collection(locked, stores.actions, task, collector).await?;
             }
             Checked::FileCollectionRelease {
                 collector,
@@ -750,10 +747,9 @@ pub async fn apply(
             } => {
                 for observable in observables {
                     let released = crate::actions::release_collection(
-                        tx,
+                        locked,
                         stores.actions,
                         collector,
-                        task.root,
                         observable.kind.as_str(),
                         &observable.value,
                     )
@@ -775,7 +771,8 @@ pub async fn apply(
     // Defer per-root coverage refresh until all remediation-check writes finish so no coverage
     // advisory lock (level 4) is held before a later write locks queue.actions (level 3).
     if refresh_coverage {
-        crate::remediation_coverage::refresh_roots_in(tx, &[task.root]).await?;
+        let root = locked.root();
+        crate::remediation_coverage::refresh_roots_in(locked.tx(), &[root]).await?;
     }
     Ok(())
 }
@@ -783,19 +780,18 @@ pub async fn apply(
 /// Lands a `file-collection` write: `actions::request_collection` for the task's own observable and
 /// root, which joins a pending collection, takes the root's own success, or queues one.
 async fn request_collection(
-    tx: &mut Tx<'_>,
+    locked: &mut LockedRoot<'_, '_>,
     actions: &ActionCatalog,
     task: &Task,
     collector: &str,
 ) -> Result<(), DbError> {
     let requested = crate::actions::request_collection(
-        tx,
+        locked,
         actions,
         &crate::actions::NewCollection {
             handler: collector,
             observable_type: task.observable.kind.as_str(),
             observable_value: &task.observable.value,
-            root: Some(task.root),
             requested_by: None,
             user: None,
         },

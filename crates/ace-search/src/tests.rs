@@ -2434,10 +2434,11 @@ async fn the_indexer_indexes_what_a_completed_pass_left_due() {
     };
     let complete = |root: Uuid| async move {
         let mut tx = db.begin().await.expect("begins");
-        queue::begin_pass(&mut tx, root)
+        let mut locked = queue::lock_root(&mut tx, root).await.expect("locks");
+        queue::begin_pass(locked.tx(), root)
             .await
             .expect("begins a pass");
-        let pass = queue::check_completion(&mut tx, root)
+        let pass = queue::check_completion(&mut locked)
             .await
             .expect("completes");
         tx.commit().await.expect("commits");

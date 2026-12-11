@@ -11,7 +11,7 @@ use ace_core::Db;
 use ace_core::eligibility::Catalog;
 use ace_core::modes::Modes;
 use ace_core::orchestrator::Orchestrator;
-use ace_core::queue::{self, LockedRoot, QueueError, TaskId, Worker, reap_expired_leases};
+use ace_core::queue::{self, QueueError, TaskId, Worker, reap_expired_leases};
 use ace_core::root_cache::{
     Caller, RootCacheError, claim, put, reap_expired, reap_expired_batched, release,
 };
@@ -549,18 +549,11 @@ async fn ending_or_reaping_a_task_releases_unfulfilled_claims_but_keeps_stored_a
     .expect("envelope");
     let columns = ResultColumns::of(&envelope, None).expect("columns");
     let mut tx = db.begin().await.expect("begins");
-    let pass: i32 = sqlx::query_scalar("SELECT pass FROM analysis.roots WHERE id = $1 FOR UPDATE")
-        .bind(root)
-        .fetch_one(tx.conn())
+    let mut locked = queue::lock_task_end(&mut tx, root, t)
         .await
         .expect("locks root");
-    let locked = LockedRoot {
-        root,
-        pass: Some(pass),
-        scanning: false,
-    };
     worker
-        .finish_storing(&mut tx, t, &locked, false, &columns)
+        .finish_storing(&mut locked, t, false, &columns)
         .await
         .expect("finishes storing");
     tx.commit().await.expect("commits");
@@ -829,19 +822,12 @@ async fn concurrent_claim_while_ending_waits_for_root_lock_is_still_released() {
     ));
     let columns = ResultColumns::of(&envelope, None).expect("columns");
     let mut tx = db.begin().await.expect("begins lost-lease finish_storing");
-    let pass: i32 = sqlx::query_scalar("SELECT pass FROM analysis.roots WHERE id = $1 FOR UPDATE")
-        .bind(root)
-        .fetch_one(tx.conn())
+    let mut locked = queue::lock_task_end(&mut tx, root, sibling.task)
         .await
         .expect("locks root");
-    let locked = LockedRoot {
-        root,
-        pass: Some(pass),
-        scanning: false,
-    };
     assert!(matches!(
         wrong_worker
-            .finish_storing(&mut tx, sibling.task, &locked, false, &columns)
+            .finish_storing(&mut locked, sibling.task, false, &columns)
             .await,
         Err(QueueError::LeaseLost(id)) if id == sibling.task
     ));

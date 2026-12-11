@@ -887,10 +887,10 @@ async fn sqs_scan_delivery_and_claim_by_id() {
         .await
         .expect("enqueue")
         .expect("task");
+    let mut locked = queue::lock_root(&mut tx, root).await.expect("lock");
     let scan_id = ace_core::scans::queue(
-        &mut tx,
+        &mut locked,
         task,
-        root,
         &ace_sdk::scanners::ScanRequest::new("phishkit", Duration::from_secs(60))
             .arg("https://scan-sqs.example/login"),
     )
