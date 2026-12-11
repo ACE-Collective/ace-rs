@@ -27,7 +27,7 @@ use ace_store::{CachedFile, Spooled, Store, StoreError};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::db::{Db, DbError, Tx};
+use crate::db::{Db, DbError, Isolation, Tx};
 
 /// How long a pool keeps an object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,19 +416,23 @@ impl Bucket {
     ) -> Result<Put, BucketError> {
         let waited_since = Instant::now();
         loop {
-            let mut tx = self.db.begin().await?;
-            let uploaded = match self.put_in(&mut tx, pool, &spooled, hold).await {
+            let spooled_ref = &spooled;
+            let uploaded = match self
+                .db
+                .transaction(Isolation::ReadCommitted, |tx| {
+                    Box::pin(async move { self.put_in(tx, pool, spooled_ref, hold).await })
+                })
+                .await
+            {
                 Ok(uploaded) => uploaded,
                 Err(BucketError::Deleting { .. })
                     if waited_since.elapsed() < self.settings.put_deleting_wait =>
                 {
-                    drop(tx);
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     continue;
                 }
                 Err(e) => return Err(e),
             };
-            tx.commit().await?;
             let object =
                 self.object(pool, &spooled.sha256)
                     .await?
@@ -521,20 +525,7 @@ impl Bucket {
                 Some(_) => {}
             }
         }
-        sqlx::query!(
-            "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
-             SELECT $1, sha256, $3, $4, $5 FROM unnest($2::text[]) AS sha256
-             ON CONFLICT (pool, sha256, holder_kind, holder_id)
-             DO UPDATE SET expires_at = EXCLUDED.expires_at
-             WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at",
-            pool,
-            &hexes,
-            hold.kind,
-            hold.id,
-            hold.expires_at,
-        )
-        .execute(tx.conn())
-        .await?;
+        take_holds(tx, pool, &hexes, hold).await?;
         Ok(())
     }
 
@@ -637,40 +628,44 @@ impl Bucket {
                 // Lock `FOR UPDATE` first so every in-flight `FOR KEY SHARE` hold commits or rolls
                 // back before the separate `UPDATE` checks `store.holds` in a fresh READ COMMITTED
                 // snapshot.
-                let mut tx = self.db.begin().await?;
-                let locked = sqlx::query_scalar!(
-                    "SELECT 1 FROM store.objects
-                     WHERE pool = $1 AND sha256 = $2 AND state = 'present'
-                     FOR UPDATE",
-                    pool,
-                    sha256,
-                )
-                // one short transaction per candidate keeps FOR UPDATE locks narrow
-                .fetch_optional(tx.conn())
-                .await?
-                .is_some();
-                let claimed = if locked {
-                    sqlx::query!(
-                        "UPDATE store.objects o SET state = 'deleting'
-                         WHERE o.pool = $1 AND o.sha256 = $2 AND o.state = 'present'
-                           AND o.last_held_at < now() - make_interval(secs => $3)
-                           AND NOT EXISTS (
-                               SELECT 1 FROM store.holds h
-                               WHERE h.pool = o.pool AND h.sha256 = o.sha256
-                                 AND (h.expires_at IS NULL OR h.expires_at > now()))",
-                        pool,
-                        sha256,
-                        grace,
-                    )
-                    // one short transaction per candidate keeps FOR UPDATE locks narrow
-                    .execute(tx.conn())
-                    .await?
-                    .rows_affected()
-                        > 0
-                } else {
-                    false
-                };
-                tx.commit().await?;
+                let claimed = self
+                    .db
+                    .transaction(Isolation::ReadCommitted, |tx| {
+                        Box::pin(async move {
+                            let locked = sqlx::query_scalar!(
+                                "SELECT 1 FROM store.objects
+                                 WHERE pool = $1 AND sha256 = $2 AND state = 'present'
+                                 FOR UPDATE",
+                                pool,
+                                sha256,
+                            )
+                            // one short transaction per candidate keeps FOR UPDATE locks narrow
+                            .fetch_optional(tx.conn())
+                            .await?
+                            .is_some();
+                            if !locked {
+                                return Ok::<_, DbError>(false);
+                            }
+                            Ok(sqlx::query!(
+                                "UPDATE store.objects o SET state = 'deleting'
+                                 WHERE o.pool = $1 AND o.sha256 = $2 AND o.state = 'present'
+                                   AND o.last_held_at < now() - make_interval(secs => $3)
+                                   AND NOT EXISTS (
+                                       SELECT 1 FROM store.holds h
+                                       WHERE h.pool = o.pool AND h.sha256 = o.sha256
+                                         AND (h.expires_at IS NULL OR h.expires_at > now()))",
+                                pool,
+                                sha256,
+                                grace,
+                            )
+                            // one short transaction per candidate keeps FOR UPDATE locks narrow
+                            .execute(tx.conn())
+                            .await?
+                            .rows_affected()
+                                > 0)
+                        })
+                    })
+                    .await?;
                 if claimed {
                     self.finish_deleting(pool, sha256).await?;
                     stats.deleted += 1;
@@ -1031,6 +1026,34 @@ async fn take_hold(
          WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at",
         pool,
         sha256,
+        hold.kind,
+        hold.id,
+        hold.expires_at,
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+/// Upserts `hold` on every sha256 in `sha256s` in one statement. Callers lock `store.objects`
+/// rows first (`FOR KEY SHARE` or exclusive insert) and pass sorted, deduplicated hex digests.
+pub(crate) async fn take_holds(
+    tx: &mut Tx<'_>,
+    pool: &str,
+    sha256s: &[String],
+    hold: &Hold,
+) -> Result<(), DbError> {
+    if sha256s.is_empty() {
+        return Ok(());
+    }
+    sqlx::query!(
+        "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
+         SELECT $1, sha256, $3, $4, $5 FROM unnest($2::text[]) AS sha256
+         ON CONFLICT (pool, sha256, holder_kind, holder_id)
+         DO UPDATE SET expires_at = EXCLUDED.expires_at
+         WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at",
+        pool,
+        sha256s,
         hold.kind,
         hold.id,
         hold.expires_at,

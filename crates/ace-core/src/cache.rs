@@ -431,19 +431,8 @@ pub async fn keep(tx: &mut Tx<'_>, keep: &Keep<'_>) -> Result<i64, DbError> {
     ordered_files.sort_unstable();
     ordered_files.dedup();
     if !ordered_files.is_empty() {
-        sqlx::query!(
-            "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
-             SELECT $1, sha256, 'cache', $3, $4 FROM unnest($2::text[]) AS sha256
-             ON CONFLICT (pool, sha256, holder_kind, holder_id)
-             DO UPDATE SET expires_at = EXCLUDED.expires_at
-             WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at",
-            ALERT_FILES,
-            &ordered_files,
-            row.id.to_string(),
-            row.expires_at,
-        )
-        .execute(tx.conn())
-        .await?;
+        let hold = crate::bucket::Hold::new("cache", row.id.to_string()).until(row.expires_at);
+        crate::bucket::take_holds(tx, ALERT_FILES, &ordered_files, &hold).await?;
     }
     Ok(row.id)
 }
@@ -472,19 +461,7 @@ pub async fn hold_files(tx: &mut Tx<'_>, root: uuid::Uuid, kept: &Kept) -> Resul
     if states.len() < files.len() || states.iter().any(|present| !*present) {
         return Ok(false);
     }
-    let holder = root.to_string();
-    sqlx::query!(
-        "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
-         SELECT $1, sha256, 'root', $3, NULL FROM unnest($2::text[]) AS sha256
-         ON CONFLICT (pool, sha256, holder_kind, holder_id)
-         DO UPDATE SET expires_at = NULL
-         WHERE store.holds.expires_at IS NOT NULL",
-        ALERT_FILES,
-        &files,
-        holder,
-    )
-    .execute(tx.conn())
-    .await?;
+    crate::bucket::take_holds(tx, ALERT_FILES, &files, &crate::bucket::Hold::root(root)).await?;
     Ok(true)
 }
 
