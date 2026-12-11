@@ -655,6 +655,55 @@ pub(crate) async fn add_from_result_locked<'c>(
     additions: &[ResultAddition<'_>],
     refresh_coverage: bool,
 ) -> Result<Vec<Upserted>, DbError> {
+    add_additions_locked(
+        tx,
+        delivery_locks,
+        root,
+        Some((result, replaced)),
+        depth,
+        from,
+        additions,
+        refresh_coverage,
+    )
+    .await
+}
+
+/// Writes a submission's observables and files to `root` at depth 0 under `delivery_locks` using
+/// the same batched chunk writes as [`add_from_result_locked`], without recording
+/// `analysis.result_additions`. Refreshes persisted remediation coverage at most once after all
+/// chunks when `refresh_coverage` is true and an `email_delivery` observable was included.
+pub(crate) async fn add_submitted_locked<'c>(
+    tx: &mut Tx<'c>,
+    delivery_locks: &crate::remediation_coverage::DeliveryLocks<'c>,
+    root: Uuid,
+    from: DirectivesFrom<'_>,
+    additions: &[ResultAddition<'_>],
+    refresh_coverage: bool,
+) -> Result<Vec<Upserted>, DbError> {
+    add_additions_locked(
+        tx,
+        delivery_locks,
+        root,
+        None,
+        0,
+        from,
+        additions,
+        refresh_coverage,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn add_additions_locked<'c>(
+    tx: &mut Tx<'c>,
+    delivery_locks: &crate::remediation_coverage::DeliveryLocks<'c>,
+    root: Uuid,
+    result: Option<(ResultId, bool)>,
+    depth: i32,
+    from: DirectivesFrom<'_>,
+    additions: &[ResultAddition<'_>],
+    refresh_coverage: bool,
+) -> Result<Vec<Upserted>, DbError> {
     let delivery_values: Vec<&str> = additions
         .iter()
         .filter(|a| a.observable.kind == ObservableKind::EmailDelivery)
@@ -670,7 +719,7 @@ pub(crate) async fn add_from_result_locked<'c>(
             .position(|a| !keys.insert((a.observable.kind, a.observable.value.as_str())))
             .unwrap_or(rest.len());
         let (chunk, after) = rest.split_at(len);
-        upserted.extend(add_once_each(tx, root, result, replaced, depth, from, chunk).await?);
+        upserted.extend(add_once_each(tx, root, result, depth, from, chunk).await?);
         rest = after;
     }
     if refresh_coverage
@@ -683,12 +732,11 @@ pub(crate) async fn add_from_result_locked<'c>(
     Ok(upserted)
 }
 
-/// `add_from_result`'s statement, for additions that name each observable once.
+/// `add_additions_locked`'s statement, for additions that name each observable once.
 async fn add_once_each(
     tx: &mut Tx<'_>,
     root: Uuid,
-    result: ResultId,
-    replaced: bool,
+    result: Option<(ResultId, bool)>,
     depth: i32,
     from: DirectivesFrom<'_>,
     additions: &[ResultAddition<'_>],
@@ -780,6 +828,7 @@ async fn add_once_each(
                SELECT array_agg(a.id ORDER BY a.n) AS ids,
                       array_agg(a.path ORDER BY a.n) AS paths
                FROM added a
+               WHERE $2::bigint IS NOT NULL
            ),
            written AS MATERIALIZED (
                SELECT
@@ -797,7 +846,7 @@ async fn add_once_each(
            CROSS JOIN written
            ORDER BY a.n"#,
         root,
-        result as ResultId,
+        result.map(|(id, _)| id) as Option<ResultId>,
         depth,
         &kinds as &[&str],
         &values as &[&str],
@@ -810,7 +859,7 @@ async fn add_once_each(
         &lists as &[Value],
         from.source.as_str(),
         from.added_by(),
-        replaced,
+        result.is_some_and(|(_, replaced)| replaced),
     )
     .fetch_all(tx.conn())
     .await?;
@@ -1128,20 +1177,57 @@ pub async fn add_detection(
     result: Option<ResultId>,
     detection: &Detection,
 ) -> Result<(), DbError> {
+    add_detections(tx, root, result, &[(observable, detection)]).await
+}
+
+/// Records a batch of detections on observables in `root`, raised by `result`, in input order.
+pub async fn add_detections(
+    tx: &mut Tx<'_>,
+    root: Uuid,
+    result: Option<ResultId>,
+    detections: &[(ObservableId, &Detection)],
+) -> Result<(), DbError> {
+    if detections.is_empty() {
+        return Ok(());
+    }
+    let mut observable_ids = Vec::with_capacity(detections.len());
+    let mut descriptions = Vec::with_capacity(detections.len());
+    let mut details = Vec::with_capacity(detections.len());
+    let mut queues = Vec::with_capacity(detections.len());
+    let mut signature_uuids = Vec::with_capacity(detections.len());
+    let mut signature_versions = Vec::with_capacity(detections.len());
+    let mut signature_families = Vec::with_capacity(detections.len());
+    for &(observable, detection) in detections {
+        observable_ids.push(observable.0);
+        descriptions.push(detection.description.as_str());
+        details.push(detection.details.clone());
+        queues.push(detection.queue.as_deref());
+        signature_uuids.push(detection.signature_uuid.as_deref());
+        signature_versions.push(detection.signature_version.as_deref());
+        signature_families.push(detection.signature_family.as_deref());
+    }
     sqlx::query!(
         "INSERT INTO analysis.detections
              (root_id, observable_id, result_id, description, details, queue, signature_uuid,
               signature_version, signature_family)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+         SELECT $1, d.observable_id, $2, d.description, d.details, d.queue, d.signature_uuid,
+                d.signature_version, d.signature_family
+         FROM unnest(
+             $3::bigint[], $4::text[], $5::jsonb[], $6::text[], $7::text[], $8::text[], $9::text[]
+         ) WITH ORDINALITY AS d (
+             observable_id, description, details, queue, signature_uuid, signature_version,
+             signature_family, n
+         )
+         ORDER BY d.n",
         root,
-        observable as ObservableId,
         result as Option<ResultId>,
-        detection.description,
-        detection.details,
-        detection.queue,
-        detection.signature_uuid,
-        detection.signature_version,
-        detection.signature_family,
+        &observable_ids,
+        &descriptions as &[&str],
+        &details as &[Option<Value>],
+        &queues as &[Option<&str>],
+        &signature_uuids as &[Option<&str>],
+        &signature_versions as &[Option<&str>],
+        &signature_families as &[Option<&str>],
     )
     .execute(tx.conn())
     .await?;

@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 
-use ace_results::{AlertPath, NewObservable, ObservableKind, YaraMeta};
+use ace_results::{AlertPath, Detection, FileRole, NewObservable, ObservableKind, YaraMeta};
 use ace_store::Spooled;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -381,46 +381,6 @@ async fn create_in<'c>(
         .await
         .map_err(DbError::from)?;
     }
-    let mut added = tree::Added::default();
-    let mut refresh_coverage = false;
-    for observable in &submission.observables {
-        let Some(value) = rewrites.kept(observable.kind, &observable.value) else {
-            continue;
-        };
-        let mut new = NewObservable::new(observable.kind, value);
-        new.time = observable.time;
-        new.tags = observable.tags.clone();
-        new.directives = observable.directives.clone();
-        new.exclude_modules = observable.exclude_modules.clone();
-        refresh_coverage |= new.kind == ObservableKind::EmailDelivery;
-        let id = added
-            .observable(
-                tree::upsert_observable_unrefreshed(tx, delivery_locks, root.id, &new, 0).await?,
-            )
-            .id;
-        tree::record_directive_sources(tx, root.id, id, &new.directives, from).await?;
-    }
-    for observable in &origin.observables {
-        let mut observable = observable.clone();
-        if !rewrites.observable(&mut observable) {
-            continue;
-        }
-        let observable = &observable;
-        refresh_coverage |= observable.kind == ObservableKind::EmailDelivery;
-        let id = added
-            .observable(
-                tree::upsert_observable_unrefreshed(tx, delivery_locks, root.id, observable, 0)
-                    .await?,
-            )
-            .id;
-        tree::record_directive_sources(tx, root.id, id, &observable.directives, from).await?;
-        for detection in &observable.detections {
-            tree::add_detection(tx, root.id, id, None, detection).await?;
-        }
-    }
-    if alerts && refresh_coverage {
-        crate::remediation_coverage::refresh_roots_in(tx, &[root.id]).await?;
-    }
     // Put bucket objects in ascending sha256 order so concurrent first uploads of the same new
     // objects cannot deadlock on `store.objects`'s primary key.
     let mut by_sha: Vec<&SubmittedFile> = files.iter().collect();
@@ -431,22 +391,95 @@ async fn create_in<'c>(
             .put_in(tx, ALERT_FILES, &file.spooled, Some(&hold))
             .await?;
     }
-    for file in files {
-        let new = NewObservable::new(ObservableKind::File, file.spooled.sha256.to_hex());
-        let id = added
-            .observable(
-                tree::upsert_observable_unrefreshed(tx, delivery_locks, root.id, &new, 0).await?,
-            )
-            .id;
-        let yara_meta: Vec<String> = submission
-            .file_yara_meta
-            .get(file.path.as_str())
-            .into_iter()
-            .flatten()
-            .map(|tag| tag.as_str().to_owned())
-            .collect();
-        tree::add_file(tx, root.id, id, file.path.as_str(), &yara_meta).await?;
+
+    let mut submitted_observables = Vec::with_capacity(submission.observables.len());
+    for observable in &submission.observables {
+        let Some(value) = rewrites.kept(observable.kind, &observable.value) else {
+            continue;
+        };
+        let mut new = NewObservable::new(observable.kind, value);
+        new.time = observable.time;
+        new.tags = observable.tags.clone();
+        new.directives = observable.directives.clone();
+        new.exclude_modules = observable.exclude_modules.clone();
+        submitted_observables.push(new);
     }
+    let mut origin_observables = Vec::with_capacity(origin.observables.len());
+    for observable in &origin.observables {
+        let mut observable = observable.clone();
+        if !rewrites.observable(&mut observable) {
+            continue;
+        }
+        origin_observables.push(observable);
+    }
+    let file_entries: Vec<(NewObservable, Vec<String>, Option<FileRole>)> = files
+        .iter()
+        .map(|file| {
+            let observable = NewObservable::new(ObservableKind::File, file.spooled.sha256.to_hex());
+            let yara_meta_tags = submission.file_yara_meta.get(file.path.as_str());
+            let role = yara_meta_tags
+                .into_iter()
+                .flatten()
+                .find_map(FileRole::of_yara_meta);
+            let yara_meta: Vec<String> = yara_meta_tags
+                .into_iter()
+                .flatten()
+                .map(|tag| tag.as_str().to_owned())
+                .collect();
+            (observable, yara_meta, role)
+        })
+        .collect();
+
+    let (additions, theirs): (Vec<tree::ResultAddition<'_>>, Vec<&[Detection]>) =
+        submitted_observables
+            .iter()
+            .map(|observable| {
+                (
+                    tree::ResultAddition {
+                        observable,
+                        file: None,
+                    },
+                    &[][..],
+                )
+            })
+            .chain(origin_observables.iter().map(|observable| {
+                (
+                    tree::ResultAddition {
+                        observable,
+                        file: None,
+                    },
+                    observable.detections.as_slice(),
+                )
+            }))
+            .chain(
+                files
+                    .iter()
+                    .zip(&file_entries)
+                    .map(|(file, (observable, yara_meta, role))| {
+                        (
+                            tree::ResultAddition {
+                                observable,
+                                file: Some(tree::AddedFile {
+                                    path: file.path.as_str(),
+                                    yara_meta,
+                                    role: *role,
+                                }),
+                            },
+                            &[][..],
+                        )
+                    }),
+            )
+            .unzip();
+
+    let upserted =
+        tree::add_submitted_locked(tx, delivery_locks, root.id, from, &additions, alerts).await?;
+    let mut added = tree::Added::default();
+    let mut detections: Vec<(tree::ObservableId, &Detection)> = Vec::new();
+    for (upserted, obs_detections) in upserted.into_iter().zip(theirs) {
+        let id = added.observable(upserted).id;
+        detections.extend(obs_detections.iter().map(|d| (id, d)));
+    }
+    tree::add_detections(tx, root.id, None, &detections).await?;
     // before the start's pre rules read the counts
     added.count(tx, root.id).await?;
     Ok(orchestrator.start(tx, root.id).await?)
