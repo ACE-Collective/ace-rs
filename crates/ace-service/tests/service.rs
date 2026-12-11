@@ -55358,6 +55358,16 @@ mod add_observable_tests {
         let svc = obs_service(db);
         let (root, _) = seeded_alert(db, &obs_orchestrator()).await;
 
+        sqlx::query(
+            "INSERT INTO queue.actions
+               (kind, handler, observable_type, observable_value, action, status, result)
+             VALUES ('remediation', 'email_remediator', 'email_delivery', $1, 'remove', 'COMPLETED', 'SUCCESS')",
+        )
+        .bind("<msg@example.com>|victim@example.com")
+        .execute(db.pool())
+        .await
+        .expect("seeds remediation action");
+
         let added = svc
             .add_observable(
                 &actor,
@@ -55375,6 +55385,23 @@ mod add_observable_tests {
         assert!(added.created);
         assert_eq!(added.kind, "email_delivery");
         assert_eq!(added.value, "<msg@example.com>|victim@example.com");
+
+        let coverage = svc
+            .remediation_coverage(&actor, &[root])
+            .await
+            .expect("reads remediation coverage");
+        let root_cov = coverage.get(&root).expect("coverage row persisted");
+        assert_eq!(root_cov.total(), 1);
+        assert_eq!(root_cov.state(), ace_service::CoverageState::Remediated);
+        assert_eq!(root_cov.targets[0].recipient(), "victim@example.com");
+        let states: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT state FROM queue.remediation_coverage_states WHERE root_id = $1 ORDER BY state",
+        )
+        .bind(root)
+        .fetch_all(db.pool())
+        .await
+        .expect("reads coverage states");
+        assert_eq!(states, ["remediated"]);
     }
 
     #[tokio::test]
