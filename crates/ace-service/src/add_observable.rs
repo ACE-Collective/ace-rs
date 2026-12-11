@@ -480,6 +480,11 @@ impl Service {
             in_flight.push(spawn_one(idx, alert));
         }
 
+        // On an unexpected error, stop pulling from `pending` and drain the remaining in-flight
+        // futures so already-started transactions finish cleanly and keep their AUDIT and INFO
+        // logs before logging final counts and returning the first error.
+        let mut abort: Option<(Uuid, ServiceError)> = None;
+
         // Each in-flight future is bounded by Postgres pool acquire_timeout and statement_timeout;
         // polling up to MAX_BULK_CONCURRENCY (4) futures on the caller's task preserves task-local
         // source_ip and tracing context without spawning detached tasks.
@@ -504,25 +509,43 @@ impl Service {
                     outcomes[idx] = Some(Err(reason));
                     failed_count += 1;
                 }
-                Err(other @ ServiceError::PermissionDenied { .. }) => return Err(other),
                 Err(other) => {
-                    tracing::error!(
-                        root = %alert,
-                        actor = %actor,
-                        observable_type = %checked.kind,
-                        added = added_count,
-                        failed = failed_count,
-                        total,
-                        error = &other as &dyn std::error::Error,
-                        "bulk add observable aborted on an alert",
-                    );
-                    return Err(other);
+                    if abort.is_none() {
+                        abort = Some((alert, other));
+                    } else if !matches!(other, ServiceError::PermissionDenied { .. }) {
+                        tracing::error!(
+                            root = %alert,
+                            actor = %actor,
+                            observable_type = %checked.kind,
+                            total,
+                            error = &other as &dyn std::error::Error,
+                            "bulk add observable hit an additional error while draining",
+                        );
+                    }
                 }
             }
 
-            if let Some((next_idx, next_alert)) = pending.next() {
+            if abort.is_none()
+                && let Some((next_idx, next_alert)) = pending.next()
+            {
                 in_flight.push(spawn_one(next_idx, next_alert));
             }
+        }
+
+        if let Some((alert, err)) = abort {
+            if !matches!(err, ServiceError::PermissionDenied { .. }) {
+                tracing::error!(
+                    root = %alert,
+                    actor = %actor,
+                    observable_type = %checked.kind,
+                    added = added_count,
+                    failed = failed_count,
+                    total,
+                    error = &err as &dyn std::error::Error,
+                    "bulk add observable aborted on an alert",
+                );
+            }
+            return Err(err);
         }
 
         let mut added = Vec::with_capacity(added_count);

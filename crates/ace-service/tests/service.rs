@@ -55181,50 +55181,206 @@ mod add_observable_tests {
         let svc = obs_service(db);
         let (first, _) = seeded_alert(db, &obs_orchestrator()).await;
         let (second, _) = seeded_alert(db, &obs_orchestrator()).await;
+        let (third, _) = seeded_alert(db, &obs_orchestrator()).await;
+        let (fourth, _) = seeded_alert(db, &obs_orchestrator()).await;
+        let (fifth, _) = seeded_alert(db, &obs_orchestrator()).await;
 
         sqlx::raw_sql(
-            "CREATE TABLE analysis.fail_obs_target (root_id uuid NOT NULL);
-             CREATE FUNCTION analysis.fail_second_obs() RETURNS trigger AS $$
+            "CREATE SEQUENCE analysis.fail_obs_seen;
+             CREATE TABLE analysis.fail_obs_target (
+                 root_id uuid NOT NULL,
+                 message text NOT NULL,
+                 signal boolean NOT NULL
+             );
+             CREATE FUNCTION analysis.fail_obs() RETURNS trigger AS $$
+             DECLARE
+                 target_msg text;
+                 target_signal boolean;
              BEGIN
-                 IF EXISTS (SELECT 1 FROM analysis.fail_obs_target WHERE root_id = NEW.root_id) THEN
-                     RAISE EXCEPTION 'simulated observable insert failure';
+                 SELECT message, signal INTO target_msg, target_signal
+                 FROM analysis.fail_obs_target
+                 WHERE root_id = NEW.root_id
+                 LIMIT 1;
+                 IF FOUND THEN
+                     IF target_signal THEN
+                         PERFORM nextval('analysis.fail_obs_seen');
+                     END IF;
+                     RAISE EXCEPTION '%', target_msg;
                  END IF;
                  RETURN NEW;
              END;
              $$ LANGUAGE plpgsql;
-             CREATE TRIGGER fail_second_obs_trigger
+             CREATE TRIGGER fail_obs_trigger
                  BEFORE INSERT ON analysis.observables
-                 FOR EACH ROW EXECUTE FUNCTION analysis.fail_second_obs();",
+                 FOR EACH ROW EXECUTE FUNCTION analysis.fail_obs();",
         )
         .execute(db.pool())
         .await
         .expect("installs failure trigger");
-        sqlx::query("INSERT INTO analysis.fail_obs_target (root_id) VALUES ($1)")
-            .bind(second)
-            .execute(db.pool())
-            .await
-            .expect("arms failure trigger");
+        sqlx::query(
+            "INSERT INTO analysis.fail_obs_target (root_id, message, signal)
+             VALUES ($1, 'simulated observable insert failure', true),
+                    ($2, 'simulated draining failure', false)",
+        )
+        .bind(second)
+        .bind(third)
+        .execute(db.pool())
+        .await
+        .expect("arms failure trigger");
 
-        let captured = ace_testkit::LogCapture::this_thread();
-        let err = svc
-            .bulk_add_observable(
-                &actor,
-                &[first, second],
-                &AddObservable {
-                    kind: "ipv4".to_owned(),
-                    value: "198.51.100.88".to_owned(),
-                    time: None,
-                    directives: Vec::new(),
-                },
-            )
+        // Hold FOR UPDATE on first, third, and fourth so they stay in flight while second fails
+        // first, and leave fifth in pending beyond MAX_BULK_CONCURRENCY (4).
+        let mut locked = [first, third, fourth];
+        locked.sort();
+        let mut tx_a = db.begin().await.expect("begins holder tx");
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+            .bind(&locked[..])
+            .fetch_all(tx_a.conn())
             .await
-            .expect_err("mid-batch database error aborts the bulk call");
+            .expect("locks in-flight sibling roots");
+
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        let captured = ace_testkit::LogCapture::this_thread();
+        let bulk_fut = async {
+            let res = svc
+                .bulk_add_observable(
+                    &actor,
+                    &[first, second, third, fourth, fifth],
+                    &AddObservable {
+                        kind: "ipv4".to_owned(),
+                        value: "198.51.100.88".to_owned(),
+                        time: None,
+                        directives: Vec::new(),
+                    },
+                )
+                .await;
+            done_tx.send_replace(true);
+            res
+        };
+        let release_fut = async {
+            let started = std::time::Instant::now();
+            loop {
+                if *done_rx.borrow() {
+                    tx_a.rollback().await.expect("rolls back holder tx");
+                    return;
+                }
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT count(DISTINCT l.pid) FROM pg_locks l
+                     JOIN pg_stat_activity a ON a.pid = l.pid
+                     WHERE NOT l.granted AND a.datname = current_database()",
+                )
+                .fetch_one(db.pool())
+                .await
+                .expect("reads pg_locks");
+                let second_failed: bool =
+                    sqlx::query_scalar("SELECT is_called FROM analysis.fail_obs_seen")
+                        .fetch_one(db.pool())
+                        .await
+                        .expect("reads failure sequence");
+                let non_idle_others: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_stat_activity
+                     WHERE datname = current_database()
+                       AND pid <> pg_backend_pid()
+                       AND state <> 'idle'",
+                )
+                .fetch_one(db.pool())
+                .await
+                .expect("reads pg_stat_activity");
+                // tx_a (1) + the 3 blocked siblings (first, third, fourth) = 4 once second's
+                // rollback completes.
+                if waiting >= 3 && second_failed && non_idle_others == 4 {
+                    break;
+                }
+                // hang guard: in-flight siblings block on tx_a and second fails within milliseconds
+                assert!(
+                    started.elapsed() < Duration::from_secs(30),
+                    "mid-batch abort setup never settled (waiting={waiting}, second_failed={second_failed}, non_idle_others={non_idle_others})"
+                );
+                // polls pg_locks for the wait, the state this waits for
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // Let bulk_fut poll second's finished error before releasing the blocked siblings.
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            if *done_rx.borrow() {
+                tx_a.rollback().await.expect("rolls back holder tx");
+                return;
+            }
+            // Freeze fourth before committing tx_a so draining also tallies a per-alert Conflict.
+            sqlx::query(
+                "UPDATE analysis.roots
+                 SET disposition = 'SIMULATED',
+                     dispositioned_at = now(),
+                     dispositioned_by = '{\"kind\": \"internal\", \"id\": \"svs\"}'
+                 WHERE id = $1",
+            )
+            .bind(fourth)
+            .execute(tx_a.conn())
+            .await
+            .expect("freezes fourth while locked");
+            tx_a.commit().await.expect("releases sibling locks");
+        };
+
+        let (result, ()) = tokio::join!(bulk_fut, release_fut);
+        let err = result.expect_err("mid-batch database error aborts the bulk call");
         assert!(
             matches!(err, ServiceError::Orchestrator(OrchestratorError::Db(_))),
             "{err:?}"
         );
+        assert!(
+            err.to_string()
+                .contains("simulated observable insert failure"),
+            "expected first abort error to be returned, got: {err}"
+        );
+
+        // First (already in flight) drained cleanly; second and third rolled back; fourth was
+        // refused as frozen while draining; fifth was in pending and never started.
+        let persisted: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT root_id FROM analysis.observables
+             WHERE type = 'ipv4' AND value = '198.51.100.88'
+             ORDER BY root_id",
+        )
+        .fetch_all(db.pool())
+        .await
+        .expect("reads persisted observables");
+        assert_eq!(persisted, vec![first]);
+
+        let audit_targets: Vec<String> = sqlx::query_scalar(
+            "SELECT target_id FROM service.audit
+             WHERE action = 'add_observable'
+             ORDER BY id",
+        )
+        .fetch_all(db.pool())
+        .await
+        .expect("reads audit targets");
+        assert_eq!(audit_targets.len(), 1, "{audit_targets:?}");
+        assert!(
+            audit_targets[0].starts_with(&format!("{first}/")),
+            "expected only first's audit row, got {audit_targets:?}"
+        );
 
         let logs = captured.text();
+        assert!(
+            logs.lines()
+                .any(|line| line.contains("AUDIT: a write was recorded")
+                    && line.contains("action=\"add_observable\"")
+                    && line.contains(&format!("target=observable:{first}/"))),
+            "missing AUDIT log for drained sibling {first} in:\n{logs}"
+        );
+        assert!(
+            logs.lines().any(
+                |line| line.contains("an analyst added an observable to an alert")
+                    && line.contains(&format!("root={first}"))
+            ),
+            "missing log_added record for drained sibling {first} in:\n{logs}"
+        );
+        assert!(
+            logs.lines().any(|line| line.contains(" ERROR ")
+                && line.contains(&format!("root={third}"))
+                && line.contains("simulated draining failure")),
+            "missing ERROR log for additional draining failure {third} in:\n{logs}"
+        );
+
         let abort_line = logs
             .lines()
             .find(|line| line.contains("bulk add observable aborted on an alert"))
@@ -55234,9 +55390,9 @@ mod add_observable_tests {
             &format!("root={second}"),
             &format!("actor={actor}"),
             "observable_type=ipv4",
-            "added=",
-            "failed=0",
-            "total=2",
+            "added=1",
+            "failed=1",
+            "total=5",
             "simulated observable insert failure",
         ] {
             assert!(
