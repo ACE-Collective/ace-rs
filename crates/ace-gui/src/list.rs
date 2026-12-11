@@ -666,6 +666,8 @@ pub struct ListView {
     pub owners: Vec<OwnerOption>,
     /// Whether the viewer may take and assign alerts: `alert:write`.
     pub can_own: bool,
+    /// Choices for bulk Add Observable on the alert list, for a viewer with `alert:write`.
+    pub add_observable: Option<crate::add_observable::AddObservableForm>,
     pub warnings: Vec<String>,
     pub error: Option<String>,
     pub refresh_seconds: u32,
@@ -1123,6 +1125,12 @@ pub fn list_view(
             .map(owner_option)
             .collect(),
         can_own: owners.is_some(),
+        add_observable: owners.is_some().then(|| {
+            crate::add_observable::AddObservableForm::new(
+                "/alerts/observables".to_owned(),
+                &ace_service::DirectiveList::builtin(),
+            )
+        }),
         warnings,
         error,
         refresh_seconds: REFRESH_SECONDS,
@@ -1471,6 +1479,9 @@ pub(crate) async fn page(
         owners.as_deref(),
     );
     view.list.refused = refused;
+    if owners.is_some() {
+        view.add_observable = Some(crate::add_observable::AddObservableForm::for_bulk(&gui));
+    }
     remediation_column(&gui, actor, &page, &columns, &mut view.list).await;
     if query.commonalities {
         crate::commonalities::compare(&gui, actor, &page, &query, &mut view.list).await;

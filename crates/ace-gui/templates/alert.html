@@ -292,6 +292,35 @@
   {%- endif %}
   <section class="overview" id="analysis">
     <h2>Analysis Overview</h2>
+    {%- if let Some(form) = add_observable %}
+    <details class="add-observable">
+      <summary>Add Observable</summary>
+      <form method="post" action="{{ form.action }}">
+        <p>
+          <label for="add-observable-type">Type</label>
+          <select id="add-observable-type" name="type" required>
+            <option value="">Select type</option>
+            {%- for kind in form.types %}
+            <option value="{{ kind }}">{{ kind }}</option>
+            {%- endfor %}
+          </select>
+          <label for="add-observable-value">Value</label>
+          <input id="add-observable-value" type="text" name="value" required placeholder="Enter value">
+          <label for="add-observable-time">Time (UTC, optional)</label>
+          <input id="add-observable-time" type="datetime-local" step="1" name="time">
+        </p>
+        {%- if !form.directives.is_empty() %}
+        <fieldset>
+          <legend>Directives (optional)</legend>
+          {%- for directive in form.directives %}
+          <label class="choice"><input type="checkbox" name="directive" value="{{ directive.0 }}"> <code>{{ directive.0 }}</code> <span class="muted">{{ directive.1 }}</span></label>
+          {%- endfor %}
+        </fieldset>
+        {%- endif %}
+        <button type="submit">Add Observable</button>
+      </form>
+    </details>
+    {%- endif %}
     {% include "alert_tree.html" %}
     {%- if tree.prunable %}
     <form method="post" action="/preferences/alert-section" class="pin">

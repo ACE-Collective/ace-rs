@@ -1826,6 +1826,25 @@
           "detections"
         ],
         "properties": {
+          "added_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When an analyst manually added this observable; absent when `added_by` is absent."
+          },
+          "added_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorBody",
+                "description": "Who manually added this observable to an existing alert; absent for observables added at\nsubmission or by a module's result."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "detections": {
             "type": "array",
             "items": {

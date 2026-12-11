@@ -196,6 +196,8 @@ fn the_site_binary_draws_its_results_with_its_own_view() {
         relationships: Vec::new(),
         results: Vec::new(),
         failed: Some(Vec::new()),
+        added_by: None,
+        added_at: None,
         detections: Vec::new(),
     };
     let links = app.actions().links(Uuid::nil(), &ticket("example_ticket"));
@@ -279,6 +281,8 @@ fn the_site_binary_draws_its_alert_type_s_summary() {
                 relationships: Vec::new(),
                 results: Vec::new(),
                 failed: Some(Vec::new()),
+                added_by: None,
+                added_at: None,
                 detections: Vec::new(),
             })
             .into_iter()

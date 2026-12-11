@@ -1,0 +1,23 @@
+{#- What bulk Add Observable did when some ticked alerts were missing or frozen (issue #61). -#}
+{% extends "base.html" %}
+{% block title %}Add Observable · ACE{% endblock %}
+{% block content %}
+<section class="bulk-result">
+  <h1>Add Observable</h1>
+  <p>Added <b class="type">{{ kind }}</b> : <span class="value">{{ value }}</span> to {{ added.len() }} alert{% if added.len() != 1 %}s{% endif %}; {{ failed.len() }} {% if failed.len() == 1 %}was{% else %}were{% endif %} left alone.</p>
+  {%- if !added.is_empty() %}
+  <ul class="done">
+    {%- for id in added %}
+    <li><a href="/alerts/{{ id }}">{{ id }}</a></li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+  <h2>Left alone</h2>
+  <ul class="failed">
+    {%- for entry in failed %}
+    <li>{{ entry.alert }}: {{ entry.reason }}</li>
+    {%- endfor %}
+  </ul>
+  <p><a href="{{ next }}">Back</a></p>
+</section>
+{% endblock %}

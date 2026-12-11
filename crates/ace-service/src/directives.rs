@@ -206,6 +206,14 @@ impl Service {
                 "name at least one directive".to_owned(),
             ));
         }
+        self.checked_optional_directives(directives)
+    }
+
+    /// Zero or more directives, each once in the order asked, when every one is listed.
+    pub(crate) fn checked_optional_directives(
+        &self,
+        directives: &[String],
+    ) -> Result<Vec<String>, ServiceError> {
         let unknown: Vec<&str> = directives
             .iter()
             .map(String::as_str)

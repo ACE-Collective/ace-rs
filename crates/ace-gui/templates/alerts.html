@@ -137,6 +137,9 @@
   <div class="actions-bar">
     <form id="bulk" method="post" action="/alerts/disposition" class="bulk-form">
       <input type="hidden" name="next" value="{{ view.here }}">
+      {#- First submit button in tree order is disabled so pressing Enter in a bulk input never
+          implicitly submits Set Disposition, even without JavaScript (issue #61). -#}
+      <button type="submit" disabled hidden aria-hidden="true"></button>
       <span class="bulk-title" title="Shift+click a box, or drag over the boxes, to tick a range of alerts">Ticked alerts</span>
       <span class="bulk-group">
       <label for="bulk-disposition" title="Set the disposition of the ticked alerts">Disposition</label>
@@ -157,6 +160,31 @@
         <button type="submit" formaction="/alerts/comment">Add Comment</button>
         <span class="muted">Set Disposition adds it too.</span>
       </details>
+      {%- if let Some(obs_form) = view.add_observable %}
+      <details class="bulk-group bulk-observable">
+        <summary title="Add an observable to the ticked alerts and analyze them again">Add Observable</summary>
+        <label for="bulk-observable-type">Type</label>
+        <select id="bulk-observable-type" name="type">
+          <option value="">Select type</option>
+          {%- for kind in obs_form.types %}
+          <option value="{{ kind }}">{{ kind }}</option>
+          {%- endfor %}
+        </select>
+        <label for="bulk-observable-value">Value</label>
+        <input id="bulk-observable-value" type="text" name="value" placeholder="Enter value">
+        <label for="bulk-observable-time">Time (UTC, optional)</label>
+        <input id="bulk-observable-time" type="datetime-local" step="1" name="time">
+        {%- if !obs_form.directives.is_empty() %}
+        <fieldset>
+          <legend>Directives (optional)</legend>
+          {%- for directive in obs_form.directives %}
+          <label class="choice"><input type="checkbox" name="directive" value="{{ directive.0 }}"> <code>{{ directive.0 }}</code> <span class="muted">{{ directive.1 }}</span></label>
+          {%- endfor %}
+        </fieldset>
+        {%- endif %}
+        <button type="submit" formaction="{{ obs_form.action }}">Add Observable</button>
+      </details>
+      {%- endif %}
       {#- ace3's Request signature tuning on the manage page (PLAN.md 5.17): every signature on each alert -#}
       <label class="bulk-group" title="Queues every signature that fired on the alert for tuning, with your comment. Only a false-positive disposition queues them."><input type="checkbox" name="request_signature_tuning" value="1" autocomplete="off"> Request signature tuning</label>
       {%- if view.can_own %}

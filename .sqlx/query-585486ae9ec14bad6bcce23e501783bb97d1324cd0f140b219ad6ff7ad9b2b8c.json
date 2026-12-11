@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, type, value, time, tags, directives, exclude_modules,\n                redirection_type, redirection_value, display_type, display_value, ignored\n         FROM analysis.observables\n         WHERE root_id = $1 AND id > $2\n         ORDER BY id LIMIT $3",
+  "query": "SELECT id, type, value, time, tags, directives, exclude_modules,\n                  redirection_type, redirection_value, display_type, display_value, ignored,\n                  added_by AS \"added_by: Value\", created_at\n           FROM analysis.observables\n           WHERE root_id = $1 AND id > $2\n           ORDER BY id LIMIT $3",
   "describe": {
     "columns": [
       {
@@ -134,6 +134,28 @@
             "name": "ignored"
           }
         }
+      },
+      {
+        "ordinal": 12,
+        "name": "added_by: Value",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "added_by"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.observables",
+            "name": "created_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -155,8 +177,10 @@
       true,
       true,
       true,
+      false,
+      true,
       false
     ]
   },
-  "hash": "b0ab9c1f513aab683ea381189c01cbd198e676611a55073d7dfce0a86dec5345"
+  "hash": "585486ae9ec14bad6bcce23e501783bb97d1324cd0f140b219ad6ff7ad9b2b8c"
 }

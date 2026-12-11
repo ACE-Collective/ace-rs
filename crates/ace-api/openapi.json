@@ -1063,6 +1063,107 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Adds an observable to an existing alert and analyzes the alert again in correlation mode, under\n`alert:write` (issue #61). A new observable records the caller as its source; an observable\nalready in the alert merges any missing time and new directives without changing its original\nsource. An alert whose disposition only ACE sets is refused.",
+        "operationId": "add_observable",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The alert's id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddObservableRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The observable is on the alert, and the alert is analyzed again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservableAddedBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown type, value rejected by its type, unlisted directive, or a body that isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold alert:write, or a session's request came from another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such alert",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The alert's disposition is one only ACE sets, so it isn't analyzed again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/alerts/v1/alerts/{id}/observables/{observable}/directives": {
@@ -2018,6 +2119,77 @@
           },
           "403": {
             "description": "The actor doesn't hold alert:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/alerts/v1/observables": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Adds one observable to up to 500 alerts, ace3's `POST /api/v2/alerts/bulk-add-observable`\n(issue #61), under `alert:write`. An unknown type, rejected value, unlisted directive, or\nout-of-bounds alert list fails the request before any alert is changed; missing, non-alert, or\nfrozen alerts fail only themselves and appear in `failed`.",
+        "operationId": "bulk_add_observable",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkAddObservableRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Each alert updated or left alone with its reason",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkObservableAddedBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No alerts, too many alerts, unknown type, invalid value, unlisted directive, or a body that isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold alert:write, or a session's request came from another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is too large",
             "content": {
               "application/json": {
                 "schema": {
@@ -21690,6 +21862,39 @@
         },
         "additionalProperties": false
       },
+      "AddObservableRequest": {
+        "type": "object",
+        "required": [
+          "type",
+          "value"
+        ],
+        "properties": {
+          "directives": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Zero or more of `GET /api/alerts/v1/directives`' names."
+          },
+          "time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Optional timestamp for the observable, in UTC (RFC 3339)."
+          },
+          "type": {
+            "type": "string",
+            "description": "One of `GET /api/observables/v1/types`' names."
+          },
+          "value": {
+            "type": "string",
+            "description": "The observable's value, validated and normalized by its type's rule."
+          }
+        },
+        "additionalProperties": false
+      },
       "AlertBody": {
         "type": "object",
         "description": "An alert: a root that a detection made worth an analyst's time.",
@@ -22481,6 +22686,106 @@
             "format": "uuid"
           },
           "username": {
+            "type": "string"
+          }
+        }
+      },
+      "BulkAddObservableRequest": {
+        "type": "object",
+        "required": [
+          "alerts",
+          "type",
+          "value"
+        ],
+        "properties": {
+          "alerts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "1 to 500 alert ids.",
+            "maxItems": 500,
+            "minItems": 1
+          },
+          "directives": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Zero or more of `GET /api/alerts/v1/directives`' names."
+          },
+          "time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Optional timestamp for the observable, in UTC (RFC 3339)."
+          },
+          "type": {
+            "type": "string",
+            "description": "One of `GET /api/observables/v1/types`' names."
+          },
+          "value": {
+            "type": "string",
+            "description": "The observable's value, validated and normalized by its type's rule."
+          }
+        },
+        "additionalProperties": false
+      },
+      "BulkObservableAddedBody": {
+        "type": "object",
+        "description": "What adding an observable to several alerts did.",
+        "required": [
+          "added",
+          "failed"
+        ],
+        "properties": {
+          "added": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkObservableEntryBody"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkObservableFailureBody"
+            }
+          }
+        }
+      },
+      "BulkObservableEntryBody": {
+        "type": "object",
+        "description": "One alert that received the observable in a bulk request.",
+        "required": [
+          "alert",
+          "observable"
+        ],
+        "properties": {
+          "alert": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "observable": {
+            "$ref": "#/components/schemas/ObservableAddedBody"
+          }
+        }
+      },
+      "BulkObservableFailureBody": {
+        "type": "object",
+        "description": "One alert left alone in a bulk request, and why.",
+        "required": [
+          "alert",
+          "reason"
+        ],
+        "properties": {
+          "alert": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
             "type": "string"
           }
         }
@@ -27423,6 +27728,63 @@
         },
         "additionalProperties": false
       },
+      "ObservableAddedBody": {
+        "type": "object",
+        "description": "What adding an observable to an alert did.",
+        "required": [
+          "id",
+          "type",
+          "value",
+          "created",
+          "added_directives",
+          "directives",
+          "queued"
+        ],
+        "properties": {
+          "added_directives": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The directives the observable didn't have, in the order asked for."
+          },
+          "created": {
+            "type": "boolean",
+            "description": "True when the observable wasn't in the alert yet; false when it merged into the existing one."
+          },
+          "directives": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The observable's directives now."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The observable's id in the alert."
+          },
+          "queued": {
+            "type": "integer",
+            "description": "How many tasks the alert queued, anew or again.",
+            "minimum": 0
+          },
+          "time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string",
+            "description": "The stored value, after its type's normalization."
+          }
+        }
+      },
       "ObservableBody": {
         "type": "object",
         "description": "An observable of an alert and everything recorded about it.",
@@ -27439,6 +27801,25 @@
           "detections"
         ],
         "properties": {
+          "added_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When an analyst manually added this observable; absent when `added_by` is absent."
+          },
+          "added_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActorBody",
+                "description": "Who manually added this observable to an existing alert; absent for observables added at\nsubmission or by a module's result."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "detections": {
             "type": "array",
             "items": {

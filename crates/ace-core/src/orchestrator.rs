@@ -1637,7 +1637,7 @@ impl Orchestrator {
         root: Uuid,
         mode: &str,
     ) -> Result<Vec<TaskId>, OrchestratorError> {
-        self.switch_mode(tx, root, mode, false).await
+        self.switch_mode(tx, root, mode, false, &[]).await
     }
 
     /// `set_mode`, as a new pass of the root whether or not its mode changes, as ace3's
@@ -1649,7 +1649,20 @@ impl Orchestrator {
         root: Uuid,
         mode: &str,
     ) -> Result<Vec<TaskId>, OrchestratorError> {
-        self.switch_mode(tx, root, mode, true).await
+        self.switch_mode(tx, root, mode, true, &[]).await
+    }
+
+    /// `new_pass`, after running the observable modifier's `pre` rules over `added` in `mode`:
+    /// used when an analyst adds an observable to an existing alert so `pre` rules see it before
+    /// eligibility queues its tasks.
+    pub async fn new_pass_with_added(
+        &self,
+        tx: &mut Tx<'_>,
+        root: Uuid,
+        mode: &str,
+        added: &[ObservableId],
+    ) -> Result<Vec<TaskId>, OrchestratorError> {
+        self.switch_mode(tx, root, mode, true, added).await
     }
 
     async fn switch_mode(
@@ -1658,6 +1671,7 @@ impl Orchestrator {
         root: Uuid,
         mode: &str,
         pass: bool,
+        added: &[ObservableId],
     ) -> Result<Vec<TaskId>, OrchestratorError> {
         let locked = lock_root(tx, root).await?;
         let before = sqlx::query_scalar!(
@@ -1669,16 +1683,32 @@ impl Orchestrator {
         )
         .fetch_optional(tx.conn())
         .await?;
+        let pre = if !added.is_empty() {
+            hooks::pre(
+                tx,
+                &self.hooks,
+                &self.exclusions,
+                &self.modes,
+                root,
+                mode,
+                added,
+            )
+            .await?
+        } else {
+            hooks::Effects::default()
+        };
         hooks::mark_due(tx, &self.hooks, &self.modes, root, mode, locked.marked).await?;
         // a mode that runs file_type gives typed files ace3's result where an earlier mode didn't
         self.take_kept_types(tx, root, mode, Scope::All).await?;
         // ace3 analyzes the root again in its new mode: a new pass
-        if pass || before.as_deref() != Some(mode) {
-            self.queue_eligible_pass(tx, root, mode).await
+        let mut queued = if pass || before.as_deref() != Some(mode) {
+            self.queue_eligible_pass(tx, root, mode).await?
         } else {
             self.queue_eligible_locked(tx, root, mode, Scope::All, true)
-                .await
-        }
+                .await?
+        };
+        queued.extend(pre.requeued);
+        Ok(queued)
     }
 
     /// What follows a file's type step, however it ended (`queue::TaskEnded`): the file shows

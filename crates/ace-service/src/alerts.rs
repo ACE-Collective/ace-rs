@@ -396,6 +396,11 @@ pub struct AlertObservable {
     /// didn't look: the AI investigation API's database role holds nothing on the task queue
     /// (migration 0064), so its observables don't say.
     pub failed: Option<Vec<FailedModule>>,
+    /// Who manually added this observable to an existing alert (`Service::add_observable`), or None
+    /// when it came from the submission or a module's result.
+    pub added_by: Option<RecordedActor>,
+    /// When an analyst manually added this observable (`created_at` when `added_by` is set).
+    pub added_at: Option<DateTime<Utc>>,
     pub detections: Vec<AlertDetection>,
 }
 
@@ -1521,11 +1526,12 @@ pub(crate) async fn observables_in(
     failed: bool,
 ) -> Result<(Vec<AlertObservable>, bool), ServiceError> {
     let mut rows = sqlx::query!(
-        "SELECT id, type, value, time, tags, directives, exclude_modules,
-                redirection_type, redirection_value, display_type, display_value, ignored
-         FROM analysis.observables
-         WHERE root_id = $1 AND id > $2
-         ORDER BY id LIMIT $3",
+        r#"SELECT id, type, value, time, tags, directives, exclude_modules,
+                  redirection_type, redirection_value, display_type, display_value, ignored,
+                  added_by AS "added_by: Value", created_at
+           FROM analysis.observables
+           WHERE root_id = $1 AND id > $2
+           ORDER BY id LIMIT $3"#,
         id,
         after.unwrap_or(0),
         limit + 1,
@@ -1537,26 +1543,32 @@ pub(crate) async fn observables_in(
     let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
     let mut observables: Vec<AlertObservable> = rows
         .into_iter()
-        .map(|row| AlertObservable {
-            id: row.id,
-            kind: row.r#type,
-            value: row.value,
-            time: row.time,
-            tags: row.tags,
-            directives: row.directives,
-            exclude_modules: row.exclude_modules,
-            redirection: row.redirection_type.zip(row.redirection_value),
-            display_type: row.display_type,
-            display_value: row.display_value,
-            ignored: row.ignored,
-            files: Vec::new(),
-            file_type: None,
-            relationships: Vec::new(),
-            results: Vec::new(),
-            failed: failed.then(Vec::new),
-            detections: Vec::new(),
+        .map(|row| {
+            let added_by = RecordedActor::from_row(row.added_by)?;
+            let added_at = added_by.as_ref().map(|_| row.created_at);
+            Ok(AlertObservable {
+                id: row.id,
+                kind: row.r#type,
+                value: row.value,
+                time: row.time,
+                tags: row.tags,
+                directives: row.directives,
+                exclude_modules: row.exclude_modules,
+                redirection: row.redirection_type.zip(row.redirection_value),
+                display_type: row.display_type,
+                display_value: row.display_value,
+                ignored: row.ignored,
+                files: Vec::new(),
+                file_type: None,
+                relationships: Vec::new(),
+                results: Vec::new(),
+                failed: failed.then(Vec::new),
+                added_by,
+                added_at,
+                detections: Vec::new(),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, ServiceError>>()?;
     let at = |observable: i64| ids.binary_search(&observable).ok();
 
     for row in sqlx::query!(

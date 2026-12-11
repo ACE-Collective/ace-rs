@@ -700,6 +700,7 @@ const DISPOSITION: &str = "/api/alerts/v1/alerts/{id}/disposition";
 const DISPOSITIONS: &str = "/api/alerts/v1/dispositions";
 const DIRECTIVES: &str = "/api/alerts/v1/directives";
 const ADD_DIRECTIVES: &str = "/api/alerts/v1/alerts/{id}/observables/{observable}/directives";
+const BULK_OBSERVABLES: &str = "/api/alerts/v1/observables";
 const OWNER: &str = "/api/alerts/v1/owner";
 const COMMONALITIES: &str = "/api/alerts/v1/commonalities";
 const SUBMIT: &str = "/api/analysis/v1/submit";
@@ -1000,6 +1001,10 @@ fn good_body(route: &str) -> Send {
     match route {
         DISPOSITION => Send::Json(json!({"disposition": "FALSE_POSITIVE"})),
         ADD_DIRECTIVES => Send::Json(json!({"directives": ["crawl"]})),
+        OBSERVABLES => Send::Json(json!({"type": "ipv4", "value": "198.51.100.1"})),
+        BULK_OBSERVABLES => {
+            Send::Json(json!({"alerts": [Uuid::nil()], "type": "ipv4", "value": "198.51.100.1"}))
+        }
         OWNER => Send::Json(json!({"alerts": [Uuid::nil()], "owner": null})),
         COMMONALITIES => Send::Json(json!({"alerts": [Uuid::nil()]})),
         VERDICT => Send::Json(json!({"verdict": "fp"})),
@@ -1099,7 +1104,7 @@ async fn refuses_without_a_credential_or_a_permission(
         .map(|(method, route, _)| (method, route))
         .filter(|route| !public.contains(route))
         .collect();
-    assert_eq!(routes.len(), 266, "{routes:?}");
+    assert_eq!(routes.len(), 268, "{routes:?}");
     for (method, route) in routes {
         let method: Method = method.to_uppercase().parse().expect("a method");
         let path = fill(&route, id, file);
@@ -2794,6 +2799,256 @@ async fn directives(client: &mut Client<'_>, token: &str) {
             .await
             .expect("the observable");
     assert_eq!(kept, ["crawl", "extract_iocs", "extract_urls"]);
+}
+
+async fn add_observables(client: &mut Client<'_>, token: &str) {
+    let id = alert(
+        client.stack,
+        "add-observable-target",
+        &[(ObservableKind::Fqdn, "initial.example.com")],
+    )
+    .await;
+    let disp = alert(
+        client.stack,
+        "add-observable-dispositioned",
+        &[(ObservableKind::Fqdn, "disp.example.com")],
+    )
+    .await;
+    let frozen_id = alert(
+        client.stack,
+        "add-observable-frozen",
+        &[(ObservableKind::Fqdn, "frozen.example.com")],
+    )
+    .await;
+    let path = fill(OBSERVABLES, id, 0);
+    let obs_only = key(client.stack, &["alert:read", "observable:write"]).await;
+    let writer = key(client.stack, &["alert:read", "alert:write"]).await;
+
+    // alert:read + observable:write is not alert:write
+    let before = audit_count(client.stack).await;
+    let refused = client
+        .json(
+            Method::POST,
+            OBSERVABLES,
+            &path,
+            Some(&obs_only),
+            good_body_json(OBSERVABLES),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    assert_eq!(refused["error"], "this needs alert:write");
+    let bulk_refused = client
+        .json(
+            Method::POST,
+            BULK_OBSERVABLES,
+            BULK_OBSERVABLES,
+            Some(&obs_only),
+            good_body_json(BULK_OBSERVABLES),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    assert_eq!(bulk_refused["error"], "this needs alert:write");
+    assert_eq!(audit_count(client.stack).await, before);
+
+    // Single alert add: creates observable, sets time + directives, records added_by
+    let done = client
+        .json(
+            Method::POST,
+            OBSERVABLES,
+            &path,
+            Some(&writer),
+            Send::Json(json!({
+                "type": "ipv4",
+                "value": "198.51.100.88",
+                "time": "2026-06-01T10:00:00Z",
+                "directives": ["crawl", "crawl"]
+            })),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(done["type"], "ipv4");
+    assert_eq!(done["value"], "198.51.100.88");
+    assert_eq!(done["time"], "2026-06-01T10:00:00Z");
+    assert_eq!(done["created"], true);
+    assert_eq!(done["added_directives"], json!(["crawl"]));
+    assert_eq!(done["directives"], json!(["crawl"]));
+    let added_id = done["id"].as_i64().expect("id");
+
+    // GET /observables exposes added_by and added_at for the analyst-added observable
+    let page = client
+        .json(
+            Method::GET,
+            OBSERVABLES,
+            &path,
+            Some(token),
+            Send::Nothing,
+            StatusCode::OK,
+        )
+        .await;
+    let list = page["observables"].as_array().expect("observables");
+    let found = list
+        .iter()
+        .find(|o| o["id"] == added_id)
+        .expect("new observable");
+    assert_eq!(found["added_by"]["kind"], "api_key");
+    assert!(found["added_at"].is_string());
+
+    // Re-adding the same observable merges without creating a new row
+    let again = client
+        .json(
+            Method::POST,
+            OBSERVABLES,
+            &path,
+            Some(&writer),
+            Send::Json(json!({
+                "type": "ipv4",
+                "value": "198.51.100.88",
+                "directives": ["extract_urls"]
+            })),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(again["id"], added_id);
+    assert_eq!(again["created"], false);
+    assert_eq!(again["added_directives"], json!(["extract_urls"]));
+    assert_eq!(again["directives"], json!(["crawl", "extract_urls"]));
+
+    // 400s on single
+    for bad in [
+        json!({"type": "unknown_type", "value": "x"}),
+        json!({"type": "ipv4", "value": "not-an-ip"}),
+        json!({"type": "file", "value": "a".repeat(64)}),
+        json!({"type": "ipv4", "value": "198.51.100.1", "directives": ["nope"]}),
+        json!({"type": "ipv4", "value": "198.51.100.1", "extra": 1}),
+    ] {
+        client
+            .json(
+                Method::POST,
+                OBSERVABLES,
+                &path,
+                Some(&writer),
+                Send::Json(bad),
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+    }
+
+    // 404 on unknown alert
+    client
+        .json(
+            Method::POST,
+            OBSERVABLES,
+            &fill(OBSERVABLES, Uuid::nil(), 0),
+            Some(&writer),
+            good_body_json(OBSERVABLES),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+
+    // 409 on frozen alert
+    sqlx::query(
+        "UPDATE analysis.roots SET disposition = 'SIMULATED', dispositioned_at = now(),
+                dispositioned_by = '{\"kind\": \"internal\", \"id\": \"svs\"}'
+         WHERE id = $1",
+    )
+    .bind(frozen_id)
+    .execute(client.stack.test_db.db().pool())
+    .await
+    .expect("freezes");
+    let frozen = client
+        .json(
+            Method::POST,
+            OBSERVABLES,
+            &fill(OBSERVABLES, frozen_id, 0),
+            Some(&writer),
+            good_body_json(OBSERVABLES),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    assert!(frozen.to_string().contains("set only by ACE"), "{frozen}");
+
+    // 413 on single
+    client
+        .json(
+            Method::POST,
+            OBSERVABLES,
+            &path,
+            Some(&writer),
+            too_large(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
+
+    // Disposition one alert so we can verify bulk puts it back in correlation mode
+    client
+        .json(
+            Method::PUT,
+            DISPOSITION,
+            &fill(DISPOSITION, disp, 0),
+            Some(&writer),
+            Send::Json(json!({"disposition": "FALSE_POSITIVE"})),
+            StatusCode::OK,
+        )
+        .await;
+
+    // Bulk add across open, dispositioned, missing, and frozen alerts
+    let missing = Uuid::new_v4();
+    let bulk = client
+        .json(
+            Method::POST,
+            BULK_OBSERVABLES,
+            BULK_OBSERVABLES,
+            Some(&writer),
+            Send::Json(json!({
+                "alerts": [id, disp, missing, frozen_id],
+                "type": "fqdn",
+                "value": "bulk.example.com",
+                "directives": ["crawl"]
+            })),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(bulk["added"].as_array().expect("added").len(), 2);
+    assert_eq!(bulk["added"][0]["alert"], id.to_string());
+    assert_eq!(bulk["added"][1]["alert"], disp.to_string());
+    assert_eq!(bulk["failed"].as_array().expect("failed").len(), 2);
+    assert_eq!(bulk["failed"][0]["alert"], missing.to_string());
+    assert_eq!(bulk["failed"][1]["alert"], frozen_id.to_string());
+    let mode: String = sqlx::query_scalar("SELECT analysis_mode FROM analysis.roots WHERE id = $1")
+        .bind(disp)
+        .fetch_one(client.stack.test_db.db().pool())
+        .await
+        .expect("mode");
+    assert_eq!(mode, "correlation");
+
+    // 400s and 413 on bulk
+    for bad in [
+        json!({"alerts": [], "type": "fqdn", "value": "a.example"}),
+        json!({"alerts": [id], "type": "no_such_type", "value": "a.example"}),
+        json!({"alerts": [id], "type": "ipv4", "value": "bad"}),
+        json!({"alerts": [id], "type": "fqdn", "value": "a.example", "directives": ["nope"]}),
+    ] {
+        client
+            .json(
+                Method::POST,
+                BULK_OBSERVABLES,
+                BULK_OBSERVABLES,
+                Some(&writer),
+                Send::Json(bad),
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+    }
+    client
+        .json(
+            Method::POST,
+            BULK_OBSERVABLES,
+            BULK_OBSERVABLES,
+            Some(&writer),
+            too_large(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
 }
 
 async fn set_owner(stack: &Stack, alert: Uuid, user: Uuid) {
@@ -6092,6 +6347,7 @@ async fn every_documented_status_is_tested() {
     downloads(&mut client, &token, id, file, &bytes).await;
     dispositions(&mut client, &token).await;
     directives(&mut client, &token).await;
+    add_observables(&mut client, &token).await;
     owners(&mut client).await;
     commonalities(&mut client, &token).await;
     looks_up(&mut client, &token, id, &bytes).await;
@@ -20899,7 +21155,7 @@ async fn a_key_scoped_to_the_ai_api_reaches_nothing_else() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 262, "every other route was swept");
+    assert_eq!(checked, 264, "every other route was swept");
     assert_eq!(
         (audit_count(&stack).await, root_count(&stack).await),
         before,

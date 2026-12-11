@@ -309,6 +309,10 @@ pub struct ObservableNode {
     /// A file's role under that path, what its producer made it, such as `email.attachment`.
     pub role: Option<String>,
     pub time: Option<String>,
+    /// Who manually added this observable to an existing alert (`Service::add_observable`).
+    pub added_by: Option<String>,
+    /// When the analyst manually added it, in UTC.
+    pub added_at: Option<String>,
     pub tags: Vec<String>,
     pub detections: Vec<String>,
     pub comments: Vec<CommentView>,
@@ -801,6 +805,11 @@ fn observable_node(
         time: observable
             .time
             .map(|time| time.format("%Y-%m-%d %H:%M:%S %z").to_string()),
+        added_by: observable
+            .added_by
+            .as_ref()
+            .map(|actor| actor.name.clone().unwrap_or_else(|| actor.id.clone())),
+        added_at: observable.added_at.map(comment_time),
         tags: observable.tags.clone(),
         detections,
         comments,
@@ -1366,6 +1375,8 @@ pub struct AlertPage {
     pub comments: Vec<AlertCommentView>,
     /// Where Add Comment posts, for a viewer with `alert:write`; None draws no form.
     pub add_comment: Option<String>,
+    /// Add Observable form on the alert page, for a viewer with `alert:write` on a non-frozen alert.
+    pub add_observable: Option<crate::add_observable::AddObservableForm>,
     /// Status notice shown after invalidating a cached result from the alert tree.
     pub cache_notice: Option<String>,
 }
@@ -1713,6 +1724,7 @@ impl AlertPage {
             work_version: String::new(),
             comments: Vec::new(),
             add_comment: None,
+            add_observable: None,
             cache_notice: None,
         })
     }
@@ -1720,6 +1732,15 @@ impl AlertPage {
     /// Status notice shown after invalidating a cached result.
     pub fn with_cache_notice(mut self, notice: Option<String>) -> Self {
         self.cache_notice = notice;
+        self
+    }
+
+    /// The page with the Add Observable form, when the viewer may modify the alert.
+    pub fn with_add_observable(
+        mut self,
+        form: Option<crate::add_observable::AddObservableForm>,
+    ) -> Self {
+        self.add_observable = form;
         self
     }
 
@@ -1982,6 +2003,12 @@ pub(crate) async fn page(
     };
     // the forms that change the alert are for a viewer with `alert:write`, whom Assign has users for
     let writes = ownership.is_some();
+    let add_observable = (writes
+        && !gui
+            .service
+            .dispositions()
+            .is_frozen(tree.alert.summary.disposition.as_deref()))
+    .then(|| crate::add_observable::AddObservableForm::for_alert(&gui, id));
     let dispositions = if ownership.is_some() {
         gui.service.dispositions().selectable()
     } else {
@@ -2029,6 +2056,7 @@ pub(crate) async fn page(
                     writes,
                 )
                 .with_work(work)
+                .with_add_observable(add_observable)
                 .with_cache_notice(cache_notice),
         ),
         Err(error) => {

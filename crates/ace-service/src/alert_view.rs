@@ -242,7 +242,8 @@ impl Service {
                     let top = sqlx::query_scalar!(
                         "SELECT o.id FROM analysis.observables o
                          JOIN analysis.roots r ON r.id = o.root_id
-                         WHERE o.root_id = $1 AND o.created_at = r.created_at
+                         WHERE o.root_id = $1
+                           AND (o.created_at = r.created_at OR o.added_by IS NOT NULL)
                          ORDER BY o.id",
                         id,
                     )

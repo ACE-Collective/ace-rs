@@ -254,6 +254,40 @@ impl Gate {
         let mut conn = self.db.pool().acquire().await?;
         require(&mut conn, actor, permission, action).await
     }
+
+    /// Checks `permission` once and returns an [`Authorized`] proof whose `write` method runs
+    /// audited transactions for `actor` without repeating the permission query on every item of a
+    /// bulk operation.
+    pub(crate) async fn authorize<'a>(
+        &'a self,
+        actor: &'a Actor,
+        permission: &PermissionName,
+        action: &'static str,
+    ) -> Result<Authorized<'a>, ServiceError> {
+        self.require(actor, permission, action).await?;
+        Ok(Authorized { gate: self, actor })
+    }
+}
+
+/// Proof that `actor` passed [`Gate::authorize`], letting a bulk write run per-item audited
+/// transactions without re-querying `service.permissions` on each item.
+pub(crate) struct Authorized<'a> {
+    gate: &'a Gate,
+    actor: &'a Actor,
+}
+
+impl Authorized<'_> {
+    pub(crate) async fn write<'b, T, F>(
+        &'b self,
+        action: &'static str,
+        body: &'b F,
+    ) -> Result<T, ServiceError>
+    where
+        T: Send + 'b,
+        F: for<'t> Fn(&'t mut Tx<'b>) -> TxFuture<'t, Audited<T>, ServiceError> + Sync,
+    {
+        self.gate.run(self.actor, action, None, body).await
+    }
 }
 
 /// The gate's check: refuses `actor` without `permission` with `ServiceError::PermissionDenied`, and
