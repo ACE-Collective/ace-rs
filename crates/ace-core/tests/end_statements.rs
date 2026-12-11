@@ -2465,6 +2465,35 @@ async fn a_mismatched_locked_root_guard_is_rejected_without_writing() {
     .await
     .expect("reads");
     assert_eq!((state.as_str(), results, scans), ("running", 0, 0));
+
+    // 6. scans::cancel_for_task with a guard for root A leaves task B's queued scan untouched.
+    let mut tx = db.begin().await.expect("begins");
+    let mut locked_b = queue::lock_root(&mut tx, root_b).await.expect("locks b");
+    let scan_id = ace_core::scans::queue(
+        &mut locked_b,
+        task_b.id,
+        &ace_sdk::scanners::ScanRequest::new("test-scanner", Duration::from_secs(60)),
+    )
+    .await
+    .expect("queues scan for task b");
+    drop(locked_b);
+    tx.commit().await.expect("commits");
+
+    let mut tx = db.begin().await.expect("begins");
+    let mut locked_a = queue::lock_root(&mut tx, root_a).await.expect("locks a");
+    ace_core::scans::cancel_for_task(&mut locked_a, task_b.id)
+        .await
+        .expect("cancel_for_task runs without error");
+    drop(locked_a);
+    tx.commit().await.expect("commits");
+
+    let (scan_state, cancel_requested): (String, bool) =
+        sqlx::query_as("SELECT state::text, cancel_requested FROM queue.scans WHERE id = $1")
+            .bind(scan_id)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads scan");
+    assert_eq!((scan_state.as_str(), cancel_requested), ("queued", false));
 }
 
 /// Issue #58: ending a task under a plain `queue::lock_root` (which did not pre-check `scanning`)
