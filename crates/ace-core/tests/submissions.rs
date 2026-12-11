@@ -689,3 +689,667 @@ async fn a_submission_counts_the_observables_it_adds() {
     // a, b and c, and the file
     assert_eq!(counted, (Some(4), Some(0), 4));
 }
+
+/// Issue #152: `submit::create` batches observable, relationship, directive-source, file, and
+/// detection writes through the set-based SQL functions (`analysis.upsert_observables`,
+/// `analysis.add_relationships`, `analysis.record_directive_sources`, `analysis.add_files`) and a
+/// single batched `INSERT INTO analysis.detections`, skipping empty optional writes and never
+/// calling `analysis.add_result_additions`.
+#[tokio::test(flavor = "current_thread")]
+async fn a_multi_observable_and_file_submission_batches_sql_writes() {
+    use std::collections::BTreeMap;
+
+    use ace_results::{
+        Detection, NewObservable, ObservableKind, ObservableRef, Relationship, RelationshipKind,
+    };
+
+    let stack = stack().await;
+    let db = stack.test_db.db();
+
+    let read_tree_fn_calls = || async {
+        let mut conn = db.pool().acquire().await.expect("acquires");
+        sqlx::query("SELECT pg_stat_clear_snapshot()")
+            .execute(&mut *conn)
+            .await
+            .expect("clears snapshot");
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT funcname, calls FROM pg_stat_user_functions
+             WHERE schemaname = 'analysis'
+               AND funcname IN (
+                   'upsert_observables',
+                   'add_relationships',
+                   'record_directive_sources',
+                   'add_files',
+                   'add_result_additions'
+               )
+             ORDER BY funcname",
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .expect("reads pg_stat_user_functions");
+        let mut counts = BTreeMap::from([
+            ("add_files".to_owned(), 0),
+            ("add_relationships".to_owned(), 0),
+            ("add_result_additions".to_owned(), 0),
+            ("record_directive_sources".to_owned(), 0),
+            ("upsert_observables".to_owned(), 0),
+        ]);
+        for (name, calls) in rows {
+            counts.insert(name, calls);
+        }
+        counts
+    };
+
+    let count_detection_inserts = |logs: &str| {
+        logs.split("db.statement=\"")
+            .skip(1)
+            .filter_map(|part| part.split_once("\" rows_affected=").map(|(stmt, _)| stmt))
+            .filter(|stmt| stmt.contains("INSERT INTO analysis.detections"))
+            .count()
+    };
+
+    // 1. Rich submission: 8 submission observables, 4 origin observables (with relationships,
+    //    directives, and 5 detections), and 3 files (two with file_yara_meta). All 15 items have
+    //    distinct (kind, value) keys, so every batch SQL function runs once and detections insert
+    //    in one statement.
+    let sub_observables: Vec<Value> = (0..8)
+        .map(|i| {
+            json!({
+                "type": "fqdn",
+                "value": format!("sub-{i}.example.com"),
+                "tags": [format!("sub-tag-{i}")],
+                "directives": ["render"],
+                "exclude_modules": ["yara_scanner_v3_4"],
+            })
+        })
+        .collect();
+    let submission: Submission = serde_json::from_value(json!({
+        "description": "batched rich submission",
+        "analysis_mode": "analysis",
+        "observables": sub_observables,
+        "file_yara_meta": {
+            "attach.pdf": ["type=email.attachment", "source=mail"],
+            "note.txt": ["source=text"],
+        },
+    }))
+    .expect("a submission");
+
+    let mut origin_observables = Vec::new();
+    for i in 0..4 {
+        let mut obs = NewObservable::new(ObservableKind::Ipv4, format!("192.0.2.{}", i + 10));
+        obs.directives = vec!["crawl".to_owned(), "sandbox".to_owned()];
+        obs.relationships = vec![Relationship::new(
+            RelationshipKind::RelatedTo,
+            ObservableRef::new(ObservableKind::Fqdn, format!("sub-{i}.example.com")),
+        )];
+        obs.detections.push(Detection {
+            description: format!("det-{i}-a"),
+            details: (i == 0).then(|| json!({"score": 9})),
+            queue: (i == 0).then(|| "priority".to_owned()),
+            signature_uuid: (i == 0).then(|| "11111111-1111-1111-1111-111111111111".to_owned()),
+            signature_version: (i == 0).then(|| "v2".to_owned()),
+            signature_family: (i == 0).then(|| "hunt".to_owned()),
+        });
+        if i == 1 {
+            obs.detections.push(Detection {
+                description: "det-1-b".to_owned(),
+                details: None,
+                queue: None,
+                signature_uuid: None,
+                signature_version: None,
+                signature_family: None,
+            });
+        }
+        origin_observables.push(obs);
+    }
+    let origin = submit::Origin {
+        observables: origin_observables,
+        ..submit::Origin::default()
+    };
+
+    let mut spooled = Vec::new();
+    for (name, bytes) in [
+        ("attach.pdf", b"pdf-bytes".as_slice()),
+        ("note.txt", b"txt-bytes".as_slice()),
+        ("raw.bin", b"bin-bytes".as_slice()),
+    ] {
+        spooled.push(SubmittedFile {
+            path: AlertPath::new(name.to_owned()).expect("a path"),
+            spooled: stack
+                .bucket
+                .store()
+                .spool_bytes(bytes)
+                .await
+                .expect("spools"),
+        });
+    }
+
+    let root =
+        submit::prepare(&stack.orchestrator, &submission, &origin, &spooled).expect("prepares");
+    sqlx::query("SELECT pg_stat_reset()")
+        .execute(db.pool())
+        .await
+        .expect("resets stats");
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    sqlx::query("SET LOCAL track_functions = 'all'")
+        .execute(tx.conn())
+        .await
+        .expect("enables track_functions");
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(tx.conn())
+        .await
+        .expect("schedules stats flush");
+    submit::create(
+        &mut tx,
+        &stack.bucket,
+        &stack.orchestrator,
+        &root,
+        &submission,
+        &origin,
+        &spooled,
+        ace_core::tree::DirectivesFrom::hunt("batch hunt"),
+    )
+    .await
+    .expect("creates");
+    tx.commit().await.expect("commits");
+    let log_text = logs.text();
+    drop(logs);
+
+    let rich_calls = read_tree_fn_calls().await;
+    let expected_rich = BTreeMap::from([
+        ("add_files".to_owned(), 1),
+        ("add_relationships".to_owned(), 1),
+        ("add_result_additions".to_owned(), 0),
+        ("record_directive_sources".to_owned(), 1),
+        ("upsert_observables".to_owned(), 1),
+    ]);
+    assert_eq!(
+        rich_calls, expected_rich,
+        "15 distinct submission items must call each tree-write function once, not per item"
+    );
+    assert_eq!(
+        count_detection_inserts(&log_text),
+        1,
+        "5 detections across 4 observables must insert in one batched statement"
+    );
+
+    let counted: (Option<i64>, i64) = sqlx::query_as(
+        "SELECT observables_added,
+                (SELECT count(*) FROM analysis.observables o WHERE o.root_id = r.id)
+         FROM analysis.roots r WHERE id = $1",
+    )
+    .bind(root.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads counts");
+    assert_eq!(counted, (Some(15), 15));
+
+    let files: Vec<(String, Vec<String>, Option<String>)> = sqlx::query_as(
+        "SELECT path, yara_meta, role FROM analysis.files WHERE root_id = $1 ORDER BY path",
+    )
+    .bind(root.id)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads files");
+    assert_eq!(
+        files,
+        [
+            (
+                "attach.pdf".to_owned(),
+                vec!["type=email.attachment".to_owned(), "source=mail".to_owned()],
+                Some("email.attachment".to_owned()),
+            ),
+            ("note.txt".to_owned(), vec!["source=text".to_owned()], None),
+            ("raw.bin".to_owned(), vec![], None),
+        ]
+    );
+
+    #[derive(Debug, PartialEq, sqlx::FromRow)]
+    struct DetectionRow {
+        value: String,
+        description: String,
+        result_id: Option<i64>,
+        details: Option<Value>,
+        queue: Option<String>,
+        signature_uuid: Option<String>,
+        signature_version: Option<String>,
+        signature_family: Option<String>,
+    }
+    let detections: Vec<DetectionRow> = sqlx::query_as(
+        "SELECT o.value, d.description, d.result_id, d.details, d.queue,
+                d.signature_uuid, d.signature_version, d.signature_family
+         FROM analysis.detections d
+         JOIN analysis.observables o ON o.root_id = d.root_id AND o.id = d.observable_id
+         WHERE d.root_id = $1
+         ORDER BY d.id",
+    )
+    .bind(root.id)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads detections");
+    assert_eq!(
+        detections,
+        [
+            DetectionRow {
+                value: "192.0.2.10".to_owned(),
+                description: "det-0-a".to_owned(),
+                result_id: None,
+                details: Some(json!({"score": 9})),
+                queue: Some("priority".to_owned()),
+                signature_uuid: Some("11111111-1111-1111-1111-111111111111".to_owned()),
+                signature_version: Some("v2".to_owned()),
+                signature_family: Some("hunt".to_owned()),
+            },
+            DetectionRow {
+                value: "192.0.2.11".to_owned(),
+                description: "det-1-a".to_owned(),
+                result_id: None,
+                details: None,
+                queue: None,
+                signature_uuid: None,
+                signature_version: None,
+                signature_family: None,
+            },
+            DetectionRow {
+                value: "192.0.2.11".to_owned(),
+                description: "det-1-b".to_owned(),
+                result_id: None,
+                details: None,
+                queue: None,
+                signature_uuid: None,
+                signature_version: None,
+                signature_family: None,
+            },
+            DetectionRow {
+                value: "192.0.2.12".to_owned(),
+                description: "det-2-a".to_owned(),
+                result_id: None,
+                details: None,
+                queue: None,
+                signature_uuid: None,
+                signature_version: None,
+                signature_family: None,
+            },
+            DetectionRow {
+                value: "192.0.2.13".to_owned(),
+                description: "det-3-a".to_owned(),
+                result_id: None,
+                details: None,
+                queue: None,
+                signature_uuid: None,
+                signature_version: None,
+                signature_family: None,
+            },
+        ]
+    );
+
+    // 2. Plain submission with 5 observables and no relationships, directives, files, or
+    //    detections: only upsert_observables runs (once), optional functions and detection
+    //    inserts are skipped.
+    let plain_sub: Submission = serde_json::from_value(json!({
+        "description": "plain batched submission",
+        "analysis_mode": "analysis",
+        "observables": [
+            {"type": "fqdn", "value": "p1.example.com"},
+            {"type": "fqdn", "value": "p2.example.com"},
+            {"type": "fqdn", "value": "p3.example.com"},
+            {"type": "fqdn", "value": "p4.example.com"},
+            {"type": "fqdn", "value": "p5.example.com"},
+        ],
+    }))
+    .expect("a plain submission");
+    let plain_origin = submit::Origin::default();
+    let plain_root =
+        submit::prepare(&stack.orchestrator, &plain_sub, &plain_origin, &[]).expect("prepares");
+    sqlx::query("SELECT pg_stat_reset()")
+        .execute(db.pool())
+        .await
+        .expect("resets stats");
+    let logs = ace_testkit::LogCapture::this_thread();
+    let mut tx = db.begin().await.expect("begins");
+    sqlx::query("SET LOCAL track_functions = 'all'")
+        .execute(tx.conn())
+        .await
+        .expect("enables track_functions");
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(tx.conn())
+        .await
+        .expect("schedules stats flush");
+    submit::create(
+        &mut tx,
+        &stack.bucket,
+        &stack.orchestrator,
+        &plain_root,
+        &plain_sub,
+        &plain_origin,
+        &[],
+        ace_core::tree::DirectivesFrom::submission("api_key:1"),
+    )
+    .await
+    .expect("creates");
+    tx.commit().await.expect("commits");
+    let plain_log_text = logs.text();
+    drop(logs);
+
+    let plain_calls = read_tree_fn_calls().await;
+    let expected_plain = BTreeMap::from([
+        ("add_files".to_owned(), 0),
+        ("add_relationships".to_owned(), 0),
+        ("add_result_additions".to_owned(), 0),
+        ("record_directive_sources".to_owned(), 0),
+        ("upsert_observables".to_owned(), 1),
+    ]);
+    assert_eq!(
+        plain_calls, expected_plain,
+        "plain submission must call only upsert_observables once"
+    );
+    assert_eq!(
+        count_detection_inserts(&plain_log_text),
+        0,
+        "submission without detections must not insert into analysis.detections"
+    );
+}
+
+/// Issue #152: duplicate `(kind, value)` observables across `submission.observables` and
+/// `origin.observables` (and a file sha256 listed as an observable as well as submitted at two
+/// distinct paths) chunk cleanly without Postgres ON CONFLICT duplicate-key errors, merging tags,
+/// directives, relationships, detections, file rows, and exact `observables_added` counts.
+#[tokio::test]
+async fn a_submission_merges_duplicate_observables_and_duplicate_sha256_files() {
+    use ace_results::{
+        Detection, NewObservable, ObservableKind, ObservableRef, Relationship, RelationshipKind,
+    };
+
+    let stack = stack().await;
+    let db = stack.test_db.db();
+    let dup_bytes = b"duplicate payload";
+    let dup_sha = Sha256(sha2::Sha256::digest(dup_bytes).into()).to_hex();
+    let unique_bytes = b"unique payload";
+    let unique_sha = Sha256(sha2::Sha256::digest(unique_bytes).into()).to_hex();
+
+    let submission: Submission = serde_json::from_value(json!({
+        "description": "duplicates across submission, origin, and files",
+        "analysis_mode": "analysis",
+        "observables": [
+            {
+                "type": "fqdn",
+                "value": "shared.example.com",
+                "time": "2026-05-01T10:00:00Z",
+                "tags": ["from_sub"],
+                "directives": ["render", "crawl"],
+                "exclude_modules": ["yara_scanner_v3_4"],
+            },
+            {
+                "type": "fqdn",
+                "value": "sub-only.example.com",
+                "directives": ["sandbox"],
+            },
+            {
+                "type": "fqdn",
+                "value": "shared.example.com",
+                "tags": ["sub_again"],
+                "directives": ["render"],
+            },
+            {
+                "type": "file",
+                "value": dup_sha,
+                "tags": ["tagged_before_file"],
+            },
+        ],
+        "file_yara_meta": {
+            "first/copy.bin": ["type=email.attachment", "origin=mail"],
+            "second/copy.bin": ["origin=archive"],
+        },
+    }))
+    .expect("a submission");
+
+    let mut orig_shared_1 = NewObservable::new(ObservableKind::Fqdn, "shared.example.com");
+    orig_shared_1.tags = vec!["from_origin".to_owned()];
+    orig_shared_1.directives = vec!["crawl".to_owned(), "sandbox".to_owned()];
+    orig_shared_1.display_type = Some("domain".to_owned());
+    orig_shared_1.limit_modules = vec!["rdap_analyzer".to_owned()];
+    orig_shared_1.relationships = vec![Relationship::new(
+        RelationshipKind::RelatedTo,
+        ObservableRef::new(ObservableKind::Fqdn, "sub-only.example.com"),
+    )];
+    orig_shared_1.detections.push(Detection {
+        description: "det-1".to_owned(),
+        details: Some(json!({"pass": 1})),
+        queue: None,
+        signature_uuid: None,
+        signature_version: None,
+        signature_family: None,
+    });
+
+    let mut orig_shared_2 = NewObservable::new(ObservableKind::Fqdn, "shared.example.com");
+    orig_shared_2.relationships = vec![
+        Relationship::new(
+            RelationshipKind::RelatedTo,
+            ObservableRef::new(ObservableKind::Fqdn, "sub-only.example.com"),
+        ),
+        Relationship::new(
+            RelationshipKind::RelatedTo,
+            ObservableRef::new(ObservableKind::Fqdn, "origin-only.example.com"),
+        ),
+    ];
+    orig_shared_2.detections.push(Detection {
+        description: "det-2".to_owned(),
+        details: None,
+        queue: None,
+        signature_uuid: None,
+        signature_version: None,
+        signature_family: None,
+    });
+
+    let mut orig_only = NewObservable::new(ObservableKind::Fqdn, "origin-only.example.com");
+    orig_only.detections.push(Detection {
+        description: "det-3".to_owned(),
+        details: None,
+        queue: None,
+        signature_uuid: None,
+        signature_version: None,
+        signature_family: None,
+    });
+
+    let origin = submit::Origin {
+        observables: vec![orig_shared_1, orig_shared_2, orig_only],
+        ..submit::Origin::default()
+    };
+
+    let mut spooled = Vec::new();
+    for (name, bytes) in [
+        ("first/copy.bin", dup_bytes.as_slice()),
+        ("second/copy.bin", dup_bytes.as_slice()),
+        ("unique.txt", unique_bytes.as_slice()),
+    ] {
+        spooled.push(SubmittedFile {
+            path: AlertPath::new(name.to_owned()).expect("a path"),
+            spooled: stack
+                .bucket
+                .store()
+                .spool_bytes(bytes)
+                .await
+                .expect("spools"),
+        });
+    }
+
+    let root =
+        submit::prepare(&stack.orchestrator, &submission, &origin, &spooled).expect("prepares");
+    let mut tx = db.begin().await.expect("begins");
+    submit::create(
+        &mut tx,
+        &stack.bucket,
+        &stack.orchestrator,
+        &root,
+        &submission,
+        &origin,
+        &spooled,
+        ace_core::tree::DirectivesFrom::hunt("dup hunt"),
+    )
+    .await
+    .expect("creates");
+    tx.commit().await.expect("commits");
+
+    let counted: (Option<i64>, Option<i64>, i64) = sqlx::query_as(
+        "SELECT observables_added, results_added,
+                (SELECT count(*) FROM analysis.observables o WHERE o.root_id = r.id)
+         FROM analysis.roots r WHERE id = $1",
+    )
+    .bind(root.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads counts");
+    // shared.example.com, sub-only.example.com, origin-only.example.com, dup_sha, unique_sha
+    assert_eq!(counted, (Some(5), Some(0), 5));
+
+    #[derive(Debug, sqlx::FromRow)]
+    struct SharedRow {
+        id: i64,
+        tags: Vec<String>,
+        directives: Vec<String>,
+        exclude_modules: Vec<String>,
+        limit_modules: Vec<String>,
+        display_type: Option<String>,
+    }
+    let shared: SharedRow = sqlx::query_as(
+        "SELECT id, tags, directives, exclude_modules, limit_modules, display_type
+         FROM analysis.observables
+         WHERE root_id = $1 AND type = 'fqdn' AND value = 'shared.example.com'",
+    )
+    .bind(root.id)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads shared observable");
+    assert_eq!(shared.tags, ["from_sub", "sub_again", "from_origin"]);
+    assert_eq!(shared.directives, ["render", "crawl", "sandbox"]);
+    assert_eq!(shared.exclude_modules, ["yara_scanner_v3_4"]);
+    assert_eq!(shared.limit_modules, ["rdap_analyzer"]);
+    assert_eq!(shared.display_type.as_deref(), Some("domain"));
+
+    let sources: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT directive, source, added_by FROM analysis.directive_sources
+         WHERE root_id = $1 AND observable_id = $2
+         ORDER BY directive, source, added_by",
+    )
+    .bind(root.id)
+    .bind(shared.id)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads directive sources");
+    let src = |d: &str| (d.to_owned(), "hunt".to_owned(), "dup hunt".to_owned());
+    assert_eq!(sources, [src("crawl"), src("render"), src("sandbox")]);
+
+    let rels: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT kind, target_type, target_value FROM analysis.relationships
+         WHERE root_id = $1 AND observable_id = $2
+         ORDER BY target_value",
+    )
+    .bind(root.id)
+    .bind(shared.id)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads relationships");
+    assert_eq!(
+        rels,
+        [
+            (
+                "related_to".to_owned(),
+                "fqdn".to_owned(),
+                "origin-only.example.com".to_owned(),
+            ),
+            (
+                "related_to".to_owned(),
+                "fqdn".to_owned(),
+                "sub-only.example.com".to_owned(),
+            ),
+        ]
+    );
+
+    let detections: Vec<(String, String, Option<i64>, Option<Value>)> = sqlx::query_as(
+        "SELECT o.value, d.description, d.result_id, d.details
+         FROM analysis.detections d
+         JOIN analysis.observables o ON o.root_id = d.root_id AND o.id = d.observable_id
+         WHERE d.root_id = $1
+         ORDER BY d.id",
+    )
+    .bind(root.id)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads detections");
+    assert_eq!(
+        detections,
+        [
+            (
+                "shared.example.com".to_owned(),
+                "det-1".to_owned(),
+                None,
+                Some(json!({"pass": 1})),
+            ),
+            (
+                "shared.example.com".to_owned(),
+                "det-2".to_owned(),
+                None,
+                None
+            ),
+            (
+                "origin-only.example.com".to_owned(),
+                "det-3".to_owned(),
+                None,
+                None,
+            ),
+        ]
+    );
+
+    let dup_file_tags: Vec<String> = sqlx::query_scalar(
+        "SELECT tags FROM analysis.observables
+         WHERE root_id = $1 AND type = 'file' AND value = $2",
+    )
+    .bind(root.id)
+    .bind(&dup_sha)
+    .fetch_one(db.pool())
+    .await
+    .expect("reads file tags");
+    assert_eq!(dup_file_tags, ["tagged_before_file"]);
+
+    let files: Vec<(String, String, Vec<String>, Option<String>)> = sqlx::query_as(
+        "SELECT o.value, f.path, f.yara_meta, f.role
+         FROM analysis.files f
+         JOIN analysis.observables o ON o.root_id = f.root_id AND o.id = f.observable_id
+         WHERE f.root_id = $1
+         ORDER BY f.path",
+    )
+    .bind(root.id)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads files");
+    assert_eq!(
+        files,
+        [
+            (
+                dup_sha.clone(),
+                "first/copy.bin".to_owned(),
+                vec!["type=email.attachment".to_owned(), "origin=mail".to_owned(),],
+                Some("email.attachment".to_owned()),
+            ),
+            (
+                dup_sha,
+                "second/copy.bin".to_owned(),
+                vec!["origin=archive".to_owned()],
+                None,
+            ),
+            (unique_sha, "unique.txt".to_owned(), vec![], None),
+        ]
+    );
+
+    let holds: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM store.holds
+         WHERE pool = $1 AND holder_kind = 'root' AND holder_id = $2",
+    )
+    .bind(ALERT_FILES)
+    .bind(root.id.to_string())
+    .fetch_one(db.pool())
+    .await
+    .expect("counts holds");
+    assert_eq!(holds, 2, "duplicate-sha256 files share one bucket hold");
+}
