@@ -445,8 +445,13 @@ impl Service {
 
         let concurrency = (self.gate.db().pool().options().get_max_connections() as usize / 2)
             .clamp(1, MAX_BULK_CONCURRENCY);
-        type ItemFuture<'a> =
-            Pin<Box<dyn Future<Output = (usize, Uuid, Result<ObservableAdded, ServiceError>)> + Send + 'a>>;
+        type ItemFuture<'a> = Pin<
+            Box<
+                dyn Future<Output = (usize, Uuid, Result<ObservableAdded, ServiceError>)>
+                    + Send
+                    + 'a,
+            >,
+        >;
         let mut pending = candidates.into_iter();
         let mut in_flight: Vec<ItemFuture<'_>> = Vec::with_capacity(concurrency);
 

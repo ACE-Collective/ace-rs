@@ -55248,7 +55248,7 @@ mod add_observable_tests {
 
     #[tokio::test]
     async fn bulk_add_observable_checks_permission_once_prefilters_and_preserves_order_and_source_ip()
-    {
+     {
         let test_db = TestDb::new().await;
         let db = test_db.db();
         let actor = admin(db).await;
@@ -55325,7 +55325,9 @@ mod add_observable_tests {
         .expect("reads audit src_ips");
         assert_eq!(src_ips.len(), 6);
         assert!(
-            src_ips.iter().all(|ip| ip.as_deref() == Some("198.51.100.99")),
+            src_ips
+                .iter()
+                .all(|ip| ip.as_deref() == Some("198.51.100.99")),
             "expected src_ip on every audit row: {src_ips:?}"
         );
 
@@ -55539,10 +55541,7 @@ hooks:
             .await
             .expect("clears search.due");
 
-        let mut watch = svc
-            .watch_alert(&actor, root)
-            .await
-            .expect("watches alert");
+        let mut watch = svc.watch_alert(&actor, root).await.expect("watches alert");
         let notifications = db.notifications();
         let deadline = Instant::now() + Duration::from_secs(60);
         while notifications.subscribers(ace_service::RESULTS_CHANNEL) < 1 {
