@@ -221,6 +221,29 @@ class ProgressAndRoutingTests(unittest.TestCase):
         # Rebase does not answer a human comment
         self.assertEqual(len(prog["human_comments"]), 1)
 
+    def test_ship_verdict_resets_rounds_since_stop_for_post_rebase_reviews(self) -> None:
+        comments = factory.classify([
+            {"author": "bot", "at": "2026-12-10T01:00:00Z", "url": "", "body": f"r1\n\n{factory.marker('review', {'round': 1, 'head': '1'*40, 'verdict': 'rework'})}"},
+            {"author": "bot", "at": "2026-12-10T02:00:00Z", "url": "", "body": f"r2\n\n{factory.marker('review', {'round': 2, 'head': '2'*40, 'verdict': 'ship'})}"},
+            {"author": "bot", "at": "2026-12-10T03:00:00Z", "url": "", "body": f"reb1\n\n{factory.marker('rebase', {'ticket': '64'})}"},
+            {"author": "bot", "at": "2026-12-10T04:00:00Z", "url": "", "body": f"r3\n\n{factory.marker('review', {'round': 3, 'head': '3'*40, 'verdict': 'fix-first'})}"},
+            {"author": "bot", "at": "2026-12-10T05:00:00Z", "url": "", "body": f"reb2\n\n{factory.marker('rebase', {'ticket': '64'})}"},
+            {"author": "bot", "at": "2026-12-10T06:00:00Z", "url": "", "body": f"r4\n\n{factory.marker('review', {'round': 4, 'head': '4'*40, 'verdict': 'rework'})}"},
+        ])
+        prog = factory.pr_progress(comments, "4" * 40)
+        # Rounds 1 and 2 shipped; only post-ship rounds 3 and 4 count toward MAX_ROUNDS,
+        # while rebases_since_stop still tracks both rebases toward MAX_REBASES.
+        self.assertEqual(prog["rounds_since_stop"], 2)
+        self.assertEqual(prog["rebases_since_stop"], 2)
+
+        # Without a ship verdict, 4 unshipped rounds still hit MAX_ROUNDS.
+        unshipped = factory.classify([
+            {"author": "bot", "at": f"2026-12-10T0{i}:00:00Z", "url": "",
+             "body": f"r{i}\n\n{factory.marker('review', {'round': i, 'head': str(i)*40, 'verdict': 'fix-first'})}"}
+            for i in range(1, 5)
+        ])
+        self.assertEqual(factory.pr_progress(unshipped, "4" * 40)["rounds_since_stop"], 4)
+
     def test_unreviewed_draft_with_conflicts_routes_to_rebase(self) -> None:
         state = self.run_state(self.make_pr(), self.clean_base(conflicts=["src/lib.rs"], rebase=True))
         self.assertEqual(state["next"], "rebase")
@@ -526,6 +549,94 @@ class ConcurrencyAndOverlapTests(unittest.TestCase):
         self.assertEqual(res["slots_available"], 2)
         self.assertEqual(res["ready"][0]["overlaps_in_progress"], [{"ticket": "82", "crates": ["ace-gui"]}])
         self.assertEqual(res["ready"][1]["overlaps_in_progress"], [])
+
+    def test_extract_files_and_likely_migration_detect_hotspots(self) -> None:
+        text = "Fix alert.rs warning logs and crates/ace-core/src/lib.rs; keep mod.rs untouched"
+        self.assertEqual(factory.extract_files(text), {"alert.rs", "crates/ace-core/src/lib.rs"})
+        self.assertTrue(factory.likely_migration("Add a nullable depth column on queue.tasks"))
+        self.assertTrue(factory.likely_migration("Renumber migrations/0113_task_depth.sql"))
+        self.assertFalse(factory.likely_migration("Log alert UUID in alert.rs warning logs"))
+
+    def test_claim_refuses_same_file_and_dual_migration_overlap_with_open_prs_unless_forced(self) -> None:
+        ctx = self.make_ctx()
+        state = {"next": "implement", "why": "ready", "me": "alice", "labels": [factory.READY]}
+        open_prs = [{
+            "ticket": "106",
+            "pr_id": 108,
+            "draft": False,
+            "url": "https://github.com/ACE-Collective/ace-rs/pull/108",
+            "crates": ["ace-gui"],
+            "files": ["crates/ace-gui/src/alert.rs", "crates/ace-gui/tests/gui.rs"],
+            "likely_migration": False,
+        }]
+        with (
+            mock.patch.object(ctx, "state", return_value=state),
+            mock.patch.object(factory, "in_progress_tickets", return_value=[]),
+            mock.patch.object(factory, "open_factory_pr_targets", return_value=open_prs),
+            mock.patch.object(ctx, "read", return_value={"title": "Fix warning in alert.rs", "body": ""}),
+            mock.patch.object(factory, "set_labels") as set_labels,
+        ):
+            with self.assertRaises(factory.FactoryError) as err:
+                factory.claim(ctx, "105", max_concurrent=4)
+        self.assertIn("alert.rs", str(err.exception))
+        self.assertIn("106", str(err.exception))
+        set_labels.assert_not_called()
+
+        # --force overrides file conflict and reports it
+        with (
+            mock.patch.object(ctx, "state", return_value=state),
+            mock.patch.object(factory, "in_progress_tickets", return_value=[]),
+            mock.patch.object(factory, "open_factory_pr_targets", return_value=open_prs),
+            mock.patch.object(ctx, "read", return_value={"title": "Fix warning in alert.rs", "body": ""}),
+            mock.patch.object(factory, "set_labels") as set_labels,
+        ):
+            res = factory.claim(ctx, "105", max_concurrent=4, force=True)
+        self.assertEqual(res["claimed"], "105")
+        self.assertEqual(res["file_overlaps"], [{"ticket": "106", "files": ["alert.rs"]}])
+        set_labels.assert_called_once()
+
+        # Dual migration refusal against an open promoted PR with a migration
+        mig_prs = [{
+            "ticket": "40",
+            "pr_id": 138,
+            "draft": False,
+            "url": "https://github.com/ACE-Collective/ace-rs/pull/138",
+            "crates": ["ace-core"],
+            "files": ["crates/ace-core/migrations/0113_task_depth.sql"],
+            "likely_migration": True,
+        }]
+        with (
+            mock.patch.object(ctx, "state", return_value=state),
+            mock.patch.object(factory, "in_progress_tickets", return_value=[]),
+            mock.patch.object(factory, "open_factory_pr_targets", return_value=mig_prs),
+            mock.patch.object(ctx, "read", return_value={"title": "Add column to analysis.observables", "body": "Requires a new migration."}),
+            mock.patch.object(factory, "set_labels") as set_labels,
+        ):
+            with self.assertRaises(factory.FactoryError) as err:
+                factory.claim(ctx, "61", max_concurrent=4)
+        self.assertIn("migration", str(err.exception).lower())
+        self.assertIn("40", str(err.exception))
+        set_labels.assert_not_called()
+
+    def test_ready_builds_non_overlapping_recommended_batch(self) -> None:
+        ctx = self.make_ctx()
+        gh_ready = [
+            {"number": 40, "title": "Add depth column on queue.tasks", "body": "Needs a new migration in ace-core", "labels": [], "assignees": [], "url": "https://example/40"},
+            {"number": 61, "title": "Add added_by column on observables", "body": "Needs a new migration in ace-service", "labels": [], "assignees": [], "url": "https://example/61"},
+            {"number": 105, "title": "Fix alert.rs warning", "body": "In ace-gui alert.rs", "labels": [], "assignees": [], "url": "https://example/105"},
+            {"number": 106, "title": "Another alert.rs warning", "body": "In ace-gui alert.rs", "labels": [], "assignees": [], "url": "https://example/106"},
+            {"number": 94, "title": "Log RDAP error in ace-mod-rdap", "body": "", "labels": [], "assignees": [], "url": "https://example/94"},
+        ]
+        with (
+            mock.patch.object(factory, "gh", return_value=__import__("json").dumps(gh_ready)),
+            mock.patch.object(factory, "in_progress_tickets", return_value=[]),
+            mock.patch.object(factory, "open_factory_pr_targets", return_value=[]),
+            mock.patch.object(factory, "stale_prs", return_value={"needs_rebase": [], "requeued": []}),
+        ):
+            res = factory.ready(ctx, max_concurrent=4)
+        # Picks #40 (first migration), skips #61 (second migration), picks #105 (ace-gui),
+        # skips #106 (overlaps #105 on ace-gui/alert.rs), picks #94 (disjoint ace-mod-rdap).
+        self.assertEqual(res["recommended_batch"], ["40", "105", "94"])
 
     def test_verify_invokes_prepare_verify_with_worktree_and_dev_exec(self) -> None:
         ctx = self.make_ctx()

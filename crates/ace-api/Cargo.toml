@@ -7,10 +7,17 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Its tests are tests/api.rs, so the crate adds one test binary (PLAN.md 2.33).
+# Its tests are split into area modules under tests/main.rs, so the crate still adds one test
+# binary (`--test api`, PLAN.md 2.33).
+autotests = false
+
 [lib]
 test = false
 doctest = false
+
+[[test]]
+name = "api"
+path = "tests/main.rs"
 
 [dependencies]
 ace-core = { path = "../ace-core" }
@@ -41,6 +48,7 @@ zip = { version = "9.2.2", default-features = false, features = ["aes-crypto", "
 ace-core = { path = "../ace-core", features = ["testing"] }
 ace-sdk = { path = "../ace-sdk" }
 ace-store = { path = "../ace-store" }
+ace-testkit = { path = "../ace-testkit" }
 # The ruleset a detection's YARA rule is in, loaded and scanned as a pool does (PLAN.md 7.16).
 ace-yara = { path = "../ace-yara" }
 hex = "0.4.3"

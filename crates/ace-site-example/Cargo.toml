@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+autotests = false
+
+[[test]]
+name = "site"
+path = "tests/main.rs"
 
 # A site repository depends on these by git tag (PLAN.md 2.32); this one uses paths, and only
 # the crates' public items.

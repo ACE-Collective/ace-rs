@@ -7,10 +7,17 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Its tests are tests/service.rs, so the crate adds one test binary (PLAN.md 2.33).
+# Its tests are split into area modules under tests/main.rs, so the crate still adds one test
+# binary (`--test service`, PLAN.md 2.33).
+autotests = false
+
 [lib]
 test = false
 doctest = false
+
+[[test]]
+name = "service"
+path = "tests/main.rs"
 
 [features]
 # Exports what this crate's tests read below the service's permission checks, as ace-core's own

@@ -82,6 +82,21 @@ HOST_FD_MIN_FREE = 15000
 HOST_FD_RECOMMENDED_MAX = 262144
 CRATE_RE = re.compile(r"\b(ace(?:-[a-z0-9]+)+)\b")
 NON_CRATE_NAMES = frozenset({"ace-rs", "ace-review", "ace-ai"})
+FILE_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.(?:rs|sql|js|ts|py|ya?ml|toml|tf))\b"
+)
+FILE_NAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])([A-Za-z0-9][A-Za-z0-9_.-]*\.(?:rs|sql|js|ts|py|ya?ml|toml|tf))\b"
+)
+GENERIC_FILE_NAMES = frozenset({
+    "lib.rs", "mod.rs", "main.rs", "cargo.toml", "compose.yaml", "compose.yml",
+    "settings.toml", "models.toml", "config.toml",
+})
+MIGRATION_HINT_RE = re.compile(
+    r"(?i)(?:migrations/\d|_migrations\b|\bnew migration\b|\bmigration\s+\d{3,4}\b|"
+    r"\badd(?:s|ing)?\s+(?:a\s+)?(?:nullable\s+|new\s+)?(?:[a-z0-9_.]+\s+){0,2}(?:column|table|index|migration)\b|"
+    r"\b(?:CREATE|ALTER)\s+(?:TABLE|INDEX)\b|\bADD\s+COLUMN\b)"
+)
 MAX_ROUNDS = 4
 MAX_REBASES = 3
 ADO_API = "7.1"
@@ -714,7 +729,12 @@ def pr_progress(comments: list[dict], head: str) -> dict:
     rebases = [c for c in comments if c["role"] == "factory" and c["kind"] == "rebase"]
     stops = [c for c in comments if c["role"] == "factory" and c["kind"] == "stop"]
     last_stop_at = stops[-1]["at"] if stops else ""
-    recent_reviews = [r for r in reviews if r["at"] > last_stop_at]
+    last_ship_at = max(
+        [r["at"] for r in reviews if (r.get("data") or {}).get("verdict") == "ship"],
+        default="",
+    )
+    round_reset_at = max(last_stop_at, last_ship_at)
+    recent_reviews = [r for r in reviews if r["at"] > round_reset_at]
     recent_rebases = [r for r in rebases if r["at"] > last_stop_at]
     last_review = reviews[-1]["data"] if reviews else None
     last_reply_at = max([c["at"] for c in comments if c["role"] == "factory" and c["kind"] in ("reply", "review")], default="")
@@ -1399,6 +1419,48 @@ def extract_crates(text: str | None) -> set[str]:
     return found
 
 
+def extract_files(text: str | None) -> set[str]:
+    """Extract explicit file paths or specific source filenames mentioned in ticket text."""
+    if not text:
+        return set()
+    paths = {m.group(1).lower() for m in FILE_PATH_RE.finditer(text)}
+    covered_basenames = {os.path.basename(p) for p in paths}
+    found = set(paths)
+    for m in FILE_NAME_RE.finditer(text):
+        name = m.group(1).lower()
+        if name in GENERIC_FILE_NAMES or name in covered_basenames:
+            continue
+        found.add(name)
+    return found
+
+
+def likely_migration(text: str | None, files: set[str] | None = None) -> bool:
+    """Whether a ticket or PR touches or is likely to add a database migration."""
+    if files and any(MIGRATION.search(p) for p in files):
+        return True
+    return bool(text and MIGRATION_HINT_RE.search(text))
+
+
+def file_overlap_matches(ours: set[str], theirs: set[str]) -> list[str]:
+    """Match specific files between two tickets/PRs by exact path or non-generic basename."""
+    if not ours or not theirs:
+        return []
+    matched: set[str] = set()
+    for a in ours:
+        a_norm = a.lower()
+        a_base = os.path.basename(a_norm)
+        for b in theirs:
+            b_norm = b.lower()
+            b_base = os.path.basename(b_norm)
+            if a_norm == b_norm:
+                matched.add(a_norm)
+            elif "/" not in a_norm and a_norm not in GENERIC_FILE_NAMES and b_base == a_norm:
+                matched.add(a_norm)
+            elif "/" not in b_norm and b_norm not in GENERIC_FILE_NAMES and a_base == b_norm:
+                matched.add(b_norm)
+    return sorted(matched)
+
+
 def crate_overlaps(crates: set[str], active: list[dict], exclude_ref: str | None = None) -> list[dict]:
     if not crates:
         return []
@@ -1412,35 +1474,122 @@ def crate_overlaps(crates: set[str], active: list[dict], exclude_ref: str | None
     return overlaps
 
 
+def merge_peer_targets(active: list[dict], open_prs: list[dict], exclude_ref: str | None = None) -> list[dict]:
+    """Combine active in-progress tickets and open factory PRs by ticket ref for overlap checks."""
+    by_ticket: dict[str, dict] = {}
+    for item in [*active, *open_prs]:
+        ref = item.get("ticket")
+        if not ref or (exclude_ref and ref == exclude_ref):
+            continue
+        entry = by_ticket.setdefault(ref, {
+            "ticket": ref,
+            "crates": set(),
+            "files": set(),
+            "likely_migration": False,
+        })
+        entry["crates"].update(item.get("crates") or [])
+        entry["files"].update(item.get("files") or [])
+        entry["likely_migration"] = entry["likely_migration"] or bool(item.get("likely_migration"))
+    return [
+        {
+            "ticket": ref,
+            "crates": sorted(v["crates"]),
+            "files": sorted(v["files"]),
+            "likely_migration": v["likely_migration"],
+        }
+        for ref, v in by_ticket.items()
+    ]
+
+
+def conflict_details(crates: set[str], files: set[str], is_migration: bool, peers: list[dict],
+                     exclude_ref: str | None = None) -> dict:
+    crate_hits: list[dict] = []
+    file_hits: list[dict] = []
+    migration_hits: list[str] = []
+    for peer in peers:
+        ref = peer.get("ticket")
+        if not ref or (exclude_ref and ref == exclude_ref):
+            continue
+        shared_crates = sorted(crates & set(peer.get("crates") or []))
+        if shared_crates:
+            crate_hits.append({"ticket": ref, "crates": shared_crates})
+        shared_files = file_overlap_matches(files, set(peer.get("files") or []))
+        if shared_files:
+            file_hits.append({"ticket": ref, "files": shared_files})
+        if is_migration and peer.get("likely_migration"):
+            migration_hits.append(ref)
+    return {
+        "crate_overlaps": crate_hits,
+        "file_overlaps": file_hits,
+        "migration_overlaps": sorted(set(migration_hits)),
+    }
+
+
+def open_factory_pr_targets(ctx: Context) -> list[dict]:
+    """Open factory/* PRs (draft and promoted) with their real changed crates, files, and migration flag."""
+    targets: list[dict] = []
+    try:
+        prs = json.loads(gh(
+            ctx.main, "pr", "list", "--repo", ctx.slug, "--state", "open",
+            "--search", "head:factory/",
+            "--json", "number,title,isDraft,headRefName,url,files",
+            "--limit", "50",
+        ) or "[]")
+    except FactoryError:
+        return targets
+    for pr in prs:
+        branch = pr.get("headRefName", "")
+        ref = parse_factory_branch(branch)
+        if not ref:
+            continue
+        paths = [
+            f.get("path", "") if isinstance(f, dict) else str(f)
+            for f in (pr.get("files") or [])
+        ]
+        paths = [p for p in paths if p]
+        crates: set[str] = set()
+        for p in paths:
+            crates.update(extract_crates(p))
+        targets.append({
+            "ticket": ref,
+            "pr_id": pr.get("number"),
+            "draft": bool(pr.get("isDraft")),
+            "url": pr.get("url", ""),
+            "crates": sorted(crates),
+            "files": sorted(p.lower() for p in paths),
+            "likely_migration": likely_migration(None, set(paths)),
+        })
+    return targets
+
+
 def in_progress_tickets(ctx: Context) -> list[dict]:
     """Open tickets labeled factory:in-progress across GitHub and configured ADO projects, with touched crates."""
     issues = json.loads(gh(ctx.main, "issue", "list", "--repo", ctx.slug, "--label", IN_PROGRESS, "--state", "open",
                            "--json", "number,title,body,assignees,url", "--limit", "100") or "[]")
-    pr_crates: dict[str, set[str]] = {}
-    try:
-        prs = json.loads(gh(ctx.main, "pr", "list", "--repo", ctx.slug, "--state", "open", "--search", "head:factory/",
-                            "--json", "headRefName,files", "--limit", "50") or "[]")
-        for pr in prs:
-            m = re.match(r"^factory/(\d+)-", pr.get("headRefName", ""))
-            if not m:
-                continue
-            ref = m.group(1)
-            for f in pr.get("files") or []:
-                path = f.get("path", "") if isinstance(f, dict) else str(f)
-                pr_crates.setdefault(ref, set()).update(extract_crates(path))
-    except FactoryError:
-        pass
+    pr_by_ticket: dict[str, dict] = {}
+    for pr in open_factory_pr_targets(ctx):
+        ref = pr["ticket"]
+        entry = pr_by_ticket.setdefault(ref, {"crates": set(), "files": set(), "likely_migration": False})
+        entry["crates"].update(pr["crates"])
+        entry["files"].update(pr["files"])
+        entry["likely_migration"] = entry["likely_migration"] or pr["likely_migration"]
 
     active = []
     for i in issues:
         ref = str(i["number"])
-        crates = extract_crates(f"{i.get('title', '')}\n{i.get('body', '')}") | pr_crates.get(ref, set())
+        text = f"{i.get('title', '')}\n{i.get('body', '')}"
+        pr_info = pr_by_ticket.get(ref, {})
+        crates = extract_crates(text) | set(pr_info.get("crates") or ())
+        files = extract_files(text) | set(pr_info.get("files") or ())
+        is_mig = likely_migration(text, files) or bool(pr_info.get("likely_migration"))
         active.append({
             "ticket": ref,
             "title": i["title"],
             "url": i["url"],
             "assignees": [a["login"] for a in i.get("assignees") or []],
             "crates": sorted(crates),
+            "files": sorted(files),
+            "likely_migration": is_mig,
         })
 
     seen_projects: set[tuple[str, str]] = set()
@@ -1462,8 +1611,38 @@ def in_progress_tickets(ctx: Context) -> list[dict]:
                 "url": "",
                 "assignees": [],
                 "crates": sorted(extract_crates(title)),
+                "files": sorted(extract_files(title)),
+                "likely_migration": likely_migration(title),
             })
     return active
+
+
+def recommend_batch(tickets: list[dict], peers: list[dict], slots_available: int) -> list[str]:
+    """Pick up to slots_available ready tickets with no crate, file, or migration conflicts."""
+    if slots_available <= 0:
+        return []
+    picked: list[str] = []
+    running = list(peers)
+    for t in tickets:
+        if len(picked) >= slots_available:
+            break
+        hits = conflict_details(
+            set(t.get("crates") or []),
+            set(t.get("files") or []),
+            bool(t.get("likely_migration")),
+            running,
+            exclude_ref=t.get("ticket"),
+        )
+        if hits["crate_overlaps"] or hits["file_overlaps"] or hits["migration_overlaps"]:
+            continue
+        picked.append(t["ticket"])
+        running.append({
+            "ticket": t["ticket"],
+            "crates": t.get("crates") or [],
+            "files": t.get("files") or [],
+            "likely_migration": bool(t.get("likely_migration")),
+        })
+    return picked
 
 
 def claim(ctx: Context, ref: str, max_concurrent: int | None = None, force: bool = False) -> dict:
@@ -1473,6 +1652,7 @@ def claim(ctx: Context, ref: str, max_concurrent: int | None = None, force: bool
     cap = max_concurrent_runs(max_concurrent, repo_main=ctx.main)
     ticket_ref = parse_ticket(ref)["ref"]
     active = in_progress_tickets(ctx)
+    open_prs = open_factory_pr_targets(ctx)
     already_in_progress = IN_PROGRESS in (state.get("labels") or []) or any(a["ticket"] == ticket_ref for a in active)
     other_active = [a for a in active if a["ticket"] != ticket_ref]
     if not already_in_progress and not force and len(other_active) >= cap:
@@ -1483,9 +1663,30 @@ def claim(ctx: Context, ref: str, max_concurrent: int | None = None, force: bool
         )
     try:
         ticket_data = ctx.read(ref)
-        crates = extract_crates(f"{ticket_data.get('title', '')}\n{ticket_data.get('body', '')}")
+        text = f"{ticket_data.get('title', '')}\n{ticket_data.get('body', '')}"
+        crates = extract_crates(text)
+        files = extract_files(text)
+        is_mig = likely_migration(text, files)
     except FactoryError:
-        crates = set()
+        crates, files, is_mig = set(), set(), False
+    peers = merge_peer_targets(other_active, open_prs, exclude_ref=ticket_ref)
+    conflicts = conflict_details(crates, files, is_mig, peers, exclude_ref=ticket_ref)
+    if not already_in_progress and not force:
+        if conflicts["migration_overlaps"]:
+            names = ", ".join(f"#{t}" if t.isdigit() else t for t in conflicts["migration_overlaps"])
+            raise FactoryError(
+                f"cannot claim {ref}: migration conflict risk with active/open PR(s) {names}; "
+                f"finish and merge them first or pass --force"
+            )
+        if conflicts["file_overlaps"]:
+            desc = "; ".join(
+                f"#{h['ticket'] if h['ticket'].isdigit() else h['ticket']} ({', '.join(h['files'])})"
+                for h in conflicts["file_overlaps"]
+            )
+            raise FactoryError(
+                f"cannot claim {ref}: file conflict risk with active/open PR(s): {desc}; "
+                f"wait for them to merge or pass --force"
+            )
     overlaps = crate_overlaps(crates, other_active)
     set_labels(ctx, ref, add={IN_PROGRESS}, remove={READY, NEEDS_INFO}, assign=True)
     return {
@@ -1495,6 +1696,9 @@ def claim(ctx: Context, ref: str, max_concurrent: int | None = None, force: bool
         "active_count": len(other_active) + 1,
         "max_concurrent": cap,
         "overlap_warnings": overlaps,
+        "open_pr_overlaps": conflicts["crate_overlaps"],
+        "file_overlaps": conflicts["file_overlaps"],
+        "migration_overlaps": conflicts["migration_overlaps"],
     }
 
 
@@ -1629,18 +1833,30 @@ def stale_prs(ctx: Context, requeue: bool = False) -> dict:
 def ready(ctx: Context, max_concurrent: int | None = None) -> dict:
     cap = max_concurrent_runs(max_concurrent, repo_main=ctx.main)
     active = in_progress_tickets(ctx)
+    open_prs = open_factory_pr_targets(ctx)
+    peers = merge_peer_targets(active, open_prs)
     issues = json.loads(gh(ctx.main, "issue", "list", "--repo", ctx.slug, "--label", READY, "--state", "open",
                            "--json", "number,title,body,labels,assignees,url", "--limit", "100"))
     tickets = []
     for i in issues:
-        crates = extract_crates(f"{i.get('title', '')}\n{i.get('body', '')}")
+        ref = str(i["number"])
+        text = f"{i.get('title', '')}\n{i.get('body', '')}"
+        crates = extract_crates(text)
+        files = extract_files(text)
+        is_mig = likely_migration(text, files)
+        conflicts = conflict_details(crates, files, is_mig, peers, exclude_ref=ref)
         tickets.append({
-            "ticket": str(i["number"]),
+            "ticket": ref,
             "title": i["title"],
             "url": i["url"],
             "assignees": [a["login"] for a in i["assignees"]],
             "crates": sorted(crates),
-            "overlaps_in_progress": crate_overlaps(crates, active),
+            "files": sorted(files),
+            "likely_migration": is_mig,
+            "overlaps_in_progress": crate_overlaps(crates, active, exclude_ref=ref),
+            "overlaps_open_prs": conflicts["crate_overlaps"],
+            "file_overlaps": conflicts["file_overlaps"],
+            "migration_overlaps": conflicts["migration_overlaps"],
         })
     seen_projects: set[tuple[str, str]] = set()
     for repo in ctx.repos.values():
@@ -1654,23 +1870,35 @@ def ready(ctx: Context, max_concurrent: int | None = None) -> dict:
         wiql = (f"SELECT [System.Id], [System.Title] FROM workitems WHERE [System.TeamProject] = '{ado['project']}' "
                 f"AND [System.Tags] CONTAINS '{READY}' AND [System.State] NOT IN ({', '.join(repr(s) for s in ADO_CLOSED_STATES)})")
         for item in az("boards", "query", *ado_args(repo), "--project", ado["project"], "--wiql", wiql) or []:
+            ref = f"ado:{item['id']}"
             title = item.get("fields", {}).get("System.Title", "")
             crates = extract_crates(title)
+            files = extract_files(title)
+            is_mig = likely_migration(title, files)
+            conflicts = conflict_details(crates, files, is_mig, peers, exclude_ref=ref)
             tickets.append({
-                "ticket": f"ado:{item['id']}",
+                "ticket": ref,
                 "title": title,
                 "url": "",
                 "assignees": [],
                 "crates": sorted(crates),
-                "overlaps_in_progress": crate_overlaps(crates, active),
+                "files": sorted(files),
+                "likely_migration": is_mig,
+                "overlaps_in_progress": crate_overlaps(crates, active, exclude_ref=ref),
+                "overlaps_open_prs": conflicts["crate_overlaps"],
+                "file_overlaps": conflicts["file_overlaps"],
+                "migration_overlaps": conflicts["migration_overlaps"],
             })
+    slots_available = max(0, cap - len(active))
     return {
         "needs_rebase": stale_prs(ctx, requeue=False)["needs_rebase"],
         "ready": tickets,
+        "recommended_batch": recommend_batch(tickets, peers, slots_available),
         "in_progress": active,
+        "open_prs": open_prs,
         "active_count": len(active),
         "max_concurrent": cap,
-        "slots_available": max(0, cap - len(active)),
+        "slots_available": slots_available,
     }
 
 

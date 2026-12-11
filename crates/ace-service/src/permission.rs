@@ -340,7 +340,7 @@ pub struct CatalogEntry {
 }
 
 /// Every permission this workspace checks, as ace3's `PERMISSION_CATALOG` is for ace3. It holds only
-/// what ace-rs enforces, so a router that brings a permission adds it here, and `tests/service.rs` fails
+/// what ace-rs enforces, so a router that brings a permission adds it here, and `tests/auth_and_users.rs` fails
 /// when a `PermissionName::known` in this crate isn't listed. ace3 keeps a copy in a table for its
 /// management page; the GUI here is in the same binary, so it reads this. A grant whose pattern covers
 /// nothing here is logged as a likely typo, as ace3 warns, and a key's own scope must cover something.

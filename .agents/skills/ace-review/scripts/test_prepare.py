@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -140,25 +141,35 @@ class RebaseDeltaTests(unittest.TestCase):
         self.assertNotIn("src/b.rs", res["delta_diff"])
         self.assertEqual([c[2] for c in res["delta_changed"]], ["src/a.rs"])
 
-    def test_delta_falls_back_to_full_on_conflicting_rebase(self) -> None:
+    def test_delta_preserved_per_file_on_conflicting_rebase(self) -> None:
+        write(self.repo, "src/c.rs", "fn c() {}\n")
+        write(self.repo, "src/d.rs", "fn d() {}\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-m", "add c and d")
         base1 = git(self.repo, "rev-parse", "HEAD")
+
         git(self.repo, "checkout", "-b", "feat")
         write(self.repo, "src/a.rs", "fn a() { 1 }\n\n\n\nfn z() {}\n")
+        write(self.repo, "src/c.rs", "fn c() { 1 }\n")
+        write(self.repo, "src/d.rs", "fn d() { 1 }\n")
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-m", "round 1")
         tree1 = git(self.repo, "rev-parse", "HEAD^{tree}")
 
-        # Main edits the exact same line -> real conflict
+        # Main edits the exact same line in src/a.rs -> real conflict, plus unrelated src/b.rs
         git(self.repo, "checkout", "main")
         write(self.repo, "src/a.rs", "fn a() { 99 }\n\n\n\nfn z() {}\n")
+        write(self.repo, "src/b.rs", "fn b() { 99 }\n")
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-m", "main conflict")
         base2 = git(self.repo, "rev-parse", "HEAD")
 
+        # Rebased branch resolves src/a.rs, edits src/d.rs for fallout, leaves src/c.rs untouched
         git(self.repo, "checkout", "feat")
-        # Simulate resolved rebased commit
         git(self.repo, "reset", "--hard", base2)
         write(self.repo, "src/a.rs", "fn a() { 100 }\n\n\n\nfn z() {}\n")
+        write(self.repo, "src/c.rs", "fn c() { 1 }\n")
+        write(self.repo, "src/d.rs", "fn d() { 2 }\n")
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-m", "rebased resolved")
         tree2 = git(self.repo, "rev-parse", "HEAD^{tree}")
@@ -168,9 +179,54 @@ class RebaseDeltaTests(unittest.TestCase):
             {"merge_base": base1, "tree": tree1},
             merge_base=base2,
             tree=tree2,
-            changed_paths={"src/a.rs"},
+            changed_paths={"src/a.rs", "src/c.rs", "src/d.rs"},
             force_full=False,
         )
+        self.assertTrue(res["delta"])
+        self.assertTrue(res["rebased"])
+        self.assertFalse(res["unchanged"])
+        self.assertEqual(res["rebased_conflicts"], ["src/a.rs"])
+        self.assertEqual(res["rebased_overlap"], ["src/a.rs"])
+        self.assertEqual(sorted(c[2] for c in res["delta_changed"]), ["src/a.rs", "src/d.rs"])
+        self.assertIn("fn a() { 100 }", res["delta_diff"])
+        self.assertIn("fn d() { 2 }", res["delta_diff"])
+        self.assertNotIn("<<<<<<<", res["delta_diff"])
+        # Untouched PR file src/c.rs and main-only src/b.rs stay out of the delta
+        self.assertNotIn("src/c.rs", res["delta_diff"])
+        self.assertNotIn("src/b.rs", res["delta_diff"])
+
+    def test_delta_falls_back_to_full_when_merge_tree_errors(self) -> None:
+        base1 = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-b", "feat")
+        write(self.repo, "src/a.rs", "fn a() { 1 }\n\n\n\nfn z() {}\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-m", "round 1")
+        tree1 = git(self.repo, "rev-parse", "HEAD^{tree}")
+
+        git(self.repo, "checkout", "main")
+        write(self.repo, "src/b.rs", "fn b() { 99 }\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-m", "main move")
+        base2 = git(self.repo, "rev-parse", "HEAD")
+
+        git(self.repo, "checkout", "feat")
+        git(self.repo, "rebase", "main")
+        tree2 = git(self.repo, "rev-parse", "HEAD^{tree}")
+
+        fake = subprocess.CompletedProcess(["git"], returncode=128, stdout="", stderr="fatal")
+        with unittest.mock.patch.object(prepare.subprocess, "run", side_effect=[
+            subprocess.CompletedProcess(["git"], 0, "", ""),  # cat-file tree
+            subprocess.CompletedProcess(["git"], 0, "", ""),  # cat-file base
+            fake,                                             # merge-tree error
+        ]):
+            res = prepare.compute_delta(
+                self.repo,
+                {"merge_base": base1, "tree": tree1},
+                merge_base=base2,
+                tree=tree2,
+                changed_paths={"src/a.rs"},
+                force_full=False,
+            )
         self.assertFalse(res["delta"])
         self.assertIn("conflict", (res["delta_reason"] or "").lower())
 

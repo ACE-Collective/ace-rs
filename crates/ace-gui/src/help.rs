@@ -47,7 +47,7 @@
 //! [`GuideHtml`], the second value askama doesn't escape (`ViewHtml` is the first), which only this
 //! module makes, from the repository's own guides.
 //!
-//! Adding a guide is a Markdown file and an entry in [`GUIDE_SETS`]; `tests/gui.rs` checks that every
+//! Adding a guide is a Markdown file and an entry in [`GUIDE_SETS`]; `tests/help.rs` checks that every
 //! link, section and image a guide names is there, and that no image is left unused.
 
 use std::fmt;

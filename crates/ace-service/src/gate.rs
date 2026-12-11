@@ -34,7 +34,7 @@
 //! Six writes are a person's own and ask for no permission, because a user with no grants still has
 //! to be able to do them: `login`, `logout`, `change_own_password`, `update_own_profile`,
 //! `set_preference` and `reset_preference`, through `Gate::write_own`. Each still has its audit row, and
-//! `tests/service.rs` fails if a seventh function calls it. A user's reads of their own account go through `Gate::read_own`, which checks nothing.
+//! `tests/auth_and_users.rs` fails if a seventh function calls it. A user's reads of their own account go through `Gate::read_own`, which checks nothing.
 
 use ace_core::db::{Db, Isolation, Tx, TxFuture};
 use sqlx::PgConnection;
@@ -89,7 +89,7 @@ impl Gate {
     /// Runs `body` in a transaction once `actor` holds `permission`, and records what it changed in
     /// that transaction. A refusal is `ServiceError::PermissionDenied`, before `body` has looked at
     /// anything, and leaves no audit row. `action` is the name of the service function calling this,
-    /// which `tests/service.rs` checks, so a new write has to bring its audit test.
+    /// which `tests/audit.rs` checks, so a new write has to bring its audit test.
     pub(crate) async fn write<'a, T, F>(
         &'a self,
         actor: &'a Actor,

@@ -73,7 +73,7 @@ const QUERY_CANCELED: &str = "57014";
 
 /// A pattern that starts with text: the index's range is the text's start, and the whole value is
 /// checked. `$1` is the start's LIKE, `$2` the whole value's, `$3` the type or `''` for any, `$4` one
-/// more than the bound. A plain statement, not a checked macro, so `tests/service.rs` explains this
+/// more than the bound. A plain statement, not a checked macro, so `tests/observable_pattern_tests.rs` explains this
 /// exact text; its plan is the test's, `a_pattern_lookup_reads_its_index`.
 pub const START_LOOKUP: &str = r#"SELECT DISTINCT o.type, o.value FROM analysis.observables o
 WHERE left(o.value, 255) COLLATE "C" LIKE $1

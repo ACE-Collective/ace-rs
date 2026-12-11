@@ -57,7 +57,7 @@
 //! marked `|safe`, the template sets `escape = "none"`, or its type is marked `HtmlSafe`: two are, a
 //! view's `ViewHtml` (`analysis`) and a guide's `GuideHtml` (`help`), each made in one place. Every
 //! template here ends in `.html`, none uses `|safe` or sets its escaper, and there's no `askama.toml`
-//! to change the escapers, which `tests/gui.rs` checks by reading
+//! to change the escapers, which `tests/auth.rs` checks by reading
 //! them. A value is text, and askama's escaper writes `&`, `<`, `>`, `"` and `'` as entities, so it's safe
 //! inside an element or a quoted attribute. It isn't safe as a URL in `href`, or as code in a `data-*`
 //! expression, so a template puts neither text from an alert nor any other outside value there.

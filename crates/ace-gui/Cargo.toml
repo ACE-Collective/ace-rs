@@ -6,11 +6,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+# The integration tests live in area modules under tests/, declared in tests/main.rs as one binary
+# (`--test gui`, PLAN.md 2.33).
+autotests = false
 
-# Its tests are tests/gui.rs, so the crate adds one test binary (PLAN.md 2.33). The doctests are the
-# templates' compile-fail check (`templates`' docs).
+# Its tests are tests/main.rs, so the crate adds one test binary (PLAN.md 2.33). The doctests are
+# the templates' compile-fail check (`templates`' docs).
 [lib]
 test = false
+
+[[test]]
+name = "gui"
+path = "tests/main.rs"
 
 [dependencies]
 ace-results = { path = "../ace-results" }

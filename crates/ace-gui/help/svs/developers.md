@@ -263,7 +263,7 @@ call, and by the hook's own `add_event` in `attribution.rs`.
 Each detection is graded TP or FP. Only explicit overrides are stored; everything else is derived when
 read. The rule exists twice: as `effective_verdict` in `crates/ace-service/src/detection_verdicts.rs` and
 as the SQL functions `analysis.detection_verdict` and `analysis.detection_verdict_source`. The test
-`sql_agrees_with_rust` in `crates/ace-service/tests/service.rs` holds the two together:
+`sql_agrees_with_rust` in `crates/ace-service/tests/verdicts.rs` holds the two together:
 
 ```text
 effective(detection) =
@@ -852,7 +852,7 @@ These guides are served at [/help](/help), readable by any signed-in user.
   opens in a new tab. An image links to its full-size file. Raw HTML is shown as text, never as markup.
 - The routes are GET only: `/help` is the index, `/help/{set}/` redirects to the set's first guide,
   `/help/{set}/{guide}` is a guide, and `/help/{set}/images/{file}` is an image.
-- Tests in `crates/ace-gui/tests/gui.rs` check that every registered guide renders, that every link,
+- Tests in `crates/ace-gui/tests/help.rs` check that every registered guide renders, that every link,
   anchor and image resolves, and that `images/` holds nothing no guide uses.
 
 To update a guide:
@@ -893,7 +893,7 @@ built from the overlay's `svs.log_search_url`.
 | Coverage refreshed, a row's change, a snapshot | `svs_coverage.rs` | `attack_release`, `rows`, `changed`, `retired`, `duration_ms`, `worklist_rows`, `worklist_changed`, `actor`; `technique`, `platform`, `from_state`, `to_state`; `snapshot_date` |
 | Worklist changes | `svs_worklist.rs` | `signature_uuid`, `technique`, `from_status`, `to_status`, `resolution`, `actor` |
 
-The `logging` test modules in `crates/ace-service/tests/service.rs`
+The `logging` test modules under `crates/ace-service/tests/`
 (`svs_attribution_tests::association::review::logging` for the records about a run, and
 `svs_results_tests::coverage::logging` for coverage and the worklist) drive each event and assert that
 its record carries its fields. The table is a contract: if you add an SVS record about a
@@ -912,9 +912,9 @@ Tests live in each crate:
 | Where | What it covers |
 |---|---|
 | The `#[cfg(test)]` modules of `crates/ace-core/src/svs/` | The model: markers, hosts, windows, results, test state, coverage, the worklist, the diff, attribution and the marker rule. |
-| `crates/ace-service/tests/service.rs` | The service against a real database. The modules `svs_catalog_tests`, `svs_runs_tests`, `svs_results_tests` (with `coverage` inside it), `svs_attribution_tests` (with `association` and `review` inside it), and the logging contract's `logging` modules inside `review` and `coverage`; the samples', validations', test hosts' and alert status tests are top-level tests of the same file. |
-| `crates/ace-api/tests/api.rs` | The API: each route's statuses and payloads, in `every_documented_status_is_tested`, and the OpenAPI document. |
-| `crates/ace-gui/tests/gui.rs` | The pages: the permission gates, the forms and what each page shows, and the guides. |
+| `crates/ace-service/tests/` (`--test service`) | The service against a real database (declared in `tests/main.rs`). The modules `svs_catalog_tests`, `svs_runs_tests`, `svs_results_tests` (with `coverage` inside it), `svs_attribution_tests` (with `association` and `review` inside it), and the logging contract's `logging` modules inside `review` and `coverage`; the samples', validations', test hosts' and alert status tests live in `svs_samples.rs`, `svs_validations.rs`, and `svs_hosts.rs`. |
+| `crates/ace-api/tests/` (`--test api`) | The API (declared in `tests/main.rs`): each route's statuses and payloads, driven by `every_documented_status_is_tested` in `openapi.rs`, and the OpenAPI document. |
+| `crates/ace-gui/tests/` (`--test gui`) | The pages: the permission gates, the forms and what each page shows, and the guides (split by area, declared in `tests/main.rs`). |
 | `crates/ace-app/src/svs/tests.rs`, `scheduler/tests.rs` | The `ace svs` commands and the scheduled tasks. |
 | `crates/ace-sdk/src/overlay.rs` | The overlay's `svs:` section: defaults, bounds and refused keys. |
 | The tests of `crates/ace-yara` | The replay child, the built-in namespaces and reading rules from source. |
@@ -965,11 +965,11 @@ Each recipe lists the files to touch, in the order that keeps the tests passing.
    the list, the count, the batches and the feeds all call it.
 4. Put its values into the JSON document in `run_filter` in `crates/ace-service/src/svs_run_reads.rs`.
 5. Refresh `.sqlx/` (`cargo sqlx migrate run`, then `cargo sqlx prepare --workspace`).
-6. Add cases to `svs_results_tests` in `crates/ace-service/tests/service.rs`, for the filter and its
+6. Add cases to `crates/ace-service/tests/svs_results_tests/mod.rs`, for the filter and its
    inverse, and a case to the API's `svs_run_reads`.
 
 The GUI's filter form is drawn from the screen's `FilterSpec` list, so check the Runs tab shows the new
-field and add it to the page's test in `crates/ace-gui/tests/gui.rs`.
+field and add it to the page's test in `crates/ace-gui/tests/svs.rs`.
 
 ### Add a field to the runs API
 
@@ -984,7 +984,7 @@ field and add it to the page's test in `crates/ace-gui/tests/gui.rs`.
 3. Add its column to `HEADER` and its cell to `cells()` of `ExportRow for RunRowBody`, in the same
    position in both.
 4. Regenerate `openapi.json` with `ACE_RS_WRITE_OPENAPI=1`.
-5. Add API cases to `svs_run_reads` in `crates/ace-api/tests/api.rs`, and show the field in
+5. Add API cases to `svs_run_reads` in `crates/ace-api/tests/svs_runs.rs`, and show the field in
    `templates/svs/runs.html` or `run.html` (through `RunLine` or the run's view struct in
    `crates/ace-gui/src/svs.rs`) if a page shows it. Renaming or removing a field is a breaking change
    for scripts that read the API.
@@ -1006,19 +1006,19 @@ field and add it to the page's test in `crates/ace-gui/tests/gui.rs`.
 
 1. Build the service first: a module `crates/ace-service/src/svs_<resource>.rs` with a keyset list and
    its count as functions of `Service`, each through `gate.read` with its permission. Add tests in
-   `crates/ace-service/tests/service.rs`.
+   `crates/ace-service/tests/` (declared in `tests/main.rs`).
 2. Register its filter screen in `crates/ace-service/src/filters.rs`: a `FilterScreen` variant, its
    name, its permission and its `FilterSpec` list. Put the filter SQL in one `svs.<resource>_matches`
    function in a migration.
 3. Add the API: `crates/ace-api/src/svs_<resource>.rs` with the list, its export and the response types,
    mounted in `crates/ace-api/src/lib.rs` under `/api/svs/v1/`. Regenerate `openapi.json` and add its
-   statuses to `crates/ace-api/tests/api.rs`.
+   statuses to `crates/ace-api/tests/` (declared in `tests/main.rs`).
 4. Add the page: a handler in `crates/ace-gui/src/svs_coverage.rs` or a new module, which starts with
    `enter`, folds the filter form with `folded` and passes `tabs("<name>", admin)` to its view; a
    template in `crates/ace-gui/templates/svs/`; and its GET route in `crates/ace-gui/src/lib.rs`.
 5. Add the tab's link to `templates/svs/tabs.html`, with its default view, and its name to the `Tabs`
    documentation.
-6. Add a test in `crates/ace-gui/tests/gui.rs` for the permission gate and what the page shows.
+6. Add a test in `crates/ace-gui/tests/svs.rs` for the permission gate and what the page shows.
 
 ### Add a config setting
 

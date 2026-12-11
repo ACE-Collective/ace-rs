@@ -31,7 +31,7 @@ diff: for each new branch, error, refusal, timeout or fallback, find the test th
 in the changed tests or with `git grep` across the crate's tests.
 - New production code with no test at all is a blocker.
 - A test for the code may live in another crate (a service call tested in `ace-service`'s
-  `tests/service.rs`, a page in `ace-gui`'s `tests/gui.rs`). Find it before reporting a line untested.
+  `tests/` area modules, a page in `ace-gui`'s `tests/` area modules). Find it before reporting a line untested.
 - A line that is trivially safe (a log line inside a tested branch, a `Display` impl) is not worth a
   finding.
 

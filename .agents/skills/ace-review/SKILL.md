@@ -51,11 +51,14 @@ listed in `existing_artifacts`) instead of discarding them. Read these fields fi
 
 - `unchanged`: nothing changed since the last round. Say so and stop, unless the user wants the review
   anyway (`--full`).
-- `delta`: this is a **fix round** over `delta.patch`, what changed since the last round. A clean
-  rebase preserves `delta: true` (`rebased: true`, with any base-overlapping files in
-  `rebased_overlap`) by replaying the previous round's tree onto the new merge-base; a conflicting
-  rebase falls back to a full review. Otherwise `delta_reason` says why it is a full review. Pass
-  `--full` only when the user asks to review the whole change again.
+- `delta`: this is a **fix round** over `delta.patch`, what changed since the last round. A rebase
+  preserves `delta: true` (`rebased: true`, with any base-overlapping files in `rebased_overlap`
+  and any conflicted files in `rebased_conflicts`) by replaying the previous round's tree onto the
+  new merge-base with `git merge-tree`: cleanly merged untouched files drop out of `delta.patch`,
+  post-rebase fallout edits are diffed against the 3-way merged tree, and conflicted files are
+  diffed cleanly against the new `merge_base` without conflict markers. Only an unreadable prior
+  tree/base, a `merge-tree` error, or `--full` falls back to a full review (`delta_reason` says
+  why). Pass `--full` only when the user asks to review the whole change again.
 - `checks_reused`: `true` when `prepare.py --verify`, a prior passing review round, or `--resume`
   already verified checks for this exact `(tree, merge_base, scope)` and `prepare.py` populated
   `$B/checks.txt`.

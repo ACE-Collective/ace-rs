@@ -20,9 +20,11 @@ host from the ace-rs checkout, where `gh`, `az`, and `docker` are logged in.
 - **`labels`**: run `$F labels` to create any missing `factory:*` labels in `ACE-Collective/ace-rs`.
 - **`ready`**: run `$F ready` and list any promoted PRs in `needs_rebase` (which have Git conflicts
   or migration collisions against `main` and should be rebased before claiming new tickets), then
-  the open tickets labeled `factory:ready`, along with `active_count`/`max_concurrent` slots and
-  each ticket's `overlaps_in_progress` crates. Ask which to run unless told to take the first one,
-  preferring `needs_rebase` PRs first and then tickets that do not overlap active crates.
+  the open tickets labeled `factory:ready`, along with `active_count`/`max_concurrent` slots,
+  `recommended_batch` (non-overlapping picks with at most one migration ticket), and each ticket's
+  `overlaps_in_progress`, `overlaps_open_prs`, `file_overlaps`, and `migration_overlaps`. Ask which
+  to run unless told to take the first one, preferring `needs_rebase` PRs first and then tickets in
+  `recommended_batch`.
 - **`stale`**: run `$F stale` (or `$F stale --requeue` to add `factory:ready` back onto each
   conflicting ticket) and report open promoted `factory/*` PRs whose base moved with Git conflicts
   or migration collisions.
@@ -108,11 +110,15 @@ current harness's native subagent model selector without crossing providers:
   `checks.sh` acquire a bounded `flock` on `/workspace/target/.ace-build.lock` inside `dev`. Let
   the lock serialize concurrent runs at full build parallelism: do not poll `ps` or `sysctl`, and
   do not manually set `CARGO_BUILD_JOBS=1` or edit `checks.sh` to throttle builds.
-- **Cap concurrent runs.** `$F claim` caps active `factory:in-progress` tickets at `slots + 2` by
-  default (3 with 1 build slot, 4 with 2 build slots from `tools/dev-build-slot --describe`;
-  override with `ACE_RS_FACTORY_MAX_CONCURRENT`, `--max-concurrent`, or `--force`), and reports any
-  `overlap_warnings` for shared crates with active runs. Prefer non-overlapping tickets to avoid
-  merge-conflict cascades.
+- **Cap concurrent runs and avoid conflict cascades.** `$F claim` caps active `factory:in-progress`
+  tickets at `slots + 2` by default (3 with 1 build slot, 4 with 2 build slots from
+  `tools/dev-build-slot --describe`; override with `ACE_RS_FACTORY_MAX_CONCURRENT`,
+  `--max-concurrent`, or `--force`). It checks overlaps against both active tickets and all open
+  unmerged `factory/*` PRs, warns on shared crates, and refuses without `--force` when a ticket
+  shares an explicit file path/filename or would run a second migration alongside an active ticket
+  or open PR. When a single review files multiple follow-up issues touching the same file (for
+  example several warning-log or shutdown fixes in one handler), run them sequentially or combine
+  them before claiming so they do not trigger serial rebases at merge time.
 - **Never commit live overrides in a site workspace.** A site workspace PR must pin a tagged ace-rs
   commit (`make pinned`), never `.cargo/config.toml` from `make live`. When an `ace-rs` change
   produces a *Site operators* section (`pr-description` skill) and `.site-workspaces` lists site
@@ -124,9 +130,10 @@ current harness's native subagent model selector without crossing providers:
   primary deliverable depends on an unmerged ace-rs PR, stop the site part with `needs-human` once
   the ace-rs PR ships.
 - **Stop early when stuck.** If a ticket is ambiguous, stop with `factory:needs-info` and ask one
-  concrete question on the ticket. If a review hits 4 rounds without shipping, hits 3 rebases
-  without settling, hits pending rule changes, or needs an architectural decision, stop with
-  `factory:needs-human`.
+  concrete question on the ticket. If a review hits 4 rounds without shipping (counted since the
+  last stop or prior `ship` verdict, so post-rebase verification rounds get a fresh budget while
+  the 3-rebase cap still bounds rebase churn), hits 3 rebases without settling, hits pending rule
+  changes, or needs an architectural decision, stop with `factory:needs-human`.
 - **Keep worktrees alive until promote or stop.** Keep the ticket's worktree(s) across normal
   `implement` -> `review` -> `rework` -> `rebase` handoffs so `$F worktree TICKET` reuses them
   without recreating the checkout on every phase. Remove the ticket's worktree(s) with
