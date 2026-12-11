@@ -55508,6 +55508,122 @@ hooks:
         );
     }
 
+    #[tokio::test]
+    async fn add_observable_updates_count_queues_search_notifies_watchers_and_logs_info() {
+        let test_db = TestDb::new().await;
+        let db = test_db.db();
+        let actor = admin(db).await;
+        let svc = obs_service(db).with_feed_settle(chrono::TimeDelta::zero());
+        let (root, _) = seeded_alert(db, &obs_orchestrator()).await;
+
+        let observables_added = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT observables_added FROM analysis.roots WHERE id = $1",
+            )
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observables_added")
+        };
+        let search_version = || async {
+            sqlx::query_scalar::<_, i64>("SELECT version FROM search.due WHERE root_id = $1")
+                .bind(root)
+                .fetch_optional(db.pool())
+                .await
+                .expect("reads search.due")
+        };
+
+        let before_count = observables_added().await;
+        sqlx::query("DELETE FROM search.due")
+            .execute(db.pool())
+            .await
+            .expect("clears search.due");
+
+        let mut watch = svc
+            .watch_alert(&actor, root)
+            .await
+            .expect("watches alert");
+        let notifications = db.notifications();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while notifications.subscribers(ace_service::RESULTS_CHANNEL) < 1 {
+            // hang guard: the listener subscribes when watch_alert starts; this only stops a
+            // missing subscription from hanging the test
+            assert!(Instant::now() < deadline, "the listener didn't subscribe");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let captured = ace_testkit::LogCapture::this_thread();
+        let added = svc
+            .add_observable(
+                &actor,
+                root,
+                &AddObservable {
+                    kind: "ipv4".to_owned(),
+                    value: "198.51.100.66".to_owned(),
+                    time: None,
+                    directives: Vec::new(),
+                },
+            )
+            .await
+            .expect("adds observable");
+        assert!(added.created);
+
+        // 1. Search re-indexing was requested while tasks are queued (completed.is_none()).
+        assert_eq!(search_version().await, Some(1));
+        // 2. analysis.roots.observables_added incremented on insert.
+        assert_eq!(observables_added().await, before_count + 1);
+        // 3. Open watch_alert woke from pg_notify('ace_rs_results', "{root}/observable").
+        // hang guard: pg_notify wakes the watch immediately; this only bounds a missing notice
+        tokio::time::timeout(Duration::from_secs(60), watch.changed())
+            .await
+            .expect("watch_alert wakes on add_observable");
+        // 4. Structured INFO log includes root, observable, observable_type, created, queued, actor.
+        let logs = captured.text();
+        let info_line = logs
+            .lines()
+            .find(|line| line.contains("an analyst added an observable to an alert"))
+            .unwrap_or_else(|| panic!("missing INFO log in:\n{logs}"));
+        for expected in [
+            " INFO ",
+            &format!("root={root}"),
+            &format!("observable={}", added.id),
+            "observable_type=ipv4",
+            "created=true",
+            "queued=1",
+            &format!("actor={actor}"),
+        ] {
+            assert!(
+                info_line.contains(expected),
+                "missing {expected:?} in INFO log: {info_line}"
+            );
+        }
+
+        // Merging into an existing observable does not increment observables_added again.
+        captured.clear();
+        let merged = svc
+            .add_observable(
+                &actor,
+                root,
+                &AddObservable {
+                    kind: "ipv4".to_owned(),
+                    value: "198.51.100.66".to_owned(),
+                    time: None,
+                    directives: vec!["crawl".to_owned()],
+                },
+            )
+            .await
+            .expect("merges observable");
+        assert!(!merged.created);
+        assert_eq!(observables_added().await, before_count + 1);
+        assert_eq!(search_version().await, Some(1));
+        let merge_logs = captured.text();
+        let merge_line = merge_logs
+            .lines()
+            .find(|line| line.contains("an analyst added an observable to an alert"))
+            .unwrap_or_else(|| panic!("missing merge INFO log in:\n{merge_logs}"));
+        assert!(merge_line.contains("created=false"), "{merge_line}");
+    }
+
     pub(super) async fn add_observable_records_its_row(db: &Db) -> String {
         let actor = admin(db).await;
         let (root, _) = seeded_alert(db, &orchestrator()).await;
