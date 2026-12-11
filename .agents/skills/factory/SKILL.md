@@ -1,7 +1,7 @@
 ---
 name: factory
 description: "Autonomous ticket-to-PR pipeline for ace-rs and its sibling site workspaces: take a ticket labeled factory:ready, implement it in a worktree, open a draft PR, run /ace-review until it ships or stops, and mark the PR ready for review. Never merges. Use when asked to run the factory on a ticket, poll ready tickets, run a factory retro, or check factory setup (doctor)."
-argument-hint: "<ticket> | ready | doctor | models | labels | retro"
+argument-hint: "<ticket> | ready | stale | doctor | models | labels | retro"
 ---
 
 # /factory
@@ -18,9 +18,14 @@ host from the ace-rs checkout, where `gh`, `az`, and `docker` are logged in.
 - **`doctor`**: run `$F doctor`, print its findings, and stop.
 - **`models`**: run `$F models`, print the resolved model tiers and per-task assignments, and stop.
 - **`labels`**: run `$F labels` to create any missing `factory:*` labels in `ACE-Collective/ace-rs`.
-- **`ready`**: run `$F ready` and list the open tickets labeled `factory:ready`, along with
-  `active_count`/`max_concurrent` slots and each ticket's `overlaps_in_progress` crates. Ask which
-  to run unless told to take the first one, preferring tickets that do not overlap active crates.
+- **`ready`**: run `$F ready` and list any promoted PRs in `needs_rebase` (which have Git conflicts
+  or migration collisions against `main` and should be rebased before claiming new tickets), then
+  the open tickets labeled `factory:ready`, along with `active_count`/`max_concurrent` slots and
+  each ticket's `overlaps_in_progress` crates. Ask which to run unless told to take the first one,
+  preferring `needs_rebase` PRs first and then tickets that do not overlap active crates.
+- **`stale`**: run `$F stale` (or `$F stale --requeue` to add `factory:ready` back onto each
+  conflicting ticket) and report open promoted `factory/*` PRs whose base moved with Git conflicts
+  or migration collisions.
 - **`retro`**: read `$S/tasks/retro.md` and follow it.
 - **`<ticket>`** (`N` for an `ACE-Collective/ace-rs` GitHub issue, `ado:N` for an Azure DevOps work
   item in a configured site workspace): drive that ticket until it reaches `promote` (then promote to

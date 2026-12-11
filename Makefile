@@ -84,6 +84,7 @@ stack: $(if $(PREBUILT),prebuilt)
 check: target-cap
 	$(DEV) cargo fmt --all --check
 	$(DEV) cargo clippy --workspace --all-targets --locked -- -D warnings
+	$(DEV) tools/check-migrations
 	$(DEV) tools/sqlx-check
 	$(DEV) cargo run --locked --quiet -p ace-layering
 	$(DEV) cargo run --locked --quiet -p ace-wall-clock

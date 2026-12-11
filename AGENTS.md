@@ -203,10 +203,14 @@ docker compose exec -T -e CI=true dev cargo nextest run --locked -p ace-core --t
   above it. A poll's deadline passes: an assertion in a poll (a `loop`, a `while` whose condition
   isn't a `let`, or a `while let` whose body sleeps) whose clock started before the loop and isn't
   reset in it.
-- **No CI for now.** The test workflows were removed until ace-rs is more stable (only
-  `.github/workflows/tag.yml` runs on GitHub, auto-tagging `main` as `YYYYMMDD-NNN` when code,
-  deployment, or container files change): `make test` and
-  the coexistence check (`bin/check-coexistence`) are the checks, run here before a push. This Mac
+- **Minimal CI for now.** The Rust test workflows were removed until ace-rs is more stable. Only
+  lightweight workflows run on GitHub: `.github/workflows/tag.yml` (auto-tagging `main` as
+  `YYYYMMDD-NNN` when code, deployment, or container files change), `.github/workflows/migrations.yml`
+  (checking `crates/ace-core/migrations/` numbering and immutability on `pull_request` and
+  `merge_group` via `tools/check-migrations`), and `.github/workflows/factory-requeue.yml`
+  (re-adding `factory:ready` to tickets whose open promoted `factory/*` PRs develop Git conflicts
+  or migration collisions when `main` advances). `make test` and the coexistence check
+  (`bin/check-coexistence`) remain the full checks, run here before a push. This Mac
   is arm64, so nothing checks an x86-64 build (OpenCV's hardware libraries, say) until CI is back.
   The end-to-end test and `tools/library-diff/run` run by hand: the first needs an ace3 checkout at
   `../ace3`, the second compares a Python library with its Rust port when a port changes.

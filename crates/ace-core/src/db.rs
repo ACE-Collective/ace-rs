@@ -743,6 +743,17 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn migrations_have_unique_contiguous_versions() {
+        let versions: Vec<i64> = MIGRATOR.iter().map(|m| m.version).collect();
+        assert!(!versions.is_empty(), "MIGRATOR should embed migrations");
+        let expected: Vec<i64> = (1..=versions.len() as i64).collect();
+        assert_eq!(
+            versions, expected,
+            "migrations must have unique, contiguous versions starting at 1"
+        );
+    }
+
     const PROXY_FORWARD: u8 = 0;
     const PROXY_HOLD_BEGIN: u8 = 1;
     const PROXY_DROP_CLIENT: u8 = 2;
