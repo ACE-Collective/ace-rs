@@ -68,8 +68,8 @@ pub(crate) enum StampedBy<'a> {
 /// observables' directives are recorded as the hunt's when `stamped` names one, else as a
 /// submission's by the actor.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn submit_in(
-    tx: &mut ace_core::db::Tx<'_>,
+pub(crate) async fn submit_in<'c>(
+    tx: &mut ace_core::db::Tx<'c>,
     service: &Service,
     bucket: &Bucket,
     actor: &crate::Actor,
@@ -77,6 +77,7 @@ pub(crate) async fn submit_in(
     origin: &Origin,
     files: &[SubmittedFile],
     stamped: StampedBy<'_>,
+    delivery_locks: Option<&ace_core::remediation_coverage::DeliveryLocks<'c>>,
 ) -> Result<(Submitted, Change), ServiceError> {
     let root = submit::prepare(&service.orchestrator, submission, origin, files)?;
     let submitter = actor.to_string();
@@ -84,17 +85,35 @@ pub(crate) async fn submit_in(
         StampedBy::Submitter => ace_core::tree::DirectivesFrom::submission(&submitter),
         StampedBy::Hunt(name) => ace_core::tree::DirectivesFrom::hunt(name),
     };
-    let queued = submit::create(
-        tx,
-        bucket,
-        &service.orchestrator,
-        &root,
-        submission,
-        origin,
-        files,
-        from,
-    )
-    .await?;
+    let queued = match delivery_locks {
+        Some(locks) => {
+            submit::create_with_delivery_locks(
+                tx,
+                locks,
+                bucket,
+                &service.orchestrator,
+                &root,
+                submission,
+                origin,
+                files,
+                from,
+            )
+            .await?
+        }
+        None => {
+            submit::create(
+                tx,
+                bucket,
+                &service.orchestrator,
+                &root,
+                submission,
+                origin,
+                files,
+                from,
+            )
+            .await?
+        }
+    };
     sqlx::query!(
         "UPDATE analysis.roots SET submitted_by = $2::jsonb WHERE id = $1",
         root.id,
@@ -148,6 +167,7 @@ impl Service {
                         &Origin::default(),
                         files,
                         StampedBy::Submitter,
+                        None,
                     )
                     .await?;
                     Ok(Audited::changed(submitted, change))
@@ -355,6 +375,7 @@ impl Service {
                             origin,
                             &part.files,
                             StampedBy::Submitter,
+                            None,
                         )
                         .await?;
                         if let Some(owner) = owner {

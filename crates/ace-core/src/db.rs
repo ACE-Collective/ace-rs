@@ -20,6 +20,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -350,6 +351,7 @@ impl Db {
     /// Starts a transaction.
     pub async fn begin(&self) -> Result<Tx<'static>, DbError> {
         Ok(Tx {
+            id: next_tx_id(),
             inner: self.begin_connection(None).await?,
             committed: Vec::new(),
             passes_begun: Vec::new(),
@@ -409,6 +411,7 @@ impl Db {
         let mut attempt = 1;
         loop {
             let mut tx: Tx<'a> = Tx {
+                id: next_tx_id(),
                 inner: self
                     .begin_connection(Some(isolation.begin_statement()))
                     .await?,
@@ -564,11 +567,21 @@ impl Drop for CancelSafeBegin {
     }
 }
 
+static NEXT_TX_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_tx_id() -> u64 {
+    NEXT_TX_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A transaction. `commit` consumes it; dropping it without a commit rolls back.
 ///
 /// Functions that write take `&mut Tx`, so a write can only happen inside a transaction that
 /// the caller ends.
 pub struct Tx<'c> {
+    /// Process-unique id for this top-level transaction, inherited by its savepoints so
+    /// transaction-scoped lock guards (`remediation_coverage::DeliveryLocks`) match Postgres's
+    /// transaction-scoped advisory locks and reject tokens from other transactions.
+    id: u64,
     inner: sqlx::Transaction<'c, Postgres>,
     /// What `after_commit` was given, in order.
     committed: Vec<AfterCommit>,
@@ -602,6 +615,7 @@ impl Tx<'_> {
     /// commit hands its list to the transaction it is in, which runs it when that commits.
     pub async fn commit(self) -> Result<(), DbError> {
         let Tx {
+            id: _,
             inner,
             committed,
             passes_begun,
@@ -636,11 +650,16 @@ impl Tx<'_> {
         &mut self.inner
     }
 
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// A savepoint in this transaction: committing it keeps what it did, and dropping it or rolling it
     /// back undoes only that, so one step that fails needn't fail the whole transaction.
     pub async fn savepoint(&mut self) -> Result<Tx<'_>, DbError> {
         use sqlx::Acquire;
         Ok(Tx {
+            id: self.id,
             inner: (&mut *self.inner).begin().await?,
             committed: Vec::new(),
             // what the transaction knows holds in the savepoint; what the savepoint learns holds

@@ -267,20 +267,72 @@ pub async fn upsert_observable(
 /// added it, or 0 for one a submission or an analyst added. Of two depths the least is kept. The
 /// caller counts an insert in its transaction's `Added`. Both this and `add_from_result` write
 /// through `analysis.upsert_observables`.
+///
+/// For `email_delivery` observables this acquires level-1 delivery-value locks internally, so
+/// callers that already hold an `analysis.roots` row lock must use [`upsert_observable_locked`]
+/// with pre-acquired [`crate::remediation_coverage::DeliveryLocks`] instead.
 pub async fn upsert_observable_at(
     tx: &mut Tx<'_>,
     root: Uuid,
     observable: &NewObservable,
     depth: i32,
 ) -> Result<Upserted, DbError> {
+    let delivery_values: &[&str] = if observable.kind == ObservableKind::EmailDelivery {
+        &[observable.value.as_str()]
+    } else {
+        &[]
+    };
+    let delivery_locks =
+        crate::remediation_coverage::lock_delivery_values_shared_in(tx, delivery_values).await?;
+    let upserted =
+        upsert_observable_unrefreshed(tx, &delivery_locks, root, observable, depth).await?;
     if observable.kind == ObservableKind::EmailDelivery {
-        crate::remediation_coverage::lock_delivery_values_shared_in(
-            tx,
-            &[observable.value.as_str()],
-        )
-        .await?;
+        crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
     }
-    let upserted = upsert_observable_unrefreshed(tx, root, observable, depth).await?;
+    Ok(upserted)
+}
+
+/// Inserts or merges `observable` into `root` at `depth` under an already-held `analysis.roots`
+/// row lock, updates `analysis.roots.observables_added` via [`Added::count`], and refreshes
+/// persisted remediation coverage when `observable` is an `email_delivery`.
+///
+/// Callers must acquire `delivery_locks` via
+/// [`crate::remediation_coverage::lock_delivery_values_shared_in`] before locking `analysis.roots`
+/// so the global 4-level lock order (`DELIVERY_LOCK_SEED` -> `analysis.roots` -> `queue.actions`
+/// -> `COVERAGE_LOCK_SEED`) is preserved.
+///
+/// ```compile_fail
+/// # async fn bad(
+/// #     tx: &mut ace_core::db::Tx<'_>,
+/// #     root: uuid::Uuid,
+/// #     obs: &ace_results::NewObservable,
+/// # ) {
+/// let _ = ace_core::tree::upsert_observable_locked(tx, root, obs, 0).await;
+/// # }
+/// ```
+///
+/// ```compile_fail,E0603
+/// # async fn bad_unrefreshed<'c>(
+/// #     tx: &mut ace_core::db::Tx<'c>,
+/// #     locks: &ace_core::remediation_coverage::DeliveryLocks<'c>,
+/// #     root: uuid::Uuid,
+/// #     obs: &ace_results::NewObservable,
+/// # ) {
+/// let _ = ace_core::tree::upsert_observable_unrefreshed(tx, locks, root, obs, 0).await;
+/// # }
+/// ```
+pub async fn upsert_observable_locked<'c>(
+    tx: &mut Tx<'c>,
+    delivery_locks: &crate::remediation_coverage::DeliveryLocks<'c>,
+    root: Uuid,
+    observable: &NewObservable,
+    depth: i32,
+) -> Result<Upserted, DbError> {
+    let upserted =
+        upsert_observable_unrefreshed(tx, delivery_locks, root, observable, depth).await?;
+    let mut added = Added::default();
+    added.observable(upserted);
+    added.count(tx, root).await?;
     if observable.kind == ObservableKind::EmailDelivery {
         crate::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
     }
@@ -288,16 +340,21 @@ pub async fn upsert_observable_at(
 }
 
 /// [`upsert_observable_at`] without acquiring the delivery-value lock or refreshing coverage.
-/// Callers (`submit::create`, `ace_service`'s `add_observable`) must acquire
-/// `remediation_coverage::lock_delivery_values_shared_in` before locking `analysis.roots` when
-/// inserting an `email_delivery` observable, and call `remediation_coverage::refresh_roots_in`
-/// once after inserting.
-pub async fn upsert_observable_unrefreshed(
-    tx: &mut Tx<'_>,
+/// Crate-internal so callers outside `ace-core` must go through [`upsert_observable_locked`]
+/// (which updates `Added::count` and refreshes coverage) or
+/// [`crate::submit::create_with_delivery_locks`].
+pub(crate) async fn upsert_observable_unrefreshed<'c>(
+    tx: &mut Tx<'c>,
+    delivery_locks: &crate::remediation_coverage::DeliveryLocks<'c>,
     root: Uuid,
     observable: &NewObservable,
     depth: i32,
 ) -> Result<Upserted, DbError> {
+    if observable.kind == ObservableKind::EmailDelivery {
+        delivery_locks.ensure_locked(tx, &[observable.value.as_str()])?;
+    } else {
+        delivery_locks.ensure_tx(tx)?;
+    }
     let lists = serde_json::json!({
         "tags": observable.tags,
         "directives": observable.directives,
@@ -567,18 +624,29 @@ pub async fn add_from_result(
         .filter(|a| a.observable.kind == ObservableKind::EmailDelivery)
         .map(|a| a.observable.value.as_str())
         .collect();
-    if !delivery_values.is_empty() {
+    let delivery_locks =
         crate::remediation_coverage::lock_delivery_values_shared_in(tx, &delivery_values).await?;
-    }
-    add_from_result_locked(tx, root, result, replaced, depth, from, additions, true).await
+    add_from_result_locked(
+        tx,
+        &delivery_locks,
+        root,
+        result,
+        replaced,
+        depth,
+        from,
+        additions,
+        true,
+    )
+    .await
 }
 
 /// [`add_from_result`] for callers (`orchestrator::apply_stored`) that already acquired shared
 /// delivery-value locks before locking `analysis.roots`. Refreshes coverage at most once after
 /// all chunks when `refresh_coverage` is true.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn add_from_result_locked(
-    tx: &mut Tx<'_>,
+pub(crate) async fn add_from_result_locked<'c>(
+    tx: &mut Tx<'c>,
+    delivery_locks: &crate::remediation_coverage::DeliveryLocks<'c>,
     root: Uuid,
     result: ResultId,
     replaced: bool,
@@ -587,6 +655,12 @@ pub(crate) async fn add_from_result_locked(
     additions: &[ResultAddition<'_>],
     refresh_coverage: bool,
 ) -> Result<Vec<Upserted>, DbError> {
+    let delivery_values: Vec<&str> = additions
+        .iter()
+        .filter(|a| a.observable.kind == ObservableKind::EmailDelivery)
+        .map(|a| a.observable.value.as_str())
+        .collect();
+    delivery_locks.ensure_locked(tx, &delivery_values)?;
     let mut upserted = Vec::with_capacity(additions.len());
     let mut rest = additions;
     while !rest.is_empty() {

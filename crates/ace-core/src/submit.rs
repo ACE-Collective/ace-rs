@@ -229,7 +229,8 @@ fn delivery_values_from(
 
 /// Normalized `email_delivery` values that [`create`] will insert for `submission` and `origin`,
 /// for callers submitting multiple roots in one transaction to take level-1 shared locks once in
-/// ascending order before looping over [`create`].
+/// ascending order and pass the resulting [`crate::remediation_coverage::DeliveryLocks`] to
+/// [`create_with_delivery_locks`].
 pub fn delivery_values(submission: &Submission, origin: &Origin) -> Vec<String> {
     let rewrites = Rewrites::of(observable_pairs(submission, origin), |_, _, _| {});
     delivery_values_from(submission, origin, &rewrites)
@@ -239,6 +240,10 @@ pub fn delivery_values(submission: &Submission, origin: &Origin) -> Vec<String> 
 /// files, and queues its first tasks. The caller commits, and may run this again on a retry. The
 /// observables' directives are recorded as `from`'s (PLAN.md decision 44): a hunt's, or another
 /// submitter's.
+///
+/// Acquires level-1 shared locks for the submission's `email_delivery` values before creating the
+/// root. Callers submitting multiple roots in one transaction must pre-lock the union of all roots'
+/// `email_delivery` values in ascending order and call [`create_with_delivery_locks`] instead.
 #[allow(clippy::too_many_arguments)]
 pub async fn create(
     tx: &mut Tx<'_>,
@@ -260,11 +265,76 @@ pub async fn create(
         );
     });
     let delivery_values = delivery_values_from(submission, origin, &rewrites);
-    if !delivery_values.is_empty() {
-        let refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+    let refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+    let delivery_locks =
         crate::remediation_coverage::lock_delivery_values_shared_in(tx, &refs).await?;
-    }
+    create_in(
+        tx,
+        &delivery_locks,
+        bucket,
+        orchestrator,
+        root,
+        submission,
+        origin,
+        files,
+        from,
+        &rewrites,
+    )
+    .await
+}
 
+/// [`create`] for callers that already acquired level-1 shared locks for every `email_delivery`
+/// value across one or more roots in `tx` via
+/// [`crate::remediation_coverage::lock_delivery_values_shared_in`].
+#[allow(clippy::too_many_arguments)]
+pub async fn create_with_delivery_locks<'c>(
+    tx: &mut Tx<'c>,
+    delivery_locks: &crate::remediation_coverage::DeliveryLocks<'c>,
+    bucket: &Bucket,
+    orchestrator: &Orchestrator,
+    root: &NewRoot,
+    submission: &Submission,
+    origin: &Origin,
+    files: &[SubmittedFile],
+    from: tree::DirectivesFrom<'_>,
+) -> Result<Vec<TaskId>, SubmitError> {
+    let rewrites = Rewrites::of(observable_pairs(submission, origin), |kind, value, why| {
+        tracing::warn!(
+            root = %root.id, observable_type = %kind, observable_value = value,
+            "a submitted observable isn't added: {why}"
+        );
+    });
+    let delivery_values = delivery_values_from(submission, origin, &rewrites);
+    let refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+    delivery_locks.ensure_locked(tx, &refs)?;
+    create_in(
+        tx,
+        delivery_locks,
+        bucket,
+        orchestrator,
+        root,
+        submission,
+        origin,
+        files,
+        from,
+        &rewrites,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn create_in<'c>(
+    tx: &mut Tx<'c>,
+    delivery_locks: &crate::remediation_coverage::DeliveryLocks<'c>,
+    bucket: &Bucket,
+    orchestrator: &Orchestrator,
+    root: &NewRoot,
+    submission: &Submission,
+    origin: &Origin,
+    files: &[SubmittedFile],
+    from: tree::DirectivesFrom<'_>,
+    rewrites: &Rewrites,
+) -> Result<Vec<TaskId>, SubmitError> {
     let hold = Hold::root(root.id);
     tree::create_root(tx, root).await?;
     // a correlation root is an alert at once (decision 54); a detection makes one in `start`
@@ -324,7 +394,9 @@ pub async fn create(
         new.exclude_modules = observable.exclude_modules.clone();
         refresh_coverage |= new.kind == ObservableKind::EmailDelivery;
         let id = added
-            .observable(tree::upsert_observable_unrefreshed(tx, root.id, &new, 0).await?)
+            .observable(
+                tree::upsert_observable_unrefreshed(tx, delivery_locks, root.id, &new, 0).await?,
+            )
             .id;
         tree::record_directive_sources(tx, root.id, id, &new.directives, from).await?;
     }
@@ -336,7 +408,10 @@ pub async fn create(
         let observable = &observable;
         refresh_coverage |= observable.kind == ObservableKind::EmailDelivery;
         let id = added
-            .observable(tree::upsert_observable_unrefreshed(tx, root.id, observable, 0).await?)
+            .observable(
+                tree::upsert_observable_unrefreshed(tx, delivery_locks, root.id, observable, 0)
+                    .await?,
+            )
             .id;
         tree::record_directive_sources(tx, root.id, id, &observable.directives, from).await?;
         for detection in &observable.detections {
@@ -359,7 +434,9 @@ pub async fn create(
     for file in files {
         let new = NewObservable::new(ObservableKind::File, file.spooled.sha256.to_hex());
         let id = added
-            .observable(tree::upsert_observable(tx, root.id, &new).await?)
+            .observable(
+                tree::upsert_observable_unrefreshed(tx, delivery_locks, root.id, &new, 0).await?,
+            )
             .id;
         let yara_meta: Vec<String> = submission
             .file_yara_meta

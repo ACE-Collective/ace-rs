@@ -1346,6 +1346,13 @@ async fn unalerted_email_root_skips_coverage_until_alerted() {
     let task1 = pool_worker.claim().await.expect("claims").expect("task1");
     let task2 = pool_worker.claim().await.expect("claims").expect("task2");
 
+    let observables_added_before: i64 =
+        sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observables_added before");
+
     // Landing 1: adds EmailDelivery(alice) with NO detections -> root stays unalerted and must
     // NOT persist coverage rows.
     let mut result1 = crate::common::result(
@@ -1422,6 +1429,17 @@ async fn unalerted_email_root_skips_coverage_until_alerted() {
     assert!(
         has_coverage_row(db, root).await,
         "alerted root must persist queue.remediation_coverage"
+    );
+    let observables_added_after: i64 =
+        sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observables_added after");
+    assert_eq!(
+        observables_added_after,
+        observables_added_before + 1,
+        "landing email_delivery must increment analysis.roots.observables_added"
     );
     assert_eq!(
         stored_states(db, root).await,
@@ -1574,6 +1592,16 @@ async fn submit_create_batches_email_delivery_coverage_refresh() {
         .expect("reads coverage");
     tx.commit().await.expect("commits");
     assert_eq!(cov[&root.id].targets.len(), 3);
+    let observables_added: i64 =
+        sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+            .bind(root.id)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observables_added");
+    assert_eq!(
+        observables_added, 3,
+        "submit::create must count all 3 inserted email_delivery observables"
+    );
     assert_eq!(
         stored_states(db, root.id).await,
         vec![
@@ -2575,6 +2603,13 @@ async fn try_hit_defers_locked_email_delivery_and_land_kept_persists_coverage() 
     };
     let envelope = ace_core::cache::for_path(&component, &kept, None).expect("envelope");
 
+    let observables_added_before: i64 =
+        sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+            .bind(root.id)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observables_added before land_kept");
+
     let land_db = db.clone();
     let land_orch = orchestrator.clone();
     let land_handle = tokio::spawn(async move {
@@ -2624,6 +2659,17 @@ async fn try_hit_defers_locked_email_delivery_and_land_kept_persists_coverage() 
         read_coverage(db, root.id).await.filter_value(),
         "remediating"
     );
+    let observables_added_after: i64 =
+        sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+            .bind(root.id)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observables_added after land_kept");
+    assert_eq!(
+        observables_added_after,
+        observables_added_before + 1,
+        "land_kept must increment analysis.roots.observables_added for the added email_delivery"
+    );
     assert_eq!(
         stored_states(db, root.id).await,
         vec![
@@ -2631,4 +2677,413 @@ async fn try_hit_defers_locked_email_delivery_and_land_kept_persists_coverage() 
             ("email_remediator".to_owned(), "remediating".to_owned()),
         ]
     );
+}
+
+#[tokio::test]
+async fn delivery_locks_enforce_transaction_and_value_membership_on_locked_upserts_and_submit() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let cat = catalog();
+    let actor = json!({"kind": "user", "id": "u1", "name": "analyst"});
+
+    let v1 = "<guard-1@example.com>|alice@example.com";
+    let v2 = "<guard-1@example.com>|bob@example.com";
+
+    // Pre-remediate v1 so inserting v1 under a locked root produces remediating coverage.
+    let mut tx = db.begin().await.expect("begins");
+    queue_remediation(
+        &mut tx,
+        &cat,
+        &NewRemediation {
+            handler: "email_remediator",
+            observable_type: "email_delivery",
+            observable_value: v1,
+            action: RemediationAction::Remove,
+            restore_key: None,
+            requested_by: &actor,
+            user: None,
+        },
+    )
+    .await
+    .expect("queues v1");
+    tx.commit().await.expect("commits");
+
+    let root = make_alert_with_deliveries(db, &[]).await;
+
+    // 1. Unlocked email_delivery value (empty DeliveryLocks or a different value) is refused.
+    {
+        let mut tx = db.begin().await.expect("begins");
+        let empty_locks =
+            ace_core::remediation_coverage::lock_delivery_values_shared_in(&mut tx, &[])
+                .await
+                .expect("acquires empty locks");
+        let err = tree::upsert_observable_locked(
+            &mut tx,
+            &empty_locks,
+            root,
+            &NewObservable::new(ObservableKind::EmailDelivery, v1),
+            0,
+        )
+        .await
+        .expect_err("empty DeliveryLocks must reject email_delivery insert");
+        assert!(matches!(err, ace_core::DbError::Decode(_)), "{err:?}");
+
+        let wrong_locks =
+            ace_core::remediation_coverage::lock_delivery_values_shared_in(&mut tx, &[v2])
+                .await
+                .expect("acquires v2 lock");
+        let err = tree::upsert_observable_locked(
+            &mut tx,
+            &wrong_locks,
+            root,
+            &NewObservable::new(ObservableKind::EmailDelivery, v1),
+            0,
+        )
+        .await
+        .expect_err("DeliveryLocks for v2 must reject v1 insert");
+        assert!(matches!(err, ace_core::DbError::Decode(_)), "{err:?}");
+        tx.rollback().await.expect("rolls back");
+    }
+
+    // 2. DeliveryLocks from a different transaction is refused for both email_delivery and fqdn.
+    {
+        let mut tx_other = db.begin().await.expect("begins tx_other");
+        let other_locks =
+            ace_core::remediation_coverage::lock_delivery_values_shared_in(&mut tx_other, &[v1])
+                .await
+                .expect("acquires v1 in tx_other");
+        let mut tx = db.begin().await.expect("begins tx");
+        let err = tree::upsert_observable_locked(
+            &mut tx,
+            &other_locks,
+            root,
+            &NewObservable::new(ObservableKind::EmailDelivery, v1),
+            0,
+        )
+        .await
+        .expect_err("DeliveryLocks from tx_other must be rejected for email_delivery");
+        assert!(matches!(err, ace_core::DbError::Decode(_)), "{err:?}");
+
+        let err = tree::upsert_observable_locked(
+            &mut tx,
+            &other_locks,
+            root,
+            &NewObservable::new(ObservableKind::Fqdn, "wrong-tx.example"),
+            0,
+        )
+        .await
+        .expect_err("DeliveryLocks from tx_other must be rejected for non-email_delivery");
+        assert!(matches!(err, ace_core::DbError::Decode(_)), "{err:?}");
+        tx.rollback().await.expect("rolls back tx");
+        tx_other.rollback().await.expect("rolls back tx_other");
+    }
+
+    // 3. Correct DeliveryLocks under a held analysis.roots lock inserts, increments
+    // observables_added once (and not on merge), and refreshes persisted remediation coverage.
+    {
+        let mut tx = db.begin().await.expect("begins");
+        let locks = ace_core::remediation_coverage::lock_delivery_values_shared_in(&mut tx, &[v1])
+            .await
+            .expect("locks v1");
+        sqlx::query("SELECT id FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(root)
+            .execute(tx.conn())
+            .await
+            .expect("locks root");
+        let inserted = tree::upsert_observable_locked(
+            &mut tx,
+            &locks,
+            root,
+            &NewObservable::new(ObservableKind::EmailDelivery, v1),
+            0,
+        )
+        .await
+        .expect("inserts v1");
+        assert!(inserted.inserted);
+        let merged = tree::upsert_observable_locked(
+            &mut tx,
+            &locks,
+            root,
+            &NewObservable::new(ObservableKind::EmailDelivery, v1),
+            0,
+        )
+        .await
+        .expect("merges v1");
+        assert!(!merged.inserted);
+        assert_eq!(merged.id, inserted.id);
+        let fqdn = tree::upsert_observable_locked(
+            &mut tx,
+            &locks,
+            root,
+            &NewObservable::new(ObservableKind::Fqdn, "allowed.example"),
+            0,
+        )
+        .await
+        .expect("inserts fqdn");
+        assert!(fqdn.inserted);
+        tx.commit().await.expect("commits");
+    }
+    let observables_added: i64 =
+        sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observables_added");
+    assert_eq!(observables_added, 2);
+    assert_eq!(read_coverage(db, root).await.filter_value(), "remediating");
+    assert_eq!(
+        stored_states(db, root).await,
+        vec![
+            ("Any".to_owned(), "remediating".to_owned()),
+            ("email_remediator".to_owned(), "remediating".to_owned()),
+        ]
+    );
+
+    // 4. try_lock_delivery_values_shared_in returns None while an exclusive lock is held, and
+    // Some(DeliveryLocks) once released (and for an empty slice).
+    {
+        let mut tx_excl = db.begin().await.expect("begins tx_excl");
+        ace_core::remediation_coverage::lock_delivery_values_exclusive_in(&mut tx_excl, &[v2])
+            .await
+            .expect("locks v2 exclusively");
+        let mut tx_try = db.begin().await.expect("begins tx_try");
+        assert!(
+            ace_core::remediation_coverage::try_lock_delivery_values_shared_in(&mut tx_try, &[v2])
+                .await
+                .expect("try_lock returns cleanly")
+                .is_none(),
+            "try_lock must return None while exclusive lock is held"
+        );
+        assert!(
+            ace_core::remediation_coverage::try_lock_delivery_values_shared_in(&mut tx_try, &[])
+                .await
+                .expect("empty try_lock succeeds")
+                .is_some()
+        );
+        tx_excl.commit().await.expect("releases v2");
+        let acquired =
+            ace_core::remediation_coverage::try_lock_delivery_values_shared_in(&mut tx_try, &[v2])
+                .await
+                .expect("try_lock succeeds after release")
+                .expect("returns DeliveryLocks");
+        let upserted = tree::upsert_observable_locked(
+            &mut tx_try,
+            &acquired,
+            root,
+            &NewObservable::new(ObservableKind::EmailDelivery, v2),
+            0,
+        )
+        .await
+        .expect("inserts v2 with try_lock guard");
+        assert!(upserted.inserted);
+        tx_try.commit().await.expect("commits tx_try");
+    }
+
+    // 5. submit::create_with_delivery_locks enforces value membership and updates coverage + count.
+    let cache = tempfile::tempdir().expect("cache dir");
+    let store = ace_store::Store::new(
+        &ace_store::BucketConfig::from_env().expect("bucket config"),
+        ace_store::NodeCache::new(cache.path(), 1 << 20).expect("cache"),
+    )
+    .await;
+    let bucket = ace_core::bucket::Bucket::new(
+        db.clone(),
+        store,
+        ace_core::bucket::BucketSettings::default(),
+    );
+    let orchestrator = ace_core::orchestrator::Orchestrator::new(
+        ace_core::eligibility::Catalog::new([]),
+        ace_core::modes::Modes::ace3(),
+    );
+    let submission: ace_core::submit::Submission = serde_json::from_value(json!({
+        "analysis_mode": "correlation",
+        "description": "guarded submit test",
+        "observables": [{"type": "email_delivery", "value": v1}],
+    }))
+    .expect("valid submission");
+    let mut origin = ace_core::submit::Origin::default();
+    origin
+        .observables
+        .push(NewObservable::new(ObservableKind::EmailDelivery, v2));
+    let sub_root =
+        ace_core::submit::prepare(&orchestrator, &submission, &origin, &[]).expect("prepares");
+
+    // Missing v2 from DeliveryLocks fails without creating the root.
+    {
+        let mut tx = db.begin().await.expect("begins");
+        let partial =
+            ace_core::remediation_coverage::lock_delivery_values_shared_in(&mut tx, &[v1])
+                .await
+                .expect("locks only v1");
+        let err = ace_core::submit::create_with_delivery_locks(
+            &mut tx,
+            &partial,
+            &bucket,
+            &orchestrator,
+            &sub_root,
+            &submission,
+            &origin,
+            &[],
+            tree::DirectivesFrom::submission("test"),
+        )
+        .await
+        .expect_err("missing v2 must fail create_with_delivery_locks");
+        assert!(
+            matches!(
+                err,
+                ace_core::submit::SubmitError::Orchestrator(
+                    ace_core::orchestrator::OrchestratorError::Db(ace_core::DbError::Decode(_))
+                )
+            ),
+            "{err:?}"
+        );
+        tx.rollback().await.expect("rolls back");
+    }
+
+    // Locking both v1 and v2 succeeds, increments observables_added by 2, and refreshes coverage once.
+    {
+        let mut tx = db.begin().await.expect("begins");
+        let (ins_before, upd_before): (i64, i64) = sqlx::query_as(
+            "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
+             WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
+        )
+        .fetch_one(tx.conn())
+        .await
+        .expect("reads coverage stats before");
+        let vals = ace_core::submit::delivery_values(&submission, &origin);
+        let refs: Vec<&str> = vals.iter().map(String::as_str).collect();
+        let locks = ace_core::remediation_coverage::lock_delivery_values_shared_in(&mut tx, &refs)
+            .await
+            .expect("locks both");
+        ace_core::submit::create_with_delivery_locks(
+            &mut tx,
+            &locks,
+            &bucket,
+            &orchestrator,
+            &sub_root,
+            &submission,
+            &origin,
+            &[],
+            tree::DirectivesFrom::submission("test"),
+        )
+        .await
+        .expect("creates root with delivery locks");
+        let (ins_after, upd_after): (i64, i64) = sqlx::query_as(
+            "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables
+             WHERE schemaname = 'queue' AND relname = 'remediation_coverage'",
+        )
+        .fetch_one(tx.conn())
+        .await
+        .expect("reads coverage stats after");
+        assert_eq!((ins_after - ins_before, upd_after - upd_before), (1, 0));
+        tx.commit().await.expect("commits");
+    }
+    let sub_added: i64 =
+        sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+            .bind(sub_root.id)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads sub observables_added");
+    assert_eq!(sub_added, 2);
+    assert_eq!(
+        read_coverage(db, sub_root.id).await.filter_value(),
+        "remediating"
+    );
+}
+
+#[tokio::test]
+async fn land_ending_rejects_unlocked_email_delivery_and_cross_tx_prepared_landing() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+
+    let catalog_mods = ace_core::eligibility::Catalog::new([ace_mod_rdap::MANIFEST]);
+    let modes = ace_core::modes::Modes::ace3().with_module_in_mode("correlation", "rdap_analyzer");
+    let orchestrator = ace_core::orchestrator::Orchestrator::new(catalog_mods, modes);
+    let (root, _) = crate::common::root_with(
+        db,
+        "correlation",
+        &[(ObservableKind::Fqdn, "check-prepared.example")],
+    )
+    .await;
+    crate::common::start(db, &orchestrator, root).await;
+
+    let pool_worker =
+        crate::common::worker(&test_db, "w1", &["rdap_analyzer"], Duration::from_secs(60)).await;
+    let task = pool_worker.claim().await.expect("claims").expect("task");
+
+    let empty_result = crate::common::result(
+        serde_json::to_value(ace_results::ResultEnvelope::new(
+            ace_results::types::rdap::RdapAnalysis::default(),
+        ))
+        .expect("serializes"),
+    );
+    let mut delivery_result = empty_result.clone();
+    delivery_result.observables.push(NewObservable::new(
+        ObservableKind::EmailDelivery,
+        "<unprepared@example.com>|alice@example.com",
+    ));
+
+    // 1. Preparing with no email_delivery and landing a result with an email_delivery fails.
+    {
+        let mut tx = db.begin().await.expect("begins");
+        let prepared = orchestrator
+            .prepare_landing(
+                &mut tx,
+                &task,
+                &empty_result,
+                &std::collections::BTreeMap::new(),
+                false,
+                ace_core::orchestrator::Ending::DoneNotKept,
+            )
+            .await
+            .expect("prepares empty result");
+        let mut locked = ace_core::queue::lock_task_end(&mut tx, task.root, task.id)
+            .await
+            .expect("locks task end");
+        let err = orchestrator
+            .land_ending(&mut locked, &pool_worker, &task, &delivery_result, prepared)
+            .await
+            .expect_err("land_ending must reject unlocked email_delivery");
+        assert!(
+            matches!(
+                err,
+                ace_core::orchestrator::OrchestratorError::Db(ace_core::DbError::Decode(_))
+            ),
+            "{err:?}"
+        );
+        tx.rollback().await.expect("rolls back");
+    }
+
+    // 2. Preparing in tx_other and landing in tx fails with a cross-transaction error.
+    {
+        let mut tx_other = db.begin().await.expect("begins tx_other");
+        let prepared = orchestrator
+            .prepare_landing(
+                &mut tx_other,
+                &task,
+                &delivery_result,
+                &std::collections::BTreeMap::new(),
+                false,
+                ace_core::orchestrator::Ending::DoneNotKept,
+            )
+            .await
+            .expect("prepares in tx_other");
+        let mut tx = db.begin().await.expect("begins tx");
+        let mut locked = ace_core::queue::lock_task_end(&mut tx, task.root, task.id)
+            .await
+            .expect("locks task end");
+        let err = orchestrator
+            .land_ending(&mut locked, &pool_worker, &task, &delivery_result, prepared)
+            .await
+            .expect_err("land_ending must reject cross-tx PreparedLanding");
+        assert!(
+            matches!(
+                err,
+                ace_core::orchestrator::OrchestratorError::Db(ace_core::DbError::Decode(_))
+            ),
+            "{err:?}"
+        );
+        tx.rollback().await.expect("rolls back tx");
+        tx_other.rollback().await.expect("rolls back tx_other");
+    }
 }
