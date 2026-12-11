@@ -9,6 +9,7 @@ use ace_core::bucket::{Bucket, BucketSettings, Hold, PoolConfig, Retention};
 use ace_core::testing::TestDb;
 use ace_store::{BucketConfig, NodeCache, Store};
 use chrono::Utc;
+use sha2::Digest;
 
 use crate::common::until_sessions_wait;
 
@@ -713,4 +714,868 @@ async fn put_in_rejects_deleting_object_without_taking_hold() {
 
     // tidy the shared bucket
     bucket.gc(&pool).await.expect("collects");
+}
+
+/// `put_all_in` validates the pool even on an empty slice, deduplicates duplicate `sha256`
+/// entries, uploads only missing bytes in a mixed batch, and takes holds on every object in one
+/// batch (or none when `hold` is `None`).
+#[tokio::test]
+async fn put_all_in_handles_mixed_batches_duplicates_empty_and_unknown_pool() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (pool, settings) = test_pool(Retention::Held {
+        grace: Duration::ZERO,
+    });
+    let node = node(&test_db, &settings).await;
+    let bucket = &node.bucket;
+
+    let mut tx = db.begin().await.expect("begins");
+    let err = bucket
+        .put_all_in(&mut tx, "no-such-pool", &[], None)
+        .await
+        .expect_err("unknown pool fails even on empty slice");
+    assert!(
+        matches!(err, ace_core::bucket::BucketError::UnknownPool(ref name) if name == "no-such-pool"),
+        "{err:?}"
+    );
+    assert_eq!(
+        bucket
+            .put_all_in(&mut tx, &pool, &[], None)
+            .await
+            .expect("empty slice succeeds"),
+        0
+    );
+    tx.commit().await.expect("commits");
+
+    let present_a_bytes = b"put-all-present-a";
+    let present_b_bytes = b"put-all-present-b";
+    let new_a_bytes = b"put-all-new-a";
+    let new_b_bytes = b"put-all-new-b";
+    let unheld_c_bytes = b"put-all-unheld-c";
+
+    let present_a = bucket
+        .put_bytes(&pool, present_a_bytes, None)
+        .await
+        .expect("seeds present_a")
+        .object
+        .sha256;
+    let present_b = bucket
+        .put_bytes(&pool, present_b_bytes, Some(&Hold::new("test", "seed")))
+        .await
+        .expect("seeds present_b")
+        .object
+        .sha256;
+
+    let s_present_a = bucket
+        .store()
+        .spool_bytes(present_a_bytes)
+        .await
+        .expect("spools");
+    let s_present_a_dup = bucket
+        .store()
+        .spool_bytes(present_a_bytes)
+        .await
+        .expect("spools");
+    let s_present_b = bucket
+        .store()
+        .spool_bytes(present_b_bytes)
+        .await
+        .expect("spools");
+    let s_new_a = bucket
+        .store()
+        .spool_bytes(new_a_bytes)
+        .await
+        .expect("spools");
+    let s_new_a_dup = bucket
+        .store()
+        .spool_bytes(new_a_bytes)
+        .await
+        .expect("spools");
+    let s_new_b = bucket
+        .store()
+        .spool_bytes(new_b_bytes)
+        .await
+        .expect("spools");
+    let new_a = s_new_a.sha256;
+    let new_b = s_new_b.sha256;
+
+    // Pass inputs unsorted (descending sha256) with duplicates of both present and brand-new files.
+    let mut batch = vec![
+        &s_present_a,
+        &s_present_a_dup,
+        &s_present_b,
+        &s_new_a,
+        &s_new_a_dup,
+        &s_new_b,
+    ];
+    batch.sort_by_key(|a| std::cmp::Reverse(a.sha256));
+
+    let hold = Hold::new("test", "batch");
+    let mut tx = db.begin().await.expect("begins");
+    let uploaded = bucket
+        .put_all_in(&mut tx, &pool, &batch, Some(&hold))
+        .await
+        .expect("puts mixed batch");
+    tx.commit().await.expect("commits");
+    assert_eq!(uploaded, 2, "only the 2 brand-new objects should upload");
+
+    assert_eq!(
+        count(
+            &test_db,
+            "SELECT count(*) FROM store.objects WHERE pool = $1",
+            &pool,
+        )
+        .await,
+        4
+    );
+    let mut expected_shas = vec![
+        present_a.to_hex(),
+        present_b.to_hex(),
+        new_a.to_hex(),
+        new_b.to_hex(),
+    ];
+    expected_shas.sort();
+    let batch_holds: Vec<String> = sqlx::query_scalar(
+        "SELECT sha256 FROM store.holds
+         WHERE pool = $1 AND holder_kind = 'test' AND holder_id = 'batch'
+         ORDER BY sha256",
+    )
+    .bind(&pool)
+    .fetch_all(db.pool())
+    .await
+    .expect("reads batch holds");
+    assert_eq!(batch_holds, expected_shas);
+
+    // Every object's bytes are readable through the bucket.
+    for (sha, expected_bytes) in [
+        (present_a, present_a_bytes.as_slice()),
+        (present_b, present_b_bytes.as_slice()),
+        (new_a, new_a_bytes.as_slice()),
+        (new_b, new_b_bytes.as_slice()),
+    ] {
+        let mut got = bucket.get(&pool, &sha).await.expect("gets object");
+        let mut read = Vec::new();
+        got.file.read_to_end(&mut read).expect("reads");
+        assert_eq!(read, expected_bytes);
+    }
+
+    // Putting with `hold = None` uploads missing objects without adding holds.
+    let s_unheld_c = bucket
+        .store()
+        .spool_bytes(unheld_c_bytes)
+        .await
+        .expect("spools");
+    let unheld_c = s_unheld_c.sha256;
+    let mut tx = db.begin().await.expect("begins");
+    let uploaded_none = bucket
+        .put_all_in(&mut tx, &pool, &[&s_unheld_c, &s_present_a], None)
+        .await
+        .expect("puts without hold");
+    tx.commit().await.expect("commits");
+    assert_eq!(uploaded_none, 1);
+    let unheld_holds: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM store.holds WHERE pool = $1 AND sha256 = $2")
+            .bind(&pool)
+            .bind(unheld_c.to_hex())
+            .fetch_one(db.pool())
+            .await
+            .expect("counts holds");
+    assert_eq!(unheld_holds, 0);
+
+    // Tidy the shared bucket.
+    for sha in [present_a, present_b, new_a, new_b] {
+        bucket
+            .release(&pool, &sha, &hold)
+            .await
+            .expect("releases batch hold");
+    }
+    bucket
+        .release(&pool, &present_b, &Hold::new("test", "seed"))
+        .await
+        .expect("releases seed hold");
+    assert_eq!(bucket.gc(&pool).await.expect("collects").deleted, 5);
+}
+
+/// `put_all_in` checks every locked row before inserting missing rows or taking holds, so a batch
+/// containing a `deleting` object returns `BucketError::Deleting` without inserting sibling rows,
+/// uploading bytes, or taking any holds.
+#[tokio::test]
+async fn put_all_in_rejects_deleting_object_without_partial_writes_or_holds() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (pool, settings) = test_pool(Retention::Held {
+        grace: Duration::ZERO,
+    });
+    let node = node(&test_db, &settings).await;
+    let bucket = &node.bucket;
+
+    let present_bytes = b"put-all-del-present";
+    let going_bytes = b"put-all-del-going";
+    let brand_new_bytes = b"put-all-del-brand-new";
+
+    let present = bucket
+        .put_bytes(&pool, present_bytes, None)
+        .await
+        .expect("puts present")
+        .object
+        .sha256;
+    let going = bucket
+        .put_bytes(&pool, going_bytes, None)
+        .await
+        .expect("puts going")
+        .object
+        .sha256;
+    sqlx::query("UPDATE store.objects SET state = 'deleting' WHERE pool = $1 AND sha256 = $2")
+        .bind(&pool)
+        .bind(going.to_hex())
+        .execute(db.pool())
+        .await
+        .expect("marks deleting");
+
+    let s_present = bucket
+        .store()
+        .spool_bytes(present_bytes)
+        .await
+        .expect("spools");
+    let s_going = bucket
+        .store()
+        .spool_bytes(going_bytes)
+        .await
+        .expect("spools");
+    let s_new = bucket
+        .store()
+        .spool_bytes(brand_new_bytes)
+        .await
+        .expect("spools");
+    let brand_new = s_new.sha256;
+
+    let hold = Hold::new("test", "deleting-batch");
+    let mut tx = db.begin().await.expect("begins");
+    let err = bucket
+        .put_all_in(&mut tx, &pool, &[&s_new, &s_present, &s_going], Some(&hold))
+        .await
+        .expect_err("deleting object must fail put_all_in");
+    assert!(
+        matches!(
+            err,
+            ace_core::bucket::BucketError::Deleting {
+                pool: ref p,
+                sha256: s,
+            } if p == &pool && s == going
+        ),
+        "{err:?}"
+    );
+    tx.commit().await.expect("commits");
+
+    assert!(
+        bucket
+            .object(&pool, &brand_new)
+            .await
+            .expect("reads")
+            .is_none(),
+        "sibling brand-new object must not be inserted when another object is deleting"
+    );
+    assert!(
+        !bucket
+            .store()
+            .exists(&pool, &brand_new)
+            .await
+            .expect("checks S3"),
+        "sibling brand-new object must not be uploaded when another object is deleting"
+    );
+    assert_eq!(
+        count(
+            &test_db,
+            "SELECT count(*) FROM store.holds WHERE pool = $1",
+            &pool,
+        )
+        .await,
+        0,
+        "no partial holds taken when any object is deleting"
+    );
+    assert!(
+        bucket
+            .object(&pool, &present)
+            .await
+            .expect("reads")
+            .is_some(),
+        "already-present object stays intact"
+    );
+
+    // Tidy the shared bucket.
+    bucket.gc(&pool).await.expect("collects");
+}
+
+/// `put_all_in` handles rows transitioning through `deleting` during GC:
+/// 1. If GC commits `state = 'deleting'` while `put_all_in` waits on `FOR KEY SHARE`, `put_all_in`
+///    sees `Deleting` and takes no holds.
+/// 2. If GC finishes deleting the row and S3 bytes while `put_all_in` waits, `put_all_in` inserts
+///    the row again, re-uploads the bytes, and takes the holds.
+/// 3. If a concurrent insert commits a row that immediately becomes `deleting`, the retry turn
+///    catches `ObjectState::Deleting` and returns `Deleting`.
+/// 4. If `put_all_in` already locked `FOR KEY SHARE`, GC waits for its commit and keeps the object.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn put_all_in_handles_row_transitioning_through_deleting_during_gc() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (pool, settings) = test_pool(Retention::Held {
+        grace: Duration::ZERO,
+    });
+    let node = node(&test_db, &settings).await;
+    let bucket = &node.bucket;
+
+    let target_bytes = b"put-all-gc-target";
+    let other_bytes = b"put-all-gc-other";
+    let fresh_bytes = b"put-all-gc-fresh";
+
+    let target = bucket
+        .put_bytes(&pool, target_bytes, None)
+        .await
+        .expect("puts target")
+        .object
+        .sha256;
+    let other = bucket
+        .put_bytes(&pool, other_bytes, Some(&Hold::new("test", "keep-other")))
+        .await
+        .expect("puts other")
+        .object
+        .sha256;
+
+    // 1. GC claims `target` FOR UPDATE and flips it to `deleting` while `put_all_in` waits.
+    let mut gc_claim_tx = db.begin().await.expect("begins gc claim");
+    sqlx::query(
+        "SELECT 1 FROM store.objects WHERE pool = $1 AND sha256 = $2 AND state = 'present' FOR UPDATE",
+    )
+    .bind(&pool)
+    .bind(target.to_hex())
+    .execute(gc_claim_tx.conn())
+    .await
+    .expect("locks target");
+    sqlx::query("UPDATE store.objects SET state = 'deleting' WHERE pool = $1 AND sha256 = $2")
+        .bind(&pool)
+        .bind(target.to_hex())
+        .execute(gc_claim_tx.conn())
+        .await
+        .expect("flips deleting");
+
+    let db1 = db.clone();
+    let bucket1 = bucket.clone();
+    let pool1 = pool.clone();
+    let wait_claim = tokio::spawn(async move {
+        let s_target = bucket1
+            .store()
+            .spool_bytes(target_bytes)
+            .await
+            .expect("spools");
+        let s_other = bucket1
+            .store()
+            .spool_bytes(other_bytes)
+            .await
+            .expect("spools");
+        let s_fresh = bucket1
+            .store()
+            .spool_bytes(fresh_bytes)
+            .await
+            .expect("spools");
+        let mut tx = db1.begin().await.expect("begins");
+        let res = bucket1
+            .put_all_in(
+                &mut tx,
+                &pool1,
+                &[&s_target, &s_other, &s_fresh],
+                Some(&Hold::new("test", "raced-claim")),
+            )
+            .await;
+        tx.commit().await.expect("commits");
+        res
+    });
+    until_sessions_wait(db, 1, "put_all_in waiting on GC claim").await;
+    gc_claim_tx.commit().await.expect("commits gc claim");
+    // hang guard: put_all_in unblocks as soon as gc_claim_tx commits; 60 s only prevents a lost wake
+    let res1 = tokio::time::timeout(Duration::from_secs(60), wait_claim)
+        .await
+        .expect("wait_claim finishes")
+        .expect("wait_claim did not panic");
+    assert!(
+        matches!(res1, Err(ace_core::bucket::BucketError::Deleting { sha256, .. }) if sha256 == target),
+        "{res1:?}"
+    );
+    let fresh_sha = ace_results::Sha256(sha2::Sha256::digest(fresh_bytes).into());
+    assert!(
+        bucket
+            .object(&pool, &fresh_sha)
+            .await
+            .expect("reads")
+            .is_none(),
+        "fresh sibling must not be inserted when target flipped to deleting"
+    );
+
+    // 2. GC finishes deleting `target` (S3 bytes first, then row) while `put_all_in` waits on the
+    //    row delete: `put_all_in` re-inserts `target` and `fresh`, re-uploads both, and holds all 3.
+    bucket
+        .store()
+        .delete(&pool, &target)
+        .await
+        .expect("deletes target S3 bytes");
+    let mut gc_finish_tx = db.begin().await.expect("begins gc finish");
+    sqlx::query("DELETE FROM store.objects WHERE pool = $1 AND sha256 = $2 AND state = 'deleting'")
+        .bind(&pool)
+        .bind(target.to_hex())
+        .execute(gc_finish_tx.conn())
+        .await
+        .expect("deletes target row");
+
+    let db2 = db.clone();
+    let bucket2 = bucket.clone();
+    let pool2 = pool.clone();
+    let wait_finish = tokio::spawn(async move {
+        let s_target = bucket2
+            .store()
+            .spool_bytes(target_bytes)
+            .await
+            .expect("spools");
+        let s_other = bucket2
+            .store()
+            .spool_bytes(other_bytes)
+            .await
+            .expect("spools");
+        let s_fresh = bucket2
+            .store()
+            .spool_bytes(fresh_bytes)
+            .await
+            .expect("spools");
+        let mut tx = db2.begin().await.expect("begins");
+        let uploaded = bucket2
+            .put_all_in(
+                &mut tx,
+                &pool2,
+                &[&s_target, &s_other, &s_fresh],
+                Some(&Hold::new("test", "after-gc-finish")),
+            )
+            .await
+            .expect("puts after GC finishes delete");
+        tx.commit().await.expect("commits");
+        uploaded
+    });
+    until_sessions_wait(db, 1, "put_all_in waiting on GC row delete").await;
+    gc_finish_tx.commit().await.expect("commits gc finish");
+    // hang guard: put_all_in unblocks as soon as gc_finish_tx commits; 60 s only prevents a lost wake
+    let uploaded2 = tokio::time::timeout(Duration::from_secs(60), wait_finish)
+        .await
+        .expect("wait_finish finishes")
+        .expect("wait_finish did not panic");
+    assert_eq!(uploaded2, 2, "both deleted target and fresh must upload");
+    assert!(
+        bucket
+            .store()
+            .exists(&pool, &target)
+            .await
+            .expect("checks S3"),
+        "target bytes must be re-uploaded after GC deleted them"
+    );
+    let after_holds: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM store.holds
+         WHERE pool = $1 AND holder_kind = 'test' AND holder_id = 'after-gc-finish'",
+    )
+    .bind(&pool)
+    .fetch_one(db.pool())
+    .await
+    .expect("counts holds");
+    assert_eq!(after_holds, 3);
+
+    // 3. Retry-turn `Deleting`: tx1 inserts a brand-new row and flips it to `deleting` before
+    //    committing while `put_all_in` blocks on `ON CONFLICT DO NOTHING`, then retry iteration 2
+    //    observes `ObjectState::Deleting` and returns `Deleting`.
+    let retry_del_bytes = b"put-all-retry-deleting";
+    let retry_sib_bytes = b"put-all-retry-sibling";
+    let s_retry_del1 = bucket
+        .store()
+        .spool_bytes(retry_del_bytes)
+        .await
+        .expect("spools");
+    let retry_del = s_retry_del1.sha256;
+    let mut tx_del = db.begin().await.expect("begins tx_del");
+    bucket
+        .put_in(&mut tx_del, &pool, &s_retry_del1, None)
+        .await
+        .expect("tx_del puts");
+    sqlx::query("UPDATE store.objects SET state = 'deleting' WHERE pool = $1 AND sha256 = $2")
+        .bind(&pool)
+        .bind(retry_del.to_hex())
+        .execute(tx_del.conn())
+        .await
+        .expect("tx_del marks deleting");
+
+    let db3 = db.clone();
+    let bucket3 = bucket.clone();
+    let pool3 = pool.clone();
+    let wait_retry = tokio::spawn(async move {
+        let s_del = bucket3
+            .store()
+            .spool_bytes(retry_del_bytes)
+            .await
+            .expect("spools");
+        let s_sib = bucket3
+            .store()
+            .spool_bytes(retry_sib_bytes)
+            .await
+            .expect("spools");
+        let mut tx = db3.begin().await.expect("begins");
+        bucket3
+            .put_all_in(
+                &mut tx,
+                &pool3,
+                &[&s_del, &s_sib],
+                Some(&Hold::new("test", "retry-del")),
+            )
+            .await
+    });
+    until_sessions_wait(db, 1, "put_all_in waiting on tx_del insert").await;
+    tx_del.commit().await.expect("commits tx_del");
+    // hang guard: put_all_in unblocks as soon as tx_del commits; 60 s only prevents a lost wake
+    let res3 = tokio::time::timeout(Duration::from_secs(60), wait_retry)
+        .await
+        .expect("wait_retry finishes")
+        .expect("wait_retry did not panic");
+    assert!(
+        matches!(res3, Err(ace_core::bucket::BucketError::Deleting { sha256, .. }) if sha256 == retry_del),
+        "{res3:?}"
+    );
+
+    // 4. In-flight `put_all_in` holds `FOR KEY SHARE` on an unheld, expired-grace object, so
+    //    concurrent GC waits for its commit and keeps the object.
+    let saved_bytes = b"put-all-gc-saved";
+    let saved = bucket
+        .put_bytes(&pool, saved_bytes, None)
+        .await
+        .expect("puts saved")
+        .object
+        .sha256;
+    sqlx::query(
+        "UPDATE store.objects SET last_held_at = now() - interval '2 days'
+         WHERE pool = $1 AND sha256 = $2",
+    )
+    .bind(&pool)
+    .bind(saved.to_hex())
+    .execute(db.pool())
+    .await
+    .expect("ages saved");
+
+    let s_saved = bucket
+        .store()
+        .spool_bytes(saved_bytes)
+        .await
+        .expect("spools");
+    let s_other = bucket
+        .store()
+        .spool_bytes(other_bytes)
+        .await
+        .expect("spools");
+    let mut hold_tx = db.begin().await.expect("begins hold_tx");
+    let uploaded_saved = bucket
+        .put_all_in(
+            &mut hold_tx,
+            &pool,
+            &[&s_saved, &s_other],
+            Some(&Hold::new("test", "saved-batch")),
+        )
+        .await
+        .expect("locks saved via put_all_in");
+    assert_eq!(uploaded_saved, 0);
+
+    let gc_bucket = bucket.clone();
+    let gc_pool = pool.clone();
+    let gc_task = tokio::spawn(async move { gc_bucket.gc(&gc_pool).await });
+    until_sessions_wait(db, 1, "gc waiting on put_all_in FOR KEY SHARE").await;
+    hold_tx.commit().await.expect("commits hold_tx");
+    // hang guard: GC finishes once hold_tx commits; 60 s only prevents a lost wake hanging the suite
+    let stats = tokio::time::timeout(Duration::from_secs(60), gc_task)
+        .await
+        .expect("gc finishes")
+        .expect("gc task did not panic")
+        .expect("gc succeeds");
+    // Only `retry_del` (marked deleting in step 3) should be deleted; `saved` must be kept.
+    assert_eq!(stats.deleted, 1, "{stats:?}");
+    assert!(bucket.object(&pool, &saved).await.expect("reads").is_some());
+    assert!(
+        bucket
+            .store()
+            .exists(&pool, &saved)
+            .await
+            .expect("checks S3")
+    );
+
+    let deadlocks: i64 = sqlx::query_scalar(
+        "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("reads deadlocks");
+    assert_eq!(deadlocks, 0);
+
+    // Tidy the shared bucket.
+    for (sha, holder) in [
+        (target, "after-gc-finish"),
+        (other, "after-gc-finish"),
+        (fresh_sha, "after-gc-finish"),
+        (other, "keep-other"),
+        (saved, "saved-batch"),
+        (other, "saved-batch"),
+    ] {
+        bucket
+            .release(&pool, &sha, &Hold::new("test", holder))
+            .await
+            .expect("releases");
+    }
+    bucket.gc(&pool).await.expect("collects");
+}
+
+/// Two concurrent `put_all_in` batches containing overlapping brand-new objects in reverse order
+/// serialize in ascending `sha256` order without deadlocking: the second batch retries the
+/// conflicted rows via `FOR KEY SHARE` and uploads only its own unique brand-new object.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn put_all_in_concurrent_first_uploads_in_reverse_order_serialize_without_deadlock() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (pool, settings) = test_pool(Retention::Held {
+        grace: Duration::ZERO,
+    });
+    let node = node(&test_db, &settings).await;
+    let bucket = &node.bucket;
+
+    let mut samples = [
+        b"concurrent-batch-alpha".as_slice(),
+        b"concurrent-batch-beta".as_slice(),
+        b"concurrent-batch-gamma".as_slice(),
+    ];
+    samples.sort_by_key(|b| ace_results::Sha256(sha2::Sha256::digest(b).into()));
+    let [low_bytes, mid_bytes, high_bytes] = samples;
+
+    let s_low1 = bucket.store().spool_bytes(low_bytes).await.expect("spools");
+    let s_mid1 = bucket.store().spool_bytes(mid_bytes).await.expect("spools");
+    let low_sha = s_low1.sha256;
+    let mid_sha = s_mid1.sha256;
+    let high_sha = ace_results::Sha256(sha2::Sha256::digest(high_bytes).into());
+    assert!(low_sha < mid_sha && mid_sha < high_sha);
+
+    // tx1 inserts [low, mid] (passed in reverse order) and stays uncommitted.
+    let mut tx1 = db.begin().await.expect("begins tx1");
+    let uploaded1 = bucket
+        .put_all_in(
+            &mut tx1,
+            &pool,
+            &[&s_mid1, &s_low1],
+            Some(&Hold::new("test", "first")),
+        )
+        .await
+        .expect("tx1 puts");
+    assert_eq!(uploaded1, 2);
+
+    // tx2 puts [high, mid, low] (reverse order): blocks on `low`, retries [low, mid] via
+    // FOR KEY SHARE after tx1 commits, and uploads only `high`.
+    let db2 = db.clone();
+    let bucket2 = bucket.clone();
+    let pool2 = pool.clone();
+    let second = tokio::spawn(async move {
+        let s_high2 = bucket2
+            .store()
+            .spool_bytes(high_bytes)
+            .await
+            .expect("spools");
+        let s_mid2 = bucket2
+            .store()
+            .spool_bytes(mid_bytes)
+            .await
+            .expect("spools");
+        let s_low2 = bucket2
+            .store()
+            .spool_bytes(low_bytes)
+            .await
+            .expect("spools");
+        let mut tx2 = db2.begin().await.expect("begins tx2");
+        let uploaded = bucket2
+            .put_all_in(
+                &mut tx2,
+                &pool2,
+                &[&s_high2, &s_mid2, &s_low2],
+                Some(&Hold::new("test", "second")),
+            )
+            .await
+            .expect("tx2 puts");
+        tx2.commit().await.expect("commits tx2");
+        uploaded
+    });
+    until_sessions_wait(db, 1, "tx2 waiting on tx1 batch insert").await;
+
+    tx1.commit().await.expect("commits tx1");
+    // hang guard: second finishes once first commits; 60 s only prevents a lost wake hanging the run
+    let uploaded2 = tokio::time::timeout(Duration::from_secs(60), second)
+        .await
+        .expect("second finishes")
+        .expect("second task did not panic");
+    assert_eq!(uploaded2, 1, "tx2 should upload only `high`");
+
+    for (sha, expected) in [
+        (low_sha, vec!["first", "second"]),
+        (mid_sha, vec!["first", "second"]),
+        (high_sha, vec!["second"]),
+    ] {
+        let holders: Vec<String> = sqlx::query_scalar(
+            "SELECT holder_id FROM store.holds WHERE pool = $1 AND sha256 = $2 ORDER BY holder_id",
+        )
+        .bind(&pool)
+        .bind(sha.to_hex())
+        .fetch_all(db.pool())
+        .await
+        .expect("reads holds");
+        assert_eq!(holders, expected, "holders for {sha}");
+    }
+
+    let deadlocks: i64 = sqlx::query_scalar(
+        "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("reads deadlocks");
+    assert_eq!(deadlocks, 0);
+
+    // Tidy the shared bucket.
+    for (sha, holder) in [
+        (low_sha, "first"),
+        (low_sha, "second"),
+        (mid_sha, "first"),
+        (mid_sha, "second"),
+        (high_sha, "second"),
+    ] {
+        bucket
+            .release(&pool, &sha, &Hold::new("test", holder))
+            .await
+            .expect("releases");
+    }
+    assert_eq!(bucket.gc(&pool).await.expect("collects").deleted, 3);
+}
+
+/// Two concurrent `put_all_in` batches inserting the same two brand-new objects in opposite input
+/// orders (`[low, high]` vs `[high, low]`) do not deadlock (40P01) when a blocker on `low` rolls
+/// back: sorting both batches to ascending `sha256` ensures neither holds `high` while waiting on
+/// `low`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn put_all_in_reverse_order_brand_new_batches_do_not_deadlock() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (pool, settings) = test_pool(Retention::Held {
+        grace: Duration::ZERO,
+    });
+    let node = node(&test_db, &settings).await;
+    let bucket = &node.bucket;
+
+    let mut samples = [
+        b"reverse-brand-new-one".as_slice(),
+        b"reverse-brand-new-two".as_slice(),
+    ];
+    samples.sort_by_key(|b| ace_results::Sha256(sha2::Sha256::digest(b).into()));
+    let [low_bytes, high_bytes] = samples;
+    let low_sha = ace_results::Sha256(sha2::Sha256::digest(low_bytes).into());
+    let high_sha = ace_results::Sha256(sha2::Sha256::digest(high_bytes).into());
+    assert!(low_sha < high_sha);
+
+    // Hold an uncommitted insert on `low` so both concurrent batches reach `low` together.
+    let mut blocker = db.begin().await.expect("begins blocker");
+    sqlx::query("INSERT INTO store.objects (pool, sha256, size) VALUES ($1, $2, $3)")
+        .bind(&pool)
+        .bind(low_sha.to_hex())
+        .bind(i64::try_from(low_bytes.len()).expect("len"))
+        .execute(blocker.conn())
+        .await
+        .expect("blocks low");
+
+    let db1 = db.clone();
+    let bucket1 = bucket.clone();
+    let pool1 = pool.clone();
+    let t1 = tokio::spawn(async move {
+        let s_low = bucket1
+            .store()
+            .spool_bytes(low_bytes)
+            .await
+            .expect("spools");
+        let s_high = bucket1
+            .store()
+            .spool_bytes(high_bytes)
+            .await
+            .expect("spools");
+        let mut tx = db1.begin().await.expect("begins tx1");
+        let uploaded = bucket1
+            .put_all_in(
+                &mut tx,
+                &pool1,
+                &[&s_low, &s_high],
+                Some(&Hold::new("test", "first")),
+            )
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        tx.commit().await.map_err(|e| format!("{e:#}"))?;
+        Ok::<usize, String>(uploaded)
+    });
+    until_sessions_wait(db, 1, "tx1 waiting on low insert").await;
+
+    let db2 = db.clone();
+    let bucket2 = bucket.clone();
+    let pool2 = pool.clone();
+    let t2 = tokio::spawn(async move {
+        let s_high = bucket2
+            .store()
+            .spool_bytes(high_bytes)
+            .await
+            .expect("spools");
+        let s_low = bucket2
+            .store()
+            .spool_bytes(low_bytes)
+            .await
+            .expect("spools");
+        let mut tx = db2.begin().await.expect("begins tx2");
+        let uploaded = bucket2
+            .put_all_in(
+                &mut tx,
+                &pool2,
+                &[&s_high, &s_low],
+                Some(&Hold::new("test", "second")),
+            )
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        tx.commit().await.map_err(|e| format!("{e:#}"))?;
+        Ok::<usize, String>(uploaded)
+    });
+    until_sessions_wait(db, 2, "tx2 waiting on low insert").await;
+
+    blocker.rollback().await.expect("releases low");
+    // hang guard: both batches finish once `blocker` rolls back (or Postgres aborts one on
+    // deadlock_timeout); 60 s only prevents a lost wake from hanging the suite
+    let (r1, r2) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(t1, t2) })
+        .await
+        .expect("both finish");
+    let u1 = r1.expect("t1 did not panic").expect("t1 must not deadlock");
+    let u2 = r2.expect("t2 did not panic").expect("t2 must not deadlock");
+    assert_eq!(u1 + u2, 2, "each brand-new object uploads exactly once");
+
+    let deadlocks: i64 = sqlx::query_scalar(
+        "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("reads deadlocks");
+    assert_eq!(deadlocks, 0);
+
+    // Tidy the shared bucket.
+    for (sha, holder) in [
+        (low_sha, "first"),
+        (low_sha, "second"),
+        (high_sha, "first"),
+        (high_sha, "second"),
+    ] {
+        bucket
+            .release(&pool, &sha, &Hold::new("test", holder))
+            .await
+            .expect("releases");
+    }
+    assert_eq!(bucket.gc(&pool).await.expect("collects").deleted, 2);
 }

@@ -381,14 +381,12 @@ async fn create_in<'c>(
         .await
         .map_err(DbError::from)?;
     }
-    // Put bucket objects in ascending sha256 order so concurrent first uploads of the same new
-    // objects cannot deadlock on `store.objects`'s primary key.
-    let mut by_sha: Vec<&SubmittedFile> = files.iter().collect();
-    by_sha.sort_unstable_by_key(|a| a.spooled.sha256);
-    by_sha.dedup_by(|a, b| a.spooled.sha256 == b.spooled.sha256);
-    for file in by_sha {
+    // Batch bucket puts in ascending sha256 order so multi-file submissions avoid per-file SQL
+    // round-trips and concurrent first uploads cannot deadlock on `store.objects`'s primary key.
+    if !files.is_empty() {
+        let spooled: Vec<&Spooled> = files.iter().map(|file| &file.spooled).collect();
         bucket
-            .put_in(tx, ALERT_FILES, &file.spooled, Some(&hold))
+            .put_all_in(tx, ALERT_FILES, &spooled, Some(&hold))
             .await?;
     }
 

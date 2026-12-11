@@ -18,7 +18,7 @@
 //! to `deleting`, serializing against in-flight holds. A put that finds the object `deleting`
 //! waits for GC to finish and puts it again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -243,6 +243,10 @@ impl crate::db::Retryable for BucketError {
     }
 }
 
+/// How many lock-or-insert turns `put_in` and `put_all_in` take to resolve concurrent first
+/// uploads or a row deleted by GC between a lock miss and an insert.
+const PUT_LOCK_RETRIES: usize = 8;
+
 /// The bucket, its index and this node's cache.
 #[derive(Debug, Clone)]
 pub struct Bucket {
@@ -357,7 +361,6 @@ impl Bucket {
         let sha256 = spooled.sha256.to_hex();
         // A concurrent first upload can commit between our `FOR KEY SHARE` miss and our insert,
         // or GC can delete the row right after that commit; a few turns resolve either race.
-        const PUT_LOCK_RETRIES: usize = 8;
         let mut locked = false;
         for _ in 0..PUT_LOCK_RETRIES {
             if let Some(state) = lock_row_shared(tx, pool, &sha256).await? {
@@ -404,6 +407,124 @@ impl Bucket {
         };
         if let Some(hold) = hold {
             take_hold(tx, pool, &sha256, hold).await?;
+        }
+        Ok(uploaded)
+    }
+
+    /// Puts every spooled file in `spooled` into `pool` and takes `hold` on all of them inside
+    /// the caller's transaction, deduplicated and ordered by ascending sha256: locks existing
+    /// `store.objects` rows `FOR KEY SHARE` in one query, inserts missing rows in one `unnest`
+    /// statement in ascending sha256 order (retrying concurrent inserts and rejecting any `deleting`
+    /// object with `Deleting` before uploading or taking holds), uploads bytes missing from the
+    /// bucket, and inserts all holds in one `take_holds` query. Returns how many distinct objects
+    /// were uploaded.
+    pub async fn put_all_in(
+        &self,
+        tx: &mut Tx<'_>,
+        pool: &str,
+        spooled: &[&Spooled],
+        hold: Option<&Hold>,
+    ) -> Result<usize, BucketError> {
+        self.pool(pool)?;
+        if spooled.is_empty() {
+            return Ok(0);
+        }
+        let mut ordered: Vec<&Spooled> = spooled.to_vec();
+        ordered.sort_unstable_by_key(|file| file.sha256);
+        ordered.dedup_by(|a, b| a.sha256 == b.sha256);
+        let hexes: Vec<String> = ordered.iter().map(|file| file.sha256.to_hex()).collect();
+
+        // A concurrent first upload can commit between our `FOR KEY SHARE` miss and our batch
+        // insert, or GC can delete a row right after that commit; a few turns resolve either race
+        // for whichever digests still conflicted.
+        let mut pending: Vec<usize> = (0..ordered.len()).collect();
+        for _ in 0..PUT_LOCK_RETRIES {
+            let pending_hexes: Vec<String> =
+                pending.iter().map(|&idx| hexes[idx].clone()).collect();
+            let rows = lock_rows_shared(tx, pool, &pending_hexes).await?;
+
+            // Check every locked row before inserting missing ones so a `deleting` object fails
+            // without inserting sibling rows or taking holds.
+            let mut found = HashSet::with_capacity(rows.len());
+            for (sha256_hex, state) in rows {
+                if state == ObjectState::Deleting {
+                    let sha256 = ordered
+                        .iter()
+                        .zip(&hexes)
+                        .find_map(|(file, hex)| (*hex == sha256_hex).then_some(file.sha256))
+                        .ok_or_else(|| {
+                            DbError::Decode(format!(
+                                "store.objects returned unexpected sha256 {sha256_hex}"
+                            ))
+                        })?;
+                    return Err(BucketError::Deleting {
+                        pool: pool.to_owned(),
+                        sha256,
+                    });
+                }
+                found.insert(sha256_hex);
+            }
+
+            let missing: Vec<usize> = pending
+                .into_iter()
+                .filter(|&idx| !found.contains(&hexes[idx]))
+                .collect();
+            if missing.is_empty() {
+                pending = Vec::new();
+                break;
+            }
+
+            let insert_hexes: Vec<String> = missing.iter().map(|&idx| hexes[idx].clone()).collect();
+            let insert_sizes: Vec<i64> = missing
+                .iter()
+                .map(|&idx| i64::try_from(ordered[idx].size).unwrap_or(i64::MAX))
+                .collect();
+            // Insert in ascending sha256 order so concurrent first uploads of overlapping batches
+            // take primary-key insert locks in the same order and never deadlock.
+            let inserted: HashSet<String> = sqlx::query_scalar!(
+                "INSERT INTO store.objects (pool, sha256, size)
+                 SELECT $1, t.sha256, t.size
+                 FROM unnest($2::text[], $3::bigint[]) AS t(sha256, size)
+                 ORDER BY t.sha256
+                 ON CONFLICT (pool, sha256) DO NOTHING
+                 RETURNING sha256",
+                pool,
+                &insert_hexes,
+                &insert_sizes,
+            )
+            // bounded retry for concurrent insert or GC races, not a per-item loop
+            .fetch_all(tx.conn())
+            .await?
+            .into_iter()
+            .collect();
+
+            pending = missing
+                .into_iter()
+                .filter(|&idx| !inserted.contains(&hexes[idx]))
+                .collect();
+            if pending.is_empty() {
+                break;
+            }
+        }
+
+        if let Some(&idx) = pending.first() {
+            return Err(BucketError::Deleting {
+                pool: pool.to_owned(),
+                sha256: ordered[idx].sha256,
+            });
+        }
+
+        // Under the shared locks (and uncommitted inserts), GC's FOR UPDATE claim can't move any
+        // object in this batch to `deleting` between the existence check and the hold.
+        let mut uploaded = 0;
+        for file in &ordered {
+            if !self.store.exists(pool, &file.sha256).await? {
+                self.store.upload(pool, file).await?;
+                uploaded += 1;
+            }
+        }
+        if let Some(hold) = hold {
+            take_holds(tx, pool, &hexes, hold).await?;
         }
         Ok(uploaded)
     }
@@ -498,31 +619,22 @@ impl Bucket {
         ordered.sort_unstable();
         ordered.dedup();
         let hexes: Vec<String> = ordered.iter().map(Sha256::to_hex).collect();
-        let rows = sqlx::query!(
-            r#"SELECT sha256, state AS "state: ObjectState" FROM store.objects
-               WHERE pool = $1 AND sha256 = ANY($2)
-               ORDER BY sha256
-               FOR KEY SHARE"#,
-            pool,
-            &hexes,
-        )
-        .fetch_all(tx.conn())
-        .await?;
+        let rows = lock_rows_shared(tx, pool, &hexes).await?;
         for (sha256, hex) in ordered.iter().zip(&hexes) {
-            match rows.iter().find(|r| r.sha256 == *hex) {
+            match rows.iter().find(|(row_hex, _)| row_hex == hex) {
                 None => {
                     return Err(BucketError::NotFound {
                         pool: pool.to_owned(),
                         sha256: *sha256,
                     });
                 }
-                Some(row) if row.state == ObjectState::Deleting => {
+                Some((_, ObjectState::Deleting)) => {
                     return Err(BucketError::Deleting {
                         pool: pool.to_owned(),
                         sha256: *sha256,
                     });
                 }
-                Some(_) => {}
+                Some((_, ObjectState::Present)) => {}
             }
         }
         take_holds(tx, pool, &hexes, hold).await?;
@@ -1010,6 +1122,26 @@ async fn lock_row_shared(
     )
     .fetch_optional(tx.conn())
     .await?)
+}
+
+/// Locks every existing object row for `sha256s` in ascending `sha256` order `FOR KEY SHARE` until
+/// the transaction ends.
+async fn lock_rows_shared(
+    tx: &mut Tx<'_>,
+    pool: &str,
+    sha256s: &[String],
+) -> Result<Vec<(String, ObjectState)>, BucketError> {
+    let rows = sqlx::query!(
+        r#"SELECT sha256, state AS "state: ObjectState" FROM store.objects
+               WHERE pool = $1 AND sha256 = ANY($2)
+               ORDER BY sha256
+               FOR KEY SHARE"#,
+        pool,
+        sha256s,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    Ok(rows.into_iter().map(|r| (r.sha256, r.state)).collect())
 }
 
 async fn take_hold(
