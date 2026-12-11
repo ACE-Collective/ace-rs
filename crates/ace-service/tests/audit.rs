@@ -1214,11 +1214,10 @@ async fn root_with_failures(db: &Db, observables: i64, failed: i64, module: &str
 async fn failed_tasks_reads(more: i64) -> i64 {
     let test_db = TestDb::new().await;
     let db = test_db.db();
-    // finished roots, then the statistics: every root in them is among the most common values, so
-    // a root they don't hold is estimated at one row
-    for _ in 0..3 {
-        root_with_failures(db, 30, 5, "crasher").await;
-    }
+    // one finished root, then the statistics: even with root_id capped at one MCV (migration
+    // 0116), a single analyzed root fills the whole MCV mass (mcv_sum = 1.0), so a root they
+    // don't hold is estimated at one row
+    root_with_failures(db, 30, 5, "crasher").await;
     sqlx::query("ANALYZE")
         .execute(db.pool())
         .await

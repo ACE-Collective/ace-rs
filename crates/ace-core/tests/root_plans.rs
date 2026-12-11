@@ -240,8 +240,10 @@ async fn add(
 }
 
 /// Three finished roots, then the statistics, as a running database has them before a new root
-/// arrives: every root in them is among the most common values, so the planner estimates a root
-/// they don't hold at one row. In each, the first observable's result added the rest, so the
+/// arrives. Under default statistics all three entered `most_common_vals` and an un-analyzed root
+/// was estimated at one row; with `root_id` capped at `STATISTICS 1` (migration 0116), at most one
+/// root is an MCV and un-analyzed roots keep non-zero selectivity while `n_distinct = 3` keeps
+/// generic plans realistic. In each, the first observable's result added the rest, so the
 /// additions have statistics of the same kind.
 async fn analyzed_beside_others(db: &ace_core::db::Db) {
     for _ in 0..3 {
