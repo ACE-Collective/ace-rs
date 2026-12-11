@@ -1800,11 +1800,13 @@ impl Api {
                     }
                     crate::writes::apply_pre_lock(tx, stores, task, writes).await?;
                     let mut locked = crate::queue::lock_task_end(tx, task.root, task.id).await?;
+                    // Apply action writes before taking root holds so `Api::land` and `end_action`
+                    // both lock `queue.actions` before `store.holds`.
+                    crate::writes::apply(&mut locked, stores, task, writes).await?;
                     let shas: Vec<Sha256> = files.iter().map(|f| f.sha256).collect();
                     bucket
                         .hold_all_in(locked.tx(), ALERT_FILES, &shas, hold)
                         .await?;
-                    crate::writes::apply(&mut locked, stores, task, writes).await?;
                     orchestrator
                         .land_ending(&mut locked, worker, task, result, prepared)
                         .await?;
@@ -2616,8 +2618,12 @@ async fn end_action(
                         )
                         .await?;
                 }
-                let roots = worker.end_in(tx, id, end).await?;
+                let mut roots = worker.end_in(tx, id, end).await?;
                 if let Some(file) = file {
+                    // Take root holds in ascending root order so concurrent `end_action` calls
+                    // collecting the same bytes never deadlock on `store.holds`.
+                    roots.sort_unstable();
+                    roots.dedup();
                     for root in roots {
                         bucket
                             .hold_in(tx, ALERT_FILES, &file.sha256, &Hold::root(root))

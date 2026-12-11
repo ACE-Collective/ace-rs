@@ -2065,3 +2065,399 @@ async fn a_recorder_a_late_insert_and_a_purge_all_commit_without_deadlock() {
         "recorder 1, late insert, and purge must not deadlock"
     );
 }
+
+/// Issue #55, review round 1 (R1-1 cycle 1): `Api::land` puts an existing object and emits a
+/// `file-collection-release` write that cancels the root's sole collection, while `end_action`
+/// ends that same collection with the same existing bytes. With `Bucket::put_in` locking
+/// `store.objects` `FOR KEY SHARE`, both reach their locks concurrently. `Api::land` must run
+/// `writes::apply` before `hold_all_in` so both paths lock `queue.actions` before taking
+/// `store.holds` rows for the root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_landing_releasing_a_collection_and_its_end_action_with_shared_bytes_both_commit() {
+    use ace_results::ObservableKind;
+    use ace_sdk::actions::{ActionEnd, CollectedFile, CollectorStatus};
+    use ace_sdk::writes::{FileCollection, FileCollectionRelease, Write, WriteKind};
+    use ace_sdk::{Lookup, Module, ModuleError, Outcome, TaskContext};
+
+    struct ReleasesAndAddsFile;
+
+    impl Module for ReleasesAndAddsFile {
+        const NAME: &'static str = "test_release_adds_file";
+        const INPUTS: &'static [ObservableKind] = &[ObservableKind::FileLocation];
+        const WRITES: &'static [Write] = &[FileCollection::WRITE, FileCollectionRelease::WRITE];
+        const ADDS_FETCHED_FILES: bool = true;
+        type Output = ace_sdk::example::LineStats;
+        type Settings = ();
+        fn init(_: &()) -> Result<Self, ModuleError> {
+            Ok(ReleasesAndAddsFile)
+        }
+    }
+
+    impl Lookup for ReleasesAndAddsFile {
+        const TCP_PORTS: &'static [u16] = &[];
+        async fn analyze(
+            &self,
+            _: &TaskContext<()>,
+        ) -> Result<Outcome<ace_sdk::example::LineStats>, ModuleError> {
+            Err(ModuleError::other("ended directly by the test"))
+        }
+    }
+
+    let module = ReleasesAndAddsFile::NAME;
+    let collector_entry = FAKE_COLLECTOR.pool_entry();
+    let catalog =
+        ace_core::actions::ActionCatalog::new(&[&FAKE_COLLECTOR, &FAKE_PROBE]).expect("a catalog");
+    let core = Core::start_configured(
+        ace_core::eligibility::Catalog::new([ace_sdk::Manifest::lookup::<ReleasesAndAddsFile>()]),
+        ace_core::modes::Modes::ace3(),
+        &[module, collector_entry.as_str()],
+        Duration::from_secs(30),
+        move |config| config.actions(catalog),
+    )
+    .await;
+    let db = core.test_db.db();
+    let dir = tempfile::tempdir().expect("a directory");
+    let bytes: &[u8] = b"existing bytes shared between land and end_action";
+    let sha256 = core
+        .bucket
+        .put_bytes(ALERT_FILES, bytes, None)
+        .await
+        .expect("seeds existing object")
+        .object
+        .sha256;
+
+    // Request a module-owned collection for `root` (asked_through_api = false) so releasing `root`
+    // cancels the action in `writes::apply`.
+    let root = root_of(&core, ObservableKind::FileLocation, &[LOCATION], module).await;
+    let task_client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w-task").expect("a client");
+    let ask_task = lease_one(&task_client, module).await;
+    task_client
+        .end(
+            ask_task.id,
+            &delay_with(vec![write(
+                "file-collection",
+                serde_json::json!({"collector": "fake_edr"}),
+            )]),
+        )
+        .await
+        .expect("requests collection");
+
+    let collector_client =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w-collector")
+            .expect("a client");
+    let leased_action = collector_client
+        .lease_action(common::LEASE_WAIT)
+        .await
+        .expect("leases action")
+        .expect("an action");
+    let action_url = collector_client
+        .action_upload_url(leased_action.id, &sha256, bytes.len() as u64)
+        .await
+        .expect("action upload url");
+    upload_bytes(&collector_client, &action_url, dir.path(), bytes).await;
+
+    let land_task = lease_one(&task_client, module).await;
+    let task_url = task_client
+        .upload_url(land_task.id, &sha256, bytes.len() as u64)
+        .await
+        .expect("task upload url");
+    upload_bytes(&task_client, &task_url, dir.path(), bytes).await;
+    let mut land_result = ace_results::ResultEnvelope::new(ace_sdk::example::LineStats {
+        lines: 1,
+        longest_line: 5,
+        first_line: ace_results::Bytes::new(b"land".to_vec()),
+        truncated: false,
+    })
+    .to_raw()
+    .expect("raw");
+    land_result.files.push(
+        serde_json::from_value(serde_json::json!({
+            "path": "fetched.bin",
+            "sha256": sha256.to_hex(),
+            "size": bytes.len(),
+        }))
+        .expect("a file"),
+    );
+    let land_end = ace_sdk::wire::TaskEnd::Done {
+        result: land_result,
+        writes: vec![write(
+            "file-collection-release",
+            serde_json::json!({
+                "collector": "fake_edr",
+                "observables": [{"type": "file_location", "value": LOCATION}],
+            }),
+        )],
+        probes: Default::default(),
+        keep: true,
+        keep_for_seconds: None,
+    };
+    let action_end = ActionEnd::FileCollection {
+        status: CollectorStatus::Success,
+        message: None,
+        file: Some(CollectedFile {
+            sha256,
+            size: bytes.len() as u64,
+            name: "evil.ps1".to_owned(),
+        }),
+    };
+
+    let deadlocks = deadlocks_counted(db).await;
+
+    // Lock the action_roots row so `Api::land` blocks inside `writes::apply` -> `release_collection`
+    // before `cancel_in` locks `queue.actions`. On the buggy ordering (`hold_all_in` before
+    // `writes::apply`), `Api::land` already holds `store.holds(sha, 'root', root)` when it blocks.
+    let mut action_root_holder = db.begin().await.expect("begins holder");
+    sqlx::query(
+        "SELECT 1 FROM queue.action_roots WHERE action_id = $1 AND root_id = $2 FOR UPDATE",
+    )
+    .bind(leased_action.id)
+    .bind(root)
+    .execute(action_root_holder.conn())
+    .await
+    .expect("locks action_roots");
+
+    let land = tokio::spawn(async move {
+        task_client
+            .end(land_task.id, &land_end)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 1, "Api::land waiting on queue.action_roots").await;
+
+    // `end_action` locks `queue.actions(A) FOR UPDATE` and then inserts `store.holds(sha, 'root', root)`.
+    // On the buggy ordering it blocks on `Api::land`'s uncommitted hold; once fixed, `Api::land`
+    // has not touched `store.holds` yet so `end_action` finishes immediately.
+    let end_act = tokio::spawn(async move {
+        collector_client
+            .end_action(leased_action.id, &action_end)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    let started = std::time::Instant::now();
+    while !end_act.is_finished() && sessions_waiting(db).await < 2 {
+        // hang guard: `end_action` either commits immediately or blocks on `store.holds`; 60 s only
+        // prevents a lost wake hanging the run
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "end_action never finished or waited"
+        );
+        // polls pg_locks / task completion for the state this waits for
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    action_root_holder
+        .rollback()
+        .await
+        .expect("releases action_roots");
+
+    // hang guard: both finish once action_roots is released (or Postgres aborts one on deadlock_timeout)
+    let (land_res, act_res) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(land, end_act)
+    })
+    .await
+    .expect("both finish");
+    assert_eq!(land_res.expect("land did not panic"), Ok(()));
+    assert_eq!(act_res.expect("end_action did not panic"), Ok(()));
+    assert_eq!(
+        deadlocks_counted(db).await,
+        deadlocks,
+        "Api::land and end_action must not deadlock on store.holds and queue.actions"
+    );
+    let held: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM store.holds
+         WHERE pool = $1 AND sha256 = $2 AND holder_kind = 'root' AND holder_id = $3",
+    )
+    .bind(ALERT_FILES)
+    .bind(sha256.to_hex())
+    .bind(root.to_string())
+    .fetch_one(db.pool())
+    .await
+    .expect("counts root hold");
+    assert_eq!(held, 1);
+}
+
+/// Issue #55, review round 1 (R1-1 cycle 2): two concurrent `end_action` calls collecting the same
+/// existing bytes for overlapping roots attached in opposite chronological orders must sort their
+/// root holds in canonical ascending root order so they never deadlock on `store.holds`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_concurrent_end_actions_with_opposite_root_orders_both_commit() {
+    use ace_results::ObservableKind;
+    use ace_sdk::actions::{ActionEnd, CollectedFile, CollectorStatus};
+
+    let core = asks_core().await;
+    let db = core.test_db.db();
+    let dir = tempfile::tempdir().expect("a directory");
+    let bytes: &[u8] = b"existing bytes collected by two concurrent end_action calls";
+    let sha256 = core
+        .bucket
+        .put_bytes(ALERT_FILES, bytes, None)
+        .await
+        .expect("seeds existing object")
+        .object
+        .sha256;
+
+    let mut roots = [
+        root_of(&core, ObservableKind::FileLocation, &[LOCATION], "test_file_collection").await,
+        root_of(&core, ObservableKind::FileLocation, &[LOCATION], "test_file_collection").await,
+        root_of(&core, ObservableKind::FileLocation, &[LOCATION], "test_file_collection").await,
+    ];
+    roots.sort_unstable();
+    let [r_lo, r_mid, r_hi] = roots;
+
+    let catalog =
+        ace_core::actions::ActionCatalog::new(&[&FAKE_COLLECTOR, &FAKE_PROBE]).expect("a catalog");
+    let analyst = serde_json::json!({"kind": "user", "id": uuid::Uuid::new_v4(), "name": "alice"});
+
+    // Action 1 attaches [r_lo, r_mid, r_hi] in ascending order.
+    let mut tx = db.begin().await.expect("begins");
+    let (req1, _) = ace_core::actions::ask_for_collection(
+        &mut tx,
+        &catalog,
+        &ace_core::actions::CollectionRequest {
+            handler: "fake_edr",
+            observable_type: "file_location",
+            observable_value: "host-a@C:\\a.bin",
+            roots: &[r_lo, r_mid, r_hi],
+            requested_by: &analyst,
+            user: None,
+        },
+    )
+    .await
+    .expect("creates action 1");
+    let action1 = req1.id();
+    // Action 2 attaches [r_hi, r_lo] in reverse chronological order.
+    let (req2, _) = ace_core::actions::ask_for_collection(
+        &mut tx,
+        &catalog,
+        &ace_core::actions::CollectionRequest {
+            handler: "fake_edr",
+            observable_type: "file_location",
+            observable_value: "host-b@C:\\b.bin",
+            roots: &[r_hi],
+            requested_by: &analyst,
+            user: None,
+        },
+    )
+    .await
+    .expect("creates action 2");
+    let action2 = req2.id();
+    sqlx::query(
+        "INSERT INTO queue.action_roots (action_id, root_id, created_at)
+         VALUES ($1, $2, now() + interval '1 second')",
+    )
+    .bind(action2)
+    .bind(r_lo)
+    .execute(tx.conn())
+    .await
+    .expect("attaches r_lo after r_hi on action 2");
+    // Ensure action 1's created_at order matches [r_lo, r_mid, r_hi].
+    for (idx, root) in [r_lo, r_mid, r_hi].iter().enumerate() {
+        sqlx::query(
+            "UPDATE queue.action_roots SET created_at = now() + make_interval(secs => $3)
+             WHERE action_id = $1 AND root_id = $2",
+        )
+        .bind(action1)
+        .bind(root)
+        .bind(idx as f64)
+        .execute(tx.conn())
+        .await
+        .expect("orders action 1 roots");
+    }
+    tx.commit().await.expect("commits");
+
+    let c1 =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w-col-1").expect("a client");
+    let c2 =
+        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "w-col-2").expect("a client");
+    let a1 = c1
+        .claim_action(action1)
+        .await
+        .expect("claims action 1")
+        .expect("action 1");
+    let a2 = c2
+        .claim_action(action2)
+        .await
+        .expect("claims action 2")
+        .expect("action 2");
+    assert_eq!((a1.id, a2.id), (action1, action2));
+
+    let url1 = c1
+        .action_upload_url(action1, &sha256, bytes.len() as u64)
+        .await
+        .expect("url 1");
+    upload_bytes(&c1, &url1, dir.path(), bytes).await;
+    let url2 = c2
+        .action_upload_url(action2, &sha256, bytes.len() as u64)
+        .await
+        .expect("url 2");
+    upload_bytes(&c2, &url2, dir.path(), bytes).await;
+
+    let end = ActionEnd::FileCollection {
+        status: CollectorStatus::Success,
+        message: None,
+        file: Some(CollectedFile {
+            sha256,
+            size: bytes.len() as u64,
+            name: "shared.bin".to_owned(),
+        }),
+    };
+    let end1 = end.clone();
+    let end2 = end;
+
+    let deadlocks = deadlocks_counted(db).await;
+
+    // Hold an uncommitted root hold on r_mid so action 1 takes r_lo and then parks before r_hi.
+    let mut mid_holder = db.begin().await.expect("begins mid_holder");
+    sqlx::query(
+        "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
+         VALUES ($1, $2, 'root', $3, NULL)",
+    )
+    .bind(ALERT_FILES)
+    .bind(sha256.to_hex())
+    .bind(r_mid.to_string())
+    .execute(mid_holder.conn())
+    .await
+    .expect("holds r_mid uncommitted");
+
+    let t1 = tokio::spawn(async move {
+        c1.end_action(action1, &end1)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 1, "action 1 waiting on r_mid hold").await;
+
+    // Without sorting, action 2 takes r_hi first and then blocks on action 1's r_lo; releasing
+    // mid_holder then lets action 1 advance to r_hi and hit 40P01. With sorting, action 2 blocks
+    // on r_lo before touching r_hi.
+    let t2 = tokio::spawn(async move {
+        c2.end_action(action2, &end2)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    });
+    until_sessions_wait(db, 2, "action 2 waiting on action 1's r_lo hold").await;
+
+    mid_holder.rollback().await.expect("releases r_mid");
+
+    // hang guard: both finish once r_mid is released (or Postgres aborts one on deadlock_timeout)
+    let (r1, r2) = tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(t1, t2) })
+        .await
+        .expect("both finish");
+    assert_eq!(r1.expect("action 1 did not panic"), Ok(()));
+    assert_eq!(r2.expect("action 2 did not panic"), Ok(()));
+    assert_eq!(
+        deadlocks_counted(db).await,
+        deadlocks,
+        "concurrent end_action calls must not deadlock on store.holds"
+    );
+    let held: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM store.holds
+         WHERE pool = $1 AND sha256 = $2 AND holder_kind = 'root' AND holder_id = ANY($3)",
+    )
+    .bind(ALERT_FILES)
+    .bind(sha256.to_hex())
+    .bind(vec![r_lo.to_string(), r_mid.to_string(), r_hi.to_string()])
+    .fetch_one(db.pool())
+    .await
+    .expect("counts root holds");
+    assert_eq!(held, 3);
+}
