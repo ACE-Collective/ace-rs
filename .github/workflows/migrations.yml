@@ -1,0 +1,43 @@
+# Guard crates/ace-core/migrations/ on every pull request and merge-queue commit:
+# reject duplicate or out-of-order migration numbers and edits to existing migrations.
+name: migrations
+
+on:
+  pull_request:
+    branches:
+      - main
+  merge_group:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  migrations:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Check SQLx migration numbering and immutability
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            base_sha="$MG_BASE_SHA"
+            git fetch --no-tags --depth=1 origin "$base_sha"
+          elif git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            # On pull_request, actions/checkout builds a 2-parent merge commit on top of HEAD^1.
+            base_sha="$(git rev-parse HEAD^1)"
+          else
+            base_sha="$PR_BASE_SHA"
+            git fetch --no-tags --depth=1 origin "$base_sha"
+          fi
+          python3 tools/check-migrations --base "$base_sha" --head HEAD

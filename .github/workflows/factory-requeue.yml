@@ -1,0 +1,36 @@
+# When main advances, check open promoted factory/* PRs for git conflicts or migration
+# collisions and re-add factory:ready to their linked issues so /factory rebases them.
+name: factory-requeue
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write
+
+concurrency:
+  group: factory-requeue
+  cancel-in-progress: true
+
+jobs:
+  requeue:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Re-queue conflicting factory PRs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 .agents/skills/factory/scripts/factory.py stale --requeue

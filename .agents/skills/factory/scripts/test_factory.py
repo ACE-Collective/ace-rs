@@ -517,8 +517,10 @@ class ConcurrencyAndOverlapTests(unittest.TestCase):
         with (
             mock.patch.object(factory, "gh", return_value=__import__("json").dumps(gh_ready)),
             mock.patch.object(factory, "in_progress_tickets", return_value=active),
+            mock.patch.object(factory, "stale_prs", return_value={"needs_rebase": [{"ticket": "58"}], "requeued": []}),
         ):
             res = factory.ready(ctx, max_concurrent=3)
+        self.assertEqual(res["needs_rebase"], [{"ticket": "58"}])
         self.assertEqual(res["active_count"], 1)
         self.assertEqual(res["max_concurrent"], 3)
         self.assertEqual(res["slots_available"], 2)
@@ -984,6 +986,97 @@ class SiteFollowupTests(unittest.TestCase):
             factory.post_comment(ctx, "ado:42", "note", "hello", repo_name="site-a")
         post_args = az_mock.call_args.args
         self.assertEqual(post_args[post_args.index("--resource") + 1], "pullRequestThreads")
+
+
+class StalePrTests(unittest.TestCase):
+    def make_ctx(self) -> factory.Context:
+        ctx = object.__new__(factory.Context)
+        ctx.main = "/tmp/ace-rs"
+        ctx.slug = "ACE-Collective/ace-rs"
+        ctx.repos = {"ace-rs": {"name": "ace-rs", "path": "/tmp/ace-rs", "host": "github", "public": True}}
+        return ctx
+
+    def test_parse_factory_branch(self) -> None:
+        self.assertEqual(factory.parse_factory_branch("factory/58-lock-order"), "58")
+        self.assertEqual(factory.parse_factory_branch("factory/ado-42-widget"), "ado:42")
+        self.assertIsNone(factory.parse_factory_branch("devex/something"))
+
+    def test_stale_prs_reports_migration_and_content_conflicts_and_skips_draft_or_stopped(self) -> None:
+        ctx = self.make_ctx()
+        open_prs = [
+            {"ticket": "40", "repo": "ace-rs", "id": 138, "title": "Task depth", "draft": False,
+             "branch": "factory/40-task-depth", "head": "aaa", "url": "https://example/pr/138"},
+            {"ticket": "58", "repo": "ace-rs", "id": 142, "title": "Lock root", "draft": False,
+             "branch": "factory/58-lock-root", "head": "bbb", "url": "https://example/pr/142"},
+            {"ticket": "59", "repo": "ace-rs", "id": 143, "title": "Draft PR", "draft": True,
+             "branch": "factory/59-draft", "head": "ccc", "url": "https://example/pr/143"},
+            {"ticket": "60", "repo": "ace-rs", "id": 144, "title": "Clean PR", "draft": False,
+             "branch": "factory/60-clean", "head": "ddd", "url": "https://example/pr/144"},
+            {"ticket": "61", "repo": "ace-rs", "id": 145, "title": "In progress", "draft": False,
+             "branch": "factory/61-active", "head": "eee", "url": "https://example/pr/145"},
+            {"ticket": "62", "repo": "ace-rs", "id": 146, "title": "Stopped", "draft": False,
+             "branch": "factory/62-human", "head": "fff", "url": "https://example/pr/146"},
+            {"ticket": "63", "repo": "ace-rs", "id": 147, "title": "Closed issue", "draft": False,
+             "branch": "factory/63-closed", "head": "ggg", "url": "https://example/pr/147"},
+        ]
+        base_by_id = {
+            138: {"base": "main", "behind": 1, "overlap": [], "conflicts": [],
+                  "migration_conflicts": ["crates/ace-core/migrations/0113_task_depth.sql"], "rebase": True},
+            142: {"base": "main", "behind": 2, "overlap": ["crates/ace-core/src/orchestrator.rs"],
+                  "conflicts": ["crates/ace-core/src/orchestrator.rs"], "migration_conflicts": [], "rebase": True},
+            144: {"base": "main", "behind": 1, "overlap": ["crates/ace-core/src/lib.rs"],
+                  "conflicts": [], "migration_conflicts": [], "rebase": True},
+            145: {"base": "main", "behind": 1, "overlap": [], "conflicts": ["a.rs"], "migration_conflicts": [], "rebase": True},
+            146: {"base": "main", "behind": 1, "overlap": [], "conflicts": ["b.rs"], "migration_conflicts": [], "rebase": True},
+            147: {"base": "main", "behind": 1, "overlap": [], "conflicts": ["c.rs"], "migration_conflicts": [], "rebase": True},
+        }
+        tickets = {
+            "40": {"ticket": "40", "closed": False, "labels": []},
+            "58": {"ticket": "58", "closed": False, "labels": [factory.READY]},
+            "61": {"ticket": "61", "closed": False, "labels": [factory.IN_PROGRESS]},
+            "62": {"ticket": "62", "closed": False, "labels": [factory.NEEDS_HUMAN]},
+            "63": {"ticket": "63", "closed": True, "labels": []},
+        }
+        with (
+            mock.patch.object(factory, "list_open_factory_prs", return_value=open_prs),
+            mock.patch.object(factory, "pr_base_check", side_effect=lambda _repo, pr: base_by_id[pr["id"]]),
+            mock.patch.object(ctx, "read", side_effect=lambda ref: dict(tickets[ref])),
+            mock.patch.object(factory, "set_labels") as set_labels_mock,
+        ):
+            res = factory.stale_prs(ctx, requeue=False)
+
+        self.assertEqual([item["ticket"] for item in res["needs_rebase"]], ["40", "58"])
+        self.assertEqual(res["needs_rebase"][0]["migration_conflicts"], ["crates/ace-core/migrations/0113_task_depth.sql"])
+        self.assertFalse(res["needs_rebase"][0]["labeled_ready"])
+        self.assertTrue(res["needs_rebase"][1]["labeled_ready"])
+        self.assertEqual(res["requeued"], [])
+        set_labels_mock.assert_not_called()
+
+    def test_stale_prs_requeue_adds_factory_ready_only_when_missing(self) -> None:
+        ctx = self.make_ctx()
+        open_prs = [
+            {"ticket": "40", "repo": "ace-rs", "id": 138, "title": "Task depth", "draft": False,
+             "branch": "factory/40-task-depth", "head": "aaa", "url": "https://example/pr/138"},
+            {"ticket": "58", "repo": "ace-rs", "id": 142, "title": "Lock root", "draft": False,
+             "branch": "factory/58-lock-root", "head": "bbb", "url": "https://example/pr/142"},
+        ]
+        base = {"base": "main", "behind": 1, "overlap": [], "conflicts": [],
+                "migration_conflicts": ["crates/ace-core/migrations/0113_task_depth.sql"], "rebase": True}
+        tickets = {
+            "40": {"ticket": "40", "closed": False, "labels": []},
+            "58": {"ticket": "58", "closed": False, "labels": [factory.READY]},
+        }
+        with (
+            mock.patch.object(factory, "list_open_factory_prs", return_value=open_prs),
+            mock.patch.object(factory, "pr_base_check", return_value=base),
+            mock.patch.object(ctx, "read", side_effect=lambda ref: dict(tickets[ref])),
+            mock.patch.object(factory, "set_labels") as set_labels_mock,
+        ):
+            res = factory.stale_prs(ctx, requeue=True)
+
+        self.assertEqual(res["requeued"], ["40"])
+        self.assertTrue(all(item["labeled_ready"] for item in res["needs_rebase"]))
+        set_labels_mock.assert_called_once_with(ctx, "40", add={factory.READY}, remove=set())
 
 
 if __name__ == "__main__":

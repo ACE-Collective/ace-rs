@@ -7,7 +7,8 @@ Every command prints JSON and exits 0 on success, 1 on refusal or error.
     factory.py doctor                               check tools, containers, site workspaces, denylists, labels
     factory.py models                               resolve harness-agnostic model tiers and per-task assignments
     factory.py labels                               create the factory:* labels in ace-rs if missing
-    factory.py ready [--max-concurrent N]           list open tickets labeled factory:ready with active slots and crate overlaps
+    factory.py ready [--max-concurrent N]           list open tickets labeled factory:ready, stale promoted PRs, active slots and crate overlaps
+    factory.py stale [--requeue]                    list open promoted factory/* PRs with base conflicts or migration collisions (optionally add factory:ready)
     factory.py ticket TICKET                        read one ticket (N for GitHub, ado:N for Azure DevOps)
     factory.py state TICKET                         what to run next for TICKET, from live tracker state
     factory.py claim TICKET [--max-concurrent N] [--force]
@@ -1525,6 +1526,106 @@ def ensure_labels(ctx: Context) -> dict:
     return {"created": made, "existing": sorted(set(LABELS) & existing)}
 
 
+def parse_factory_branch(branch: str) -> str | None:
+    """Return the ticket ref encoded in a factory/<ticket>-* branch name, or None."""
+    if m := re.match(r"^factory/(\d+)-", branch):
+        return m.group(1)
+    if m := re.match(r"^factory/ado-(\d+)-", branch):
+        return f"ado:{m.group(1)}"
+    return None
+
+
+def list_open_factory_prs(ctx: Context) -> list[dict]:
+    """List open factory/* PRs across ace-rs and configured site workspaces."""
+    prs: list[dict] = []
+    gh_prs = json.loads(gh(
+        ctx.main, "pr", "list", "--repo", ctx.slug, "--state", "open",
+        "--search", "head:factory/",
+        "--json", "number,title,isDraft,headRefName,headRefOid,url",
+        "--limit", "50",
+    ) or "[]")
+    for p in gh_prs:
+        branch = p.get("headRefName", "")
+        ticket_ref = parse_factory_branch(branch)
+        if not ticket_ref:
+            continue
+        prs.append({
+            "ticket": ticket_ref,
+            "repo": CORE,
+            "id": p["number"],
+            "title": p["title"],
+            "draft": bool(p["isDraft"]),
+            "branch": branch,
+            "head": p["headRefOid"],
+            "url": p["url"],
+        })
+    for name, repo in ctx.repos.items():
+        if repo["host"] != "azure-devops":
+            continue
+        ado = repo["config"]["azure_devops"]
+        found = az("repos", "pr", "list", *ado_args(repo), "--project", ado["project"],
+                   "--repository", ado["repository"], "--status", "active") or []
+        for p in found:
+            branch = (p.get("sourceRefName") or "").removeprefix("refs/heads/")
+            ticket_ref = parse_factory_branch(branch)
+            if not ticket_ref:
+                continue
+            prs.append({
+                "ticket": ticket_ref,
+                "repo": name,
+                "id": p["pullRequestId"],
+                "title": p.get("title", ""),
+                "draft": bool(p.get("isDraft")),
+                "branch": branch,
+                "head": (p.get("lastMergeSourceCommit") or {}).get("commitId", ""),
+                "url": f"{p.get('repository', {}).get('webUrl', '')}/pullrequest/{p['pullRequestId']}",
+            })
+    return prs
+
+
+def stale_prs(ctx: Context, requeue: bool = False) -> dict:
+    """Open promoted factory/* PRs with git conflicts or migration collisions against their base."""
+    skip_labels = {IN_PROGRESS, NEEDS_HUMAN, NEEDS_INFO}
+    ticket_cache: dict[str, dict] = {}
+    needs_rebase: list[dict] = []
+    requeued: list[str] = []
+
+    for pr in list_open_factory_prs(ctx):
+        if pr["draft"]:
+            continue
+        base = pr_base_check(ctx.repos[pr["repo"]], pr)
+        hard_conflicts = base["conflicts"] or base["migration_conflicts"]
+        if not hard_conflicts:
+            continue
+        ticket_ref = pr["ticket"]
+        if ticket_ref not in ticket_cache:
+            ticket_cache[ticket_ref] = ctx.read(ticket_ref)
+        ticket = ticket_cache[ticket_ref]
+        labels = set(ticket.get("labels") or [])
+        if ticket.get("closed") or (labels & skip_labels):
+            continue
+        labeled_ready = READY in labels
+        if requeue and not labeled_ready:
+            set_labels(ctx, ticket_ref, add={READY}, remove=set())
+            labeled_ready = True
+            ticket["labels"] = sorted(labels | {READY})
+            requeued.append(ticket_ref)
+        needs_rebase.append({
+            "ticket": ticket_ref,
+            "repo": pr["repo"],
+            "pr_id": pr["id"],
+            "url": pr["url"],
+            "title": pr["title"],
+            "branch": pr["branch"],
+            "conflicts": base["conflicts"],
+            "migration_conflicts": base["migration_conflicts"],
+            "overlap": base["overlap"],
+            "labeled_ready": labeled_ready,
+            "why": f"{pr['repo']} promoted PR conflicts with origin/{base['base']} ({', '.join(hard_conflicts)})",
+        })
+    return {"needs_rebase": needs_rebase, "requeued": requeued}
+
+
 def ready(ctx: Context, max_concurrent: int | None = None) -> dict:
     cap = max_concurrent_runs(max_concurrent, repo_main=ctx.main)
     active = in_progress_tickets(ctx)
@@ -1564,6 +1665,7 @@ def ready(ctx: Context, max_concurrent: int | None = None) -> dict:
                 "overlaps_in_progress": crate_overlaps(crates, active),
             })
     return {
+        "needs_rebase": stale_prs(ctx, requeue=False)["needs_rebase"],
         "ready": tickets,
         "in_progress": active,
         "active_count": len(active),
@@ -2214,6 +2316,8 @@ def main() -> int:
     sub.add_parser("labels")
     command = sub.add_parser("ready")
     command.add_argument("--max-concurrent", type=int, default=None)
+    command = sub.add_parser("stale")
+    command.add_argument("--requeue", action="store_true", help="add factory:ready to tickets whose promoted PR needs rebase")
     for name in ("ticket", "state", "promote"):
         sub.add_parser(name).add_argument("ticket")
     command = sub.add_parser("worktree-remove")
@@ -2303,6 +2407,8 @@ def main() -> int:
             result = ensure_labels(ctx)
         elif args.command == "ready":
             result = ready(ctx, max_concurrent=args.max_concurrent)
+        elif args.command == "stale":
+            result = stale_prs(ctx, requeue=args.requeue)
         elif args.command == "ticket":
             result = ctx.read(args.ticket)
         elif args.command == "state":
