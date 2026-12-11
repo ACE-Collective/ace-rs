@@ -82,7 +82,7 @@ such as only that nothing failed.
 | the queue, eligibility, submissions | `ace-core`'s `tests/`, a `TestDb`, the `common` workers | the task rows, what a worker claims, what a later read sees |
 | the service layer | `ace-service`'s `tests/service.rs`, with an actor and its grants | what the call returns, the rows it wrote, the audit record, and the refusal without the grant |
 | a JSON endpoint | `ace-api`'s `tests/api.rs` | the status, the body, what a later read returns; every documented status of the endpoint |
-| a GUI page | `ace-gui`'s `tests/gui.rs`: a view is a function returning HTML | the HTML a user sees, escaped, and the refusal without the permission |
+| a GUI page | `ace-gui`'s `tests/` area module (declared in `tests/main.rs`): a view is a function returning HTML | the HTML a user sees, escaped, and the refusal without the permission |
 | a pool, containment, leases | `ace-pool`'s `tests/`, which start a core and a pool process | what the task's row says and what the process did |
 | a failure path | make the dependency fail: a recording that answers 503, a stopped lease API, a module that errors | the error the caller gets, the record logged, the fallback taken |
 

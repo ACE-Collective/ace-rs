@@ -852,7 +852,7 @@ These guides are served at [/help](/help), readable by any signed-in user.
   opens in a new tab. An image links to its full-size file. Raw HTML is shown as text, never as markup.
 - The routes are GET only: `/help` is the index, `/help/{set}/` redirects to the set's first guide,
   `/help/{set}/{guide}` is a guide, and `/help/{set}/images/{file}` is an image.
-- Tests in `crates/ace-gui/tests/gui.rs` check that every registered guide renders, that every link,
+- Tests in `crates/ace-gui/tests/help.rs` check that every registered guide renders, that every link,
   anchor and image resolves, and that `images/` holds nothing no guide uses.
 
 To update a guide:
@@ -914,7 +914,7 @@ Tests live in each crate:
 | The `#[cfg(test)]` modules of `crates/ace-core/src/svs/` | The model: markers, hosts, windows, results, test state, coverage, the worklist, the diff, attribution and the marker rule. |
 | `crates/ace-service/tests/service.rs` | The service against a real database. The modules `svs_catalog_tests`, `svs_runs_tests`, `svs_results_tests` (with `coverage` inside it), `svs_attribution_tests` (with `association` and `review` inside it), and the logging contract's `logging` modules inside `review` and `coverage`; the samples', validations', test hosts' and alert status tests are top-level tests of the same file. |
 | `crates/ace-api/tests/api.rs` | The API: each route's statuses and payloads, in `every_documented_status_is_tested`, and the OpenAPI document. |
-| `crates/ace-gui/tests/gui.rs` | The pages: the permission gates, the forms and what each page shows, and the guides. |
+| `crates/ace-gui/tests/` (`--test gui`) | The pages: the permission gates, the forms and what each page shows, and the guides (split by area, declared in `tests/main.rs`). |
 | `crates/ace-app/src/svs/tests.rs`, `scheduler/tests.rs` | The `ace svs` commands and the scheduled tasks. |
 | `crates/ace-sdk/src/overlay.rs` | The overlay's `svs:` section: defaults, bounds and refused keys. |
 | The tests of `crates/ace-yara` | The replay child, the built-in namespaces and reading rules from source. |
@@ -969,7 +969,7 @@ Each recipe lists the files to touch, in the order that keeps the tests passing.
    inverse, and a case to the API's `svs_run_reads`.
 
 The GUI's filter form is drawn from the screen's `FilterSpec` list, so check the Runs tab shows the new
-field and add it to the page's test in `crates/ace-gui/tests/gui.rs`.
+field and add it to the page's test in `crates/ace-gui/tests/svs.rs`.
 
 ### Add a field to the runs API
 
@@ -1018,7 +1018,7 @@ field and add it to the page's test in `crates/ace-gui/tests/gui.rs`.
    template in `crates/ace-gui/templates/svs/`; and its GET route in `crates/ace-gui/src/lib.rs`.
 5. Add the tab's link to `templates/svs/tabs.html`, with its default view, and its name to the `Tabs`
    documentation.
-6. Add a test in `crates/ace-gui/tests/gui.rs` for the permission gate and what the page shows.
+6. Add a test in `crates/ace-gui/tests/svs.rs` for the permission gate and what the page shows.
 
 ### Add a config setting
 
