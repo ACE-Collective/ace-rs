@@ -132,6 +132,11 @@ impl Service {
             let shown: String = input.kind.chars().take(64).collect();
             ServiceError::InvalidRequest(format!("unknown observable type {shown:?}"))
         })?;
+        if kind.is_subtype_of(ObservableKind::File) {
+            return Err(ServiceError::InvalidRequest(
+                "a file observable is an uploaded file".to_owned(),
+            ));
+        }
         if input.value.contains('\0') {
             return Err(ServiceError::InvalidRequest(
                 "an observable value can't hold a NUL character".to_owned(),

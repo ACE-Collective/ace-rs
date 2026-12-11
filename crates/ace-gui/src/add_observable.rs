@@ -63,7 +63,7 @@ impl AddObservableForm {
             action,
             types: ObservableKind::all()
                 .iter()
-                .filter(|kind| !kind.is_deprecated())
+                .filter(|kind| !kind.is_deprecated() && !kind.is_subtype_of(ObservableKind::File))
                 .map(ToString::to_string)
                 .collect(),
             directives: directives

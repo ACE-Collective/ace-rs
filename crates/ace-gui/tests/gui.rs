@@ -30195,6 +30195,10 @@ async fn add_observable_from_alert_page_adds_displays_source_and_enforces_guards
             r#"name="directive" value="crawl""#,
         ],
     );
+    assert!(
+        !writer_page.contains(r#"<option value="file">"#),
+        "file observables need uploaded bytes and must not appear in Add Observable: {writer_page}"
+    );
 
     // Adding an observable redirects to the full tree anchored on the new observable
     let audits = stack.audit_count().await;
@@ -30244,6 +30248,13 @@ async fn add_observable_from_alert_page_adds_displays_source_and_enforces_guards
     for bad in [
         vec![("type", "no_such_type"), ("value", "x")],
         vec![("type", "ipv4"), ("value", "not-an-ip")],
+        vec![
+            ("type", "file"),
+            (
+                "value",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            ),
+        ],
         vec![
             ("type", "ipv4"),
             ("value", "198.51.100.26"),
@@ -30359,6 +30370,10 @@ async fn bulk_add_observable_from_alert_list_updates_ticked_alerts_and_reports_f
             r#"<button type="submit" formaction="/alerts/observables">Add Observable</button>"#
         ),
         "{writer_list}"
+    );
+    assert!(
+        !writer_list.contains(r#"<option value="file">"#),
+        "file observables must not appear in bulk Add Observable: {writer_list}"
     );
 
     let post_bulk = |session: &str, form: Vec<(&'static str, String)>| {

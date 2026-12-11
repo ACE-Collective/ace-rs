@@ -2917,6 +2917,7 @@ async fn add_observables(client: &mut Client<'_>, token: &str) {
     for bad in [
         json!({"type": "unknown_type", "value": "x"}),
         json!({"type": "ipv4", "value": "not-an-ip"}),
+        json!({"type": "file", "value": "a".repeat(64)}),
         json!({"type": "ipv4", "value": "198.51.100.1", "directives": ["nope"]}),
         json!({"type": "ipv4", "value": "198.51.100.1", "extra": 1}),
     ] {

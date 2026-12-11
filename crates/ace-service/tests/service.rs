@@ -55011,6 +55011,12 @@ mod add_observable_tests {
                 time: None,
                 directives: vec!["not_a_directive".to_owned()],
             },
+            AddObservable {
+                kind: "file".to_owned(),
+                value: "a".repeat(64),
+                time: None,
+                directives: Vec::new(),
+            },
         ] {
             assert!(
                 matches!(
