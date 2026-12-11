@@ -1129,6 +1129,7 @@ async fn refuse(
                 &origin,
                 &[],
                 crate::submit::StampedBy::Submitter,
+                None,
             )
             .await?;
             inner.commit().await?;

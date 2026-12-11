@@ -200,10 +200,14 @@ impl Service {
         let requested = &checked.directives;
 
         // Level 1 before locking `analysis.roots` (remediation_coverage lock order).
-        if kind == ObservableKind::EmailDelivery {
-            ace_core::remediation_coverage::lock_delivery_values_shared_in(tx, &[value.as_str()])
+        let delivery_values: &[&str] = if kind == ObservableKind::EmailDelivery {
+            &[value.as_str()]
+        } else {
+            &[]
+        };
+        let delivery_locks =
+            ace_core::remediation_coverage::lock_delivery_values_shared_in(tx, delivery_values)
                 .await?;
-        }
         let found = sqlx::query!(
             r#"SELECT disposition, analysis_mode, alerted_at IS NOT NULL AS "alert!"
                FROM analysis.roots WHERE id = $1 FOR UPDATE"#,
@@ -231,9 +235,10 @@ impl Service {
         let mut new = NewObservable::new(kind, value.clone());
         new.time = checked.time;
         new.directives = requested.clone();
-        let mut added = ace_core::tree::Added::default();
-        let upserted = added
-            .observable(ace_core::tree::upsert_observable_unrefreshed(tx, root, &new, 0).await?);
+        // Upserts the observable, counts `observables_added` before `hooks::pre` reads it, and
+        // refreshes persisted remediation coverage for `email_delivery` under `delivery_locks`.
+        let upserted =
+            ace_core::tree::upsert_observable_locked(tx, &delivery_locks, root, &new, 0).await?;
         if upserted.inserted {
             sqlx::query!(
                 "UPDATE analysis.observables SET added_by = $3::jsonb
@@ -245,8 +250,6 @@ impl Service {
             .execute(tx.conn())
             .await?;
         }
-        // Count inserted rows before `hooks::pre` reads `observables_added`.
-        added.count(tx, root).await?;
 
         let identity = actor.to_string();
         ace_core::tree::record_directive_sources(
@@ -257,10 +260,6 @@ impl Service {
             ace_core::tree::DirectivesFrom::analyst(&identity),
         )
         .await?;
-
-        if kind == ObservableKind::EmailDelivery {
-            ace_core::remediation_coverage::refresh_roots_in(tx, &[root]).await?;
-        }
 
         let prior_directives = existing
             .as_ref()

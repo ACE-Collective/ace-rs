@@ -545,6 +545,7 @@ impl Service {
                         &origin,
                         &files,
                         crate::submit::StampedBy::Hunt(hunt),
+                        None,
                     )
                     .await?;
                     Ok(Audited::changed(submitted.uuid, change))
@@ -914,10 +915,9 @@ async fn record_decisions(
             &hit.origin,
         ));
     }
-    if !delivery_values.is_empty() {
-        let refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+    let refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+    let delivery_locks =
         ace_core::remediation_coverage::lock_delivery_values_shared_in(tx, &refs).await?;
-    }
     for Kept { hit, key, index } in &kept {
         let seen = match &hit.dedup_key {
             None => None,
@@ -971,6 +971,7 @@ async fn record_decisions(
                     &files,
                     // the hunt as its run's audit row names it
                     crate::submit::StampedBy::Hunt(&format!("{}/{}", run.kind, run.name)),
+                    Some(&delivery_locks),
                 )
                 .await?;
                 if let Some(key) = &hit.dedup_key {

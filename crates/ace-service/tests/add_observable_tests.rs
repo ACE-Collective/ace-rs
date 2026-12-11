@@ -910,6 +910,13 @@ async fn adding_an_email_delivery_observable_normalizes_and_refreshes_coverage()
         .await
         .expect("seeds remediation action");
 
+    let before_count: i64 =
+        sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observables_added before");
+
     let added = svc
         .add_observable(
             &actor,
@@ -928,6 +935,14 @@ async fn adding_an_email_delivery_observable_normalizes_and_refreshes_coverage()
     assert_eq!(added.kind, "email_delivery");
     assert_eq!(added.value, "<msg@example.com>|victim@example.com");
 
+    let after_insert: i64 =
+        sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observables_added after insert");
+    assert_eq!(after_insert, before_count + 1);
+
     let coverage = svc
         .remediation_coverage(&actor, &[root])
         .await
@@ -944,6 +959,170 @@ async fn adding_an_email_delivery_observable_normalizes_and_refreshes_coverage()
         .await
         .expect("reads coverage states");
     assert_eq!(states, ["remediated"]);
+
+    // Merging the same email_delivery again must not double-increment observables_added.
+    let merged = svc
+        .add_observable(
+            &actor,
+            root,
+            &AddObservable {
+                kind: "email_delivery".to_owned(),
+                value: "msg@example.com|victim@example.com".to_owned(),
+                time: None,
+                directives: vec!["crawl".to_owned()],
+            },
+        )
+        .await
+        .expect("merges email_delivery");
+    assert!(!merged.created);
+    let after_merge: i64 =
+        sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observables_added after merge");
+    assert_eq!(after_merge, before_count + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn add_observable_email_delivery_and_queue_remediations_do_not_deadlock() {
+    static MAIL_REMEDIATOR: ace_sdk::actions::ActionSpec = ace_sdk::actions::ActionSpec::new(
+        ace_sdk::actions::ActionKind::Remediation,
+        "mail_rem",
+        "Mail Remediator",
+        "test mail remediator",
+        "email_delivery",
+    );
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let actor = admin(db).await;
+    let actions =
+        ace_core::actions::ActionCatalog::new(&[&MAIL_REMEDIATOR]).expect("valid catalog");
+    let svc_add = Service::new(db.clone(), obs_orchestrator()).with_actions(actions.clone());
+    let svc_rem = Service::new(db.clone(), obs_orchestrator()).with_actions(actions);
+    let (root, _) = seeded_alert(db, &obs_orchestrator()).await;
+
+    let delivery = "<add-obs-lock@example.com>|target@example.com";
+    let before_count: i64 =
+        sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observables_added before");
+
+    // Hold level-1 exclusive lock on `delivery` so both `queue_remediations` and `add_observable`
+    // line up on level 1 before either acquires `analysis.roots`, then release and verify zero
+    // deadlocks and consistent persisted coverage.
+    let mut tx_hold = db.begin().await.expect("begins tx_hold");
+    ace_core::remediation_coverage::lock_delivery_values_exclusive_in(&mut tx_hold, &[delivery])
+        .await
+        .expect("locks delivery exclusively");
+
+    let actor_rem = actor.clone();
+    let rem_handle = tokio::spawn(async move {
+        svc_rem
+            .queue_remediations(
+                &actor_rem,
+                ace_sdk::actions::RemediationAction::Remove,
+                &[ace_service::TargetKey {
+                    remediator: "mail_rem".to_owned(),
+                    observable_type: "email_delivery".to_owned(),
+                    observable_value: delivery.to_owned(),
+                }],
+            )
+            .await
+    });
+
+    let actor_add = actor.clone();
+    let add_handle = tokio::spawn(async move {
+        svc_add
+            .add_observable(
+                &actor_add,
+                root,
+                &AddObservable {
+                    kind: "email_delivery".to_owned(),
+                    value: delivery.to_owned(),
+                    time: None,
+                    directives: Vec::new(),
+                },
+            )
+            .await
+    });
+
+    let started = std::time::Instant::now();
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT l.pid) FROM pg_locks l
+             JOIN pg_stat_activity a ON a.pid = l.pid
+             WHERE NOT l.granted AND a.datname = current_database()",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("reads pg_locks");
+        if waiting >= 2 {
+            break;
+        }
+        // hang guard: both transactions reach the level-1 advisory lock within milliseconds
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "expected both queue_remediations and add_observable to block on level-1 delivery lock (waiting={waiting})"
+        );
+        // polls pg_locks for the wait, the state this waits for
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    tx_hold.commit().await.expect("releases tx_hold");
+
+    // hang guard: both transactions complete immediately once tx_hold commits
+    let queued = tokio::time::timeout(Duration::from_secs(30), rem_handle)
+        .await
+        .expect("queue_remediations completes")
+        .expect("join rem")
+        .expect("queue_remediations succeeds");
+    // hang guard: add_observable completes immediately once tx_hold commits
+    let added = tokio::time::timeout(Duration::from_secs(30), add_handle)
+        .await
+        .expect("add_observable completes")
+        .expect("join add")
+        .expect("add_observable succeeds");
+    assert_eq!(queued.len(), 1);
+    assert!(added.created);
+
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(db.pool())
+        .await
+        .expect("flushes pg stats");
+    let deadlocks: i64 = sqlx::query_scalar(
+        "SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("reads deadlocks");
+    assert_eq!(
+        deadlocks, 0,
+        "add_observable and queue_remediations must not deadlock"
+    );
+
+    let after_count: i64 =
+        sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+            .bind(root)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads observables_added after");
+    assert_eq!(after_count, before_count + 1);
+
+    let coverage = obs_service(db)
+        .remediation_coverage(&actor, &[root])
+        .await
+        .expect("reads remediation coverage");
+    assert_eq!(
+        coverage
+            .get(&root)
+            .expect("coverage row persisted")
+            .filter_value(),
+        "remediating"
+    );
 }
 
 #[tokio::test]

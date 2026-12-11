@@ -15,6 +15,7 @@
 //! (`ace remediation backfill-coverage`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::marker::PhantomData;
 
 use ace_results::types::email::DeliveryReason;
 use ace_sdk::actions::{ActionKind, RemediationEvent};
@@ -513,16 +514,80 @@ pub async fn lock_delivery_values_exclusive_in(
     Ok(())
 }
 
+/// Transaction-scoped proof that `tx` holds level-1 shared advisory locks (`DELIVERY_LOCK_SEED`)
+/// for a set of `email_delivery` values, acquired in ascending order before any `analysis.roots`
+/// row lock.
+///
+/// Only [`lock_delivery_values_shared_in`] and [`try_lock_delivery_values_shared_in`] construct
+/// this guard. Pass it to [`crate::tree::upsert_observable_locked`] or
+/// [`crate::submit::create_with_delivery_locks`] when inserting observables under an already-held
+/// root lock or across multiple roots in one transaction.
+///
+/// ```compile_fail
+/// # fn bad() {
+/// let _ = ace_core::remediation_coverage::DeliveryLocks {
+///     tx_id: 0,
+///     values: Default::default(),
+///     _tx: std::marker::PhantomData,
+/// };
+/// # }
+/// ```
+#[must_use = "pass DeliveryLocks to the observable insert helper to prove level-1 locks are held"]
+#[derive(Debug)]
+pub struct DeliveryLocks<'c> {
+    tx_id: u64,
+    values: BTreeSet<String>,
+    _tx: PhantomData<&'c ()>,
+}
+
+impl<'c> DeliveryLocks<'c> {
+    pub(crate) fn new(tx: &Tx<'c>, values: BTreeSet<String>) -> Self {
+        DeliveryLocks {
+            tx_id: tx.id(),
+            values,
+            _tx: PhantomData,
+        }
+    }
+
+    /// Verifies that this guard was acquired in `tx` (or its enclosing transaction for a
+    /// savepoint).
+    pub(crate) fn ensure_tx(&self, tx: &Tx<'c>) -> Result<(), DbError> {
+        if self.tx_id != tx.id() {
+            return Err(DbError::Decode(
+                "delivery locks belong to a different transaction".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Verifies that this guard belongs to `tx` and holds level-1 shared locks for every
+    /// `email_delivery` value in `values`.
+    pub(crate) fn ensure_locked(&self, tx: &Tx<'c>, values: &[&str]) -> Result<(), DbError> {
+        self.ensure_tx(tx)?;
+        for &value in values {
+            if !self.values.contains(value) {
+                return Err(DbError::Decode(format!(
+                    "email_delivery value {value:?} is not held by DeliveryLocks"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Acquires transaction-scoped shared advisory locks for `values` in ascending value order
 /// (level 1 of the coverage lock order, before any `analysis.roots` lock) so concurrent
 /// remediation writes on those delivery values wait for the observable insert to commit.
-pub async fn lock_delivery_values_shared_in(
-    tx: &mut Tx<'_>,
+///
+/// Returns a [`DeliveryLocks`] guard bound to `tx`. When `values` is empty, executes no query and
+/// returns an empty guard bound to `tx` (which still rejects any `email_delivery` insert).
+pub async fn lock_delivery_values_shared_in<'c>(
+    tx: &mut Tx<'c>,
     values: &[&str],
-) -> Result<(), DbError> {
+) -> Result<DeliveryLocks<'c>, DbError> {
     let unique = sorted_unique_values(values);
     if unique.is_empty() {
-        return Ok(());
+        return Ok(DeliveryLocks::new(tx, BTreeSet::new()));
     }
     sqlx::query!(
         "SELECT pg_advisory_xact_lock_shared(hashtextextended(u.val, $2))
@@ -533,19 +598,23 @@ pub async fn lock_delivery_values_shared_in(
     )
     .fetch_all(tx.conn())
     .await?;
-    Ok(())
+    Ok(DeliveryLocks::new(
+        tx,
+        unique.into_iter().map(str::to_owned).collect(),
+    ))
 }
 
 /// Non-blocking shared advisory lock for `values`, used by cache hits that already hold
 /// `analysis.roots FOR NO KEY UPDATE` (`orchestrator::try_hit`) so they never invert the lock order.
-/// Returns `false` when an exclusive remediation write holds any value's lock.
-pub async fn try_lock_delivery_values_shared_in(
-    tx: &mut Tx<'_>,
+/// Returns `Ok(None)` when an exclusive remediation write holds any value's lock, or
+/// `Ok(Some(DeliveryLocks))` when every value was locked (or `values` is empty).
+pub async fn try_lock_delivery_values_shared_in<'c>(
+    tx: &mut Tx<'c>,
     values: &[&str],
-) -> Result<bool, DbError> {
+) -> Result<Option<DeliveryLocks<'c>>, DbError> {
     let unique = sorted_unique_values(values);
     if unique.is_empty() {
-        return Ok(true);
+        return Ok(Some(DeliveryLocks::new(tx, BTreeSet::new())));
     }
     let acquired = sqlx::query_scalar!(
         r#"SELECT COALESCE(bool_and(pg_try_advisory_xact_lock_shared(hashtextextended(s.val, $2))), true) AS "acquired!"
@@ -559,7 +628,7 @@ pub async fn try_lock_delivery_values_shared_in(
     )
     .fetch_one(tx.conn())
     .await?;
-    Ok(acquired)
+    Ok(acquired.then(|| DeliveryLocks::new(tx, unique.into_iter().map(str::to_owned).collect())))
 }
 
 fn sorted_unique_values<'a>(values: &[&'a str]) -> Vec<&'a str> {

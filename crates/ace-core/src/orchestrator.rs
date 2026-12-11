@@ -620,14 +620,14 @@ pub(crate) fn ruled_delivery_values(
         .collect()
 }
 
-/// What keeping a task's result writes, read before its root's lock (`Orchestrator::plan_keep`).
 /// Pre-lock preparation for [`Orchestrator::land_ending`]: read-only analysis-cache checks and
 /// level-1 delivery-value advisory locks taken before locking `analysis.roots`.
-pub struct PreparedLanding<'r> {
+pub struct PreparedLanding<'r, 'c> {
     root: Uuid,
     task: TaskId,
     ending: Ending,
     keep: Option<PlannedKeep<'r>>,
+    delivery_locks: crate::remediation_coverage::DeliveryLocks<'c>,
 }
 
 struct PlannedKeep<'a> {
@@ -1450,9 +1450,9 @@ impl Orchestrator {
     /// Writes the result kept for `component` on an observable, if there is one, as its task's end
     /// would (`crate::cache`).
     #[allow(clippy::too_many_arguments)]
-    async fn try_hit(
+    async fn try_hit<'c>(
         &self,
-        locked: &mut queue::LockedRoot<'_, '_>,
+        locked: &mut queue::LockedRoot<'_, 'c>,
         mode: &str,
         observable: ObservableId,
         kind: ObservableKind,
@@ -1504,25 +1504,23 @@ impl Orchestrator {
             return missed(locked.tx(), root, &component.key, started).await;
         }
         let delivery_values = ruled_delivery_values(root, &component.key, &envelope);
-        if !delivery_values.is_empty() {
-            let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
-            if !crate::remediation_coverage::try_lock_delivery_values_shared_in(
-                locked.tx(),
-                &delivery_refs,
-            )
-            .await?
-            {
-                // A remediation write holds the exclusive delivery-value lock; defer the cache hit
-                // to the task lease (`Api::land_kept`) so we never wait on level 1 while holding
-                // `analysis.roots FOR NO KEY UPDATE` (level 2).
-                tracing::info!(
-                    %root, module = %component.key, observable = observable.0, kept = kept.id,
-                    "a kept result's email_delivery is locked by a remediation write; queueing the \
-                     task so its lease lands the kept result"
-                );
-                return missed(locked.tx(), root, &component.key, started).await;
-            }
-        }
+        let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+        let Some(delivery_locks) = crate::remediation_coverage::try_lock_delivery_values_shared_in(
+            locked.tx(),
+            &delivery_refs,
+        )
+        .await?
+        else {
+            // A remediation write holds the exclusive delivery-value lock; defer the cache hit
+            // to the task lease (`Api::land_kept`) so we never wait on level 1 while holding
+            // `analysis.roots FOR NO KEY UPDATE` (level 2).
+            tracing::info!(
+                %root, module = %component.key, observable = observable.0, kept = kept.id,
+                "a kept result's email_delivery is locked by a remediation write; queueing the \
+                 task so its lease lands the kept result"
+            );
+            return missed(locked.tx(), root, &component.key, started).await;
+        };
         let lookup = started.elapsed();
         cache::count(
             locked.tx(),
@@ -1545,6 +1543,7 @@ impl Orchestrator {
         let landed = self
             .apply_hit(
                 locked,
+                &delivery_locks,
                 &hit_state,
                 observable,
                 kind,
@@ -1587,10 +1586,9 @@ impl Orchestrator {
         kept: &cache::Kept,
     ) -> Result<Option<Landed>, OrchestratorError> {
         let delivery_values = ruled_delivery_values(task.root, &task.module, envelope);
-        if !delivery_values.is_empty() {
-            let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+        let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+        let delivery_locks =
             crate::remediation_coverage::lock_delivery_values_shared_in(tx, &delivery_refs).await?;
-        }
         let mut locked = queue::lock_task_end(tx, task.root, task.id).await?;
         if !cache::hold_files(locked.tx(), task.root, kept).await? {
             return Ok(None);
@@ -1619,6 +1617,7 @@ impl Orchestrator {
         let landed = self
             .apply_stored(
                 &mut locked,
+                &delivery_locks,
                 &state,
                 task.observable.id,
                 task.observable.kind,
@@ -2137,15 +2136,15 @@ impl Orchestrator {
 
     /// Pre-lock preparation for [`Self::land_ending`]: runs read-only cache checks (`plan_keep`)
     /// and acquires level-1 shared delivery-value advisory locks before locking `analysis.roots`.
-    pub async fn prepare_landing<'r>(
+    pub async fn prepare_landing<'r, 'c>(
         &self,
-        tx: &mut Tx<'_>,
+        tx: &mut Tx<'c>,
         task: &Task,
         result: &'r ResultEnvelope<Value>,
         probes: &BTreeMap<String, String>,
         writes: bool,
         ending: Ending,
-    ) -> Result<PreparedLanding<'r>, OrchestratorError> {
+    ) -> Result<PreparedLanding<'r, 'c>, OrchestratorError> {
         let keep = match ending {
             Ending::Done => {
                 self.plan_keep(tx, task, result, probes, writes, None)
@@ -2158,15 +2157,15 @@ impl Orchestrator {
             Ending::DoneNotKept | Ending::Incomplete => None,
         };
         let delivery_values = ruled_delivery_values(task.root, &task.module, result);
-        if !delivery_values.is_empty() {
-            let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+        let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+        let delivery_locks =
             crate::remediation_coverage::lock_delivery_values_shared_in(tx, &delivery_refs).await?;
-        }
         Ok(PreparedLanding {
             root: task.root,
             task: task.id,
             ending,
             keep,
+            delivery_locks,
         })
     }
 
@@ -2182,18 +2181,18 @@ impl Orchestrator {
     /// #     worker: &ace_core::queue::Worker,
     /// #     task: &ace_core::queue::Task,
     /// #     result: &ace_results::ResultEnvelope<serde_json::Value>,
-    /// #     prepared: ace_core::orchestrator::PreparedLanding<'_>,
+    /// #     prepared: ace_core::orchestrator::PreparedLanding<'_, '_>,
     /// # ) {
     /// let _ = orch.land_ending(tx, worker, task, result, prepared).await;
     /// # }
     /// ```
-    pub async fn land_ending(
+    pub async fn land_ending<'c>(
         &self,
-        locked: &mut queue::LockedRoot<'_, '_>,
+        locked: &mut queue::LockedRoot<'_, 'c>,
         worker: &Worker,
         task: &Task,
         result: &ResultEnvelope<Value>,
-        prepared: PreparedLanding<'_>,
+        prepared: PreparedLanding<'_, 'c>,
     ) -> Result<Landed, OrchestratorError> {
         let root = task.root;
         if locked.root() != root {
@@ -2209,9 +2208,20 @@ impl Orchestrator {
                 prepared.task, prepared.root, task.id
             ))));
         }
+        prepared.delivery_locks.ensure_tx(locked.tx())?;
         let analyzed = task.observable.id;
         let state = root_state(locked)?;
         let ruled = rule(locked.tx(), root, &task.module, result).await?;
+        let delivery_refs: Vec<&str> = ruled
+            .result
+            .observables
+            .iter()
+            .filter(|o| o.kind == ObservableKind::EmailDelivery)
+            .map(|o| o.value.as_str())
+            .collect();
+        prepared
+            .delivery_locks
+            .ensure_locked(locked.tx(), &delivery_refs)?;
         let stored = self
             .end_storing(
                 locked,
@@ -2227,6 +2237,7 @@ impl Orchestrator {
         }
         self.apply_stored(
             locked,
+            &prepared.delivery_locks,
             &state,
             analyzed,
             task.observable.kind,
@@ -2330,9 +2341,10 @@ impl Orchestrator {
     /// to whatever ran eligibility. A task's end stores its result with the end itself
     /// (`end_storing`).
     #[allow(clippy::too_many_arguments)]
-    async fn apply_hit(
+    async fn apply_hit<'c>(
         &self,
-        locked: &mut queue::LockedRoot<'_, '_>,
+        locked: &mut queue::LockedRoot<'_, 'c>,
+        delivery_locks: &crate::remediation_coverage::DeliveryLocks<'c>,
         state: &queue::RootState,
         analyzed: ObservableId,
         analyzed_kind: ObservableKind,
@@ -2353,6 +2365,7 @@ impl Orchestrator {
         .await?;
         self.apply_stored(
             locked,
+            delivery_locks,
             state,
             analyzed,
             analyzed_kind,
@@ -2369,9 +2382,10 @@ impl Orchestrator {
     /// over what it touched, and what became eligible. `complete` checks the root's completion last,
     /// as a task's end does; a hit made while eligibility runs leaves that to whatever ran it.
     #[allow(clippy::too_many_arguments)]
-    async fn apply_stored(
+    async fn apply_stored<'c>(
         &self,
-        locked: &mut queue::LockedRoot<'_, '_>,
+        locked: &mut queue::LockedRoot<'_, 'c>,
+        delivery_locks: &crate::remediation_coverage::DeliveryLocks<'c>,
         state: &queue::RootState,
         analyzed: ObservableId,
         analyzed_kind: ObservableKind,
@@ -2475,6 +2489,7 @@ impl Orchestrator {
             .unzip();
         let upserted = tree::add_from_result_locked(
             locked.tx(),
+            delivery_locks,
             root,
             result_id,
             replaced,

@@ -2033,6 +2033,16 @@ async fn multi_hit_hunt_run_and_queue_remediations_do_not_deadlock() {
                 .filter_value(),
             "remediating"
         );
+        let observables_added: i64 =
+            sqlx::query_scalar("SELECT observables_added FROM analysis.roots WHERE id = $1")
+                .bind(root)
+                .fetch_one(db.pool())
+                .await
+                .expect("reads observables_added");
+        assert_eq!(
+            observables_added, 3,
+            "multi-hit hunt run must count ip, signature, and email_delivery on root {root}"
+        );
     }
 }
 
