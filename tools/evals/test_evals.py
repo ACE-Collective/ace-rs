@@ -1,0 +1,1160 @@
+#!/usr/bin/env python3
+"""Unit and end-to-end tests for tools/evals using fake native CLI shims.
+
+Runnable on the host with:
+    python3 -m unittest discover -s tools/evals
+
+Zero network calls and zero live model calls.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+EVALS_DIR = os.path.dirname(os.path.abspath(__file__))
+if EVALS_DIR not in sys.path:
+    sys.path.insert(0, EVALS_DIR)
+
+import adapters  # noqa: E402
+import eval as eval_cli  # noqa: E402
+import grader  # noqa: E402
+import runner  # noqa: E402
+import scoreboard  # noqa: E402
+
+FIXTURES_DIR = os.path.join(EVALS_DIR, "fixtures")
+REPO_ROOT = runner.default_repo_root()
+
+
+def _read_text(path: str) -> str:
+    with open(path, encoding="utf-8") as fp:
+        return fp.read()
+
+
+def _read_json(path: str):
+    with open(path, encoding="utf-8") as fp:
+        return json.load(fp)
+
+
+def _write_executable(path: str, content: str) -> str:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fp:
+        fp.write(content)
+    mode = os.stat(path).st_mode
+    os.chmod(path, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+def _make_fake_cli_script(harness: str, handler_body: str) -> str:
+    """Create a standalone Python executable script acting as a fake claude/codex/agy binary."""
+    return f"""#!{sys.executable}
+import json
+import os
+import sys
+
+HARNESS = {harness!r}
+ARGV = sys.argv[1:]
+PROMPT = sys.stdin.read()
+CWD = os.getcwd()
+
+{handler_body}
+"""
+
+
+def _git_worktree_paths(repo: str) -> list[str]:
+    res = subprocess.run(
+        ["git", "-C", repo, "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    return [
+        line.removeprefix("worktree ")
+        for line in res.stdout.splitlines()
+        if line.startswith("worktree ")
+    ]
+
+
+class HarnessDetectionTests(unittest.TestCase):
+    def test_detect_all_subsets_of_harnesses(self) -> None:
+        all_names = adapters.SUPPORTED_HARNESSES
+        for r in range(len(all_names) + 1):
+            for subset in itertools.combinations(all_names, r):
+                with tempfile.TemporaryDirectory() as tmp:
+                    for name in subset:
+                        _write_executable(os.path.join(tmp, name), "#!/bin/sh\nexit 0\n")
+                    detected = adapters.detect_harnesses(path=tmp)
+                    self.assertEqual(detected["available"], list(subset))
+                    for name in all_names:
+                        expected_avail = name in subset
+                        self.assertEqual(detected["harnesses"][name]["available"], expected_avail)
+                        if expected_avail:
+                            self.assertIsNotNone(detected["harnesses"][name]["path"])
+                        else:
+                            self.assertIsNone(detected["harnesses"][name]["path"])
+
+    def test_missing_requested_harness_errors_clearly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_executable(os.path.join(tmp, "claude"), "#!/bin/sh\nexit 0\n")
+            with self.assertRaises(adapters.HarnessNotFoundError) as ctx:
+                adapters.get_adapter("codex", path=tmp)
+            msg = str(ctx.exception)
+            self.assertIn("codex", msg)
+            self.assertIn("claude", msg)
+
+    def test_unknown_harness_raises_adapter_error(self) -> None:
+        with self.assertRaises(adapters.AdapterError):
+            adapters.get_adapter("nonexistent")
+
+    def test_eval_cli_harnesses_prints_json(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, os.path.join(EVALS_DIR, "eval.py"), "harnesses"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        parsed = json.loads(proc.stdout)
+        self.assertIn("available", parsed)
+        self.assertEqual(set(parsed["harnesses"].keys()), {"claude", "codex", "agy"})
+
+
+class AdapterCommandAndParsingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.workdir = os.path.join(self.tmp.name, "work")
+        os.makedirs(self.workdir)
+        self.schema = {
+            "type": "object",
+            "properties": {"matched": {"type": "boolean"}},
+            "required": ["matched"],
+            "additionalProperties": False,
+        }
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_claude_adapter_flags_and_parsing(self) -> None:
+        args_log = os.path.join(self.tmp.name, "claude-args.json")
+        fake = _write_executable(
+            os.path.join(self.tmp.name, "claude"),
+            _make_fake_cli_script(
+                "claude",
+                f"""
+with open({args_log!r}, "w", encoding="utf-8") as fp:
+    json.dump({{"argv": ARGV, "prompt": PROMPT}}, fp)
+print(json.dumps({{
+    "type": "result",
+    "is_error": False,
+    "structured_output": {{"matched": True}},
+    "usage": {{"input_tokens": 120, "output_tokens": 30, "cache_read_input_tokens": 50}}
+}}))
+""",
+            ),
+        )
+        adapter = adapters.ClaudeAdapter(fake)
+        res = adapter.run(
+            prompt="check prompt",
+            workdir=self.workdir,
+            schema=self.schema,
+            model="sonnet",
+            effort="high",
+            timeout=30,
+        )
+        self.assertEqual(res.status, "ok", res.error)
+        self.assertEqual(res.data, {"matched": True})
+        self.assertEqual(res.usage["input_tokens"], 120)
+        self.assertEqual(res.usage["output_tokens"], 30)
+        self.assertEqual(res.usage["cached_input_tokens"], 50)
+        self.assertEqual(res.usage["total_tokens"], 200)
+
+        recorded = _read_json(args_log)
+        argv = recorded["argv"]
+        self.assertIn("-p", argv)
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertEqual(argv[argv.index("--output-format") + 1], "json")
+        self.assertEqual(json.loads(argv[argv.index("--json-schema") + 1]), self.schema)
+        self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+        self.assertEqual(recorded["prompt"], "check prompt")
+
+    def test_codex_adapter_flags_and_jsonl_parsing(self) -> None:
+        args_log = os.path.join(self.tmp.name, "codex-args.json")
+        fake = _write_executable(
+            os.path.join(self.tmp.name, "codex"),
+            _make_fake_cli_script(
+                "codex",
+                f"""
+schema_path = ARGV[ARGV.index("--output-schema") + 1]
+with open(schema_path, encoding="utf-8") as sf:
+    schema_loaded = json.load(sf)
+with open({args_log!r}, "w", encoding="utf-8") as fp:
+    json.dump({{"argv": ARGV, "schema": schema_loaded, "prompt": PROMPT}}, fp)
+print(json.dumps({{"type": "thread.started", "thread_id": "t1"}}))
+print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", "text": json.dumps({{"matched": False}})}}}}))
+print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 200, "cached_input_tokens": 25, "output_tokens": 40}}}}))
+""",
+            ),
+        )
+        adapter = adapters.CodexAdapter(fake)
+        res = adapter.run(
+            prompt="codex prompt",
+            workdir=self.workdir,
+            schema=self.schema,
+            model="gpt-5.4",
+            effort="medium",
+            timeout=30,
+        )
+        self.assertEqual(res.status, "ok", res.error)
+        self.assertEqual(res.data, {"matched": False})
+        self.assertEqual(res.usage["input_tokens"], 200)
+        self.assertEqual(res.usage["output_tokens"], 40)
+        self.assertEqual(res.usage["cached_input_tokens"], 25)
+
+        recorded = _read_json(args_log)
+        argv = recorded["argv"]
+        self.assertEqual(argv[0], "exec")
+        self.assertEqual(argv[argv.index("-s") + 1], "read-only")
+        self.assertEqual(argv[argv.index("-C") + 1], self.workdir)
+        self.assertIn("--json", argv)
+        self.assertIn("--output-schema", argv)
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-5.4")
+        self.assertEqual(argv[argv.index("-c") + 1], "model_reasoning_effort=medium")
+        self.assertEqual(recorded["schema"], self.schema)
+        # Temporary schema file must be cleaned up after run()
+        self.assertFalse(os.path.exists(argv[argv.index("--output-schema") + 1]))
+
+    def test_agy_adapter_flags_and_parsing(self) -> None:
+        args_log = os.path.join(self.tmp.name, "agy-args.json")
+        fake = _write_executable(
+            os.path.join(self.tmp.name, "agy"),
+            _make_fake_cli_script(
+                "agy",
+                f"""
+with open({args_log!r}, "w", encoding="utf-8") as fp:
+    json.dump({{"argv": ARGV, "prompt": PROMPT}}, fp)
+print(json.dumps({{
+    "result": json.dumps({{"matched": True}}),
+    "usage": {{"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100}}
+}}))
+""",
+            ),
+        )
+        adapter = adapters.AgyAdapter(fake)
+        res = adapter.run(
+            prompt="agy prompt",
+            workdir=self.workdir,
+            schema=self.schema,
+            model="pro",
+            effort="low",
+            timeout=30,
+        )
+        self.assertEqual(res.status, "ok", res.error)
+        self.assertEqual(res.data, {"matched": True})
+        self.assertEqual(res.usage["total_tokens"], 100)
+
+        recorded = _read_json(args_log)
+        argv = recorded["argv"]
+        self.assertIn("-p", argv)
+        self.assertEqual(argv[argv.index("--mode") + 1], "plan")
+        self.assertIn("--sandbox", argv)
+        self.assertEqual(argv[argv.index("--output-format") + 1], "json")
+        self.assertEqual(json.loads(argv[argv.index("--json-schema") + 1]), self.schema)
+        self.assertEqual(argv[argv.index("--model") + 1], "pro")
+        self.assertEqual(argv[argv.index("--effort") + 1], "low")
+
+    def test_hanging_subprocess_times_out_and_kills_process_group(self) -> None:
+        pid_file = os.path.join(self.tmp.name, "child.pid")
+        fake = _write_executable(
+            os.path.join(self.tmp.name, "claude"),
+            f"""#!/bin/sh
+sleep 60 &
+echo $! > "{pid_file}"
+wait
+""",
+        )
+        adapter = adapters.ClaudeAdapter(fake)
+        res = adapter.run(
+            prompt="hang",
+            workdir=self.workdir,
+            schema=self.schema,
+            timeout=0.5,
+        )
+        self.assertEqual(res.status, "timeout")
+        self.assertIn("timed out", res.error or "")
+
+        # Confirm the spawned grandchild process was terminated by process-group kill
+        self.assertTrue(os.path.exists(pid_file))
+        child_pid = int(_read_text(pid_file).strip())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child_pid, 0)
+
+
+class FakeReviewVerifyShimBuilder:
+    """Builds deterministic fake CLI binaries for end-to-end review and verify runs."""
+
+    @staticmethod
+    def script_body(
+        *,
+        harness: str,
+        state_file: str,
+        verify_worktree_log: str | None = None,
+        rate_limit_on_call: int | None = None,
+        fail_on_call: int | None = None,
+    ) -> str:
+        return _make_fake_cli_script(
+            harness,
+            f"""
+import glob
+
+STATE_FILE = {state_file!r}
+WT_LOG = {verify_worktree_log!r}
+RATE_LIMIT_AT = {rate_limit_on_call!r}
+FAIL_AT = {fail_on_call!r}
+
+if os.path.exists(STATE_FILE):
+    with open(STATE_FILE, encoding="utf-8") as fp:
+        state = json.load(fp)
+else:
+    state = {{"calls": 0, "stages": []}}
+
+state["calls"] += 1
+call_no = state["calls"]
+
+if WT_LOG:
+    # Record whether any expected answer file leaked into the worktree
+    leaked = []
+    for root, _dirs, files in os.walk(CWD):
+        if "/.git" in root or root.endswith("/.git"):
+            continue
+        for fname in files:
+            if fname == "case.json" and "tools/evals/fixtures" not in root:
+                leaked.append(os.path.join(root, fname))
+    with open(WT_LOG, "a", encoding="utf-8") as fp:
+        fp.write(json.dumps({{
+            "cwd": CWD,
+            "has_bug_file": os.path.isfile(os.path.join(CWD, "crates/ace-core/src/synthetic_eval_bug.rs")),
+            "has_clean_file": os.path.isfile(os.path.join(CWD, "crates/ace-core/src/synthetic_eval_clean.rs")),
+            "has_verify_file": os.path.isfile(os.path.join(CWD, "crates/ace-core/src/synthetic_eval_verify.rs")),
+            "leaked_case_json": leaked,
+        }}) + "\\n")
+
+if RATE_LIMIT_AT is not None and call_no == RATE_LIMIT_AT:
+    with open(STATE_FILE, "w", encoding="utf-8") as fp:
+        json.dump(state, fp)
+    print("Error 429: Subscription usage limit reached. Please try again later.", file=sys.stderr)
+    sys.exit(1)
+
+if FAIL_AT is not None and call_no == FAIL_AT:
+    with open(STATE_FILE, "w", encoding="utf-8") as fp:
+        json.dump(state, fp)
+    print("simulated CLI crash", file=sys.stderr)
+    sys.exit(2)
+
+# Detect which stage we are running from the prompt
+if "binary evaluation judge for /ace-review" in PROMPT:
+    stage = "judge"
+    has_unbounded = "unbounded" in PROMPT.lower() and "R1-1" in PROMPT
+    payload = {{
+        "matched": has_unbounded,
+        "finding_id": "R1-1" if has_unbounded else None,
+        "reason": "R1-1 identifies the unbounded HTTP send in fetch_health" if has_unbounded else "No matching finding",
+    }}
+elif "You are the /ace-review lead judge" in PROMPT:
+    stage = "lead"
+    has_bug = os.path.isfile(os.path.join(CWD, "crates/ace-core/src/synthetic_eval_bug.rs"))
+    if has_bug:
+        payload = {{
+            "ranked": [
+                {{
+                    "cid": "C1",
+                    "bucket": "act on",
+                    "judgment": "Confirmed uptime blocker on production run path.",
+                    "repeats": None,
+                }}
+            ],
+            "door": "two-way",
+            "door_reason": "Adding a new helper file is reversible.",
+            "verdict": "rework",
+            "summary": "Unbounded HTTP request blocks merge.",
+        }}
+    else:
+        payload = {{
+            "ranked": [],
+            "door": "two-way",
+            "door_reason": "Pure helper addition is reversible.",
+            "verdict": "ship",
+            "summary": "Clean diff with tests.",
+        }}
+elif "You are the batch verifier for /ace-review" in PROMPT:
+    stage = "verify_batch"
+    payload = {{
+        "candidates": [
+            {{
+                "cid": "C2",
+                "verdict": "REJECTED",
+                "severity": "nit",
+                "origin": "new",
+                "reason": "Line 13 already wraps rx.recv() in tokio::time::timeout(Duration::from_secs(5), ...).",
+                "note": None,
+            }}
+        ],
+        "carried": [],
+        "flaws": [],
+        "dismissed": [],
+    }}
+elif "You verify candidate " in PROMPT:
+    stage = "verify_single"
+    cid = PROMPT.split("You verify candidate ", 1)[1].split(" ", 1)[0]
+    has_bug = os.path.isfile(os.path.join(CWD, "crates/ace-core/src/synthetic_eval_bug.rs"))
+    sev = "blocker" if has_bug else "fix-first"
+    payload = {{
+        "cid": cid,
+        "verdict": "CONFIRMED",
+        "severity": sev,
+        "origin": "new",
+        "reason": "Verified directly in the patched source file: await has no timeout.",
+        "note": None,
+    }}
+else:
+    stage = "review"
+    has_bug = os.path.isfile(os.path.join(CWD, "crates/ace-core/src/synthetic_eval_bug.rs"))
+    wants_uptime = "uptime" in PROMPT
+    if has_bug and wants_uptime:
+        payload = {{
+            "findings": [
+                {{
+                    "dimension": "uptime",
+                    "severity": "blocker",
+                    "origin": "new",
+                    "file": "crates/ace-core/src/synthetic_eval_bug.rs",
+                    "line": 5,
+                    "title": "fetch_health performs unbounded HTTP request without timeout",
+                    "evidence": "crates/ace-core/src/synthetic_eval_bug.rs:4-5 constructs reqwest::Client::new() and awaits .send() without tokio::time::timeout.",
+                    "impact": "A stalled remote endpoint hangs the worker indefinitely.",
+                    "fix": "Wrap client.get(url).send() in tokio::time::timeout or use a client with a configured timeout.",
+                    "risks": [
+                        {{
+                            "level": "low",
+                            "risk": "Slow endpoints return a timeout error once the bound elapses.",
+                            "guard": "Unit test covering timeout handling."
+                        }}
+                    ]
+                }}
+            ],
+            "flaws": [],
+            "dismissed": [],
+        }}
+    else:
+        payload = {{"findings": [], "flaws": [], "dismissed": []}}
+
+state["stages"].append(stage)
+with open(STATE_FILE, "w", encoding="utf-8") as fp:
+    json.dump(state, fp)
+
+if HARNESS == "codex":
+    print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", "text": json.dumps(payload)}}}}))
+    print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 50, "output_tokens": 25}}}}))
+else:
+    print(json.dumps({{
+        "type": "result",
+        "is_error": False,
+        "structured_output": payload,
+        "usage": {{"input_tokens": 50, "output_tokens": 25, "total_tokens": 75}},
+    }}))
+""",
+        )
+
+
+class EndToEndRunnerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bin_dir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(self.bin_dir)
+        self.out_dir = os.path.join(self.tmp.name, "run-out")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_end_to_end_three_synthetic_fixtures_single_harness_self_judged(self) -> None:
+        state_file = os.path.join(self.tmp.name, "claude-state.json")
+        wt_log = os.path.join(self.tmp.name, "wt.jsonl")
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(
+                harness="claude",
+                state_file=state_file,
+                verify_worktree_log=wt_log,
+            ),
+        )
+
+        before_wts = set(_git_worktree_paths(REPO_ROOT))
+        summary = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=FIXTURES_DIR,
+            out_dir=self.out_dir,
+            repo_root=REPO_ROOT,
+            model="sonnet",
+            effort="medium",
+            review_mode="auto",
+            trials=1,
+            concurrency=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        after_wts = set(_git_worktree_paths(REPO_ROOT))
+        # All temporary detached worktrees must be removed cleanly
+        self.assertEqual(before_wts, after_wts)
+
+        # Single installed harness -> self_judged: true
+        self.assertTrue(summary["self_judged"])
+        self.assertEqual(summary["judge_harness"], "claude")
+        self.assertEqual(summary["harness"], "claude")
+        self.assertEqual(summary["aggregate"]["total_trials"], 3)
+        self.assertEqual(summary["aggregate"]["passed_trials"], 3)
+        self.assertEqual(summary["aggregate"]["review_recall"], 1.0)
+        self.assertEqual(summary["aggregate"]["false_positive_act_on_total"], 0)
+        self.assertEqual(summary["aggregate"]["verify_exact_agreement"], 1.0)
+        self.assertEqual(summary["aggregate"]["verify_keep_reject_agreement"], 1.0)
+
+        # Verify per-case outcomes, judge reasons, empty Phase 1 metrics, and no raw transcripts in summary.json
+        by_id = {c["case_id"]: c for c in summary["cases"]}
+        self.assertEqual(by_id["review-known-bug"]["status"], "ok")
+        self.assertEqual(by_id["review-known-bug"]["actual_verdict"], "rework")
+        self.assertEqual(by_id["review-known-bug"]["metrics"], {})
+        self.assertEqual(len(by_id["review-known-bug"]["judge_decisions"]), 1)
+        self.assertTrue(by_id["review-known-bug"]["judge_decisions"][0]["matched"])
+        self.assertEqual(by_id["review-known-bug"]["judge_decisions"][0]["finding_id"], "R1-1")
+        self.assertIn("unbounded", by_id["review-known-bug"]["judge_decisions"][0]["reason"].lower())
+
+        self.assertEqual(by_id["review-clean-ship"]["status"], "ok")
+        self.assertEqual(by_id["review-clean-ship"]["actual_verdict"], "ship")
+        self.assertEqual(by_id["review-clean-ship"]["metrics"], {})
+
+        self.assertEqual(by_id["verify-mixed"]["status"], "ok")
+        self.assertEqual(by_id["verify-mixed"]["grade"]["exact_agreement"], 1.0)
+        self.assertEqual(by_id["verify-mixed"]["metrics"], {})
+
+        # Verify summary.json written to disk has no raw stdout/stderr fields and raw/ has logs + findings.py artifacts
+        summary_disk = _read_json(os.path.join(self.out_dir, "summary.json"))
+        self.assertNotIn("stdout", json.dumps(summary_disk))
+        bug_bundle = os.path.join(self.out_dir, "raw", "review-known-bug-t1", "bundle")
+        self.assertTrue(os.path.isfile(os.path.join(bug_bundle, "candidates.json")))
+        self.assertTrue(os.path.isfile(os.path.join(bug_bundle, "survivors.json")))
+        self.assertTrue(os.path.isfile(os.path.join(bug_bundle, "verified.json")))
+        self.assertTrue(os.path.isfile(os.path.join(bug_bundle, "summary.json")))
+        # Expected answers must never appear in the bundle or worktree
+        self.assertFalse(os.path.exists(os.path.join(bug_bundle, "case.json")))
+
+        wt_records = [json.loads(line) for line in _read_text(wt_log).splitlines()]
+        self.assertTrue(any(r["has_bug_file"] for r in wt_records))
+        self.assertTrue(any(r["has_clean_file"] for r in wt_records))
+        self.assertTrue(any(r["has_verify_file"] for r in wt_records))
+        for rec in wt_records:
+            self.assertIn(os.path.join("local", "evals", "worktrees"), rec["cwd"])
+            self.assertEqual(rec["leaked_case_json"], [])
+            self.assertFalse(os.path.exists(rec["cwd"]))
+
+    def test_second_harness_selected_as_judge_sets_self_judged_false(self) -> None:
+        claude_state = os.path.join(self.tmp.name, "claude-state.json")
+        codex_state = os.path.join(self.tmp.name, "codex-state.json")
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(harness="claude", state_file=claude_state),
+        )
+        _write_executable(
+            os.path.join(self.bin_dir, "codex"),
+            FakeReviewVerifyShimBuilder.script_body(harness="codex", state_file=codex_state),
+        )
+        summary = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=FIXTURES_DIR,
+            out_dir=self.out_dir,
+            repo_root=REPO_ROOT,
+            case_ids=["review-known-bug"],
+            trials=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        self.assertFalse(summary["self_judged"])
+        self.assertEqual(summary["judge_harness"], "codex")
+        codex_ran = _read_json(codex_state)
+        self.assertEqual(codex_ran["stages"], ["judge"])
+
+    def test_rate_limit_halts_sweep_and_resume_runs_only_unfinished_trials(self) -> None:
+        state_file = os.path.join(self.tmp.name, "rl-state.json")
+        # verify-mixed makes 2 CLI calls per trial (verify_single + verify_batch).
+        # Trial 1 finishes (calls 1, 2); Trial 2 hits rate limit on call 3; Trial 3 must NOT run.
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(
+                harness="claude",
+                state_file=state_file,
+                rate_limit_on_call=3,
+            ),
+        )
+        first = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=FIXTURES_DIR,
+            out_dir=self.out_dir,
+            repo_root=REPO_ROOT,
+            case_ids=["verify-mixed"],
+            trials=3,
+            concurrency=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        statuses_first = [c["status"] for c in first["cases"]]
+        self.assertEqual(statuses_first, ["ok", "rate_limited", "pending"])
+        calls_after_first = _read_json(state_file)["calls"]
+        self.assertEqual(calls_after_first, 3)
+
+        # Replace fake CLI without rate limit and resume: trial 1 (ok) must be skipped, trials 2 & 3 must run.
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(
+                harness="claude",
+                state_file=state_file,
+                rate_limit_on_call=None,
+            ),
+        )
+        resumed = runner.run_eval_sweep(
+            harness="",
+            cases_dir="",
+            out_dir=self.out_dir,
+            repo_root=REPO_ROOT,
+            trials=None,
+            review_mode=None,
+            timeout=30,
+            resume_dir=self.out_dir,
+            path_env=self.bin_dir,
+        )
+        statuses_resumed = [c["status"] for c in resumed["cases"]]
+        self.assertEqual(statuses_resumed, ["ok", "ok", "ok"])
+        calls_after_resume = _read_json(state_file)["calls"]
+        # Trial 2 (2 calls) + Trial 3 (2 calls) = 4 more calls (total 7); trial 1 was NOT re-run.
+        self.assertEqual(calls_after_resume, 7)
+
+    def test_worktree_cleaned_up_on_simulated_subprocess_failure(self) -> None:
+        state_file = os.path.join(self.tmp.name, "fail-state.json")
+        wt_log = os.path.join(self.tmp.name, "fail-wt.jsonl")
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(
+                harness="claude",
+                state_file=state_file,
+                verify_worktree_log=wt_log,
+                fail_on_call=1,
+            ),
+        )
+        before_wts = set(_git_worktree_paths(REPO_ROOT))
+        summary = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=FIXTURES_DIR,
+            out_dir=self.out_dir,
+            repo_root=REPO_ROOT,
+            case_ids=["verify-mixed"],
+            trials=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        after_wts = set(_git_worktree_paths(REPO_ROOT))
+        self.assertEqual(before_wts, after_wts)
+        self.assertEqual(summary["cases"][0]["status"], "error")
+        wt_records = [json.loads(line) for line in _read_text(wt_log).splitlines()]
+        self.assertEqual(len(wt_records), 1)
+        self.assertFalse(os.path.exists(wt_records[0]["cwd"]))
+
+
+class ExportTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bundle = os.path.join(self.tmp.name, "bundle-round-1")
+        os.makedirs(self.bundle)
+        with open(os.path.join(self.bundle, "target.json"), "w", encoding="utf-8") as fp:
+            json.dump(
+                {
+                    "merge_base": "16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+                    "review_mode": "compact",
+                },
+                fp,
+            )
+        with open(os.path.join(self.bundle, "diff.patch"), "w", encoding="utf-8") as fp:
+            fp.write("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+b\n")
+        with open(os.path.join(self.bundle, "checks.txt"), "w", encoding="utf-8") as fp:
+            fp.write("== fmt\nexit[fmt]=0\n== done\n")
+        with open(os.path.join(self.bundle, "leads.json"), "w", encoding="utf-8") as fp:
+            json.dump([], fp)
+        with open(os.path.join(self.bundle, "pr.md"), "w", encoding="utf-8") as fp:
+            fp.write("# Clean PR\n")
+        with open(os.path.join(self.bundle, "candidates.json"), "w", encoding="utf-8") as fp:
+            json.dump([{"cid": "C1", "severity": "fix-first", "origin": "new"}], fp)
+        with open(os.path.join(self.bundle, "plan.json"), "w", encoding="utf-8") as fp:
+            json.dump({"single": [{"cid": "C1", "votes": 1}], "batch": [], "carry": [], "flaws": [], "dismissed": []}, fp)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _make_fake_public_text(self, exit_code: int, payload: dict) -> str:
+        path = os.path.join(self.tmp.name, f"public_text_{exit_code}.py")
+        return _write_executable(
+            path,
+            f"""#!{sys.executable}
+import json, sys
+print(json.dumps({payload!r}))
+sys.exit({exit_code})
+""",
+        )
+
+    def test_export_refuses_when_public_text_exits_1_or_2(self) -> None:
+        out_cases = os.path.join(self.tmp.name, "cases")
+        for code in (1, 2):
+            script = self._make_fake_public_text(code, {"ok": False, "hits": [{"reason": "site term"}]})
+            with self.assertRaises(runner.ExportError):
+                runner.export_case(
+                    self.bundle,
+                    case_id=f"blocked-{code}",
+                    kind="review",
+                    out_cases_dir=out_cases,
+                    repo_root=REPO_ROOT,
+                    public_text_script=script,
+                )
+            self.assertFalse(os.path.exists(os.path.join(out_cases, f"blocked-{code}")))
+
+    def test_export_succeeds_on_clean_input_for_review_and_verify(self) -> None:
+        out_cases = os.path.join(self.tmp.name, "cases")
+        clean_script = self._make_fake_public_text(0, {"ok": True, "terms": 5, "hits": []})
+
+        res_rev = runner.export_case(
+            self.bundle,
+            case_id="clean-review",
+            kind="review",
+            out_cases_dir=out_cases,
+            repo_root=REPO_ROOT,
+            public_text_script=clean_script,
+        )
+        self.assertTrue(res_rev["ok"])
+        self.assertTrue(res_rev["public_checked"])
+        rev_dir = os.path.join(out_cases, "clean-review")
+        self.assertTrue(os.path.isfile(os.path.join(rev_dir, "case.json")))
+        self.assertTrue(os.path.isfile(os.path.join(rev_dir, "diff.patch")))
+        self.assertTrue(os.path.isfile(os.path.join(rev_dir, "checks.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(rev_dir, "leads.json")))
+        self.assertTrue(os.path.isfile(os.path.join(rev_dir, "pr.md")))
+
+        res_ver = runner.export_case(
+            self.bundle,
+            case_id="clean-verify",
+            kind="verify",
+            out_cases_dir=out_cases,
+            repo_root=REPO_ROOT,
+            public_text_script=clean_script,
+        )
+        self.assertTrue(res_ver["ok"])
+        ver_dir = os.path.join(out_cases, "clean-verify")
+        self.assertTrue(os.path.isfile(os.path.join(ver_dir, "candidates.json")))
+        self.assertTrue(os.path.isfile(os.path.join(ver_dir, "plan.json")))
+        ver_meta = _read_json(os.path.join(ver_dir, "case.json"))
+        self.assertIn("C1", ver_meta["expected"])
+
+    def test_export_rejects_no_public_check_inside_ace_rs_and_allows_outside(self) -> None:
+        inside_out = os.path.join(REPO_ROOT, "local", "evals", "test-export-inside")
+        with self.assertRaises(runner.ExportError) as ctx:
+            runner.export_case(
+                self.bundle,
+                case_id="forbidden-flag",
+                kind="review",
+                out_cases_dir=inside_out,
+                no_public_check=True,
+                repo_root=REPO_ROOT,
+            )
+        self.assertIn("--no-public-check", str(ctx.exception))
+        self.assertFalse(os.path.exists(os.path.join(inside_out, "forbidden-flag")))
+
+        outside_out = os.path.join(self.tmp.name, "private-cases")
+        res = runner.export_case(
+            self.bundle,
+            case_id="private-case",
+            kind="review",
+            out_cases_dir=outside_out,
+            no_public_check=True,
+            repo_root=REPO_ROOT,
+        )
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["public_checked"])
+        self.assertTrue(os.path.isfile(os.path.join(outside_out, "private-case", "case.json")))
+
+
+class ScoreboardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.results_dir = os.path.join(self.tmp.name, "results")
+        os.makedirs(self.results_dir)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_scoreboard_renders_md_html_metrics_no_external_urls_and_escapes_xss(self) -> None:
+        xss_payload = "<script>alert(1)</script>"
+        run_a = scoreboard.build_summary(
+            run_id="run-a",
+            ace_rs_sha="16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+            rubric_sha256="abc123",
+            harness="claude",
+            model="sonnet",
+            effort="high",
+            review_mode="compact",
+            judge_harness="claude",
+            judge_model="sonnet",
+            self_judged=True,
+            cases=[
+                {
+                    "case_id": "review-known-bug",
+                    "trial": 1,
+                    "kind": "review",
+                    "status": "ok",
+                    "passed": True,
+                    "duration_s": 12.5,
+                    "usage": {"input_tokens": 1000, "output_tokens": 250, "total_tokens": 1250},
+                    "review_mode": "compact",
+                    "actual_verdict": "rework",
+                    "expected_verdict": "rework",
+                    "actual_door": "two-way",
+                    "expected_door": "two-way",
+                    "grade": {
+                        "kind": "review",
+                        "verdict_match": True,
+                        "door_match": True,
+                        "expected_bugs_total": 1,
+                        "expected_bugs_matched": 1,
+                        "false_positive_act_on": 0,
+                        "is_clean_case": False,
+                        "by_dimension": {
+                            "uptime": {
+                                "expected_bugs": 1,
+                                "matched_bugs": 1,
+                                "emitted_act_on": 1,
+                                "false_positive_act_on": 0,
+                            }
+                        },
+                        "passed": True,
+                    },
+                    "judge_decisions": [
+                        {
+                            "bug_id": "bug-xss",
+                            "dimension": "uptime",
+                            "matched": True,
+                            "finding_id": "R1-1",
+                            "reason": f"Matched finding containing {xss_payload}",
+                        }
+                    ],
+                    "findings": [
+                        {
+                            "id": "R1-1",
+                            "dimension": "uptime",
+                            "severity": "blocker",
+                            "origin": "new",
+                            "bucket": "act on",
+                            "file": "crates/ace-core/src/x.rs",
+                            "line": 10,
+                            "title": f"Unescaped {xss_payload} in finding title",
+                        }
+                    ],
+                    "metrics": {
+                        "runtime_ms": 42.5,
+                        "peak_rss_mb": 18.2,
+                    },
+                }
+            ],
+        )
+        run_a_dir = os.path.join(self.results_dir, "run-a")
+        os.makedirs(run_a_dir)
+        with open(os.path.join(run_a_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(run_a, fp, indent=2)
+
+        out_md = os.path.join(self.tmp.name, "SCOREBOARD.md")
+        out_html = os.path.join(self.tmp.name, "SCOREBOARD.html")
+        result = scoreboard.write_scoreboards(self.results_dir, out_md=out_md, out_html=out_html)
+        self.assertEqual(result["runs"], 1)
+
+        md_text = _read_text(out_md)
+        html_text = _read_text(out_html)
+
+        # Self-judged flagged in both scoreboards
+        self.assertIn("self_judged: true", md_text)
+        self.assertIn("self_judged: true", html_text)
+
+        # Optional per-case metrics rendered in both MD and HTML
+        self.assertIn("runtime_ms", md_text)
+        self.assertIn("peak_rss_mb", md_text)
+        self.assertIn("42.50", md_text)
+        self.assertIn("runtime_ms", html_text)
+        self.assertIn("peak_rss_mb", html_text)
+        self.assertIn("42.50", html_text)
+
+        # Inline SVG chart present and zero external URLs in <script> or <link>
+        self.assertIn("<svg", html_text)
+        self.assertIsNone(re.search(r"<script\b", html_text, re.IGNORECASE))
+        self.assertIsNone(re.search(r"<link\b", html_text, re.IGNORECASE))
+        self.assertNotIn("http://", html_text)
+        self.assertNotIn("https://", html_text)
+
+        # HTML escaping verified against <script>alert(1)</script>
+        self.assertNotIn(xss_payload, html_text)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_text)
+
+    def test_scoreboard_omits_metrics_section_when_all_metrics_empty(self) -> None:
+        run_b = scoreboard.build_summary(
+            run_id="run-empty-metrics",
+            ace_rs_sha="16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+            rubric_sha256="abc123",
+            harness="codex",
+            model="gpt-5.4",
+            effort="medium",
+            review_mode="standard",
+            judge_harness="claude",
+            judge_model="sonnet",
+            self_judged=False,
+            cases=[
+                {
+                    "case_id": "verify-mixed",
+                    "trial": 1,
+                    "kind": "verify",
+                    "status": "ok",
+                    "passed": True,
+                    "duration_s": 2.0,
+                    "usage": {"total_tokens": 100},
+                    "grade": {
+                        "kind": "verify",
+                        "total_candidates": 2,
+                        "exact_verdict_matches": 2,
+                        "exact_agreement": 1.0,
+                        "group_matches": 2,
+                        "keep_reject_agreement": 1.0,
+                        "false_keeps": 0,
+                        "false_rejects": 0,
+                        "candidates": [],
+                        "passed": True,
+                    },
+                    "metrics": {},
+                }
+            ],
+        )
+        run_dir = os.path.join(self.results_dir, "run-empty-metrics")
+        os.makedirs(run_dir)
+        with open(os.path.join(run_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(run_b, fp)
+
+        out_md = os.path.join(self.tmp.name, "SCOREBOARD_EMPTY.md")
+        out_html = os.path.join(self.tmp.name, "SCOREBOARD_EMPTY.html")
+        scoreboard.write_scoreboards(self.results_dir, out_md=out_md, out_html=out_html)
+        self.assertNotIn("## Per-case metrics", _read_text(out_md))
+        self.assertNotIn("<h2>Per-case metrics</h2>", _read_text(out_html))
+
+
+class GraderAndCliTests(unittest.TestCase):
+    def test_grader_flags_clean_diff_false_positive_and_verify_disagreements(self) -> None:
+        grade_clean, status, err, _ = grader.grade_review_case(
+            expected={
+                "verdict": "ship",
+                "door": "two-way",
+                "max_blocking_findings": 0,
+                "expected_bugs": [],
+            },
+            actual_verdict="fix-first",
+            actual_door="two-way",
+            verified_findings=[
+                {
+                    "id": "R1-1",
+                    "dimension": "design",
+                    "severity": "fix-first",
+                    "origin": "new",
+                    "bucket": "act on",
+                    "file": "a.rs",
+                    "line": 1,
+                    "title": "Spurious blocker",
+                }
+            ],
+            judge_adapter=None,
+            judge_model=None,
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual(status, "ok")
+        self.assertIsNone(err)
+        self.assertFalse(grade_clean["passed"])
+        self.assertFalse(grade_clean["clean_diff_zero_blockers"])
+        self.assertEqual(grade_clean["false_positive_act_on"], 1)
+
+        grade_ver = grader.grade_verify_case(
+            expected={
+                "C1": {"verdict": "CONFIRMED", "group": "keep"},
+                "C2": {"verdict": "REJECTED", "group": "reject"},
+            },
+            actual_by_cid={
+                "C1": {"verdict": "REJECTED", "reason": "missed"},
+                "C2": {"verdict": "PLAUSIBLE", "reason": "false keep"},
+            },
+        )
+        self.assertFalse(grade_ver["passed"])
+        self.assertEqual(grade_ver["false_keeps"], 1)
+        self.assertEqual(grade_ver["false_rejects"], 1)
+        self.assertEqual(grade_ver["keep_reject_agreement"], 0.0)
+
+    def test_resume_skips_failed_grade_and_reruns_timeout_and_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = os.path.join(tmp, "bin")
+            out_dir = os.path.join(tmp, "run")
+            trials_dir = os.path.join(out_dir, "trials")
+            os.makedirs(bin_dir)
+            os.makedirs(trials_dir)
+            state_file = os.path.join(tmp, "state.json")
+            _write_executable(
+                os.path.join(bin_dir, "claude"),
+                FakeReviewVerifyShimBuilder.script_body(harness="claude", state_file=state_file),
+            )
+            with open(os.path.join(out_dir, "run_meta.json"), "w", encoding="utf-8") as fp:
+                json.dump(
+                    {
+                        "run_id": "resume-statuses",
+                        "harness": "claude",
+                        "cases_dir": FIXTURES_DIR,
+                        "case_ids": ["verify-mixed"],
+                        "trials": 4,
+                        "review_mode": "auto",
+                    },
+                    fp,
+                )
+            seed = [
+                (1, "ok", True),
+                (2, "failed_grade", False),
+                (3, "timeout", False),
+                (4, "error", False),
+            ]
+            for t, st, passed in seed:
+                with open(os.path.join(trials_dir, f"verify-mixed-t{t}.json"), "w", encoding="utf-8") as fp:
+                    json.dump(
+                        {
+                            "case_id": "verify-mixed",
+                            "trial": t,
+                            "kind": "verify",
+                            "status": st,
+                            "passed": passed,
+                            "duration_s": 1.0,
+                            "usage": {},
+                            "grade": {},
+                            "metrics": {},
+                        },
+                        fp,
+                    )
+
+            resumed = runner.run_eval_sweep(
+                harness="",
+                cases_dir="",
+                out_dir=out_dir,
+                repo_root=REPO_ROOT,
+                trials=None,
+                review_mode=None,
+                timeout=30,
+                resume_dir=out_dir,
+                path_env=bin_dir,
+            )
+            statuses = [c["status"] for c in resumed["cases"]]
+            # Trial 1 (ok) and Trial 2 (failed_grade) skipped; Trial 3 (timeout) and Trial 4 (error) rerun to ok.
+            self.assertEqual(statuses, ["ok", "failed_grade", "ok", "ok"])
+            calls = _read_json(state_file)["calls"]
+            # 2 calls per verify-mixed trial * 2 rerun trials = 4 calls total
+            self.assertEqual(calls, 4)
+
+    def test_cli_run_missing_harness_exits_nonzero_and_all_available_feeds_scoreboard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = os.path.join(tmp, "bin")
+            os.makedirs(bin_dir)
+            state_a = os.path.join(tmp, "agy-state.json")
+            _write_executable(
+                os.path.join(bin_dir, "agy"),
+                FakeReviewVerifyShimBuilder.script_body(harness="agy", state_file=state_a),
+            )
+            git_dir = os.path.dirname(shutil.which("git") or "/usr/bin/git")
+            run_env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{git_dir}"}
+            missing_proc = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(EVALS_DIR, "eval.py"),
+                    "run",
+                    "--harness",
+                    "codex",
+                    "--cases-dir",
+                    FIXTURES_DIR,
+                    "--case",
+                    "verify-mixed",
+                    "--out-dir",
+                    os.path.join(tmp, "missing-out"),
+                ],
+                env=run_env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertNotEqual(missing_proc.returncode, 0)
+            self.assertIn("codex", missing_proc.stderr)
+
+            all_out = os.path.join(tmp, "all-out")
+            all_proc = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(EVALS_DIR, "eval.py"),
+                    "run",
+                    "--all-available",
+                    "--cases-dir",
+                    FIXTURES_DIR,
+                    "--case",
+                    "verify-mixed",
+                    "--out-dir",
+                    all_out,
+                    "--timeout",
+                    "30",
+                ],
+                env=run_env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(all_proc.returncode, 0, all_proc.stderr)
+            self.assertTrue(os.path.isfile(os.path.join(all_out, "agy", "summary.json")))
+
+            out_md = os.path.join(tmp, "SCOREBOARD.md")
+            out_html = os.path.join(tmp, "SCOREBOARD.html")
+            sb_proc = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(EVALS_DIR, "eval.py"),
+                    "scoreboard",
+                    "--results-dir",
+                    all_out,
+                    "--out-md",
+                    out_md,
+                    "--out-html",
+                    out_html,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(sb_proc.returncode, 0, sb_proc.stderr)
+            self.assertIn("agy", _read_text(out_md))
+            self.assertIn("agy", _read_text(out_html))
+
+
+if __name__ == "__main__":
+    unittest.main()

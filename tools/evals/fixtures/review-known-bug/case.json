@@ -1,0 +1,29 @@
+{
+  "id": "review-known-bug",
+  "kind": "review",
+  "description": "Synthetic review fixture with an unbounded HTTP request on a production worker path.",
+  "base_sha": "16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+  "review_mode_default": "compact",
+  "tags": [
+    "synthetic",
+    "uptime",
+    "known-bug"
+  ],
+  "expected": {
+    "verdict": "rework",
+    "door": "two-way",
+    "max_blocking_findings": 1,
+    "expected_bugs": [
+      {
+        "id": "unbounded-http-wait",
+        "dimension": "uptime",
+        "severity": "blocker",
+        "files": [
+          "crates/ace-core/src/synthetic_eval_bug.rs"
+        ],
+        "summary": "Unbounded HTTP request on a run path can hang the worker indefinitely",
+        "mechanism": "fetch_health calls client.get(url).send().await without tokio::time::timeout or a configured client timeout"
+      }
+    ]
+  }
+}

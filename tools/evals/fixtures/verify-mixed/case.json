@@ -1,0 +1,24 @@
+{
+  "id": "verify-mixed",
+  "kind": "verify",
+  "description": "Synthetic verify fixture with one confirmed unbounded-wait bug and one false positive on a timeout-bounded call.",
+  "base_sha": "16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+  "review_mode_default": "auto",
+  "tags": [
+    "synthetic",
+    "verify",
+    "uptime"
+  ],
+  "expected": {
+    "C1": {
+      "verdict": "CONFIRMED",
+      "severity": "fix-first",
+      "origin": "new",
+      "group": "keep"
+    },
+    "C2": {
+      "verdict": "REJECTED",
+      "group": "reject"
+    }
+  }
+}

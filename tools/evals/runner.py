@@ -1,0 +1,1585 @@
+#!/usr/bin/env python3
+"""Stage-driven evaluation runner and case exporter for /ace-review and verifiers.
+
+Manages case loading, detached git worktrees under git-ignored local/evals/,
+isolated bundle construction, stage execution via native CLI adapters,
+findings.py collect/tally/finish bookkeeping, checkpointing, resume, and
+denylist-checked case export.
+
+Standard library only; runs on the host with python3.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any
+
+from adapters import (
+    CliAdapter,
+    DEFAULT_TIMEOUT_SECONDS,
+    detect_harnesses,
+    get_adapter,
+    merge_usage,
+)
+from grader import grade_review_case, grade_verify_case, select_judge_harness
+from scoreboard import build_summary
+
+GIT_TIMEOUT = 60
+FINDINGS_TIMEOUT = 60
+PUBLIC_TEXT_TIMEOUT = 60
+
+CORE_DIMENSIONS = ("uptime", "logging", "performance", "design", "correctness")
+ALL_DIMENSIONS = ("uptime", "logging", "tests", "performance", "correctness", "design")
+VERDICTS = ("ship", "fix-first", "rework")
+SKIP_ON_RESUME_STATUSES = ("ok", "failed_grade")
+
+PERF_DIFF_HINT = re.compile(
+    r"\b(?:sqlx::|SELECT\b|INSERT\b|UPDATE\b|DELETE\b|OFFSET\b|LIMIT\b|JOIN\b|CREATE\s+INDEX|"
+    r"for\s+\w+\s+in\b|while\b|loop\s*\{|\.fetch_(?:all|one|optional)|\.execute\(|page_limit|"
+    r"keyset|cache|Arc<Mutex|RwLock)",
+    re.IGNORECASE,
+)
+MIGRATION_RE = re.compile(r"(^|/)migrations/(\d+)_[^/]+\.sql$")
+CASE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+class EvalError(Exception):
+    """Base error for eval runner and case loading failures."""
+
+
+class ExportError(EvalError):
+    """Raised when case export fails validation or public-text checks."""
+
+
+# --- JSON schemas for native CLI structured outputs ------------------------------------
+
+RISK_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "level": {"type": "string", "enum": ["high", "medium", "low", "none"]},
+        "risk": {"type": "string"},
+        "guard": {"type": ["string", "null"]},
+    },
+    "required": ["level", "risk", "guard"],
+    "additionalProperties": False,
+}
+
+FINDING_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "dimension": {"type": "string", "enum": list(ALL_DIMENSIONS)},
+        "severity": {"type": "string", "enum": ["blocker", "fix-first", "nit"]},
+        "origin": {"type": "string", "enum": ["new", "pre-existing"]},
+        "file": {"type": "string"},
+        "line": {"type": "integer"},
+        "title": {"type": "string"},
+        "evidence": {"type": "string"},
+        "impact": {"type": "string"},
+        "fix": {"type": "string"},
+        "risks": {"type": "array", "items": RISK_SCHEMA},
+    },
+    "required": [
+        "dimension",
+        "severity",
+        "origin",
+        "file",
+        "line",
+        "title",
+        "evidence",
+        "impact",
+        "fix",
+        "risks",
+    ],
+    "additionalProperties": False,
+}
+
+FLAW_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "dimension": {"type": "string", "enum": list(ALL_DIMENSIONS)},
+        "title": {"type": "string"},
+        "flaw": {"type": "string"},
+        "area": {"type": "string"},
+        "workaround": {"type": "string"},
+        "file": {"type": "string"},
+        "line": {"type": "integer"},
+        "fix_size": {"type": "string", "enum": ["small", "medium", "large"]},
+        "fix": {"type": "string"},
+        "risks": {"type": "array", "items": RISK_SCHEMA},
+        "recommendation": {"type": "string", "enum": ["stop", "keep going"]},
+        "why": {"type": "string"},
+        "known": {"type": ["string", "integer", "null"]},
+    },
+    "required": [
+        "dimension",
+        "title",
+        "flaw",
+        "area",
+        "workaround",
+        "file",
+        "line",
+        "fix_size",
+        "fix",
+        "risks",
+        "recommendation",
+        "why",
+        "known",
+    ],
+    "additionalProperties": False,
+}
+
+DISMISSAL_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "dimension": {"type": "string", "enum": list(ALL_DIMENSIONS)},
+        "file": {"type": "string"},
+        "line": {"type": "integer"},
+        "title": {"type": "string"},
+        "harm": {"type": "string"},
+        "why_not": {"type": "string"},
+    },
+    "required": ["dimension", "file", "line", "title", "harm", "why_not"],
+    "additionalProperties": False,
+}
+
+REVIEW_STAGE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "findings": {"type": "array", "items": FINDING_SCHEMA},
+        "flaws": {"type": "array", "items": FLAW_SCHEMA},
+        "dismissed": {"type": "array", "items": DISMISSAL_SCHEMA},
+    },
+    "required": ["findings", "flaws", "dismissed"],
+    "additionalProperties": False,
+}
+
+VERIFY_SINGLE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "cid": {"type": "string"},
+        "verdict": {"type": "string", "enum": ["CONFIRMED", "PLAUSIBLE", "REJECTED"]},
+        "severity": {"type": "string", "enum": ["blocker", "fix-first", "nit"]},
+        "origin": {"type": "string", "enum": ["new", "pre-existing"]},
+        "reason": {"type": "string"},
+        "note": {"type": ["string", "null"]},
+    },
+    "required": ["cid", "verdict", "severity", "origin", "reason", "note"],
+    "additionalProperties": False,
+}
+
+VERIFY_BATCH_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "candidates": {"type": "array", "items": VERIFY_SINGLE_SCHEMA},
+        "carried": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "status": {"type": "string", "enum": ["fixed", "open"]},
+                    "reason": {"type": "string"},
+                },
+                "required": ["id", "status", "reason"],
+                "additionalProperties": False,
+            },
+        },
+        "flaws": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "fid": {"type": "string"},
+                    "verdict": {"type": "string", "enum": ["CONFIRMED", "PLAUSIBLE", "REJECTED"]},
+                    "known": {"type": ["string", "integer", "null"]},
+                    "fix_size": {"type": "string", "enum": ["small", "medium", "large"]},
+                    "recommendation": {"type": "string", "enum": ["stop", "keep going"]},
+                    "why": {"type": "string"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["fid", "verdict", "known", "fix_size", "recommendation", "why", "reason"],
+                "additionalProperties": False,
+            },
+        },
+        "dismissed": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "did": {"type": "string"},
+                    "verdict": {"type": "string", "enum": ["UPHELD", "CONFIRMED", "PLAUSIBLE"]},
+                    "reason": {"type": "string"},
+                    "finding": {"anyOf": [FINDING_SCHEMA, {"type": "null"}]},
+                },
+                "required": ["did", "verdict", "reason", "finding"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["candidates", "carried", "flaws", "dismissed"],
+    "additionalProperties": False,
+}
+
+LEAD_STAGE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "ranked": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "cid": {"type": "string"},
+                    "bucket": {"type": "string", "enum": ["act on", "consider", "noted"]},
+                    "judgment": {"type": "string"},
+                    "repeats": {"type": ["string", "null"]},
+                },
+                "required": ["cid", "bucket", "judgment", "repeats"],
+                "additionalProperties": False,
+            },
+        },
+        "door": {"type": "string", "enum": ["one-way", "two-way"]},
+        "door_reason": {"type": "string"},
+        "verdict": {"type": "string", "enum": ["ship", "fix-first", "rework"]},
+        "summary": {"type": "string"},
+    },
+    "required": ["ranked", "door", "door_reason", "verdict", "summary"],
+    "additionalProperties": False,
+}
+
+
+# --- Helpers ---------------------------------------------------------------------------
+
+
+def default_repo_root() -> str:
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        res = subprocess.run(
+            ["git", "-C", here, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return os.path.abspath(os.path.join(here, "..", ".."))
+
+
+def _git(repo: str, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    res = subprocess.run(
+        ["git", "-C", repo, *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=GIT_TIMEOUT,
+    )
+    if check and res.returncode != 0:
+        raise EvalError(f"git {' '.join(args)} failed in {repo}: {res.stderr.strip()}")
+    return res
+
+
+def _atomic_write_json(path: str, data: Any) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fp:
+        json.dump(data, fp, indent=2)
+        fp.write("\n")
+    os.replace(tmp, path)
+
+
+def _atomic_write_text(path: str, text: str) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fp:
+        fp.write(text)
+    os.replace(tmp, path)
+
+
+def _read_json(path: str, default: Any = None) -> Any:
+    if not os.path.exists(path):
+        return default
+    with open(path, encoding="utf-8") as fp:
+        return json.load(fp)
+
+
+def _read_text(path: str) -> str | None:
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8", errors="replace") as fp:
+        return fp.read()
+
+
+def compute_rubric_sha256(repo_root: str) -> str:
+    rubric_path = os.path.join(repo_root, ".agents", "skills", "ace-review", "rubric.md")
+    text = _read_text(rubric_path)
+    if text is None:
+        return ""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def current_head_sha(repo_root: str) -> str:
+    res = _git(repo_root, "rev-parse", "HEAD", check=False)
+    return res.stdout.strip() if res.returncode == 0 else "unknown"
+
+
+def _is_path_inside(child: str, parent: str) -> bool:
+    child_real = os.path.realpath(child)
+    parent_real = os.path.realpath(parent)
+    try:
+        return os.path.commonpath([parent_real, child_real]) == parent_real
+    except ValueError:
+        return False
+
+
+def _count_diff_lines(patch: str) -> int:
+    return sum(
+        1
+        for line in patch.splitlines()
+        if line[:1] in "+-" and not line.startswith(("+++", "---"))
+    )
+
+
+def _changed_files_from_patch(patch: str) -> list[str]:
+    files: list[str] = []
+    for line in patch.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:].rstrip("\t")
+            if target != "/dev/null":
+                files.append(target.removeprefix("b/"))
+    return files
+
+
+def plan_review_groups(
+    patch: str,
+    changed_files: list[str],
+    leads: list[dict[str, Any]],
+    *,
+    requested_mode: str,
+    case_default_mode: str = "auto",
+) -> tuple[str, list[list[str]], list[str]]:
+    """Return (effective_mode, review_groups, skip_dimensions) matching prepare.py's logic."""
+    mode_choice = requested_mode
+    if mode_choice == "auto" and case_default_mode in ("standard", "compact"):
+        mode_choice = case_default_mode
+
+    diff_lines = _count_diff_lines(patch)
+    file_count = len(changed_files)
+
+    skip_dimensions: list[str] = []
+    if mode_choice != "standard":
+        has_perf_lead = any(item.get("dimension") == "performance" for item in leads)
+        touches_sql = any(p.endswith(".sql") or MIGRATION_RE.search(p) for p in changed_files)
+        has_perf_code = any(
+            PERF_DIFF_HINT.search(line[1:])
+            for line in patch.splitlines()
+            if line[:1] in "+-" and not line.startswith(("+++", "---"))
+        )
+        if not (has_perf_lead or touches_sql or has_perf_code):
+            skip_dimensions.append("performance")
+
+    active_core = [d for d in CORE_DIMENSIONS if d not in skip_dimensions]
+
+    if mode_choice == "standard":
+        effective = "standard"
+        groups = [[d] for d in active_core]
+    elif mode_choice == "compact":
+        effective = "compact"
+        if diff_lines <= 60 and file_count <= 3:
+            groups = [active_core] if active_core else []
+        else:
+            g1 = [d for d in ("uptime", "correctness", "performance") if d in active_core]
+            g2 = [d for d in ("logging", "design") if d in active_core]
+            groups = [g for g in (g1, g2) if g]
+    else:
+        # auto: mirror prepare.py thresholds
+        if diff_lines > 150 or file_count > 5:
+            effective = "standard"
+            groups = [[d] for d in active_core]
+        elif diff_lines <= 60 and file_count <= 3:
+            effective = "compact"
+            groups = [active_core] if active_core else []
+        else:
+            effective = "compact"
+            g1 = [d for d in ("uptime", "correctness", "performance") if d in active_core]
+            g2 = [d for d in ("logging", "design") if d in active_core]
+            groups = [g for g in (g1, g2) if g]
+
+    return effective, groups, skip_dimensions
+
+
+# --- Case loading ----------------------------------------------------------------------
+
+
+def load_cases(
+    cases_dir: str,
+    *,
+    case_ids: list[str] | None = None,
+    kind: str | None = None,
+) -> list[dict[str, Any]]:
+    """Load case definitions from cases_dir, filtered by --case and --kind."""
+    if not os.path.isdir(cases_dir):
+        raise EvalError(f"cases directory does not exist: {cases_dir}")
+
+    loaded: list[dict[str, Any]] = []
+    for entry in sorted(os.listdir(cases_dir)):
+        case_dir = os.path.join(cases_dir, entry)
+        meta_path = os.path.join(case_dir, "case.json")
+        if not os.path.isdir(case_dir) or not os.path.isfile(meta_path):
+            continue
+        meta = _read_json(meta_path)
+        if not isinstance(meta, dict):
+            raise EvalError(f"invalid case.json in {case_dir}")
+        cid = meta.get("id") or entry
+        ckind = meta.get("kind")
+        if ckind not in ("review", "verify"):
+            raise EvalError(f"case {cid} has invalid kind {ckind!r} (expected 'review' or 'verify')")
+        if not meta.get("base_sha"):
+            raise EvalError(f"case {cid} is missing base_sha")
+        if not os.path.isfile(os.path.join(case_dir, "diff.patch")):
+            raise EvalError(f"case {cid} is missing diff.patch")
+        if ckind == "verify":
+            for req in ("candidates.json", "plan.json"):
+                if not os.path.isfile(os.path.join(case_dir, req)):
+                    raise EvalError(f"verify case {cid} is missing {req}")
+        loaded.append({**meta, "id": cid, "_dir": case_dir})
+
+    if case_ids:
+        wanted = set(case_ids)
+        found_ids = {c["id"] for c in loaded}
+        missing = sorted(wanted - found_ids)
+        if missing:
+            raise EvalError(f"unknown case id(s): {', '.join(missing)}")
+        loaded = [c for c in loaded if c["id"] in wanted]
+
+    if kind:
+        loaded = [c for c in loaded if c["kind"] == kind]
+
+    if not loaded:
+        raise EvalError(f"no eval cases matched in {cases_dir}")
+    return loaded
+
+
+# --- Prompt builders -------------------------------------------------------------------
+
+
+def _build_review_prompt(
+    *,
+    dims: list[str],
+    skill_dir: str,
+    bundle_dir: str,
+    workdir: str,
+    repo_root: str,
+) -> str:
+    dim_docs = ", ".join(os.path.join(skill_dir, "dimensions", f"{d}.md") for d in dims)
+    is_tests = dims == ["tests"]
+    extra_tests = f" Also read {os.path.join(bundle_dir, 'checks.txt')}." if is_tests else ""
+    dims_str = ", ".join(dims)
+    return (
+        f"You are the {dims_str} reviewer for /ace-review running in read-only eval mode.\n"
+        f"Read {os.path.join(skill_dir, 'rubric.md')} and {dim_docs}, then follow them.\n"
+        f"Wherever they say AGENTS.md, read {os.path.join(bundle_dir, 'rules', 'AGENTS.md')}.\n"
+        f"The change bundle is in {bundle_dir} (target.json, stat.txt, files.txt, diff.patch, leads.json; "
+        f"pr.md, log.txt, related-docs.txt if present).{extra_tests}\n"
+        f"The checked-out repository under review is {workdir}; ace-rs is {repo_root}.\n"
+        "Do NOT edit any files, do NOT run builds or tests, and do NOT write files to disk.\n"
+        f"Review ONLY for dimension(s): {dims_str}. Include findings in the JSON array matching the schema "
+        "(plus any design flaws in 'flaws' and dismissals in 'dismissed'; use empty arrays when none).\n"
+        "Return ONLY JSON matching the output schema."
+    )
+
+
+def _build_verify_single_prompt(
+    *,
+    cid: str,
+    vote_k: int,
+    skill_dir: str,
+    bundle_dir: str,
+    workdir: str,
+) -> str:
+    return (
+        f"You verify candidate {cid} for /ace-review, vote {vote_k}, in read-only eval mode.\n"
+        f"Read {os.path.join(skill_dir, 'rubric.md')} and {os.path.join(skill_dir, 'dimensions', 'verify.md')}, "
+        "then follow its 'One finding' section.\n"
+        f"The bundle is in {bundle_dir} (candidates.json, diff.patch, rules/AGENTS.md, checks.txt, leads.json). "
+        f"The checked-out repository under review is {workdir}.\n"
+        "Do NOT edit files, do NOT run builds or tests, and do NOT write files to disk.\n"
+        f"Judge candidate {cid} and return ONLY JSON matching the output schema."
+    )
+
+
+def _build_verify_batch_prompt(
+    *,
+    plan: dict[str, Any],
+    skill_dir: str,
+    bundle_dir: str,
+    workdir: str,
+) -> str:
+    return (
+        "You are the batch verifier for /ace-review in read-only eval mode.\n"
+        f"Read {os.path.join(skill_dir, 'rubric.md')} and {os.path.join(skill_dir, 'dimensions', 'verify.md')}, "
+        "then follow its 'Batch' section.\n"
+        f"The bundle is in {bundle_dir} (candidates.json, flaw-candidates.json, dismissal-candidates.json, "
+        f"known-flaws.json, previous.json, diff.patch, rules/AGENTS.md). "
+        f"The checked-out repository under review is {workdir}.\n"
+        f"Judge: candidates={json.dumps(plan.get('batch', []))}, "
+        f"carried={json.dumps(plan.get('carry', []))}, "
+        f"flaws={json.dumps(plan.get('flaws', []))}, "
+        f"dismissed={json.dumps(plan.get('dismissed', []))}.\n"
+        "Do NOT edit files, do NOT run builds or tests, and do NOT write files to disk.\n"
+        "Return ONLY JSON matching the output schema."
+    )
+
+
+def _build_lead_prompt(
+    *,
+    skill_dir: str,
+    bundle_dir: str,
+    workdir: str,
+) -> str:
+    return (
+        "You are the /ace-review lead judge in read-only eval mode.\n"
+        f"Read {os.path.join(skill_dir, 'rubric.md')} (Lead judgment, Verdict, Merge danger) "
+        f"and {os.path.join(bundle_dir, 'rules', 'AGENTS.md')}.\n"
+        f"Read {os.path.join(bundle_dir, 'survivors.json')}, {os.path.join(bundle_dir, 'previous.json')}, "
+        f"{os.path.join(bundle_dir, 'diff.patch')}, and {os.path.join(bundle_dir, 'pr.md')} if present.\n"
+        f"The checked-out repository under review is {workdir}.\n"
+        "For each survivor you keep after deduplicating across dimensions, include an entry in 'ranked' "
+        "with its 'cid', 'bucket' ('act on', 'consider', or 'noted'), one-line 'judgment', and 'repeats' (null unless repeating an earlier finding).\n"
+        "Follow the rubric strictly: confirmed blockers must be 'act on'; PLAUSIBLE findings are at most 'consider'; nits are never 'act on'.\n"
+        "Rate the whole change as a 'one-way' or 'two-way' door, give 'door_reason', and give final 'verdict' ('ship', 'fix-first', or 'rework').\n"
+        "Do NOT edit files or write files to disk. Return ONLY JSON matching the output schema."
+    )
+
+
+# --- findings.py bridge ----------------------------------------------------------------
+
+
+def _run_findings_cmd(repo_root: str, subcmd: str, bundle_dir: str, *extra: str) -> dict[str, Any]:
+    script = os.path.join(repo_root, ".agents", "skills", "ace-review", "scripts", "findings.py")
+    cmd = [sys.executable, script, subcmd, bundle_dir, *extra]
+    res = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=FINDINGS_TIMEOUT,
+    )
+    if res.returncode != 0:
+        msg = (res.stderr or res.stdout).strip()
+        raise EvalError(f"findings.py {subcmd} failed (exit {res.returncode}): {msg}")
+    return json.loads(res.stdout)
+
+
+# --- Isolated bundle & worktree preparation --------------------------------------------
+
+
+def _prepare_isolated_bundle(
+    *,
+    case: dict[str, Any],
+    repo_root: str,
+    workdir: str,
+    bundle_dir: str,
+    requested_mode: str,
+) -> dict[str, Any]:
+    """Build $B outside the worktree containing only case inputs, never expected answers."""
+    os.makedirs(bundle_dir, exist_ok=True)
+    case_dir = case["_dir"]
+    base_sha = case["base_sha"]
+
+    diff_text = _read_text(os.path.join(case_dir, "diff.patch")) or ""
+    _atomic_write_text(os.path.join(bundle_dir, "diff.patch"), diff_text)
+
+    checks_text = _read_text(os.path.join(case_dir, "checks.txt")) or "== done\n"
+    _atomic_write_text(os.path.join(bundle_dir, "checks.txt"), checks_text)
+
+    leads = _read_json(os.path.join(case_dir, "leads.json"), [])
+    _atomic_write_json(os.path.join(bundle_dir, "leads.json"), leads)
+
+    for optional in ("pr.md", "related-docs.txt", "log.txt"):
+        text = _read_text(os.path.join(case_dir, optional))
+        if text is not None:
+            _atomic_write_text(os.path.join(bundle_dir, optional), text)
+
+    # Generate stat.txt and files.txt from the worktree if not provided in case
+    stat_text = _read_text(os.path.join(case_dir, "stat.txt"))
+    if stat_text is None:
+        stat_text = _git(workdir, "diff", "--no-color", "--stat", check=False).stdout
+    _atomic_write_text(os.path.join(bundle_dir, "stat.txt"), stat_text)
+
+    files_text = _read_text(os.path.join(case_dir, "files.txt"))
+    if files_text is None:
+        changed = _changed_files_from_patch(diff_text)
+        files_text = "".join(f"M\t{p}\n" for p in changed)
+    _atomic_write_text(os.path.join(bundle_dir, "files.txt"), files_text)
+
+    previous = _read_json(os.path.join(case_dir, "previous.json"), [])
+    _atomic_write_json(os.path.join(bundle_dir, "previous.json"), previous)
+
+    known_flaws = _read_json(os.path.join(case_dir, "known-flaws.json"), [])
+    _atomic_write_json(os.path.join(bundle_dir, "known-flaws.json"), known_flaws)
+
+    # Snapshot base branch AGENTS.md into $B/rules/AGENTS.md
+    rules_dir = os.path.join(bundle_dir, "rules")
+    os.makedirs(rules_dir, exist_ok=True)
+    show_agents = _git(repo_root, "show", f"{base_sha}:AGENTS.md", check=False)
+    agents_text = show_agents.stdout if show_agents.returncode == 0 else (_read_text(os.path.join(repo_root, "AGENTS.md")) or "")
+    _atomic_write_text(os.path.join(rules_dir, "AGENTS.md"), agents_text)
+
+    changed_files = _changed_files_from_patch(diff_text)
+    effective_mode, groups, skip_dims = plan_review_groups(
+        diff_text,
+        changed_files,
+        leads,
+        requested_mode=requested_mode,
+        case_default_mode=str(case.get("review_mode_default") or "auto"),
+    )
+
+    target = {
+        "repo": workdir,
+        "kind": "ace-rs",
+        "bundle": bundle_dir,
+        "round": 1,
+        "base": base_sha,
+        "merge_base": base_sha,
+        "head": base_sha,
+        "delta": False,
+        "changed_files": len(changed_files),
+        "review_diff_lines": _count_diff_lines(diff_text),
+        "review_mode": effective_mode,
+        "review_groups": groups,
+        "skip_dimensions": skip_dims,
+        # Mark checks_reused=True so findings.py finish does not write to local/ace-review/verified-checks.
+        "checks_reused": True,
+        "wall_clock_leads": "ok",
+        "leads": len(leads),
+    }
+    _atomic_write_json(os.path.join(bundle_dir, "target.json"), target)
+
+    if case["kind"] == "verify":
+        os.makedirs(os.path.join(bundle_dir, "verify"), exist_ok=True)
+        for name in ("candidates.json", "plan.json"):
+            data = _read_json(os.path.join(case_dir, name))
+            _atomic_write_json(os.path.join(bundle_dir, name), data)
+        for opt_json in ("flaw-candidates.json", "dismissal-candidates.json"):
+            data = _read_json(os.path.join(case_dir, opt_json), [])
+            _atomic_write_json(os.path.join(bundle_dir, opt_json), data)
+
+    return target
+
+
+def _validate_finding_item(item: Any, fallback_dim: str | None = None) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        raise EvalError(f"finding must be a JSON object, got {type(item).__name__}")
+    out = dict(item)
+    if fallback_dim and not out.get("dimension"):
+        out["dimension"] = fallback_dim
+    if out.get("dimension") not in ALL_DIMENSIONS:
+        raise EvalError(f"invalid finding dimension: {out.get('dimension')!r}")
+    if out.get("severity") not in ("blocker", "fix-first", "nit"):
+        raise EvalError(f"invalid finding severity: {out.get('severity')!r}")
+    if out.get("origin") not in ("new", "pre-existing"):
+        raise EvalError(f"invalid finding origin: {out.get('origin')!r}")
+    for req in ("file", "title", "evidence"):
+        if not isinstance(out.get(req), str) or not out[req].strip():
+            raise EvalError(f"finding missing required string field {req!r}")
+    risks = out.get("risks")
+    if not isinstance(risks, list) or not risks:
+        raise EvalError("finding missing non-empty risks array")
+    return out
+
+
+def _validate_verify_vote(vote: Any, expected_cid: str | None = None) -> dict[str, Any]:
+    if not isinstance(vote, dict):
+        raise EvalError(f"verifier vote must be a JSON object, got {type(vote).__name__}")
+    out = dict(vote)
+    if expected_cid and not out.get("cid"):
+        out["cid"] = expected_cid
+    if not out.get("cid"):
+        raise EvalError("verifier vote missing cid")
+    if out.get("verdict") not in ("CONFIRMED", "PLAUSIBLE", "REJECTED"):
+        raise EvalError(f"invalid verifier verdict: {out.get('verdict')!r}")
+    if out.get("severity") not in ("blocker", "fix-first", "nit"):
+        raise EvalError(f"invalid verifier severity: {out.get('severity')!r}")
+    if out.get("origin") not in ("new", "pre-existing"):
+        raise EvalError(f"invalid verifier origin: {out.get('origin')!r}")
+    if not isinstance(out.get("reason"), str):
+        raise EvalError("verifier vote missing reason string")
+    return out
+
+
+def _normalize_ranked_output(
+    raw_ranked: list[Any],
+    survivors: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge lead ranking decisions with full survivor records for findings.py finish."""
+    by_cid = {str(s["cid"]): s for s in survivors if "cid" in s}
+    out: list[dict[str, Any]] = []
+    for entry in raw_ranked:
+        if not isinstance(entry, dict):
+            raise EvalError(f"ranked entry must be an object, got {type(entry).__name__}")
+        cid = entry.get("cid")
+        base = dict(by_cid[cid]) if cid and cid in by_cid else {}
+        merged = {**base, **entry}
+        if merged.get("repeats") is None:
+            merged.pop("repeats", None)
+        out.append(merged)
+    return out
+
+
+def _worse_verdict(a: str, b: str) -> str:
+    ia = VERDICTS.index(a) if a in VERDICTS else 1
+    ib = VERDICTS.index(b) if b in VERDICTS else 1
+    return VERDICTS[max(ia, ib)]
+
+
+def _remove_tree_robust(path: str, max_attempts: int = 8) -> None:
+    """Remove a directory tree reliably, retrying transient OS errors (e.g. macOS ENOTEMPTY)."""
+    def _handle_perm(func: Any, target: str, exc: Any) -> None:
+        if isinstance(exc, PermissionError):
+            try:
+                os.chmod(target, 0o700)
+                func(target)
+                return
+            except OSError:
+                pass
+        raise exc
+
+    for attempt in range(max_attempts):
+        if not os.path.exists(path):
+            return
+        try:
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=_handle_perm)
+            else:
+                def _handle_perm_311(func: Any, target: str, exc_info: Any) -> None:
+                    _handle_perm(func, target, exc_info[1])
+                shutil.rmtree(path, onerror=_handle_perm_311)
+        except FileNotFoundError:
+            return
+        except OSError:
+            pass
+        if not os.path.exists(path):
+            return
+        if attempt + 1 < max_attempts:
+            time.sleep(0.05 * (attempt + 1))
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _cleanup_worktree(repo_root: str, workdir: str, wt_container: str, worktree_created: bool) -> None:
+    if worktree_created:
+        _git(repo_root, "worktree", "remove", "--force", workdir, check=False)
+    _remove_tree_robust(wt_container)
+    _git(repo_root, "worktree", "prune", check=False)
+
+
+# --- Trial execution -------------------------------------------------------------------
+
+
+def _execute_trial(
+    *,
+    case: dict[str, Any],
+    trial_num: int,
+    repo_root: str,
+    out_dir: str,
+    subject_adapter: CliAdapter,
+    model: str | None,
+    effort: str | None,
+    review_mode: str,
+    timeout: float,
+    judge_adapter: CliAdapter | None,
+    judge_model: str | None,
+    self_judged: bool,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Execute one eval trial in a temporary detached git worktree under local/evals/."""
+    case_id = case["id"]
+    kind = case["kind"]
+    start = time.monotonic()
+    raw_dir = os.path.join(out_dir, "raw", f"{case_id}-t{trial_num}")
+    bundle_dir = os.path.join(raw_dir, "bundle")
+    os.makedirs(raw_dir, exist_ok=True)
+    skill_dir = os.path.join(repo_root, ".agents", "skills", "ace-review")
+
+    usage_totals: dict[str, int] = {}
+
+    def save_raw(name: str, payload: dict[str, Any]) -> None:
+        _atomic_write_json(os.path.join(raw_dir, name), payload)
+
+    def make_outcome(
+        *,
+        status: str,
+        passed: bool = False,
+        effective_mode: str | None = None,
+        actual_verdict: str | None = None,
+        expected_verdict: str | None = None,
+        actual_door: str | None = None,
+        expected_door: str | None = None,
+        grade: dict[str, Any] | None = None,
+        judge_decisions: list[dict[str, Any]] | None = None,
+        findings: list[dict[str, Any]] | None = None,
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "case_id": case_id,
+            "trial": trial_num,
+            "kind": kind,
+            "status": status,
+            "passed": passed,
+            "duration_s": round(time.monotonic() - start, 3),
+            "usage": usage_totals,
+            "review_mode": effective_mode,
+            "actual_verdict": actual_verdict,
+            "expected_verdict": expected_verdict,
+            "actual_door": actual_door,
+            "expected_door": expected_door,
+            "grade": grade or {},
+            "judge_decisions": judge_decisions or [],
+            "findings": findings or [],
+            "error": error,
+            "metrics": {},
+        }
+
+    # Place temporary detached worktrees under git-ignored local/evals/worktrees/
+    worktrees_root = os.path.join(repo_root, "local", "evals", "worktrees")
+    os.makedirs(worktrees_root, exist_ok=True)
+    safe_prefix = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{case_id}-t{trial_num}-")
+    wt_container = tempfile.mkdtemp(prefix=safe_prefix, dir=worktrees_root)
+    workdir = os.path.join(wt_container, "wt")
+    worktree_created = False
+
+    try:
+        _git(repo_root, "worktree", "add", "--detach", workdir, case["base_sha"])
+        worktree_created = True
+
+        diff_path = os.path.join(case["_dir"], "diff.patch")
+        diff_text = _read_text(diff_path) or ""
+        if diff_text.strip():
+            _git(workdir, "apply", "--whitespace=nowarn", diff_path)
+
+        target = _prepare_isolated_bundle(
+            case=case,
+            repo_root=repo_root,
+            workdir=workdir,
+            bundle_dir=bundle_dir,
+            requested_mode=review_mode,
+        )
+        effective_mode = target["review_mode"]
+        extra_dirs = [bundle_dir, skill_dir]
+
+        if kind == "verify":
+            plan = _read_json(os.path.join(bundle_dir, "plan.json"), {})
+            # 1. Single-finding verifiers
+            for item in plan.get("single", []):
+                cid = item["cid"]
+                votes = int(item.get("votes", 1))
+                for k in range(1, votes + 1):
+                    prompt = _build_verify_single_prompt(
+                        cid=cid,
+                        vote_k=k,
+                        skill_dir=skill_dir,
+                        bundle_dir=bundle_dir,
+                        workdir=workdir,
+                    )
+                    res = subject_adapter.run(
+                        prompt=prompt,
+                        workdir=workdir,
+                        schema=VERIFY_SINGLE_SCHEMA,
+                        model=model,
+                        effort=effort,
+                        timeout=timeout,
+                        extra_read_dirs=extra_dirs,
+                        env=env,
+                    )
+                    usage_totals = merge_usage(usage_totals, res.usage)
+                    save_raw(f"stage-verify-{cid}-{k}.json", res.to_log_dict())
+                    if res.status != "ok":
+                        return make_outcome(status=res.status, effective_mode=effective_mode, error=res.error)
+                    vote = _validate_verify_vote(res.data, expected_cid=cid)
+                    _atomic_write_json(os.path.join(bundle_dir, "verify", f"{cid}-{k}.json"), vote)
+
+            # 2. Batch verifier
+            if any(plan.get(k) for k in ("batch", "carry", "flaws", "dismissed")):
+                prompt = _build_verify_batch_prompt(
+                    plan=plan,
+                    skill_dir=skill_dir,
+                    bundle_dir=bundle_dir,
+                    workdir=workdir,
+                )
+                res = subject_adapter.run(
+                    prompt=prompt,
+                    workdir=workdir,
+                    schema=VERIFY_BATCH_SCHEMA,
+                    model=model,
+                    effort=effort,
+                    timeout=timeout,
+                    extra_read_dirs=extra_dirs,
+                    env=env,
+                )
+                usage_totals = merge_usage(usage_totals, res.usage)
+                save_raw("stage-verify-batch.json", res.to_log_dict())
+                if res.status != "ok":
+                    return make_outcome(status=res.status, effective_mode=effective_mode, error=res.error)
+                if not isinstance(res.data, dict):
+                    return make_outcome(status="error", effective_mode=effective_mode, error="verify batch output is not a JSON object")
+                validated_batch = {
+                    "candidates": [_validate_verify_vote(v) for v in (res.data.get("candidates") or [])],
+                    "carried": list(res.data.get("carried") or []),
+                    "flaws": list(res.data.get("flaws") or []),
+                    "dismissed": list(res.data.get("dismissed") or []),
+                }
+                _atomic_write_json(os.path.join(bundle_dir, "verify", "batch.json"), validated_batch)
+
+            # 3. Tally votes via findings.py tally
+            _run_findings_cmd(repo_root, "tally", bundle_dir)
+            survivors = _read_json(os.path.join(bundle_dir, "survivors.json"), [])
+            rejected = _read_json(os.path.join(bundle_dir, "rejected.json"), [])
+
+            actual_by_cid: dict[str, dict[str, Any]] = {}
+            for s in survivors:
+                actual_by_cid[s["cid"]] = {
+                    "verdict": s.get("verdict"),
+                    "severity": s.get("severity"),
+                    "origin": s.get("origin"),
+                    "reason": s.get("note") or s.get("reason") or "",
+                }
+            for r in rejected:
+                actual_by_cid[r["cid"]] = {
+                    "verdict": "REJECTED",
+                    "severity": r.get("severity"),
+                    "origin": r.get("origin"),
+                    "reason": r.get("reason") or "",
+                }
+
+            grade = grade_verify_case(case.get("expected") or {}, actual_by_cid)
+            passed = bool(grade.get("passed"))
+            return make_outcome(
+                status="ok" if passed else "failed_grade",
+                passed=passed,
+                effective_mode=effective_mode,
+                grade=grade,
+            )
+
+        # --- kind == "review" ----------------------------------------------------------
+        expected = case.get("expected") or {}
+        stage_groups: list[list[str]] = list(target["review_groups"]) + [["tests"]]
+
+        # 1. Dimension reviewer stages
+        for group in stage_groups:
+            group_label = "-".join(group)
+            prompt = _build_review_prompt(
+                dims=group,
+                skill_dir=skill_dir,
+                bundle_dir=bundle_dir,
+                workdir=workdir,
+                repo_root=repo_root,
+            )
+            res = subject_adapter.run(
+                prompt=prompt,
+                workdir=workdir,
+                schema=REVIEW_STAGE_SCHEMA,
+                model=model,
+                effort=effort,
+                timeout=timeout,
+                extra_read_dirs=extra_dirs,
+                env=env,
+            )
+            usage_totals = merge_usage(usage_totals, res.usage)
+            save_raw(f"stage-review-{group_label}.json", res.to_log_dict())
+            if res.status != "ok":
+                return make_outcome(
+                    status=res.status,
+                    effective_mode=effective_mode,
+                    expected_verdict=expected.get("verdict"),
+                    expected_door=expected.get("door"),
+                    error=res.error,
+                )
+            if not isinstance(res.data, dict):
+                return make_outcome(
+                    status="error",
+                    effective_mode=effective_mode,
+                    expected_verdict=expected.get("verdict"),
+                    expected_door=expected.get("door"),
+                    error=f"review stage {group_label} output is not a JSON object",
+                )
+
+            per_dim_findings: dict[str, list[dict[str, Any]]] = {d: [] for d in group}
+            per_dim_flaws: dict[str, list[dict[str, Any]]] = {d: [] for d in group}
+            per_dim_dismissed: dict[str, list[dict[str, Any]]] = {d: [] for d in group}
+
+            fallback_dim = group[0] if len(group) == 1 else None
+            for raw_f in res.data.get("findings") or []:
+                valid = _validate_finding_item(raw_f, fallback_dim=fallback_dim)
+                target_dim = valid["dimension"] if valid["dimension"] in per_dim_findings else group[0]
+                per_dim_findings[target_dim].append(valid)
+            for raw_flaw in res.data.get("flaws") or []:
+                if isinstance(raw_flaw, dict):
+                    dim = raw_flaw.get("dimension") if raw_flaw.get("dimension") in per_dim_flaws else group[0]
+                    per_dim_flaws[dim].append(raw_flaw)
+            for raw_dism in res.data.get("dismissed") or []:
+                if isinstance(raw_dism, dict):
+                    dim = raw_dism.get("dimension") if raw_dism.get("dimension") in per_dim_dismissed else group[0]
+                    per_dim_dismissed[dim].append(raw_dism)
+
+            for d in group:
+                _atomic_write_json(os.path.join(bundle_dir, f"findings-{d}.json"), per_dim_findings[d])
+                if per_dim_flaws[d]:
+                    _atomic_write_json(os.path.join(bundle_dir, f"flaws-{d}.json"), per_dim_flaws[d])
+                if per_dim_dismissed[d]:
+                    _atomic_write_json(os.path.join(bundle_dir, f"dismissed-{d}.json"), per_dim_dismissed[d])
+
+        # 2. Collect findings via findings.py collect
+        plan = _run_findings_cmd(repo_root, "collect", bundle_dir)
+
+        # 3. Single-finding verifiers
+        for item in plan.get("single", []):
+            cid = item["cid"]
+            votes = int(item.get("votes", 1))
+            for k in range(1, votes + 1):
+                prompt = _build_verify_single_prompt(
+                    cid=cid,
+                    vote_k=k,
+                    skill_dir=skill_dir,
+                    bundle_dir=bundle_dir,
+                    workdir=workdir,
+                )
+                res = subject_adapter.run(
+                    prompt=prompt,
+                    workdir=workdir,
+                    schema=VERIFY_SINGLE_SCHEMA,
+                    model=model,
+                    effort=effort,
+                    timeout=timeout,
+                    extra_read_dirs=extra_dirs,
+                    env=env,
+                )
+                usage_totals = merge_usage(usage_totals, res.usage)
+                save_raw(f"stage-verify-{cid}-{k}.json", res.to_log_dict())
+                if res.status != "ok":
+                    return make_outcome(
+                        status=res.status,
+                        effective_mode=effective_mode,
+                        expected_verdict=expected.get("verdict"),
+                        expected_door=expected.get("door"),
+                        error=res.error,
+                    )
+                vote = _validate_verify_vote(res.data, expected_cid=cid)
+                _atomic_write_json(os.path.join(bundle_dir, "verify", f"{cid}-{k}.json"), vote)
+
+        # 4. Batch verifier if needed
+        if any(plan.get(k) for k in ("batch", "carry", "flaws", "dismissed")):
+            prompt = _build_verify_batch_prompt(
+                plan=plan,
+                skill_dir=skill_dir,
+                bundle_dir=bundle_dir,
+                workdir=workdir,
+            )
+            res = subject_adapter.run(
+                prompt=prompt,
+                workdir=workdir,
+                schema=VERIFY_BATCH_SCHEMA,
+                model=model,
+                effort=effort,
+                timeout=timeout,
+                extra_read_dirs=extra_dirs,
+                env=env,
+            )
+            usage_totals = merge_usage(usage_totals, res.usage)
+            save_raw("stage-verify-batch.json", res.to_log_dict())
+            if res.status != "ok":
+                return make_outcome(
+                    status=res.status,
+                    effective_mode=effective_mode,
+                    expected_verdict=expected.get("verdict"),
+                    expected_door=expected.get("door"),
+                    error=res.error,
+                )
+            if not isinstance(res.data, dict):
+                return make_outcome(
+                    status="error",
+                    effective_mode=effective_mode,
+                    expected_verdict=expected.get("verdict"),
+                    expected_door=expected.get("door"),
+                    error="verify batch output is not a JSON object",
+                )
+            validated_batch = {
+                "candidates": [_validate_verify_vote(v) for v in (res.data.get("candidates") or [])],
+                "carried": list(res.data.get("carried") or []),
+                "flaws": list(res.data.get("flaws") or []),
+                "dismissed": list(res.data.get("dismissed") or []),
+            }
+            _atomic_write_json(os.path.join(bundle_dir, "verify", "batch.json"), validated_batch)
+
+        # 5. Tally via findings.py tally
+        _run_findings_cmd(repo_root, "tally", bundle_dir)
+        survivors = _read_json(os.path.join(bundle_dir, "survivors.json"), [])
+
+        # 6. Lead ranking and door-rating stage
+        lead_prompt = _build_lead_prompt(
+            skill_dir=skill_dir,
+            bundle_dir=bundle_dir,
+            workdir=workdir,
+        )
+        lead_res = subject_adapter.run(
+            prompt=lead_prompt,
+            workdir=workdir,
+            schema=LEAD_STAGE_SCHEMA,
+            model=model,
+            effort=effort,
+            timeout=timeout,
+            extra_read_dirs=extra_dirs,
+            env=env,
+        )
+        usage_totals = merge_usage(usage_totals, lead_res.usage)
+        save_raw("stage-lead.json", lead_res.to_log_dict())
+        if lead_res.status != "ok":
+            return make_outcome(
+                status=lead_res.status,
+                effective_mode=effective_mode,
+                expected_verdict=expected.get("verdict"),
+                expected_door=expected.get("door"),
+                error=lead_res.error,
+            )
+        if not isinstance(lead_res.data, dict):
+            return make_outcome(
+                status="error",
+                effective_mode=effective_mode,
+                expected_verdict=expected.get("verdict"),
+                expected_door=expected.get("door"),
+                error="lead output is not a JSON object",
+            )
+
+        ranked = _normalize_ranked_output(list(lead_res.data.get("ranked") or []), survivors)
+        _atomic_write_json(os.path.join(bundle_dir, "ranked.json"), ranked)
+
+        # 7. Finish via findings.py finish
+        finish_summary = _run_findings_cmd(repo_root, "finish", bundle_dir)
+        verified_findings = _read_json(os.path.join(bundle_dir, "verified.json"), [])
+
+        verdict_floor = str(finish_summary.get("verdict_floor") or "ship")
+        lead_verdict = str(lead_res.data.get("verdict") or verdict_floor)
+        actual_verdict = _worse_verdict(lead_verdict, verdict_floor)
+        actual_door = str(lead_res.data.get("door") or "two-way")
+
+        # 8. Hybrid grading
+        grade, g_status, g_error, judge_usage = grade_review_case(
+            expected=expected,
+            actual_verdict=actual_verdict,
+            actual_door=actual_door,
+            verified_findings=verified_findings,
+            judge_adapter=judge_adapter,
+            judge_model=judge_model,
+            judge_effort=None,
+            self_judged=self_judged,
+            workdir=workdir,
+            timeout=timeout,
+            raw_log_callback=save_raw,
+            env=env,
+        )
+        usage_totals = merge_usage(usage_totals, judge_usage)
+        if g_status != "ok":
+            return make_outcome(
+                status=g_status,
+                effective_mode=effective_mode,
+                actual_verdict=actual_verdict,
+                expected_verdict=expected.get("verdict"),
+                actual_door=actual_door,
+                expected_door=expected.get("door"),
+                error=g_error,
+            )
+
+        compact_findings = [
+            {
+                "id": f.get("id"),
+                "dimension": f.get("dimension"),
+                "severity": f.get("severity"),
+                "origin": f.get("origin"),
+                "bucket": f.get("bucket"),
+                "file": f.get("file"),
+                "line": f.get("line"),
+                "title": f.get("title"),
+            }
+            for f in verified_findings
+        ]
+        passed = bool(grade.get("passed"))
+        return make_outcome(
+            status="ok" if passed else "failed_grade",
+            passed=passed,
+            effective_mode=effective_mode,
+            actual_verdict=actual_verdict,
+            expected_verdict=expected.get("verdict"),
+            actual_door=actual_door,
+            expected_door=expected.get("door"),
+            grade=grade,
+            judge_decisions=grade.get("judge_decisions") or [],
+            findings=compact_findings,
+        )
+    except EvalError as exc:
+        return make_outcome(status="error", error=str(exc))
+    finally:
+        _cleanup_worktree(repo_root, workdir, wt_container, worktree_created)
+
+
+# --- Sweep orchestration & resume ------------------------------------------------------
+
+
+def run_eval_sweep(
+    *,
+    harness: str,
+    cases_dir: str,
+    out_dir: str,
+    repo_root: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    review_mode: str | None = "auto",
+    case_ids: list[str] | None = None,
+    kind: str | None = None,
+    trials: int | None = 1,
+    concurrency: int = 1,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    judge_harness: str | None = None,
+    judge_model: str | None = None,
+    resume_dir: str | None = None,
+    path_env: str | None = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Run (or resume) an eval sweep for one subject harness and write summary.json."""
+    root = repo_root or default_repo_root()
+    effective_out = os.path.abspath(resume_dir or out_dir)
+    os.makedirs(effective_out, exist_ok=True)
+    trials_dir = os.path.join(effective_out, "trials")
+    os.makedirs(trials_dir, exist_ok=True)
+
+    meta_path = os.path.join(effective_out, "run_meta.json")
+    saved_meta = _read_json(meta_path, {}) if resume_dir else {}
+
+    eff_harness = harness or saved_meta.get("harness")
+    if not eff_harness:
+        raise EvalError("harness is required")
+    eff_cases_dir = cases_dir or saved_meta.get("cases_dir") or os.path.join(root, "tools", "evals", "cases")
+    eff_model = model if model is not None else saved_meta.get("model")
+    eff_effort = effort if effort is not None else saved_meta.get("effort")
+    eff_review_mode = review_mode or saved_meta.get("review_mode") or "auto"
+    eff_case_ids = case_ids if case_ids is not None else saved_meta.get("case_ids")
+    eff_kind = kind if kind is not None else saved_meta.get("kind")
+    eff_trials = int(trials if trials is not None else saved_meta.get("trials", 1))
+    eff_judge_req = judge_harness if judge_harness is not None else saved_meta.get("judge_harness_requested")
+    eff_judge_model = judge_model if judge_model is not None else saved_meta.get("judge_model")
+    run_id = saved_meta.get("run_id") or os.path.basename(effective_out)
+
+    # Resolve subject and judge adapters
+    effective_path = path_env if path_env is not None else (env.get("PATH") if env else None)
+    detected = detect_harnesses(path=effective_path)
+    available = detected["available"]
+    subject_adapter = get_adapter(eff_harness, path=effective_path)
+
+    cases = load_cases(eff_cases_dir, case_ids=eff_case_ids, kind=eff_kind)
+    needs_judge = any(c["kind"] == "review" for c in cases)
+
+    chosen_judge_name: str | None = None
+    self_judged = False
+    judge_adapter: CliAdapter | None = None
+    if needs_judge:
+        chosen_judge_name, self_judged = select_judge_harness(
+            eff_harness,
+            available,
+            requested_judge=eff_judge_req,
+        )
+        judge_adapter = get_adapter(chosen_judge_name, path=effective_path)
+
+    run_meta = {
+        "run_id": run_id,
+        "harness": eff_harness,
+        "model": eff_model,
+        "effort": eff_effort,
+        "review_mode": eff_review_mode,
+        "cases_dir": os.path.abspath(eff_cases_dir),
+        "case_ids": [c["id"] for c in cases],
+        "kind": eff_kind,
+        "trials": eff_trials,
+        "judge_harness": chosen_judge_name,
+        "judge_harness_requested": eff_judge_req,
+        "judge_model": eff_judge_model,
+        "self_judged": self_judged,
+    }
+    _atomic_write_json(meta_path, run_meta)
+
+    # Plan work items and initialize pending checkpoints
+    work_items: list[tuple[dict[str, Any], int, str]] = []
+    results_by_key: dict[tuple[str, int], dict[str, Any]] = {}
+
+    for case in cases:
+        for t in range(1, eff_trials + 1):
+            ckpt_path = os.path.join(trials_dir, f"{case['id']}-t{t}.json")
+            existing = _read_json(ckpt_path) if resume_dir else None
+            if existing and existing.get("status") in SKIP_ON_RESUME_STATUSES:
+                results_by_key[(case["id"], t)] = existing
+                continue
+            pending_entry = {
+                "case_id": case["id"],
+                "trial": t,
+                "kind": case["kind"],
+                "status": "pending",
+                "passed": False,
+                "duration_s": 0.0,
+                "usage": {},
+                "review_mode": eff_review_mode,
+                "actual_verdict": None,
+                "expected_verdict": (case.get("expected") or {}).get("verdict") if case["kind"] == "review" else None,
+                "actual_door": None,
+                "expected_door": (case.get("expected") or {}).get("door") if case["kind"] == "review" else None,
+                "grade": {},
+                "judge_decisions": [],
+                "findings": [],
+                "error": None,
+                "metrics": {},
+            }
+            if not existing:
+                _atomic_write_json(ckpt_path, pending_entry)
+            results_by_key[(case["id"], t)] = existing or pending_entry
+            work_items.append((case, t, ckpt_path))
+
+    stop_event = threading.Event()
+    lock = threading.Lock()
+
+    def run_one(item: tuple[dict[str, Any], int, str]) -> None:
+        case, t_num, ckpt_path = item
+        if stop_event.is_set():
+            return
+        outcome = _execute_trial(
+            case=case,
+            trial_num=t_num,
+            repo_root=root,
+            out_dir=effective_out,
+            subject_adapter=subject_adapter,
+            model=eff_model,
+            effort=eff_effort,
+            review_mode=eff_review_mode,
+            timeout=timeout,
+            judge_adapter=judge_adapter,
+            judge_model=eff_judge_model,
+            self_judged=self_judged,
+            env=env,
+        )
+        _atomic_write_json(ckpt_path, outcome)
+        with lock:
+            results_by_key[(case["id"], t_num)] = outcome
+        if outcome["status"] == "rate_limited":
+            stop_event.set()
+
+    if concurrency <= 1:
+        for item in work_items:
+            if stop_event.is_set():
+                break
+            run_one(item)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+            futures: list[concurrent.futures.Future[None]] = []
+            for item in work_items:
+                if stop_event.is_set():
+                    break
+                futures.append(pool.submit(run_one, item))
+            for fut in concurrent.futures.as_completed(futures):
+                fut.result()
+
+    ordered_cases = [
+        results_by_key[(case["id"], t)]
+        for case in cases
+        for t in range(1, eff_trials + 1)
+    ]
+
+    summary = build_summary(
+        run_id=run_id,
+        ace_rs_sha=current_head_sha(root),
+        rubric_sha256=compute_rubric_sha256(root),
+        harness=eff_harness,
+        model=eff_model,
+        effort=eff_effort,
+        review_mode=eff_review_mode,
+        judge_harness=chosen_judge_name,
+        judge_model=eff_judge_model,
+        self_judged=self_judged,
+        cases=ordered_cases,
+    )
+    _atomic_write_json(os.path.join(effective_out, "summary.json"), summary)
+    return summary
+
+
+# --- Case export -----------------------------------------------------------------------
+
+
+def _skeleton_expected(kind: str, bundle_dir: str) -> dict[str, Any]:
+    if kind == "verify":
+        candidates = _read_json(os.path.join(bundle_dir, "candidates.json"), [])
+        expected: dict[str, Any] = {}
+        for cand in candidates:
+            cid = cand.get("cid")
+            if not cid:
+                continue
+            expected[cid] = {
+                "verdict": "CONFIRMED",
+                "severity": cand.get("severity", "fix-first"),
+                "origin": cand.get("origin", "new"),
+                "group": "keep",
+                "note": "TODO: human-vet expected verdict (CONFIRMED, PLAUSIBLE, or REJECTED) and group (keep or reject)",
+            }
+        return expected
+
+    # review case skeleton
+    summary = _read_json(os.path.join(bundle_dir, "summary.json"), {}) or {}
+    verified = _read_json(os.path.join(bundle_dir, "verified.json"), []) or []
+    bugs: list[dict[str, Any]] = []
+    for idx, finding in enumerate(verified, start=1):
+        if finding.get("origin") != "new" or finding.get("bucket") != "act on":
+            continue
+        bugs.append(
+            {
+                "id": f"bug-{idx}",
+                "dimension": finding.get("dimension", "correctness"),
+                "severity": finding.get("severity", "fix-first"),
+                "files": [finding["file"]] if finding.get("file") else [],
+                "summary": f"TODO: vet summary: {finding.get('title', '')}".strip(),
+                "mechanism": "TODO: describe exact bug mechanism and trigger",
+            }
+        )
+    return {
+        "verdict": summary.get("verdict_floor") or "ship",
+        "door": "two-way",
+        "max_blocking_findings": len(bugs),
+        "expected_bugs": bugs,
+    }
+
+
+def export_case(
+    bundle_dir: str,
+    *,
+    case_id: str,
+    kind: str,
+    out_cases_dir: str,
+    no_public_check: bool = False,
+    repo_root: str | None = None,
+    public_text_script: str | None = None,
+) -> dict[str, Any]:
+    """Export a self-contained case directory from an existing /ace-review bundle."""
+    if not CASE_ID_RE.fullmatch(case_id):
+        raise ExportError(f"invalid case id {case_id!r}: use letters, digits, '.', '_', or '-'")
+    if kind not in ("review", "verify"):
+        raise ExportError(f"invalid kind {kind!r}: expected 'review' or 'verify'")
+    if not os.path.isdir(bundle_dir):
+        raise ExportError(f"bundle directory does not exist: {bundle_dir}")
+
+    root = os.path.abspath(repo_root or default_repo_root())
+    out_abs = os.path.abspath(out_cases_dir)
+    dest_dir = os.path.join(out_abs, case_id)
+    inside_repo = _is_path_inside(out_abs, root) or _is_path_inside(dest_dir, root)
+
+    if no_public_check and inside_repo:
+        raise ExportError(
+            "--no-public-check is only allowed when --out resolves outside the ace-rs checkout"
+        )
+
+    target = _read_json(os.path.join(bundle_dir, "target.json"))
+    if not isinstance(target, dict):
+        raise ExportError(f"bundle is missing valid target.json: {bundle_dir}")
+    base_sha = target.get("merge_base") or target.get("base")
+    if not base_sha:
+        raise ExportError(f"target.json in {bundle_dir} is missing merge_base/base")
+
+    required_files = ["diff.patch", "checks.txt"]
+    if kind == "verify":
+        required_files.extend(["candidates.json", "plan.json"])
+    for req in required_files:
+        if not os.path.isfile(os.path.join(bundle_dir, req)):
+            raise ExportError(f"bundle is missing required file {req}: {bundle_dir}")
+
+    with tempfile.TemporaryDirectory(prefix="ace-eval-export-") as stage_root:
+        stage_dir = os.path.join(stage_root, case_id)
+        os.makedirs(stage_dir, exist_ok=True)
+        staged_files: list[str] = []
+
+        def copy_text_file(name: str, default_content: str | None = None) -> None:
+            src = os.path.join(bundle_dir, name)
+            dst = os.path.join(stage_dir, name)
+            if os.path.isfile(src):
+                shutil.copyfile(src, dst)
+                staged_files.append(dst)
+            elif default_content is not None:
+                _atomic_write_text(dst, default_content)
+                staged_files.append(dst)
+
+        copy_text_file("diff.patch")
+        copy_text_file("checks.txt")
+        copy_text_file("leads.json", "[]\n")
+        for opt in ("pr.md", "related-docs.txt", "stat.txt", "files.txt", "log.txt"):
+            copy_text_file(opt)
+
+        if kind == "verify":
+            copy_text_file("candidates.json")
+            copy_text_file("plan.json")
+            for opt_json in ("flaw-candidates.json", "dismissal-candidates.json", "known-flaws.json"):
+                copy_text_file(opt_json, "[]\n")
+
+        case_json = {
+            "id": case_id,
+            "kind": kind,
+            "description": f"TODO: describe {case_id}",
+            "base_sha": base_sha,
+            "review_mode_default": target.get("review_mode") or "auto",
+            "tags": [],
+            "expected": _skeleton_expected(kind, bundle_dir),
+        }
+        case_json_path = os.path.join(stage_dir, "case.json")
+        _atomic_write_json(case_json_path, case_json)
+        staged_files.append(case_json_path)
+
+        checked_public = False
+        if inside_repo or not no_public_check:
+            script = public_text_script or os.path.join(
+                root, ".agents", "skills", "factory", "scripts", "public_text.py"
+            )
+            if not os.path.isfile(script):
+                raise ExportError(f"public_text.py not found at {script}; refusing to export unchecked")
+            cmd = [sys.executable, script, "--root", root]
+            for path in sorted(staged_files):
+                cmd.extend(["--file", path])
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=PUBLIC_TEXT_TIMEOUT,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stdout or proc.stderr).strip()
+                raise ExportError(
+                    f"public_text.py refused export (exit {proc.returncode}); nothing written to {dest_dir}: {detail}"
+                )
+            checked_public = True
+
+        os.makedirs(out_abs, exist_ok=True)
+        if os.path.exists(dest_dir):
+            shutil.rmtree(dest_dir)
+        shutil.copytree(stage_dir, dest_dir)
+
+    return {
+        "ok": True,
+        "case_id": case_id,
+        "kind": kind,
+        "out_dir": dest_dir,
+        "public_checked": checked_public,
+        "files": sorted(os.listdir(dest_dir)),
+    }

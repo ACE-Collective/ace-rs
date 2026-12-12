@@ -1,0 +1,17 @@
+diff --git a/crates/ace-core/src/synthetic_eval_bug.rs b/crates/ace-core/src/synthetic_eval_bug.rs
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/crates/ace-core/src/synthetic_eval_bug.rs
+@@ -0,0 +1,11 @@
++//! Synthetic eval fixture: unbounded network wait on a run path.
++
++pub async fn fetch_health(url: &str) -> Result<u16, reqwest::Error> {
++    let client = reqwest::Client::new();
++    let response = client.get(url).send().await?;
++    Ok(response.status().as_u16())
++}
++
++pub fn is_healthy_status(code: u16) -> bool {
++    (200..300).contains(&code)
++}
