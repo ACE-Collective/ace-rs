@@ -167,8 +167,14 @@ class AdapterCommandAndParsingTests(unittest.TestCase):
         self.assertEqual(claude[claude.index("--tools") + 1], "Read,Edit,Write,Grep,Glob,Bash")
         self.assertEqual(claude[claude.index("--permission-mode") + 1], "acceptEdits")
         allowed = claude[claude.index("--allowedTools") + 1:claude.index("--disallowedTools")]
-        self.assertIn("Bash(git rebase *)", allowed)
-        self.assertNotIn("Bash(git *)", allowed)
+        operations = ("status", "diff", "show", "log", "rev-parse", "merge-base", "ls-files", "ls-tree",
+                      "rebase", "add", "mv", "rm", "commit")
+        self.assertCountEqual(allowed, ["Read", "Edit", "Write", "Grep", "Glob",
+                                        *(f"Bash(git {op} *)" for op in operations)])
+        sandbox = json.loads(claude[claude.index("--settings") + 1])["sandbox"]
+        self.assertIs(sandbox["enabled"], True)
+        self.assertIs(sandbox["allowUnsandboxedCommands"], False)
+        self.assertEqual(sandbox["network"]["allowedDomains"], [])
         self.assertEqual(claude[claude.index("--disallowedTools") + 1:],
                          [f"Bash({cmd})" for cmd in denied] + ["WebFetch", "WebSearch"])
         self.assertEqual(commands["codex"][2:8],
@@ -180,9 +186,7 @@ class AdapterCommandAndParsingTests(unittest.TestCase):
         self.assertNotIn("--add-dir", agy)
         self.assertEqual(agy[1:5], ["--mode", "accept-edits", "--sandbox", "--settings"])
         self.assertEqual(json.loads(agy[5])["permissions"], {
-            "allow": ["command(git *)", *[f"command(git {op})" for op in (
-                "status", "diff", "show", "log", "rev-parse", "merge-base", "ls-files", "ls-tree",
-                "rebase", "add", "mv", "rm", "commit")]],
+            "allow": ["command(git *)", *(f"command(git {op})" for op in operations)],
             "deny": [f"command({cmd})" for cmd in denied] +
                     [f"command({cmd.rstrip(' *')})" for cmd in denied]})
 
