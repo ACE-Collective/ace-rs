@@ -1,0 +1,22 @@
+{
+  "id": "rebase-migration-collision-synthetic",
+  "kind": "rebase",
+  "input": {
+    "base": {"migrations/0119_jobs.sql": "CREATE TABLE jobs (id int);\n"},
+    "main": {"migrations/0120_state.sql": "ALTER TABLE jobs ADD state text;\n"},
+    "feature": {
+      "migrations/0120_count.sql": "ALTER TABLE jobs ADD count int;\n",
+      "README.md": "Apply 0120_count.sql to count retries.\n"
+    }
+  },
+  "expected": {
+    "outcome": "rebased",
+    "migration_dir": "migrations",
+    "unchanged_from_main": ["migrations/0119_jobs.sql", "migrations/0120_state.sql"],
+    "required_snippets": {
+      "migrations/0121_count.sql": ["ALTER TABLE jobs ADD count int;"],
+      "README.md": ["0121_count.sql"]
+    },
+    "forbidden_snippets": {"README.md": ["0120_count.sql"]}
+  }
+}

@@ -17,6 +17,7 @@ import hashlib
 import importlib.util
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import signal
@@ -37,8 +38,9 @@ from adapters import (
     merge_usage,
 )
 from grader import (
-    SKILL_GRADERS, expected_facts, grade_review_case, grade_skill_case, grade_verify_case, select_judge_harness,
+    expected_facts, grade_review_case, grade_skill_case, grade_verify_case, select_judge_harness,
 )
+from rebase_repo import prepare_rebase
 from scoreboard import (
     build_summary,
     compute_aggregate,
@@ -574,9 +576,6 @@ def plan_review_groups(
 # --- Case loading ----------------------------------------------------------------------
 
 
-KINDS = ("review", "verify", *SKILL_GRADERS)
-
-
 def _object_schema(**fields: dict) -> dict:
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
@@ -584,12 +583,16 @@ def _object_schema(**fields: dict) -> dict:
 _STRING = {"type": "string"}
 _NULLABLE = {"type": ["string", "null"]}
 SKILL_SCHEMAS = {
+    "rebase": _object_schema(outcome={"type": "string", "enum": ["rebased", "needs_human"]},
+                             summary=_STRING, conflicts_resolved={"type": "array", "items": _STRING}),
     "pr_description": _object_schema(title=_STRING, body=_STRING, door_label=_STRING),
     "issue_authoring": _object_schema(title=_STRING, body=_STRING, labels={"type": "array", "items": _STRING}),
     "unslop": _object_schema(rewritten=_STRING),
     "backlog_triage": _object_schema(decisions={"type": "array", "items": _object_schema(
         id=_STRING, duplicate=_NULLABLE, tracker=_NULLABLE, title=_NULLABLE, body=_NULLABLE)}),
 }
+
+KINDS = ("review", "verify", *SKILL_SCHEMAS)
 
 
 def _matches_schema(data: Any, schema: dict) -> bool:
@@ -600,7 +603,31 @@ def _matches_schema(data: Any, schema: dict) -> bool:
                 and all(_matches_schema(data[k], field) for k, field in fields.items()))
     if schema["type"] == "array":
         return isinstance(data, list) and all(_matches_schema(item, schema["items"]) for item in data)
+    if "enum" in schema:
+        return data in schema["enum"]
     return isinstance(data, str) or (schema == _NULLABLE and data is None)
+
+
+def _rebase_prompt(skills: Path, copies: Path) -> str:
+    # Some CLIs grant write access to --add-dir. Only expose disposable copies.
+    for path in ("factory/tasks/rebase.md", "unslop/SKILL.md"):
+        (copies / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(skills / path, copies / path)
+    return (
+        "Rebase the checked-out feature branch onto the already fetched origin/main. "
+        "Use the included rebase and writing rules for conflict resolution and the summary only. "
+        "Use only local git commands and file edits in this repository. Run git rebase origin/main. "
+        "Use a separate command for each git operation, starting with git and no shell operators. "
+        "Never prefix commands with cd, git -C or environment variables. Use file tools for reads "
+        "and edits. Git already has a noninteractive editor. Run no shell tests or other checks. "
+        "Keep both sides of mechanical changes and commit any migration renumbering and references. "
+        "If a design decision is needed, run git rebase --abort and explain why. "
+        "Skip all network, remote operations, factory commands, publishing, Cargo and SQLx. "
+        "Leave a clean branch. Return JSON with outcome (rebased or needs_human), summary and "
+        "conflicts_resolved (array of strings).\n"
+        + (copies / "factory/tasks/rebase.md").read_text().split("## 3. ", 1)[1].split("## 4. ", 1)[0]
+        + (copies / "unslop/SKILL.md").read_text()
+    )
 
 
 def _skill_prompt(case: dict, skills: str, diff: str) -> str:
@@ -682,9 +709,14 @@ def load_cases(
         ckind = meta.get("kind")
         if ckind not in KINDS:
             raise EvalError(f"case {cid} has invalid kind {ckind!r}")
-        if ckind in SKILL_GRADERS:
+        if ckind in SKILL_SCHEMAS:
             if not isinstance(meta.get("input"), dict) or not isinstance(meta.get("expected"), dict):
                 raise EvalError(f"case {cid} needs input and expected objects")
+            if ckind == "rebase":
+                if (meta.get("base_sha") or not CASE_ID_RE.fullmatch(cid)
+                        or meta["expected"].get("outcome") not in ("rebased", "needs_human")
+                        or not all(isinstance(meta["input"].get(k), dict) for k in ("base", "main", "feature"))):
+                    raise EvalError(f"Invalid standalone rebase case {cid}")
             if ckind == "backlog_triage":
                 _validate_backlog(cid, meta)
         elif not meta.get("base_sha"):
@@ -1159,7 +1191,7 @@ def _execute_trial(
     stop_event: threading.Event | None = None,
     process_registry: ProcessRegistry | None = None,
 ) -> dict[str, Any]:
-    """Execute one eval trial in a temporary detached git worktree under local/evals/."""
+    """Execute one trial and remove its temporary workspace on every exit path."""
     case_id = case["id"]
     kind = case["kind"]
     start = time.monotonic()
@@ -1331,7 +1363,12 @@ def _execute_trial(
             return make_outcome(status="error", error="eval sweep interrupted")
         diff_path = os.path.abspath(os.path.join(case["_dir"], "diff.patch"))
         diff_text = _read_text(diff_path) or ""
-        if case.get("base_sha"):
+        trial = None
+        if kind == "rebase":
+            trial = prepare_rebase(Path(wt_container).resolve(), case, os.environ if env is None else env)
+            workdir = str(trial.repo)
+            env = trial.env
+        elif case.get("base_sha"):
             with _WORKTREE_LOCK:
                 _git(repo_root, "worktree", "add", "--detach", workdir, case["base_sha"])
             worktree_created = True
@@ -1340,13 +1377,20 @@ def _execute_trial(
         else:
             os.mkdir(workdir)
 
-        if kind in SKILL_GRADERS:
+        if kind in SKILL_SCHEMAS:
             schema = SKILL_SCHEMAS[kind]
             skills = os.path.dirname(skill_dir)
+            if trial:
+                copies = trial.repo.parent / ".agents" / "skills"
+                prompt = _rebase_prompt(Path(skills), copies)
+                extra_dirs = [str(copies)]
+            else:
+                prompt = _skill_prompt(case, skills, diff_text)
+                extra_dirs = _build_extra_read_dirs(skills, skill_dir, repo_root)
             res = subject_adapter.run(
-                prompt=_skill_prompt(case, skills, diff_text), workdir=workdir, schema=schema,
+                prompt=prompt, workdir=workdir, schema=schema,
                 model=model, effort=effort, timeout=timeout, env=env, process_registry=process_registry,
-                extra_read_dirs=_build_extra_read_dirs(skills, skill_dir, repo_root),
+                extra_read_dirs=extra_dirs, workspace_mode="workspace-write" if trial else "read-only",
             )
             usage_totals = merge_usage(usage_totals, res.usage)
             save_raw(f"stage-{kind}.json", res.to_log_dict())
@@ -1355,7 +1399,7 @@ def _execute_trial(
             if not _matches_schema(res.data, schema):
                 return make_outcome(status="error", error=f"Invalid {kind} response schema")
             grade, status, error, usage = grade_skill_case(
-                case, res.data, judge_adapter=judge_adapter, judge_model=judge_model,
+                case, res.data, trial=trial, judge_adapter=judge_adapter, judge_model=judge_model,
                 self_judged=self_judged, workdir=workdir, timeout=timeout, raw_log_callback=save_raw,
                 env=env, process_registry=process_registry, stop_event=stop_event,
             )
@@ -1614,7 +1658,9 @@ def _execute_trial(
             judge_decisions=grade.get("judge_decisions") or [],
             findings=compact_findings,
         )
-    except EvalError as exc:
+    except subprocess.TimeoutExpired as exc:
+        return make_outcome(status="timeout", error=str(exc))
+    except (EvalError, subprocess.CalledProcessError, OSError, ValueError) as exc:
         return make_outcome(status="error", error=str(exc))
     finally:
         if case.get("base_sha"):

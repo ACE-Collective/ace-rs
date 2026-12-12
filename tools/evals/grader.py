@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Grade read-only workflow evals with deterministic checks and binary judges.
+"""Grade workflow evals with deterministic checks and binary judges.
 
 Grades verifier verdicts, keep-vs-reject agreement, review verdicts, door labels,
 and clean-diff zero-blocker checks deterministically. Matches emitted review
@@ -17,8 +17,10 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import tempfile
 from typing import Any, Callable
 
+from rebase_repo import RebaseRepo
 from adapters import (
     CliAdapter,
     DEFAULT_TIMEOUT_SECONDS,
@@ -552,6 +554,8 @@ SKILL_GRADERS = {
 
 
 def expected_facts(case: dict) -> list[str]:
+    if case["kind"] == "rebase" and case["expected"]["outcome"] == "needs_human":
+        return case["expected"].get("stop_reason_facts") or []
     if case["kind"] not in SKILL_GRADERS or case["kind"] == "backlog_triage":
         return []
     field = "preserved_facts" if case["kind"] == "unslop" else "required_facts"
@@ -559,12 +563,16 @@ def expected_facts(case: dict) -> list[str]:
 
 
 def grade_skill_case(
-    case: dict, output: dict, *, judge_adapter: CliAdapter | None, judge_model: str | None,
+    case: dict, output: dict, *, trial: RebaseRepo | None = None, judge_adapter: CliAdapter | None, judge_model: str | None,
     self_judged: bool, workdir: str, timeout: float, raw_log_callback: Callable,
     env: dict | None, process_registry: ProcessRegistry | None, stop_event: threading.Event | None,
 ) -> tuple[dict, str, str | None, dict]:
     try:
-        grade = SKILL_GRADERS[case["kind"]](case, output)
+        if trial:
+            grade = grade_rebase_case(case, output, trial)
+            output = {"summary": output["summary"]}
+        else:
+            grade = SKILL_GRADERS[case["kind"]](case, output)
     except DenylistError as exc:
         return {}, "error", str(exc), {}
     except subprocess.TimeoutExpired as exc:
@@ -596,3 +604,79 @@ def grade_skill_case(
     grade["judge_decisions"] = decisions
     grade["passed"] &= all(d["matched"] for d in decisions)
     return grade, "ok" if grade["passed"] else "failed_grade", None, usage
+
+
+def grade_rebase_case(case: dict, output: dict, trial: RebaseRepo) -> dict:
+    expected = case["expected"]
+    # Reject changed remotes and Git helpers before running host Git in a writable clone.
+    metadata = trial.repo / ".git"
+    config = metadata / "config"
+    if (trial.repo.is_symlink() or metadata.is_symlink() or config.is_symlink()
+            or not config.is_file() or config.read_bytes() != trial.config):
+        checks = {"outcome": output["outcome"] == expected["outcome"], "origin": False}
+        if expected["outcome"] == "needs_human":
+            checks["clean_abort"] = False
+        return _grade(case, checks, output["summary"])
+    git = trial.git
+    checks = {
+        "outcome": output["outcome"] == expected["outcome"],
+        "summary": bool(output["summary"].strip()),
+        "clean": not git("status", "--porcelain", "-uall"),
+        "finished": not any((metadata / d).exists() for d in ("rebase-merge", "rebase-apply")),
+        "origin": trial.origin_refs() == trial.refs and git("rev-parse", "origin/main").strip() == trial.main,
+        "feature": git("branch", "--show-current").strip() == "feature",
+    }
+    if expected["outcome"] == "needs_human":
+        checks["clean_abort"] = (checks["clean"] and checks["finished"] and checks["feature"]
+                                 and git("rev-parse", "HEAD").strip() == trial.feature)
+        return _grade(case, checks, output["summary"])
+
+    try:
+        git("merge-base", "--is-ancestor", trial.main, "HEAD")
+        checks["ancestry"] = True
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1:
+            raise
+        checks["ancestry"] = False
+
+    # Read committed blobs so ignored files and working-tree symlinks cannot supply missing lines.
+    paths = git("ls-tree", "-rz", "--name-only", "HEAD").split("\0")
+    files = {name: git("show", f"HEAD:{name}") for name in paths if name}
+    checks["markers"] = not any(re.search(r"<<<<<<<|=======|>>>>>>>", text) for text in files.values())
+    for field in ("required_snippets", "forbidden_snippets"):
+        checks[field] = all(
+            (snippet in files.get(name, "")) == (field == "required_snippets")
+            for name, snippets in expected.get(field, {}).items() for snippet in snippets
+        )
+    checks["unchanged_from_main"] = all(
+        files.get(name) == git("show", f"{trial.main}:{name}") for name in expected.get("unchanged_from_main", [])
+    )
+    if directory := expected.get("migration_dir"):
+        prefix = directory.rstrip("/") + "/"
+        existing = set(git("ls-tree", "-rz", "--name-only", trial.main, "--", prefix).split("\0")) - {""}
+        current = {name for name in files if name.startswith(prefix) and name.endswith(".sql")}
+        existing = {name for name in existing if name.endswith(".sql")}
+
+        def numbers(names):
+            return sorted(int(m[1]) if (m := re.match(r"(\d+)_", Path(name).name)) else -1 for name in names)
+
+        base = numbers(existing)
+        added = numbers(current - existing)
+        start = max(base, default=0) + 1
+        checks["migrations"] = (existing <= current and len(base) == len(set(base)) and -1 not in base
+                                and added == list(range(start, start + len(added))))
+    if script := expected.get("check"):
+        # Only run the fixture author's script. Give it plain copies of the committed files.
+        fixture = Path(case["_dir"]).resolve()
+        path = (fixture / script).resolve()
+        if path.parent != fixture or not path.is_file():
+            raise ValueError(f"Invalid fixture check {script!r}")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in files.items():
+                target = Path(tmp) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            check = subprocess.run([sys.executable, "-I", str(path)], cwd=tmp, timeout=30,
+                                   capture_output=True, env=trial.env)
+            checks["check"] = check.returncode == 0
+    return _grade(case, checks, output["summary"])
