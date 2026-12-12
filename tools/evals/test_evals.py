@@ -1186,6 +1186,47 @@ class ScoreboardTests(unittest.TestCase):
         self.assertNotIn("## Per-case metrics", _read_text(out_md))
         self.assertNotIn("<h2>Per-case metrics</h2>", _read_text(out_html))
 
+    def test_build_summary_preserves_self_judged_from_reused_trial_decisions(self) -> None:
+        mixed = scoreboard.build_summary(
+            run_id="resumed-mixed",
+            ace_rs_sha="16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+            rubric_sha256="abc123",
+            harness="claude",
+            model="sonnet",
+            effort="medium",
+            review_mode="compact",
+            judge_harness="codex",
+            judge_model="gpt-5.4",
+            self_judged=False,
+            cases=[
+                {
+                    "case_id": "review-known-bug",
+                    "trial": 1,
+                    "kind": "review",
+                    "status": "ok",
+                    "passed": True,
+                    "duration_s": 5.0,
+                    "usage": {"total_tokens": 100},
+                    "grade": {"kind": "review", "verdict_match": True, "door_match": True, "passed": True},
+                    "judge_decisions": [
+                        {
+                            "bug_id": "b1",
+                            "dimension": "uptime",
+                            "matched": True,
+                            "finding_id": "R1-1",
+                            "reason": "matched",
+                            "judge_harness": "claude",
+                            "self_judged": True,
+                        }
+                    ],
+                    "metrics": {},
+                }
+            ],
+        )
+        self.assertTrue(mixed["self_judged"])
+        self.assertIn("self_judged: true", scoreboard.generate_scoreboard_md([mixed]))
+        self.assertIn("self_judged: true", scoreboard.generate_scoreboard_html([mixed]))
+
 
 class GraderAndCliTests(unittest.TestCase):
     def test_grader_flags_clean_diff_false_positive_and_verify_disagreements(self) -> None:
@@ -1236,6 +1277,271 @@ class GraderAndCliTests(unittest.TestCase):
         self.assertEqual(grade_ver["false_keeps"], 1)
         self.assertEqual(grade_ver["false_rejects"], 1)
         self.assertEqual(grade_ver["keep_reject_agreement"], 0.0)
+
+    def test_grade_verify_case_edge_cases_and_rejected_ignores_origin_and_severity(self) -> None:
+        # R1-17: Exported verify cases include origin/severity on skeleton entries; REJECTED skips them.
+        grade_rej = grader.grade_verify_case(
+            expected={
+                "C1": {"verdict": "CONFIRMED", "severity": "fix-first", "origin": "new", "group": "keep"},
+                "C2": {"verdict": "REJECTED", "severity": "fix-first", "origin": "new", "group": "reject"},
+            },
+            actual_by_cid={
+                "C1": {"verdict": "CONFIRMED", "severity": "fix-first", "origin": "new", "reason": "ok"},
+                "C2": {"verdict": "REJECTED", "severity": "nit", "origin": None, "reason": "false positive"},
+            },
+        )
+        self.assertTrue(grade_rej["passed"])
+        c2 = [c for c in grade_rej["candidates"] if c["cid"] == "C2"][0]
+        self.assertIsNone(c2["severity_match"])
+        self.assertIsNone(c2["origin_match"])
+
+        # R1-9: Severity mismatch, origin mismatch, PLAUSIBLE vs CONFIRMED, and missing cid
+        grade_mismatches = grader.grade_verify_case(
+            expected={
+                "C1": {"verdict": "CONFIRMED", "severity": "blocker", "origin": "new", "group": "keep"},
+                "C2": {"verdict": "CONFIRMED", "severity": "fix-first", "origin": "pre-existing", "group": "keep"},
+                "C3": {"verdict": "CONFIRMED", "group": "keep"},
+                "C4": {"verdict": "REJECTED", "group": "reject"},
+            },
+            actual_by_cid={
+                "C1": {"verdict": "CONFIRMED", "severity": "fix-first", "origin": "new", "reason": "wrong sev"},
+                "C2": {"verdict": "CONFIRMED", "severity": "fix-first", "origin": "new", "reason": "wrong orig"},
+                "C3": {"verdict": "PLAUSIBLE", "severity": "fix-first", "origin": "new", "reason": "plausible"},
+            },
+        )
+        self.assertFalse(grade_mismatches["passed"])
+        by_cid = {c["cid"]: c for c in grade_mismatches["candidates"]}
+        self.assertFalse(by_cid["C1"]["severity_match"])
+        self.assertFalse(by_cid["C1"]["passed"])
+        self.assertFalse(by_cid["C2"]["origin_match"])
+        self.assertFalse(by_cid["C2"]["passed"])
+        self.assertFalse(by_cid["C3"]["exact_match"])
+        self.assertTrue(by_cid["C3"]["group_match"])
+        self.assertFalse(by_cid["C3"]["passed"])
+        self.assertIsNone(by_cid["C4"]["actual_verdict"])
+        self.assertEqual(by_cid["C4"]["actual_group"], "missing")
+        self.assertFalse(by_cid["C4"]["passed"])
+
+    def test_select_judge_harness_explicit_and_missing_errors(self) -> None:
+        self.assertEqual(grader.select_judge_harness("claude", ["claude", "codex"], "claude"), ("claude", True))
+        self.assertEqual(grader.select_judge_harness("claude", ["claude", "codex"], "codex"), ("codex", False))
+        with self.assertRaises(adapters.HarnessNotFoundError):
+            grader.select_judge_harness("claude", ["claude"], "codex")
+        with self.assertRaises(adapters.HarnessNotFoundError):
+            grader.select_judge_harness("codex", [], None)
+
+    def test_grade_review_case_predicates_judge_errors_and_invalid_finding_id(self) -> None:
+        finding_r1 = {
+            "id": "R1-1",
+            "dimension": "uptime",
+            "severity": "blocker",
+            "origin": "new",
+            "bucket": "act on",
+            "file": "a.rs",
+            "line": 5,
+            "title": "Unbounded wait",
+        }
+        finding_fp = {
+            "id": "R1-2",
+            "dimension": "logging",
+            "severity": "fix-first",
+            "origin": "new",
+            "bucket": "act on",
+            "file": "a.rs",
+            "line": 9,
+            "title": "Extra act-on finding",
+        }
+        expected_buggy = {
+            "verdict": "rework",
+            "door": "two-way",
+            "max_blocking_findings": 1,
+            "expected_bugs": [
+                {
+                    "id": "bug-wait",
+                    "dimension": "uptime",
+                    "severity": "blocker",
+                    "files": ["a.rs"],
+                    "summary": "Unbounded wait",
+                    "mechanism": "No timeout",
+                }
+            ],
+        }
+
+        class StubJudge(adapters.CliAdapter):
+            name = "codex"
+
+            def __init__(self, result: adapters.AdapterResult) -> None:
+                super().__init__("codex")
+                self._result = result
+                self.calls = 0
+
+            def run(self, **kwargs):
+                self.calls += 1
+                return self._result
+
+        ok_match = adapters.AdapterResult(
+            harness="codex",
+            model="gpt",
+            effort=None,
+            cmd=["codex"],
+            status="ok",
+            returncode=0,
+            duration_s=0.1,
+            data={"matched": True, "finding_id": "R1-1", "reason": "same bug"},
+            usage={"total_tokens": 10},
+        )
+
+        # Wrong verdict only -> passed=False
+        g_verdict, st, err, _ = grader.grade_review_case(
+            expected=expected_buggy,
+            actual_verdict="fix-first",
+            actual_door="two-way",
+            verified_findings=[finding_r1],
+            judge_adapter=StubJudge(ok_match),
+            judge_model="gpt",
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual((st, err), ("ok", None))
+        self.assertFalse(g_verdict["verdict_match"])
+        self.assertTrue(g_verdict["door_match"])
+        self.assertFalse(g_verdict["passed"])
+
+        # Wrong door only -> passed=False
+        g_door, st, err, _ = grader.grade_review_case(
+            expected=expected_buggy,
+            actual_verdict="rework",
+            actual_door="one-way",
+            verified_findings=[finding_r1],
+            judge_adapter=StubJudge(ok_match),
+            judge_model="gpt",
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual((st, err), ("ok", None))
+        self.assertTrue(g_door["verdict_match"])
+        self.assertFalse(g_door["door_match"])
+        self.assertFalse(g_door["passed"])
+
+        # max_blocking_findings exceeded + extra FP act-on -> passed=False
+        g_fp, st, err, _ = grader.grade_review_case(
+            expected=expected_buggy,
+            actual_verdict="rework",
+            actual_door="two-way",
+            verified_findings=[finding_r1, finding_fp],
+            judge_adapter=StubJudge(ok_match),
+            judge_model="gpt",
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual((st, err), ("ok", None))
+        self.assertFalse(g_fp["blocking_findings_ok"])
+        self.assertEqual(g_fp["false_positive_act_on"], 1)
+        self.assertEqual(g_fp["false_positive_ids"], ["R1-2"])
+        self.assertFalse(g_fp["passed"])
+
+        # Judge returns matched=False -> passed=False, recall=0.0
+        miss = adapters.AdapterResult(
+            harness="codex", model="gpt", effort=None, cmd=["codex"],
+            status="ok", returncode=0, duration_s=0.1,
+            data={"matched": False, "finding_id": None, "reason": "different bug"},
+        )
+        g_miss, st, err, _ = grader.grade_review_case(
+            expected=expected_buggy,
+            actual_verdict="rework",
+            actual_door="two-way",
+            verified_findings=[finding_r1],
+            judge_adapter=StubJudge(miss),
+            judge_model="gpt",
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual((st, err), ("ok", None))
+        self.assertEqual(g_miss["recall"], 0.0)
+        self.assertFalse(g_miss["passed"])
+
+        # Zero new findings short-circuits judge without calling adapter
+        unused_judge = StubJudge(ok_match)
+        g_zero, st, err, _ = grader.grade_review_case(
+            expected=expected_buggy,
+            actual_verdict="rework",
+            actual_door="two-way",
+            verified_findings=[],
+            judge_adapter=unused_judge,
+            judge_model="gpt",
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual((st, err), ("ok", None))
+        self.assertEqual(unused_judge.calls, 0)
+        self.assertEqual(g_zero["recall"], 0.0)
+        self.assertFalse(g_zero["passed"])
+
+        # R1-25: matched=True with null or unknown finding_id returns error
+        for bad_fid in (None, "UNKNOWN-99"):
+            bad_match = adapters.AdapterResult(
+                harness="codex", model="gpt", effort=None, cmd=["codex"],
+                status="ok", returncode=0, duration_s=0.1,
+                data={"matched": True, "finding_id": bad_fid, "reason": "claimed match"},
+            )
+            _, st, err, _ = grader.grade_review_case(
+                expected=expected_buggy,
+                actual_verdict="rework",
+                actual_door="two-way",
+                verified_findings=[finding_r1],
+                judge_adapter=StubJudge(bad_match),
+                judge_model="gpt",
+                judge_effort=None,
+                self_judged=False,
+                workdir=".",
+            )
+            self.assertEqual(st, "error")
+            self.assertIn("judge-bug-wait", err or "")
+
+        # Judge non-ok statuses and malformed schema propagate with judge-<bug_id> prefix (R1-5, R1-9)
+        for bad_status in ("rate_limited", "timeout", "error"):
+            bad_res = adapters.AdapterResult(
+                harness="codex", model="gpt", effort=None, cmd=["codex"],
+                status=bad_status, returncode=1, duration_s=0.1, error=f"simulated {bad_status}",
+            )
+            _, st, err, _ = grader.grade_review_case(
+                expected=expected_buggy,
+                actual_verdict="rework",
+                actual_door="two-way",
+                verified_findings=[finding_r1],
+                judge_adapter=StubJudge(bad_res),
+                judge_model="gpt",
+                judge_effort=None,
+                self_judged=False,
+                workdir=".",
+            )
+            self.assertEqual(st, bad_status)
+            self.assertIn("judge-bug-wait", err or "")
+            self.assertIn(f"simulated {bad_status}", err or "")
+
+        malformed = adapters.AdapterResult(
+            harness="codex", model="gpt", effort=None, cmd=["codex"],
+            status="ok", returncode=0, duration_s=0.1,
+            data={"matched": "yes", "finding_id": "R1-1", "reason": "bad type"},
+        )
+        _, st, err, _ = grader.grade_review_case(
+            expected=expected_buggy,
+            actual_verdict="rework",
+            actual_door="two-way",
+            verified_findings=[finding_r1],
+            judge_adapter=StubJudge(malformed),
+            judge_model="gpt",
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual(st, "error")
+        self.assertIn("judge-bug-wait", err or "")
 
     def test_resume_skips_failed_grade_and_reruns_timeout_and_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

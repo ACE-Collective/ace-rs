@@ -12,12 +12,14 @@ Standard library only; runs on the host with python3.
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any, Callable
 
 from adapters import (
     CliAdapter,
     DEFAULT_TIMEOUT_SECONDS,
     HarnessNotFoundError,
+    ProcessRegistry,
     SUPPORTED_HARNESSES,
     merge_usage,
 )
@@ -107,12 +109,14 @@ def grade_verify_case(
             false_rejects += 1
 
         severity_ok: bool | None = None
-        if "severity" in exp and exp["severity"] is not None:
-            severity_ok = actual.get("severity") == exp["severity"]
-
         origin_ok: bool | None = None
-        if "origin" in exp and exp["origin"] is not None:
-            origin_ok = actual.get("origin") == exp["origin"]
+        # findings.py neither recalibrates severity nor records origin on rejected.json rows,
+        # so only check severity and origin for expected kept (CONFIRMED / PLAUSIBLE) verdicts.
+        if expected_verdict != "REJECTED":
+            if "severity" in exp and exp["severity"] is not None:
+                severity_ok = actual.get("severity") == exp["severity"]
+            if "origin" in exp and exp["origin"] is not None:
+                origin_ok = actual.get("origin") == exp["origin"]
 
         cand_ok = exact_ok and group_ok
         if severity_ok is False or origin_ok is False:
@@ -205,6 +209,8 @@ def grade_review_case(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     raw_log_callback: Callable[[str, dict[str, Any]], None] | None = None,
     env: dict[str, str] | None = None,
+    process_registry: ProcessRegistry | None = None,
+    stop_event: threading.Event | None = None,
 ) -> tuple[dict[str, Any], str, str | None, dict[str, int]]:
     """Run hybrid deterministic + binary-LLM grading for a review case.
 
@@ -229,10 +235,13 @@ def grade_review_case(
 
     judge_decisions: list[dict[str, Any]] = []
     judge_usage: dict[str, int] = {}
+    emitted_ids = {str(f["id"]) for f in new_findings if f.get("id")}
 
     for bug in expected_bugs:
         bug_id = str(bug.get("id") or "bug")
         bug_dim = str(bug.get("dimension") or "unknown")
+        if stop_event is not None and stop_event.is_set():
+            return {}, "error", f"judge-{bug_id}: eval sweep interrupted", judge_usage
         if not new_findings:
             judge_decisions.append(
                 {
@@ -252,7 +261,7 @@ def grade_review_case(
             return (
                 {},
                 "error",
-                f"no judge adapter configured to evaluate expected bug {bug_id}",
+                f"judge-{bug_id}: no judge adapter configured to evaluate expected bug {bug_id}",
                 judge_usage,
             )
 
@@ -265,27 +274,35 @@ def grade_review_case(
             effort=judge_effort,
             timeout=timeout,
             env=env,
+            process_registry=process_registry,
         )
         judge_usage = merge_usage(judge_usage, res.usage)
         if raw_log_callback is not None:
             raw_log_callback(f"stage-judge-{bug_id}.json", res.to_log_dict())
 
         if res.status != "ok":
-            return {}, res.status, res.error, judge_usage
+            return {}, res.status, f"judge-{bug_id}: {res.error}", judge_usage
 
         payload = res.data if isinstance(res.data, dict) else {}
         if not isinstance(payload.get("matched"), bool) or not isinstance(payload.get("reason"), str):
             return (
                 {},
                 "error",
-                f"judge output for {bug_id} did not match required schema: {payload!r}",
+                f"judge-{bug_id}: output did not match required schema: {payload!r}",
                 judge_usage,
             )
         matched = payload["matched"]
         finding_id = payload.get("finding_id")
-        if matched and finding_id is not None:
-            finding_id = str(finding_id)
-        elif not matched:
+        if matched:
+            if not isinstance(finding_id, str) or finding_id not in emitted_ids:
+                return (
+                    {},
+                    "error",
+                    f"judge-{bug_id}: matched=true with invalid finding_id {finding_id!r} "
+                    f"(emitted: {sorted(emitted_ids)})",
+                    judge_usage,
+                )
+        else:
             finding_id = None
 
         judge_decisions.append(

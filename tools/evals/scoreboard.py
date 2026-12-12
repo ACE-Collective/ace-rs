@@ -220,6 +220,11 @@ def build_summary(
         }
         normalized_cases.append(entry)
 
+    any_self_judged = bool(self_judged) or any(
+        isinstance(dec, dict) and bool(dec.get("self_judged"))
+        for c in normalized_cases
+        for dec in c["judge_decisions"]
+    )
     return {
         "run_id": run_id,
         "timestamp": timestamp or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -231,7 +236,7 @@ def build_summary(
         "review_mode": review_mode,
         "judge_harness": judge_harness,
         "judge_model": judge_model or "default",
-        "self_judged": bool(self_judged),
+        "self_judged": any_self_judged,
         "aggregate": compute_aggregate(normalized_cases),
         "cases": normalized_cases,
     }
