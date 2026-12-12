@@ -214,10 +214,13 @@ def main(argv: list[str] | None = None) -> int:
                     raise HarnessNotFoundError(
                         "no supported CLI harnesses (claude, codex, agy) found on PATH"
                     )
-                base_out = args.out_dir or os.path.join(root, "local", "evals", _default_run_id("all"))
+                stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                 summaries = []
                 for h in avail:
-                    h_out = os.path.join(base_out, h)
+                    if args.out_dir:
+                        h_out = os.path.join(args.out_dir, h)
+                    else:
+                        h_out = os.path.join(root, "local", "evals", f"{stamp}-{h}")
                     summaries.append(
                         run_eval_sweep(
                             harness=h,

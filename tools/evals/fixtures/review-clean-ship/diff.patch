@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..2222222
 --- /dev/null
 +++ b/crates/ace-core/src/synthetic_eval_clean.rs
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,21 @@
 +//! Synthetic eval fixture: small pure helper with unit tests.
 +
 +pub fn normalize_tag(raw: &str) -> Option<String> {

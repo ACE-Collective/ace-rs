@@ -13,13 +13,13 @@ Standard library only; runs on the host with python3.
 from __future__ import annotations
 
 import datetime
-import glob
 import html
 import json
 import os
 from typing import Any
 
 DIMENSIONS_ORDER = ("uptime", "logging", "tests", "performance", "correctness", "design")
+SKIP_WALK_DIRS = frozenset({"worktrees", ".git", "__pycache__"})
 
 
 def _esc(value: Any) -> str:
@@ -242,21 +242,35 @@ def build_summary(
     }
 
 
-def load_summaries(results_dir: str) -> list[dict[str, Any]]:
-    """Load all */summary.json files under results_dir (falling back to recursive discovery)."""
-    direct = sorted(glob.glob(os.path.join(results_dir, "*", "summary.json")))
-    if direct:
-        paths = direct
-    else:
-        paths = sorted(glob.glob(os.path.join(results_dir, "**", "summary.json"), recursive=True))
+def load_summaries(
+    results_dir: str,
+    *,
+    exclude_paths: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Walk results_dir for valid eval summary.json files, pruning loaded run directories."""
     summaries: list[dict[str, Any]] = []
-    for path in paths:
-        with open(path, encoding="utf-8") as fp:
-            data = json.load(fp)
-        if isinstance(data, dict) and "run_id" in data and "cases" in data:
-            if "aggregate" not in data:
-                data["aggregate"] = compute_aggregate(data["cases"])
-            summaries.append(data)
+    excluded = {os.path.realpath(p) for p in (exclude_paths or set())}
+    if not os.path.isdir(results_dir):
+        return summaries
+
+    for dirpath, dirnames, filenames in os.walk(results_dir):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_WALK_DIRS)
+        if "summary.json" not in filenames:
+            continue
+        path = os.path.join(dirpath, "summary.json")
+        try:
+            with open(path, encoding="utf-8") as fp:
+                data = json.load(fp)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid JSON in {path}: {exc}") from exc
+        if isinstance(data, dict) and "run_id" in data and isinstance(data.get("cases"), list):
+            if os.path.realpath(path) not in excluded:
+                if "aggregate" not in data:
+                    data["aggregate"] = compute_aggregate(data["cases"])
+                summaries.append(data)
+            # Prune subdirectories (raw/, trials/) once an eval run root is loaded.
+            dirnames[:] = []
+
     summaries.sort(key=lambda s: (str(s.get("timestamp", "")), str(s.get("run_id", ""))))
     return summaries
 

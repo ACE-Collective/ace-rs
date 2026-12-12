@@ -1072,6 +1072,265 @@ wait
         self.assertIn("AGENTS.md", stderr_buf.getvalue())
         self.assertEqual(target["rules"]["AGENTS.md"], "working-tree:AGENTS.md")
 
+    def test_plan_review_groups_matches_prepare_including_deleted_sql_and_standard_mode(self) -> None:
+        # R1-10 & R1-27: Cover standard, compact, auto thresholds, case_default_mode, and deleted SQL migration.
+        small_patch = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-let x = 1;\n+let x = 2;\n"
+        mode, groups, skipped = runner.plan_review_groups(
+            small_patch, ["src/a.rs"], [], requested_mode="auto", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode, "compact")
+        self.assertEqual(groups, [["uptime", "logging", "design", "correctness"]])
+        self.assertEqual(skipped, ["performance"])
+
+        # Deleted SQL migration must include performance (R1-27)
+        deleted_mig_patch = (
+            "diff --git a/crates/ace-core/migrations/0099_drop.sql b/crates/ace-core/migrations/0099_drop.sql\n"
+            "deleted file mode 100644\n"
+            "--- a/crates/ace-core/migrations/0099_drop.sql\n"
+            "+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n"
+            "-DROP TABLE old_cache;\n"
+        )
+        changed_tuples = runner._changed_tuples_from_patch(deleted_mig_patch)
+        self.assertEqual(changed_tuples, [("D", "crates/ace-core/migrations/0099_drop.sql", "")])
+        mode_del, groups_del, skipped_del = runner.plan_review_groups(
+            deleted_mig_patch, changed_tuples, [], requested_mode="auto", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode_del, "compact")
+        self.assertEqual(skipped_del, [])
+        self.assertIn("performance", groups_del[0])
+
+        # Perf lead and PERF_DIFF_HINT both include performance
+        _, _, skipped_lead = runner.plan_review_groups(
+            small_patch, ["src/a.rs"], [{"dimension": "performance"}], requested_mode="auto", repo_root=REPO_ROOT
+        )
+        self.assertEqual(skipped_lead, [])
+        sql_hint_patch = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-x\n+sqlx::query!(\"SELECT 1\")\n"
+        _, _, skipped_hint = runner.plan_review_groups(
+            sql_hint_patch, ["src/a.rs"], [], requested_mode="auto", repo_root=REPO_ROOT
+        )
+        self.assertEqual(skipped_hint, [])
+
+        # Medium diff (61..150 lines) -> 2-group compact; large diff (>150 lines) -> auto standard, forced compact -> 2 groups
+        med_patch = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,70 @@\n" + "+let a = 1;\n" * 70
+        mode_med, groups_med, _ = runner.plan_review_groups(
+            med_patch, ["src/a.rs"], [], requested_mode="auto", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode_med, "compact")
+        self.assertEqual(len(groups_med), 2)
+
+        large_patch = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,160 @@\n" + "+let a = 1;\n" * 160
+        mode_auto_lg, groups_auto_lg, _ = runner.plan_review_groups(
+            large_patch, ["src/a.rs"], [], requested_mode="auto", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode_auto_lg, "standard")
+        self.assertEqual(len(groups_auto_lg), 4)
+
+        mode_forced_cmp, groups_forced_cmp, _ = runner.plan_review_groups(
+            large_patch, ["src/a.rs"], [], requested_mode="compact", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode_forced_cmp, "compact")
+        self.assertEqual(len(groups_forced_cmp), 2)
+
+        # Standard mode (explicit and via case_default_mode) runs all 5 core dimensions individually
+        mode_std, groups_std, skipped_std = runner.plan_review_groups(
+            small_patch, ["src/a.rs"], [], requested_mode="standard", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode_std, "standard")
+        self.assertEqual(skipped_std, [])
+        self.assertEqual(groups_std, [["uptime"], ["logging"], ["performance"], ["design"], ["correctness"]])
+        mode_def, groups_def, _ = runner.plan_review_groups(
+            small_patch, ["src/a.rs"], [], requested_mode="auto", case_default_mode="standard", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode_def, "standard")
+        self.assertEqual(len(groups_def), 5)
+
+    def test_relative_cases_dir_standard_mode_clean_fixture_brace_and_stale_bundle_resume(self) -> None:
+        # R1-23: review-clean-ship diff.patch applies all 21 lines including closing brace
+        clean_patch = _read_text(os.path.join(FIXTURES_DIR, "review-clean-ship", "diff.patch"))
+        self.assertIn("@@ -0,0 +1,21 @@", clean_patch)
+
+        state_file = os.path.join(self.tmp.name, "std-state.json")
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(harness="claude", state_file=state_file),
+        )
+
+        # R1-16 & R1-10: Run with a RELATIVE cases_dir and review_mode='standard'
+        rel_fixtures = os.path.relpath(FIXTURES_DIR, os.getcwd())
+        std_out = os.path.join(self.tmp.name, "std-run")
+        summary = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=rel_fixtures,
+            out_dir=std_out,
+            repo_root=REPO_ROOT,
+            case_ids=["review-clean-ship"],
+            review_mode="standard",
+            trials=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        self.assertEqual(summary["cases"][0]["status"], "ok", summary["cases"][0].get("error"))
+        raw_dir = os.path.join(std_out, "raw", "review-clean-ship-t1")
+        for dim in ("uptime", "logging", "performance", "design", "correctness", "tests"):
+            self.assertTrue(
+                os.path.isfile(os.path.join(raw_dir, f"stage-review-{dim}.json")),
+                f"missing standard-mode stage log for {dim}",
+            )
+
+        # R1-18: Resuming a failed review trial clears stale bundle files (flaws/dismissed/skipped dims)
+        resume_out = os.path.join(self.tmp.name, "stale-resume")
+        stale_bundle = os.path.join(resume_out, "raw", "review-clean-ship-t1", "bundle")
+        os.makedirs(stale_bundle, exist_ok=True)
+        os.makedirs(os.path.join(resume_out, "trials"), exist_ok=True)
+        with open(os.path.join(resume_out, "run_meta.json"), "w", encoding="utf-8") as fp:
+            json.dump(
+                {
+                    "run_id": "stale-resume",
+                    "harness": "claude",
+                    "cases_dir": FIXTURES_DIR,
+                    "case_ids": ["review-clean-ship"],
+                    "trials": 1,
+                    "review_mode": "compact",
+                },
+                fp,
+            )
+        with open(os.path.join(resume_out, "trials", "review-clean-ship-t1.json"), "w", encoding="utf-8") as fp:
+            json.dump({"case_id": "review-clean-ship", "trial": 1, "kind": "review", "status": "error"}, fp)
+        # Plant stale files from an aborted prior attempt
+        with open(os.path.join(stale_bundle, "findings-performance.json"), "w", encoding="utf-8") as fp:
+            json.dump(
+                [
+                    {
+                        "dimension": "performance",
+                        "severity": "blocker",
+                        "origin": "new",
+                        "file": "a.rs",
+                        "line": 1,
+                        "title": "Stale blocker from prior aborted attempt",
+                        "evidence": "stale",
+                        "impact": "stale",
+                        "fix": "stale",
+                        "risks": [{"level": "low", "risk": "r", "guard": "g"}],
+                    }
+                ],
+                fp,
+            )
+        with open(os.path.join(stale_bundle, "flaws-uptime.json"), "w", encoding="utf-8") as fp:
+            json.dump([{"dimension": "uptime", "title": "Stale flaw"}], fp)
+
+        resumed = runner.run_eval_sweep(
+            harness="",
+            cases_dir="",
+            out_dir=resume_out,
+            repo_root=REPO_ROOT,
+            trials=None,
+            review_mode=None,
+            timeout=30,
+            resume_dir=resume_out,
+            path_env=self.bin_dir,
+        )
+        self.assertEqual(resumed["cases"][0]["status"], "ok", resumed["cases"][0].get("error"))
+        self.assertEqual(resumed["cases"][0]["actual_verdict"], "ship")
+        self.assertFalse(os.path.exists(os.path.join(stale_bundle, "findings-performance.json")))
+        self.assertFalse(os.path.exists(os.path.join(stale_bundle, "flaws-uptime.json")))
+
+    def test_runner_validation_load_cases_and_verdict_floor_enforcement(self) -> None:
+        # R1-13: load_cases error checks and --kind filtering
+        with self.assertRaises(runner.EvalError):
+            runner.load_cases(os.path.join(self.tmp.name, "no-such-dir"))
+        rev_only = runner.load_cases(FIXTURES_DIR, kind="review")
+        self.assertTrue(rev_only and all(c["kind"] == "review" for c in rev_only))
+        ver_only = runner.load_cases(FIXTURES_DIR, kind="verify")
+        self.assertEqual([c["id"] for c in ver_only], ["verify-mixed"])
+        with self.assertRaises(runner.EvalError):
+            runner.load_cases(FIXTURES_DIR, case_ids=["does-not-exist"])
+
+        bad_cases = os.path.join(self.tmp.name, "bad-cases")
+        os.makedirs(os.path.join(bad_cases, "c1"))
+        with open(os.path.join(bad_cases, "c1", "case.json"), "w", encoding="utf-8") as fp:
+            json.dump({"id": "c1", "kind": "unknown", "base_sha": "abc"}, fp)
+        with self.assertRaises(runner.EvalError):
+            runner.load_cases(bad_cases)
+
+        # _validate_finding_item and _validate_verify_vote rejections
+        with self.assertRaises(runner.EvalError):
+            runner._validate_finding_item({"dimension": "bad"})
+        with self.assertRaises(runner.EvalError):
+            runner._validate_finding_item(
+                {"dimension": "uptime", "severity": "blocker", "origin": "new", "file": "a.rs", "title": "t", "evidence": "e", "risks": []}
+            )
+        with self.assertRaises(runner.EvalError):
+            runner._validate_verify_vote({"cid": "C1", "verdict": "MAYBE", "severity": "nit", "origin": "new", "reason": "r"})
+        with self.assertRaises(runner.EvalError):
+            runner._validate_verify_vote("not-a-dict")
+
+        # _worse_verdict enforces verdict_floor ('rework') even when lead outputs 'ship'
+        self.assertEqual(runner._worse_verdict("ship", "rework"), "rework")
+        self.assertEqual(runner._worse_verdict("rework", "ship"), "rework")
+        self.assertEqual(runner._worse_verdict("ship", "fix-first"), "fix-first")
+
+        # End-to-end verdict_floor override + review batch verification with flaws/dismissed
+        lenient_body = _make_fake_cli_script(
+            "claude",
+            """
+if "binary evaluation judge for /ace-review" in PROMPT:
+    payload = {"matched": True, "finding_id": "R1-1", "reason": "matched"}
+elif "You are the /ace-review lead judge" in PROMPT:
+    payload = {
+        "ranked": [{"cid": "C1", "bucket": "act on", "judgment": "Blocker.", "repeats": None}],
+        "door": "two-way",
+        "door_reason": "Reversible.",
+        "verdict": "ship",
+        "summary": "Lenient lead verdict that finish verdict_floor must override to rework.",
+    }
+elif "You are the batch verifier for /ace-review" in PROMPT:
+    payload = {
+        "candidates": [],
+        "carried": [],
+        "flaws": [],
+        "dismissed": [{"did": "D1", "verdict": "UPHELD", "reason": "Fine to dismiss.", "finding": None}],
+    }
+elif "You verify candidate " in PROMPT:
+    cid = PROMPT.split("You verify candidate ", 1)[1].split(" ", 1)[0]
+    payload = {"cid": cid, "verdict": "CONFIRMED", "severity": "blocker", "origin": "new", "reason": "Confirmed.", "note": None}
+elif "uptime" in PROMPT:
+    payload = {
+        "findings": [{
+            "dimension": "uptime", "severity": "blocker", "origin": "new",
+            "file": "crates/ace-core/src/synthetic_eval_bug.rs", "line": 5,
+            "title": "Unbounded wait", "evidence": "No timeout", "impact": "Hangs", "fix": "Add timeout",
+            "risks": [{"level": "low", "risk": "r", "guard": "g"}],
+        }],
+        "flaws": [],
+        "dismissed": [{
+            "dimension": "uptime", "file": "crates/ace-core/src/synthetic_eval_bug.rs", "line": 1,
+            "title": "Minor style", "harm": "low", "why_not": "not a bug",
+        }],
+    }
+else:
+    payload = {"findings": [], "flaws": [], "dismissed": []}
+print(json.dumps({"type": "result", "is_error": False, "structured_output": payload, "usage": {"input_tokens": 10, "output_tokens": 5}}))
+""",
+        )
+        _write_executable(os.path.join(self.bin_dir, "claude"), lenient_body)
+        floor_out = os.path.join(self.tmp.name, "floor-run")
+        summary = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=FIXTURES_DIR,
+            out_dir=floor_out,
+            repo_root=REPO_ROOT,
+            case_ids=["review-known-bug"],
+            trials=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        self.assertEqual(summary["cases"][0]["status"], "ok", summary["cases"][0].get("error"))
+        self.assertEqual(summary["cases"][0]["actual_verdict"], "rework")
+        self.assertTrue(
+            os.path.isfile(os.path.join(floor_out, "raw", "review-known-bug-t1", "stage-verify-batch.json"))
+        )
+
 
 class ExportTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -1357,6 +1616,63 @@ class ScoreboardTests(unittest.TestCase):
         scoreboard.write_scoreboards(self.results_dir, out_md=out_md, out_html=out_html)
         self.assertNotIn("## Per-case metrics", _read_text(out_md))
         self.assertNotIn("<h2>Per-case metrics</h2>", _read_text(out_html))
+
+    def test_load_summaries_discovers_nested_runs_and_skips_raw_and_worktrees(self) -> None:
+        # R1-22: Mixing depth-1 single runs and depth-2 batch runs must load both while ignoring raw/ and worktrees/.
+        def make_run(rid: str, harness: str) -> dict:
+            return scoreboard.build_summary(
+                run_id=rid,
+                ace_rs_sha="16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+                rubric_sha256="abc",
+                harness=harness,
+                model="m",
+                effort="low",
+                review_mode="auto",
+                judge_harness=harness,
+                judge_model="m",
+                self_judged=False,
+                cases=[],
+            )
+
+        single_dir = os.path.join(self.results_dir, "20261212T000000Z-claude")
+        nested_dir = os.path.join(self.results_dir, "20261212T000100Z-all", "codex")
+        raw_decoy = os.path.join(single_dir, "raw", "case-1", "bundle")
+        wt_decoy = os.path.join(self.results_dir, "worktrees", "wt-1")
+        for d in (single_dir, nested_dir, raw_decoy, wt_decoy):
+            os.makedirs(d, exist_ok=True)
+        with open(os.path.join(single_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(make_run("single-claude", "claude"), fp)
+        with open(os.path.join(nested_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(make_run("nested-codex", "codex"), fp)
+        with open(os.path.join(raw_decoy, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(make_run("raw-decoy", "agy"), fp)
+        with open(os.path.join(wt_decoy, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(make_run("wt-decoy", "agy"), fp)
+
+        loaded = scoreboard.load_summaries(self.results_dir)
+        loaded_ids = [s["run_id"] for s in loaded]
+        self.assertEqual(sorted(loaded_ids), ["nested-codex", "single-claude"])
+
+        # Default --all-available writes depth-1 <timestamp>-<harness> dirs under local/evals (R1-22)
+        seen_out_dirs: list[str] = []
+
+        def fake_sweep(**kwargs):
+            seen_out_dirs.append(kwargs["out_dir"])
+            return {"run_id": os.path.basename(kwargs["out_dir"]), "harness": kwargs["harness"], "cases": []}
+
+        with (
+            mock.patch.object(eval_cli, "default_repo_root", return_value=self.tmp.name),
+            mock.patch.object(eval_cli, "detect_harnesses", return_value={"available": ["claude", "codex"]}),
+            mock.patch.object(eval_cli, "run_eval_sweep", side_effect=fake_sweep),
+            mock.patch.object(sys, "stdout", io.StringIO()),
+        ):
+            rc = eval_cli.main(["run", "--all-available"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(seen_out_dirs), 2)
+        for out_dir, h in zip(seen_out_dirs, ("claude", "codex")):
+            self.assertEqual(os.path.dirname(out_dir), os.path.join(self.tmp.name, "local", "evals"))
+            self.assertTrue(os.path.basename(out_dir).endswith(f"-{h}"), out_dir)
+        self.assertEqual(len({os.path.basename(d) for d in seen_out_dirs}), 2)
 
     def test_build_summary_preserves_self_judged_from_reused_trial_decisions(self) -> None:
         mixed = scoreboard.build_summary(
@@ -1789,8 +2105,9 @@ class GraderAndCliTests(unittest.TestCase):
                 os.path.join(bin_dir, "agy"),
                 FakeReviewVerifyShimBuilder.script_body(harness="agy", state_file=state_a),
             )
-            git_dir = os.path.dirname(shutil.which("git") or "/usr/bin/git")
-            run_env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{git_dir}"}
+            real_git = shutil.which("git") or "/usr/bin/git"
+            os.symlink(real_git, os.path.join(bin_dir, "git"))
+            run_env = {**os.environ, "PATH": bin_dir}
             missing_proc = subprocess.run(
                 [
                     sys.executable,
@@ -1858,6 +2175,42 @@ class GraderAndCliTests(unittest.TestCase):
             self.assertEqual(sb_proc.returncode, 0, sb_proc.stderr)
             self.assertIn("agy", _read_text(out_md))
             self.assertIn("agy", _read_text(out_html))
+
+            # R1-13: CLI --resume and invalid numeric/mutually-exclusive CLI args
+            resume_proc = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(EVALS_DIR, "eval.py"),
+                    "run",
+                    "--resume",
+                    os.path.join(all_out, "agy"),
+                    "--timeout",
+                    "30",
+                ],
+                env=run_env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(resume_proc.returncode, 0, resume_proc.stderr)
+            self.assertEqual(json.loads(resume_proc.stdout)["cases"][0]["status"], "ok")
+
+            for bad_argv in (
+                ["run", "--harness", "agy", "--trials", "0"],
+                ["run", "--harness", "agy", "--concurrency", "0"],
+                ["run", "--harness", "agy", "--timeout", "0"],
+                ["run", "--harness", "agy", "--timeout", "-1"],
+                ["run"],
+                ["run", "--resume", os.path.join(all_out, "agy"), "--all-available"],
+            ):
+                bad_proc = subprocess.run(
+                    [sys.executable, os.path.join(EVALS_DIR, "eval.py"), *bad_argv],
+                    env=run_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertNotEqual(bad_proc.returncode, 0, f"expected failure for {bad_argv}")
 
 
 if __name__ == "__main__":

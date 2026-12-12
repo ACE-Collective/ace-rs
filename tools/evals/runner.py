@@ -14,6 +14,7 @@ from __future__ import annotations
 import concurrent.futures
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -45,19 +46,12 @@ PUBLIC_TEXT_TIMEOUT = 60
 # Serializes git worktree add/remove/prune metadata operations against repo_root under --concurrency > 1.
 _WORKTREE_LOCK = threading.Lock()
 
-CORE_DIMENSIONS = ("uptime", "logging", "performance", "design", "correctness")
 ALL_DIMENSIONS = ("uptime", "logging", "tests", "performance", "correctness", "design")
 VERDICTS = ("ship", "fix-first", "rework")
 SKIP_ON_RESUME_STATUSES = ("ok", "failed_grade")
 
-PERF_DIFF_HINT = re.compile(
-    r"\b(?:sqlx::|SELECT\b|INSERT\b|UPDATE\b|DELETE\b|OFFSET\b|LIMIT\b|JOIN\b|CREATE\s+INDEX|"
-    r"for\s+\w+\s+in\b|while\b|loop\s*\{|\.fetch_(?:all|one|optional)|\.execute\(|page_limit|"
-    r"keyset|cache|Arc<Mutex|RwLock)",
-    re.IGNORECASE,
-)
-MIGRATION_RE = re.compile(r"(^|/)migrations/(\d+)_[^/]+\.sql$")
 CASE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_PREPARE_MODULE_CACHE: dict[str, Any] = {}
 
 
 class EvalError(Exception):
@@ -357,80 +351,119 @@ def _is_path_inside(child: str, parent: str) -> bool:
         return False
 
 
-def _count_diff_lines(patch: str) -> int:
-    return sum(
-        1
-        for line in patch.splitlines()
-        if line[:1] in "+-" and not line.startswith(("+++", "---"))
+def _load_prepare_module(repo_root: str) -> Any:
+    """Load .agents/skills/ace-review/scripts/prepare.py so fan-out rules never drift."""
+    script_path = os.path.realpath(
+        os.path.join(repo_root, ".agents", "skills", "ace-review", "scripts", "prepare.py")
     )
+    cached = _PREPARE_MODULE_CACHE.get(script_path)
+    if cached is not None:
+        return cached
+    if not os.path.isfile(script_path):
+        raise EvalError(f"prepare.py not found at {script_path}")
+    spec = importlib.util.spec_from_file_location("_ace_review_prepare", script_path)
+    if spec is None or spec.loader is None:
+        raise EvalError(f"failed to load prepare.py from {script_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _PREPARE_MODULE_CACHE[script_path] = mod
+    return mod
 
 
-def _changed_files_from_patch(patch: str) -> list[str]:
-    files: list[str] = []
+def _changed_tuples_from_patch(patch: str) -> list[tuple[str, str, str]]:
+    """Parse unified diff headers into (status, old_path, new_path) tuples, including deletions."""
+    tuples: list[tuple[str, str, str]] = []
+    pending_old: str | None = None
     for line in patch.splitlines():
-        if line.startswith("+++ "):
-            target = line[4:].rstrip("\t")
-            if target != "/dev/null":
-                files.append(target.removeprefix("b/"))
-    return files
+        if line.startswith("--- "):
+            raw_old = line[4:].split("\t", 1)[0].strip()
+            pending_old = "" if raw_old == "/dev/null" else raw_old.removeprefix("a/")
+        elif line.startswith("+++ "):
+            raw_new = line[4:].split("\t", 1)[0].strip()
+            new_path = "" if raw_new == "/dev/null" else raw_new.removeprefix("b/")
+            old_path = pending_old if pending_old is not None else new_path
+            pending_old = None
+            if not old_path and new_path:
+                status = "A"
+            elif old_path and not new_path:
+                status = "D"
+            elif old_path != new_path:
+                status = "R"
+            else:
+                status = "M"
+            if old_path or new_path:
+                tuples.append((status, old_path, new_path))
+    return tuples
 
 
-def plan_review_groups(
+def _plan_review_fanout(
     patch: str,
-    changed_files: list[str],
+    changed_files: list[tuple[str, str, str]] | list[str],
     leads: list[dict[str, Any]],
     *,
     requested_mode: str,
     case_default_mode: str = "auto",
-) -> tuple[str, list[list[str]], list[str]]:
-    """Return (effective_mode, review_groups, skip_dimensions) matching prepare.py's logic."""
+    repo_root: str | None = None,
+) -> dict[str, Any]:
+    """Delegate fan-out planning to prepare.py:plan_review_fanout."""
     mode_choice = requested_mode
     if mode_choice == "auto" and case_default_mode in ("standard", "compact"):
         mode_choice = case_default_mode
 
-    diff_lines = _count_diff_lines(patch)
-    file_count = len(changed_files)
+    changed_tuples: list[tuple[str, str, str]] = []
+    for entry in changed_files:
+        if isinstance(entry, tuple):
+            changed_tuples.append(entry)
+        else:
+            changed_tuples.append(("M", str(entry), str(entry)))
 
-    skip_dimensions: list[str] = []
-    if mode_choice != "standard":
-        has_perf_lead = any(item.get("dimension") == "performance" for item in leads)
-        touches_sql = any(p.endswith(".sql") or MIGRATION_RE.search(p) for p in changed_files)
-        has_perf_code = any(
-            PERF_DIFF_HINT.search(line[1:])
-            for line in patch.splitlines()
-            if line[:1] in "+-" and not line.startswith(("+++", "---"))
-        )
-        if not (has_perf_lead or touches_sql or has_perf_code):
-            skip_dimensions.append("performance")
+    prep = _load_prepare_module(repo_root or default_repo_root())
+    fanout = prep.plan_review_fanout(
+        patch,
+        changed_tuples,
+        leads,
+        force_full=(mode_choice == "standard"),
+    )
+    effective = str(fanout["review_mode"])
+    groups: list[list[str]] = [list(g) for g in fanout["review_groups"]]
+    skip_dimensions: list[str] = list(fanout["skip_dimensions"])
 
-    active_core = [d for d in CORE_DIMENSIONS if d not in skip_dimensions]
-
-    if mode_choice == "standard":
-        effective = "standard"
-        groups = [[d] for d in active_core]
-    elif mode_choice == "compact":
+    # When compact is explicitly forced on a diff larger than prepare.py's 150-line/5-file threshold,
+    # fold prepare.py's active core dimensions into its 2-group compact layout.
+    if mode_choice == "compact" and effective == "standard":
+        active_core = [d for g in groups for d in g]
+        g1 = [d for d in ("uptime", "correctness", "performance") if d in active_core]
+        g2 = [d for d in ("logging", "design") if d in active_core]
+        groups = [g for g in (g1, g2) if g]
         effective = "compact"
-        if diff_lines <= 60 and file_count <= 3:
-            groups = [active_core] if active_core else []
-        else:
-            g1 = [d for d in ("uptime", "correctness", "performance") if d in active_core]
-            g2 = [d for d in ("logging", "design") if d in active_core]
-            groups = [g for g in (g1, g2) if g]
-    else:
-        # auto: mirror prepare.py thresholds
-        if diff_lines > 150 or file_count > 5:
-            effective = "standard"
-            groups = [[d] for d in active_core]
-        elif diff_lines <= 60 and file_count <= 3:
-            effective = "compact"
-            groups = [active_core] if active_core else []
-        else:
-            effective = "compact"
-            g1 = [d for d in ("uptime", "correctness", "performance") if d in active_core]
-            g2 = [d for d in ("logging", "design") if d in active_core]
-            groups = [g for g in (g1, g2) if g]
 
-    return effective, groups, skip_dimensions
+    return {
+        "review_diff_lines": int(fanout["review_diff_lines"]),
+        "review_mode": effective,
+        "review_groups": groups,
+        "skip_dimensions": skip_dimensions,
+    }
+
+
+def plan_review_groups(
+    patch: str,
+    changed_files: list[tuple[str, str, str]] | list[str],
+    leads: list[dict[str, Any]],
+    *,
+    requested_mode: str,
+    case_default_mode: str = "auto",
+    repo_root: str | None = None,
+) -> tuple[str, list[list[str]], list[str]]:
+    """Return (effective_mode, review_groups, skip_dimensions) using prepare.py's fan-out rules."""
+    fanout = _plan_review_fanout(
+        patch,
+        changed_files,
+        leads,
+        requested_mode=requested_mode,
+        case_default_mode=case_default_mode,
+        repo_root=repo_root,
+    )
+    return fanout["review_mode"], fanout["review_groups"], fanout["skip_dimensions"]
 
 
 # --- Case loading ----------------------------------------------------------------------
@@ -443,6 +476,7 @@ def load_cases(
     kind: str | None = None,
 ) -> list[dict[str, Any]]:
     """Load case definitions from cases_dir, filtered by --case and --kind."""
+    cases_dir = os.path.abspath(cases_dir)
     if not os.path.isdir(cases_dir):
         raise EvalError(f"cases directory does not exist: {cases_dir}")
 
@@ -615,6 +649,8 @@ def _prepare_isolated_bundle(
     requested_mode: str,
 ) -> dict[str, Any]:
     """Build $B outside the worktree containing only case inputs, never expected answers."""
+    # Clear any stale artifacts from a previous aborted attempt before recreating $B (R1-18).
+    _remove_tree_robust(bundle_dir)
     os.makedirs(bundle_dir, exist_ok=True)
     case_dir = case["_dir"]
     base_sha = case["base_sha"]
@@ -652,10 +688,10 @@ def _prepare_isolated_bundle(
             stat_text = ""
     _atomic_write_text(os.path.join(bundle_dir, "stat.txt"), stat_text)
 
+    changed_tuples = _changed_tuples_from_patch(diff_text)
     files_text = _read_text(os.path.join(case_dir, "files.txt"))
     if files_text is None:
-        changed = _changed_files_from_patch(diff_text)
-        files_text = "".join(f"M\t{p}\n" for p in changed)
+        files_text = "".join(f"{st}\t{new or old}\n" for st, old, new in changed_tuples)
     _atomic_write_text(os.path.join(bundle_dir, "files.txt"), files_text)
 
     previous = _read_json(os.path.join(case_dir, "previous.json"), [])
@@ -687,13 +723,13 @@ def _prepare_isolated_bundle(
         agents_origin = "working-tree:AGENTS.md"
     _atomic_write_text(os.path.join(rules_dir, "AGENTS.md"), agents_text)
 
-    changed_files = _changed_files_from_patch(diff_text)
-    effective_mode, groups, skip_dims = plan_review_groups(
+    fanout = _plan_review_fanout(
         diff_text,
-        changed_files,
+        changed_tuples,
         leads,
         requested_mode=requested_mode,
         case_default_mode=str(case.get("review_mode_default") or "auto"),
+        repo_root=repo_root,
     )
 
     target = {
@@ -705,11 +741,11 @@ def _prepare_isolated_bundle(
         "merge_base": base_sha,
         "head": base_sha,
         "delta": False,
-        "changed_files": len(changed_files),
-        "review_diff_lines": _count_diff_lines(diff_text),
-        "review_mode": effective_mode,
-        "review_groups": groups,
-        "skip_dimensions": skip_dims,
+        "changed_files": len(changed_tuples),
+        "review_diff_lines": fanout["review_diff_lines"],
+        "review_mode": fanout["review_mode"],
+        "review_groups": fanout["review_groups"],
+        "skip_dimensions": fanout["skip_dimensions"],
         "rules": {"AGENTS.md": agents_origin},
         # Mark checks_reused=True so findings.py finish does not write to local/ace-review/verified-checks.
         "checks_reused": True,
@@ -1357,7 +1393,9 @@ def run_eval_sweep(
     eff_harness = harness or saved_meta.get("harness")
     if not eff_harness:
         raise EvalError("harness is required")
-    eff_cases_dir = cases_dir or saved_meta.get("cases_dir") or os.path.join(root, "tools", "evals", "cases")
+    eff_cases_dir = os.path.abspath(
+        cases_dir or saved_meta.get("cases_dir") or os.path.join(root, "tools", "evals", "cases")
+    )
     eff_model = model if model is not None else saved_meta.get("model")
     eff_effort = effort if effort is not None else saved_meta.get("effort")
     eff_review_mode = review_mode or saved_meta.get("review_mode") or "auto"
