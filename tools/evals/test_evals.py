@@ -1332,10 +1332,66 @@ print(json.dumps({"type": "result", "is_error": False, "structured_output": payl
         )
 
 
+def _make_temp_repo_with_worktree_and_denylist(base_tmp: str) -> dict[str, str]:
+    """Create a temporary git repo + linked worktree + synthetic site denylist for real public_text.py tests."""
+    main_repo = os.path.join(base_tmp, "ace-main")
+    worktree_repo = os.path.join(base_tmp, "ace-wt")
+    site_repo = os.path.join(base_tmp, "site-ws")
+    os.makedirs(main_repo)
+    os.makedirs(site_repo)
+
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+
+    def run_git(cwd: str, *args: str) -> None:
+        subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, text=True, env=git_env, timeout=30)
+
+    # Real public_text.py copied into main_repo so both main_repo and linked worktree have it
+    real_public_text = os.path.join(REPO_ROOT, ".agents", "skills", "factory", "scripts", "public_text.py")
+    rel_script = os.path.join(".agents", "skills", "factory", "scripts", "public_text.py")
+    dst_script = os.path.join(main_repo, rel_script)
+    os.makedirs(os.path.dirname(dst_script), exist_ok=True)
+    shutil.copyfile(real_public_text, dst_script)
+
+    run_git(main_repo, "init")
+    run_git(main_repo, "add", rel_script)
+    run_git(main_repo, "commit", "-m", "init")
+    run_git(main_repo, "worktree", "add", "--detach", worktree_repo, "HEAD")
+
+    # Initialize synthetic site workspace with a synthetic denylist (never real site names)
+    run_git(site_repo, "init")
+    denylist_path = os.path.join(site_repo, ".factory", "public-denylist.toml")
+    os.makedirs(os.path.dirname(denylist_path), exist_ok=True)
+    with open(denylist_path, "w", encoding="utf-8") as fp:
+        fp.write('[[term]]\ntext = "AcmeSecretVendor"\nreason = "synthetic test vendor"\n')
+
+    # .site-workspaces lives ONLY in main_repo (just like git-ignored .site-workspaces in real ace-rs)
+    with open(os.path.join(main_repo, ".site-workspaces"), "w", encoding="utf-8") as fp:
+        fp.write(site_repo + "\n")
+
+    return {
+        "main_repo": main_repo,
+        "worktree_repo": worktree_repo,
+        "site_repo": site_repo,
+        "denylist_path": denylist_path,
+        "public_text": dst_script,
+    }
+
+
 class ExportTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.bundle = os.path.join(self.tmp.name, "bundle-round-1")
+        self.env_repos = _make_temp_repo_with_worktree_and_denylist(self.tmp.name)
+        self.main_repo = self.env_repos["main_repo"]
+        self.worktree_repo = self.env_repos["worktree_repo"]
+        self.denylist_path = self.env_repos["denylist_path"]
+
+        self.bundle = os.path.join(self.tmp.name, "bundle-round-2")
         os.makedirs(self.bundle)
         with open(os.path.join(self.bundle, "target.json"), "w", encoding="utf-8") as fp:
             json.dump(
@@ -1356,86 +1412,144 @@ class ExportTests(unittest.TestCase):
         with open(os.path.join(self.bundle, "candidates.json"), "w", encoding="utf-8") as fp:
             json.dump([{"cid": "C1", "severity": "fix-first", "origin": "new"}], fp)
         with open(os.path.join(self.bundle, "plan.json"), "w", encoding="utf-8") as fp:
-            json.dump({"single": [{"cid": "C1", "votes": 1}], "batch": [], "carry": [], "flaws": [], "dismissed": []}, fp)
+            json.dump(
+                {"single": [{"cid": "C1", "votes": 1}], "batch": [], "carry": ["R1-1"], "flaws": [], "dismissed": []},
+                fp,
+            )
+        with open(os.path.join(self.bundle, "previous.json"), "w", encoding="utf-8") as fp:
+            json.dump([{"id": "R1-1", "title": "Carried finding from round 1"}], fp)
+        with open(os.path.join(self.bundle, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump({"verdict_floor": "rework"}, fp)
+        with open(os.path.join(self.bundle, "verified.json"), "w", encoding="utf-8") as fp:
+            json.dump(
+                [
+                    {
+                        "id": "R1-1",
+                        "dimension": "uptime",
+                        "severity": "blocker",
+                        "origin": "new",
+                        "bucket": "act on",
+                        "file": "a.rs",
+                        "title": "Unbounded wait",
+                    },
+                    {
+                        "id": "R1-2",
+                        "dimension": "design",
+                        "severity": "nit",
+                        "origin": "new",
+                        "bucket": "noted",
+                        "file": "a.rs",
+                        "title": "Ignored nit",
+                    },
+                ],
+                fp,
+            )
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def _make_fake_public_text(self, exit_code: int, payload: dict) -> str:
-        path = os.path.join(self.tmp.name, f"public_text_{exit_code}.py")
-        return _write_executable(
-            path,
-            f"""#!{sys.executable}
-import json, sys
-print(json.dumps({payload!r}))
-sys.exit({exit_code})
-""",
-        )
+    def test_export_real_public_text_from_worktree_refuses_exit_1_and_exit_2(self) -> None:
+        # R1-1 & R1-8: Exporting from a linked git worktree must resolve main checkout's .site-workspaces
+        out_cases = os.path.join(self.worktree_repo, "tools", "evals", "cases")
 
-    def test_export_refuses_when_public_text_exits_1_or_2(self) -> None:
-        out_cases = os.path.join(self.tmp.name, "cases")
-        for code in (1, 2):
-            script = self._make_fake_public_text(code, {"ok": False, "hits": [{"reason": "site term"}]})
-            with self.assertRaises(runner.ExportError):
-                runner.export_case(
-                    self.bundle,
-                    case_id=f"blocked-{code}",
-                    kind="review",
-                    out_cases_dir=out_cases,
-                    repo_root=REPO_ROOT,
-                    public_text_script=script,
-                )
-            self.assertFalse(os.path.exists(os.path.join(out_cases, f"blocked-{code}")))
+        # Exit 1: denylisted term in diff.patch refuses export from linked worktree
+        with open(os.path.join(self.bundle, "diff.patch"), "w", encoding="utf-8") as fp:
+            fp.write("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+// AcmeSecretVendor\n")
+        with self.assertRaises(runner.ExportError) as ctx1:
+            runner.export_case(
+                self.bundle,
+                case_id="blocked-term",
+                kind="review",
+                out_cases_dir=out_cases,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("exit 1", str(ctx1.exception))
+        self.assertFalse(os.path.exists(os.path.join(out_cases, "blocked-term")))
 
-    def test_export_succeeds_on_clean_input_for_review_and_verify(self) -> None:
-        out_cases = os.path.join(self.tmp.name, "cases")
-        clean_script = self._make_fake_public_text(0, {"ok": True, "terms": 5, "hits": []})
+        # Restore clean diff, put denylisted term in previous.json -> verify export must refuse (R1-20)
+        with open(os.path.join(self.bundle, "diff.patch"), "w", encoding="utf-8") as fp:
+            fp.write("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+b\n")
+        with open(os.path.join(self.bundle, "previous.json"), "w", encoding="utf-8") as fp:
+            json.dump([{"id": "R1-1", "title": "Leaked AcmeSecretVendor in previous"}], fp)
+        with self.assertRaises(runner.ExportError) as ctx_prev:
+            runner.export_case(
+                self.bundle,
+                case_id="blocked-prev",
+                kind="verify",
+                out_cases_dir=out_cases,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("exit 1", str(ctx_prev.exception))
+        self.assertFalse(os.path.exists(os.path.join(out_cases, "blocked-prev")))
 
+        # Restore clean previous.json, remove site denylist -> real public_text.py exits 2 and refuses
+        with open(os.path.join(self.bundle, "previous.json"), "w", encoding="utf-8") as fp:
+            json.dump([{"id": "R1-1", "title": "Clean carried finding"}], fp)
+        os.remove(self.denylist_path)
+        with self.assertRaises(runner.ExportError) as ctx2:
+            runner.export_case(
+                self.bundle,
+                case_id="missing-denylist",
+                kind="review",
+                out_cases_dir=out_cases,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("exit 2", str(ctx2.exception))
+        self.assertFalse(os.path.exists(os.path.join(out_cases, "missing-denylist")))
+
+    def test_export_real_public_text_succeeds_for_review_skeleton_and_round2_verify(self) -> None:
+        out_cases = os.path.join(self.worktree_repo, "tools", "evals", "cases")
         res_rev = runner.export_case(
             self.bundle,
             case_id="clean-review",
             kind="review",
             out_cases_dir=out_cases,
-            repo_root=REPO_ROOT,
-            public_text_script=clean_script,
+            repo_root=self.worktree_repo,
         )
         self.assertTrue(res_rev["ok"])
         self.assertTrue(res_rev["public_checked"])
         rev_dir = os.path.join(out_cases, "clean-review")
-        self.assertTrue(os.path.isfile(os.path.join(rev_dir, "case.json")))
-        self.assertTrue(os.path.isfile(os.path.join(rev_dir, "diff.patch")))
-        self.assertTrue(os.path.isfile(os.path.join(rev_dir, "checks.txt")))
-        self.assertTrue(os.path.isfile(os.path.join(rev_dir, "leads.json")))
-        self.assertTrue(os.path.isfile(os.path.join(rev_dir, "pr.md")))
+        rev_meta = _read_json(os.path.join(rev_dir, "case.json"))
+        # Non-empty verified.json populates review expected_bugs skeleton with new act-on findings only (R1-8)
+        self.assertEqual(rev_meta["expected"]["verdict"], "rework")
+        self.assertEqual(rev_meta["expected"]["max_blocking_findings"], 1)
+        self.assertEqual(len(rev_meta["expected"]["expected_bugs"]), 1)
+        self.assertIn("Unbounded wait", rev_meta["expected"]["expected_bugs"][0]["summary"])
 
         res_ver = runner.export_case(
             self.bundle,
             case_id="clean-verify",
             kind="verify",
             out_cases_dir=out_cases,
-            repo_root=REPO_ROOT,
-            public_text_script=clean_script,
+            repo_root=self.worktree_repo,
         )
         self.assertTrue(res_ver["ok"])
         ver_dir = os.path.join(out_cases, "clean-verify")
         self.assertTrue(os.path.isfile(os.path.join(ver_dir, "candidates.json")))
         self.assertTrue(os.path.isfile(os.path.join(ver_dir, "plan.json")))
+        # R1-20: Round 2+ verify export includes previous.json
+        self.assertTrue(os.path.isfile(os.path.join(ver_dir, "previous.json")))
+        self.assertEqual(_read_json(os.path.join(ver_dir, "previous.json"))[0]["id"], "R1-1")
         ver_meta = _read_json(os.path.join(ver_dir, "case.json"))
         self.assertIn("C1", ver_meta["expected"])
 
-    def test_export_rejects_no_public_check_inside_ace_rs_and_allows_outside(self) -> None:
-        inside_out = os.path.join(REPO_ROOT, "local", "evals", "test-export-inside")
-        with self.assertRaises(runner.ExportError) as ctx:
-            runner.export_case(
-                self.bundle,
-                case_id="forbidden-flag",
-                kind="review",
-                out_cases_dir=inside_out,
-                no_public_check=True,
-                repo_root=REPO_ROOT,
-            )
-        self.assertIn("--no-public-check", str(ctx.exception))
-        self.assertFalse(os.path.exists(os.path.join(inside_out, "forbidden-flag")))
+    def test_export_rejects_no_public_check_inside_worktree_or_main_checkout_and_refusal_paths(self) -> None:
+        # R1-1: --no-public-check refused both inside linked worktree AND inside main checkout
+        for inside_out in (
+            os.path.join(self.worktree_repo, "tools", "evals", "cases"),
+            os.path.join(self.main_repo, "tools", "evals", "cases"),
+        ):
+            with self.assertRaises(runner.ExportError) as ctx:
+                runner.export_case(
+                    self.bundle,
+                    case_id="forbidden-flag",
+                    kind="review",
+                    out_cases_dir=inside_out,
+                    no_public_check=True,
+                    repo_root=self.worktree_repo,
+                )
+            self.assertIn("--no-public-check", str(ctx.exception))
+            self.assertFalse(os.path.exists(os.path.join(inside_out, "forbidden-flag")))
 
         outside_out = os.path.join(self.tmp.name, "private-cases")
         res = runner.export_case(
@@ -1444,11 +1558,371 @@ sys.exit({exit_code})
             kind="review",
             out_cases_dir=outside_out,
             no_public_check=True,
-            repo_root=REPO_ROOT,
+            repo_root=self.worktree_repo,
         )
         self.assertTrue(res["ok"])
         self.assertFalse(res["public_checked"])
         self.assertTrue(os.path.isfile(os.path.join(outside_out, "private-case", "case.json")))
+
+        # R1-19: '.' and '..' and leading-dot case IDs must be rejected without deleting --out or its parent
+        sentinel = os.path.join(outside_out, "keep.txt")
+        with open(sentinel, "w", encoding="utf-8") as fp:
+            fp.write("keep")
+        for bad_id in (".", "..", ".hidden", "a/b", ""):
+            with self.assertRaises(runner.ExportError):
+                runner.export_case(
+                    self.bundle,
+                    case_id=bad_id,
+                    kind="review",
+                    out_cases_dir=outside_out,
+                    no_public_check=True,
+                    repo_root=self.worktree_repo,
+                )
+        self.assertTrue(os.path.isfile(sentinel))
+
+        # R1-4: public_text.py timeout converts to ExportError without writing
+        with mock.patch.object(
+            runner.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd=["public_text.py"], timeout=1)
+        ):
+            with self.assertRaises(runner.ExportError):
+                runner.export_case(
+                    self.bundle,
+                    case_id="timeout-export",
+                    kind="review",
+                    out_cases_dir=outside_out,
+                    repo_root=self.worktree_repo,
+                )
+        self.assertFalse(os.path.exists(os.path.join(outside_out, "timeout-export")))
+
+        # R1-8: Missing public_text.py, missing required bundle files
+        with self.assertRaises(runner.ExportError):
+            runner.export_case(
+                self.bundle,
+                case_id="missing-script",
+                kind="review",
+                out_cases_dir=outside_out,
+                repo_root=self.worktree_repo,
+                public_text_script=os.path.join(self.tmp.name, "no-such-public-text.py"),
+            )
+
+        incomplete = os.path.join(self.tmp.name, "incomplete-bundle")
+        os.makedirs(incomplete)
+        with open(os.path.join(incomplete, "target.json"), "w", encoding="utf-8") as fp:
+            json.dump({"merge_base": "16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea"}, fp)
+        with self.assertRaises(runner.ExportError):
+            runner.export_case(
+                incomplete,
+                case_id="missing-diff",
+                kind="review",
+                out_cases_dir=outside_out,
+                no_public_check=True,
+                repo_root=self.worktree_repo,
+            )
+
+        # R1-13: CLI eval.py export subcommand works end-to-end
+        cli_out = os.path.join(self.tmp.name, "cli-exported")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                os.path.join(EVALS_DIR, "eval.py"),
+                "export",
+                self.bundle,
+                "--id",
+                "cli-case",
+                "--kind",
+                "verify",
+                "--out",
+                cli_out,
+                "--no-public-check",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(cli_out, "cli-case", "previous.json")))
+
+
+class PublishTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env_repos = _make_temp_repo_with_worktree_and_denylist(self.tmp.name)
+        self.main_repo = self.env_repos["main_repo"]
+        self.worktree_repo = self.env_repos["worktree_repo"]
+        self.denylist_path = self.env_repos["denylist_path"]
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _make_run_dir(
+        self,
+        name: str,
+        *,
+        run_id: str = "20261212T003000Z-claude",
+        timestamp: str = "2026-12-12T00:30:00+00:00",
+        finding_title: str = "Unbounded HTTP send",
+    ) -> str:
+        run_dir = os.path.join(self.tmp.name, name)
+        os.makedirs(os.path.join(run_dir, "raw", "case-1"), exist_ok=True)
+        os.makedirs(os.path.join(run_dir, "trials"), exist_ok=True)
+        with open(os.path.join(run_dir, "raw", "case-1", "stage-review.json"), "w", encoding="utf-8") as fp:
+            json.dump({"stdout": "huge raw transcript"}, fp)
+        with open(os.path.join(run_dir, "trials", "case-1-t1.json"), "w", encoding="utf-8") as fp:
+            json.dump({"case_id": "case-1"}, fp)
+        with open(os.path.join(run_dir, "run_meta.json"), "w", encoding="utf-8") as fp:
+            json.dump({"run_id": run_id}, fp)
+        summary = scoreboard.build_summary(
+            run_id=run_id,
+            timestamp=timestamp,
+            ace_rs_sha="16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+            rubric_sha256="abc123",
+            harness="claude",
+            model="sonnet",
+            effort="medium",
+            review_mode="compact",
+            judge_harness="codex",
+            judge_model="gpt-5.4",
+            self_judged=False,
+            cases=[
+                {
+                    "case_id": "review-known-bug",
+                    "trial": 1,
+                    "kind": "review",
+                    "status": "ok",
+                    "passed": True,
+                    "duration_s": 4.2,
+                    "usage": {"total_tokens": 500},
+                    "review_mode": "compact",
+                    "actual_verdict": "rework",
+                    "expected_verdict": "rework",
+                    "actual_door": "two-way",
+                    "expected_door": "two-way",
+                    "grade": {"kind": "review", "verdict_match": True, "door_match": True, "passed": True},
+                    "findings": [
+                        {
+                            "id": "R1-1",
+                            "dimension": "uptime",
+                            "severity": "blocker",
+                            "origin": "new",
+                            "bucket": "act on",
+                            "file": "a.rs",
+                            "line": 5,
+                            "title": finding_title,
+                        }
+                    ],
+                    "metrics": {},
+                }
+            ],
+        )
+        with open(os.path.join(run_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(summary, fp, indent=2)
+        return run_dir
+
+    def test_publish_copies_only_summary_regenerates_scoreboards_and_checks_real_public_text(self) -> None:
+        run_dir = self._make_run_dir("clean-run")
+        results_dir = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "results")
+        out_md = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.md")
+        out_html = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.html")
+
+        res = runner.publish_run(
+            run_dir,
+            results_dir=results_dir,
+            out_md=out_md,
+            out_html=out_html,
+            repo_root=self.worktree_repo,
+        )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["public_checked"])
+        self.assertEqual(res["runs"], 1)
+
+        dest_folder = os.path.join(results_dir, "2026-12-12-20261212T003000Z-claude")
+        self.assertEqual(res["summary_path"], os.path.join(dest_folder, "summary.json"))
+        # Only compact summary.json is copied; raw/, trials/, and run_meta.json are NEVER copied
+        self.assertEqual(os.listdir(dest_folder), ["summary.json"])
+        self.assertFalse(os.path.exists(os.path.join(dest_folder, "raw")))
+        self.assertIn("20261212T003000Z-claude", _read_text(out_md))
+        self.assertIn("20261212T003000Z-claude", _read_text(out_html))
+
+    def test_publish_refuses_inside_repo_on_public_text_exit_1_or_2_without_modifying_existing_files(self) -> None:
+        # First publish a clean run so existing scoreboards exist on disk
+        clean_dir = self._make_run_dir("clean-run")
+        results_dir = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "results")
+        out_md = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.md")
+        out_html = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.html")
+        runner.publish_run(
+            clean_dir,
+            results_dir=results_dir,
+            out_md=out_md,
+            out_html=out_html,
+            repo_root=self.worktree_repo,
+        )
+        before_md = _read_text(out_md)
+        before_html = _read_text(out_html)
+
+        # Exit 1: denylisted term in finding title must refuse and leave existing files untouched
+        dirty_dir = self._make_run_dir(
+            "dirty-run",
+            run_id="20261212T010000Z-codex",
+            finding_title="Calls AcmeSecretVendor internal API",
+        )
+        with self.assertRaises(runner.ExportError) as ctx1:
+            runner.publish_run(
+                dirty_dir,
+                results_dir=results_dir,
+                out_md=out_md,
+                out_html=out_html,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("exit 1", str(ctx1.exception))
+        self.assertFalse(os.path.exists(os.path.join(results_dir, "2026-12-12-20261212T010000Z-codex")))
+        self.assertEqual(_read_text(out_md), before_md)
+        self.assertEqual(_read_text(out_html), before_html)
+
+        # Exit 2: missing denylist in site workspace must refuse and leave existing files untouched
+        os.remove(self.denylist_path)
+        second_clean = self._make_run_dir("second-clean", run_id="20261212T020000Z-agy")
+        with self.assertRaises(runner.ExportError) as ctx2:
+            runner.publish_run(
+                second_clean,
+                results_dir=results_dir,
+                out_md=out_md,
+                out_html=out_html,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("exit 2", str(ctx2.exception))
+        self.assertFalse(os.path.exists(os.path.join(results_dir, "2026-12-12-20261212T020000Z-agy")))
+        self.assertEqual(_read_text(out_md), before_md)
+        self.assertEqual(_read_text(out_html), before_html)
+
+    def test_publish_rejects_no_public_check_if_any_output_inside_repo_and_allows_all_outside(self) -> None:
+        run_dir = self._make_run_dir("private-run", finding_title="AcmeSecretVendor private note")
+        out_dir = os.path.join(self.tmp.name, "site-evals")
+        outside_results = os.path.join(out_dir, "results")
+        outside_md = os.path.join(out_dir, "SCOREBOARD.md")
+        outside_html = os.path.join(out_dir, "SCOREBOARD.html")
+
+        # Reject if ANY ONE of results_dir, out_md, or out_html resolves inside worktree or main checkout
+        inside_cases = [
+            (os.path.join(self.worktree_repo, "docs", "res"), outside_md, outside_html),
+            (outside_results, os.path.join(self.main_repo, "docs", "SCOREBOARD.md"), outside_html),
+            (outside_results, outside_md, os.path.join(self.worktree_repo, "docs", "SCOREBOARD.html")),
+        ]
+        for rdir, mdp, htmlp in inside_cases:
+            with self.assertRaises(runner.ExportError) as ctx:
+                runner.publish_run(
+                    run_dir,
+                    results_dir=rdir,
+                    out_md=mdp,
+                    out_html=htmlp,
+                    no_public_check=True,
+                    repo_root=self.worktree_repo,
+                )
+            self.assertIn("--no-public-check", str(ctx.exception))
+
+        # Succeed when ALL outputs resolve outside ace-rs (sibling site workspace usage)
+        res = runner.publish_run(
+            run_dir,
+            results_dir=outside_results,
+            out_md=outside_md,
+            out_html=outside_html,
+            no_public_check=True,
+            repo_root=self.worktree_repo,
+        )
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["public_checked"])
+        self.assertTrue(os.path.isfile(res["summary_path"]))
+        self.assertTrue(os.path.isfile(outside_md))
+        self.assertTrue(os.path.isfile(outside_html))
+
+    def test_publish_rejects_path_traversal_and_malformed_summary_and_cli_defaults(self) -> None:
+        out_dir = os.path.join(self.tmp.name, "outside")
+        for bad_run_id in ("..", ".", "../escape", "a/b", ""):
+            bad_dir = self._make_run_dir(f"bad-{abs(hash(bad_run_id))}", run_id=bad_run_id)
+            with self.assertRaises(runner.ExportError):
+                runner.publish_run(
+                    bad_dir,
+                    results_dir=os.path.join(out_dir, "results"),
+                    out_md=os.path.join(out_dir, "SCOREBOARD.md"),
+                    out_html=os.path.join(out_dir, "SCOREBOARD.html"),
+                    no_public_check=True,
+                    repo_root=self.worktree_repo,
+                )
+
+        # Invalid timestamp format in summary.json is rejected cleanly
+        bad_ts_dir = self._make_run_dir("bad-ts", timestamp="not-a-date")
+        with self.assertRaises(runner.ExportError):
+            runner.publish_run(
+                bad_ts_dir,
+                results_dir=os.path.join(out_dir, "results"),
+                out_md=os.path.join(out_dir, "SCOREBOARD.md"),
+                out_html=os.path.join(out_dir, "SCOREBOARD.html"),
+                no_public_check=True,
+                repo_root=self.worktree_repo,
+            )
+
+        # Missing or malformed summary.json
+        empty_dir = os.path.join(self.tmp.name, "empty-run")
+        os.makedirs(empty_dir)
+        with self.assertRaises(runner.ExportError):
+            runner.publish_run(
+                empty_dir,
+                results_dir=os.path.join(out_dir, "results"),
+                out_md=os.path.join(out_dir, "SCOREBOARD.md"),
+                out_html=os.path.join(out_dir, "SCOREBOARD.html"),
+                no_public_check=True,
+                repo_root=self.worktree_repo,
+            )
+        with open(os.path.join(empty_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            fp.write("{broken json")
+        with self.assertRaises(runner.ExportError):
+            runner.publish_run(
+                empty_dir,
+                results_dir=os.path.join(out_dir, "results"),
+                out_md=os.path.join(out_dir, "SCOREBOARD.md"),
+                out_html=os.path.join(out_dir, "SCOREBOARD.html"),
+                no_public_check=True,
+                repo_root=self.worktree_repo,
+            )
+
+        # CLI defaults for scoreboard and publish point to docs/measurements/evals/
+        run_dir = self._make_run_dir("cli-pub")
+        with (
+            mock.patch.object(eval_cli, "default_repo_root", return_value=self.worktree_repo),
+            mock.patch.object(sys, "stdout", io.StringIO()) as out_buf,
+        ):
+            rc_pub = eval_cli.main(["publish", run_dir])
+            self.assertEqual(rc_pub, 0)
+            pub_payload = json.loads(out_buf.getvalue())
+        self.assertTrue(
+            pub_payload["summary_path"].startswith(
+                os.path.join(self.worktree_repo, "docs", "measurements", "evals", "results")
+            )
+        )
+        self.assertEqual(
+            pub_payload["out_md"],
+            os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.md"),
+        )
+        self.assertEqual(
+            pub_payload["out_html"],
+            os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.html"),
+        )
+
+        with (
+            mock.patch.object(eval_cli, "default_repo_root", return_value=self.worktree_repo),
+            mock.patch.object(sys, "stdout", io.StringIO()) as sb_buf,
+        ):
+            rc_sb = eval_cli.main(["scoreboard"])
+            self.assertEqual(rc_sb, 0)
+            sb_payload = json.loads(sb_buf.getvalue())
+        self.assertEqual(sb_payload["runs"], 1)
+        self.assertEqual(
+            sb_payload["out_md"],
+            os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.md"),
+        )
+        self.assertEqual(
+            sb_payload["out_html"],
+            os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.html"),
+        )
 
 
 class ScoreboardTests(unittest.TestCase):

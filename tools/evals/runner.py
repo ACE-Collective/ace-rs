@@ -37,7 +37,13 @@ from adapters import (
     merge_usage,
 )
 from grader import grade_review_case, grade_verify_case, select_judge_harness
-from scoreboard import build_summary
+from scoreboard import (
+    build_summary,
+    compute_aggregate,
+    generate_scoreboard_html,
+    generate_scoreboard_md,
+    load_summaries,
+)
 
 GIT_TIMEOUT = 60
 FINDINGS_TIMEOUT = 60
@@ -50,7 +56,8 @@ ALL_DIMENSIONS = ("uptime", "logging", "tests", "performance", "correctness", "d
 VERDICTS = ("ship", "fix-first", "rework")
 SKIP_ON_RESUME_STATUSES = ("ok", "failed_grade")
 
-CASE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+CASE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+ISO_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 _PREPARE_MODULE_CACHE: dict[str, Any] = {}
 
 
@@ -311,11 +318,81 @@ def _atomic_write_text(path: str, text: str) -> None:
     os.replace(tmp, path)
 
 
+def resolve_common_repo_root(root: str) -> str:
+    """Resolve the main checkout root for a git worktree via --git-common-dir, falling back to root."""
+    root_abs = os.path.abspath(root)
+    try:
+        res = subprocess.run(
+            ["git", "-C", root_abs, "rev-parse", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=GIT_TIMEOUT,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            common = res.stdout.strip()
+            common = common if os.path.isabs(common) else os.path.normpath(os.path.join(root_abs, common))
+            if os.path.basename(common) == ".git":
+                return os.path.dirname(common)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return root_abs
+
+
+def _is_inside_checkout(paths: list[str], worktree_root: str, common_root: str) -> bool:
+    """Return True if any path resolves inside either the active worktree or common main checkout."""
+    roots = (worktree_root, common_root)
+    return any(_is_path_inside(path, r) for path in paths for r in roots)
+
+
+def _run_public_text_check(
+    files: list[str],
+    *,
+    worktree_root: str,
+    common_root: str,
+    public_text_script: str | None = None,
+    action: str = "export",
+    target_desc: str = "",
+) -> None:
+    """Run public_text.py over staged files using common_root so linked worktrees find .site-workspaces."""
+    if public_text_script:
+        script = public_text_script
+    else:
+        wt_script = os.path.join(worktree_root, ".agents", "skills", "factory", "scripts", "public_text.py")
+        common_script = os.path.join(common_root, ".agents", "skills", "factory", "scripts", "public_text.py")
+        script = wt_script if os.path.isfile(wt_script) else common_script
+    if not os.path.isfile(script):
+        raise ExportError(f"public_text.py not found at {script}; refusing to {action} unchecked")
+    cmd = [sys.executable, script, "--root", common_root]
+    for path in sorted(files):
+        cmd.extend(["--file", path])
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=PUBLIC_TEXT_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ExportError(f"public_text.py failed during {action}: {exc}") from exc
+    if proc.returncode != 0:
+        detail = (proc.stdout or proc.stderr).strip()
+        raise ExportError(
+            f"public_text.py refused {action} (exit {proc.returncode}); nothing written to {target_desc}: {detail}"
+        )
+
+
 def _read_json(path: str, default: Any = None) -> Any:
     if not os.path.exists(path):
         return default
-    with open(path, encoding="utf-8") as fp:
-        return json.load(fp)
+    try:
+        with open(path, encoding="utf-8") as fp:
+            return json.load(fp)
+    except json.JSONDecodeError as exc:
+        raise EvalError(f"invalid JSON in {path}: {exc}") from exc
 
 
 def _read_text(path: str) -> str | None:
@@ -1579,7 +1656,10 @@ def _skeleton_expected(kind: str, bundle_dir: str) -> dict[str, Any]:
                 "severity": cand.get("severity", "fix-first"),
                 "origin": cand.get("origin", "new"),
                 "group": "keep",
-                "note": "TODO: human-vet expected verdict (CONFIRMED, PLAUSIBLE, or REJECTED) and group (keep or reject)",
+                "note": (
+                    "TODO: human-vet expected verdict (CONFIRMED, PLAUSIBLE, or REJECTED) and group "
+                    "(keep or reject); severity and origin are ignored for REJECTED"
+                ),
             }
         return expected
 
@@ -1620,16 +1700,21 @@ def export_case(
 ) -> dict[str, Any]:
     """Export a self-contained case directory from an existing /ace-review bundle."""
     if not CASE_ID_RE.fullmatch(case_id):
-        raise ExportError(f"invalid case id {case_id!r}: use letters, digits, '.', '_', or '-'")
+        raise ExportError(
+            f"invalid case id {case_id!r}: start with a letter or digit and use only letters, digits, '.', '_', or '-'"
+        )
     if kind not in ("review", "verify"):
         raise ExportError(f"invalid kind {kind!r}: expected 'review' or 'verify'")
     if not os.path.isdir(bundle_dir):
         raise ExportError(f"bundle directory does not exist: {bundle_dir}")
 
-    root = os.path.abspath(repo_root or default_repo_root())
+    worktree_root = os.path.abspath(repo_root or default_repo_root())
+    common_root = resolve_common_repo_root(worktree_root)
     out_abs = os.path.abspath(out_cases_dir)
     dest_dir = os.path.join(out_abs, case_id)
-    inside_repo = _is_path_inside(out_abs, root) or _is_path_inside(dest_dir, root)
+    if not _is_path_inside(dest_dir, out_abs):
+        raise ExportError(f"case id {case_id!r} escapes output directory {out_abs}")
+    inside_repo = _is_inside_checkout([out_abs, dest_dir], worktree_root, common_root)
 
     if no_public_check and inside_repo:
         raise ExportError(
@@ -1674,7 +1759,7 @@ def export_case(
         if kind == "verify":
             copy_text_file("candidates.json")
             copy_text_file("plan.json")
-            for opt_json in ("flaw-candidates.json", "dismissal-candidates.json", "known-flaws.json"):
+            for opt_json in ("flaw-candidates.json", "dismissal-candidates.json", "known-flaws.json", "previous.json"):
                 copy_text_file(opt_json, "[]\n")
 
         case_json = {
@@ -1692,27 +1777,14 @@ def export_case(
 
         checked_public = False
         if inside_repo or not no_public_check:
-            script = public_text_script or os.path.join(
-                root, ".agents", "skills", "factory", "scripts", "public_text.py"
+            _run_public_text_check(
+                staged_files,
+                worktree_root=worktree_root,
+                common_root=common_root,
+                public_text_script=public_text_script,
+                action="export",
+                target_desc=dest_dir,
             )
-            if not os.path.isfile(script):
-                raise ExportError(f"public_text.py not found at {script}; refusing to export unchecked")
-            cmd = [sys.executable, script, "--root", root]
-            for path in sorted(staged_files):
-                cmd.extend(["--file", path])
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=PUBLIC_TEXT_TIMEOUT,
-            )
-            if proc.returncode != 0:
-                detail = (proc.stdout or proc.stderr).strip()
-                raise ExportError(
-                    f"public_text.py refused export (exit {proc.returncode}); nothing written to {dest_dir}: {detail}"
-                )
             checked_public = True
 
         os.makedirs(out_abs, exist_ok=True)
@@ -1727,4 +1799,131 @@ def export_case(
         "out_dir": dest_dir,
         "public_checked": checked_public,
         "files": sorted(os.listdir(dest_dir)),
+    }
+
+
+# --- Scorecard publishing --------------------------------------------------------------
+
+
+def _extract_publish_date(summary_data: dict[str, Any], src_path: str) -> str:
+    raw_ts = summary_data.get("timestamp")
+    if raw_ts is None or (isinstance(raw_ts, str) and not raw_ts.strip()):
+        return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    if not isinstance(raw_ts, str):
+        raise ExportError(f"invalid timestamp in {src_path}: expected ISO date string")
+    match = ISO_DATE_PREFIX_RE.match(raw_ts.strip())
+    if not match:
+        raise ExportError(f"invalid timestamp in {src_path}: {raw_ts!r}")
+    date_part = match.group(1)
+    try:
+        datetime.date.fromisoformat(date_part)
+    except ValueError as exc:
+        raise ExportError(f"invalid date in {src_path} timestamp {raw_ts!r}: {exc}") from exc
+    return date_part
+
+
+def publish_run(
+    run_dir: str,
+    *,
+    results_dir: str,
+    out_md: str,
+    out_html: str,
+    no_public_check: bool = False,
+    repo_root: str | None = None,
+    public_text_script: str | None = None,
+) -> dict[str, Any]:
+    """Copy compact summary.json into <results-dir>/<YYYY-MM-DD>-<run-id>/summary.json and regenerate scoreboards."""
+    if not os.path.isdir(run_dir):
+        raise ExportError(f"run directory does not exist: {run_dir}")
+    src_summary = os.path.join(run_dir, "summary.json")
+    if not os.path.isfile(src_summary):
+        raise ExportError(f"run directory is missing summary.json: {run_dir}")
+
+    try:
+        with open(src_summary, encoding="utf-8") as fp:
+            summary_raw = fp.read()
+        summary_data = json.loads(summary_raw)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ExportError(f"invalid summary.json in {run_dir}: {exc}") from exc
+
+    if not isinstance(summary_data, dict):
+        raise ExportError(f"summary.json in {run_dir} must be a JSON object")
+    run_id = summary_data.get("run_id")
+    if not isinstance(run_id, str) or not CASE_ID_RE.fullmatch(run_id):
+        raise ExportError(
+            f"invalid run_id {run_id!r} in {src_summary}: start with a letter or digit and use only letters, digits, '.', '_', or '-'"
+        )
+    if not isinstance(summary_data.get("cases"), list):
+        raise ExportError(f"summary.json in {run_dir} is missing a cases array")
+
+    date_str = _extract_publish_date(summary_data, src_summary)
+    folder_name = f"{date_str}-{run_id}"
+
+    worktree_root = os.path.abspath(repo_root or default_repo_root())
+    common_root = resolve_common_repo_root(worktree_root)
+    results_abs = os.path.abspath(results_dir)
+    out_md_abs = os.path.abspath(out_md)
+    out_html_abs = os.path.abspath(out_html)
+    dest_run_dir = os.path.join(results_abs, folder_name)
+    dest_summary = os.path.join(dest_run_dir, "summary.json")
+    if not _is_path_inside(dest_summary, results_abs):
+        raise ExportError(f"published run folder {folder_name!r} escapes results directory {results_abs}")
+
+    inside_repo = _is_inside_checkout(
+        [results_abs, dest_run_dir, dest_summary, out_md_abs, out_html_abs],
+        worktree_root,
+        common_root,
+    )
+    if no_public_check and inside_repo:
+        raise ExportError(
+            "--no-public-check is only allowed when every output path resolves outside the ace-rs checkout"
+        )
+
+    with tempfile.TemporaryDirectory(prefix="ace-eval-publish-") as stage_root:
+        stage_summary = os.path.join(stage_root, "summary.json")
+        _atomic_write_text(stage_summary, summary_raw)
+
+        try:
+            existing = load_summaries(results_abs, exclude_paths={dest_summary})
+        except ValueError as exc:
+            raise ExportError(str(exc)) from exc
+
+        new_entry = dict(summary_data)
+        if "aggregate" not in new_entry:
+            new_entry["aggregate"] = compute_aggregate(new_entry["cases"])
+        summaries = [*existing, new_entry]
+        summaries.sort(key=lambda s: (str(s.get("timestamp", "")), str(s.get("run_id", ""))))
+
+        md_text = generate_scoreboard_md(summaries)
+        html_text = generate_scoreboard_html(summaries)
+        stage_md = os.path.join(stage_root, "SCOREBOARD.md")
+        stage_html = os.path.join(stage_root, "SCOREBOARD.html")
+        _atomic_write_text(stage_md, md_text)
+        _atomic_write_text(stage_html, html_text)
+
+        checked_public = False
+        if inside_repo or not no_public_check:
+            _run_public_text_check(
+                [stage_summary, stage_md, stage_html],
+                worktree_root=worktree_root,
+                common_root=common_root,
+                public_text_script=public_text_script,
+                action="publish",
+                target_desc=dest_summary,
+            )
+            checked_public = True
+
+        # Only write to destination paths after staging and public_text.py succeed.
+        _atomic_write_text(dest_summary, summary_raw)
+        _atomic_write_text(out_md_abs, md_text)
+        _atomic_write_text(out_html_abs, html_text)
+
+    return {
+        "ok": True,
+        "run_id": run_id,
+        "summary_path": dest_summary,
+        "out_md": out_md_abs,
+        "out_html": out_html_abs,
+        "runs": len(summaries),
+        "public_checked": checked_public,
     }

@@ -5,7 +5,8 @@ Subcommands:
     eval.py harnesses
     eval.py run (--harness <claude|codex|agy> | --all-available | --resume <run-dir>) [options]
     eval.py export <bundle-dir> --id <case-id> --kind <review|verify> --out <cases-dir> [--no-public-check]
-    eval.py scoreboard --results-dir <path> --out-md <path> --out-html <path>
+    eval.py scoreboard [--results-dir <path>] [--out-md <path>] [--out-html <path>]
+    eval.py publish <run-dir> [--results-dir <path>] [--out-md <path>] [--out-html <path>] [--no-public-check]
 
 Standard library only; runs on the host with python3.
 """
@@ -34,9 +35,14 @@ from runner import (  # noqa: E402
     ExportError,
     default_repo_root,
     export_case,
+    publish_run,
     run_eval_sweep,
 )
 from scoreboard import write_scoreboards  # noqa: E402
+
+DEFAULT_RESULTS_REL = os.path.join("docs", "measurements", "evals", "results")
+DEFAULT_OUT_MD_REL = os.path.join("docs", "measurements", "evals", "SCOREBOARD.md")
+DEFAULT_OUT_HTML_REL = os.path.join("docs", "measurements", "evals", "SCOREBOARD.html")
 
 
 def _default_run_id(harness_label: str) -> str:
@@ -143,9 +149,48 @@ def build_parser() -> argparse.ArgumentParser:
 
     # scoreboard
     p_sb = sub.add_parser("scoreboard", help="Generate SCOREBOARD.md and offline SCOREBOARD.html")
-    p_sb.add_argument("--results-dir", required=True, help="Directory holding */summary.json run outputs")
-    p_sb.add_argument("--out-md", required=True, help="Output path for SCOREBOARD.md")
-    p_sb.add_argument("--out-html", required=True, help="Output path for SCOREBOARD.html")
+    p_sb.add_argument(
+        "--results-dir",
+        default=None,
+        help="Directory holding */summary.json run outputs (default: docs/measurements/evals/results)",
+    )
+    p_sb.add_argument(
+        "--out-md",
+        default=None,
+        help="Output path for SCOREBOARD.md (default: docs/measurements/evals/SCOREBOARD.md)",
+    )
+    p_sb.add_argument(
+        "--out-html",
+        default=None,
+        help="Output path for SCOREBOARD.html (default: docs/measurements/evals/SCOREBOARD.html)",
+    )
+
+    # publish
+    p_pub = sub.add_parser(
+        "publish",
+        help="Copy compact summary.json into results-dir and regenerate SCOREBOARD.md and SCOREBOARD.html",
+    )
+    p_pub.add_argument("run_dir", help="Completed eval run directory containing summary.json")
+    p_pub.add_argument(
+        "--results-dir",
+        default=None,
+        help="Target results directory (default: docs/measurements/evals/results)",
+    )
+    p_pub.add_argument(
+        "--out-md",
+        default=None,
+        help="Output path for SCOREBOARD.md (default: docs/measurements/evals/SCOREBOARD.md)",
+    )
+    p_pub.add_argument(
+        "--out-html",
+        default=None,
+        help="Output path for SCOREBOARD.html (default: docs/measurements/evals/SCOREBOARD.html)",
+    )
+    p_pub.add_argument(
+        "--no-public-check",
+        action="store_true",
+        help="Skip public_text.py denylist check (allowed ONLY when every output path resolves outside ace-rs)",
+    )
 
     return parser
 
@@ -172,10 +217,24 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "scoreboard":
+            root = default_repo_root()
             result = write_scoreboards(
-                args.results_dir,
-                out_md=args.out_md,
-                out_html=args.out_html,
+                args.results_dir or os.path.join(root, DEFAULT_RESULTS_REL),
+                out_md=args.out_md or os.path.join(root, DEFAULT_OUT_MD_REL),
+                out_html=args.out_html or os.path.join(root, DEFAULT_OUT_HTML_REL),
+            )
+            print(json.dumps(result, indent=2))
+            return 0
+
+        if args.command == "publish":
+            root = default_repo_root()
+            result = publish_run(
+                args.run_dir,
+                results_dir=args.results_dir or os.path.join(root, DEFAULT_RESULTS_REL),
+                out_md=args.out_md or os.path.join(root, DEFAULT_OUT_MD_REL),
+                out_html=args.out_html or os.path.join(root, DEFAULT_OUT_HTML_REL),
+                no_public_check=args.no_public_check,
+                repo_root=root,
             )
             print(json.dumps(result, indent=2))
             return 0
@@ -264,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(summary, indent=2))
             return 0
-    except (AdapterError, EvalError, ExportError) as exc:
+    except (AdapterError, EvalError, ExportError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
