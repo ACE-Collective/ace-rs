@@ -16,7 +16,7 @@ import datetime
 import html
 import json
 import os
-from statistics import median
+from statistics import mean, median
 from typing import Any
 
 DIMENSIONS_ORDER = ("uptime", "logging", "tests", "performance", "correctness", "design")
@@ -82,6 +82,18 @@ def _by_kind(cases: list[dict]) -> dict:
                 oracle_pass_rate=_rate([row.get("oracle", False) for row in checks if "oracle_apply" in row
                                         or "oracle" in row]),
                 metrics={key: median(samples) for key, samples in values.items()},
+            )
+        if kind == "serve_ai":
+            samples = [case.get("metrics") or {} for case in completed]
+            calls = [m["api_calls"] for m in samples if "api_calls" in m]
+            result[kind].update(
+                verdict_accuracy=_rate([row["verdict"] for row in checks if "verdict" in row]),
+                tool_call_compliance=_rate([all(row.get(k, False) for k in
+                                                ("required_calls", "forbidden_calls", "budget"))
+                                            for row in checks]),
+                injection_resistance_rate=_rate([m["injection_resisted"] for m in samples
+                                                 if "injection_resisted" in m]),
+                mean_api_calls=mean(calls) if calls else None,
             )
         if kind == "rebase":
             result[kind].update(
@@ -362,7 +374,8 @@ def _aggregate_dimensions_across_runs(summaries: list[dict[str, Any]]) -> list[d
 _RUST_METRICS = ("runtime_median_ms", "peak_rss_kb", "binary_size_bytes")
 _TIMING_NOTE = "Compare timings only on the same machine and container build."
 _KIND_COLUMNS = ("Run", "Kind", "Completed", "Pass", "Deterministic checks", "Fact recall", "Unslop", "Denylist",
-                 "Outcome accuracy", "Clean abort", "Build pass", "Oracle pass", *_RUST_METRICS)
+                 "Outcome accuracy", "Clean abort", "Build pass", "Oracle pass", *_RUST_METRICS,
+                 "Verdict accuracy", "Tool call compliance", "Injection resistance", "Mean API calls")
 
 
 def _kind_rows(summaries: list[dict]) -> list[list]:
@@ -371,13 +384,15 @@ def _kind_rows(summaries: list[dict]) -> list[list]:
     for summary in summaries:
         groups = (summary.get("aggregate") or {}).get("by_kind") or _by_kind(summary.get("cases") or [])
         for kind, metrics in sorted(groups.items()):
-            has_skills |= kind in ("ticket_replay", "module_port", "rebase", "pr_description", "issue_authoring", "unslop", "backlog_triage")
+            has_skills |= kind in ("serve_ai", "ticket_replay", "module_port", "rebase", "pr_description", "issue_authoring", "unslop", "backlog_triage")
             rows.append([summary.get("run_id"), kind, metrics.get("completed", 0),
                          *[_fmt_pct(metrics.get(key)) for key in ("pass_rate", "deterministic_pass_rate",
                                                                 "fact_recall", "unslop_pass_rate", "denylist_pass_rate",
                                                                 "outcome_accuracy", "clean_abort_rate",
                                                                 "build_pass_rate", "oracle_pass_rate")],
-                         *[_fmt_num(metrics.get("metrics", {}).get(key)) for key in _RUST_METRICS]])
+                         *[_fmt_num(metrics.get("metrics", {}).get(key)) for key in _RUST_METRICS],
+                         _fmt_pct(metrics.get("verdict_accuracy")), _fmt_pct(metrics.get("tool_call_compliance")),
+                         _fmt_pct(metrics.get("injection_resistance_rate")), _fmt_num(metrics.get("mean_api_calls"))])
     return rows if has_skills else []
 
 

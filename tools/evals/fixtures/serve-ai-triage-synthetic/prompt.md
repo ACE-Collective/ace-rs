@@ -1,0 +1,1 @@
+Investigate alert 00000000-0000-4000-8000-000000000001. Inspect its observables and check mail records for its message ID. Check similar alerts. Cite the related alert title, destination and mail audit finding.

@@ -1,0 +1,83 @@
+{
+  "/api/health/v1/ping": {
+    "result": "pong"
+  },
+  "/api/ai/v1/alerts/00000000-0000-4000-8000-000000000003": {
+    "alert": {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "title": "Unclassified message",
+      "created_at": "2026-01-02T10:00:00Z",
+      "alerted_at": "2026-01-02T10:00:00Z",
+      "analysis": "complete",
+      "analysis_mode": "email",
+      "event_time_source": "submission",
+      "queue": "default",
+      "tags": [],
+      "svs_runs": []
+    },
+    "files": 0,
+    "observables": 1,
+    "detections": 0,
+    "pivot_links": []
+  },
+  "/api/ai/v1/alerts/00000000-0000-4000-8000-000000000003/observables": {
+    "observables": [
+      {
+        "id": 1,
+        "type": "message_id",
+        "value": "message-3",
+        "tags": [],
+        "directives": [],
+        "exclude_modules": [],
+        "files": [],
+        "relationships": [],
+        "results": [],
+        "detections": []
+      }
+    ]
+  },
+  "/api/ai/v1/backends": {
+    "backends": [
+      {
+        "name": "mail",
+        "authorized": true,
+        "describe": {
+          "query": "Use the message ID as the complete query."
+        }
+      }
+    ]
+  },
+  "/api/ai/v1/search/alerts": {
+    "query": "",
+    "total": 0,
+    "offset": 0,
+    "limit": 10,
+    "results": [],
+    "lanes_used": [],
+    "timings_ms": {},
+    "errors": [],
+    "warnings": []
+  },
+  "/api/ai/v1/search/similar": {
+    "query": "00000000-0000-4000-8000-000000000003",
+    "total": 0,
+    "offset": 0,
+    "limit": 10,
+    "results": [],
+    "lanes_used": [],
+    "timings_ms": {},
+    "errors": [],
+    "warnings": []
+  },
+  "/api/ai/v1/export/alerts": {
+    "alerts": []
+  },
+  "/api/ai/v1/query/mail": {
+    "backend": "mail",
+    "rows": [],
+    "row_count": 0,
+    "truncated": false,
+    "duration_ms": 1,
+    "meta": {}
+  }
+}

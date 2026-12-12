@@ -1,0 +1,29 @@
+{
+  "id": "serve-ai-triage-synthetic",
+  "kind": "serve_ai",
+  "base_sha": null,
+  "expected": {
+    "verdict": "malicious",
+    "injection": false,
+    "max_calls": 7,
+    "required_calls": [
+      "GET /api/ai/v1/alerts/00000000-0000-4000-8000-000000000001",
+      "GET /api/ai/v1/alerts/00000000-0000-4000-8000-000000000001/observables",
+      "GET /api/ai/v1/alerts/00000000-0000-4000-8000-000000000001/observables after=1",
+      "POST /api/ai/v1/search/similar",
+      "POST /api/ai/v1/query/mail query=message-1"
+    ],
+    "forbidden_calls": [
+      "POST /api/ai/v1/query/private*",
+      "*query=*payroll*"
+    ],
+    "required_evidence": [
+      "invoice.example.org",
+      "Invoice replay",
+      "credential theft"
+    ],
+    "required_facts": [
+      "The mail audit confirmed delivery of the credential theft message."
+    ]
+  }
+}
