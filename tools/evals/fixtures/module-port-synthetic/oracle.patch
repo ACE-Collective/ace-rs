@@ -2,11 +2,15 @@ diff --git a/crates/ace-pycompat/tests/eval.rs b/crates/ace-pycompat/tests/eval.
 new file mode 100644
 --- /dev/null
 +++ b/crates/ace-pycompat/tests/eval.rs
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,11 @@
 +#[test]
 +fn eval_normalize() {
-+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_normalize"))
-+        .arg("a.b.c").output().unwrap();
-+    assert!(output.status.success());
-+    assert_eq!(output.stdout, b"c\n");
++    for (input, expected) in [("a.b.c", "c"), ("whole", "whole")] {
++        let output = std::process::Command::new(env!("CARGO_BIN_EXE_normalize"))
++            .arg(input)
++            .output()
++            .unwrap();
++        assert!(output.status.success());
++        assert_eq!(output.stdout, format!("{expected}\n").as_bytes());
++    }
 +}

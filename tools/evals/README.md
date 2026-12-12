@@ -87,7 +87,10 @@ check. Set `differences_budget` to allow added difference rows. The default is z
 For hidden tests, set `oracle_test_patch` to a patch file beside `case.json`. It should add a
 standalone test absent from the base commit. The grader applies the patch after editing ends
 and runs nextest again, optionally with a nextest expression in `oracle_test_filter`.
-A patch conflict and a failing test have separate checks.
+The pinned commit must enable nextest's default JUnit report at
+`target/nextest/default/junit.xml`. The grader compares the reports and requires at least
+one new test to run and pass. A patch that conflicts with the model's edits fails the grade.
+A patch that fails against the original commit produces a runner error, so resume retries it.
 
 A passing case with a `benchmark` builds the named `package` and binary `target` in release
 mode and passes `args` to it. One warmup precedes `runs` measured iterations (default 5).

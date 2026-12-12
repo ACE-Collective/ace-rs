@@ -42,6 +42,69 @@ class Isolation(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "dev"):
                 dev.preflight()
 
+    def fake_docker(self):
+        import os
+        executable = self.root / "docker"
+        executable.write_text("""#!/bin/bash
+set -eu
+case "$1" in
+    compose) echo dev ;;
+    inspect) echo '{"State":{"Running":true},"Mounts":[],"Image":"image"}' ;;
+    run) echo "$5" > "$LOG/name"; exit "${LAUNCH_STATUS:-0}" ;;
+    rm) echo "$3" > "$LOG/removed" ;;
+    exec)
+        if [ "$2" = -i ]; then
+            if [ -n "${WAIT_SLOT:-}" ]; then
+                touch "$LOG/waiting"
+            else
+                echo ready
+            fi
+            read -t 15 || [ "$?" = 1 ]
+            touch "$LOG/released"
+        else
+            touch "$LOG/running"
+            exec tail -f /dev/null
+        fi ;;
+    *) exit 2 ;;
+esac
+""")
+        executable.chmod(0o700)
+        return patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", LOG=str(self.root))
+
+    def test_timeout_cleanup(self):
+        with self.fake_docker(), self.assertRaises(subprocess.TimeoutExpired):
+            with dev.sandbox(self.root, self.rel) as trial:
+                trial.execute(["benchmark"], timeout=0.1)
+        self.assertTrue((self.root / "removed").exists())
+        self.assertEqual((self.root / "name").read_text(), (self.root / "removed").read_text())
+        self.assertTrue((self.root / "released").exists())
+
+    def test_active_abort(self):
+        import os
+        from unittest.mock import Mock, PropertyMock
+        registry = Mock()
+        for stage in ("waiting", "running"):
+            with self.subTest(stage=stage), self.fake_docker(), patch.dict(
+                os.environ, WAIT_SLOT="1" if stage == "waiting" else ""
+            ):
+                type(registry).aborted = PropertyMock(side_effect=(self.root / stage).exists)
+                with self.assertRaises(InterruptedError):
+                    with dev.sandbox(self.root, self.rel, registry) as trial:
+                        trial.execute(["benchmark"], timeout=10)
+                self.assertTrue((self.root / "released").exists())
+                (self.root / "released").unlink()
+                self.assertEqual(stage == "running", (self.root / "name").exists())
+                if stage == "running":
+                    self.assertEqual((self.root / "name").read_text(), (self.root / "removed").read_text())
+
+    def test_launch_failure_cleanup(self):
+        import os
+        with self.fake_docker(), patch.dict(os.environ, LAUNCH_STATUS="1"):
+            with self.assertRaisesRegex(ValueError, "Docker run failed"):
+                with dev.sandbox(self.root, self.rel):
+                    self.fail("Container did not start")
+        self.assertTrue((self.root / "released").exists())
+
     def test_mounts(self):
         config = {"Image": "sha256:test", "Mounts": [
             {"Destination": "/workspace", "Source": "host"},
@@ -131,10 +194,24 @@ class Isolation(unittest.TestCase):
         self.assertFalse(grade()["checks"]["build"])
         trial.run.side_effect = None
         config["oracle_test_patch"] = "test.patch"
-        (self.root / "test.patch").write_text("bad patch")
-        self.assertFalse(grade()["checks"]["oracle_apply"])
+        old = '<testcase classname="demo" name="existing"/>'
+        new = '<testcase classname="demo" name="hidden"/>'
+        def report(uid, cases):
+            return f'<testsuites uuid="{uid}"><testsuite>{cases}</testsuite></testsuites>'
         (self.root / "test.patch").write_text(
             "diff --git a/test.rs b/test.rs\nnew file mode 100644\n--- /dev/null\n+++ b/test.rs\n@@ -0,0 +1 @@\n+fn t() {}\n")
+        for uid, after, passed in [
+            ("after", old, False),
+            ("after", old + new, True),
+            ("before", new, False),
+            ("after", new.replace("/>", "><skipped/></testcase>"), False),
+        ]:
+            with self.subTest(uid=uid, after=after):
+                trial.execute.side_effect = [report("before", old), report(uid, after)]
+                self.assertEqual(passed, grade()["checks"]["oracle"])
+                (self.tree / "test.rs").unlink()
+        trial.execute.side_effect = None
+        trial.execute.return_value = report("before", old)
         config["oracle_test_filter"] = "test(t)"
         trial.run.side_effect = lambda args: self.fail_clippy(args, "test(t)")
         self.assertFalse(grade()["checks"]["oracle"])
@@ -203,8 +280,24 @@ sleep() { exit 0; }
                      ["write", "tools/evals/grader.py", "bad"]):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 runner._action(args, self.root, self.tree, helper)
-        self.assertEqual("OK", runner._action(["write", "lib.rs", "fn x() {}"], self.root, self.tree, helper))
+        self.assertEqual("OK", runner._action(["write", "lib.rs", "fn x() {}"], self.root, self.tree, helper, ["lib.rs"]))
         self.assertEqual("fn x() {}", runner._action(["read", "lib.rs"], self.root, self.tree, helper))
+
+    def test_edit_limits(self):
+        import runner
+        helper = ["python3", "tools/evals/trial_dev_exec.py", self.rel, "--"]
+        for path, allowed in [("Cargo.toml", ["src/lib.rs"]), ("tools/evals/a", ["tools/"]),
+                              (".agents/a", [".agents/b"])]:
+            file = self.tree / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("original")
+            for args in (["write", path, "new"], ["delete", path]):
+                with self.subTest(args=args):
+                    with self.assertRaises(ValueError):
+                        runner._action(args, self.root, self.tree, helper, allowed)
+                    self.assertEqual("original", file.read_text())
+            runner._action(["delete", path], self.root, self.tree, helper, [path])
+            self.assertFalse(file.exists())
 
     def test_agy_extensions(self):
         import adapters

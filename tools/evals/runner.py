@@ -39,6 +39,7 @@ from adapters import (
 )
 import trial_dev_exec
 from grader import (
+    permitted, rust_paths,
     grade_module_port_case, grade_ticket_replay_case,
     expected_facts, grade_review_case, grade_skill_case, grade_verify_case, select_judge_harness,
 )
@@ -625,13 +626,13 @@ def _validate_rust(case, cid, directory):
         raise EvalError(f"Invalid benchmark for {cid}")
 
 
-def _action(args, root, tree, helper, allowed=()):
+def _action(args, root, tree, helper, allowed=(), registry=None):
     if len(args) == 2 and args[0] == "git" and args[1] in ("status", "diff", "log", "show"):
         extra = ["-5"] if args[1] == "log" else []
         return _git(str(tree), args[1], *extra).stdout[:12000]
     if args[:4] == helper:
         trial_dev_exec.command(args[4:])
-        with trial_dev_exec.sandbox(root, helper[2]) as trial:
+        with trial_dev_exec.sandbox(root, helper[2], registry) as trial:
             return trial.run(args[4:])[-12000:] or "Passed"
     if len(args) not in (2, 3) or args[0] not in ("list", "read", "write", "delete"):
         raise ValueError("Unsupported action")
@@ -645,12 +646,8 @@ def _action(args, root, tree, helper, allowed=()):
         with path.open() as source:
             return source.read(24000)
     relative = path.relative_to(tree).as_posix()
-    for protected in ("tools/evals/", ".agents/"):
-        if relative.lower().startswith(protected) and not any(
-            prefix.startswith(protected) and (relative == prefix or prefix.endswith("/") and relative.startswith(prefix))
-            for prefix in allowed
-        ):
-            raise ValueError(f"Protected path {relative}")
+    if not permitted(relative, allowed):
+        raise ValueError(f"Edits outside allowed paths are forbidden: {relative}")
     if args[0] == "delete":
         path.unlink()
     elif len(args) == 3:
@@ -1468,7 +1465,7 @@ def _execute_trial(
             with tempfile.TemporaryDirectory() as empty:
                 if isinstance(subject_adapter, AgyAdapter):
                     subject_adapter.check_extensions(empty)
-                allowed = case.get("allowed_paths", case.get("expected", {}).get("allowed_paths", []))
+                allowed = rust_paths(case)
                 for turn in range(24):
                     if is_stopped():
                         raise EvalError("Trial interrupted")
@@ -1488,8 +1485,11 @@ def _execute_trial(
                     if not actions:
                         break
                     for args in actions:
+                        trial_dev_exec.check_abort(process_registry)
                         try:
-                            answer = _action(args, root, tree, helper, allowed)
+                            answer = _action(args, root, tree, helper, allowed, process_registry)
+                        except InterruptedError:
+                            raise
                         except (OSError, ValueError) as exc:
                             answer = str(exc)
                         prompt += "\nActions completed: " + json.dumps([args, answer])
@@ -1498,7 +1498,8 @@ def _execute_trial(
                 else:
                     raise EvalError("Too many action requests")
             grade_fn = grade_module_port_case if kind == "module_port" else grade_ticket_replay_case
-            with trial_dev_exec.sandbox(root, rel) as trial:
+            trial_dev_exec.check_abort(process_registry)
+            with trial_dev_exec.sandbox(root, rel, process_registry) as trial:
                 grade = grade_fn(case, res.data, tree, trial)
             return make_outcome(status="ok" if grade["passed"] else "failed_grade",
                                 passed=grade["passed"], grade=grade, actual_door=res.data["door"],
@@ -1790,7 +1791,8 @@ def _execute_trial(
     except subprocess.CalledProcessError as exc:
         # Git can print private paths, arguments and file contents. Keep only known diagnostics.
         output = (exc.stderr or b"").strip() or exc.stdout or b""
-        reasons = ("nothing to commit", "nothing added to commit", "not a git repository",
+        reasons = ("no valid patches", "corrupt patch", "patch does not apply",
+                   "nothing to commit", "nothing added to commit", "not a git repository",
                    "permission denied", "no such file or directory", "no space left on device",
                    "bad object", "invalid object name", "unable to create", "cannot lock ref")
         message = output[:4096].decode(errors="replace").lower()

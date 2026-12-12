@@ -89,7 +89,24 @@ def launch(config, name, tree):
 OUTPUT_LIMIT = 16 * 1024 * 1024
 
 
-def bounded(args, timeout):
+def check_abort(registry):
+    if registry is not None and registry.aborted:
+        raise InterruptedError("Trial interrupted")
+
+
+def _ready(streams, deadline, registry):
+    while True:
+        check_abort(registry)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return []
+        ready, _, _ = select.select(list(streams), [], [], min(remaining, 0.25))
+        if ready:
+            return ready
+
+
+def bounded(args, timeout, registry=None):
+    check_abort(registry)
     # Read both pipes incrementally. A noisy test can otherwise exhaust host memory.
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     deadline = time.monotonic() + timeout
@@ -97,7 +114,7 @@ def bounded(args, timeout):
     streams = {proc.stdout: stdout, proc.stderr: stderr}
     try:
         while streams:
-            ready, _, _ = select.select(list(streams), [], [], max(0, deadline - time.monotonic()))
+            ready = _ready(streams, deadline, registry)
             if not ready or time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(args[:3], timeout)
             for pipe in ready:
@@ -108,7 +125,16 @@ def bounded(args, timeout):
                     streams[pipe].extend(data)
                     if len(stdout) + len(stderr) > OUTPUT_LIMIT:
                         raise ValueError("Trial output exceeded the byte limit")
-        code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+        while proc.poll() is None:
+            check_abort(registry)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(args[:3], timeout)
+            try:
+                proc.wait(timeout=min(remaining, 0.25))
+            except subprocess.TimeoutExpired:
+                continue
+        code = proc.returncode
         if code:
             detail = (stdout[-4096:] + stderr[-4096:]).decode(errors="replace")
             raise ValueError(f"Command exited {code}: {detail}")
@@ -122,18 +148,20 @@ def bounded(args, timeout):
 
 
 class Trial:
-    def __init__(self, name):
+    def __init__(self, name, registry=None):
+        self.registry = registry
         self.name = name
 
     def run(self, args):
         return self.execute(command(args))
 
     def execute(self, args, timeout=600):
-        return bounded(["docker", "exec", self.name, *args], timeout)
+        return bounded(["docker", "exec", self.name, *args], timeout, self.registry)
 
 
 @contextmanager
-def sandbox(root, rel):
+def sandbox(root, rel, registry=None):
+    check_abort(registry)
     tree = scope(root, rel)
     # nextest writes its store under the workspace even when Cargo uses another target.
     if (tree / "target").is_symlink():
@@ -141,13 +169,15 @@ def sandbox(root, rel):
     (tree / "target").mkdir(exist_ok=True)
     service, config = preflight()
     name = "ace-rs-eval-" + uuid.uuid4().hex
+    check_abort(registry)
     holder = subprocess.Popen(reserve(service), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
-        if not select.select([holder.stdout], [], [], 1810)[0] or holder.stdout.readline() != b"ready\n":
+        if not _ready([holder.stdout], time.monotonic() + 1810, registry) or holder.stdout.readline() != b"ready\n":
             raise ValueError("Could not reserve a dev build slot")
         try:
+            check_abort(registry)
             docker(*launch(config, name, tree))
-            yield Trial(name)
+            yield Trial(name, registry)
         finally:
             try:
                 docker("rm", "-f", name)

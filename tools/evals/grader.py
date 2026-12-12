@@ -18,6 +18,7 @@ from statistics import median
 from pathlib import Path
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 import threading
 import tempfile
 from typing import Any, Callable
@@ -753,23 +754,44 @@ def grade_module_port_case(case, output, tree, trial):
     return _grade_rust(case, output, tree, trial, [case["crate_name"]], port=True)
 
 
+def rust_paths(case):
+    crates = [case["crate_name"]] if case["kind"] == "module_port" else case["target_crates"]
+    defaults = [f"crates/{crate}/" for crate in crates]
+    return case.get("allowed_paths", case.get("expected", {}).get("allowed_paths", defaults))
+
+
+def permitted(path, allowed):
+    for prefix in allowed:
+        if any(path.lower().startswith(protected) and not prefix.startswith(protected)
+               for protected in ("tools/evals/", ".agents/")):
+            continue
+        if path == prefix or (prefix.endswith("/") and path.startswith(prefix)):
+            return True
+    return False
+
+
+def _nextest_report(trial):
+    xml = trial.execute(["cat", "/trial/target/nextest/default/junit.xml"])
+    try:
+        report = ET.fromstring(xml)
+    except ET.ParseError as exc:
+        raise ValueError("Invalid nextest JUnit report") from exc
+    return report.get("uuid"), {
+        (test.get("classname"), test.get("name")): all(
+            test.find(tag) is None for tag in ("failure", "error", "skipped")
+        )
+        for test in report.findall("./testsuite/testcase")
+    }
+
+
 def _grade_rust(case, output, tree, trial, crates, port):
     changed = set(_git_output(tree, "diff", "--name-only", "--no-renames", "-z", "HEAD").split("\0"))
     changed.update(_git_output(tree, "ls-files", "--others", "-z").split("\0"))
     changed.discard("")
     expected = case.get("expected", {})
-    allowed = case.get("allowed_paths", expected.get("allowed_paths", [f"crates/{c}/" for c in crates]))
-
-    def permitted(path):
-        for prefix in allowed:
-            if path.startswith("tools/evals/") and not prefix.startswith("tools/evals/"):
-                continue
-            if path == prefix or (prefix.endswith("/") and path.startswith(prefix)):
-                return True
-        return False
-
+    allowed = rust_paths(case)
     checks = {
-        "paths": bool(changed) and all(map(permitted, changed)),
+        "paths": bool(changed) and all(permitted(path, allowed) for path in changed),
         "changed_files": sorted(changed) == sorted(output["changed_files"]),
         "door": output["door"] == expected.get("door", output["door"]),
     }
@@ -799,9 +821,18 @@ def _grade_rust(case, output, tree, trial, crates, port):
         checks["build"] = True
         if patch := case.get("oracle_test_patch"):
             checks["oracle_apply"] = False
+            before, existing = _nextest_report(trial)
+            patch_path = str(Path(case["_dir"]) / patch)
+            # Actions only edit the worktree. The index still holds the unedited fixture base.
+            _git_output(tree, "apply", "--cached", "--check", "--", patch_path)
             try:
-                _git_output(tree, "apply", "--", str(Path(case["_dir"]) / patch))
-            except subprocess.CalledProcessError:
+                _git_output(tree, "apply", "--", patch_path)
+            except subprocess.CalledProcessError as exc:
+                if not any(reason in exc.stderr for reason in (
+                    b"patch does not apply", b"already exists in working directory",
+                    b"No such file or directory", b"does not match index",
+                )):
+                    raise
                 grade.update(passed=False, diagnostic="Could not apply oracle patch")
                 return grade
             checks["oracle_apply"] = True
@@ -809,6 +840,10 @@ def _grade_rust(case, output, tree, trial, crates, port):
             selector = case.get("oracle_test_filter")
             cmd = [*tests, *(["-E", selector] if selector else [])]
             trial.run(cmd)
+            after, results = _nextest_report(trial)
+            added = results.keys() - existing.keys()
+            if not after or after == before or not added or not all(results[name] for name in added):
+                raise ValueError("Expected a fresh nextest report with new passing oracle tests")
             checks["oracle"] = True
         if all(checks.values()) and (config := case.get("benchmark")):
             checks["benchmark"] = False
