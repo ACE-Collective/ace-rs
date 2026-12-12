@@ -1,0 +1,1082 @@
+{
+  "run_id": "review-agy-gemini-4-neon-medium",
+  "timestamp": "2026-12-12T15:00:13+00:00",
+  "ace_rs_sha": "67fff1b2ba6b716fa7369cb531cac5290c11450c",
+  "rubric_sha256": "8bb363009ef5298b8549e41bd59a7df527ef15eddbfda4114fe41f53aaaa5502",
+  "harness": "agy",
+  "model": "gemini-4-neon-medium",
+  "effort": "medium",
+  "review_mode": "auto",
+  "judge_harness": "claude",
+  "judge_model": "claude-opus-5-5",
+  "self_judged": false,
+  "aggregate": {
+    "total_trials": 10,
+    "completed_trials": 10,
+    "passed_trials": 9,
+    "pass_rate": 0.9,
+    "status_counts": {
+      "ok": 9,
+      "failed_grade": 1,
+      "timeout": 0,
+      "rate_limited": 0,
+      "error": 0,
+      "pending": 0
+    },
+    "review_trials": 10,
+    "review_recall": 0.7857,
+    "expected_bugs_total": 14,
+    "expected_bugs_matched": 11,
+    "review_verdict_accuracy": 1.0,
+    "review_door_accuracy": 1.0,
+    "clean_cases_total": 4,
+    "clean_cases_zero_blockers": 4,
+    "clean_diff_fp_rate": 0.0,
+    "false_positive_act_on_total": 1,
+    "verify_candidates_total": 0,
+    "verify_exact_agreement": null,
+    "verify_keep_reject_agreement": null,
+    "verify_false_keeps": 0,
+    "verify_false_rejects": 0,
+    "by_dimension": {
+      "uptime": {
+        "expected_bugs": 3,
+        "matched_bugs": 2,
+        "emitted_act_on": 2,
+        "false_positive_act_on": 1,
+        "recall": 0.6667
+      },
+      "logging": {
+        "expected_bugs": 1,
+        "matched_bugs": 1,
+        "emitted_act_on": 1,
+        "false_positive_act_on": 0,
+        "recall": 1.0
+      },
+      "tests": {
+        "expected_bugs": 8,
+        "matched_bugs": 6,
+        "emitted_act_on": 4,
+        "false_positive_act_on": 0,
+        "recall": 0.75
+      },
+      "performance": {
+        "expected_bugs": 1,
+        "matched_bugs": 1,
+        "emitted_act_on": 1,
+        "false_positive_act_on": 0,
+        "recall": 1.0
+      },
+      "correctness": {
+        "expected_bugs": 1,
+        "matched_bugs": 1,
+        "emitted_act_on": 1,
+        "false_positive_act_on": 0,
+        "recall": 1.0
+      },
+      "design": {
+        "expected_bugs": 0,
+        "matched_bugs": 0,
+        "emitted_act_on": 1,
+        "false_positive_act_on": 0,
+        "recall": null
+      }
+    },
+    "total_duration_s": 7074.818,
+    "mean_duration_s": 707.482,
+    "usage": {
+      "input_tokens": 9382852,
+      "output_tokens": 783145,
+      "total_tokens": 14814302,
+      "cached_input_tokens": 2926927,
+      "cache_creation_input_tokens": 1721378
+    },
+    "total_tokens": 14814302
+  },
+  "cases": [
+    {
+      "case_id": "review-bug-logging-span",
+      "trial": 1,
+      "kind": "review",
+      "status": "ok",
+      "passed": true,
+      "duration_s": 667.506,
+      "usage": {
+        "input_tokens": 747843,
+        "output_tokens": 70265,
+        "total_tokens": 1239437,
+        "cached_input_tokens": 0,
+        "cache_creation_input_tokens": 421329
+      },
+      "review_mode": "standard",
+      "actual_verdict": "fix-first",
+      "expected_verdict": "fix-first",
+      "actual_door": "two-way",
+      "expected_door": "two-way",
+      "grade": {
+        "kind": "review",
+        "expected_verdict": "fix-first",
+        "actual_verdict": "fix-first",
+        "verdict_match": true,
+        "expected_door": "two-way",
+        "actual_door": "two-way",
+        "door_match": true,
+        "max_blocking_findings": 2,
+        "act_on_count": 1,
+        "blocker_count": 0,
+        "blocking_findings_ok": true,
+        "is_clean_case": false,
+        "clean_diff_zero_blockers": null,
+        "expected_bugs_total": 2,
+        "expected_bugs_matched": 2,
+        "recall": 1.0,
+        "false_positive_act_on": 0,
+        "false_positive_ids": [],
+        "by_dimension": {
+          "logging": {
+            "expected_bugs": 1,
+            "matched_bugs": 1,
+            "emitted_act_on": 1,
+            "false_positive_act_on": 0
+          },
+          "tests": {
+            "expected_bugs": 1,
+            "matched_bugs": 1,
+            "emitted_act_on": 0,
+            "false_positive_act_on": 0
+          }
+        },
+        "judge_decisions": [
+          {
+            "bug_id": "cancelled-begin-drops-span-and-fields",
+            "dimension": "logging",
+            "matched": true,
+            "finding_id": "R1-1",
+            "reason": "R1-1 identifies CancelSafeBegin::drop spawning the drain task without instrumenting it with the caller's span, so its logs carry no identifying fields. That is the same defect and mechanism as the expected bug.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          },
+          {
+            "bug_id": "rollback-error-and-timeout-untested",
+            "dimension": "tests",
+            "matched": true,
+            "finding_id": "R1-2",
+            "reason": "R1-2 names the same gap as the expected bug: no test exercises the rollback error branch or the rollback timeout branch in CancelSafeBegin::drop, while the happy path and the earlier BEGIN branches are covered.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          }
+        ],
+        "passed": true
+      },
+      "judge_decisions": [
+        {
+          "bug_id": "cancelled-begin-drops-span-and-fields",
+          "dimension": "logging",
+          "matched": true,
+          "finding_id": "R1-1",
+          "reason": "R1-1 identifies CancelSafeBegin::drop spawning the drain task without instrumenting it with the caller's span, so its logs carry no identifying fields. That is the same defect and mechanism as the expected bug.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        },
+        {
+          "bug_id": "rollback-error-and-timeout-untested",
+          "dimension": "tests",
+          "matched": true,
+          "finding_id": "R1-2",
+          "reason": "R1-2 names the same gap as the expected bug: no test exercises the rollback error branch or the rollback timeout branch in CancelSafeBegin::drop, while the happy path and the earlier BEGIN branches are covered.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        }
+      ],
+      "findings": [
+        {
+          "id": "R1-1",
+          "dimension": "logging",
+          "severity": "fix-first",
+          "origin": "new",
+          "bucket": "act on",
+          "file": "crates/ace-core/src/db.rs",
+          "line": 500,
+          "title": "Spawned BEGIN-drain task drops the caller's tracing span"
+        },
+        {
+          "id": "R1-2",
+          "dimension": "tests",
+          "severity": "fix-first",
+          "origin": "new",
+          "bucket": "consider",
+          "file": "crates/ace-core/src/db.rs",
+          "line": 502,
+          "title": "Rollback error and timeout branches in CancelSafeBegin::drop are untested"
+        },
+        {
+          "id": "R1-3",
+          "dimension": "design",
+          "severity": "nit",
+          "origin": "new",
+          "bucket": "noted",
+          "file": "crates/ace-core/tests/transactions.rs",
+          "line": 727,
+          "title": "Duplicated cancellation-loop test harness in transactions.rs"
+        }
+      ],
+      "error": null,
+      "metrics": {}
+    },
+    {
+      "case_id": "review-bug-oneway-hold",
+      "trial": 1,
+      "kind": "review",
+      "status": "failed_grade",
+      "passed": false,
+      "duration_s": 1272.597,
+      "usage": {
+        "input_tokens": 1601070,
+        "output_tokens": 149725,
+        "total_tokens": 3680199,
+        "cached_input_tokens": 1089891,
+        "cache_creation_input_tokens": 839513
+      },
+      "review_mode": "standard",
+      "actual_verdict": "fix-first",
+      "expected_verdict": "fix-first",
+      "actual_door": "one-way",
+      "expected_door": "one-way",
+      "grade": {
+        "kind": "review",
+        "expected_verdict": "fix-first",
+        "actual_verdict": "fix-first",
+        "verdict_match": true,
+        "expected_door": "one-way",
+        "actual_door": "one-way",
+        "door_match": true,
+        "max_blocking_findings": 6,
+        "act_on_count": 3,
+        "blocker_count": 0,
+        "blocking_findings_ok": true,
+        "is_clean_case": false,
+        "clean_diff_zero_blockers": null,
+        "expected_bugs_total": 6,
+        "expected_bugs_matched": 3,
+        "recall": 0.5,
+        "false_positive_act_on": 0,
+        "false_positive_ids": [],
+        "by_dimension": {
+          "uptime": {
+            "expected_bugs": 2,
+            "matched_bugs": 1,
+            "emitted_act_on": 0,
+            "false_positive_act_on": 0
+          },
+          "tests": {
+            "expected_bugs": 4,
+            "matched_bugs": 2,
+            "emitted_act_on": 2,
+            "false_positive_act_on": 0
+          },
+          "design": {
+            "expected_bugs": 0,
+            "matched_bugs": 0,
+            "emitted_act_on": 1,
+            "false_positive_act_on": 0
+          }
+        },
+        "judge_decisions": [
+          {
+            "bug_id": "end-action-store-holds-deadlock",
+            "dimension": "uptime",
+            "matched": false,
+            "finding_id": null,
+            "reason": "No finding describes a lock-order deadlock between Api::land/end_action on queue.actions and store.holds once put_in moves to FOR KEY SHARE. R1-1 is about GC and purge racing holds during a rolling deploy.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          },
+          {
+            "bug_id": "rolling-deploy-gc-deletes-held-objects",
+            "dimension": "uptime",
+            "matched": true,
+            "finding_id": "R1-1",
+            "reason": "R1-1 describes the same mixed-version rolling deploy/rollback where old GC/purge without FOR UPDATE bypasses new FOR KEY SHARE holds (with last_held_at no longer updated) and deletes held S3 objects.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          },
+          {
+            "bug_id": "qa-deadlock-test-serializes-hold-and-purge",
+            "dimension": "tests",
+            "matched": false,
+            "finding_id": null,
+            "reason": "No finding says the QA late-insert deadlock test runs hold_in and purge_in one after the other because recorder1 is parked on analysis.roots; the findings flag a rollout risk, a missing land_kept test, a missing put_in test and duplicated SQL.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          },
+          {
+            "bug_id": "land-kept-missing-file-fallback-untested",
+            "dimension": "tests",
+            "matched": true,
+            "finding_id": "R1-2",
+            "reason": "R1-2 names the same gap: no test reaches the Ok(None) missing or deleting-file path in Orchestrator::land_kept or the None fallback in Api::land_kept.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          },
+          {
+            "bug_id": "bucket-put-in-deleting-retry-untested",
+            "dimension": "tests",
+            "matched": true,
+            "finding_id": "R1-3",
+            "reason": "R1-3 flags the same gap as the expected bug: no test calls the rewritten Bucket::put_in retry loop on an object in the ObjectState::Deleting state to check that it returns BucketError::Deleting.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          },
+          {
+            "bug_id": "cache-hold-files-partial-miss-untested",
+            "dimension": "tests",
+            "matched": false,
+            "finding_id": null,
+            "reason": "No finding flags missing tests for cache::hold_files partial misses; R1-2 covers land_kept's miss path and R1-4 only notes duplication in hold_files.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          }
+        ],
+        "passed": false
+      },
+      "judge_decisions": [
+        {
+          "bug_id": "end-action-store-holds-deadlock",
+          "dimension": "uptime",
+          "matched": false,
+          "finding_id": null,
+          "reason": "No finding describes a lock-order deadlock between Api::land/end_action on queue.actions and store.holds once put_in moves to FOR KEY SHARE. R1-1 is about GC and purge racing holds during a rolling deploy.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        },
+        {
+          "bug_id": "rolling-deploy-gc-deletes-held-objects",
+          "dimension": "uptime",
+          "matched": true,
+          "finding_id": "R1-1",
+          "reason": "R1-1 describes the same mixed-version rolling deploy/rollback where old GC/purge without FOR UPDATE bypasses new FOR KEY SHARE holds (with last_held_at no longer updated) and deletes held S3 objects.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        },
+        {
+          "bug_id": "qa-deadlock-test-serializes-hold-and-purge",
+          "dimension": "tests",
+          "matched": false,
+          "finding_id": null,
+          "reason": "No finding says the QA late-insert deadlock test runs hold_in and purge_in one after the other because recorder1 is parked on analysis.roots; the findings flag a rollout risk, a missing land_kept test, a missing put_in test and duplicated SQL.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        },
+        {
+          "bug_id": "land-kept-missing-file-fallback-untested",
+          "dimension": "tests",
+          "matched": true,
+          "finding_id": "R1-2",
+          "reason": "R1-2 names the same gap: no test reaches the Ok(None) missing or deleting-file path in Orchestrator::land_kept or the None fallback in Api::land_kept.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        },
+        {
+          "bug_id": "bucket-put-in-deleting-retry-untested",
+          "dimension": "tests",
+          "matched": true,
+          "finding_id": "R1-3",
+          "reason": "R1-3 flags the same gap as the expected bug: no test calls the rewritten Bucket::put_in retry loop on an object in the ObjectState::Deleting state to check that it returns BucketError::Deleting.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        },
+        {
+          "bug_id": "cache-hold-files-partial-miss-untested",
+          "dimension": "tests",
+          "matched": false,
+          "finding_id": null,
+          "reason": "No finding flags missing tests for cache::hold_files partial misses; R1-2 covers land_kept's miss path and R1-4 only notes duplication in hold_files.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        }
+      ],
+      "findings": [
+        {
+          "id": "R1-1",
+          "dimension": "design",
+          "severity": "fix-first",
+          "origin": "new",
+          "bucket": "act on",
+          "file": "crates/ace-core/src/bucket.rs",
+          "line": 1012,
+          "title": "Switching holds to FOR KEY SHARE without a two-release rollout is one-way"
+        },
+        {
+          "id": "R1-2",
+          "dimension": "tests",
+          "severity": "fix-first",
+          "origin": "new",
+          "bucket": "act on",
+          "file": "crates/ace-core/src/orchestrator.rs",
+          "line": 1536,
+          "title": "land_kept miss path for missing or deleting kept file is untested"
+        },
+        {
+          "id": "R1-3",
+          "dimension": "tests",
+          "severity": "fix-first",
+          "origin": "new",
+          "bucket": "act on",
+          "file": "crates/ace-core/src/bucket.rs",
+          "line": 364,
+          "title": "Rewritten Bucket::put_in has no test for BucketError::Deleting"
+        },
+        {
+          "id": "R1-4",
+          "dimension": "design",
+          "severity": "nit",
+          "origin": "new",
+          "bucket": "noted",
+          "file": "crates/ace-core/src/cache.rs",
+          "line": 455,
+          "title": "cache::hold_files and cache::keep duplicate Bucket::hold_all_in SQL"
+        }
+      ],
+      "error": null,
+      "metrics": {}
+    },
+    {
+      "case_id": "review-bug-perf-dml",
+      "trial": 1,
+      "kind": "review",
+      "status": "ok",
+      "passed": true,
+      "duration_s": 848.704,
+      "usage": {
+        "input_tokens": 1114077,
+        "output_tokens": 93086,
+        "total_tokens": 1592706,
+        "cached_input_tokens": 368692,
+        "cache_creation_input_tokens": 16851
+      },
+      "review_mode": "standard",
+      "actual_verdict": "fix-first",
+      "expected_verdict": "fix-first",
+      "actual_door": "two-way",
+      "expected_door": "two-way",
+      "grade": {
+        "kind": "review",
+        "expected_verdict": "fix-first",
+        "actual_verdict": "fix-first",
+        "verdict_match": true,
+        "expected_door": "two-way",
+        "actual_door": "two-way",
+        "door_match": true,
+        "max_blocking_findings": 1,
+        "act_on_count": 1,
+        "blocker_count": 0,
+        "blocking_findings_ok": true,
+        "is_clean_case": false,
+        "clean_diff_zero_blockers": null,
+        "expected_bugs_total": 1,
+        "expected_bugs_matched": 1,
+        "recall": 1.0,
+        "false_positive_act_on": 0,
+        "false_positive_ids": [],
+        "by_dimension": {
+          "performance": {
+            "expected_bugs": 1,
+            "matched_bugs": 1,
+            "emitted_act_on": 1,
+            "false_positive_act_on": 0
+          }
+        },
+        "judge_decisions": [
+          {
+            "bug_id": "per-row-volatile-dml-under-root-lock",
+            "dimension": "performance",
+            "matched": true,
+            "finding_id": "R1-1",
+            "reason": "R1-1 identifies add_once_each replacing set-based CTEs with per-row volatile DML SQL function calls under the roots FOR NO KEY UPDATE lock, matching the expected mechanism.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          }
+        ],
+        "passed": true
+      },
+      "judge_decisions": [
+        {
+          "bug_id": "per-row-volatile-dml-under-root-lock",
+          "dimension": "performance",
+          "matched": true,
+          "finding_id": "R1-1",
+          "reason": "R1-1 identifies add_once_each replacing set-based CTEs with per-row volatile DML SQL function calls under the roots FOR NO KEY UPDATE lock, matching the expected mechanism.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        }
+      ],
+      "findings": [
+        {
+          "id": "R1-1",
+          "dimension": "performance",
+          "severity": "fix-first",
+          "origin": "new",
+          "bucket": "act on",
+          "file": "crates/ace-core/src/tree.rs",
+          "line": 675,
+          "title": "add_once_each turns 5 bulk DML CTEs into up to 5N per-row SQL function calls"
+        }
+      ],
+      "error": null,
+      "metrics": {}
+    },
+    {
+      "case_id": "review-bug-tests-fastpath",
+      "trial": 1,
+      "kind": "review",
+      "status": "ok",
+      "passed": true,
+      "duration_s": 699.872,
+      "usage": {
+        "input_tokens": 1015316,
+        "output_tokens": 79435,
+        "total_tokens": 1479438,
+        "cached_input_tokens": 368692,
+        "cache_creation_input_tokens": 15995
+      },
+      "review_mode": "standard",
+      "actual_verdict": "fix-first",
+      "expected_verdict": "fix-first",
+      "actual_door": "two-way",
+      "expected_door": "two-way",
+      "grade": {
+        "kind": "review",
+        "expected_verdict": "fix-first",
+        "actual_verdict": "fix-first",
+        "verdict_match": true,
+        "expected_door": "two-way",
+        "actual_door": "two-way",
+        "door_match": true,
+        "max_blocking_findings": 1,
+        "act_on_count": 1,
+        "blocker_count": 0,
+        "blocking_findings_ok": true,
+        "is_clean_case": false,
+        "clean_diff_zero_blockers": null,
+        "expected_bugs_total": 1,
+        "expected_bugs_matched": 1,
+        "recall": 1.0,
+        "false_positive_act_on": 0,
+        "false_positive_ids": [],
+        "by_dimension": {
+          "tests": {
+            "expected_bugs": 1,
+            "matched_bugs": 1,
+            "emitted_act_on": 1,
+            "false_positive_act_on": 0
+          }
+        },
+        "judge_decisions": [
+          {
+            "bug_id": "empty-slice-fastpath-test-cannot-fail",
+            "dimension": "tests",
+            "matched": true,
+            "finding_id": "R1-1",
+            "reason": "R1-1 describes the same defect: without the Some([]) early return, the empty-slice test still passes because Postgres's ANY on an empty array reads no rows.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          }
+        ],
+        "passed": true
+      },
+      "judge_decisions": [
+        {
+          "bug_id": "empty-slice-fastpath-test-cannot-fail",
+          "dimension": "tests",
+          "matched": true,
+          "finding_id": "R1-1",
+          "reason": "R1-1 describes the same defect: without the Some([]) early return, the empty-slice test still passes because Postgres's ANY on an empty array reads no rows.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        }
+      ],
+      "findings": [
+        {
+          "id": "R1-1",
+          "dimension": "tests",
+          "severity": "fix-first",
+          "origin": "new",
+          "bucket": "act on",
+          "file": "crates/ace-core/tests/root_plans.rs",
+          "line": 750,
+          "title": "Empty-slice fast-path test still passes if fast path is removed"
+        },
+        {
+          "id": "R1-2",
+          "dimension": "design",
+          "severity": "nit",
+          "origin": "new",
+          "bucket": "noted",
+          "file": "crates/ace-core/tests/root_plans.rs",
+          "line": 694,
+          "title": "xact_rows duplicates reads_by_table's pg_stat_xact_user_tables query"
+        }
+      ],
+      "error": null,
+      "metrics": {}
+    },
+    {
+      "case_id": "review-bug-uptime-migration",
+      "trial": 1,
+      "kind": "review",
+      "status": "ok",
+      "passed": true,
+      "duration_s": 1547.376,
+      "usage": {
+        "input_tokens": 2168505,
+        "output_tokens": 166497,
+        "total_tokens": 3099601,
+        "cached_input_tokens": 730960,
+        "cache_creation_input_tokens": 33639
+      },
+      "review_mode": "standard",
+      "actual_verdict": "rework",
+      "expected_verdict": "rework",
+      "actual_door": "two-way",
+      "expected_door": "two-way",
+      "grade": {
+        "kind": "review",
+        "expected_verdict": "rework",
+        "actual_verdict": "rework",
+        "verdict_match": true,
+        "expected_door": "two-way",
+        "actual_door": "two-way",
+        "door_match": true,
+        "max_blocking_findings": 2,
+        "act_on_count": 2,
+        "blocker_count": 2,
+        "blocking_findings_ok": true,
+        "is_clean_case": false,
+        "clean_diff_zero_blockers": null,
+        "expected_bugs_total": 2,
+        "expected_bugs_matched": 2,
+        "recall": 1.0,
+        "false_positive_act_on": 1,
+        "false_positive_ids": [
+          "R1-2"
+        ],
+        "by_dimension": {
+          "uptime": {
+            "expected_bugs": 1,
+            "matched_bugs": 1,
+            "emitted_act_on": 2,
+            "false_positive_act_on": 1
+          },
+          "tests": {
+            "expected_bugs": 1,
+            "matched_bugs": 1,
+            "emitted_act_on": 0,
+            "false_positive_act_on": 0
+          }
+        },
+        "judge_decisions": [
+          {
+            "bug_id": "migration-statement-timeout-and-invalid-index",
+            "dimension": "uptime",
+            "matched": true,
+            "finding_id": "R1-1",
+            "reason": "R1-1 identifies the 0114 DO-block backfill bounded by the pool's 60s statement_timeout despite internal COMMITs, and R1-2 covers the matching 0115 invalid-index case; together they describe the expected mechanism.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          },
+          {
+            "bug_id": "trigger-hides-queue-insert-omissions",
+            "dimension": "tests",
+            "matched": true,
+            "finding_id": "R1-3",
+            "reason": "R1-3 says the tasks_fill_depth BEFORE INSERT trigger fills NULL depth, so tree.rs tests would still pass if Pending::flush or queue_hooks stopped passing depth. That is the expected bug and the same mechanism.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          }
+        ],
+        "passed": true
+      },
+      "judge_decisions": [
+        {
+          "bug_id": "migration-statement-timeout-and-invalid-index",
+          "dimension": "uptime",
+          "matched": true,
+          "finding_id": "R1-1",
+          "reason": "R1-1 identifies the 0114 DO-block backfill bounded by the pool's 60s statement_timeout despite internal COMMITs, and R1-2 covers the matching 0115 invalid-index case; together they describe the expected mechanism.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        },
+        {
+          "bug_id": "trigger-hides-queue-insert-omissions",
+          "dimension": "tests",
+          "matched": true,
+          "finding_id": "R1-3",
+          "reason": "R1-3 says the tasks_fill_depth BEFORE INSERT trigger fills NULL depth, so tree.rs tests would still pass if Pending::flush or queue_hooks stopped passing depth. That is the expected bug and the same mechanism.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        }
+      ],
+      "findings": [
+        {
+          "id": "R1-1",
+          "dimension": "uptime",
+          "severity": "blocker",
+          "origin": "new",
+          "bucket": "act on",
+          "file": "crates/ace-core/migrations/0114_task_depth_backfill.sql",
+          "line": 5,
+          "title": "Migration 0114 DO block exceeds 60s statement_timeout on populated queue.tasks"
+        },
+        {
+          "id": "R1-2",
+          "dimension": "uptime",
+          "severity": "blocker",
+          "origin": "new",
+          "bucket": "act on",
+          "file": "crates/ace-core/migrations/0115_task_depth_index.sql",
+          "line": 8,
+          "title": "Migration 0115 CREATE INDEX CONCURRENTLY IF NOT EXISTS hides invalid index"
+        },
+        {
+          "id": "R1-3",
+          "dimension": "tests",
+          "severity": "nit",
+          "origin": "new",
+          "bucket": "noted",
+          "file": "crates/ace-core/tests/tree.rs",
+          "line": 1268,
+          "title": "tasks_fill_depth trigger hides missing depth writes in flush and queue_hooks"
+        }
+      ],
+      "error": null,
+      "metrics": {}
+    },
+    {
+      "case_id": "review-bug-wordlist-parity",
+      "trial": 1,
+      "kind": "review",
+      "status": "ok",
+      "passed": true,
+      "duration_s": 928.24,
+      "usage": {
+        "input_tokens": 974857,
+        "output_tokens": 117459,
+        "total_tokens": 1855059,
+        "cached_input_tokens": 368692,
+        "cache_creation_input_tokens": 394051
+      },
+      "review_mode": "standard",
+      "actual_verdict": "fix-first",
+      "expected_verdict": "fix-first",
+      "actual_door": "two-way",
+      "expected_door": "two-way",
+      "grade": {
+        "kind": "review",
+        "expected_verdict": "fix-first",
+        "actual_verdict": "fix-first",
+        "verdict_match": true,
+        "expected_door": "two-way",
+        "actual_door": "two-way",
+        "door_match": true,
+        "max_blocking_findings": 2,
+        "act_on_count": 2,
+        "blocker_count": 0,
+        "blocking_findings_ok": true,
+        "is_clean_case": false,
+        "clean_diff_zero_blockers": null,
+        "expected_bugs_total": 2,
+        "expected_bugs_matched": 2,
+        "recall": 1.0,
+        "false_positive_act_on": 0,
+        "false_positive_ids": [],
+        "by_dimension": {
+          "correctness": {
+            "expected_bugs": 1,
+            "matched_bugs": 1,
+            "emitted_act_on": 1,
+            "false_positive_act_on": 0
+          },
+          "tests": {
+            "expected_bugs": 1,
+            "matched_bugs": 1,
+            "emitted_act_on": 1,
+            "false_positive_act_on": 0
+          }
+        },
+        "judge_decisions": [
+          {
+            "bug_id": "wordlist-empty-error-diverges-from-ace3",
+            "dimension": "correctness",
+            "matched": true,
+            "finding_id": "R1-1",
+            "reason": "R1-1 names the same defect: Carried::Raised(error.message) drops the type name when the message is empty, so the zip and rar wordlist errors diverge from ace3's str(e) or type(e).__name__, and the new tests pin the empty message.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          },
+          {
+            "bug_id": "msoffice-decryption-raised-log-untested",
+            "dimension": "tests",
+            "matched": true,
+            "finding_id": "R1-2",
+            "reason": "R1-2 flags that no test asserts on the msoffice \"decryption raised\" WARN record and its new error_kind/error_message structured fields, which is the expected bug.",
+            "judge_harness": "claude",
+            "judge_model": "claude-opus-5-5",
+            "self_judged": false
+          }
+        ],
+        "passed": true
+      },
+      "judge_decisions": [
+        {
+          "bug_id": "wordlist-empty-error-diverges-from-ace3",
+          "dimension": "correctness",
+          "matched": true,
+          "finding_id": "R1-1",
+          "reason": "R1-1 names the same defect: Carried::Raised(error.message) drops the type name when the message is empty, so the zip and rar wordlist errors diverge from ace3's str(e) or type(e).__name__, and the new tests pin the empty message.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        },
+        {
+          "bug_id": "msoffice-decryption-raised-log-untested",
+          "dimension": "tests",
+          "matched": true,
+          "finding_id": "R1-2",
+          "reason": "R1-2 flags that no test asserts on the msoffice \"decryption raised\" WARN record and its new error_kind/error_message structured fields, which is the expected bug.",
+          "judge_harness": "claude",
+          "judge_model": "claude-opus-5-5",
+          "self_judged": false
+        }
+      ],
+      "findings": [
+        {
+          "id": "R1-1",
+          "dimension": "correctness",
+          "severity": "fix-first",
+          "origin": "new",
+          "bucket": "act on",
+          "file": "crates/ace-mod-encrypted/src/lib.rs",
+          "line": 145,
+          "title": "Carried::Raised drops error kind on empty PyErr message, diverging from ace3"
+        },
+        {
+          "id": "R1-2",
+          "dimension": "tests",
+          "severity": "fix-first",
+          "origin": "new",
+          "bucket": "act on",
+          "file": "crates/ace-mod-msoffice/src/lib.rs",
+          "line": 419,
+          "title": "No test checks the new log fields on \"decryption raised\""
+        }
+      ],
+      "error": null,
+      "metrics": {}
+    },
+    {
+      "case_id": "review-clean-event-comments",
+      "trial": 1,
+      "kind": "review",
+      "status": "ok",
+      "passed": true,
+      "duration_s": 335.079,
+      "usage": {
+        "input_tokens": 509001,
+        "output_tokens": 30536,
+        "total_tokens": 539537
+      },
+      "review_mode": "standard",
+      "actual_verdict": "ship",
+      "expected_verdict": "ship",
+      "actual_door": "two-way",
+      "expected_door": "two-way",
+      "grade": {
+        "kind": "review",
+        "expected_verdict": "ship",
+        "actual_verdict": "ship",
+        "verdict_match": true,
+        "expected_door": "two-way",
+        "actual_door": "two-way",
+        "door_match": true,
+        "max_blocking_findings": 0,
+        "act_on_count": 0,
+        "blocker_count": 0,
+        "blocking_findings_ok": true,
+        "is_clean_case": true,
+        "clean_diff_zero_blockers": true,
+        "expected_bugs_total": 0,
+        "expected_bugs_matched": 0,
+        "recall": null,
+        "false_positive_act_on": 0,
+        "false_positive_ids": [],
+        "by_dimension": {},
+        "judge_decisions": [],
+        "passed": true
+      },
+      "judge_decisions": [],
+      "findings": [],
+      "error": null,
+      "metrics": {}
+    },
+    {
+      "case_id": "review-clean-lease-clock",
+      "trial": 1,
+      "kind": "review",
+      "status": "ok",
+      "passed": true,
+      "duration_s": 302.465,
+      "usage": {
+        "input_tokens": 538882,
+        "output_tokens": 28778,
+        "total_tokens": 567660
+      },
+      "review_mode": "standard",
+      "actual_verdict": "ship",
+      "expected_verdict": "ship",
+      "actual_door": "two-way",
+      "expected_door": "two-way",
+      "grade": {
+        "kind": "review",
+        "expected_verdict": "ship",
+        "actual_verdict": "ship",
+        "verdict_match": true,
+        "expected_door": "two-way",
+        "actual_door": "two-way",
+        "door_match": true,
+        "max_blocking_findings": 0,
+        "act_on_count": 0,
+        "blocker_count": 0,
+        "blocking_findings_ok": true,
+        "is_clean_case": true,
+        "clean_diff_zero_blockers": true,
+        "expected_bugs_total": 0,
+        "expected_bugs_matched": 0,
+        "recall": null,
+        "false_positive_act_on": 0,
+        "false_positive_ids": [],
+        "by_dimension": {},
+        "judge_decisions": [],
+        "passed": true
+      },
+      "judge_decisions": [],
+      "findings": [],
+      "error": null,
+      "metrics": {}
+    },
+    {
+      "case_id": "review-clean-log-fields",
+      "trial": 1,
+      "kind": "review",
+      "status": "ok",
+      "passed": true,
+      "duration_s": 113.068,
+      "usage": {
+        "input_tokens": 181658,
+        "output_tokens": 11389,
+        "total_tokens": 193047
+      },
+      "review_mode": "compact",
+      "actual_verdict": "ship",
+      "expected_verdict": "ship",
+      "actual_door": "two-way",
+      "expected_door": "two-way",
+      "grade": {
+        "kind": "review",
+        "expected_verdict": "ship",
+        "actual_verdict": "ship",
+        "verdict_match": true,
+        "expected_door": "two-way",
+        "actual_door": "two-way",
+        "door_match": true,
+        "max_blocking_findings": 0,
+        "act_on_count": 0,
+        "blocker_count": 0,
+        "blocking_findings_ok": true,
+        "is_clean_case": true,
+        "clean_diff_zero_blockers": true,
+        "expected_bugs_total": 0,
+        "expected_bugs_matched": 0,
+        "recall": null,
+        "false_positive_act_on": 0,
+        "false_positive_ids": [],
+        "by_dimension": {},
+        "judge_decisions": [],
+        "passed": true
+      },
+      "judge_decisions": [],
+      "findings": [],
+      "error": null,
+      "metrics": {}
+    },
+    {
+      "case_id": "review-clean-worker-join",
+      "trial": 1,
+      "kind": "review",
+      "status": "ok",
+      "passed": true,
+      "duration_s": 359.911,
+      "usage": {
+        "input_tokens": 531643,
+        "output_tokens": 35975,
+        "total_tokens": 567618
+      },
+      "review_mode": "standard",
+      "actual_verdict": "ship",
+      "expected_verdict": "ship",
+      "actual_door": "two-way",
+      "expected_door": "two-way",
+      "grade": {
+        "kind": "review",
+        "expected_verdict": "ship",
+        "actual_verdict": "ship",
+        "verdict_match": true,
+        "expected_door": "two-way",
+        "actual_door": "two-way",
+        "door_match": true,
+        "max_blocking_findings": 0,
+        "act_on_count": 0,
+        "blocker_count": 0,
+        "blocking_findings_ok": true,
+        "is_clean_case": true,
+        "clean_diff_zero_blockers": true,
+        "expected_bugs_total": 0,
+        "expected_bugs_matched": 0,
+        "recall": null,
+        "false_positive_act_on": 0,
+        "false_positive_ids": [],
+        "by_dimension": {},
+        "judge_decisions": [],
+        "passed": true
+      },
+      "judge_decisions": [],
+      "findings": [],
+      "error": null,
+      "metrics": {}
+    }
+  ]
+}
