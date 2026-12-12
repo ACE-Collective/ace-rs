@@ -426,7 +426,10 @@ class CliAdapter:
             try:
                 data, usage, env_error = self.parse_output(stdout)
             except (ValueError, KeyError, TypeError) as exc:
-                status = "rate_limited" if is_rate_limit_text(stderr, stdout) else "error"
+                # Only scan plain-text stdout for rate-limit banners; structured JSON/JSONL
+                # streams can include repository file contents mentioning rate limits or quotas.
+                stdout_for_rl = None if stdout.lstrip().startswith(("{", "[")) else stdout
+                status = "rate_limited" if is_rate_limit_text(stderr, stdout_for_rl) else "error"
                 error_msg = f"failed to parse {self.name} JSON output: {exc}"
                 stderr_lines = [line.strip() for line in stderr.splitlines() if line.strip()]
                 if stderr_lines:
@@ -445,7 +448,7 @@ class CliAdapter:
                 )
 
             if env_error:
-                status = "rate_limited" if is_rate_limit_text(env_error, stderr, stdout) else "error"
+                status = "rate_limited" if is_rate_limit_text(env_error, stderr) else "error"
                 return AdapterResult(
                     harness=self.name,
                     model=model,
@@ -589,7 +592,9 @@ class CodexAdapter(CliAdapter):
         return cmd
 
     def parse_output(self, stdout: str) -> tuple[Any, dict[str, int], str | None]:
-        lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+        # JSONL records are delimited strictly by LF/CRLF; str.splitlines() splits on
+        # U+2028, U+2029, and U+0085, which are valid unescaped characters in JSON strings.
+        lines = [line.strip() for line in stdout.split("\n") if line.strip()]
         if not lines:
             raise ValueError("empty stdout")
 
