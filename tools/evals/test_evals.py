@@ -246,6 +246,74 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 200, "ca
         # Temporary schema file must be cleaned up after run()
         self.assertFalse(os.path.exists(argv[argv.index("--output-schema") + 1]))
 
+    def test_codex_jsonl_preserves_unicode_line_separators(self) -> None:
+        fake = _write_executable(
+            os.path.join(self.tmp.name, "codex-unicode-sep"),
+            _make_fake_cli_script(
+                "codex",
+                """
+print(json.dumps({"type": "thread.started", "thread_id": "t1"}))
+# JSON permits literal U+2028/U+2029/U+0085 inside strings; str.splitlines() breaks these lines.
+tool_event = {
+    "type": "item.completed",
+    "item": {
+        "type": "mcp_tool_call",
+        "result": {"content": [{"type": "text", "text": "a\\u2028b\\u2029c\\u0085d"}]},
+    },
+}
+print(json.dumps(tool_event, ensure_ascii=False))
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"matched": True})}}))
+print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 5}}))
+""",
+            ),
+        )
+        res = adapters.CodexAdapter(fake).run(
+            prompt="codex prompt",
+            workdir=self.workdir,
+            schema=self.schema,
+            timeout=30,
+        )
+        self.assertEqual(res.status, "ok", res.error)
+        self.assertEqual(res.data, {"matched": True})
+
+    def test_json_stream_parse_and_envelope_errors_ignore_repo_rate_limit_text(self) -> None:
+        fake_parse_err = _write_executable(
+            os.path.join(self.tmp.name, "codex-parse-err"),
+            _make_fake_cli_script(
+                "codex",
+                """
+print(json.dumps({"type": "item.completed", "item": {"type": "mcp_tool_call", "text": "source comment: HTTP 429 rate limit exceeded and usage limit"}}))
+print('{"type": "item.completed", "broken": ')
+""",
+            ),
+        )
+        res_parse = adapters.CodexAdapter(fake_parse_err).run(
+            prompt="p",
+            workdir=self.workdir,
+            schema=self.schema,
+            timeout=30,
+        )
+        self.assertEqual(res_parse.status, "error", res_parse.error)
+
+        fake_env_err = _write_executable(
+            os.path.join(self.tmp.name, "codex-env-err"),
+            _make_fake_cli_script(
+                "codex",
+                """
+print(json.dumps({"type": "item.completed", "item": {"type": "mcp_tool_call", "text": "source comment: you've hit your usage limit"}}))
+print(json.dumps({"type": "turn.failed", "error": {"message": "invalid schema output"}}))
+""",
+            ),
+        )
+        res_env = adapters.CodexAdapter(fake_env_err).run(
+            prompt="p",
+            workdir=self.workdir,
+            schema=self.schema,
+            timeout=30,
+        )
+        self.assertEqual(res_env.status, "error", res_env.error)
+        self.assertIn("invalid schema output", res_env.error or "")
+
     def test_agy_adapter_flags_and_parsing(self) -> None:
         args_log = os.path.join(self.tmp.name, "agy-args.json")
         extra_dir = os.path.join(self.tmp.name, "extra-read")
