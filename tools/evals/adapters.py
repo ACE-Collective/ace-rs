@@ -496,8 +496,11 @@ LOCAL_GIT = ("status", "diff", "show", "log", "rev-parse", "merge-base", "ls-fil
              "rebase", "add", "mv", "rm", "commit")
 
 
+BROKER_MODES = ("container-dev", "serve-ai-tool")
+
+
 def _writable(mode: str) -> bool:
-    if mode not in ("read-only", "workspace-write", "container-dev"):
+    if mode not in ("read-only", "workspace-write", *BROKER_MODES):
         raise AdapterError(f"Unknown workspace mode {mode!r}")
     return mode == "workspace-write"
 
@@ -529,7 +532,7 @@ class ClaudeAdapter(CliAdapter):
             "--json-schema",
             json.dumps(schema, separators=(",", ":")),
         ]
-        if workspace_mode == "container-dev":
+        if workspace_mode in BROKER_MODES:
             cmd[cmd.index("--tools") + 1] = ""
             cmd.extend(["--restricted", "--strict-mcp-config", "--permission-mode", "dontAsk"])
         if workspace_mode == "workspace-write":
@@ -619,7 +622,7 @@ class CodexAdapter(CliAdapter):
             metadata = os.path.join(workdir, ".git")
             if os.path.isdir(metadata) and not os.path.islink(metadata):
                 cmd.extend(["--add-dir", metadata])
-        if workspace_mode == "container-dev":
+        if workspace_mode in BROKER_MODES:
             cmd.extend(["--ignore-user-config", "--ignore-rules", "--ephemeral",
                         "-c", "features.shell_tool=false", "-c", 'web_search="disabled"',
                         "-c", "mcp_servers={}", "-c", "features.apps=false"])
@@ -734,7 +737,7 @@ class AgyAdapter(CliAdapter):
             result = subprocess.run([self.binary, tool, "list"], cwd=workdir, capture_output=True,
                                     text=True, timeout=10)
             if result.returncode or (result.stdout + (result.stderr or "")).strip() != empty:
-                raise AdapterError(f"Rust evals require an agy profile without {tool} extensions")
+                raise AdapterError(f"Brokered evals require an agy profile without {tool} extensions")
 
     def prompt_on_stdin(self) -> bool:
         return False
@@ -776,7 +779,7 @@ class AgyAdapter(CliAdapter):
         if workspace_mode == "read-only":
             for directory in extra_read_dirs or []:
                 cmd.extend(["--add-dir", directory])
-        if workspace_mode == "container-dev":
+        if workspace_mode in BROKER_MODES:
             cmd.append("--disable-slash-commands")
             cmd[cmd.index("--settings") + 1] = json.dumps({
                 "permissions": {"deny": ["command(*)", "read_url(*)", "search_web(*)"]}

@@ -124,24 +124,28 @@ esac
 
     def test_adapters_use_broker(self):
         import adapters
-        for name in adapters.SUPPORTED_HARNESSES:
-            adapter = adapters.get_adapter(name, binary=name)
-            try:
-                cmd = adapter.build_command(workdir=str(self.tree), schema={}, schema_file="s",
-                                            workspace_mode="container-dev")
-            except adapters.AdapterError as exc:
-                self.fail(str(exc))
-            self.assertNotIn("--add-dir", cmd)
-            if name == "claude":
-                self.assertEqual("", cmd[cmd.index("--tools")+1])
-                self.assertIn("--strict-mcp-config", cmd)
-            elif name == "codex":
-                self.assertIn("features.shell_tool=false", cmd)
-                self.assertIn("read-only", cmd)
-                self.assertIn('web_search="disabled"', cmd)
-            else:
-                self.assertEqual(["command(*)", "read_url(*)", "search_web(*)"],
-                                 json.loads(cmd[cmd.index("--settings")+1])["permissions"]["deny"])
+        for mode in ("container-dev", "serve-ai-tool"):
+            for name in adapters.SUPPORTED_HARNESSES:
+                self.check_broker(adapters, mode, name)
+
+    def check_broker(self, adapters, mode, name):
+        adapter = adapters.get_adapter(name, binary=name)
+        try:
+            cmd = adapter.build_command(workdir=str(self.tree), schema={}, schema_file="s",
+                                        workspace_mode=mode)
+        except adapters.AdapterError as exc:
+            self.fail(str(exc))
+        self.assertNotIn("--add-dir", cmd)
+        if name == "claude":
+            self.assertEqual("", cmd[cmd.index("--tools")+1])
+            self.assertIn("--strict-mcp-config", cmd)
+        elif name == "codex":
+            self.assertIn("features.shell_tool=false", cmd)
+            self.assertIn("read-only", cmd)
+            self.assertIn('web_search="disabled"', cmd)
+        else:
+            self.assertEqual(["command(*)", "read_url(*)", "search_web(*)"],
+                             json.loads(cmd[cmd.index("--settings")+1])["permissions"]["deny"])
 
     def test_metrics(self):
         import grader
