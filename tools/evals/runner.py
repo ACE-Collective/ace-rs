@@ -1011,6 +1011,46 @@ def _cleanup_worktree(repo_root: str, workdir: str, wt_container: str, worktree_
 # --- Trial execution -------------------------------------------------------------------
 
 
+def _build_extra_read_dirs(bundle_dir: str, skill_dir: str, repo_root: str) -> list[str]:
+    """Return deduplicated read-only directories needed by review and verifier stages.
+
+    Exposes the isolated bundle directory and `.agents/skills` (so harnesses can read
+    sibling skills referenced by rubric.md and tests.md, such as tdd and pr-description),
+    plus the main checkout's `.agents/skills` when running from a linked worktree.
+    Never exposes `tools/evals/cases/` or `tools/evals/fixtures/`.
+    """
+    candidates = [bundle_dir]
+    skills_dir = os.path.dirname(skill_dir)
+    if os.path.basename(skills_dir) == "skills" and os.path.isdir(skills_dir):
+        candidates.append(skills_dir)
+    else:
+        candidates.append(skill_dir)
+
+    try:
+        common_root = resolve_common_repo_root(repo_root)
+    except ExportError as exc:
+        # Best-effort linked-worktree skill discovery; repo_root's skills dir is already added.
+        print(
+            f"warning: could not resolve common repo root for extra_read_dirs: {exc}",
+            file=sys.stderr,
+        )
+        common_root = None
+
+    if common_root:
+        common_skills = os.path.join(common_root, ".agents", "skills")
+        if os.path.isdir(common_skills):
+            candidates.append(common_skills)
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for path in candidates:
+        key = os.path.realpath(path)
+        if key not in seen:
+            seen.add(key)
+            result.append(path)
+    return result
+
+
 def _execute_trial(
     *,
     case: dict[str, Any],
@@ -1216,7 +1256,7 @@ def _execute_trial(
             requested_mode=review_mode,
         )
         effective_mode = target["review_mode"]
-        extra_dirs = [bundle_dir, skill_dir]
+        extra_dirs = _build_extra_read_dirs(bundle_dir, skill_dir, repo_root)
 
         if kind == "verify":
             plan = _read_json(os.path.join(bundle_dir, "plan.json"), {})
