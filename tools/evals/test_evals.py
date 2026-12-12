@@ -4114,14 +4114,17 @@ print(json.dumps({'structured_output': dict(actions=actions, summary='Added a pa
             shutil.copytree(case["_dir"], tmp, dirs_exist_ok=True)
             case["_dir"] = tmp
             patch = Path(tmp) / case["oracle_test_patch"]
-            conflict = patch.read_text().replace("tests/eval.rs", "src/bin/normalize.rs")
+            original = patch.read_text()
             actions = [["write", case["allowed_paths"][0], "fn main() {}"]]
             patch.write_text("invalid private fixture")
             row = self.rust_trial(tmp, case, actions)
             self.assertEqual("error", row["status"])
             self.assertIn("no valid patches", row["error"])
             self.assertNotIn("private", row["error"])
-            patch.write_text(conflict)
+            patch.write_text(original.replace("tests/eval.rs", "src/lib.rs"))
+            row = self.rust_trial(tmp, case, actions)
+            self.assertEqual("error", row["status"])
+            patch.write_text(original.replace("tests/eval.rs", "src/bin/normalize.rs"))
             row = self.rust_trial(tmp, case, actions)
             self.assertEqual("failed_grade", row["status"])
             self.assertFalse(row["grade"]["checks"]["oracle_apply"])
