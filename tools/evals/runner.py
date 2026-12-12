@@ -637,6 +637,21 @@ def _skill_prompt(case: dict, skills: str, diff: str) -> str:
     )
 
 
+def _validate_backlog(cid: str, case: dict) -> None:
+    candidates = case["input"].get("candidates")
+    decisions = case["expected"].get("decisions")
+    if not isinstance(candidates, list) or not isinstance(decisions, dict):
+        raise EvalError(f"case {cid} needs a candidates list and a decisions object")
+    ids = set()
+    for candidate in candidates:
+        key = candidate.get("id") if isinstance(candidate, dict) else None
+        if not isinstance(key, str) or not key.strip() or key in ids:
+            raise EvalError(f"case {cid} has an invalid or duplicate candidate id {key!r}")
+        ids.add(key)
+    if ids != decisions.keys():
+        raise EvalError(f"case {cid} has mismatched decision ids: {sorted(ids ^ decisions.keys())}")
+
+
 def load_cases(
     cases_dir: str,
     *,
@@ -649,6 +664,7 @@ def load_cases(
         raise EvalError(f"cases directory does not exist: {cases_dir}")
 
     loaded: list[dict[str, Any]] = []
+    directories = {}
     for entry in sorted(os.listdir(cases_dir)):
         case_dir = os.path.join(cases_dir, entry)
         meta_path = os.path.join(case_dir, "case.json")
@@ -658,12 +674,19 @@ def load_cases(
         if not isinstance(meta, dict):
             raise EvalError(f"invalid case.json in {case_dir}")
         cid = meta.get("id") or entry
+        if not isinstance(cid, str):
+            raise EvalError(f"invalid case id in {case_dir}")
+        if cid in directories:
+            raise EvalError(f"duplicate case id {cid} in {directories[cid]} and {case_dir}")
+        directories[cid] = case_dir
         ckind = meta.get("kind")
         if ckind not in KINDS:
             raise EvalError(f"case {cid} has invalid kind {ckind!r}")
         if ckind in SKILL_GRADERS:
             if not isinstance(meta.get("input"), dict) or not isinstance(meta.get("expected"), dict):
                 raise EvalError(f"case {cid} needs input and expected objects")
+            if ckind == "backlog_triage":
+                _validate_backlog(cid, meta)
         elif not meta.get("base_sha"):
             raise EvalError(f"case {cid} is missing base_sha")
         if meta.get("base_sha") and not os.path.isfile(os.path.join(case_dir, "diff.patch")):
@@ -676,8 +699,7 @@ def load_cases(
 
     if case_ids:
         wanted = set(case_ids)
-        found_ids = {c["id"] for c in loaded}
-        missing = sorted(wanted - found_ids)
+        missing = sorted(wanted - directories.keys())
         if missing:
             raise EvalError(f"unknown case id(s): {', '.join(missing)}")
         loaded = [c for c in loaded if c["id"] in wanted]

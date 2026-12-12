@@ -1202,6 +1202,108 @@ class EndToEndRunnerTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    def _skill_clis(self, response, matched=True, judge_exit=0):
+        _write_executable(os.path.join(self.bin_dir, "claude"), _make_fake_cli_script("claude", f"""
+print(json.dumps({{"type": "result", "structured_output": {response!r}}}))
+"""))
+        _write_executable(os.path.join(self.bin_dir, "codex"), _make_fake_cli_script("codex", f"""
+if {judge_exit}:
+    sys.exit({judge_exit})
+payload = {{"matched": {matched!r}, "reason": "test", "finding_id": None}}
+print(json.dumps({{"type":"item.completed","item":{{"type":"agent_message","text":json.dumps(payload)}}}}))
+"""))
+
+    def test_denylist_error_and_match(self):
+        from test_skills import ISSUE
+        self._skill_clis({"title": "Fix the reader", "labels": ["bug"], "body": ISSUE})
+        cases = os.path.join(self.tmp.name, "cases")
+        name = "issue-authoring-synthetic"
+        fixture = shutil.copytree(os.path.join(FIXTURES_DIR, name), os.path.join(cases, name))
+        path = os.path.join(fixture, "denylist.toml")
+        args = dict(harness="claude", path_env=self.bin_dir, cases_dir=cases, out_dir=self.out_dir)
+        with open(path, "w") as fp:
+            fp.write("")
+        broken = runner.run_eval_sweep(**args)
+        trial = broken["cases"][0]
+        self.assertEqual(trial["status"], "error")
+        self.assertIn(path, trial["error"])
+        self.assertIn("at least one entry", trial["error"])
+        self.assertEqual(broken["aggregate"]["completed_trials"], 0)
+        with open(path, "w") as fp:
+            fp.write('[[term]]\ntext = "reader"\nreason = "synthetic"\n')
+        match = runner.run_eval_sweep(**args, resume_dir=self.out_dir)
+        self.assertEqual(match["cases"][0]["status"], "failed_grade")
+        self.assertFalse(match["cases"][0]["grade"]["checks"]["denylist"])
+        self.assertEqual(match["aggregate"]["completed_trials"], 1)
+
+    def test_checker_process_errors(self):
+        from test_skills import ISSUE
+        case, = runner.load_cases(FIXTURES_DIR, kind="issue_authoring")
+        output = {"title": "Fix the reader", "labels": ["bug"], "body": ISSUE}
+        for failure, expected in [(OSError("cannot start"), "error"),
+                                  (subprocess.TimeoutExpired(["public_text.py", "denylist.toml"], 30), "timeout")]:
+            with self.subTest(expected=expected), mock.patch.object(subprocess, "run", side_effect=failure):
+                grade, status, error, _ = grader.grade_skill_case(
+                    case, output, judge_adapter=None, judge_model=None, self_judged=False,
+                    workdir=self.tmp.name, timeout=30, raw_log_callback=None, env=None,
+                    process_registry=None, stop_event=None)
+                self.assertEqual(status, expected)
+                self.assertIn("denylist.toml", error)
+                self.assertIn(str(failure), error)
+                self.assertEqual(grade, {})
+
+    def test_copied_case_needs_its_own_id(self):
+        fixture = os.path.join(FIXTURES_DIR, "unslop-synthetic")
+        dirs = [shutil.copytree(fixture, os.path.join(self.tmp.name, name)) for name in ("first", "second")]
+        with self.assertRaises(runner.EvalError) as caught:
+            runner.load_cases(self.tmp.name)
+        for value in ["unslop-synthetic", *dirs]:
+            self.assertIn(value, str(caught.exception))
+
+    def test_backlog_key_must_cover_unique_candidates(self):
+        name = "backlog-triage-synthetic"
+        path = os.path.join(self.tmp.name, name, "case.json")
+        os.mkdir(os.path.dirname(path))
+        for problem in ("missing", "extra", "duplicate", "no id"):
+            with self.subTest(problem=problem):
+                case = _read_json(os.path.join(FIXTURES_DIR, name, "case.json"))
+                decisions = case["expected"]["decisions"]
+                candidates = case["input"]["candidates"]
+                if problem == "missing":
+                    del decisions["F2"]
+                elif problem == "extra":
+                    decisions["F3"] = {"tracker": "ace-rs"}
+                elif problem == "duplicate":
+                    candidates.append(candidates[0])
+                else:
+                    del candidates[0]["id"]
+                with open(path, "w") as fp:
+                    json.dump(case, fp)
+                with self.assertRaisesRegex(runner.EvalError, name):
+                    runner.load_cases(self.tmp.name)
+
+    def test_invalid_skill_trials_retry_on_resume(self):
+        good = {"rewritten": "The reader accepts 8 MiB and skips larger files."}
+        for problem, response, matched, exit_code, diagnostic in [
+            ("subject", {"rewritten": ["8 MiB"]}, True, 0, "Invalid unslop"),
+            ("judge", good, "false", 0, "Invalid judge"),
+            ("exit", good, True, 1, "judge fact 1"),
+        ]:
+            with self.subTest(problem=problem):
+                out = os.path.join(self.out_dir, problem)
+                args = dict(harness="claude", path_env=self.bin_dir, cases_dir=FIXTURES_DIR,
+                            case_ids=["unslop-synthetic"], out_dir=out)
+                self._skill_clis(response, matched, exit_code)
+                failed = runner.run_eval_sweep(**args)
+                trial = failed["cases"][0]
+                self.assertEqual(trial["status"], "error", trial)
+                self.assertIn(diagnostic, trial["error"])
+                self.assertEqual(failed["aggregate"]["completed_trials"], 0)
+                self._skill_clis(good)
+                resumed = runner.run_eval_sweep(**args, resume_dir=out)
+                self.assertEqual(resumed["cases"][0]["status"], "ok")
+                self.assertEqual(resumed["aggregate"]["completed_trials"], 1)
+
     def test_read_only_skill_trials_and_resume(self):
         from test_skills import PR, ISSUE
         responses = {
@@ -1215,6 +1317,18 @@ class EndToEndRunnerTests(unittest.TestCase):
                 {"id": "F2", "duplicate": None, "tracker": "AcmeCorp", "title": None, "body": None},
             ]},
         }
+        inputs = {
+            "pr_description": "The documentation link check passed",
+            "issue_authoring": "accepted 8388607 bytes",
+            "unslop": "Keep the literal 8 MiB",
+            "backlog_triage": "adapter logs the wrong page count",
+        }
+        facts = {
+            "The change only adds documentation.": "pr_description",
+            "The reader skips files larger than 8 MiB.": "pr_description",
+            "The reader rejects a file exactly 8 MiB long.": "issue_authoring",
+            "The reader accepts exactly 8 MiB and skips larger files.": "unslop",
+        }
         calls = os.path.join(self.tmp.name, "calls")
         for harness in ("claude", "codex"):
             script = _make_fake_cli_script(harness, f"""
@@ -1223,6 +1337,9 @@ with open({calls!r}, "a") as fp:
 if HARNESS == "claude":
     kind = PROMPT.split()[1]
     assert any(d.endswith("/.agents/skills") for d in ARGV)
+    assert {inputs!r}[kind] in PROMPT
+    if kind == "backlog_triage":
+        assert '"decisions"' not in PROMPT and '"rewrite": true' not in PROMPT
     assert "required_facts" not in PROMPT and "preserved_facts" not in PROMPT
     assert "shell" in PROMPT and "read-only" in PROMPT
     if kind == "pr_description":
@@ -1232,7 +1349,9 @@ if HARNESS == "claude":
     payload = {responses!r}[kind]
     print(json.dumps({{"type": "result", "structured_output": payload}}))
 else:
-    assert "Fact:" in PROMPT and "Response:" in PROMPT
+    fact = json.loads(PROMPT.split("Fact: ", 1)[1].splitlines()[0])
+    response = json.loads(PROMPT.split("Response: ", 1)[1])
+    assert response == {responses!r}[{facts!r}[fact]]
     if not os.path.exists(".git"):
         assert "--skip-git-repo-check" in ARGV
     matched = "only adds documentation" not in PROMPT

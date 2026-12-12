@@ -13,8 +13,9 @@ The default case directory holds the historical review and verification cases.
 
 ## Writing a case
 
-Copy the corresponding synthetic fixture. In `case.json`, put the material the subject should
-see in `input`. Keep grading criteria in `expected`. If the subject needs source files, set
+Copy the corresponding synthetic fixture and change its `id` in `case.json`. Each case needs
+a unique ID because the runner saves results by ID. Put the material the subject should see in
+`input`. Keep grading criteria in `expected`. If the subject needs source files, set
 `base_sha` and include `diff.patch`. The runner applies the patch in a detached worktree.
 Omit the SHA or use `null` for an empty temporary directory.
 

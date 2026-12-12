@@ -431,14 +431,21 @@ def check_unslop(text: str) -> list[dict[str, Any]]:
     return hits
 
 
+class DenylistError(Exception):
+    pass
+
+
 def _public(case: dict, text: str) -> bool:
     path = Path(case["_dir"]) / "denylist.toml"
     script = Path(__file__).resolve().parents[2] / ".agents/skills/factory/scripts/public_text.py"
     try:
         result = subprocess.run([sys.executable, script, "--denylist", path], input=text,
                                 text=True, capture_output=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    except OSError as exc:
+        raise DenylistError(f"{path}: {exc}") from exc
+    if result.returncode not in (0, 1):
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise DenylistError(f"{path}: checker exited {result.returncode}: {detail}")
     return result.returncode == 0
 
 
@@ -556,7 +563,12 @@ def grade_skill_case(
     self_judged: bool, workdir: str, timeout: float, raw_log_callback: Callable,
     env: dict | None, process_registry: ProcessRegistry | None, stop_event: threading.Event | None,
 ) -> tuple[dict, str, str | None, dict]:
-    grade = SKILL_GRADERS[case["kind"]](case, output)
+    try:
+        grade = SKILL_GRADERS[case["kind"]](case, output)
+    except DenylistError as exc:
+        return {}, "error", str(exc), {}
+    except subprocess.TimeoutExpired as exc:
+        return {}, "timeout", str(exc), {}
     usage = {}
     decisions = []
     for i, fact in enumerate(expected_facts(case), 1):
