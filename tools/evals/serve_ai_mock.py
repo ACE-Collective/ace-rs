@@ -11,6 +11,8 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 
+MAX_TRANSCRIPT_BYTES = 100000
+
 ROUTES = {
     ("GET", "/api/health/v1/ping"),
     ("GET", "/api/ai/v1/alerts/{id}"),
@@ -51,8 +53,13 @@ class Handler(BaseHTTPRequestHandler):
         if key not in self.server.responses:
             return 404, {"error": "No fixture for this request"}
         response = self.server.responses[key]
-        if route.endswith("/similar") and UUID(body["alert_uuid"]) != UUID(response["query"]):
-            return 404, {"error": "No fixture for this alert"}
+        if route.endswith("/similar"):
+            # Python strips stray hyphens that the API's UUID parser rejects.
+            source = UUID(body["alert_uuid"])
+            if body["alert_uuid"].lower() not in (str(source), source.hex, source.urn, f"{{{source}}}"):
+                return 400, {"error": "Invalid alert UUID"}
+            if source != UUID(response["query"]):
+                return 404, {"error": "No fixture for this alert"}
         return 200, response
 
     def respond(self):
@@ -60,10 +67,13 @@ class Handler(BaseHTTPRequestHandler):
         body = None
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 <= size <= 65536:
+            # Consume rejected requests within the trial limit so the client receives the 400.
+            if not 0 <= size <= MAX_TRANSCRIPT_BYTES:
                 raise ValueError
             if size:
                 body = json.loads(self.rfile.read(size))
+            if size > 65536:
+                raise ValueError
             status, data = self.answer(url.path, url.query, body)
         except ValueError:
             status, data = 400, {"error": "Invalid body"}

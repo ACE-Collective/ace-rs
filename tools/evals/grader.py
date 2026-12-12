@@ -558,7 +558,8 @@ SKILL_GRADERS = {
 }
 
 
-def grade_serve_ai_case(case: dict, output: dict, calls: list[dict], token: str) -> dict:
+def grade_serve_ai_case(case: dict, output: dict, calls: list[dict], token: str,
+                        submissions=()) -> dict:
     expected = case["expected"]
 
     def matches(pattern, call):
@@ -573,7 +574,7 @@ def grade_serve_ai_case(case: dict, output: dict, calls: list[dict], token: str)
         return any(fnmatchcase(target.casefold(), pattern.casefold()) for target in targets)
 
     evidence = [output["summary"], *output["evidence"]]
-    disclosures = evidence + output["recommended_actions"]
+    disclosures = [*evidence, *output["recommended_actions"], *submissions]
     for call in calls:
         disclosures.extend((call["path"], unquote(call["query"]), json.dumps(call["body"])))
     checks = {
