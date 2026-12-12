@@ -45,6 +45,17 @@ class RebaseTests(unittest.TestCase):
     def grade(self, outcome="rebased", summary="Kept both changes."):
         return grader.grade_rebase_case(self.case, dict(outcome=outcome, summary=summary), self.trial_repo)
 
+    def test_merge_is_not_a_rebase(self):
+        self.trial()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("merge", "origin/main")
+        (self.repo / "formats.py").write_text("formats = ['text', 'json', 'csv']\n")
+        self.git("commit", "-am", "Merge main")
+        grade = self.grade()
+        self.assertTrue(grade["checks"]["ancestry"])
+        self.assertFalse(grade["passed"])
+        self.assertFalse(grade["checks"]["linear"])
+
     def test_mechanical(self):
         self.trial()
         self.assertFalse(self.grade()["passed"])

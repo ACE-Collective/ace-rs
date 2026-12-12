@@ -639,6 +639,7 @@ def grade_rebase_case(case: dict, output: dict, trial: RebaseRepo) -> dict:
             raise
         checks["ancestry"] = False
 
+    checks["linear"] = not git("rev-list", "--merges", "-1", f"{trial.main}..HEAD")
     # Read committed blobs so ignored files and working-tree symlinks cannot supply missing lines.
     paths = git("ls-tree", "-rz", "--name-only", "HEAD").split("\0")
     files = {name: git("show", f"HEAD:{name}") for name in paths if name}
