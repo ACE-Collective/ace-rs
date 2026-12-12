@@ -634,6 +634,58 @@ class MechanicalChecksTests(unittest.TestCase):
         checks = [(l["check"], l["line"]) for l in leads]
         self.assertEqual(checks, [("bare-error-log", 2)])
 
+    def test_doc_skip_excludes_eval_cases_and_fixtures_but_keeps_eval_docs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "repo")
+            os.makedirs(repo)
+            subprocess.run(["git", "-C", repo, "init", "-q"], check=True)
+            subprocess.run(["git", "-C", repo, "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", repo, "config", "user.name", "Test"], check=True)
+
+            files = {
+                "crates/ace-core/src/db.rs": "pub struct CancelSafeBegin;\n",
+                "tools/evals/cases/sample/pr.md": "Mentions `CancelSafeBegin` in crates/ace-core/src/db.rs.\n",
+                "tools/evals/fixtures/sample/pr.md": "Mentions `CancelSafeBegin` in crates/ace-core/src/db.rs.\n",
+                "tools/evals/README.md": "Instructional doc naming `CancelSafeBegin` in crates/ace-core/src/db.rs.\n",
+            }
+            for rel, content in files.items():
+                full = os.path.join(repo, rel)
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                with open(full, "w", encoding="utf-8") as fp:
+                    fp.write(content)
+            subprocess.run(["git", "-C", repo, "add", "."], check=True)
+            subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "init"], check=True)
+
+            related = prepare.related_docs(repo, "HEAD", {"crates/ace-core/src/db.rs"})
+            self.assertIn("tools/evals/README.md", related)
+            self.assertNotIn("tools/evals/cases/", related)
+            self.assertNotIn("tools/evals/fixtures/", related)
+
+            # Remove CancelSafeBegin and verify stale-reference skips frozen eval pr.md files
+            # while still flagging tools/evals/README.md.
+            with open(os.path.join(repo, "crates/ace-core/src/db.rs"), "w", encoding="utf-8") as fp:
+                fp.write("pub struct Other;\n")
+            subprocess.run(["git", "-C", repo, "add", "."], check=True)
+            subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "remove symbol"], check=True)
+
+            tree = prepare.git(repo, "rev-parse", "HEAD^{tree}").strip()
+            merge_base = prepare.git(repo, "rev-parse", "HEAD~1").strip()
+            diff = prepare.git(repo, "diff", f"{merge_base}..HEAD")
+            changed = [("M", "crates/ace-core/src/db.rs", "crates/ace-core/src/db.rs")]
+            head_text = lambda path: prepare.show(repo, tree, path)
+            refs = prepare.removed_refs(repo, tree, merge_base, changed, diff, head_text)
+            self.assertTrue(refs)
+            docs = [
+                p for p in prepare.git(repo, "ls-tree", "-r", "--name-only", tree).splitlines()
+                if p.endswith(".md") and not p.startswith(prepare.DOC_SKIP)
+                and not os.path.basename(p).startswith("CHANGELOG")
+            ]
+            leads = prepare.stale_references(refs, docs, head_text, {})
+            flagged_files = {lead["file"] for lead in leads}
+            self.assertIn("tools/evals/README.md", flagged_files)
+            self.assertNotIn("tools/evals/cases/sample/pr.md", flagged_files)
+            self.assertNotIn("tools/evals/fixtures/sample/pr.md", flagged_files)
+
 
 if __name__ == "__main__":
     unittest.main()

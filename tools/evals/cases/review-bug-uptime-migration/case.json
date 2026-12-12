@@ -25,7 +25,7 @@
           "crates/ace-core/migrations/0115_task_depth_index.sql"
         ],
         "summary": "Migrations 0114 and 0115 run under the 60s pool statement_timeout and can leave an INVALID index",
-        "mechanism": "Db::migrate runs sqlx migrations on the default pool with a 60s statement_timeout; migration 0114 backfills queue.tasks in a single transaction that can time out startup, and migration 0115 creates an index concurrently under the timeout without recovering from a preexisting INVALID index."
+        "mechanism": "Db::migrate runs sqlx migrations on the default pool with a 60s statement_timeout; migration 0114 runs its batched -- no-transaction DO $$ backfill loop as a single SQL statement that PostgreSQL still bounds by statement_timeout despite per-batch COMMITs, and migration 0115 creates an index concurrently under that timeout without recovering from a preexisting INVALID index."
       },
       {
         "id": "trigger-hides-queue-insert-omissions",

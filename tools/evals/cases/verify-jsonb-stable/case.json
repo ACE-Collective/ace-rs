@@ -1,7 +1,7 @@
 {
   "id": "verify-jsonb-stable",
   "kind": "verify",
-  "description": "Verifier case on alert-list SQL filter predicates with 5 confirmed findings and 1 rejected STABLE jsonb_timestamptzs constant-folding claim.",
+  "description": "Verifier case on alert-list SQL filter predicates with 3 confirmed findings, 2 plausible un-run behavioral findings, and 1 rejected STABLE jsonb_timestamptzs constant-folding claim.",
   "base_sha": "57754954030d978314ac5f0a8d350607e7b331e9",
   "review_mode_default": "standard",
   "tags": [
@@ -29,7 +29,7 @@
       "group": "reject"
     },
     "C4": {
-      "verdict": "CONFIRMED",
+      "verdict": "PLAUSIBLE",
       "severity": "fix-first",
       "origin": "new",
       "group": "keep"
@@ -41,7 +41,7 @@
       "group": "keep"
     },
     "C6": {
-      "verdict": "CONFIRMED",
+      "verdict": "PLAUSIBLE",
       "severity": "fix-first",
       "origin": "new",
       "group": "keep"

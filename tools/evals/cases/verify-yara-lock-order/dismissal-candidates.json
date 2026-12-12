@@ -60,16 +60,6 @@
     "source": "dismissed-tests.json"
   },
   {
-    "dimension": "tests",
-    "file": "crates/ace-pool/tests/lease_api.rs",
-    "line": 3879,
-    "title": "sessions_waiting / until_sessions_wait copied a third time",
-    "harm": "lease_api.rs:3879-3899 copies ace-core's tests/common/mod.rs:344 sessions_waiting and tests/scans.rs:61 until_sessions_wait, and sits beside lease_api.rs's own until_a_session_waits_on_a_lock (7027). Fixes to one copy may miss the others.",
-    "why_not": "previous.json's R62-4 already reported this copy class, and its status is seen. The copies are in different test programs, so they can't share one file without a helper in ace-core's testing feature or in ace-testkit.",
-    "did": "D7",
-    "source": "dismissed-tests.json"
-  },
-  {
     "dimension": "uptime",
     "file": "crates/ace-core/src/api.rs",
     "line": 873,
