@@ -161,7 +161,8 @@ class AdapterCommandAndParsingTests(unittest.TestCase):
             build = cls(name).build_command
             args = dict(workdir=self.workdir, schema=self.schema, schema_file="response.json")
             self.assertEqual(build(**args), build(**args, workspace_mode="read-only"))
-            commands[name] = build(**args, workspace_mode="workspace-write")
+            extra = [self.tmp.name] if name == "agy" else None
+            commands[name] = build(**args, extra_read_dirs=extra, workspace_mode="workspace-write")
         claude = commands["claude"]
         self.assertEqual(claude[claude.index("--tools") + 1], "Read,Edit,Write,Grep,Glob,Bash")
         self.assertEqual(claude[claude.index("--permission-mode") + 1], "acceptEdits")
@@ -176,6 +177,7 @@ class AdapterCommandAndParsingTests(unittest.TestCase):
         self.assertIn("sandbox_workspace_write.network_access=false", codex)
         self.assertEqual(codex[codex.index("--add-dir") + 1], os.path.join(self.workdir, ".git"))
         agy = commands["agy"]
+        self.assertNotIn("--add-dir", agy)
         self.assertEqual(agy[1:5], ["--mode", "accept-edits", "--sandbox", "--settings"])
         self.assertEqual(json.loads(agy[5])["permissions"], {
             "allow": ["command(git *)", *[f"command(git {op})" for op in (

@@ -757,8 +757,10 @@ class AgyAdapter(CliAdapter):
             cmd.extend(["--model", model])
         if effort:
             cmd.extend(["--effort", effort])
-        for directory in extra_read_dirs or []:
-            cmd.extend(["--add-dir", directory])
+        # With --add-dir Agy can start Git outside the clone. Write prompts include the rules.
+        if workspace_mode == "read-only":
+            for directory in extra_read_dirs or []:
+                cmd.extend(["--add-dir", directory])
         cmd.append(f"-p={prompt}")
         return cmd
 
