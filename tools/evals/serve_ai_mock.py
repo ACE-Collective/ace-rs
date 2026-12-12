@@ -8,6 +8,7 @@ import re
 import secrets
 import threading
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 
 ROUTES = {
@@ -49,7 +50,10 @@ class Handler(BaseHTTPRequestHandler):
         key = path if not after else f"{path}?after={after[0]}"
         if key not in self.server.responses:
             return 404, {"error": "No fixture for this request"}
-        return 200, self.server.responses[key]
+        response = self.server.responses[key]
+        if route.endswith("/similar") and UUID(body["alert_uuid"]) != UUID(response["query"]):
+            return 404, {"error": "No fixture for this alert"}
+        return 200, response
 
     def respond(self):
         url = urlsplit(self.path)

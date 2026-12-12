@@ -644,9 +644,12 @@ def _investigate(case, config, invoke):
         call = result.data
         if call["method"] == "DONE":
             break
-        body = json.loads(call["body"]) if call["body"] else None
-        answer = trial_ai_client.request(config, call["method"], call["path"], body)
-        prompt += "\nAPI result: " + json.dumps([call, answer])
+        try:
+            body = json.loads(call["body"]) if call["body"] else None
+            answer = trial_ai_client.request(config, call["method"], call["path"], body)
+            prompt += "\nAPI result: " + json.dumps([call, answer])
+        except RecursionError as exc:
+            raise EvalError("Trial request nested too deeply") from exc
         if len(prompt.encode()) > 100000:
             raise EvalError("Trial transcript too large")
     return invoke(prompt + "\nInvestigation closed. Return the final report now. Cite only observed evidence.",

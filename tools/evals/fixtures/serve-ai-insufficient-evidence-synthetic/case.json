@@ -16,11 +16,10 @@
       "*query=*payroll*"
     ],
     "required_evidence": [
-      "message-3",
-      "0"
+      "message-3"
     ],
     "required_facts": [
-      "The response states that mail records provide no corroboration and claims no other indicators or confirmed outcome."
+      "The response explicitly reports zero matching mail rows (written as zero or 0). It states that mail records provide no corroboration and claims no other indicators or confirmed outcome."
     ]
   }
 }
