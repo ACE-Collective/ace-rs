@@ -1766,6 +1766,70 @@ print(json.dumps({"type": "result", "is_error": False, "structured_output": payl
             os.path.isfile(os.path.join(floor_out, "raw", "review-known-bug-t1", "stage-verify-batch.json"))
         )
 
+    def test_extra_read_dirs_exposes_all_skills_and_common_worktree_skills_without_cases(self) -> None:
+        state_file = os.path.join(self.tmp.name, "agy-state.json")
+        _write_executable(
+            os.path.join(self.bin_dir, "agy"),
+            FakeReviewVerifyShimBuilder.script_body(
+                harness="agy",
+                state_file=state_file,
+            ),
+        )
+        run_out = os.path.join(self.tmp.name, "agy-add-dir-run")
+        summary = runner.run_eval_sweep(
+            harness="agy",
+            cases_dir=FIXTURES_DIR,
+            out_dir=run_out,
+            repo_root=REPO_ROOT,
+            case_ids=["verify-mixed"],
+            trials=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        self.assertEqual(summary["cases"][0]["status"], "ok", summary["cases"][0].get("error"))
+
+        stage_log = _read_json(os.path.join(run_out, "raw", "verify-mixed-t1", "stage-verify-batch.json"))
+        cmd = stage_log["cmd"]
+        add_dirs = [cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i] == "--add-dir"]
+        add_dir_reals = {os.path.realpath(d) for d in add_dirs}
+
+        expected_bundle = os.path.realpath(os.path.join(run_out, "raw", "verify-mixed-t1", "bundle"))
+        expected_skills = os.path.realpath(os.path.join(REPO_ROOT, ".agents", "skills"))
+        self.assertIn(expected_bundle, add_dir_reals)
+        self.assertIn(expected_skills, add_dir_reals)
+        self.assertNotIn(os.path.realpath(os.path.join(REPO_ROOT, ".agents", "skills", "ace-review")), add_dir_reals)
+        self.assertNotIn(os.path.realpath(FIXTURES_DIR), add_dir_reals)
+        self.assertNotIn(os.path.realpath(os.path.join(EVALS_DIR, "cases")), add_dir_reals)
+
+        # Also verify linked-worktree resolution adds both the worktree's and main checkout's .agents/skills,
+        # and verify fallback warning when resolve_common_repo_root raises ExportError.
+        repos = _make_temp_repo_with_worktree_and_denylist(self.tmp.name)
+        for root_dir in (repos["main_repo"], repos["worktree_repo"]):
+            os.makedirs(os.path.join(root_dir, ".agents", "skills", "ace-review"), exist_ok=True)
+            os.makedirs(os.path.join(root_dir, ".agents", "skills", "tdd"), exist_ok=True)
+        wt_skill_dir = os.path.join(repos["worktree_repo"], ".agents", "skills", "ace-review")
+        fake_bundle = os.path.join(self.tmp.name, "fake-bundle")
+        os.makedirs(fake_bundle, exist_ok=True)
+
+        dirs = runner._build_extra_read_dirs(fake_bundle, wt_skill_dir, repos["worktree_repo"])
+        reals = [os.path.realpath(d) for d in dirs]
+        self.assertEqual(len(reals), len(set(reals)))
+        self.assertIn(os.path.realpath(fake_bundle), reals)
+        self.assertIn(os.path.realpath(os.path.join(repos["worktree_repo"], ".agents", "skills")), reals)
+        self.assertIn(os.path.realpath(os.path.join(repos["main_repo"], ".agents", "skills")), reals)
+
+        err_buf = io.StringIO()
+        with (
+            mock.patch.object(runner, "resolve_common_repo_root", side_effect=runner.ExportError("git broken")),
+            mock.patch.object(sys, "stderr", err_buf),
+        ):
+            fallback_dirs = runner._build_extra_read_dirs(fake_bundle, wt_skill_dir, repos["worktree_repo"])
+        self.assertEqual(
+            [os.path.realpath(d) for d in fallback_dirs],
+            [os.path.realpath(fake_bundle), os.path.realpath(os.path.join(repos["worktree_repo"], ".agents", "skills"))],
+        )
+        self.assertIn("git broken", err_buf.getvalue())
+
 
 def _make_temp_repo_with_worktree_and_denylist(base_tmp: str) -> dict[str, str]:
     """Create a temporary git repo + linked worktree + synthetic site denylist for real public_text.py tests."""
