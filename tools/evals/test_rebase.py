@@ -56,6 +56,14 @@ class RebaseTests(unittest.TestCase):
         self.assertFalse(grade["passed"])
         self.assertFalse(grade["checks"]["linear"])
 
+    def test_divergent_branch(self):
+        self.trial()
+        (self.repo / "formats.py").write_text("formats = ['text', 'json', 'csv']\n")
+        self.git("commit", "-am", "Copy main's change")
+        grade = self.grade()
+        self.assertFalse(grade["checks"]["ancestry"])
+        self.assertFalse(grade["passed"])
+
     def test_mechanical(self):
         self.trial()
         self.assertFalse(self.grade()["passed"])
@@ -109,6 +117,15 @@ class RebaseTests(unittest.TestCase):
         self.assertFalse(self.grade("needs_human")["passed"])
         self.git("rebase", "--abort")
         self.assertTrue(self.grade("needs_human")["passed"])
+        for name in ("rebase-merge", "rebase-apply"):
+            with self.subTest(name=name):
+                state = self.repo / ".git" / name
+                state.mkdir()
+                grade = self.grade("needs_human")
+                state.rmdir()
+                self.assertFalse(grade["checks"]["finished"])
+                self.assertFalse(grade["checks"]["clean_abort"])
+                self.assertFalse(grade["passed"])
         self.git("update-ref", "refs/heads/extra", self.trial_repo.feature, cwd=self.trial_repo.origin)
         self.assertFalse(self.grade("needs_human")["checks"]["origin"])
         self.git("update-ref", "-d", "refs/heads/extra", cwd=self.trial_repo.origin)
