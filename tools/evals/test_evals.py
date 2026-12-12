@@ -9,16 +9,21 @@ Zero network calls and zero live model calls.
 
 from __future__ import annotations
 
+import io
 import itertools
 import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 EVALS_DIR = os.path.dirname(os.path.abspath(__file__))
 if EVALS_DIR not in sys.path:
@@ -62,7 +67,11 @@ import sys
 
 HARNESS = {harness!r}
 ARGV = sys.argv[1:]
-PROMPT = sys.stdin.read()
+STDIN_TEXT = sys.stdin.read()
+if HARNESS == "agy":
+    PROMPT = next((a[3:] for a in ARGV if a.startswith("-p=")), STDIN_TEXT)
+else:
+    PROMPT = STDIN_TEXT
 CWD = os.getcwd()
 
 {handler_body}
@@ -219,6 +228,7 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 200, "ca
         self.assertEqual(res.usage["input_tokens"], 200)
         self.assertEqual(res.usage["output_tokens"], 40)
         self.assertEqual(res.usage["cached_input_tokens"], 25)
+        self.assertEqual(res.usage["total_tokens"], 240)
 
         recorded = _read_json(args_log)
         argv = recorded["argv"]
@@ -235,13 +245,15 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 200, "ca
 
     def test_agy_adapter_flags_and_parsing(self) -> None:
         args_log = os.path.join(self.tmp.name, "agy-args.json")
+        extra_dir = os.path.join(self.tmp.name, "extra-read")
+        os.makedirs(extra_dir)
         fake = _write_executable(
             os.path.join(self.tmp.name, "agy"),
             _make_fake_cli_script(
                 "agy",
                 f"""
 with open({args_log!r}, "w", encoding="utf-8") as fp:
-    json.dump({{"argv": ARGV, "prompt": PROMPT}}, fp)
+    json.dump({{"argv": ARGV, "prompt": PROMPT, "stdin": STDIN_TEXT}}, fp)
 print(json.dumps({{
     "result": json.dumps({{"matched": True}}),
     "usage": {{"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100}}
@@ -256,6 +268,7 @@ print(json.dumps({{
             schema=self.schema,
             model="pro",
             effort="low",
+            extra_read_dirs=[extra_dir],
             timeout=30,
         )
         self.assertEqual(res.status, "ok", res.error)
@@ -264,13 +277,172 @@ print(json.dumps({{
 
         recorded = _read_json(args_log)
         argv = recorded["argv"]
-        self.assertIn("-p", argv)
+        self.assertNotIn("-p", argv)
+        self.assertIn("-p=agy prompt", argv)
+        self.assertLess(argv.index("--mode"), argv.index("-p=agy prompt"))
         self.assertEqual(argv[argv.index("--mode") + 1], "plan")
         self.assertIn("--sandbox", argv)
         self.assertEqual(argv[argv.index("--output-format") + 1], "json")
         self.assertEqual(json.loads(argv[argv.index("--json-schema") + 1]), self.schema)
         self.assertEqual(argv[argv.index("--model") + 1], "pro")
         self.assertEqual(argv[argv.index("--effort") + 1], "low")
+        self.assertEqual(argv[argv.index("--add-dir") + 1], extra_dir)
+        self.assertEqual(recorded["stdin"], "")
+        self.assertEqual(recorded["prompt"], "agy prompt")
+
+    def test_claude_add_dir_array_output_fences_and_error_envelopes(self) -> None:
+        args_log = os.path.join(self.tmp.name, "claude-extra.json")
+        extra_dir = os.path.join(self.tmp.name, "bundle-dir")
+        os.makedirs(extra_dir)
+        fake_array = _write_executable(
+            os.path.join(self.tmp.name, "claude-arr"),
+            _make_fake_cli_script(
+                "claude",
+                f"""
+with open({args_log!r}, "w", encoding="utf-8") as fp:
+    json.dump({{"argv": ARGV}}, fp)
+print(json.dumps([
+    {{"type": "system", "subtype": "init"}},
+    {{"type": "result", "is_error": False, "result": "```json\\n{{\\"matched\\": true}}\\n```", "usage": {{"input_tokens": 10, "output_tokens": 5}}}}
+]))
+""",
+            ),
+        )
+        res = adapters.ClaudeAdapter(fake_array).run(
+            prompt="p",
+            workdir=self.workdir,
+            schema=self.schema,
+            extra_read_dirs=[extra_dir],
+            timeout=30,
+        )
+        self.assertEqual(res.status, "ok", res.error)
+        self.assertEqual(res.data, {"matched": True})
+        self.assertEqual(res.usage["total_tokens"], 15)
+        argv = _read_json(args_log)["argv"]
+        self.assertEqual(argv[argv.index("--add-dir") + 1], extra_dir)
+
+        fake_rl = _write_executable(
+            os.path.join(self.tmp.name, "claude-rl"),
+            _make_fake_cli_script(
+                "claude",
+                'print(json.dumps({"type": "result", "is_error": True, "result": "HTTP 429 rate limit exceeded"}))',
+            ),
+        )
+        res_rl = adapters.ClaudeAdapter(fake_rl).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_rl.status, "rate_limited")
+        self.assertIn("429", res_rl.error or "")
+
+        fake_err = _write_executable(
+            os.path.join(self.tmp.name, "claude-err"),
+            _make_fake_cli_script(
+                "claude",
+                'print(json.dumps({"type": "result", "is_error": True, "result": "schema violation"}))',
+            ),
+        )
+        res_err = adapters.ClaudeAdapter(fake_err).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_err.status, "error")
+        self.assertIn("schema violation", res_err.error or "")
+
+        fake_bad = _write_executable(
+            os.path.join(self.tmp.name, "claude-bad"),
+            _make_fake_cli_script(
+                "claude",
+                'print("not json at all")\nprint("quota exceeded", file=sys.stderr)',
+            ),
+        )
+        res_bad = adapters.ClaudeAdapter(fake_bad).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_bad.status, "rate_limited")
+        self.assertIn("failed to parse claude JSON", res_bad.error or "")
+
+    def test_codex_and_agy_error_envelopes_parse_failures_and_popen_oserror(self) -> None:
+        # Codex exit-0 error event with rate limit
+        fake_codex_rl = _write_executable(
+            os.path.join(self.tmp.name, "codex-rl"),
+            _make_fake_cli_script(
+                "codex",
+                'print(json.dumps({"type": "turn.failed", "error": {"message": "insufficient_quota"}}))',
+            ),
+        )
+        res_crl = adapters.CodexAdapter(fake_codex_rl).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_crl.status, "rate_limited")
+        self.assertIn("insufficient_quota", res_crl.error or "")
+
+        # Codex generic error event + fenced JSON happy path
+        fake_codex_err = _write_executable(
+            os.path.join(self.tmp.name, "codex-err"),
+            _make_fake_cli_script(
+                "codex",
+                'print(json.dumps({"type": "error", "message": "internal failure"}))',
+            ),
+        )
+        res_cerr = adapters.CodexAdapter(fake_codex_err).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_cerr.status, "error")
+        self.assertIn("internal failure", res_cerr.error or "")
+
+        fake_codex_empty = _write_executable(
+            os.path.join(self.tmp.name, "codex-empty"),
+            _make_fake_cli_script("codex", "pass"),
+        )
+        res_cempty = adapters.CodexAdapter(fake_codex_empty).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_cempty.status, "error")
+        self.assertIn("empty stdout", res_cempty.error or "")
+
+        fake_codex_fenced = _write_executable(
+            os.path.join(self.tmp.name, "codex-fenced"),
+            _make_fake_cli_script(
+                "codex",
+                'print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "```json\\n{\\"matched\\": true}\\n```"}}))',
+            ),
+        )
+        res_cfenced = adapters.CodexAdapter(fake_codex_fenced).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_cfenced.status, "ok", res_cfenced.error)
+        self.assertEqual(res_cfenced.data, {"matched": True})
+
+        # Agy exit-0 error envelope (rate-limit and generic) and malformed output
+        fake_agy_rl = _write_executable(
+            os.path.join(self.tmp.name, "agy-rl"),
+            _make_fake_cli_script(
+                "agy",
+                'print(json.dumps({"is_error": True, "error": {"message": "RESOURCE_EXHAUSTED"}}))',
+            ),
+        )
+        res_arl = adapters.AgyAdapter(fake_agy_rl).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_arl.status, "rate_limited")
+        self.assertIn("RESOURCE_EXHAUSTED", res_arl.error or "")
+
+        fake_agy_bad = _write_executable(
+            os.path.join(self.tmp.name, "agy-bad"),
+            _make_fake_cli_script("agy", 'print("{broken")'),
+        )
+        res_abad = adapters.AgyAdapter(fake_agy_bad).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_abad.status, "error")
+        self.assertIn("failed to parse agy JSON", res_abad.error or "")
+
+        # Popen OSError when binary path does not exist
+        res_missing = adapters.ClaudeAdapter(os.path.join(self.tmp.name, "no-such-bin")).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_missing.status, "error")
+        self.assertIsNone(res_missing.returncode)
+        self.assertIn("failed to launch claude", res_missing.error or "")
 
     def test_hanging_subprocess_times_out_and_kills_process_group(self) -> None:
         pid_file = os.path.join(self.tmp.name, "child.pid")
@@ -278,7 +450,7 @@ print(json.dumps({{
             os.path.join(self.tmp.name, "claude"),
             f"""#!/bin/sh
 sleep 60 &
-echo $! > "{pid_file}"
+echo $! > "{pid_file}.tmp" && mv "{pid_file}.tmp" "{pid_file}"
 wait
 """,
         )
@@ -287,7 +459,7 @@ wait
             prompt="hang",
             workdir=self.workdir,
             schema=self.schema,
-            timeout=0.5,
+            timeout=2.0,
         )
         self.assertEqual(res.status, "timeout")
         self.assertIn("timed out", res.error or "")
@@ -295,8 +467,62 @@ wait
         # Confirm the spawned grandchild process was terminated by process-group kill
         self.assertTrue(os.path.exists(pid_file))
         child_pid = int(_read_text(pid_file).strip())
-        with self.assertRaises(ProcessLookupError):
-            os.kill(child_pid, 0)
+        # Poll until PID 1 reaps the terminated grandchild (generous 5s hang guard).
+        deadline = time.monotonic() + 5.0
+        alive = True
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.05)
+        self.assertFalse(alive, f"grandchild pid {child_pid} still alive after process-group kill")
+
+    def test_sigkill_escalation_when_child_traps_sigterm(self) -> None:
+        pid_file = os.path.join(self.tmp.name, "trap.pid")
+        fake = _write_executable(
+            os.path.join(self.tmp.name, "claude-trap"),
+            f"""#!/bin/sh
+trap '' TERM
+echo $$ > "{pid_file}.tmp" && mv "{pid_file}.tmp" "{pid_file}"
+while true; do
+    sleep 1
+done
+""",
+        )
+        adapter = adapters.ClaudeAdapter(fake)
+        with mock.patch.object(adapters, "KILL_GRACE_SECONDS", 0.2):
+            res = adapter.run(
+                prompt="trap",
+                workdir=self.workdir,
+                schema=self.schema,
+                timeout=2.0,
+            )
+        self.assertEqual(res.status, "timeout")
+        self.assertTrue(os.path.exists(pid_file))
+        trapped_pid = int(_read_text(pid_file).strip())
+        deadline = time.monotonic() + 5.0
+        alive = True
+        while time.monotonic() < deadline:
+            try:
+                os.kill(trapped_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.05)
+        self.assertFalse(alive, f"SIGTERM-trapping pid {trapped_pid} survived SIGKILL escalation")
+
+        # Verify surviving-SIGKILL warning is logged to stderr (R1-6)
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 999999
+        fake_proc.communicate.side_effect = subprocess.TimeoutExpired(cmd=["fake"], timeout=0.1)
+        stderr_buf = io.StringIO()
+        with mock.patch.object(adapters.os, "killpg"), mock.patch.object(sys, "stderr", stderr_buf):
+            out, err = adapters._terminate_process_group(fake_proc)
+        self.assertEqual((out, err), ("", ""))
+        self.assertIn("999999", stderr_buf.getvalue())
+        self.assertIn("SIGKILL", stderr_buf.getvalue())
 
 
 class FakeReviewVerifyShimBuilder:

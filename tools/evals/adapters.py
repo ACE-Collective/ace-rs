@@ -17,7 +17,9 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -139,13 +141,11 @@ def normalize_usage(raw: Any) -> dict[str, int]:
     out: dict[str, int] = {}
     inp = _extract_int(raw, "input_tokens", "prompt_tokens", "inputTokens")
     outp = _extract_int(raw, "output_tokens", "completion_tokens", "outputTokens")
-    cached = _extract_int(
-        raw,
-        "cached_input_tokens",
-        "cache_read_input_tokens",
-        "cached_tokens",
-        "cachedTokens",
-    )
+    # OpenAI/Codex and Gemini report cached tokens as a subset already included in input_tokens,
+    # whereas Anthropic reports cache_read_input_tokens and cache_creation_input_tokens disjointly.
+    inclusive_cached = _extract_int(raw, "cached_input_tokens", "cached_tokens", "cachedTokens")
+    anthropic_cache_read = _extract_int(raw, "cache_read_input_tokens")
+    cached = inclusive_cached if inclusive_cached is not None else anthropic_cache_read
     cache_create = _extract_int(raw, "cache_creation_input_tokens")
     total = _extract_int(raw, "total_tokens", "totalTokens")
     if inp is not None:
@@ -159,7 +159,8 @@ def normalize_usage(raw: Any) -> dict[str, int]:
     if total is not None:
         out["total_tokens"] = total
     elif inp is not None or outp is not None:
-        out["total_tokens"] = (inp or 0) + (outp or 0) + (cached or 0) + (cache_create or 0)
+        disjoint_cache = (anthropic_cache_read or 0) + (cache_create or 0)
+        out["total_tokens"] = (inp or 0) + (outp or 0) + disjoint_cache
     return out
 
 
@@ -177,6 +178,7 @@ def _terminate_process_group(proc: subprocess.Popen[str]) -> tuple[str, str]:
     try:
         os.killpg(proc.pid, signal.SIGTERM)
     except ProcessLookupError:
+        # Process group already exited before SIGTERM was delivered.
         pass
     try:
         return proc.communicate(timeout=KILL_GRACE_SECONDS)
@@ -184,11 +186,73 @@ def _terminate_process_group(proc: subprocess.Popen[str]) -> tuple[str, str]:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
+            # Process group exited between communicate timeout and SIGKILL.
             pass
         try:
             return proc.communicate(timeout=KILL_GRACE_SECONDS)
         except subprocess.TimeoutExpired:
+            print(
+                f"warning: child process group pid={proc.pid} did not exit within "
+                f"{KILL_GRACE_SECONDS}s after SIGKILL",
+                file=sys.stderr,
+            )
             return "", ""
+
+
+class ProcessRegistry:
+    """Thread-safe tracker of active CLI subprocesses for clean shutdown on interrupt."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._procs: set[subprocess.Popen[str]] = set()
+        self._aborted = False
+
+    @property
+    def aborted(self) -> bool:
+        with self._cond:
+            return self._aborted
+
+    def register(self, proc: subprocess.Popen[str]) -> bool:
+        """Track a live child process; return False if shutdown was already requested."""
+        with self._cond:
+            if self._aborted:
+                return False
+            self._procs.add(proc)
+            return True
+
+    def unregister(self, proc: subprocess.Popen[str]) -> None:
+        with self._cond:
+            self._procs.discard(proc)
+            if not self._procs:
+                self._cond.notify_all()
+
+    def signal_all(self, sig: int = signal.SIGTERM) -> None:
+        """Mark registry aborted and send sig to every active child process group."""
+        with self._cond:
+            self._aborted = True
+            procs = list(self._procs)
+        for proc in procs:
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                # Child process group already exited before signal delivery.
+                pass
+            except OSError as exc:
+                print(
+                    f"warning: failed to signal process group pid={proc.pid} with {sig}: {exc}",
+                    file=sys.stderr,
+                )
+
+    def wait_empty(self, timeout: float) -> bool:
+        """Wait up to timeout seconds for all registered worker subprocesses to exit."""
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while self._procs:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(timeout=remaining)
+            return True
 
 
 class CliAdapter:
@@ -204,6 +268,7 @@ class CliAdapter:
         *,
         workdir: str,
         schema: dict[str, Any],
+        prompt: str = "",
         schema_file: str | None = None,
         model: str | None = None,
         effort: str | None = None,
@@ -218,6 +283,9 @@ class CliAdapter:
     def needs_schema_file(self) -> bool:
         return False
 
+    def prompt_on_stdin(self) -> bool:
+        return True
+
     def run(
         self,
         *,
@@ -229,6 +297,7 @@ class CliAdapter:
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         extra_read_dirs: list[str] | None = None,
         env: dict[str, str] | None = None,
+        process_registry: ProcessRegistry | None = None,
     ) -> AdapterResult:
         """Execute one read-only stage with a bounded timeout and process-group cleanup."""
         start = time.monotonic()
@@ -244,6 +313,7 @@ class CliAdapter:
             cmd = self.build_command(
                 workdir=workdir,
                 schema=schema,
+                prompt=prompt,
                 schema_file=schema_file,
                 model=model,
                 effort=effort,
@@ -251,11 +321,12 @@ class CliAdapter:
             )
 
             run_env = os.environ.copy() if env is None else dict(env)
+            send_stdin = self.prompt_on_stdin()
             try:
                 proc = subprocess.Popen(
                     cmd,
                     cwd=workdir,
-                    stdin=subprocess.PIPE,
+                    stdin=subprocess.PIPE if send_stdin else subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
@@ -276,8 +347,24 @@ class CliAdapter:
                     error=f"failed to launch {self.name}: {exc}",
                 )
 
+            if process_registry is not None and not process_registry.register(proc):
+                _terminate_process_group(proc)
+                return AdapterResult(
+                    harness=self.name,
+                    model=model,
+                    effort=effort,
+                    cmd=cmd,
+                    status="error",
+                    returncode=proc.returncode,
+                    duration_s=time.monotonic() - start,
+                    error=f"{self.name} cancelled during shutdown",
+                )
+
             try:
-                stdout, stderr = proc.communicate(input=prompt, timeout=timeout)
+                stdout, stderr = proc.communicate(
+                    input=prompt if send_stdin else None,
+                    timeout=timeout,
+                )
             except subprocess.TimeoutExpired:
                 stdout, stderr = _terminate_process_group(proc)
                 return AdapterResult(
@@ -295,6 +382,9 @@ class CliAdapter:
             except KeyboardInterrupt:
                 _terminate_process_group(proc)
                 raise
+            finally:
+                if process_registry is not None:
+                    process_registry.unregister(proc)
 
             duration = time.monotonic() - start
             returncode = proc.returncode
@@ -364,7 +454,14 @@ class CliAdapter:
             )
         finally:
             if tmp_dir is not None:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
+                try:
+                    shutil.rmtree(tmp_dir)
+                except OSError as exc:
+                    # Best-effort temp schema cleanup; warn without masking the stage result.
+                    print(
+                        f"warning: failed to remove temporary schema dir {tmp_dir}: {exc}",
+                        file=sys.stderr,
+                    )
 
 
 class ClaudeAdapter(CliAdapter):
@@ -377,6 +474,7 @@ class ClaudeAdapter(CliAdapter):
         *,
         workdir: str,
         schema: dict[str, Any],
+        prompt: str = "",
         schema_file: str | None = None,
         model: str | None = None,
         effort: str | None = None,
@@ -442,6 +540,7 @@ class CodexAdapter(CliAdapter):
         *,
         workdir: str,
         schema: dict[str, Any],
+        prompt: str = "",
         schema_file: str | None = None,
         model: str | None = None,
         effort: str | None = None,
@@ -526,15 +625,19 @@ class CodexAdapter(CliAdapter):
 
 
 class AgyAdapter(CliAdapter):
-    """Adapter for Antigravity CLI (`agy -p --mode plan --sandbox --output-format json`)."""
+    """Adapter for Antigravity CLI (`agy --mode plan --sandbox --output-format json -p=<prompt>`)."""
 
     name = "agy"
+
+    def prompt_on_stdin(self) -> bool:
+        return False
 
     def build_command(
         self,
         *,
         workdir: str,
         schema: dict[str, Any],
+        prompt: str = "",
         schema_file: str | None = None,
         model: str | None = None,
         effort: str | None = None,
@@ -542,7 +645,6 @@ class AgyAdapter(CliAdapter):
     ) -> list[str]:
         cmd = [
             self.binary,
-            "-p",
             "--mode",
             "plan",
             "--sandbox",
@@ -557,6 +659,7 @@ class AgyAdapter(CliAdapter):
             cmd.extend(["--effort", effort])
         for directory in extra_read_dirs or []:
             cmd.extend(["--add-dir", directory])
+        cmd.append(f"-p={prompt}")
         return cmd
 
     def parse_output(self, stdout: str) -> tuple[Any, dict[str, int], str | None]:
