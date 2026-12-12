@@ -1,0 +1,8 @@
+ crates/ace-mod-encrypted/src/lib.rs |  55 ++++++++++++++++---
+ crates/ace-mod-encrypted/src/pdf.rs |  22 +++++++-
+ crates/ace-mod-encrypted/src/rar.rs |  23 +++++++-
+ crates/ace-mod-encrypted/src/zip.rs |  28 +++++++++-
+ crates/ace-mod-msoffice/src/lib.rs  | 105 ++++++++++++++++++++++++++++++++----
+ crates/ace-mod-oletools/src/lib.rs  |   9 +---
+ crates/ace-mod-oletools/src/py.rs   |  10 ++++
+ 7 files changed, 222 insertions(+), 30 deletions(-)

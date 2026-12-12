@@ -1,0 +1,30 @@
+{
+  "id": "review-bug-tests-fastpath",
+  "kind": "review",
+  "description": "Scoped eligibility read change whose empty-slice fast-path regression test still passes if the fast path is deleted.",
+  "base_sha": "809e847abc6d07d93d50a124c5fe87431e9c7410",
+  "review_mode_default": "standard",
+  "tags": [
+    "real",
+    "known-bug",
+    "tests",
+    "performance"
+  ],
+  "expected": {
+    "verdict": "fix-first",
+    "door": "two-way",
+    "max_blocking_findings": 1,
+    "expected_bugs": [
+      {
+        "id": "empty-slice-fastpath-test-cannot-fail",
+        "dimension": "tests",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-core/tests/root_plans.rs"
+        ],
+        "summary": "Empty-slice fast-path test still passes if the fast path is removed",
+        "mechanism": "The test checks eligibility_read with Some(&[]) returns empty results with zero row reads, which still passes without the Some([]) early return because Postgres evaluates ANY(empty_array) to false without reading rows."
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+ crates/ace-app/src/export/tests.rs    |  4 ++-
+ crates/ace-app/src/hunter/net.rs      | 11 ++++---
+ crates/ace-app/src/scheduler/tests.rs | 10 ++++---
+ crates/ace-core/tests/completion.rs   | 25 +++++++++++++---
+ crates/ace-gui/tests/gui.rs           | 19 ++++++++----
+ crates/ace-pool/tests/common/mod.rs   |  8 ++++++
+ crates/ace-pool/tests/lease_api.rs    | 54 ++++++++++-------------------------
+ crates/ace-pool/tests/supervisor.rs   |  2 +-
+ crates/ace-yara/tests/ruleset.rs      |  4 ++-
+ crates/ace-yara/tests/scan.rs         |  4 ++-
+ 10 files changed, 80 insertions(+), 61 deletions(-)

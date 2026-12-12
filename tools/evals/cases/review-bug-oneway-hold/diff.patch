@@ -1,0 +1,2203 @@
+diff --git a/.sqlx/query-18ca430e515bc099fe484322a6cd59fe68aff2d7368003cd8f5fdf7e667f3030.json b/.sqlx/query-18ca430e515bc099fe484322a6cd59fe68aff2d7368003cd8f5fdf7e667f3030.json
+deleted file mode 100644
+index 327a116b..00000000
+--- a/.sqlx/query-18ca430e515bc099fe484322a6cd59fe68aff2d7368003cd8f5fdf7e667f3030.json
++++ /dev/null
+@@ -1,16 +0,0 @@
+-{
+-  "db_name": "PostgreSQL",
+-  "query": "UPDATE store.objects o SET state = 'deleting'\n                     WHERE o.pool = $1 AND o.sha256 = $2 AND o.state = 'present'\n                       AND o.last_held_at < now() - make_interval(secs => $3)\n                       AND NOT EXISTS (\n                           SELECT 1 FROM store.holds h\n                           WHERE h.pool = o.pool AND h.sha256 = o.sha256\n                             AND (h.expires_at IS NULL OR h.expires_at > now()))",
+-  "describe": {
+-    "columns": [],
+-    "parameters": {
+-      "Left": [
+-        "Text",
+-        "Text",
+-        "Float8"
+-      ]
+-    },
+-    "nullable": []
+-  },
+-  "hash": "18ca430e515bc099fe484322a6cd59fe68aff2d7368003cd8f5fdf7e667f3030"
+-}
+diff --git a/.sqlx/query-3b1fa0af4168e35554508c397b7564a2c625b6a25832c4823e3a897963438fb0.json b/.sqlx/query-3b1fa0af4168e35554508c397b7564a2c625b6a25832c4823e3a897963438fb0.json
+deleted file mode 100644
+index 7c0c0986..00000000
+--- a/.sqlx/query-3b1fa0af4168e35554508c397b7564a2c625b6a25832c4823e3a897963438fb0.json
++++ /dev/null
+@@ -1,24 +0,0 @@
+-{
+-  "db_name": "PostgreSQL",
+-  "query": "SELECT state = 'present' AS \"present!\" FROM store.objects\n               WHERE pool = $1 AND sha256 = $2 FOR UPDATE",
+-  "describe": {
+-    "columns": [
+-      {
+-        "ordinal": 0,
+-        "name": "present!",
+-        "type_info": "Bool",
+-        "origin": "Expression"
+-      }
+-    ],
+-    "parameters": {
+-      "Left": [
+-        "Text",
+-        "Text"
+-      ]
+-    },
+-    "nullable": [
+-      null
+-    ]
+-  },
+-  "hash": "3b1fa0af4168e35554508c397b7564a2c625b6a25832c4823e3a897963438fb0"
+-}
+diff --git a/.sqlx/query-6933d1d70864299a16678cbbe40990065587018592a0a6ce65784652b70d0cf8.json b/.sqlx/query-6933d1d70864299a16678cbbe40990065587018592a0a6ce65784652b70d0cf8.json
+deleted file mode 100644
+index 8d053437..00000000
+--- a/.sqlx/query-6933d1d70864299a16678cbbe40990065587018592a0a6ce65784652b70d0cf8.json
++++ /dev/null
+@@ -1,24 +0,0 @@
+-{
+-  "db_name": "PostgreSQL",
+-  "query": "SELECT count(*) AS \"count!\" FROM store.objects WHERE pool = $1 AND sha256 = ANY($2)",
+-  "describe": {
+-    "columns": [
+-      {
+-        "ordinal": 0,
+-        "name": "count!",
+-        "type_info": "Int8",
+-        "origin": "Expression"
+-      }
+-    ],
+-    "parameters": {
+-      "Left": [
+-        "Text",
+-        "TextArray"
+-      ]
+-    },
+-    "nullable": [
+-      null
+-    ]
+-  },
+-  "hash": "6933d1d70864299a16678cbbe40990065587018592a0a6ce65784652b70d0cf8"
+-}
+diff --git a/.sqlx/query-30174c9acf2a377ed0e0fa5ef92eb7dbb0b56686dbe103c5228c6ffa50b1fa65.json b/.sqlx/query-6c28a0860ff1a2f8df545512baa1c0751a15eb591d1b009049142de2b88ef96f.json
+similarity index 82%
+rename from .sqlx/query-30174c9acf2a377ed0e0fa5ef92eb7dbb0b56686dbe103c5228c6ffa50b1fa65.json
+rename to .sqlx/query-6c28a0860ff1a2f8df545512baa1c0751a15eb591d1b009049142de2b88ef96f.json
+index 09d0d80f..93b7e173 100644
+--- a/.sqlx/query-30174c9acf2a377ed0e0fa5ef92eb7dbb0b56686dbe103c5228c6ffa50b1fa65.json
++++ b/.sqlx/query-6c28a0860ff1a2f8df545512baa1c0751a15eb591d1b009049142de2b88ef96f.json
+@@ -1,6 +1,6 @@
+ {
+   "db_name": "PostgreSQL",
+-  "query": "SELECT state AS \"state: ObjectState\" FROM store.objects\n               WHERE pool = $1 AND sha256 = $2 FOR UPDATE",
++  "query": "SELECT state AS \"state: ObjectState\" FROM store.objects\n               WHERE pool = $1 AND sha256 = $2 FOR KEY SHARE",
+   "describe": {
+     "columns": [
+       {
+@@ -35,5 +35,5 @@
+       false
+     ]
+   },
+-  "hash": "30174c9acf2a377ed0e0fa5ef92eb7dbb0b56686dbe103c5228c6ffa50b1fa65"
++  "hash": "6c28a0860ff1a2f8df545512baa1c0751a15eb591d1b009049142de2b88ef96f"
+ }
+diff --git a/.sqlx/query-4bf8111ba61ed8c0734642250f5ff1fb444ac6f5af74699fb5210a0603e3a5d6.json b/.sqlx/query-7642c70448f2e74a1cd14498a3bf43be5b07443e957289b3b5721b2ecd74177e.json
+similarity index 67%
+rename from .sqlx/query-4bf8111ba61ed8c0734642250f5ff1fb444ac6f5af74699fb5210a0603e3a5d6.json
+rename to .sqlx/query-7642c70448f2e74a1cd14498a3bf43be5b07443e957289b3b5721b2ecd74177e.json
+index 1a77f776..fd6722be 100644
+--- a/.sqlx/query-4bf8111ba61ed8c0734642250f5ff1fb444ac6f5af74699fb5210a0603e3a5d6.json
++++ b/.sqlx/query-7642c70448f2e74a1cd14498a3bf43be5b07443e957289b3b5721b2ecd74177e.json
+@@ -1,6 +1,6 @@
+ {
+   "db_name": "PostgreSQL",
+-  "query": "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)\n         VALUES ($1, $2, $3, $4, $5)\n         ON CONFLICT (pool, sha256, holder_kind, holder_id)\n         DO UPDATE SET expires_at = EXCLUDED.expires_at",
++  "query": "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)\n         VALUES ($1, $2, $3, $4, $5)\n         ON CONFLICT (pool, sha256, holder_kind, holder_id)\n         DO UPDATE SET expires_at = EXCLUDED.expires_at\n         WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at",
+   "describe": {
+     "columns": [],
+     "parameters": {
+@@ -14,5 +14,5 @@
+     },
+     "nullable": []
+   },
+-  "hash": "4bf8111ba61ed8c0734642250f5ff1fb444ac6f5af74699fb5210a0603e3a5d6"
++  "hash": "7642c70448f2e74a1cd14498a3bf43be5b07443e957289b3b5721b2ecd74177e"
+ }
+diff --git a/.sqlx/query-87a0f4db9f29e0e61ed38b64512b66db473ce22fbb569ce3e9b6ea07753e67d4.json b/.sqlx/query-87a0f4db9f29e0e61ed38b64512b66db473ce22fbb569ce3e9b6ea07753e67d4.json
+new file mode 100644
+index 00000000..30a19207
+--- /dev/null
++++ b/.sqlx/query-87a0f4db9f29e0e61ed38b64512b66db473ce22fbb569ce3e9b6ea07753e67d4.json
+@@ -0,0 +1,16 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)\n         SELECT $1, sha256, 'root', $3, NULL FROM unnest($2::text[]) AS sha256\n         ON CONFLICT (pool, sha256, holder_kind, holder_id)\n         DO UPDATE SET expires_at = NULL\n         WHERE store.holds.expires_at IS NOT NULL",
++  "describe": {
++    "columns": [],
++    "parameters": {
++      "Left": [
++        "Text",
++        "TextArray",
++        "Text"
++      ]
++    },
++    "nullable": []
++  },
++  "hash": "87a0f4db9f29e0e61ed38b64512b66db473ce22fbb569ce3e9b6ea07753e67d4"
++}
+diff --git a/.sqlx/query-91a0612428ebf990083f3c970ab532db4696b9243d703a10066d0379ad3f1a4f.json b/.sqlx/query-91a0612428ebf990083f3c970ab532db4696b9243d703a10066d0379ad3f1a4f.json
+new file mode 100644
+index 00000000..31506dd3
+--- /dev/null
++++ b/.sqlx/query-91a0612428ebf990083f3c970ab532db4696b9243d703a10066d0379ad3f1a4f.json
+@@ -0,0 +1,17 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)\n             SELECT $1, sha256, 'cache', $3, $4 FROM unnest($2::text[]) AS sha256\n             ON CONFLICT (pool, sha256, holder_kind, holder_id)\n             DO UPDATE SET expires_at = EXCLUDED.expires_at\n             WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at",
++  "describe": {
++    "columns": [],
++    "parameters": {
++      "Left": [
++        "Text",
++        "TextArray",
++        "Text",
++        "Timestamptz"
++      ]
++    },
++    "nullable": []
++  },
++  "hash": "91a0612428ebf990083f3c970ab532db4696b9243d703a10066d0379ad3f1a4f"
++}
+diff --git a/.sqlx/query-9f519060bebd393deeb8fa8193e6e3f27f3eb7f206a48bea63fbe8a739a4454d.json b/.sqlx/query-9f519060bebd393deeb8fa8193e6e3f27f3eb7f206a48bea63fbe8a739a4454d.json
+new file mode 100644
+index 00000000..7fe74125
+--- /dev/null
++++ b/.sqlx/query-9f519060bebd393deeb8fa8193e6e3f27f3eb7f206a48bea63fbe8a739a4454d.json
+@@ -0,0 +1,16 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "UPDATE store.objects o SET state = 'deleting'\n                         WHERE o.pool = $1 AND o.sha256 = $2 AND o.state = 'present'\n                           AND o.last_held_at < now() - make_interval(secs => $3)\n                           AND NOT EXISTS (\n                               SELECT 1 FROM store.holds h\n                               WHERE h.pool = o.pool AND h.sha256 = o.sha256\n                                 AND (h.expires_at IS NULL OR h.expires_at > now()))",
++  "describe": {
++    "columns": [],
++    "parameters": {
++      "Left": [
++        "Text",
++        "Text",
++        "Float8"
++      ]
++    },
++    "nullable": []
++  },
++  "hash": "9f519060bebd393deeb8fa8193e6e3f27f3eb7f206a48bea63fbe8a739a4454d"
++}
+diff --git a/.sqlx/query-ad1f6610321dc7edf6ad99f2db6147463c160cae56cdbd14071fa95213663652.json b/.sqlx/query-ad1f6610321dc7edf6ad99f2db6147463c160cae56cdbd14071fa95213663652.json
+new file mode 100644
+index 00000000..c563f036
+--- /dev/null
++++ b/.sqlx/query-ad1f6610321dc7edf6ad99f2db6147463c160cae56cdbd14071fa95213663652.json
+@@ -0,0 +1,24 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "SELECT 1 FROM store.objects\n                     WHERE pool = $1 AND sha256 = $2 AND state = 'present'\n                     FOR UPDATE",
++  "describe": {
++    "columns": [
++      {
++        "ordinal": 0,
++        "name": "?column?",
++        "type_info": "Int4",
++        "origin": "Expression"
++      }
++    ],
++    "parameters": {
++      "Left": [
++        "Text",
++        "Text"
++      ]
++    },
++    "nullable": [
++      null
++    ]
++  },
++  "hash": "ad1f6610321dc7edf6ad99f2db6147463c160cae56cdbd14071fa95213663652"
++}
+diff --git a/.sqlx/query-734ecabaabe9835f8c0ebcf3860b15e95810f7047ff317ba8017365864119e44.json b/.sqlx/query-c22928dd7d1759aa58496c4433f8c2030fb257ae5a7247c5d830646c6570582a.json
+similarity index 67%
+rename from .sqlx/query-734ecabaabe9835f8c0ebcf3860b15e95810f7047ff317ba8017365864119e44.json
+rename to .sqlx/query-c22928dd7d1759aa58496c4433f8c2030fb257ae5a7247c5d830646c6570582a.json
+index 4fc39a0f..cd7f2538 100644
+--- a/.sqlx/query-734ecabaabe9835f8c0ebcf3860b15e95810f7047ff317ba8017365864119e44.json
++++ b/.sqlx/query-c22928dd7d1759aa58496c4433f8c2030fb257ae5a7247c5d830646c6570582a.json
+@@ -1,6 +1,6 @@
+ {
+   "db_name": "PostgreSQL",
+-  "query": "SELECT state = 'present' AS \"present!\" FROM store.objects\n           WHERE pool = $1 AND sha256 = ANY($2) FOR UPDATE SKIP LOCKED",
++  "query": "SELECT state = 'present' AS \"present!\" FROM store.objects\n           WHERE pool = $1 AND sha256 = ANY($2)\n           ORDER BY sha256\n           FOR KEY SHARE",
+   "describe": {
+     "columns": [
+       {
+@@ -20,5 +20,5 @@
+       null
+     ]
+   },
+-  "hash": "734ecabaabe9835f8c0ebcf3860b15e95810f7047ff317ba8017365864119e44"
++  "hash": "c22928dd7d1759aa58496c4433f8c2030fb257ae5a7247c5d830646c6570582a"
+ }
+diff --git a/.sqlx/query-cc98ea249a989f81742bf6b209347305d491d4e38ec5f15941929cf40525572b.json b/.sqlx/query-cc98ea249a989f81742bf6b209347305d491d4e38ec5f15941929cf40525572b.json
+deleted file mode 100644
+index 4f71833f..00000000
+--- a/.sqlx/query-cc98ea249a989f81742bf6b209347305d491d4e38ec5f15941929cf40525572b.json
++++ /dev/null
+@@ -1,17 +0,0 @@
+-{
+-  "db_name": "PostgreSQL",
+-  "query": "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)\n             VALUES ($1, $2, 'cache', $3, $4)\n             ON CONFLICT (pool, sha256, holder_kind, holder_id)\n             DO UPDATE SET expires_at = EXCLUDED.expires_at",
+-  "describe": {
+-    "columns": [],
+-    "parameters": {
+-      "Left": [
+-        "Text",
+-        "Text",
+-        "Text",
+-        "Timestamptz"
+-      ]
+-    },
+-    "nullable": []
+-  },
+-  "hash": "cc98ea249a989f81742bf6b209347305d491d4e38ec5f15941929cf40525572b"
+-}
+diff --git a/.sqlx/query-cd34926df4a4d9c25daa8d414b1482e53b7a504a8a93cf96cb6d62e08cab10d5.json b/.sqlx/query-cd34926df4a4d9c25daa8d414b1482e53b7a504a8a93cf96cb6d62e08cab10d5.json
+deleted file mode 100644
+index d9e5d667..00000000
+--- a/.sqlx/query-cd34926df4a4d9c25daa8d414b1482e53b7a504a8a93cf96cb6d62e08cab10d5.json
++++ /dev/null
+@@ -1,16 +0,0 @@
+-{
+-  "db_name": "PostgreSQL",
+-  "query": "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)\n         VALUES ($1, $2, 'root', $3, NULL)\n         ON CONFLICT (pool, sha256, holder_kind, holder_id) DO UPDATE SET expires_at = NULL",
+-  "describe": {
+-    "columns": [],
+-    "parameters": {
+-      "Left": [
+-        "Text",
+-        "Text",
+-        "Text"
+-      ]
+-    },
+-    "nullable": []
+-  },
+-  "hash": "cd34926df4a4d9c25daa8d414b1482e53b7a504a8a93cf96cb6d62e08cab10d5"
+-}
+diff --git a/.sqlx/query-d40119acfb981cf3d9bf01824baccee54ba7facfaad0d3d15d8f38f77db7dbcf.json b/.sqlx/query-d40119acfb981cf3d9bf01824baccee54ba7facfaad0d3d15d8f38f77db7dbcf.json
+new file mode 100644
+index 00000000..c046bd4b
+--- /dev/null
++++ b/.sqlx/query-d40119acfb981cf3d9bf01824baccee54ba7facfaad0d3d15d8f38f77db7dbcf.json
+@@ -0,0 +1,24 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "SELECT 1 FROM store.objects WHERE pool = $1 AND sha256 = $2 FOR UPDATE",
++  "describe": {
++    "columns": [
++      {
++        "ordinal": 0,
++        "name": "?column?",
++        "type_info": "Int4",
++        "origin": "Expression"
++      }
++    ],
++    "parameters": {
++      "Left": [
++        "Text",
++        "Text"
++      ]
++    },
++    "nullable": [
++      null
++    ]
++  },
++  "hash": "d40119acfb981cf3d9bf01824baccee54ba7facfaad0d3d15d8f38f77db7dbcf"
++}
+diff --git a/.sqlx/query-ddf7055b3fa8b49837fce51680e0b92f067ee75ca0faed7cf77338bb4ffd76c4.json b/.sqlx/query-ddf7055b3fa8b49837fce51680e0b92f067ee75ca0faed7cf77338bb4ffd76c4.json
+new file mode 100644
+index 00000000..80c3bb64
+--- /dev/null
++++ b/.sqlx/query-ddf7055b3fa8b49837fce51680e0b92f067ee75ca0faed7cf77338bb4ffd76c4.json
+@@ -0,0 +1,18 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)\n             SELECT $1, sha256, $3, $4, $5 FROM unnest($2::text[]) AS sha256\n             ON CONFLICT (pool, sha256, holder_kind, holder_id)\n             DO UPDATE SET expires_at = EXCLUDED.expires_at\n             WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at",
++  "describe": {
++    "columns": [],
++    "parameters": {
++      "Left": [
++        "Text",
++        "TextArray",
++        "Text",
++        "Text",
++        "Timestamptz"
++      ]
++    },
++    "nullable": []
++  },
++  "hash": "ddf7055b3fa8b49837fce51680e0b92f067ee75ca0faed7cf77338bb4ffd76c4"
++}
+diff --git a/.sqlx/query-e59e0213b3b3ee3f06b75ce0ae59862d0963332fc53a1a5f8b7db4d13ff39076.json b/.sqlx/query-e59e0213b3b3ee3f06b75ce0ae59862d0963332fc53a1a5f8b7db4d13ff39076.json
+new file mode 100644
+index 00000000..e3cafed2
+--- /dev/null
++++ b/.sqlx/query-e59e0213b3b3ee3f06b75ce0ae59862d0963332fc53a1a5f8b7db4d13ff39076.json
+@@ -0,0 +1,51 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "SELECT sha256, state AS \"state: ObjectState\" FROM store.objects\n               WHERE pool = $1 AND sha256 = ANY($2)\n               ORDER BY sha256\n               FOR KEY SHARE",
++  "describe": {
++    "columns": [
++      {
++        "ordinal": 0,
++        "name": "sha256",
++        "type_info": "Text",
++        "origin": {
++          "Table": {
++            "table": "store.objects",
++            "name": "sha256"
++          }
++        }
++      },
++      {
++        "ordinal": 1,
++        "name": "state: ObjectState",
++        "type_info": {
++          "Custom": {
++            "name": "store.object_state",
++            "kind": {
++              "Enum": [
++                "present",
++                "deleting"
++              ]
++            }
++          }
++        },
++        "origin": {
++          "Table": {
++            "table": "store.objects",
++            "name": "state"
++          }
++        }
++      }
++    ],
++    "parameters": {
++      "Left": [
++        "Text",
++        "TextArray"
++      ]
++    },
++    "nullable": [
++      false,
++      false
++    ]
++  },
++  "hash": "e59e0213b3b3ee3f06b75ce0ae59862d0963332fc53a1a5f8b7db4d13ff39076"
++}
+diff --git a/.sqlx/query-40634ac1dca69ff03147ca64809738cb699e83229b635389b56ce8ca0cb07061.json b/.sqlx/query-eb1b2d79a445107c01605864b4c1ba48d40ca03214f8863be7004aae8a856710.json
+similarity index 62%
+rename from .sqlx/query-40634ac1dca69ff03147ca64809738cb699e83229b635389b56ce8ca0cb07061.json
+rename to .sqlx/query-eb1b2d79a445107c01605864b4c1ba48d40ca03214f8863be7004aae8a856710.json
+index 8af5a4d4..646aede3 100644
+--- a/.sqlx/query-40634ac1dca69ff03147ca64809738cb699e83229b635389b56ce8ca0cb07061.json
++++ b/.sqlx/query-eb1b2d79a445107c01605864b4c1ba48d40ca03214f8863be7004aae8a856710.json
+@@ -1,6 +1,6 @@
+ {
+   "db_name": "PostgreSQL",
+-  "query": "INSERT INTO store.objects (pool, sha256, size) VALUES ($1, $2, $3)\n             ON CONFLICT (pool, sha256) DO NOTHING",
++  "query": "INSERT INTO store.objects (pool, sha256, size) VALUES ($1, $2, $3)\n                 ON CONFLICT (pool, sha256) DO NOTHING",
+   "describe": {
+     "columns": [],
+     "parameters": {
+@@ -12,5 +12,5 @@
+     },
+     "nullable": []
+   },
+-  "hash": "40634ac1dca69ff03147ca64809738cb699e83229b635389b56ce8ca0cb07061"
++  "hash": "eb1b2d79a445107c01605864b4c1ba48d40ca03214f8863be7004aae8a856710"
+ }
+diff --git a/crates/ace-core/src/api.rs b/crates/ace-core/src/api.rs
+index 5c1bbea7..8096c7a4 100644
+--- a/crates/ace-core/src/api.rs
++++ b/crates/ace-core/src/api.rs
+@@ -983,8 +983,8 @@ impl Api {
+                 bucket.fetch_upload(task.0, &input.sha256).await?,
+             ));
+         }
+-        // Lock bucket objects in ascending sha256 order so concurrent landings, submissions and
+-        // root cleanup never take store.objects locks in opposite orders (issue #63).
++        // Put bucket objects in ascending sha256 order so concurrent first uploads of the same
++        // new objects don't deadlock on `store.objects`'s primary key.
+         files.sort_unstable_by_key(|(a, _)| *a);
+         let hold = Hold::root(owned.root);
+         let (files, hold) = (&files, &hold);
+@@ -993,14 +993,18 @@ impl Api {
+             .db
+             .transaction(Isolation::ReadCommitted, |tx| {
+                 Box::pin(async move {
+-                    // the objects before the root, as a landing and a scan's end take them, so two
+-                    // that put the same bytes in one root don't wait in a cycle (issue #48), and the
+-                    // upload isn't made under the root's lock. A root cancelled meanwhile keeps
++                    // Put bytes outside the root lock so S3 uploads don't run under it, then take
++                    // the root's own holds under `LockedRoot` so concurrent tasks in one root
++                    // never race on the same `store.holds` row. A root cancelled meanwhile keeps
+                     // them, as it keeps a landing's files.
+                     for (_, spooled) in files {
+-                        bucket.put_in(tx, ALERT_FILES, spooled, Some(hold)).await?;
++                        bucket.put_in(tx, ALERT_FILES, spooled, None).await?;
+                     }
+                     let mut locked = crate::queue::lock_task_end(tx, owned.root, task).await?;
++                    let shas: Vec<Sha256> = files.iter().map(|(sha, _)| *sha).collect();
++                    bucket
++                        .hold_all_in(locked.tx(), ALERT_FILES, &shas, hold)
++                        .await?;
+                     let Some(_) = worker.delay_in(&mut locked, task, after, state).await? else {
+                         return Ok::<_, LandError>(None);
+                     };
+@@ -1773,8 +1777,8 @@ impl Api {
+                 Err(e) => return Err(e.into()),
+             }
+         }
+-        // Lock bucket objects in ascending sha256 order so concurrent landings, submissions and
+-        // root cleanup never take store.objects locks in opposite orders (issue #63).
++        // Put bucket objects in ascending sha256 order so concurrent first uploads of the same
++        // new objects don't deadlock on `store.objects`'s primary key.
+         files.sort_unstable_by_key(|a| a.sha256);
+         files.dedup_by(|a, b| a.sha256 == b.sha256);
+         let hold = Hold::root(task.root);
+@@ -1788,11 +1792,18 @@ impl Api {
+                     let prepared = orchestrator
+                         .prepare_landing(tx, task, result, probes, !writes.is_empty(), ending)
+                         .await?;
++                    // Put bytes outside the root lock so S3 uploads don't run under it, then take
++                    // the root's holds under `LockedRoot` so concurrent tasks in one root never
++                    // race on the same `store.holds` row.
+                     for file in files {
+-                        bucket.put_in(tx, ALERT_FILES, file, Some(hold)).await?;
++                        bucket.put_in(tx, ALERT_FILES, file, None).await?;
+                     }
+                     crate::writes::apply_pre_lock(tx, stores, task, writes).await?;
+                     let mut locked = crate::queue::lock_task_end(tx, task.root, task.id).await?;
++                    let shas: Vec<Sha256> = files.iter().map(|f| f.sha256).collect();
++                    bucket
++                        .hold_all_in(locked.tx(), ALERT_FILES, &shas, hold)
++                        .await?;
+                     crate::writes::apply(&mut locked, stores, task, writes).await?;
+                     orchestrator
+                         .land_ending(&mut locked, worker, task, result, prepared)
+@@ -1838,12 +1849,13 @@ impl Api {
+                     let Some(envelope) = crate::cache::for_path(component, &kept, path) else {
+                         return Ok(None);
+                     };
+-                    if !crate::cache::hold_files(tx, task.root, &kept).await? {
++                    if orchestrator
++                        .land_kept(tx, worker, task, &envelope, &kept)
++                        .await?
++                        .is_none()
++                    {
+                         return Ok(None);
+                     }
+-                    orchestrator
+-                        .land_kept(tx, worker, task, &envelope, kept.created_at)
+-                        .await?;
+                     Ok(Some(kept.id))
+                 })
+             })
+@@ -2467,9 +2479,14 @@ async fn end_scan(
+         .transaction(Isolation::ReadCommitted, |tx| {
+             Box::pin(async move {
+                 if let Some(spooled) = spooled {
+-                    bucket.put_in(tx, ALERT_FILES, spooled, Some(hold)).await?;
++                    bucket.put_in(tx, ALERT_FILES, spooled, None).await?;
+                 }
+                 worker.end_in(tx, id, ended).await?;
++                if let Some(spooled) = spooled {
++                    bucket
++                        .hold_in(tx, ALERT_FILES, &spooled.sha256, hold)
++                        .await?;
++                }
+                 Ok::<_, LandError>(())
+             })
+         })
+diff --git a/crates/ace-core/src/bucket.rs b/crates/ace-core/src/bucket.rs
+index 8cd82c9f..5ee291e3 100644
+--- a/crates/ace-core/src/bucket.rs
++++ b/crates/ace-core/src/bucket.rs
+@@ -9,10 +9,13 @@
+ //! is the one operation that lists the bucket, for bytes a put uploaded before its transaction
+ //! failed to commit, and `verify` re-hashes a sample.
+ //!
+-//! A put is one transaction, as in ace3: it inserts the object's row if it is new, locks it,
+-//! uploads the bytes while holding the lock unless the bucket has them, and takes the hold.
+-//! GC claims an object by flipping its row to `deleting` only while nothing holds it, so a put
+-//! or a hold and GC's claim serialize on that row. A put that finds the object `deleting`
++//! A put is one transaction, as in ace3: for bytes already present it locks the object's row
++//! `FOR KEY SHARE`, checks that the bucket has them, and takes the hold without writing
++//! `last_held_at`; only a first upload inserts the row and holds its exclusive insert lock until
++//! commit. Concurrent holds and releases (`FOR NO KEY UPDATE` on `last_held_at`) don't conflict
++//! with `FOR KEY SHARE`, so holders of the same bytes don't wait on each other and need no lock
++//! order against roots. GC and purge claims lock the object's row `FOR UPDATE` before moving it
++//! to `deleting`, serializing against in-flight holds. A put that finds the object `deleting`
+ //! waits for GC to finish and puts it again.
+ 
+ use std::collections::BTreeMap;
+@@ -340,9 +343,9 @@ impl Bucket {
+     }
+ 
+     /// Puts spooled bytes in `pool` and takes `hold` on them inside the caller's transaction:
+-    /// inserts the object's row if it is new, locks it, uploads the bytes while holding the
+-    /// lock unless the bucket has them, and takes the hold. An object GC is deleting fails with
+-    /// `Deleting`; put it again later.
++    /// locks an existing row `FOR KEY SHARE` (or inserts a new row, keeping its exclusive insert
++    /// lock until commit), uploads the bytes unless the bucket has them, and takes the hold. An
++    /// object GC is deleting fails with `Deleting`; put it again later.
+     pub async fn put_in(
+         &self,
+         tx: &mut Tx<'_>,
+@@ -352,30 +355,47 @@ impl Bucket {
+     ) -> Result<bool, BucketError> {
+         self.pool(pool)?;
+         let sha256 = spooled.sha256.to_hex();
+-        sqlx::query!(
+-            "INSERT INTO store.objects (pool, sha256, size) VALUES ($1, $2, $3)
+-             ON CONFLICT (pool, sha256) DO NOTHING",
+-            pool,
+-            sha256,
+-            i64::try_from(spooled.size).unwrap_or(i64::MAX),
+-        )
+-        .execute(tx.conn())
+-        .await?;
+-        let state = sqlx::query_scalar!(
+-            r#"SELECT state AS "state: ObjectState" FROM store.objects
+-               WHERE pool = $1 AND sha256 = $2 FOR UPDATE"#,
+-            pool,
+-            sha256,
+-        )
+-        .fetch_one(tx.conn())
+-        .await?;
+-        if state == ObjectState::Deleting {
++        // A concurrent first upload can commit between our `FOR KEY SHARE` miss and our insert,
++        // or GC can delete the row right after that commit; a few turns resolve either race.
++        const PUT_LOCK_RETRIES: usize = 8;
++        let mut locked = false;
++        for _ in 0..PUT_LOCK_RETRIES {
++            if let Some(state) = lock_row_shared(tx, pool, &sha256).await? {
++                if state == ObjectState::Deleting {
++                    return Err(BucketError::Deleting {
++                        pool: pool.to_owned(),
++                        sha256: spooled.sha256,
++                    });
++                }
++                locked = true;
++                break;
++            }
++            let rows = sqlx::query!(
++                "INSERT INTO store.objects (pool, sha256, size) VALUES ($1, $2, $3)
++                 ON CONFLICT (pool, sha256) DO NOTHING",
++                pool,
++                sha256,
++                i64::try_from(spooled.size).unwrap_or(i64::MAX),
++            )
++            // bounded retry for one object, not a per-item loop
++            .execute(tx.conn())
++            .await?
++            .rows_affected();
++            if rows > 0 {
++                // This transaction inserted the row, so it holds the exclusive insert lock until
++                // commit and no concurrent caller sees the row until the upload below commits.
++                locked = true;
++                break;
++            }
++        }
++        if !locked {
+             return Err(BucketError::Deleting {
+                 pool: pool.to_owned(),
+                 sha256: spooled.sha256,
+             });
+         }
+-        // under the row's lock, so GC can't remove the bytes between the check and the hold
++        // Under the shared lock (or uncommitted insert), GC's FOR UPDATE claim can't move the
++        // object to `deleting` between the check and the hold.
+         let uploaded = if self.store.exists(pool, &spooled.sha256).await? {
+             false
+         } else {
+@@ -430,8 +450,9 @@ impl Bucket {
+         Ok(())
+     }
+ 
+-    /// `hold`, inside the caller's transaction. The object's row stays locked until it ends, so
+-    /// GC can't claim the object in between.
++    /// `hold`, inside the caller's transaction. The object's row stays locked `FOR KEY SHARE`
++    /// until it ends, so GC's `FOR UPDATE` claim can't take the object in between while concurrent
++    /// holds and releases don't wait on it.
+     pub async fn hold_in(
+         &self,
+         tx: &mut Tx<'_>,
+@@ -441,7 +462,7 @@ impl Bucket {
+     ) -> Result<(), BucketError> {
+         self.pool(pool)?;
+         let hex = sha256.to_hex();
+-        match lock_row(tx, pool, &hex).await? {
++        match lock_row_shared(tx, pool, &hex).await? {
+             None => Err(BucketError::NotFound {
+                 pool: pool.to_owned(),
+                 sha256: *sha256,
+@@ -454,18 +475,66 @@ impl Bucket {
+         }
+     }
+ 
+-    /// Locks the object's row, if the pool has it, until the caller's transaction ends, as `put_in`
+-    /// and `hold_in` do. For a caller that puts or holds the object later in the transaction, after
+-    /// it locks a root: every landing locks the object first (`Api::land`), so taking the object
+-    /// after the root would wait in a cycle with one in the same root (issue #48).
+-    pub async fn lock_in(
++    /// Takes `hold` on every object in `sha256s` inside the caller's transaction, locking their
++    /// rows `FOR KEY SHARE` in ascending sha256 order and inserting the holds in one statement.
++    /// Fails with `NotFound` or `Deleting` without taking any hold if any object is absent or
++    /// being deleted.
++    pub async fn hold_all_in(
+         &self,
+         tx: &mut Tx<'_>,
+         pool: &str,
+-        sha256: &Sha256,
++        sha256s: &[Sha256],
++        hold: &Hold,
+     ) -> Result<(), BucketError> {
+         self.pool(pool)?;
+-        lock_row(tx, pool, &sha256.to_hex()).await?;
++        if sha256s.is_empty() {
++            return Ok(());
++        }
++        let mut ordered: Vec<Sha256> = sha256s.to_vec();
++        ordered.sort_unstable();
++        ordered.dedup();
++        let hexes: Vec<String> = ordered.iter().map(Sha256::to_hex).collect();
++        let rows = sqlx::query!(
++            r#"SELECT sha256, state AS "state: ObjectState" FROM store.objects
++               WHERE pool = $1 AND sha256 = ANY($2)
++               ORDER BY sha256
++               FOR KEY SHARE"#,
++            pool,
++            &hexes,
++        )
++        .fetch_all(tx.conn())
++        .await?;
++        for (sha256, hex) in ordered.iter().zip(&hexes) {
++            match rows.iter().find(|r| r.sha256 == *hex) {
++                None => {
++                    return Err(BucketError::NotFound {
++                        pool: pool.to_owned(),
++                        sha256: *sha256,
++                    });
++                }
++                Some(row) if row.state == ObjectState::Deleting => {
++                    return Err(BucketError::Deleting {
++                        pool: pool.to_owned(),
++                        sha256: *sha256,
++                    });
++                }
++                Some(_) => {}
++            }
++        }
++        sqlx::query!(
++            "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
++             SELECT $1, sha256, $3, $4, $5 FROM unnest($2::text[]) AS sha256
++             ON CONFLICT (pool, sha256, holder_kind, holder_id)
++             DO UPDATE SET expires_at = EXCLUDED.expires_at
++             WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at",
++            pool,
++            &hexes,
++            hold.kind,
++            hold.id,
++            hold.expires_at,
++        )
++        .execute(tx.conn())
++        .await?;
+         Ok(())
+     }
+ 
+@@ -565,24 +634,42 @@ impl Bucket {
+             .fetch_all(self.db.pool())
+             .await?;
+             for sha256 in &candidates {
+-                // the claim checks again, so a hold taken since the scan keeps the object
++                // Lock `FOR UPDATE` first so every in-flight `FOR KEY SHARE` hold commits or rolls
++                // back before the separate `UPDATE` checks `store.holds` in a fresh READ COMMITTED
++                // snapshot.
+                 let mut tx = self.db.begin().await?;
+-                let claimed = sqlx::query!(
+-                    "UPDATE store.objects o SET state = 'deleting'
+-                     WHERE o.pool = $1 AND o.sha256 = $2 AND o.state = 'present'
+-                       AND o.last_held_at < now() - make_interval(secs => $3)
+-                       AND NOT EXISTS (
+-                           SELECT 1 FROM store.holds h
+-                           WHERE h.pool = o.pool AND h.sha256 = o.sha256
+-                             AND (h.expires_at IS NULL OR h.expires_at > now()))",
++                let locked = sqlx::query_scalar!(
++                    "SELECT 1 FROM store.objects
++                     WHERE pool = $1 AND sha256 = $2 AND state = 'present'
++                     FOR UPDATE",
+                     pool,
+                     sha256,
+-                    grace,
+                 )
+-                .execute(tx.conn())
++                // one short transaction per candidate keeps FOR UPDATE locks narrow
++                .fetch_optional(tx.conn())
+                 .await?
+-                .rows_affected()
+-                    > 0;
++                .is_some();
++                let claimed = if locked {
++                    sqlx::query!(
++                        "UPDATE store.objects o SET state = 'deleting'
++                         WHERE o.pool = $1 AND o.sha256 = $2 AND o.state = 'present'
++                           AND o.last_held_at < now() - make_interval(secs => $3)
++                           AND NOT EXISTS (
++                               SELECT 1 FROM store.holds h
++                               WHERE h.pool = o.pool AND h.sha256 = o.sha256
++                                 AND (h.expires_at IS NULL OR h.expires_at > now()))",
++                        pool,
++                        sha256,
++                        grace,
++                    )
++                    // one short transaction per candidate keeps FOR UPDATE locks narrow
++                    .execute(tx.conn())
++                    .await?
++                    .rows_affected()
++                        > 0
++                } else {
++                    false
++                };
+                 tx.commit().await?;
+                 if claimed {
+                     self.finish_deleting(pool, sha256).await?;
+@@ -801,25 +888,34 @@ pub async fn claim_purge_in(
+     sha256: &Sha256,
+ ) -> Result<bool, BucketError> {
+     let hex = sha256.to_hex();
+-    let claimed = sqlx::query!(
+-        "UPDATE store.objects SET state = 'deleting' WHERE pool = $1 AND sha256 = $2",
++    // Lock `FOR UPDATE` so in-flight `FOR KEY SHARE` holds commit before this flips the object
++    // to `deleting` and clears every hold on it.
++    let locked = sqlx::query_scalar!(
++        "SELECT 1 FROM store.objects WHERE pool = $1 AND sha256 = $2 FOR UPDATE",
+         pool,
+         hex,
+     )
+-    .execute(tx.conn())
++    .fetch_optional(tx.conn())
+     .await?
+-    .rows_affected()
+-        > 0;
+-    if claimed {
+-        sqlx::query!(
+-            "DELETE FROM store.holds WHERE pool = $1 AND sha256 = $2",
+-            pool,
+-            hex,
+-        )
+-        .execute(tx.conn())
+-        .await?;
++    .is_some();
++    if !locked {
++        return Ok(false);
+     }
+-    Ok(claimed)
++    sqlx::query!(
++        "UPDATE store.objects SET state = 'deleting' WHERE pool = $1 AND sha256 = $2",
++        pool,
++        hex,
++    )
++    .execute(tx.conn())
++    .await?;
++    sqlx::query!(
++        "DELETE FROM store.holds WHERE pool = $1 AND sha256 = $2",
++        pool,
++        hex,
++    )
++    .execute(tx.conn())
++    .await?;
++    Ok(true)
+ }
+ 
+ /// `Bucket::release`, inside the caller's transaction, so a row that holds an object and its hold
+@@ -903,15 +999,17 @@ pub async fn release_holders_in(
+     Ok(holds)
+ }
+ 
+-/// Locks the object's row until the transaction ends; its state, or none when the pool hasn't it.
+-async fn lock_row(
++/// Locks the object's row `FOR KEY SHARE` until the transaction ends; its state, or none when the
++/// pool hasn't it. Concurrent holds and releases (`FOR NO KEY UPDATE`) don't conflict with it;
++/// only GC and purge claims (`FOR UPDATE`) and deletes do.
++async fn lock_row_shared(
+     tx: &mut Tx<'_>,
+     pool: &str,
+     sha256: &str,
+ ) -> Result<Option<ObjectState>, BucketError> {
+     Ok(sqlx::query_scalar!(
+         r#"SELECT state AS "state: ObjectState" FROM store.objects
+-               WHERE pool = $1 AND sha256 = $2 FOR UPDATE"#,
++               WHERE pool = $1 AND sha256 = $2 FOR KEY SHARE"#,
+         pool,
+         sha256,
+     )
+@@ -929,7 +1027,8 @@ async fn take_hold(
+         "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
+          VALUES ($1, $2, $3, $4, $5)
+          ON CONFLICT (pool, sha256, holder_kind, holder_id)
+-         DO UPDATE SET expires_at = EXCLUDED.expires_at",
++         DO UPDATE SET expires_at = EXCLUDED.expires_at
++         WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at",
+         pool,
+         sha256,
+         hold.kind,
+@@ -938,12 +1037,5 @@ async fn take_hold(
+     )
+     .execute(tx.conn())
+     .await?;
+-    sqlx::query!(
+-        "UPDATE store.objects SET last_held_at = now() WHERE pool = $1 AND sha256 = $2",
+-        pool,
+-        sha256,
+-    )
+-    .execute(tx.conn())
+-    .await?;
+     Ok(())
+ }
+diff --git a/crates/ace-core/src/cache.rs b/crates/ace-core/src/cache.rs
+index 224ebe60..07e4e3e2 100644
+--- a/crates/ace-core/src/cache.rs
++++ b/crates/ace-core/src/cache.rs
+@@ -427,141 +427,65 @@ pub async fn keep(tx: &mut Tx<'_>, keep: &Keep<'_>) -> Result<i64, DbError> {
+     )
+     .fetch_one(tx.conn())
+     .await?;
+-    // Lock and update store.objects in ascending sha256 order so concurrent cache writes,
+-    // landings and root cleanup never deadlock (issue #63).
+     let mut ordered_files = files;
+     ordered_files.sort_unstable();
+     ordered_files.dedup();
+-    for sha256 in &ordered_files {
++    if !ordered_files.is_empty() {
+         sqlx::query!(
+             "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
+-             VALUES ($1, $2, 'cache', $3, $4)
++             SELECT $1, sha256, 'cache', $3, $4 FROM unnest($2::text[]) AS sha256
+              ON CONFLICT (pool, sha256, holder_kind, holder_id)
+-             DO UPDATE SET expires_at = EXCLUDED.expires_at",
++             DO UPDATE SET expires_at = EXCLUDED.expires_at
++             WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at",
+             ALERT_FILES,
+-            sha256,
++            &ordered_files,
+             row.id.to_string(),
+             row.expires_at,
+         )
+         .execute(tx.conn())
+         .await?;
+-        sqlx::query!(
+-            "UPDATE store.objects SET last_held_at = now() WHERE pool = $1 AND sha256 = $2",
+-            ALERT_FILES,
+-            sha256,
+-        )
+-        .execute(tx.conn())
+-        .await?;
+     }
+     Ok(row.id)
+ }
+ 
+ /// Holds a kept result's files for `root`, as a task's end does for the files its result adds.
+-/// False when one is gone from the bucket, or going, which makes the row a miss. It waits for an
+-/// object's row another transaction holds, so it is for a caller that holds no root's lock (a
+-/// lease's lookup, `Api::land_kept`); under the lock, `hold_files_under_root`.
++/// False when one is gone from the bucket, or going, which makes the row a miss and leaves no
++/// hold taken. Locks `store.objects` `FOR KEY SHARE` without writing `last_held_at`, so it does
++/// not conflict with concurrent holds or releases and can run under a root's lock.
+ pub async fn hold_files(tx: &mut Tx<'_>, root: uuid::Uuid, kept: &Kept) -> Result<bool, DbError> {
+-    let mut files = kept.files.clone();
+-    files.sort_unstable();
+-    files.dedup();
+-    let holder = root.to_string();
+-    for sha256 in &files {
+-        let present = sqlx::query_scalar!(
+-            r#"SELECT state = 'present' AS "present!" FROM store.objects
+-               WHERE pool = $1 AND sha256 = $2 FOR UPDATE"#,
+-            ALERT_FILES,
+-            sha256,
+-        )
+-        .fetch_optional(tx.conn())
+-        .await?;
+-        if present != Some(true) {
+-            return Ok(false);
+-        }
+-        hold_for_root(tx, &holder, sha256).await?;
++    if kept.files.is_empty() {
++        return Ok(true);
+     }
+-    Ok(true)
+-}
+-
+-/// What `hold_files_under_root` did with a kept result's files.
+-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+-pub enum Holding {
+-    /// The root holds them all.
+-    Held,
+-    /// One is gone from the bucket, or going.
+-    Gone,
+-    /// Another transaction holds one's row, so nothing was held.
+-    Locked,
+-}
+-
+-/// `hold_files` for a caller that holds the root's lock (eligibility's lookup,
+-/// `Orchestrator::try_hit`), which never waits for an object's row: every path that puts or holds
+-/// an object while it locks a root takes the object first (issue #48), so one waiting here could
+-/// hold the row this root's lock is waited for with. A row another transaction holds is skipped,
+-/// and the root holds none of the files; the caller queues the module's task instead, whose lease
+-/// lands the kept result through `hold_files` (`Api::land_kept`) before any pool sees it.
+-pub async fn hold_files_under_root(
+-    tx: &mut Tx<'_>,
+-    root: uuid::Uuid,
+-    kept: &Kept,
+-) -> Result<Holding, DbError> {
+     let mut files = kept.files.clone();
+     files.sort_unstable();
+     files.dedup();
+-    let taken = sqlx::query!(
++    let states = sqlx::query_scalar!(
+         r#"SELECT state = 'present' AS "present!" FROM store.objects
+-           WHERE pool = $1 AND sha256 = ANY($2) FOR UPDATE SKIP LOCKED"#,
++           WHERE pool = $1 AND sha256 = ANY($2)
++           ORDER BY sha256
++           FOR KEY SHARE"#,
+         ALERT_FILES,
+         &files,
+     )
+     .fetch_all(tx.conn())
+     .await?;
+-    if taken.len() < files.len() {
+-        // a row it didn't take is gone, or another transaction's
+-        let there = sqlx::query_scalar!(
+-            r#"SELECT count(*) AS "count!" FROM store.objects WHERE pool = $1 AND sha256 = ANY($2)"#,
+-            ALERT_FILES,
+-            &files,
+-        )
+-        .fetch_one(tx.conn())
+-        .await?;
+-        return Ok(
+-            if usize::try_from(there).unwrap_or(usize::MAX) > taken.len() {
+-                Holding::Locked
+-            } else {
+-                Holding::Gone
+-            },
+-        );
+-    }
+-    if taken.iter().any(|row| !row.present) {
+-        return Ok(Holding::Gone);
++    if states.len() < files.len() || states.iter().any(|present| !*present) {
++        return Ok(false);
+     }
+     let holder = root.to_string();
+-    for sha256 in &files {
+-        hold_for_root(tx, &holder, sha256).await?;
+-    }
+-    Ok(Holding::Held)
+-}
+-
+-/// The root's hold on an object whose row the transaction has locked.
+-async fn hold_for_root(tx: &mut Tx<'_>, holder: &str, sha256: &str) -> Result<(), DbError> {
+     sqlx::query!(
+         "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
+-         VALUES ($1, $2, 'root', $3, NULL)
+-         ON CONFLICT (pool, sha256, holder_kind, holder_id) DO UPDATE SET expires_at = NULL",
++         SELECT $1, sha256, 'root', $3, NULL FROM unnest($2::text[]) AS sha256
++         ON CONFLICT (pool, sha256, holder_kind, holder_id)
++         DO UPDATE SET expires_at = NULL
++         WHERE store.holds.expires_at IS NOT NULL",
+         ALERT_FILES,
+-        sha256,
++        &files,
+         holder,
+     )
+     .execute(tx.conn())
+     .await?;
+-    sqlx::query!(
+-        "UPDATE store.objects SET last_held_at = now() WHERE pool = $1 AND sha256 = $2",
+-        ALERT_FILES,
+-        sha256,
+-    )
+-    .execute(tx.conn())
+-    .await?;
+-    Ok(())
++    Ok(true)
+ }
+ 
+ /// The kept result as `component`'s result for an observable analyzed under `analyzed`: each file
+diff --git a/crates/ace-core/src/orchestrator.rs b/crates/ace-core/src/orchestrator.rs
+index a7b9abd4..3881eb3e 100644
+--- a/crates/ace-core/src/orchestrator.rs
++++ b/crates/ace-core/src/orchestrator.rs
+@@ -593,11 +593,7 @@ impl PlannedKeep<'_> {
+     /// Writes what was planned, under the root's lock: the versions, the kept result and its
+     /// holds, and the root's count of it. `cache::count` reads the root's pass, which a sibling's
+     /// end can begin, and adds to the row of the root's pass and module that eligibility's lookups
+-    /// add their hits and misses to under the lock, so it stays under the lock. `cache::keep` holds
+-    /// and updates the `store.objects` row of each file it keeps, under the lock, without waiting
+-    /// for any: each is a file the result adds, which a cacheable module uploads
+-    /// (`ace_sdk::cache::refusal` refuses one that adds stored files or reads files into its root),
+-    /// so the landing put it and locked its row before the root's (`Api::land`, issue #48).
++    /// add their hits and misses to under the lock, so it stays under the lock.
+     /// `cache::record_probes` locks its module's row, which every root's end of the module would
+     /// hold through its wait for its own root's lock if it were taken before, so every root's ends
+     /// of the module would queue behind each other's waits.
+@@ -1445,21 +1441,8 @@ impl Orchestrator {
+         let Some(envelope) = cache::for_path(component, &kept, analyzed.as_deref()) else {
+             return missed(locked.tx(), root, &component.key, started).await;
+         };
+-        match cache::hold_files_under_root(locked.tx(), root, &kept).await? {
+-            cache::Holding::Held => {}
+-            cache::Holding::Gone => {
+-                return missed(locked.tx(), root, &component.key, started).await;
+-            }
+-            cache::Holding::Locked => {
+-                // a fallback taken: the hit waits for the task's lease, whose lookup (`Api::leased`'s
+-                // `land_kept`) holds the files with no root's lock and lands the kept result
+-                tracing::info!(
+-                    %root, module = %component.key, observable = observable.0, kept = kept.id,
+-                    "a kept result's file is another transaction's now; its task is queued, and its \
+-                     lease lands the kept result"
+-                );
+-                return missed(locked.tx(), root, &component.key, started).await;
+-            }
++        if !cache::hold_files(locked.tx(), root, &kept).await? {
++            return missed(locked.tx(), root, &component.key, started).await;
+         }
+         let delivery_values = ruled_delivery_values(root, &component.key, &envelope);
+         if !delivery_values.is_empty() {
+@@ -1532,27 +1515,38 @@ impl Orchestrator {
+         Ok(cache::find(tx, &key).await?)
+     }
+ 
+-    /// Ends a leased task with a kept result in place of its run (`crate::cache`): the task is done,
+-    /// and the result lands as a task's would. The caller found it with `kept_for` and holds its
+-    /// files for the root (`cache::hold_files`).
++    /// Ends a leased task with a kept result in place of its run (`crate::cache`): locks the
++    /// root, holds the kept result's files for the root (`cache::hold_files`), marks the task done,
++    /// and lands the result as a task's would. Returns `None` without writing anything when a kept
++    /// file is gone or being deleted, making the row a miss.
+     pub async fn land_kept(
+         &self,
+         tx: &mut Tx<'_>,
+         worker: &Worker,
+         task: &Task,
+         envelope: &ResultEnvelope<Value>,
+-        cached_at: chrono::DateTime<chrono::Utc>,
+-    ) -> Result<Landed, OrchestratorError> {
++        kept: &cache::Kept,
++    ) -> Result<Option<Landed>, OrchestratorError> {
+         let delivery_values = ruled_delivery_values(task.root, &task.module, envelope);
+         if !delivery_values.is_empty() {
+             let delivery_refs: Vec<&str> = delivery_values.iter().map(String::as_str).collect();
+             crate::remediation_coverage::lock_delivery_values_shared_in(tx, &delivery_refs).await?;
+         }
+         let mut locked = queue::lock_task_end(tx, task.root, task.id).await?;
++        if !cache::hold_files(locked.tx(), task.root, kept).await? {
++            return Ok(None);
++        }
+         let state = root_state(&locked)?;
+         let ruled = rule(locked.tx(), task.root, &task.module, envelope).await?;
+         let stored = self
+-            .end_storing(&mut locked, worker, task, &ruled, false, Some(cached_at))
++            .end_storing(
++                &mut locked,
++                worker,
++                task,
++                &ruled,
++                false,
++                Some(kept.created_at),
++            )
+             .await?;
+         // a lookup at the lease counts its hit; a miss there was counted when the task was queued
+         cache::count(
+@@ -1563,17 +1557,19 @@ impl Orchestrator {
+             std::time::Duration::ZERO,
+         )
+         .await?;
+-        self.apply_stored(
+-            &mut locked,
+-            &state,
+-            task.observable.id,
+-            task.observable.kind,
+-            &task.module,
+-            &ruled,
+-            (stored.result, stored.replaced),
+-            true,
+-        )
+-        .await
++        let landed = self
++            .apply_stored(
++                &mut locked,
++                &state,
++                task.observable.id,
++                task.observable.kind,
++                &task.module,
++                &ruled,
++                (stored.result, stored.replaced),
++                true,
++            )
++            .await?;
++        Ok(Some(landed))
+     }
+ 
+     /// Ends `task` done with `ruled` as its result, stored in the same statement
+diff --git a/crates/ace-core/src/submit.rs b/crates/ace-core/src/submit.rs
+index 9772adb2..dcf64fcf 100644
+--- a/crates/ace-core/src/submit.rs
++++ b/crates/ace-core/src/submit.rs
+@@ -346,8 +346,8 @@ pub async fn create(
+     if alerts && refresh_coverage {
+         crate::remediation_coverage::refresh_roots_in(tx, &[root.id]).await?;
+     }
+-    // Put and lock bucket objects in ascending sha256 order so multi-file submissions cannot
+-    // deadlock with concurrent landings or root cleanup on store.objects (issue #63).
++    // Put bucket objects in ascending sha256 order so concurrent first uploads of the same new
++    // objects cannot deadlock on `store.objects`'s primary key.
+     let mut by_sha: Vec<&SubmittedFile> = files.iter().collect();
+     by_sha.sort_unstable_by_key(|a| a.spooled.sha256);
+     by_sha.dedup_by(|a, b| a.spooled.sha256 == b.spooled.sha256);
+diff --git a/crates/ace-core/src/writes.rs b/crates/ace-core/src/writes.rs
+index b6253324..21464515 100644
+--- a/crates/ace-core/src/writes.rs
++++ b/crates/ace-core/src/writes.rs
+@@ -559,8 +559,8 @@ fn smtp_address(address: &str) -> &[u8] {
+ /// Writes the checked writes that need neither `analysis.roots` nor an action target lock, before
+ /// `queue::lock_task_end` locks the root. Keeping bucket puts and S3 uploads (`EmailArchive`,
+ /// `SvsCapture`) outside [`LockedRoot`] avoids holding `analysis.roots FOR NO KEY UPDATE` across
+-/// `store.objects` locks and network I/O. Action writes (`RemediationCheck`, `FileCollection`,
+-/// `FileCollectionRelease`) are skipped here and written by [`apply`] under [`LockedRoot`].
++/// S3 network I/O. Action writes (`RemediationCheck`, `FileCollection`, `FileCollectionRelease`)
++/// are skipped here and written by [`apply`] under [`LockedRoot`].
+ pub async fn apply_pre_lock(
+     tx: &mut Tx<'_>,
+     stores: Stores<'_>,
+diff --git a/crates/ace-core/src/yara_qa.rs b/crates/ace-core/src/yara_qa.rs
+index f68218f0..9cfb0094 100644
+--- a/crates/ace-core/src/yara_qa.rs
++++ b/crates/ace-core/src/yara_qa.rs
+@@ -90,16 +90,11 @@ impl Retryable for QaError {
+ /// Records a claimed QA task's matches and ends it, in one transaction: the task's end, a row
+ /// per match and the holds on the file. Returns the rows' ids.
+ ///
+-/// It locks in the order every other path takes the same rows: the file's existing match rows
+-/// first, in id order, as a purge and a prune take them before they release the matches' holds
+-/// on the file; then the file's object, before the task's end locks its root, as a landing in the
+-/// same root that adds the same bytes takes them (`Api::land`, issue #48); then it records the
+-/// matches and takes their holds. A match recorded for the first time has no row to lock: its
+-/// insert comes with the object locked, and no prune can take a row that fresh. One case is left.
+-/// A row that another recorder inserts and commits after this one's `lock_matches` isn't locked by
+-/// this one, so a purge that holds that row while it waits for the object can deadlock with this
+-/// recorder. Postgres aborts one of the two and `Db::transaction` runs it again; issue #55's shared
+-/// lock for holds would remove the cycle.
++/// Existing match rows for this file are locked in id order (`lock_matches`), matching `purge_in`
++/// and `prune_expired_in` so a file with multiple QA matches doesn't deadlock on
++/// `yara.qa_matches`. Bucket holds lock `store.objects` `FOR KEY SHARE`, which doesn't conflict
++/// with concurrent holds or a purge's `release_in` (`FOR NO KEY UPDATE`), so no lock order
++/// between `store.objects` and roots or match rows is needed.
+ pub async fn record(worker: &Worker, bucket: &Bucket, task: &Task) -> Result<Vec<i64>, QaError> {
+     let sha256: Sha256 = task.observable.value.parse().map_err(|_| {
+         QaError::Invalid(format!("{} isn't a file's sha256", task.observable.value))
+@@ -110,7 +105,6 @@ pub async fn record(worker: &Worker, bucket: &Bucket, task: &Task) -> Result<Vec
+             Box::pin(async move {
+                 let matches = matches_in(tx, task).await?;
+                 lock_matches(tx, &matches, &sha256).await?;
+-                bucket.lock_in(tx, ALERT_FILES, &sha256).await?;
+                 let mut locked = queue::lock_task_end(tx, task.root, task.id).await?;
+                 worker
+                     .finish_in(&mut locked, task.id, TaskState::Done, None)
+@@ -278,11 +272,8 @@ pub struct Purged {
+ ///
+ /// The rows are locked in id order, and a purge and a renewal of the same match take turns: a
+ /// renewal that commits first is purged with its row, and one that waits finds no row and records
+-/// a new one. The recorder locks a file's match rows in id order too, before the file's object
+-/// whose hold a purge releases (`record`), so the two don't wait in a cycle over the rows it
+-/// locked. A row another recorder commits after that lock isn't among them: a purge holding it
+-/// while it waits for the object can deadlock with the recorder, and the transaction Postgres
+-/// aborts runs again (issue #55 removes the cycle).
++/// a new one. `release_holds` updates `store.objects.last_held_at` (`FOR NO KEY UPDATE`), which
++/// doesn't conflict with the recorder's `FOR KEY SHARE` holds.
+ pub async fn purge_in(
+     tx: &mut Tx<'_>,
+     signature_uuid: &str,
+@@ -328,9 +319,8 @@ pub async fn purge_in(
+ /// ace3's daily `ace yara-qa prune`, one batch: removes up to `MAX_PURGE` matches past their expiry,
+ /// oldest expiry first, in the caller's transaction, and releases each one's hold on its file as a
+ /// purge does, so the bucket's GC takes a file nothing else holds after its grace. A match the
+-/// recorder is renewing right now is skipped, and its renewal keeps it; a renewal that reaches a
+-/// match the prune took waits for it before it locks the file's object (`record`), so the two
+-/// don't wait in a cycle. Returns what it removed; fewer than `MAX_PURGE` means none are left.
++/// recorder is renewing right now is skipped, and its renewal keeps it. Returns what it removed;
++/// fewer than `MAX_PURGE` means none are left.
+ pub async fn prune_expired_in(tx: &mut Tx<'_>) -> Result<Vec<Purged>, QaError> {
+     let limit = i64::try_from(MAX_PURGE).unwrap_or(i64::MAX);
+     let mut pruned: Vec<Purged> = sqlx::query_as!(
+diff --git a/crates/ace-core/tests/bucket.rs b/crates/ace-core/tests/bucket.rs
+index 765de3f5..c05c9f65 100644
+--- a/crates/ace-core/tests/bucket.rs
++++ b/crates/ace-core/tests/bucket.rs
+@@ -10,6 +10,8 @@ use ace_core::testing::TestDb;
+ use ace_store::{BucketConfig, NodeCache, Store};
+ use chrono::Utc;
+ 
++use crate::common::until_sessions_wait;
++
+ /// A node: its own cache directory, the shared bucket and the test's database.
+ struct Node {
+     bucket: Bucket,
+@@ -235,3 +237,422 @@ async fn an_expired_hold_beside_a_live_one_is_pruned_and_a_permanent_pool_keeps_
+         .await
+         .expect("deletes");
+ }
++
++/// Issue #55: a hold on bytes already in the bucket takes a shared lock (`FOR KEY SHARE`) and
++/// leaves `last_held_at` untouched, so concurrent holds, duplicate puts, and hold releases on the
++/// same bytes do not wait on each other.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn two_holders_of_the_same_bytes_do_not_wait_on_each_other() {
++    let test_db = TestDb::new().await;
++    let db = test_db.db();
++    let (pool, settings) = test_pool(Retention::Held {
++        grace: Duration::ZERO,
++    });
++    let node = node(&test_db, &settings).await;
++    let bucket = &node.bucket;
++    let bytes = b"shared bytes held by concurrent transactions";
++    let sha256 = bucket
++        .put_bytes(&pool, bytes, Some(&Hold::new("test", "seed")))
++        .await
++        .expect("puts")
++        .object
++        .sha256;
++    sqlx::query(
++        "UPDATE store.objects SET last_held_at = now() - interval '2 days'
++         WHERE pool = $1 AND sha256 = $2",
++    )
++    .bind(&pool)
++    .bind(sha256.to_hex())
++    .execute(db.pool())
++    .await
++    .expect("ages");
++
++    // Hold tx1 open with a hold on the object; every concurrent hold, duplicate put, and release
++    // below commits while tx1 is still uncommitted, so any row-lock wait on store.objects trips
++    // lock_timeout deterministically.
++    let mut tx1 = db.begin().await.expect("begins tx1");
++    bucket
++        .hold_in(&mut tx1, &pool, &sha256, &Hold::new("test", "first"))
++        .await
++        .expect("tx1 holds");
++
++    // Concurrent hold_in must not wait on tx1.
++    let mut tx2 = db.begin().await.expect("begins tx2");
++    sqlx::query("SET LOCAL lock_timeout = '2s'")
++        .execute(tx2.conn())
++        .await
++        .expect("sets lock_timeout");
++    bucket
++        .hold_in(&mut tx2, &pool, &sha256, &Hold::new("test", "second"))
++        .await
++        .expect("tx2 holds without waiting on tx1");
++    tx2.commit().await.expect("commits tx2");
++
++    // Concurrent put_in on bytes already present must not wait on tx1.
++    let spooled = bucket.store().spool_bytes(bytes).await.expect("spools");
++    let mut tx3 = db.begin().await.expect("begins tx3");
++    sqlx::query("SET LOCAL lock_timeout = '2s'")
++        .execute(tx3.conn())
++        .await
++        .expect("sets lock_timeout");
++    let uploaded = bucket
++        .put_in(&mut tx3, &pool, &spooled, Some(&Hold::new("test", "third")))
++        .await
++        .expect("tx3 puts without waiting on tx1");
++    assert!(!uploaded, "bytes are already in the bucket");
++    tx3.commit().await.expect("commits tx3");
++
++    // Holding does not bump last_held_at.
++    let still_old: bool = sqlx::query_scalar(
++        "SELECT last_held_at < now() - interval '1 day' FROM store.objects
++         WHERE pool = $1 AND sha256 = $2",
++    )
++    .bind(&pool)
++    .bind(sha256.to_hex())
++    .fetch_one(db.pool())
++    .await
++    .expect("reads last_held_at");
++    assert!(still_old, "taking holds should not update last_held_at");
++
++    // Concurrent release_in (FOR NO KEY UPDATE on store.objects) must not wait on tx1's FOR KEY SHARE.
++    let mut tx4 = db.begin().await.expect("begins tx4");
++    sqlx::query("SET LOCAL lock_timeout = '2s'")
++        .execute(tx4.conn())
++        .await
++        .expect("sets lock_timeout");
++    let released =
++        ace_core::bucket::release_in(&mut tx4, &pool, &sha256, &Hold::new("test", "second"))
++            .await
++            .expect("tx4 releases without waiting on tx1");
++    assert!(released);
++    tx4.commit().await.expect("commits tx4");
++
++    tx1.commit().await.expect("commits tx1");
++
++    // Release bumped last_held_at.
++    let refreshed: bool = sqlx::query_scalar(
++        "SELECT last_held_at > now() - interval '1 minute' FROM store.objects
++         WHERE pool = $1 AND sha256 = $2",
++    )
++    .bind(&pool)
++    .bind(sha256.to_hex())
++    .fetch_one(db.pool())
++    .await
++    .expect("reads last_held_at");
++    assert!(refreshed, "releasing a hold updates last_held_at");
++
++    let mut holders: Vec<String> = sqlx::query_scalar(
++        "SELECT holder_id FROM store.holds WHERE pool = $1 AND sha256 = $2 ORDER BY holder_id",
++    )
++    .bind(&pool)
++    .bind(sha256.to_hex())
++    .fetch_all(db.pool())
++    .await
++    .expect("reads holds");
++    holders.sort();
++    assert_eq!(holders, ["first", "seed", "third"]);
++
++    // tidy the shared bucket
++    for id in ["first", "seed", "third"] {
++        bucket
++            .release(&pool, &sha256, &Hold::new("test", id))
++            .await
++            .expect("releases");
++    }
++    bucket.gc(&pool).await.expect("collects");
++}
++
++/// Issue #55: GC claims an object `FOR UPDATE`, which conflicts with an in-flight hold's
++/// `FOR KEY SHARE`, so GC waits for the hold to commit and keeps the object.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn gc_waits_for_an_in_flight_hold_and_keeps_the_object() {
++    let test_db = TestDb::new().await;
++    let db = test_db.db();
++    let (pool, settings) = test_pool(Retention::Held {
++        grace: Duration::ZERO,
++    });
++    let node = node(&test_db, &settings).await;
++    let bucket = &node.bucket;
++    let sha256 = bucket
++        .put_bytes(&pool, b"unheld object saved by concurrent hold", None)
++        .await
++        .expect("puts")
++        .object
++        .sha256;
++    sqlx::query(
++        "UPDATE store.objects SET last_held_at = now() - interval '2 days'
++         WHERE pool = $1 AND sha256 = $2",
++    )
++    .bind(&pool)
++    .bind(sha256.to_hex())
++    .execute(db.pool())
++    .await
++    .expect("ages");
++
++    let mut tx = db.begin().await.expect("begins");
++    bucket
++        .hold_in(&mut tx, &pool, &sha256, &Hold::new("test", "saved"))
++        .await
++        .expect("takes hold");
++
++    let gc_bucket = bucket.clone();
++    let gc_pool = pool.clone();
++    let gc_task = tokio::spawn(async move { gc_bucket.gc(&gc_pool).await });
++    until_sessions_wait(db, 1, "gc waiting on in-flight hold").await;
++
++    tx.commit().await.expect("commits hold");
++    // hang guard: GC finishes once the hold commits; 60 s only prevents a lost wake hanging the suite
++    let stats = tokio::time::timeout(Duration::from_secs(60), gc_task)
++        .await
++        .expect("gc finishes")
++        .expect("gc task did not panic")
++        .expect("gc succeeds");
++    assert_eq!(stats.deleted, 0, "in-flight hold must keep the object");
++    assert!(
++        bucket
++            .object(&pool, &sha256)
++            .await
++            .expect("reads")
++            .is_some()
++    );
++    assert!(
++        bucket
++            .store()
++            .exists(&pool, &sha256)
++            .await
++            .expect("checks bucket")
++    );
++
++    // tidy the shared bucket
++    bucket
++        .release(&pool, &sha256, &Hold::new("test", "saved"))
++        .await
++        .expect("releases");
++    assert_eq!(bucket.gc(&pool).await.expect("collects").deleted, 1);
++}
++
++/// Issue #55: `claim_purge_in` locks `FOR UPDATE`, so it waits for an in-flight `FOR KEY SHARE`
++/// hold to commit and removes that hold along with flipping the object to `deleting`.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn claim_purge_waits_for_an_in_flight_hold_and_clears_it() {
++    let test_db = TestDb::new().await;
++    let db = test_db.db();
++    let (pool, settings) = test_pool(Retention::Held {
++        grace: Duration::from_secs(3600),
++    });
++    let node = node(&test_db, &settings).await;
++    let bucket = &node.bucket;
++    let sha256 = bucket
++        .put_bytes(&pool, b"object purged during concurrent hold", None)
++        .await
++        .expect("puts")
++        .object
++        .sha256;
++
++    let mut tx = db.begin().await.expect("begins");
++    bucket
++        .hold_in(&mut tx, &pool, &sha256, &Hold::new("test", "in-flight"))
++        .await
++        .expect("takes hold");
++
++    let purge_db = db.clone();
++    let purge_pool = pool.clone();
++    let purge_task = tokio::spawn(async move {
++        let mut ptx = purge_db.begin().await.expect("begins purge");
++        let claimed = ace_core::bucket::claim_purge_in(&mut ptx, &purge_pool, &sha256)
++            .await
++            .expect("claims purge");
++        ptx.commit().await.expect("commits purge");
++        claimed
++    });
++    until_sessions_wait(db, 1, "claim_purge waiting on in-flight hold").await;
++
++    tx.commit().await.expect("commits hold");
++    // hang guard: purge finishes once the hold commits; 60 s only prevents a lost wake hanging the suite
++    let claimed = tokio::time::timeout(Duration::from_secs(60), purge_task)
++        .await
++        .expect("purge finishes")
++        .expect("purge task did not panic");
++    assert!(claimed);
++    let remaining_holds: i64 =
++        sqlx::query_scalar("SELECT count(*) FROM store.holds WHERE pool = $1 AND sha256 = $2")
++            .bind(&pool)
++            .bind(sha256.to_hex())
++            .fetch_one(db.pool())
++            .await
++            .expect("counts holds");
++    assert_eq!(remaining_holds, 0, "purge must clear the in-flight hold");
++    assert!(
++        bucket
++            .object(&pool, &sha256)
++            .await
++            .expect("reads")
++            .is_none()
++    );
++
++    // tidy the shared bucket
++    bucket
++        .finish_purge(&pool, &sha256)
++        .await
++        .expect("finishes purge");
++}
++
++/// `hold_all_in` is all-or-nothing: a missing or `deleting` object returns `NotFound` or
++/// `Deleting` without taking holds on the other objects in the batch.
++#[tokio::test]
++async fn hold_all_in_rejects_missing_or_deleting_without_partial_holds() {
++    let test_db = TestDb::new().await;
++    let db = test_db.db();
++    let (pool, settings) = test_pool(Retention::Held {
++        grace: Duration::ZERO,
++    });
++    let node = node(&test_db, &settings).await;
++    let bucket = &node.bucket;
++    let present = bucket
++        .put_bytes(&pool, b"present object in batch", None)
++        .await
++        .expect("puts present")
++        .object
++        .sha256;
++    let going = bucket
++        .put_bytes(&pool, b"deleting object in batch", None)
++        .await
++        .expect("puts going")
++        .object
++        .sha256;
++    let absent: ace_results::Sha256 =
++        "0000000000000000000000000000000000000000000000000000000000000000"
++            .parse()
++            .expect("sha256");
++
++    let hold = Hold::new("test", "batch");
++    let mut tx = db.begin().await.expect("begins");
++    let err = bucket
++        .hold_all_in(&mut tx, &pool, &[present, absent], &hold)
++        .await
++        .expect_err("absent object fails");
++    assert!(
++        matches!(err, ace_core::bucket::BucketError::NotFound { sha256, .. } if sha256 == absent),
++        "{err:?}"
++    );
++    tx.commit().await.expect("commits");
++    assert_eq!(
++        count(
++            &test_db,
++            "SELECT count(*) FROM store.holds WHERE pool = $1",
++            &pool,
++        )
++        .await,
++        0,
++        "no partial hold taken when another object is missing"
++    );
++
++    sqlx::query("UPDATE store.objects SET state = 'deleting' WHERE pool = $1 AND sha256 = $2")
++        .bind(&pool)
++        .bind(going.to_hex())
++        .execute(db.pool())
++        .await
++        .expect("marks deleting");
++    let mut tx = db.begin().await.expect("begins");
++    let err = bucket
++        .hold_all_in(&mut tx, &pool, &[present, going], &hold)
++        .await
++        .expect_err("deleting object fails");
++    assert!(
++        matches!(err, ace_core::bucket::BucketError::Deleting { sha256, .. } if sha256 == going),
++        "{err:?}"
++    );
++    tx.commit().await.expect("commits");
++    assert_eq!(
++        count(
++            &test_db,
++            "SELECT count(*) FROM store.holds WHERE pool = $1",
++            &pool,
++        )
++        .await,
++        0,
++        "no partial hold taken when another object is deleting"
++    );
++
++    // tidy the shared bucket
++    bucket.gc(&pool).await.expect("collects");
++}
++
++/// Two concurrent first uploads (`put_in`) of the same brand-new bytes serialize on the insert:
++/// the first uploads, and the second waits for it to commit and takes its hold without uploading
++/// again.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn concurrent_first_uploads_serialize_and_upload_once() {
++    let test_db = TestDb::new().await;
++    let db = test_db.db();
++    let (pool, settings) = test_pool(Retention::Held {
++        grace: Duration::ZERO,
++    });
++    let node = node(&test_db, &settings).await;
++    let bucket = &node.bucket;
++    let bytes = b"brand new bytes put by two transactions at once";
++    let spooled1 = bucket.store().spool_bytes(bytes).await.expect("spools 1");
++    let spooled2 = bucket.store().spool_bytes(bytes).await.expect("spools 2");
++    let sha256 = spooled1.sha256;
++
++    let mut tx1 = db.begin().await.expect("begins tx1");
++    let uploaded1 = bucket
++        .put_in(
++            &mut tx1,
++            &pool,
++            &spooled1,
++            Some(&Hold::new("test", "first")),
++        )
++        .await
++        .expect("tx1 puts");
++    assert!(uploaded1, "first put uploads");
++
++    let db2 = db.clone();
++    let bucket2 = bucket.clone();
++    let pool2 = pool.clone();
++    let second = tokio::spawn(async move {
++        let mut tx2 = db2.begin().await.expect("begins tx2");
++        let uploaded = bucket2
++            .put_in(
++                &mut tx2,
++                &pool2,
++                &spooled2,
++                Some(&Hold::new("test", "second")),
++            )
++            .await
++            .expect("tx2 puts");
++        tx2.commit().await.expect("commits tx2");
++        uploaded
++    });
++    until_sessions_wait(db, 1, "second first-upload waiting on first insert").await;
++
++    tx1.commit().await.expect("commits tx1");
++    // hang guard: second finishes once first commits; 60 s only prevents a lost wake hanging the run
++    let uploaded2 = tokio::time::timeout(Duration::from_secs(60), second)
++        .await
++        .expect("second finishes")
++        .expect("second task did not panic");
++    assert!(
++        !uploaded2,
++        "second put sees committed object and skips upload"
++    );
++
++    let holders: Vec<String> = sqlx::query_scalar(
++        "SELECT holder_id FROM store.holds WHERE pool = $1 AND sha256 = $2 ORDER BY holder_id",
++    )
++    .bind(&pool)
++    .bind(sha256.to_hex())
++    .fetch_all(db.pool())
++    .await
++    .expect("reads holds");
++    assert_eq!(holders, ["first", "second"]);
++
++    // tidy the shared bucket
++    for id in ["first", "second"] {
++        bucket
++            .release(&pool, &sha256, &Hold::new("test", id))
++            .await
++            .expect("releases");
++    }
++    bucket.gc(&pool).await.expect("collects");
++}
+diff --git a/crates/ace-core/tests/end_rows.rs b/crates/ace-core/tests/end_rows.rs
+index 8bb81dfc..da2260ec 100644
+--- a/crates/ace-core/tests/end_rows.rs
++++ b/crates/ace-core/tests/end_rows.rs
+@@ -206,7 +206,7 @@ async fn land(
+ }
+ 
+ /// Asserts `ended` is the lease's loss of `task`.
+-fn lost(ended: Result<ace_core::orchestrator::Landed, OrchestratorError>, task: &Task) {
++fn lost<T: std::fmt::Debug>(ended: Result<T, OrchestratorError>, task: &Task) {
+     assert!(
+         matches!(
+             ended,
+@@ -447,9 +447,10 @@ async fn a_tasks_end_writes_what_it_wrote_before() {
+         .expect("a kept result");
+     let envelope = ace_core::cache::for_path(&component, &kept, None).expect("the envelope");
+     orchestrator
+-        .land_kept(&mut tx, &kept_pool, &task, &envelope, kept.created_at)
++        .land_kept(&mut tx, &kept_pool, &task, &envelope, &kept)
+         .await
+-        .expect("lands");
++        .expect("lands")
++        .expect("files are present");
+     tx.commit().await.expect("commits");
+     committed(&mut recording, db, "a hit at the lease").await;
+ 
+@@ -458,7 +459,7 @@ async fn a_tasks_end_writes_what_it_wrote_before() {
+     take_the_lease(db, &task).await;
+     let mut tx = db.begin().await.expect("begins");
+     let ended = orchestrator
+-        .land_kept(&mut tx, &kept_pool, &task, &envelope, kept.created_at)
++        .land_kept(&mut tx, &kept_pool, &task, &envelope, &kept)
+         .await;
+     lost(ended, &task);
+     step(&mut recording, tx.conn(), "a hit's lease lost").await;
+diff --git a/crates/ace-core/tests/remediation_coverage.rs b/crates/ace-core/tests/remediation_coverage.rs
+index b6ccae6b..e867d74e 100644
+--- a/crates/ace-core/tests/remediation_coverage.rs
++++ b/crates/ace-core/tests/remediation_coverage.rs
+@@ -2580,9 +2580,10 @@ async fn try_hit_defers_locked_email_delivery_and_land_kept_persists_coverage()
+     let land_handle = tokio::spawn(async move {
+         let mut tx = land_db.begin().await.expect("begins land_kept");
+         land_orch
+-            .land_kept(&mut tx, &worker, &task, &envelope, kept.created_at)
++            .land_kept(&mut tx, &worker, &task, &envelope, &kept)
+             .await
+-            .expect("lands kept result");
++            .expect("lands kept result")
++            .expect("files are present");
+         tx.commit().await.expect("commits land_kept");
+     });
+ 
+diff --git a/crates/ace-pool/tests/lease_api/file_asks_and_kept.rs b/crates/ace-pool/tests/lease_api/file_asks_and_kept.rs
+index e8e1b951..11e93758 100644
+--- a/crates/ace-pool/tests/lease_api/file_asks_and_kept.rs
++++ b/crates/ace-pool/tests/lease_api/file_asks_and_kept.rs
+@@ -1390,19 +1390,6 @@ async fn land_adding_known(core: &Core, dir: &Path, value: &str) -> uuid::Uuid {
+     root
+ }
+ 
+-/// How many of `logs`' lines say a hit in `root` found a kept result's file another transaction's.
+-/// Only the root's own lines count: a capture of every thread has other tests' too, when tests
+-/// share a process.
+-fn locked_hits(logs: &ace_testkit::LogCapture, root: uuid::Uuid) -> usize {
+-    let root = root.to_string();
+-    logs.text()
+-        .lines()
+-        .filter(|line| {
+-            line.contains(&root) && line.contains("a kept result's file is another transaction's")
+-        })
+-        .count()
+-}
+-
+ /// A kept result whose file the bucket is deleting is a miss: the module's task is queued, and the
+ /// root holds none of the result's files.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+@@ -1418,9 +1405,7 @@ async fn a_hit_whose_file_is_going_is_a_miss() {
+         .execute(db.pool())
+         .await
+         .expect("marks the object going");
+-    let logs = ace_testkit::LogCapture::all_threads();
+     let root = land_adding_known(&core, dir.path(), "c.example").await;
+-    let taken = locked_hits(&logs, root);
+     assert_eq!(results_of(&core, root, "test_keeps_files").await, []);
+     assert!(
+         core.tasks(root).await.contains(&(
+@@ -1439,23 +1424,37 @@ async fn a_hit_whose_file_is_going_is_a_miss() {
+     .await
+     .expect("counts");
+     assert_eq!(held, 0);
+-    assert_eq!(taken, 0, "a going file was taken for another's row");
+ }
+ 
+-/// Issue #48: a landing that adds an observable a kept result stands in for holds the kept result's
+-/// files under its root's lock (`Orchestrator::try_hit`), while a sibling's landing that adds the
+-/// same bytes has locked their row (`Bucket::put_in`) and waits for the root. The hit waited for the
+-/// row in a cycle with it, and Postgres aborted one (40P01), which `Db::transaction` ran again. The
+-/// root's row is held while each starts, so that the landing with the hit waits for the root first
+-/// and gets it first, and the other has locked the row by then. The hit now skips a row another
+-/// transaction holds and leaves the module's task queued, for its lease to land the kept result,
+-/// and both commit at the first try.
+-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+-async fn a_hit_and_a_landing_putting_the_same_bytes_in_one_root_both_commit() {
++/// Which transaction acquires the root's lock first in
++/// `a_hit_and_a_landing_putting_the_same_bytes_in_one_root_commit_in_order`.
++#[derive(Clone, Copy)]
++enum HitLandingOrder {
++    /// The landing with the cache hit acquires the root first while the sibling landing holds
++    /// `FOR KEY SHARE` on the same bytes from `Bucket::put_in`.
++    HitFirst,
++    /// The landing putting the bytes acquires the root first while the cache-hit landing waits.
++    LandingFirst,
++}
++
++/// Issue #55: a landing whose eligibility hits the analysis cache (`Orchestrator::try_hit` ->
++/// `cache::hold_files`) and a sibling landing putting the same bytes (`Bucket::put_in`) in one
++/// root both commit in either order with zero deadlocks, and the cache hit lands directly without
++/// falling back to a miss.
++async fn a_hit_and_a_landing_putting_the_same_bytes_in_one_root_commit_in_order(
++    order: HitLandingOrder,
++) {
+     let core = kept_files_core().await;
+     let db = core.test_db.db();
+     let dir = tempfile::tempdir().expect("a directory");
+-    let same: &[u8] = b"bytes a kept result and a sibling's landing both add";
++    let same: &[u8] = match order {
++        HitLandingOrder::HitFirst => {
++            b"bytes a kept result and a sibling's landing both add (hit first)"
++        }
++        HitLandingOrder::LandingFirst => {
++            b"bytes a kept result and a sibling's landing both add (landing first)"
++        }
++    };
+ 
+     let first = keep_a_result_adding(&core, dir.path(), same).await;
+ 
+@@ -1500,21 +1499,42 @@ async fn a_hit_and_a_landing_putting_the_same_bytes_in_one_root_both_commit() {
+         .execute(holder.conn())
+         .await
+         .expect("holds the root's row");
+-    let logs = ace_testkit::LogCapture::all_threads();
+-    let hit = tokio::spawn(async move {
+-        adds_known
+-            .end(known_task, &hits)
+-            .await
+-            .map_err(|e| format!("{e:#}"))
+-    });
+-    until_sessions_wait(db, 1, "the landing with the hit").await;
+-    let put = tokio::spawn(async move {
+-        adds_bytes
+-            .end(bytes_task, &puts)
+-            .await
+-            .map_err(|e| format!("{e:#}"))
+-    });
+-    until_sessions_wait(db, 2, "the landing that adds the bytes").await;
++    let (hit, put) = match order {
++        HitLandingOrder::HitFirst => {
++            let hit = tokio::spawn(async move {
++                adds_known
++                    .end(known_task, &hits)
++                    .await
++                    .map_err(|e| format!("{e:#}"))
++            });
++            until_sessions_wait(db, 1, "the landing with the hit").await;
++            let put = tokio::spawn(async move {
++                adds_bytes
++                    .end(bytes_task, &puts)
++                    .await
++                    .map_err(|e| format!("{e:#}"))
++            });
++            until_sessions_wait(db, 2, "the landing that adds the bytes").await;
++            (hit, put)
++        }
++        HitLandingOrder::LandingFirst => {
++            let put = tokio::spawn(async move {
++                adds_bytes
++                    .end(bytes_task, &puts)
++                    .await
++                    .map_err(|e| format!("{e:#}"))
++            });
++            until_sessions_wait(db, 1, "the landing that adds the bytes").await;
++            let hit = tokio::spawn(async move {
++                adds_known
++                    .end(known_task, &hits)
++                    .await
++                    .map_err(|e| format!("{e:#}"))
++            });
++            until_sessions_wait(db, 2, "the landing with the hit").await;
++            (hit, put)
++        }
++    };
+     holder.rollback().await.expect("lets the root's row go");
+     // hang guard: both go on once the root's row is let go, or Postgres's deadlock check aborts one
+     // within its deadlock_timeout; this only stops a lost wake hanging the run
+@@ -1524,21 +1544,18 @@ async fn a_hit_and_a_landing_putting_the_same_bytes_in_one_root_both_commit() {
+             .expect("both end");
+     assert_eq!(hit.expect("doesn't panic"), Ok(()));
+     assert_eq!(put.expect("doesn't panic"), Ok(()));
+-    assert_eq!(
+-        locked_hits(&logs, root),
+-        1,
+-        "the hit wasn't taken for another's row:\n{}",
+-        logs.text()
+-    );
+     assert_eq!(
+         deadlocks_counted(db).await,
+         deadlocks,
+         "the two waited in a cycle"
+     );
+-    // the hit was put off: the module's task is queued for its lease, and no kept result stood in
+-    assert_eq!(results_of(&core, root, "test_keeps_files").await, []);
++    // the cache hit landed directly without falling back to a queued task
++    assert_eq!(
++        results_of(&core, root, "test_keeps_files").await,
++        [("known.example".to_owned(), true)]
++    );
+     assert!(
+-        core.tasks(root).await.contains(&(
++        !core.tasks(root).await.contains(&(
+             "test_keeps_files".to_owned(),
+             "known.example".to_owned(),
+             "queued".to_owned()
+@@ -1566,30 +1583,50 @@ async fn a_hit_and_a_landing_putting_the_same_bytes_in_one_root_both_commit() {
+     );
+ }
+ 
+-/// A YARA result of the file at `target` with a match of a rule in QA mode, as the YARA
+-/// module's end has it, so its landing queues a `yara_qa` task.
+-fn yara_qa_match(target: &str) -> ace_sdk::wire::TaskEnd {
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_hit_and_a_landing_putting_the_same_bytes_in_one_root_commit_hit_first() {
++    a_hit_and_a_landing_putting_the_same_bytes_in_one_root_commit_in_order(
++        HitLandingOrder::HitFirst,
++    )
++    .await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_hit_and_a_landing_putting_the_same_bytes_in_one_root_commit_landing_first() {
++    a_hit_and_a_landing_putting_the_same_bytes_in_one_root_commit_in_order(
++        HitLandingOrder::LandingFirst,
++    )
++    .await;
++}
++
++/// A YARA result of the file at `target` with matches of QA-mode `(rule, uuid)` pairs, as the
++/// YARA module's end has it, so its landing queues a `yara_qa` task.
++fn yara_qa_matches(target: &str, rules: &[(&str, &str)]) -> ace_sdk::wire::TaskEnd {
+     use ace_results::types::yara::{ScanResult, YaraScanResults};
+-    let meta = serde_json::json!({
+-        "uuid": "6a1d3b7e-2f4c-4e8a-9b0d-5c7e1f2a3b4c",
+-        "modifiers": "qa",
+-    });
+-    let result = ace_results::ResultEnvelope::new(YaraScanResults {
+-        scan_results: vec![ScanResult {
+-            rule: "qa_candidate".to_owned(),
+-            namespace: "fixture".to_owned(),
+-            meta: meta.as_object().expect("an object").clone(),
+-            tags: Vec::new(),
+-            commit: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+-            ruleset: None,
+-            target: target.to_owned(),
+-            strings: Vec::new(),
+-            context: Vec::new(),
+-            match_context: Vec::new(),
+-        }],
+-    })
+-    .to_raw()
+-    .expect("raw");
++    let scan_results = rules
++        .iter()
++        .map(|(rule, uuid)| {
++            let meta = serde_json::json!({
++                "uuid": uuid,
++                "modifiers": "qa",
++            });
++            ScanResult {
++                rule: (*rule).to_owned(),
++                namespace: "fixture".to_owned(),
++                meta: meta.as_object().expect("an object").clone(),
++                tags: Vec::new(),
++                commit: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
++                ruleset: None,
++                target: target.to_owned(),
++                strings: Vec::new(),
++                context: Vec::new(),
++                match_context: Vec::new(),
++            }
++        })
++        .collect();
++    let result = ace_results::ResultEnvelope::new(YaraScanResults { scan_results })
++        .to_raw()
++        .expect("raw");
+     ace_sdk::wire::TaskEnd::Done {
+         result,
+         writes: Vec::new(),
+@@ -1599,13 +1636,18 @@ fn yara_qa_match(target: &str) -> ace_sdk::wire::TaskEnd {
+     }
+ }
+ 
+-/// Issue #48, in `ace serve`'s QA recorder: it ended its task under the root's lock and then held
+-/// the matched file's object (`yara_qa::record`), while a landing in the same root that adds the
+-/// same bytes locks the object's row (`Bucket::put_in`) and then the root's. The two waited in a
+-/// cycle, and Postgres aborted one (40P01), which `Db::transaction` ran again. The root's row is
+-/// held while each starts, so that each reaches the first lock it takes before either goes on: the
+-/// recorder waits first, so it gets the root first. The recorder now locks the object's row before
+-/// the root's, and both commit at the first try.
++/// A YARA result of the file at `target` with a match of a rule in QA mode, as the YARA
++/// module's end has it, so its landing queues a `yara_qa` task.
++fn yara_qa_match(target: &str) -> ace_sdk::wire::TaskEnd {
++    yara_qa_matches(
++        target,
++        &[("qa_candidate", "6a1d3b7e-2f4c-4e8a-9b0d-5c7e1f2a3b4c")],
++    )
++}
++
++/// The QA recorder (`yara_qa::record`) and a sibling landing putting the same bytes in one root
++/// both commit without deadlocking: `put_in` and `hold_in` take `FOR KEY SHARE` on `store.objects`
++/// rather than an exclusive row lock.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+ async fn the_qa_recorder_and_a_landing_putting_the_same_bytes_both_commit() {
+     let yara = ace_mod_yara::MANIFEST.name;
+@@ -1727,12 +1769,8 @@ enum Removal {
+ 
+ /// A QA match's renewal and its purge, or its prune, at once. Two roots hold the same file, whose
+ /// YARA results each have a match of the same QA rule: the first root's is recorded, and the second
+-/// root's renews it. The file's object row is held while each starts, so that the renewal waits for
+-/// it first and gets it first, and the removal has taken the match's row by then and waits for the
+-/// object to release the match's hold. The recorder took the object and then waited for the match's
+-/// row (issue #48's order alone), so the two waited in a cycle, and Postgres aborted one (40P01).
+-/// It now locks the file's existing match rows first, as the removal does, and both commit at the
+-/// first try.
++/// root's renews it. Both the recorder (`lock_matches`) and the removal lock `yara.qa_matches` in
++/// id order, and holds lock `store.objects` `FOR KEY SHARE`, so the two commit at the first try.
+ async fn a_renewal_and_a_removal_of_one_qa_match_both_commit(removal: Removal) {
+     let yara = ace_mod_yara::MANIFEST.name;
+     let mode = ace_core::modes::AnalysisMode {
+@@ -1877,3 +1915,153 @@ async fn a_renewal_and_a_purge_of_one_qa_match_both_commit() {
+ async fn a_renewal_and_a_prune_of_one_qa_match_both_commit() {
+     a_renewal_and_a_removal_of_one_qa_match_both_commit(Removal::Prune).await;
+ }
++
++/// Issue #55 (round 83 cycle): Recorder 1 runs `lock_matches` before Recorder 2 inserts and
++/// commits match M2 on the same file, so Recorder 1 did not lock M2. A purge then locks M2 and
++/// releases its hold (`UPDATE store.objects SET last_held_at = now()`). When holds locked
++/// `store.objects` exclusively, Recorder 1 held the object lock while waiting on M2 and the purge
++/// held M2 while waiting on the object, causing a 40P01 deadlock. With `FOR KEY SHARE` holds, the
++/// purge's release does not wait on the recorder, so all three commit with zero deadlocks.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_recorder_a_late_insert_and_a_purge_all_commit_without_deadlock() {
++    let yara = ace_mod_yara::MANIFEST.name;
++    let rule_a = ("qa_rule_a", "11111111-2222-4333-8444-555555555551");
++    let rule_b = ("qa_rule_b", "11111111-2222-4333-8444-555555555552");
++    let mode = ace_core::modes::AnalysisMode {
++        name: "qa".to_owned(),
++        module_groups: Vec::new(),
++        enabled_modules: vec![yara.to_owned()],
++        disabled_modules: Vec::new(),
++    };
++    let core = Core::start_with(
++        ace_core::eligibility::Catalog::new([ace_mod_yara::MANIFEST]),
++        ace_core::modes::Modes::ace3().with_mode(mode),
++        &[yara],
++        Duration::from_secs(30),
++    )
++    .await;
++    let db = core.test_db.db();
++    let bytes: &[u8] = b"xx QA ONLY xx, late insert and purge";
++    let (seed_root, _) = common::root_with_bytes(&core, "qa", bytes, "invoice.pdf").await;
++    let (root1, _) = common::root_with_bytes(&core, "qa", bytes, "invoice.pdf").await;
++    let (root2, _) = common::root_with_bytes(&core, "qa", bytes, "invoice.pdf").await;
++
++    let scanner =
++        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "yara").expect("a client");
++    for _ in 0..3 {
++        let scanned = lease_one(&scanner, yara).await;
++        let end = if scanned.root == seed_root {
++            yara_qa_matches("invoice.pdf", &[rule_a])
++        } else if scanned.root == root1 {
++            yara_qa_matches("invoice.pdf", &[rule_a, rule_b])
++        } else {
++            yara_qa_matches("invoice.pdf", &[rule_b])
++        };
++        scanner.end(scanned.id, &end).await.expect("ends");
++    }
++
++    let worker = ace_core::yara_qa::recorder_worker(db.clone());
++    let mut claimed = Vec::new();
++    while let Some(task) = worker.claim().await.expect("claims") {
++        claimed.push(task);
++    }
++    assert_eq!(claimed.len(), 3, "{claimed:?}");
++    let take_root = |tasks: &mut Vec<ace_core::queue::Task>, root| {
++        let at = tasks.iter().position(|t| t.root == root).expect("task");
++        tasks.remove(at)
++    };
++    let seed_task = take_root(&mut claimed, seed_root);
++    let task1 = take_root(&mut claimed, root1);
++    let task2 = take_root(&mut claimed, root2);
++
++    // Seed rule A so M1 exists for Recorder 1's lock_matches to block on.
++    let m1_ids = ace_core::yara_qa::record(&worker, &core.bucket, &seed_task)
++        .await
++        .expect("seeds M1");
++    assert_eq!(m1_ids.len(), 1);
++    let m1 = m1_ids[0];
++
++    let deadlocks = deadlocks_counted(db).await;
++
++    // Park Recorder 1 inside lock_matches on M1 so its query snapshot predates Recorder 2's insert.
++    let mut m1_holder = db.begin().await.expect("begins m1_holder");
++    sqlx::query("SELECT 1 FROM yara.qa_matches WHERE id = $1 FOR UPDATE")
++        .bind(m1)
++        .execute(m1_holder.conn())
++        .await
++        .expect("locks M1");
++
++    let worker1 = worker.clone();
++    let bucket1 = core.bucket.clone();
++    let recorder1 = tokio::spawn(async move {
++        ace_core::yara_qa::record(&worker1, &bucket1, &task1)
++            .await
++            .map_err(|e| format!("{e:#}"))
++    });
++    until_sessions_wait(db, 1, "recorder 1 waiting in lock_matches on M1").await;
++
++    // Recorder 2 inserts and commits M2 for rule B after Recorder 1's lock_matches snapshot started.
++    let m2_ids = ace_core::yara_qa::record(&worker, &core.bucket, &task2)
++        .await
++        .expect("records M2");
++    assert_eq!(m2_ids.len(), 1);
++    let m2 = m2_ids[0];
++
++    // Hold root1 so Recorder 1 pauses right after lock_matches (and on the old code, right after
++    // taking the exclusive object lock via bucket.lock_in).
++    let mut root1_holder = db.begin().await.expect("begins root1_holder");
++    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
++        .bind(root1)
++        .execute(root1_holder.conn())
++        .await
++        .expect("locks root1");
++    m1_holder.rollback().await.expect("releases M1");
++    until_sessions_wait(db, 1, "recorder 1 waiting on root1").await;
++
++    // Spawn the purge of M2 while Recorder 1 is parked on root1.
++    let purge_db = db.clone();
++    let purge = tokio::spawn(async move {
++        let ids = [m2];
++        purge_db
++            .transaction(ace_core::db::Isolation::ReadCommitted, |tx| {
++                Box::pin(async move {
++                    ace_core::yara_qa::purge_in(
++                        tx,
++                        rule_b.1,
++                        ace_core::yara_qa::PurgeTarget::Matches(&ids),
++                    )
++                    .await
++                    .map(|(removed, _)| removed.len())
++                })
++            })
++            .await
++            .map_err(|e| format!("{e:#}"))
++    });
++    let started = std::time::Instant::now();
++    while !purge.is_finished() && sessions_waiting(db).await < 2 {
++        // hang guard: purge either completes immediately (shared holds) or blocks on the old
++        // exclusive object lock; 60 s only prevents a lost wake hanging the run
++        assert!(
++            started.elapsed() < Duration::from_secs(60),
++            "purge never finished or waited"
++        );
++        // polls pg_locks / task completion for the state this waits for
++        tokio::time::sleep(Duration::from_millis(10)).await;
++    }
++    root1_holder.rollback().await.expect("releases root1");
++
++    // hang guard: both finish once root1 is released (or Postgres aborts one on deadlock_timeout)
++    let (r1, purged) = tokio::time::timeout(Duration::from_secs(60), async {
++        tokio::join!(recorder1, purge)
++    })
++    .await
++    .expect("both finish");
++    let r1_ids = r1.expect("recorder1 did not panic").expect("records");
++    assert_eq!(r1_ids.len(), 2, "{r1_ids:?}");
++    assert_eq!(purged.expect("purge did not panic"), Ok(1));
++    assert_eq!(
++        deadlocks_counted(db).await,
++        deadlocks,
++        "recorder 1, late insert, and purge must not deadlock"
++    );
++}
+diff --git a/crates/ace-pool/tests/lease_api/scans.rs b/crates/ace-pool/tests/lease_api/scans.rs
+index 29f53831..24648385 100644
+--- a/crates/ace-pool/tests/lease_api/scans.rs
++++ b/crates/ace-pool/tests/lease_api/scans.rs
+@@ -535,9 +535,8 @@ async fn a_delay_with_a_scan_and_a_scans_end_putting_the_same_bytes_both_commit(
+ }
+ 
+ /// A delay with a scan whose root was cancelled while its task ran ends the task cancelled and
+-/// queues no scan. The file the module uploaded for the scan is put in the bucket before the root's
+-/// lock (issue #48), and stays the root's, as a landing's files in a cancelled root do; the upload
+-/// goes.
++/// queues no scan. The file the module uploaded for the scan stays the root's, as a landing's
++/// files in a cancelled root do; the upload goes.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+ async fn a_delay_with_a_scan_in_a_cancelled_root_keeps_its_input_as_the_roots() {
+     let core = scans_core(Duration::from_secs(30)).await;
+@@ -607,9 +606,9 @@ async fn a_delay_with_a_scan_in_a_cancelled_root_keeps_its_input_as_the_roots()
+ }
+ 
+ /// A delay with a scan whose lease is lost while it waits for its root ends with the lease lost,
+-/// and leaves nothing of what it put before the root's lock (issue #48): no row of the file it
+-/// uploaded for the scan, no hold on it, and no scan. The bytes stay in the bucket, which no row
+-/// names, as a landing's do when it loses its lease.
++/// and leaves nothing of its input: no row of the file it uploaded for the scan, no hold on it,
++/// and no scan. The bytes stay in the bucket, which no row names, as a landing's do when it loses
++/// its lease.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+ async fn a_delay_with_a_scan_that_loses_its_lease_leaves_no_rows_of_its_input() {
+     let core = scans_core(Duration::from_secs(30)).await;

@@ -99,7 +99,16 @@ BUILD_LOCK_TIMEOUT = 1800
 COPY_MIN_STATEMENTS = 3
 COPY_ANCHOR_MIN = 25
 # Markdown that records history (a measurement's command as it was run) or is data, not instructions
-DOC_SKIP = ("tests/", "samples/", "vendor/", "docs/measurements/", "tools/ace3/dumps/", "tools/ace3/trees/")
+DOC_SKIP = (
+    "tests/",
+    "samples/",
+    "vendor/",
+    "docs/measurements/",
+    "tools/ace3/dumps/",
+    "tools/ace3/trees/",
+    "tools/evals/cases/",
+    "tools/evals/fixtures/",
+)
 # crates whose prints are a command's output, not a log line
 CLI_CRATES = {"ace-app"}
 

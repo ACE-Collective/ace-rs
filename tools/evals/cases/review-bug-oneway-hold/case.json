@@ -1,0 +1,83 @@
+{
+  "id": "review-bug-oneway-hold",
+  "kind": "review",
+  "description": "One-way door bucket-hold locking redesign introducing a rolling-deploy GC deletion hazard, an end_action lock-order deadlock, and four test gaps.",
+  "base_sha": "809e847abc6d07d93d50a124c5fe87431e9c7410",
+  "review_mode_default": "standard",
+  "tags": [
+    "real",
+    "known-bug",
+    "uptime",
+    "tests",
+    "one-way"
+  ],
+  "expected": {
+    "verdict": "fix-first",
+    "door": "one-way",
+    "max_blocking_findings": 6,
+    "expected_bugs": [
+      {
+        "id": "end-action-store-holds-deadlock",
+        "dimension": "uptime",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-core/src/api.rs"
+        ],
+        "summary": "end_action can deadlock on store.holds after put_in switches to FOR KEY SHARE",
+        "mechanism": "Switching Bucket::put_in from FOR UPDATE to FOR KEY SHARE stops serializing Api::land and end_action on shared sha256 rows before touching queue.actions and store.holds, enabling a lock-order deadlock cycle."
+      },
+      {
+        "id": "rolling-deploy-gc-deletes-held-objects",
+        "dimension": "uptime",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-core/src/bucket.rs",
+          "crates/ace-core/src/cache.rs"
+        ],
+        "summary": "Mixed-version rolling deploy lets old Bucket::gc delete objects with in-flight holds",
+        "mechanism": "New writers stop updating last_held_at and rely on new Bucket::gc taking FOR UPDATE on store.objects, so an older scheduler running old GC during a rolling deploy or rollback can delete held S3 objects and cascade holds."
+      },
+      {
+        "id": "qa-deadlock-test-serializes-hold-and-purge",
+        "dimension": "tests",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-pool/tests/lease_api/file_asks_and_kept.rs"
+        ],
+        "summary": "QA late-insert deadlock test never overlaps hold_in with purge_in",
+        "mechanism": "The test parks recorder1 on analysis.roots until purge completes, so hold_in and purge_in execute serially rather than concurrently and would miss an exclusive-lock regression."
+      },
+      {
+        "id": "land-kept-missing-file-fallback-untested",
+        "dimension": "tests",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-core/src/orchestrator.rs",
+          "crates/ace-core/src/api.rs"
+        ],
+        "summary": "Orchestrator::land_kept Ok(None) missing or deleting-file fallback is untested",
+        "mechanism": "No test triggers the new Ok(None) return path in Orchestrator::land_kept or the matching None fallback in Api::land_kept when a held file is missing or deleting."
+      },
+      {
+        "id": "bucket-put-in-deleting-retry-untested",
+        "dimension": "tests",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-core/src/bucket.rs"
+        ],
+        "summary": "Rewritten Bucket::put_in lock retry loop lacks a test for ObjectState::Deleting",
+        "mechanism": "No test exercises the new Bucket::put_in retry loop rejecting an object whose state is ObjectState::Deleting with BucketError::Deleting."
+      },
+      {
+        "id": "cache-hold-files-partial-miss-untested",
+        "dimension": "tests",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-core/src/cache.rs"
+        ],
+        "summary": "Rewritten cache::hold_files lacks tests for missing rows and multi-file partial misses",
+        "mechanism": "No test verifies that bulk cache::hold_files returns a clean miss without inserting partial holds when one row in a multi-file set is missing or not present."
+      }
+    ]
+  }
+}

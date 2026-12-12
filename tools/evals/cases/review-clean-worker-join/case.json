@@ -1,0 +1,19 @@
+{
+  "id": "review-clean-worker-join",
+  "kind": "review",
+  "description": "Clean PR joining background worker tasks concurrently during serve_with shutdown instead of sequentially.",
+  "base_sha": "f9994b0bbcba17e19ee75f2690e6d239491ef3bb",
+  "review_mode_default": "standard",
+  "tags": [
+    "real",
+    "clean-ship",
+    "uptime",
+    "standard"
+  ],
+  "expected": {
+    "verdict": "ship",
+    "door": "two-way",
+    "max_blocking_findings": 0,
+    "expected_bugs": []
+  }
+}

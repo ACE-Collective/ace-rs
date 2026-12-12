@@ -1,0 +1,67 @@
+[
+  {
+    "dimension": "correctness",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-core/src/yara_qa.rs",
+    "line": 100,
+    "title": "yara_qa::record still locks the root, then the file's object row (#48 left open)",
+    "evidence": "yara_qa::record (run by `ace serve`'s recorder_worker, serve.rs:395) calls worker.finish_in (queue.rs:1356 lock_root_in_pass locks the root's row), then record_in calls bucket.hold_in(tx, ALERT_FILES, sha256, ...) (yara_qa.rs:166), which does `SELECT ... FROM store.objects ... FOR UPDATE` (bucket.rs:438) on the QA'd file's alert_files row and waits for it. A landing in the same root whose result adds the same bytes (Api::land, api.rs:1647 put_in locks the row, then land_ending waits for the root) takes them in the other order. The change's new doc on hold_files_under_root (cache.rs:491) says 'every path that puts or holds an object while it locks a root takes the object first (issue #48)', and the issue's Done-when is 'every path that writes a bucket object and locks a root does it in the order object, then root'. This path, in the same pool, still does root then object.",
+    "impact": "A root where a YARA QA match is recorded for a file while another task's landing adds the same bytes (a duplicate attachment, an archive member equal to a file already in the root) can still deadlock: Postgres aborts one with 40P01 after deadlock_timeout and Db::transaction retries it. The change says the inversion is gone when it isn't, and it relies on that invariant to justify cache::keep's waiting UPDATE under the lock.",
+    "fix": "In yara_qa::record, take the hold before the root: call bucket.hold_in (or lock the object row) before worker.finish_in, as delay_for_scan now does. Insert the qa_matches row after the hold, or in the same order, so the hold's id is known. Add the pg_locks-driven test this change uses for the delay. Or narrow the doc's 'every path' claim and file the path separately.",
+    "cid": "C1",
+    "source": "findings-correctness.json"
+  },
+  {
+    "dimension": "correctness",
+    "severity": "nit",
+    "origin": "new",
+    "file": "crates/ace-core/src/api.rs",
+    "line": 1924,
+    "title": "complete_with_writes' comment: an archived email's object is shared",
+    "evidence": "The new comment says 'an archived email is sealed with a random nonce, so no other transaction puts its bytes'. EmailArchive::prepare (email_archive.rs:414-428) reuses the newest present object archived with the same hash (PreparedObject::Existing), and land then calls hold_in on that shared email_archive row (email_archive.rs:505), so every root archiving the same email locks the same row. svs-capture and email-archive objects also sit in their own pools (svs_samples, email_archive), which no alert_files landing touches. The conclusion still holds, but for another reason: a cycle needs two email-archive writes of one email in one root.",
+    "impact": "None today. A reader trusting the stated reason could add a path that holds an existing archive object before a root and not see the inversion.",
+    "fix": "State the real reason: the objects are in the svs_samples and email_archive pools, and only two archive writes of the same email in the same root could wait on each other.",
+    "cid": "C2",
+    "source": "findings-correctness.json"
+  },
+  {
+    "dimension": "design",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-core/src/api.rs",
+    "line": 1927,
+    "title": "complete_with_writes keeps the root-then-object order and explains it away",
+    "evidence": "Issue #48's Done-when is that every path writing a bucket object and locking a root takes the object first. complete_with_writes (api.rs:1918-1927) still calls finish_ended (which locks the root) before writes::apply, whose svs-capture write (svs/samples.rs:583, 611: put_in/hold_in on SVS_SAMPLES) and email-archive write (email_archive.rs:505, 510) lock store.objects rows. Instead of reordering, the change adds a six-line comment arguing no cycle exists today because svs-capture \"comes only with a skip (ace-mod-svs)\" and archived emails carry a random nonce. That is a rule in ace-core held up by one module crate's current behavior, which nothing enforces: Api::land already applies the same writes before the root (api.rs:1647-1652, writes::apply then land_ending), so a module that sends svs-capture with a result on one root and a skip on another, or with the same bytes in one root, brings the cycle back. The reorder is the same one the change made in delay_for_scan, and it is safe here: the skip's writes land whether or not the root was cancelled, and the lease was checked by worker.owned before the transaction.",
+    "impact": "A second lock order stays in the tree, documented as an exception, so the next module or write kind that puts objects on a skip can reintroduce the 40P01 deadlock #48 is about without any test or check noticing; the comment also names a module crate from ace-core as the guarantee.",
+    "fix": "Call crate::writes::apply before worker.finish_ended in complete_with_writes, as Api::land does, and replace the six-line comment with the one-line 'objects before the root (issue #48)' note used in delay_for_scan.",
+    "cid": "C3",
+    "source": "findings-design.json"
+  },
+  {
+    "dimension": "tests",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-pool/tests/lease_api.rs",
+    "line": 9605,
+    "title": "The new tests read every test's logs, so they fail when tests share a process",
+    "evidence": "The three tests open `ace_testkit::LogCapture::all_threads()` (lease_api.rs:3954, 9583, 9666), which, as its doc says (crates/ace-testkit/src/logs.rs:80), \"keeps what every thread logs, other tests' running in the same process included\". They then assert on text that no line in the capture names their own root or task: `!logs.contains(\"so the module runs instead\")` in a_hit_whose_file_is_going_is_a_miss (9605), `!logs.contains(\"running it again\")` in a_delay_with_a_scan_and_a_scans_end_putting_the_same_bytes_both_commit (3992) and in a_hit_and_a_landing_putting_the_same_bytes_in_one_root_both_commit (9692), and `logs.contains(\"so the module runs instead\")` (9696). `make coverage` runs `cargo llvm-cov`, which runs cargo test: one process per test program, with its tests on threads (Makefile:133, AGENTS.md *Testing*). There a_hit_and_a_landing_... logs exactly \"so the module runs instead\" (orchestrator.rs:1405) while a_hit_whose_file_is_going_is_a_miss may be capturing, so 9605 fails. A `Db::transaction` retry (db.rs:311, \"running it again\") from any other lease_api test that runs at the same time fails 3992 and 9692. 9696 can also pass on another test's line.",
+    "impact": "Under `make coverage` or `cargo test` the tests fail when another test's lines land in their capture. That is the process-wide-state trap AGENTS.md *Testing* names. Two of them are the regression tests for issue #48, so their failures there would be noise, and a real retry could be blamed on another test.",
+    "fix": "Assert only on this test's own lines: keep the lines that carry its root's uuid (the Locked INFO has `root`). For the no-retry check, read the per-test database's own counter, `SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()`, before and after (call `pg_stat_force_next_flush()` and `pg_stat_clear_snapshot()` first, since the counter is flushed late), instead of a log line shared across the process.",
+    "cid": "C4",
+    "source": "findings-tests.json"
+  },
+  {
+    "dimension": "tests",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-core/src/api.rs",
+    "line": 872,
+    "title": "delay_for_scan's lost lease after its puts, now rolled back, is untested",
+    "evidence": "The change moves `bucket.put_in` for each scan input ahead of `worker.delay_in` (api.rs:872-877). delay_in returns `QueueError::LeaseLost` when the task's lease went between `worker.owned` (api.rs:815) and the root's lock (queue.rs:1067, `lease_owner = $2 AND state = 'running'`). So that error now rolls back puts that were made first. Before the fix it was returned before any put. Each put also uploads the bytes to the store before the rollback (bucket.rs:373-377), and the `?` leaves the task's upload in place (api.rs:882 is skipped). No test reaches that branch. The new tests cover the cancelled root (a_delay_with_a_scan_in_a_cancelled_root_keeps_its_input_as_the_roots), and the existing lost-lease tests (lease_api.rs:1809, 3763, 4325) are refused at `owned`, before the transaction.",
+    "impact": "If a later change commits a lost-lease delay's puts, or queues its scan, nothing fails. A task the reaper already requeued would then leave a hold or a scan behind for a run it no longer owns.",
+    "fix": "Reuse the root-row hold that the new tests use. Hold the root's row, send the delay with its input, wait with `until_sessions_wait(db, 1, ..)`, then in the holder transaction `UPDATE queue.tasks SET lease_owner = 'other' WHERE id = $1` and commit. Assert the end gets `ClientError::LeaseLost`, that no `store.holds` row names the root for the input's sha256, that no `store.objects` row was committed for it, and that the root has no scan.",
+    "cid": "C5",
+    "source": "findings-tests.json"
+  }
+]

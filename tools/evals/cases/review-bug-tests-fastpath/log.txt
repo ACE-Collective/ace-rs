@@ -1,0 +1,12 @@
+--- c85f0cee Matthew Wilson
+Split scoped and unscoped eligibility reads so generic plans use indexes
+
+orchestrator::eligibility_read previously combined whole-root and scoped reads in one UNION ALL statement using ($2::bigint[] IS NULL OR id = ANY($2)) across analysis.observables, analysis.results, and queue.tasks. Under a generic plan Postgres cannot push that OR predicate into the (root_id, id) or (root_id, observable_id) index conditions, so a scoped read scanned the whole root on all three tables. Under Postgres's default plan_cache_mode = auto, seven unscoped calls on one connection switched that prepared statement to a generic whole-root scan for later scoped landings.
+
+Split eligibility_read into a scoped query (id = ANY($2) / observable_id = ANY($2)), an unscoped query (root_id = $1), and an empty-slice fast path, sharing row decoding through EligibilityRow. Update .sqlx offline query metadata and docs/measurements/task-cost.md with three-run EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) measurements on PostgreSQL 18.7 (20,000-observable root: scoped generic read drops from 2,317 buffers stale and 1,627 fresh to 16 and 14 buffers).
+
+Checks:
+- Red on HEAD (809e847a): cargo nextest run --locked -p ace-core --test integration root_plans::the_scoped_eligibility_read_reads_the_same_rows_however_large_the_root failed with fresh=false, analysis.observables: 60, 1060.
+- Green after fix: same test passed across stale and fresh statistics on all three tables; added unscoped_eligibility_reads_do_not_switch_scoped_reads_to_a_whole_root_scan and empty-scope equivalence checks in the_lookups_answer_as_the_joins_did.
+- cargo fmt --all --check, tools/sqlx-check, ace-wall-clock (986 files), cargo clippy --locked --all-targets -p ace-core -- -D warnings, cargo test --doc --locked -p ace-core (10 passed), cargo nextest run --locked -p ace-core (485 passed, 4 skipped), and prepare.py --check (nothing found).
+

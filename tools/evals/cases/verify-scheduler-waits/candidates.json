@@ -1,0 +1,67 @@
+[
+  {
+    "dimension": "correctness",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-app/src/scheduler/tests.rs",
+    "line": 81,
+    "title": "60 s stop_wait doesn't cover the stopped record: RECORD_TIMEOUT caps it at 5 s",
+    "evidence": "The new comment says 2 s stop_wait \"dropped a run's stopped when the database was slow to take it\" and that a stop \"waits this long for its runs to record their ends\". But run_one (crates/ace-app/src/scheduler.rs:875-877) wraps scheduler::finish in tokio::time::timeout(RECORD_TIMEOUT, ...), and RECORD_TIMEOUT is a 5 s constant (scheduler.rs:121) the fixture can't set. Once stop_wait exceeds 5 s, RECORD_TIMEOUT is what decides whether shutdown_stops_a_running_task_within_its_bound's `runs[0].outcome == Some(\"stopped\")` (tests.rs:1952) holds: a finish() slower than 5 s logs \"recording the run's end timed out\", leaves outcome NULL, and the assertion fails. The race window moved from 2 s to 5 s, not to 60 s. The PR's own stall model (an 8 s row lock) still fails it.",
+    "impact": "The flake this change says it fixes still fires on any database stall past 5 s, and the comment tells the next reader the budget is 60 s.",
+    "fix": "Make the record timeout a Scheduler field (defaulting to RECORD_TIMEOUT) and set it to 60 s in the fixture next to stop_wait, or correct the comment to say the record is capped at RECORD_TIMEOUT and that the residual race remains.",
+    "cid": "C1",
+    "source": "findings-correctness.json"
+  },
+  {
+    "dimension": "correctness",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-core/tests/cancellation.rs",
+    "line": 270,
+    "title": "Same-class short waits left untouched: 5 s cancel notification, 5 s stop",
+    "evidence": "The change widens completion.rs's notification wait because a notification \"the database was slow to send\" could outlast 500 ms, and the scheduler's stop_wait for a slow database. Two waits of the same shape were not touched: (1) crates/ace-core/tests/cancellation.rs:270, `tokio::time::timeout(Duration::from_secs(5), keeper.token().cancelled()).await.expect(\"the running lookup is told\")`: the cancel reaches the keeper through CancelWatch's LISTEN/NOTIFY, and the worker's lease is 30 s (line 252), so the renewal fallback comes only after the 5 s, and a notification delayed past 5 s fails the test. (2) crates/ace-service/tests/service.rs:24900, `tokio::time::timeout(Duration::from_secs(5), running).await.expect(\"stops\")`: the validation workers' stop must finish its database work within 5 s, the same budget-against-a-slow-database race the scheduler's stop_wait change addresses.",
+    "impact": "Under the stalls the PR reproduced, these two tests flake the same way the fixed ones did, so make test is still not stable under load as the change claims.",
+    "fix": "Widen both to 60 s with a `hang guard:` comment, as done for completion.rs and the scheduler.",
+    "cid": "C2",
+    "source": "findings-correctness.json"
+  },
+  {
+    "dimension": "correctness",
+    "severity": "nit",
+    "origin": "new",
+    "file": "crates/ace-app/src/export/tests.rs",
+    "line": 28,
+    "title": "Export comment blames the database, but the timed publish never touches it",
+    "evidence": "The comment says \"5 s failed a publish the database was slow to finish\". publish_timeout bounds only `export.publish(...)` (export.rs:359), and Memory::publish (export/tests.rs:87-112) sleeps `takes` (zero by default) and pushes to a Mutex. No database call is inside the timeout; the claim, the detection read and the write-back are outside it, and the lease is publish_timeout + LEASE_MARGIN (60 s, export.rs:76), so it never ran short either.",
+    "impact": "The widening is harmless, but the stated cause is wrong, so a reader looking for the real flake in this file is pointed away from it.",
+    "fix": "Say what the widening guards against (a starved runtime), or drop this site from the change.",
+    "cid": "C3",
+    "source": "findings-correctness.json"
+  },
+  {
+    "dimension": "design",
+    "severity": "nit",
+    "origin": "new",
+    "file": "crates/ace-pool/tests/common/mod.rs",
+    "line": 33,
+    "title": "LEASE_WAIT copies max_wait's 20 s literal; tied to it only by a comment",
+    "evidence": "common/mod.rs:33 `pub const LEASE_WAIT: Duration = Duration::from_secs(20)`, documented as \"the most a core waits, `ApiConfig::max_wait`'s 20 s\". max_wait is an unnamed literal in `ApiConfig::new` (crates/ace-core/src/api.rs:292); the core caps each request with `Duration::from_secs(request.wait_seconds).min(api.inner.config.max_wait)` (api.rs:2105, 2130, 2187, 2284). The test core builds `ApiConfig::new(...)` (common/mod.rs:127) and keeps it in `Core.config` (common/mod.rs:45, private), so the 16 call sites get the default; only lease_api.rs:9509 overrides it (to 600 s) and none of the changed sites use that core. A third copy of the same 20 s sits in crates/ace-pool/src/scanners.rs:61 (private `LEASE_WAIT`). Nothing in code links them.",
+    "impact": "If max_wait's default shrinks, no test fails because of the drift: the core silently caps the request to the new value, the client's own timeout (`wait + CALL_TIMEOUT`, client.rs:150) still covers it, and the doc comment becomes false. The tests go back to the short wait this change removed, and only a database stall longer than the new cap shows it, as the same `.expect(\"a task\")` / `.expect(\"a scan\")` flake issue #49 fixed. If max_wait grows, LEASE_WAIT stays 20 s, which is harmless.",
+    "fix": "Read the value from the config the test core actually serves: add `pub fn lease_wait(&self) -> Duration { self.config.max_wait }` to `common::Core` and use `core.lease_wait()` at the 16 sites (it also follows a `start_configured` override). Alternatively name the default in ace-core (`pub const DEFAULT_MAX_WAIT` in ace_core::api, used by `ApiConfig::new`) and reference it from the test and from ace-pool's scanners.rs:61, which removes all three copies of the literal.",
+    "cid": "C4",
+    "source": "findings-design.json"
+  },
+  {
+    "dimension": "tests",
+    "severity": "nit",
+    "origin": "new",
+    "file": "crates/ace-pool/tests/common/mod.rs",
+    "line": 27,
+    "title": "LEASE_WAIT's doc says the wait covers a locked row; for lease_scan it doesn't",
+    "evidence": "The doc says \"the wait counts only while another transaction holds the task's row, which the claim skips\". That holds for `lease`: lease_for (crates/ace-core/src/api.rs:927-978) asks next_due, which sees a locked due task, and claims again every 20 ms until the deadline. It doesn't hold for `lease_scan`: lease_scan_for (api.rs:710-757) claims once with FOR UPDATE SKIP LOCKED (crates/ace-core/src/scans.rs:253-262) and then waits only for a new '@scan/<scanner>' notice, which only an inserted scan sends. A scan skipped because its row was locked is never claimed again within the wait, however long it is (pr.md's own Findings say so). Six of the 16 sites are lease_scan calls (lease_api.rs:3541, 3706, 3763, 3918, 4409, 4582), and each runs after the scan is already queued and committed (run_js_task awaited, or the scan rows read). So at those six the claim takes the scan at once or misses it for good, and widening 5 s to 20 s changes nothing about the race the doc describes. Nothing in those tests holds a queued scan's row either (only the cancel, reap and claim statements lock one), so no race was there to fix. The 3 reproductions in pr.md don't cover a scan.",
+    "impact": "Test code only. A reader of LEASE_WAIT, or someone chasing a later lease_scan flake at those sites, is told the longer wait already covers a locked row, when for scans it can't. The change's account of '16 live races fixed' overstates it by six.",
+    "fix": "Split the doc: for `lease`, the wait covers a row another transaction holds; for `lease_scan`, the scan is queued before the call, so the claim takes it at once, and the wait only covers a scan inserted while it waits. Or leave the six lease_scan sites out of the change's count.",
+    "cid": "C5",
+    "source": "findings-tests.json"
+  }
+]

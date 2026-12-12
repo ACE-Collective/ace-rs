@@ -1,0 +1,13 @@
+{
+  "single": [],
+  "batch": [
+    "C2",
+    "C3"
+  ],
+  "carry": [],
+  "flaws": [],
+  "dismissed": [
+    "D1",
+    "D2"
+  ]
+}

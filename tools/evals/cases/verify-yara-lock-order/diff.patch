@@ -1,0 +1,1032 @@
+diff --git a/.sqlx/query-6933d1d70864299a16678cbbe40990065587018592a0a6ce65784652b70d0cf8.json b/.sqlx/query-6933d1d70864299a16678cbbe40990065587018592a0a6ce65784652b70d0cf8.json
+new file mode 100644
+index 00000000..8d053437
+--- /dev/null
++++ b/.sqlx/query-6933d1d70864299a16678cbbe40990065587018592a0a6ce65784652b70d0cf8.json
+@@ -0,0 +1,24 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "SELECT count(*) AS \"count!\" FROM store.objects WHERE pool = $1 AND sha256 = ANY($2)",
++  "describe": {
++    "columns": [
++      {
++        "ordinal": 0,
++        "name": "count!",
++        "type_info": "Int8",
++        "origin": "Expression"
++      }
++    ],
++    "parameters": {
++      "Left": [
++        "Text",
++        "TextArray"
++      ]
++    },
++    "nullable": [
++      null
++    ]
++  },
++  "hash": "6933d1d70864299a16678cbbe40990065587018592a0a6ce65784652b70d0cf8"
++}
+diff --git a/.sqlx/query-734ecabaabe9835f8c0ebcf3860b15e95810f7047ff317ba8017365864119e44.json b/.sqlx/query-734ecabaabe9835f8c0ebcf3860b15e95810f7047ff317ba8017365864119e44.json
+new file mode 100644
+index 00000000..4fc39a0f
+--- /dev/null
++++ b/.sqlx/query-734ecabaabe9835f8c0ebcf3860b15e95810f7047ff317ba8017365864119e44.json
+@@ -0,0 +1,24 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "SELECT state = 'present' AS \"present!\" FROM store.objects\n           WHERE pool = $1 AND sha256 = ANY($2) FOR UPDATE SKIP LOCKED",
++  "describe": {
++    "columns": [
++      {
++        "ordinal": 0,
++        "name": "present!",
++        "type_info": "Bool",
++        "origin": "Expression"
++      }
++    ],
++    "parameters": {
++      "Left": [
++        "Text",
++        "TextArray"
++      ]
++    },
++    "nullable": [
++      null
++    ]
++  },
++  "hash": "734ecabaabe9835f8c0ebcf3860b15e95810f7047ff317ba8017365864119e44"
++}
+diff --git a/.sqlx/query-0f3b09b2b6c2e600a07a47b4a43195b09d3d93b5a92fe1418fa05359eafa7db8.json b/.sqlx/query-cd34926df4a4d9c25daa8d414b1482e53b7a504a8a93cf96cb6d62e08cab10d5.json
+similarity index 50%
+rename from .sqlx/query-0f3b09b2b6c2e600a07a47b4a43195b09d3d93b5a92fe1418fa05359eafa7db8.json
+rename to .sqlx/query-cd34926df4a4d9c25daa8d414b1482e53b7a504a8a93cf96cb6d62e08cab10d5.json
+index d5fc6707..d9e5d667 100644
+--- a/.sqlx/query-0f3b09b2b6c2e600a07a47b4a43195b09d3d93b5a92fe1418fa05359eafa7db8.json
++++ b/.sqlx/query-cd34926df4a4d9c25daa8d414b1482e53b7a504a8a93cf96cb6d62e08cab10d5.json
+@@ -1,6 +1,6 @@
+ {
+   "db_name": "PostgreSQL",
+-  "query": "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)\n             VALUES ($1, $2, 'root', $3, NULL)\n             ON CONFLICT (pool, sha256, holder_kind, holder_id) DO UPDATE SET expires_at = NULL",
++  "query": "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)\n         VALUES ($1, $2, 'root', $3, NULL)\n         ON CONFLICT (pool, sha256, holder_kind, holder_id) DO UPDATE SET expires_at = NULL",
+   "describe": {
+     "columns": [],
+     "parameters": {
+@@ -12,5 +12,5 @@
+     },
+     "nullable": []
+   },
+-  "hash": "0f3b09b2b6c2e600a07a47b4a43195b09d3d93b5a92fe1418fa05359eafa7db8"
++  "hash": "cd34926df4a4d9c25daa8d414b1482e53b7a504a8a93cf96cb6d62e08cab10d5"
+ }
+diff --git a/crates/ace-core/src/api.rs b/crates/ace-core/src/api.rs
+index b14fc517..f4f6fe65 100644
+--- a/crates/ace-core/src/api.rs
++++ b/crates/ace-core/src/api.rs
+@@ -865,12 +865,16 @@ impl Api {
+             .db
+             .transaction(Isolation::ReadCommitted, |tx| {
+                 Box::pin(async move {
+-                    let Some((_, root)) = worker.delay_in(tx, task, after, state).await? else {
+-                        return Ok::<_, LandError>(None);
+-                    };
++                    // the objects before the root, as a landing and a scan's end take them, so two
++                    // that put the same bytes in one root don't wait in a cycle (issue #48), and the
++                    // upload isn't made under the root's lock. A root cancelled meanwhile keeps
++                    // them, as it keeps a landing's files.
+                     for (_, spooled) in files {
+                         bucket.put_in(tx, ALERT_FILES, spooled, Some(hold)).await?;
+                     }
++                    let Some((_, root)) = worker.delay_in(tx, task, after, state).await? else {
++                        return Ok::<_, LandError>(None);
++                    };
+                     Ok(Some(crate::scans::queue(tx, task, root, request).await?))
+                 })
+             })
+@@ -1914,6 +1918,12 @@ impl Api {
+                     let finished = worker
+                         .finish_ended(tx, task, crate::queue::TaskState::Done, None)
+                         .await?;
++                    // under the root's lock, so an svs-capture or email-archive write puts its
++                    // object after the root, the reverse of a landing (issue #48). Nothing waits
++                    // for this root with such an object held: svs-capture comes only with a skip
++                    // (ace-mod-svs), which takes the root first too, and an archived email is sealed
++                    // with a random nonce, so no other transaction puts its bytes. A module that
++                    // landed svs-capture with a result would be one.
+                     crate::writes::apply(tx, stores, owned, writes).await?;
+                     // a skip, which leaves no result
+                     worker.ended_without_result(tx, &finished).await?;
+diff --git a/crates/ace-core/src/cache.rs b/crates/ace-core/src/cache.rs
+index 89acbe9d..d6b223ff 100644
+--- a/crates/ace-core/src/cache.rs
++++ b/crates/ace-core/src/cache.rs
+@@ -454,7 +454,9 @@ pub async fn keep(tx: &mut Tx<'_>, keep: &Keep<'_>) -> Result<i64, DbError> {
+ }
+ 
+ /// Holds a kept result's files for `root`, as a task's end does for the files its result adds.
+-/// False when one is gone from the bucket, or going, which makes the row a miss.
++/// False when one is gone from the bucket, or going, which makes the row a miss. It waits for an
++/// object's row another transaction holds, so it is for a caller that holds no root's lock (a
++/// lease's lookup, `Api::land_kept`); under the lock, `hold_files_under_root`.
+ pub async fn hold_files(tx: &mut Tx<'_>, root: uuid::Uuid, kept: &Kept) -> Result<bool, DbError> {
+     let holder = root.to_string();
+     for sha256 in &kept.files {
+@@ -469,25 +471,90 @@ pub async fn hold_files(tx: &mut Tx<'_>, root: uuid::Uuid, kept: &Kept) -> Resul
+         if present != Some(true) {
+             return Ok(false);
+         }
+-        sqlx::query!(
+-            "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
+-             VALUES ($1, $2, 'root', $3, NULL)
+-             ON CONFLICT (pool, sha256, holder_kind, holder_id) DO UPDATE SET expires_at = NULL",
+-            ALERT_FILES,
+-            sha256,
+-            holder,
+-        )
+-        .execute(tx.conn())
+-        .await?;
+-        sqlx::query!(
+-            "UPDATE store.objects SET last_held_at = now() WHERE pool = $1 AND sha256 = $2",
++        hold_for_root(tx, &holder, sha256).await?;
++    }
++    Ok(true)
++}
++
++/// What `hold_files_under_root` did with a kept result's files.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Holding {
++    /// The root holds them all.
++    Held,
++    /// One is gone from the bucket, or going.
++    Gone,
++    /// Another transaction holds one's row, so nothing was held.
++    Locked,
++}
++
++/// `hold_files` for a caller that holds the root's lock (eligibility's lookup,
++/// `Orchestrator::try_hit`), which never waits for an object's row: every path that puts or holds
++/// an object while it locks a root takes the object first (issue #48), so one waiting here could
++/// hold the row this root's lock is waited for with. A row another transaction holds is skipped,
++/// and the root holds none of the files; the caller runs the module instead.
++pub async fn hold_files_under_root(
++    tx: &mut Tx<'_>,
++    root: uuid::Uuid,
++    kept: &Kept,
++) -> Result<Holding, DbError> {
++    let mut files = kept.files.clone();
++    files.sort_unstable();
++    files.dedup();
++    let taken = sqlx::query!(
++        r#"SELECT state = 'present' AS "present!" FROM store.objects
++           WHERE pool = $1 AND sha256 = ANY($2) FOR UPDATE SKIP LOCKED"#,
++        ALERT_FILES,
++        &files,
++    )
++    .fetch_all(tx.conn())
++    .await?;
++    if taken.len() < files.len() {
++        // a row it didn't take is gone, or another transaction's
++        let there = sqlx::query_scalar!(
++            r#"SELECT count(*) AS "count!" FROM store.objects WHERE pool = $1 AND sha256 = ANY($2)"#,
+             ALERT_FILES,
+-            sha256,
++            &files,
+         )
+-        .execute(tx.conn())
++        .fetch_one(tx.conn())
+         .await?;
++        return Ok(
++            if usize::try_from(there).unwrap_or(usize::MAX) > taken.len() {
++                Holding::Locked
++            } else {
++                Holding::Gone
++            },
++        );
+     }
+-    Ok(true)
++    if taken.iter().any(|row| !row.present) {
++        return Ok(Holding::Gone);
++    }
++    let holder = root.to_string();
++    for sha256 in &files {
++        hold_for_root(tx, &holder, sha256).await?;
++    }
++    Ok(Holding::Held)
++}
++
++/// The root's hold on an object whose row the transaction has locked.
++async fn hold_for_root(tx: &mut Tx<'_>, holder: &str, sha256: &str) -> Result<(), DbError> {
++    sqlx::query!(
++        "INSERT INTO store.holds (pool, sha256, holder_kind, holder_id, expires_at)
++         VALUES ($1, $2, 'root', $3, NULL)
++         ON CONFLICT (pool, sha256, holder_kind, holder_id) DO UPDATE SET expires_at = NULL",
++        ALERT_FILES,
++        sha256,
++        holder,
++    )
++    .execute(tx.conn())
++    .await?;
++    sqlx::query!(
++        "UPDATE store.objects SET last_held_at = now() WHERE pool = $1 AND sha256 = $2",
++        ALERT_FILES,
++        sha256,
++    )
++    .execute(tx.conn())
++    .await?;
++    Ok(())
+ }
+ 
+ /// The kept result as `component`'s result for an observable analyzed under `analyzed`: each file
+diff --git a/crates/ace-core/src/orchestrator.rs b/crates/ace-core/src/orchestrator.rs
+index 7af9e202..aea99b46 100644
+--- a/crates/ace-core/src/orchestrator.rs
++++ b/crates/ace-core/src/orchestrator.rs
+@@ -560,15 +560,16 @@ struct KeptResult<'a> {
+ 
+ impl PlannedKeep<'_> {
+     /// Writes what was planned, under the root's lock: the versions, the kept result and its
+-    /// holds, and the root's count of it. These stay under the lock. `cache::count` reads the root's
+-    /// pass, which a sibling's end can begin, and adds to the row of the root's pass and module that
+-    /// eligibility's lookups add their hits and misses to under the lock; `cache::keep` updates the
+-    /// `store.objects` row of each file it keeps, which a sibling's landing that adds the same
+-    /// bytes, or a hit that holds them (`cache::hold_files`), updates under the lock; and
++    /// holds, and the root's count of it. `cache::count` reads the root's pass, which a sibling's
++    /// end can begin, and adds to the row of the root's pass and module that eligibility's lookups
++    /// add their hits and misses to under the lock, so it stays under the lock. `cache::keep` holds
++    /// and updates the `store.objects` row of each file it keeps, under the lock, without waiting
++    /// for any: each is a file the result adds, which a cacheable module uploads
++    /// (`ace_sdk::cache::refusal` refuses one that adds stored files or reads files into its root),
++    /// so the landing put it and locked its row before the root's (`Api::land`, issue #48).
+     /// `cache::record_probes` locks its module's row, which every root's end of the module would
+-    /// then hold through its wait for its own root's lock. Taken before the lock, the first two
+-    /// would deadlock with a sibling holding the lock, and the third would make every root's ends of
+-    /// the module queue behind each other's waits.
++    /// hold through its wait for its own root's lock if it were taken before, so every root's ends
++    /// of the module would queue behind each other's waits.
+     async fn write(self, tx: &mut Tx<'_>, task: &Task) -> Result<(), DbError> {
+         if !self.probes.is_empty() {
+             cache::record_probes(tx, &self.module, &self.probes).await?;
+@@ -1396,8 +1397,17 @@ impl Orchestrator {
+         let Some(envelope) = cache::for_path(component, &kept, analyzed.as_deref()) else {
+             return missed(tx, root, &component.key, started).await;
+         };
+-        if !cache::hold_files(tx, root, &kept).await? {
+-            return missed(tx, root, &component.key, started).await;
++        match cache::hold_files_under_root(tx, root, &kept).await? {
++            cache::Holding::Held => {}
++            cache::Holding::Gone => return missed(tx, root, &component.key, started).await,
++            cache::Holding::Locked => {
++                // a fallback taken: the module runs where a kept result could have stood in
++                tracing::info!(
++                    %root, module = %component.key, observable = observable.0, kept = kept.id,
++                    "a kept result's file is another transaction's now, so the module runs instead"
++                );
++                return missed(tx, root, &component.key, started).await;
++            }
+         }
+         let lookup = started.elapsed();
+         cache::count(tx, root, &component.key, cache::Activity::Hit, lookup).await?;
+diff --git a/crates/ace-core/src/queue.rs b/crates/ace-core/src/queue.rs
+index b1b1a401..23071b6e 100644
+--- a/crates/ace-core/src/queue.rs
++++ b/crates/ace-core/src/queue.rs
+@@ -1025,6 +1025,8 @@ impl Worker {
+     /// `delay` inside the caller's transaction, which also queues what the task waits for, such as
+     /// its scan (PLAN.md 7.7). The task's root stays locked. None when the root was cancelled while
+     /// the task ran, so the task ended cancelled instead; otherwise when it runs again, and its root.
++    /// A caller that puts bucket objects in the transaction puts them before this, as a landing
++    /// does before the root's lock (issue #48).
+     pub async fn delay_in(
+         &self,
+         tx: &mut Tx<'_>,
+diff --git a/crates/ace-pool/tests/lease_api.rs b/crates/ace-pool/tests/lease_api.rs
+index d82ce630..9aa85750 100644
+--- a/crates/ace-pool/tests/lease_api.rs
++++ b/crates/ace-pool/tests/lease_api.rs
+@@ -3800,6 +3800,295 @@ async fn a_scan_ends_at_a_cancellation_and_at_a_lost_lease() {
+     assert_eq!(scans[0].state, ace_core::scans::ScanRowState::Abandoned);
+ }
+ 
++/// A root with two JavaScript files, so two deobfuscator tasks, each held by the root.
++async fn root_with_two_js(core: &Core) -> uuid::Uuid {
++    use ace_core::tree::{self, NewRoot};
++    let db = core.test_db.db();
++    let root = NewRoot::new("file");
++    let mut tx = db.begin().await.expect("begins");
++    tree::create_root(&mut tx, &root).await.expect("creates");
++    tx.commit().await.expect("commits");
++    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/ace-rs/js");
++    let mut files = Vec::new();
++    for name in ["dropper.js", "blob_redirect.js"] {
++        let put = core
++            .bucket
++            .put_file(
++                ALERT_FILES,
++                &samples.join(name),
++                Some(&ace_core::bucket::Hold::root(root.id)),
++            )
++            .await
++            .expect("puts the sample");
++        files.push((name, put.object.sha256));
++    }
++    let mut tx = db.begin().await.expect("begins");
++    for (name, sha256) in files {
++        let observable = tree::upsert_observable(
++            &mut tx,
++            root.id,
++            &ace_results::NewObservable::new(ace_results::ObservableKind::File, sha256.to_hex()),
++        )
++        .await
++        .expect("adds")
++        .id;
++        tree::add_file(&mut tx, root.id, observable, name, &[])
++            .await
++            .expect("records the file");
++    }
++    core.orchestrator
++        .start(&mut tx, root.id)
++        .await
++        .expect("starts");
++    tx.commit().await.expect("commits");
++    root.id
++}
++
++/// Uploads `bytes` to `url`, through a file in `dir`.
++async fn upload_bytes(
++    client: &ace_pool::client::LeaseClient,
++    url: &ace_sdk::wire::Presigned,
++    dir: &Path,
++    bytes: &[u8],
++) {
++    let path = dir.join(Sha256(sha2::Sha256::digest(bytes).into()).to_hex());
++    std::fs::write(&path, bytes).expect("writes");
++    client.upload(url, &path).await.expect("uploads");
++}
++
++/// A deobfuscator's delay with a scan that takes `extra` too, a file its module wrote and uploaded,
++/// as the deobfuscator's `.dom.json` is.
++fn delay_with_input(extra: &[u8]) -> ace_sdk::wire::TaskEnd {
++    ace_sdk::wire::TaskEnd::Delay {
++        after_seconds: 60.0,
++        state: serde_json::json!({}),
++        scan: Some(
++            ace_sdk::scanners::ScanRequest::new("js-deobfuscator", Duration::from_secs(30)).input(
++                ace_sdk::scanners::ScanInput {
++                    name: "job/page.dom.json".to_owned(),
++                    sha256: Sha256(sha2::Sha256::digest(extra).into()),
++                    size: extra.len() as u64,
++                },
++            ),
++        ),
++        writes: Vec::new(),
++    }
++}
++
++/// How many sessions in this test's database wait for a lock another holds.
++async fn sessions_waiting(db: &ace_core::db::Db) -> i64 {
++    sqlx::query_scalar(
++        "SELECT count(DISTINCT l.pid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
++         WHERE NOT l.granted AND a.datname = current_database()",
++    )
++    .fetch_one(db.pool())
++    .await
++    .expect("reads pg_locks")
++}
++
++async fn until_sessions_wait(db: &ace_core::db::Db, sessions: i64, what: &str) {
++    let started = std::time::Instant::now();
++    while sessions_waiting(db).await < sessions {
++        // hang guard: each waiter's first statements reach the lock it waits for; this only stops
++        // one that never does hanging the run
++        assert!(
++            started.elapsed() < Duration::from_secs(60),
++            "{what} never waited for a lock"
++        );
++        tokio::time::sleep(Duration::from_millis(10)).await;
++    }
++}
++
++/// Issue #48: a delay that queues a scan, and a scan's end, put the same bytes in one root. A scan's
++/// end (as a landing) takes the bucket object's row and then the root's; the delay took the root's
++/// and then the object's, so the two waited in a cycle, and Postgres aborted one (40P01), which
++/// `Db::transaction` ran again. The root's row is held while each starts, so that each reaches the
++/// first lock it takes before either goes on: the delay waits for the root, the scan's end for
++/// whatever it takes after what it holds. Every path now takes the object first, and both commit
++/// at the first try.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_delay_with_a_scan_and_a_scans_end_putting_the_same_bytes_both_commit() {
++    let core = scans_core(Duration::from_secs(30)).await;
++    let db = core.test_db.db();
++    let root = root_with_two_js(&core).await;
++    // one task delays with its scan, which a scanner leases
++    run_js_task(&core, "parser").await;
++    let scanner =
++        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "scanner").expect("a client");
++    let scan = scanner
++        .lease_scan(Duration::from_secs(5))
++        .await
++        .expect("leases")
++        .expect("a scan");
++    // the other runs, and its module wrote a file whose bytes are the scan's output's
++    let delayer =
++        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "delayer").expect("a client");
++    let task = delayer
++        .lease(
++            &["javascript_deobfuscation".to_owned()],
++            Duration::from_secs(5),
++        )
++        .await
++        .expect("leases")
++        .expect("the other task");
++    let same: &[u8] = b"{\"bytes\": \"the delay's input and the scan's output\"}";
++    let sha256 = Sha256(sha2::Sha256::digest(same).into());
++    let dir = tempfile::tempdir().expect("a directory");
++    let url = delayer
++        .upload_url(task.id, &sha256, same.len() as u64)
++        .await
++        .expect("a URL");
++    upload_bytes(&delayer, &url, dir.path(), same).await;
++    let url = scanner
++        .scan_upload_url(scan.id, &sha256, same.len() as u64)
++        .await
++        .expect("a URL");
++    upload_bytes(&scanner, &url, dir.path(), same).await;
++
++    let mut holder = db.begin().await.expect("begins");
++    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
++        .bind(root)
++        .execute(holder.conn())
++        .await
++        .expect("holds the root's row");
++    let logs = ace_testkit::LogCapture::all_threads();
++    let delay = tokio::spawn(async move {
++        delayer
++            .end(task.id, &delay_with_input(same))
++            .await
++            .map_err(|e| format!("{e:#}"))
++    });
++    until_sessions_wait(db, 1, "the delay").await;
++    let ended = tokio::spawn(async move {
++        scanner
++            .end_scan(
++                scan.id,
++                &ace_sdk::scanners::ScanEnd {
++                    outcome: ace_sdk::scanners::ScanOutcome::Completed { exit_code: 0 },
++                    output: Some(ace_sdk::scanners::ScanOutputRecord {
++                        sha256,
++                        size: same.len() as u64,
++                    }),
++                    image_id: None,
++                    proxied: None,
++                },
++            )
++            .await
++            .map_err(|e| format!("{e:#}"))
++    });
++    until_sessions_wait(db, 2, "the scan's end").await;
++    holder.rollback().await.expect("lets the root's row go");
++    // hang guard: both go on once the root's row is let go, or Postgres's deadlock check aborts one
++    // within its deadlock_timeout; this only stops a lost wake hanging the run
++    let (delayed, ended) = tokio::time::timeout(Duration::from_secs(60), async {
++        tokio::join!(delay, ended)
++    })
++    .await
++    .expect("both end");
++    assert_eq!(delayed.expect("doesn't panic"), Ok(()));
++    assert_eq!(ended.expect("doesn't panic"), Ok(()));
++    let logs = logs.text();
++    assert!(
++        !logs.contains("running it again"),
++        "a transaction was aborted and run again:\n{logs}"
++    );
++    // the bytes are the root's, once, and the delayed task's scan is queued
++    let holds: Vec<(String, String)> = sqlx::query_as(
++        "SELECT holder_kind, holder_id FROM store.holds WHERE pool = $1 AND sha256 = $2",
++    )
++    .bind(ALERT_FILES)
++    .bind(sha256.to_hex())
++    .fetch_all(db.pool())
++    .await
++    .expect("reads");
++    assert_eq!(holds, [("root".to_owned(), root.to_string())]);
++    let scans: Vec<(i64, String)> = sqlx::query_as(
++        "SELECT task_id, state::text FROM queue.scans WHERE root_id = $1 ORDER BY id",
++    )
++    .bind(root)
++    .fetch_all(db.pool())
++    .await
++    .expect("reads");
++    assert_eq!(scans.len(), 2, "{scans:?}");
++    assert_eq!(scans[0].1, "completed");
++    assert_eq!(scans[1], (task.id, "queued".to_owned()));
++}
++
++/// A delay with a scan whose root was cancelled while its task ran ends the task cancelled and
++/// queues no scan. The file the module uploaded for the scan is put in the bucket before the root's
++/// lock (issue #48), and stays the root's, as a landing's files in a cancelled root do; the upload
++/// goes.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_delay_with_a_scan_in_a_cancelled_root_keeps_its_input_as_the_roots() {
++    let core = scans_core(Duration::from_secs(30)).await;
++    let db = core.test_db.db();
++    let (root, _, _) = core
++        .root_with_file("file", "ace-rs/js/dropper.js", "dropper.js")
++        .await;
++    let client =
++        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
++    let task = client
++        .lease(
++            &["javascript_deobfuscation".to_owned()],
++            Duration::from_secs(5),
++        )
++        .await
++        .expect("leases")
++        .expect("the task");
++    let extra: &[u8] = b"{\"dom\": \"a cancelled root's\"}";
++    let sha256 = Sha256(sha2::Sha256::digest(extra).into());
++    let dir = tempfile::tempdir().expect("a directory");
++    let url = client
++        .upload_url(task.id, &sha256, extra.len() as u64)
++        .await
++        .expect("a URL");
++    upload_bytes(&client, &url, dir.path(), extra).await;
++    let mut tx = db.begin().await.expect("begins");
++    ace_core::queue::cancel_root(&mut tx, root)
++        .await
++        .expect("cancels");
++    tx.commit().await.expect("commits");
++
++    let delayed = client.end(task.id, &delay_with_input(extra)).await;
++    assert!(
++        matches!(delayed, Err(ace_pool::client::ClientError::Cancelled(id)) if id == task.id),
++        "{delayed:?}"
++    );
++    assert_eq!(core.tasks(root).await[0].2, "cancelled");
++    assert!(
++        ace_core::scans::for_root(db, root)
++            .await
++            .expect("reads")
++            .is_empty()
++    );
++    let holds: Vec<(String, String)> = sqlx::query_as(
++        "SELECT holder_kind, holder_id FROM store.holds WHERE pool = $1 AND sha256 = $2",
++    )
++    .bind(ALERT_FILES)
++    .bind(sha256.to_hex())
++    .fetch_all(db.pool())
++    .await
++    .expect("reads");
++    assert_eq!(holds, [("root".to_owned(), root.to_string())]);
++    assert!(
++        core.bucket
++            .store()
++            .exists(ALERT_FILES, &sha256)
++            .await
++            .expect("asks the bucket")
++    );
++    let upload = core.bucket.fetch_upload(task.id, &sha256).await.map(|_| ());
++    assert!(
++        matches!(
++            upload,
++            Err(ace_core::bucket::BucketError::Store(
++                ace_store::StoreError::NotFound { .. }
++            ))
++        ),
++        "{upload:?}"
++    );
++}
++
+ /// Counts the statements that update `queue.scans` from now on, whether or not they change a row, in
+ /// `scan_updates`: what a task's end sends to stop its scans, counted by the database.
+ async fn count_scan_updates(db: &ace_core::db::Db) {
+@@ -9011,3 +9300,429 @@ async fn a_leases_wait_for_a_delayed_task_ends_when_the_delay_does() {
+     }
+     panic!("in four tries the lease never waited: its claim always came after the delay ended");
+ }
++
++// ---- a cache hit under the root's lock never waits for an object's row (issue #48) ----
++
++mod kept_files {
++    use ace_results::ObservableKind;
++    use ace_sdk::cache::{Cache, CachePaths};
++    use ace_sdk::{Lookup, Module, ModuleError, Outcome, TaskContext};
++
++    #[derive(
++        Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
++    )]
++    #[serde(deny_unknown_fields)]
++    pub struct KeptNote {}
++
++    impl ace_results::AnalysisType for KeptNote {
++        const NAME: &'static str = "test_kept_note";
++        const VERSION: u32 = 1;
++        const MODULE: &'static str = "test_keeps_files";
++    }
++
++    #[derive(
++        Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
++    )]
++    #[serde(deny_unknown_fields)]
++    pub struct AddsNote {}
++
++    impl ace_results::AnalysisType for AddsNote {
++        const NAME: &'static str = "test_adds_note";
++        const VERSION: u32 = 1;
++        const MODULE: &'static str = "test_adds";
++    }
++
++    /// Where `Keeps` puts the files it adds: under a directory named after its observable.
++    pub fn dir(_: ObservableKind, value: &str) -> String {
++        format!("{value}/")
++    }
++
++    /// A cacheable lookup whose results add files, whose tasks the tests end themselves.
++    pub struct Keeps;
++
++    impl Module for Keeps {
++        const NAME: &'static str = "test_keeps_files";
++        const INPUTS: &'static [ObservableKind] = &[ObservableKind::Fqdn];
++        const ADDS_FETCHED_FILES: bool = true;
++        const CACHE: Option<Cache> = Some(Cache {
++            paths: CachePaths::Under(dir),
++            ..Cache::new(1, std::time::Duration::from_secs(3600))
++        });
++        type Output = KeptNote;
++        type Settings = ();
++        fn init(_: &()) -> Result<Self, ModuleError> {
++            Ok(Keeps)
++        }
++    }
++
++    impl Lookup for Keeps {
++        const TCP_PORTS: &'static [u16] = &[];
++        async fn analyze(&self, _: &TaskContext<()>) -> Result<Outcome<KeptNote>, ModuleError> {
++            Err(ModuleError::other("the tests end its tasks themselves"))
++        }
++    }
++
++    /// A lookup whose results add observables and files, whose tasks the tests end themselves.
++    pub struct Adds;
++
++    impl Module for Adds {
++        const NAME: &'static str = "test_adds";
++        const INPUTS: &'static [ObservableKind] = &[ObservableKind::Fqdn];
++        const ADDS_FETCHED_FILES: bool = true;
++        type Output = AddsNote;
++        type Settings = ();
++        fn init(_: &()) -> Result<Self, ModuleError> {
++            Ok(Adds)
++        }
++    }
++
++    impl Lookup for Adds {
++        const TCP_PORTS: &'static [u16] = &[];
++        async fn analyze(&self, _: &TaskContext<()>) -> Result<Outcome<AddsNote>, ModuleError> {
++            Err(ModuleError::other("the tests end its tasks themselves"))
++        }
++    }
++}
++
++/// A core running `Keeps` and `Adds`, in a mode `kept` that runs both.
++async fn kept_files_core() -> Core {
++    let mode = ace_core::modes::AnalysisMode {
++        name: "kept".to_owned(),
++        module_groups: Vec::new(),
++        enabled_modules: vec!["test_keeps_files".to_owned(), "test_adds".to_owned()],
++        disabled_modules: Vec::new(),
++    };
++    Core::start_with(
++        ace_core::eligibility::Catalog::new([
++            ace_sdk::Manifest::lookup::<kept_files::Keeps>(),
++            ace_sdk::Manifest::lookup::<kept_files::Adds>(),
++        ]),
++        ace_core::modes::Modes::ace3().with_mode(mode),
++        &["test_keeps_files", "test_adds"],
++        Duration::from_secs(30),
++    )
++    .await
++}
++
++/// A root in the `kept` mode with a task of `module` on each fqdn in `values`.
++async fn kept_root(core: &Core, module: &str, values: &[&str]) -> uuid::Uuid {
++    let root = ace_core::tree::NewRoot::new("kept");
++    let mut tx = core.test_db.db().begin().await.expect("begins");
++    ace_core::tree::create_root(&mut tx, &root)
++        .await
++        .expect("creates");
++    tx.commit().await.expect("commits");
++    for value in values {
++        queue_on(
++            core,
++            root.id,
++            ace_results::ObservableKind::Fqdn,
++            value,
++            module,
++        )
++        .await;
++    }
++    root.id
++}
++
++/// A `Done` end of `module`'s task that adds `files`, uploaded for `task` first, and the fqdns
++/// `adds`.
++async fn done_adding(
++    client: &ace_pool::client::LeaseClient,
++    module: &str,
++    task: i64,
++    dir: &Path,
++    files: &[(&str, &[u8])],
++    adds: &[&str],
++) -> ace_sdk::wire::TaskEnd {
++    let mut result = match module {
++        "test_keeps_files" => ace_results::ResultEnvelope::new(kept_files::KeptNote {}).to_raw(),
++        _ => ace_results::ResultEnvelope::new(kept_files::AddsNote {}).to_raw(),
++    }
++    .expect("raw");
++    for (path, bytes) in files {
++        let sha256 = Sha256(sha2::Sha256::digest(bytes).into());
++        let url = client
++            .upload_url(task, &sha256, bytes.len() as u64)
++            .await
++            .expect("a URL");
++        upload_bytes(client, &url, dir, bytes).await;
++        result.files.push(
++            serde_json::from_value(serde_json::json!({
++                "path": path, "sha256": sha256.to_hex(), "size": bytes.len(),
++            }))
++            .expect("a file"),
++        );
++    }
++    for value in adds {
++        result.observables.push(ace_results::NewObservable::new(
++            ace_results::ObservableKind::Fqdn,
++            *value,
++        ));
++    }
++    ace_sdk::wire::TaskEnd::Done {
++        result,
++        writes: Vec::new(),
++        probes: Default::default(),
++        keep: true,
++        keep_for_seconds: None,
++    }
++}
++
++/// Leases the tasks of `module` in `root`, one per client, by their observables' values.
++async fn lease_each(
++    core: &Core,
++    module: &str,
++    values: &[&str],
++) -> Vec<(ace_pool::client::LeaseClient, i64)> {
++    let mut leased = Vec::new();
++    for _ in values {
++        let client = ace_pool::client::LeaseClient::new(
++            &core.url,
++            common::TOKEN,
++            &format!("w{}", leased.len()),
++        )
++        .expect("a client");
++        let task = lease_one(&client, module).await;
++        leased.push((task.observable.value.clone(), client, task.id));
++    }
++    values
++        .iter()
++        .map(|value| {
++            let at = leased
++                .iter()
++                .position(|(v, _, _)| v == value)
++                .unwrap_or_else(|| {
++                    panic!(
++                        "no task on {value}: {:?}",
++                        leased.iter().map(|l| &l.0).collect::<Vec<_>>()
++                    )
++                });
++            let (_, client, task) = leased.remove(at);
++            (client, task)
++        })
++        .collect()
++}
++
++/// Cancels the root's analysis, so its queued tasks are leased no more.
++async fn cancel(core: &Core, root: uuid::Uuid) {
++    let mut tx = core.test_db.db().begin().await.expect("begins");
++    ace_core::queue::cancel_root(&mut tx, root)
++        .await
++        .expect("cancels");
++    tx.commit().await.expect("commits");
++}
++
++/// The root's results of `module`, as (observable value, whether a kept result stood in).
++async fn results_of(core: &Core, root: uuid::Uuid, module: &str) -> Vec<(String, bool)> {
++    sqlx::query_as(
++        "SELECT o.value, r.cached_at IS NOT NULL FROM analysis.results r
++         JOIN analysis.observables o ON o.id = r.observable_id
++         WHERE r.root_id = $1 AND r.module = $2 ORDER BY o.value",
++    )
++    .bind(root)
++    .bind(module)
++    .fetch_all(core.test_db.db().pool())
++    .await
++    .expect("reads")
++}
++
++/// The result kept for known.example, which adds `bytes`, landed in a root of its own, which is
++/// then cancelled: its landing queued test_adds on known.example, which no later lease is for.
++async fn keep_a_result_adding(core: &Core, dir: &Path, bytes: &[u8]) -> uuid::Uuid {
++    let first = kept_root(core, "test_keeps_files", &["known.example"]).await;
++    let [(client, task)] = &lease_each(core, "test_keeps_files", &["known.example"]).await[..]
++    else {
++        unreachable!("one task")
++    };
++    let end = done_adding(
++        client,
++        "test_keeps_files",
++        *task,
++        dir,
++        &[("known.example/same.bin", bytes)],
++        &[],
++    )
++    .await;
++    client.end(*task, &end).await.expect("ends");
++    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM cache.results")
++        .fetch_one(core.test_db.db().pool())
++        .await
++        .expect("counts");
++    assert_eq!(kept, 1);
++    cancel(core, first).await;
++    first
++}
++
++/// A landing that adds known.example in a root of its own, through the lease API.
++async fn land_adding_known(core: &Core, dir: &Path, value: &str) -> uuid::Uuid {
++    let root = kept_root(core, "test_adds", &[value]).await;
++    let [(client, task)] = &lease_each(core, "test_adds", &[value]).await[..] else {
++        unreachable!("one task")
++    };
++    let end = done_adding(client, "test_adds", *task, dir, &[], &["known.example"]).await;
++    client.end(*task, &end).await.expect("ends");
++    root
++}
++
++/// A kept result whose file the bucket is deleting is a miss: the module's task is queued, and the
++/// root holds none of the result's files.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_hit_whose_file_is_going_is_a_miss() {
++    let core = kept_files_core().await;
++    let db = core.test_db.db();
++    let dir = tempfile::tempdir().expect("a directory");
++    let bytes: &[u8] = b"bytes the bucket is deleting";
++    keep_a_result_adding(&core, dir.path(), bytes).await;
++    sqlx::query("UPDATE store.objects SET state = 'deleting' WHERE pool = $1 AND sha256 = $2")
++        .bind(ALERT_FILES)
++        .bind(Sha256(sha2::Sha256::digest(bytes).into()).to_hex())
++        .execute(db.pool())
++        .await
++        .expect("marks the object going");
++    let logs = ace_testkit::LogCapture::all_threads();
++    let root = land_adding_known(&core, dir.path(), "c.example").await;
++    assert_eq!(results_of(&core, root, "test_keeps_files").await, []);
++    assert!(
++        core.tasks(root).await.contains(&(
++            "test_keeps_files".to_owned(),
++            "known.example".to_owned(),
++            "queued".to_owned()
++        )),
++        "{:?}",
++        core.tasks(root).await
++    );
++    let held: i64 = sqlx::query_scalar(
++        "SELECT count(*) FROM store.holds WHERE holder_kind = 'root' AND holder_id = $1",
++    )
++    .bind(root.to_string())
++    .fetch_one(db.pool())
++    .await
++    .expect("counts");
++    assert_eq!(held, 0);
++    let logs = logs.text();
++    assert!(
++        !logs.contains("so the module runs instead"),
++        "a going file was taken for another's row:\n{logs}"
++    );
++}
++
++/// Issue #48: a landing that adds an observable a kept result stands in for holds the kept result's
++/// files under its root's lock (`Orchestrator::try_hit`), while a sibling's landing that adds the
++/// same bytes has locked their row (`Bucket::put_in`) and waits for the root. The hit waited for the
++/// row in a cycle with it, and Postgres aborted one (40P01), which `Db::transaction` ran again. The
++/// root's row is held while each starts, so that the landing with the hit waits for the root first
++/// and gets it first, and the other has locked the row by then. The hit now skips a row another
++/// transaction holds and runs the module instead, and both commit at the first try.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_hit_and_a_landing_putting_the_same_bytes_in_one_root_both_commit() {
++    let core = kept_files_core().await;
++    let db = core.test_db.db();
++    let dir = tempfile::tempdir().expect("a directory");
++    let same: &[u8] = b"bytes a kept result and a sibling's landing both add";
++
++    let first = keep_a_result_adding(&core, dir.path(), same).await;
++
++    // alone, a landing that adds known.example lands the kept result in place of a task
++    let alone = land_adding_known(&core, dir.path(), "c.example").await;
++    assert_eq!(
++        results_of(&core, alone, "test_keeps_files").await,
++        [("known.example".to_owned(), true)]
++    );
++    cancel(&core, alone).await;
++
++    // in another root, b.example's landing adds known.example while a.example's adds the bytes
++    let root = kept_root(&core, "test_adds", &["a.example", "b.example"]).await;
++    let mut leased = lease_each(&core, "test_adds", &["a.example", "b.example"])
++        .await
++        .into_iter();
++    let (adds_bytes, bytes_task) = leased.next().expect("a.example's");
++    let (adds_known, known_task) = leased.next().expect("b.example's");
++    let puts = done_adding(
++        &adds_bytes,
++        "test_adds",
++        bytes_task,
++        dir.path(),
++        &[("a.example/same.bin", same)],
++        &[],
++    )
++    .await;
++    let hits = done_adding(
++        &adds_known,
++        "test_adds",
++        known_task,
++        dir.path(),
++        &[],
++        &["known.example"],
++    )
++    .await;
++
++    let mut holder = db.begin().await.expect("begins");
++    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
++        .bind(root)
++        .execute(holder.conn())
++        .await
++        .expect("holds the root's row");
++    let logs = ace_testkit::LogCapture::all_threads();
++    let hit = tokio::spawn(async move {
++        adds_known
++            .end(known_task, &hits)
++            .await
++            .map_err(|e| format!("{e:#}"))
++    });
++    until_sessions_wait(db, 1, "the landing with the hit").await;
++    let put = tokio::spawn(async move {
++        adds_bytes
++            .end(bytes_task, &puts)
++            .await
++            .map_err(|e| format!("{e:#}"))
++    });
++    until_sessions_wait(db, 2, "the landing that adds the bytes").await;
++    holder.rollback().await.expect("lets the root's row go");
++    // hang guard: both go on once the root's row is let go, or Postgres's deadlock check aborts one
++    // within its deadlock_timeout; this only stops a lost wake hanging the run
++    let (hit, put) =
++        tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(hit, put) })
++            .await
++            .expect("both end");
++    assert_eq!(hit.expect("doesn't panic"), Ok(()));
++    assert_eq!(put.expect("doesn't panic"), Ok(()));
++    let logs = logs.text();
++    assert!(
++        !logs.contains("running it again"),
++        "a transaction was aborted and run again:\n{logs}"
++    );
++    assert!(
++        logs.contains("so the module runs instead"),
++        "the hit wasn't taken for another's row:\n{logs}"
++    );
++    // the hit was a miss: the module's task is queued, and no kept result stood in
++    assert_eq!(results_of(&core, root, "test_keeps_files").await, []);
++    assert!(
++        core.tasks(root).await.contains(&(
++            "test_keeps_files".to_owned(),
++            "known.example".to_owned(),
++            "queued".to_owned()
++        )),
++        "{:?}",
++        core.tasks(root).await
++    );
++    let holders: Vec<(String, String)> = sqlx::query_as(
++        "SELECT holder_kind, holder_id FROM store.holds
++         WHERE pool = $1 AND sha256 = $2 AND holder_kind = 'root' ORDER BY holder_id",
++    )
++    .bind(ALERT_FILES)
++    .bind(Sha256(sha2::Sha256::digest(same).into()).to_hex())
++    .fetch_all(db.pool())
++    .await
++    .expect("reads");
++    let mut roots = vec![first.to_string(), alone.to_string(), root.to_string()];
++    roots.sort();
++    assert_eq!(
++        holders,
++        roots
++            .into_iter()
++            .map(|r| ("root".to_owned(), r))
++            .collect::<Vec<_>>()
++    );
++}

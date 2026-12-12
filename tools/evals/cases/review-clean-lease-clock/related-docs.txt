@@ -1,0 +1,2 @@
+crates/ace-pool/tests/lease_api.rs	PLAN.md:431:49. **A module asks for a file collection and reads it; an API caller downloads its file, within a collector's limit.** Made on 2026-11-22 by the owner (the site's C4, every recommendation accepted), on 7.9's `ace_core::actions:
+crates/ace-pool/tests/lease_api.rs	crates/ace-core/src/reads.md:39:**Tests.** When a read is built, it gets tests for a success, an unknown token (401), another pool's token (409), another worker (409), an expired lease (409), a subject from another root (403), a module that

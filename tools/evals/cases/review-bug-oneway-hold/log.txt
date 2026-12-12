@@ -1,0 +1,59 @@
+--- 0e6b08a8 Matthew Wilson
+Bucket holds lock store.objects FOR KEY SHARE instead of FOR UPDATE
+
+Cause: Every hold on a bucket object locked its store.objects row FOR
+UPDATE and wrote last_held_at (Bucket::put_in, Bucket::hold_in,
+cache::hold_files, cache::keep). Concurrent holders of the same bytes
+waited on each other, and any path that also locked a root or a YARA QA
+match row had to keep a hand-maintained lock order against store.objects.
+cache::hold_files_under_root worked around that with FOR UPDATE SKIP
+LOCKED, turning concurrent cache hits into misses.
+
+Fix:
+- Lock existing store.objects rows FOR KEY SHARE in Bucket::put_in,
+  Bucket::hold_in, Bucket::hold_all_in, and cache::hold_files, and stop
+  writing last_held_at when taking a hold. Only a first upload in
+  Bucket::put_in inserts the row and holds its exclusive insert lock
+  until commit. last_held_at stays defaulted on insert and updated on
+  release (release_in and release_holders_in, which take FOR NO KEY
+  UPDATE and do not conflict with FOR KEY SHARE).
+- Lock store.objects FOR UPDATE in Bucket::gc and bucket::claim_purge_in
+  before moving an object to deleting, so in-flight FOR KEY SHARE holds
+  commit before the separate UPDATE checks store.holds in a fresh READ
+  COMMITTED snapshot.
+- Take Hold::root under the root's lock in Api::land, Api::delay_for_scan,
+  end_scan, and Orchestrator::land_kept while keeping put_in and S3
+  uploads outside the root lock, so two tasks in one root cannot race on
+  the same store.holds primary key across the root lock.
+- Add WHERE store.holds.expires_at IS DISTINCT FROM EXCLUDED.expires_at
+  (or IS NOT NULL) to hold upserts so re-taking an unchanged hold skips
+  the row update.
+- Remove cache::hold_files_under_root, cache::Holding, Bucket::lock_in,
+  and the manual object-before-root lock order comments. Update .sqlx/
+  offline query metadata.
+
+Red-then-green and mutation checks:
+- ace-core::integration bucket::two_holders_of_the_same_bytes_do_not_wait_on_each_other:
+  failed on unfixed code with 55P03 lock timeout while locking
+  store.objects; passes after the fix.
+- ace-pool::integration lease_api::file_asks_and_kept::a_recorder_a_late_insert_and_a_purge_all_commit_without_deadlock:
+  failed on unfixed code with 1 deadlock counted; passes with 0 deadlocks
+  after the fix.
+- ace-pool::integration lease_api::file_asks_and_kept::a_hit_and_a_landing_putting_the_same_bytes_in_one_root_commit_hit_first
+  and ..._landing_first: both pass with 0 deadlocks and land the kept
+  result directly.
+- Mutation check: removing SELECT 1 ... FOR UPDATE from Bucket::gc and
+  claim_purge_in broke gc_waits_for_an_in_flight_hold_and_keeps_the_object
+  (GC deleted the held object, left: 1, right: 0) and
+  claim_purge_waits_for_an_in_flight_hold_and_clears_it (purge did not
+  wait); both pass after restoring.
+
+Checks: cargo fmt --all --check, tools/sqlx-check, ace-wall-clock,
+cargo clippy --locked --all-targets -p ace-core -p ace-pool -p ace-service
+-p ace-api -p ace-gui -p ace-app -- -D warnings, cargo test --doc --locked
+-p ace-core -p ace-pool, cargo nextest run --locked -p ace-core -p ace-pool
+(801 passed, 18 skipped), cargo nextest run --locked -p ace-service yara_qa::
+(2 passed), and prepare.py --check (nothing found).
+
+Fixes #55
+

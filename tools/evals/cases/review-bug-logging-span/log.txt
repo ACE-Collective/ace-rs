@@ -1,0 +1,37 @@
+--- 829ce4e7 Matthew Wilson
+Drain cancelled Postgres transaction begins before returning pooled connections
+
+In sqlx 0.9.0, PgTransactionManager::begin writes BEGIN and awaits
+ReadyForQuery before incrementing conn.inner.transaction_depth from 0 to 1,
+while Rollback::drop and Transaction::drop only queue ROLLBACK when
+transaction_depth > 0. When a caller cancels a future mid-BEGIN (such as
+dropping an SSE stream while alert::live starts a read transaction), neither
+drop handler queues ROLLBACK. PoolConnection::drop then runs ping() (Sync +
+wait_until_ready), which accepts ReadyForQuery('T') and releases the
+connection back to the pool still inside an open Postgres transaction with
+transaction_depth == 0. The next plain pool query executes inside that leaked
+transaction, and the next Db::transaction call fails with Postgres 25001
+("SET TRANSACTION ISOLATION LEVEL must be called before any query").
+
+Db::begin and Db::transaction now acquire the pooled connection first (so
+cancellations while waiting for a pool permit spawn nothing) and wrap
+sqlx::Transaction::begin in CancelSafeBegin. Normal calls poll inline with no
+extra round trip or task spawn. If dropped after polling and before
+completion, Drop hands the in-flight begin future to a bounded background
+task that waits for BEGIN to finish and rolls the transaction back before the
+connection returns to the pool.
+
+Verified:
+- Red before fix (cargo nextest run --locked --no-fail-fast -p ace-core --test integration transactions::cancelling_db_):
+  both cancelling_db_begin_at_any_await_leaves_no_open_transaction and
+  cancelling_db_transaction_at_any_await_leaves_no_open_transaction failed at
+  pending #2 with Postgres 25001 ("SET TRANSACTION ISOLATION LEVEL must be
+  called before any query").
+- Green after fix: both integration tests passed (2 passed), plus 3 new unit
+  tests in ace-core::db::tests covering error, timeout, and outside-runtime
+  drain logging.
+- cargo fmt --all --check, ace-wall-clock (886 files), clippy -D warnings,
+  doctests, and cargo nextest run --locked -p ace-core -p ace-service -p ace-gui
+  (1405 passed, 4 skipped).
+- prepare.py --check: nothing found.
+

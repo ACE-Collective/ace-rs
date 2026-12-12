@@ -1,0 +1,5 @@
+crates/ace-service/tests/service.rs	crates/ace-gui/help/svs/developers.md:266:`sql_agrees_with_rust` in `crates/ace-service/tests/service.rs` holds the two together:
+crates/ace-service/tests/service.rs	crates/ace-gui/help/svs/developers.md:896:The `logging` test modules in `crates/ace-service/tests/service.rs`
+crates/ace-service/tests/service.rs	crates/ace-gui/help/svs/developers.md:915:| `crates/ace-service/tests/service.rs` | The service against a real database. The modules `svs_catalog_tests`, `svs_runs_tests`, `svs_results_tests` (with `coverage` inside it), `svs_attribution_te
+crates/ace-service/tests/service.rs	crates/ace-gui/help/svs/developers.md:968:6. Add cases to `svs_results_tests` in `crates/ace-service/tests/service.rs`, for the filter and its
+crates/ace-service/tests/service.rs	crates/ace-gui/help/svs/developers.md:1009:   `crates/ace-service/tests/service.rs`.

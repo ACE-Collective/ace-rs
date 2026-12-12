@@ -1,0 +1,5 @@
+ crates/ace-gui/src/events.rs             |  32 +++++--
+ crates/ace-gui/tests/gui.rs              | 158 +++++++++++++++++++++++++++++--
+ crates/ace-service/src/alert_comments.rs |  19 ++++
+ crates/ace-service/tests/service.rs      |  71 +++++++++++++-
+ 4 files changed, 262 insertions(+), 18 deletions(-)

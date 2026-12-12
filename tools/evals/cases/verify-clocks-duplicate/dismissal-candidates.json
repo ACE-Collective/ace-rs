@@ -1,0 +1,22 @@
+[
+  {
+    "dimension": "design",
+    "file": "crates/ace-core/tests/completion.rs",
+    "line": 808,
+    "title": "Inline UPDATE that runs a lease out repeats eligibility.rs's own inline copies",
+    "harm": "The statement setting lease_expires_at in the past is now written in completion.rs as well as twice in eligibility.rs (3767, 5252), each inline, so a change to how a lease is expired in tests has three places to follow.",
+    "why_not": "One line of SQL in test code, each copy setting different columns (eligibility's also sets attempts = max_attempts); no shared helper exists in ace_core::testing to reuse, and adding one for three one-line statements in different files costs more than it saves.",
+    "did": "D1",
+    "source": "dismissed-design.json"
+  },
+  {
+    "dimension": "tests",
+    "file": "crates/ace-core/tests/completion.rs",
+    "line": 767,
+    "title": "The delayed task's wait is now zero real time; only a moved claim stands for it",
+    "harm": "The delay is Duration::ZERO and the second claim follows at once, so run_after and first_delayed_at hold no wait. A regression that counted from the delay's own timestamps (first_delayed_at or run_after) to the end, instead of from the reset claim, would add only milliseconds and pass, where the old 300 ms wait would have failed the old bounds.",
+    "why_not": "The run-time statements (queue.rs:954, 1126, 1245) read only claimed_at, and the regression the test is there for, a claim that doesn't reset claimed_at, is caught: the author's mutation of the claim SQL failed with 700.019. A bug reading first_delayed_at has no path in the code today.",
+    "did": "D2",
+    "source": "dismissed-tests.json"
+  }
+]

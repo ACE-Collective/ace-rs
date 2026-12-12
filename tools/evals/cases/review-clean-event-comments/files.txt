@@ -1,0 +1,4 @@
+M	crates/ace-gui/src/events.rs
+M	crates/ace-gui/tests/gui.rs
+M	crates/ace-service/src/alert_comments.rs
+M	crates/ace-service/tests/service.rs

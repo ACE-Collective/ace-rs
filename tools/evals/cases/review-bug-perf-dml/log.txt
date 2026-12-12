@@ -1,0 +1,31 @@
+--- bbc5c05a Matthew Wilson
+Move task run-end bookkeeping and tree writes into shared SQL functions
+
+Adds migration 0115_task_end_and_tree_write_functions.sql with seven SQL
+functions so each write's columns, reset rules, and conflict handling live
+in one place:
+
+- queue.ended_run: called by Worker::delay_in, Worker::retry_later,
+  Worker::finish_ended, and Worker::finish_storing (inlined by Postgres).
+- analysis.store_result: called by tree::store_result and
+  Worker::finish_storing (through CROSS JOIN LATERAL so a lost lease
+  writes nothing).
+- analysis.upsert_observable, analysis.add_relationships,
+  analysis.record_directive_sources, analysis.add_file, and
+  analysis.add_result_addition: called by both the one-row writers in
+  tree.rs and tree::add_from_result's batched statement.
+
+Updates .sqlx/ offline query data and adds tests in end_statements.rs
+verifying that all four run-ending paths share queue.ended_run across
+pass changes and clamped claimed_at values, and that both the one-row
+writers and add_from_result call the shared analysis.* functions.
+
+Checks run:
+- Red run (pre-change ace-core): both new tests failed asserting
+  queue.ended_run and analysis.store_result calls.
+- Green run: cargo nextest run --locked -p ace-core (485 passed, 4 skipped),
+  including completion, end_rows, and end_statements equivalence tests unchanged.
+- cargo fmt --all --check, cargo clippy --locked --all-targets -p ace-core -- -D warnings,
+  cargo test --doc --locked -p ace-core, cargo run --locked --quiet -p ace-wall-clock,
+  tools/sqlx-check, and prepare.py --check (nothing found).
+

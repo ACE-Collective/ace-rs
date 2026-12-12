@@ -1,0 +1,654 @@
+diff --git a/.sqlx/query-23c43986323a2721ba1ff2875ca1a01fe2559b1fbe2d95f2ab87cead9e48d9de.json b/.sqlx/query-23c43986323a2721ba1ff2875ca1a01fe2559b1fbe2d95f2ab87cead9e48d9de.json
+deleted file mode 100644
+index 7e0736ec..00000000
+--- a/.sqlx/query-23c43986323a2721ba1ff2875ca1a01fe2559b1fbe2d95f2ab87cead9e48d9de.json
++++ /dev/null
+@@ -1,14 +0,0 @@
+-{
+-  "db_name": "PostgreSQL",
+-  "query": "UPDATE queue.scans SET cancel_requested = true\n         WHERE task_id = $1 AND state = 'running' AND NOT cancel_requested",
+-  "describe": {
+-    "columns": [],
+-    "parameters": {
+-      "Left": [
+-        "Int8"
+-      ]
+-    },
+-    "nullable": []
+-  },
+-  "hash": "23c43986323a2721ba1ff2875ca1a01fe2559b1fbe2d95f2ab87cead9e48d9de"
+-}
+diff --git a/.sqlx/query-5d59d7a957c2987d32c85320d083bc3bef39c63a70c771d60e77489e0117b156.json b/.sqlx/query-5d59d7a957c2987d32c85320d083bc3bef39c63a70c771d60e77489e0117b156.json
+new file mode 100644
+index 00000000..1982df4b
+--- /dev/null
++++ b/.sqlx/query-5d59d7a957c2987d32c85320d083bc3bef39c63a70c771d60e77489e0117b156.json
+@@ -0,0 +1,14 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "UPDATE queue.scans\n         SET cancel_requested = true,\n             state = CASE WHEN state = 'queued' THEN 'cancelled'::queue.scan_state ELSE state END,\n             finished_at = CASE WHEN state = 'queued' THEN now() ELSE finished_at END,\n             error = CASE WHEN state = 'queued' THEN 'its task ended before a pool took it'\n                     ELSE error END\n         WHERE task_id = $1 AND (state = 'queued' OR (state = 'running' AND NOT cancel_requested))",
++  "describe": {
++    "columns": [],
++    "parameters": {
++      "Left": [
++        "Int8"
++      ]
++    },
++    "nullable": []
++  },
++  "hash": "5d59d7a957c2987d32c85320d083bc3bef39c63a70c771d60e77489e0117b156"
++}
+diff --git a/.sqlx/query-883409aa63f966a6a1aa964a4febf1bcb03bd1ff07e9fb1f1fb3ff9cfd170e5e.json b/.sqlx/query-883409aa63f966a6a1aa964a4febf1bcb03bd1ff07e9fb1f1fb3ff9cfd170e5e.json
+new file mode 100644
+index 00000000..79e87881
+--- /dev/null
++++ b/.sqlx/query-883409aa63f966a6a1aa964a4febf1bcb03bd1ff07e9fb1f1fb3ff9cfd170e5e.json
+@@ -0,0 +1,35 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "SELECT t.root_id,\n                      EXISTS (SELECT 1 FROM queue.scans s\n                              WHERE s.task_id = t.id\n                                AND (s.state = 'queued'\n                                     OR (s.state = 'running' AND NOT s.cancel_requested)))\n                          AS \"scanning!\"\n               FROM queue.tasks t WHERE t.id = $1",
++  "describe": {
++    "columns": [
++      {
++        "ordinal": 0,
++        "name": "root_id",
++        "type_info": "Uuid",
++        "origin": {
++          "Table": {
++            "table": "queue.tasks",
++            "name": "root_id"
++          }
++        }
++      },
++      {
++        "ordinal": 1,
++        "name": "scanning!",
++        "type_info": "Bool",
++        "origin": "Expression"
++      }
++    ],
++    "parameters": {
++      "Left": [
++        "Int8"
++      ]
++    },
++    "nullable": [
++      false,
++      null
++    ]
++  },
++  "hash": "883409aa63f966a6a1aa964a4febf1bcb03bd1ff07e9fb1f1fb3ff9cfd170e5e"
++}
+diff --git a/.sqlx/query-d949d8304985def5cc14c5ac68b8acc8d5c9b7aaafde5a0ec942327cfc5c33dc.json b/.sqlx/query-d949d8304985def5cc14c5ac68b8acc8d5c9b7aaafde5a0ec942327cfc5c33dc.json
+deleted file mode 100644
+index 0ebc5be1..00000000
+--- a/.sqlx/query-d949d8304985def5cc14c5ac68b8acc8d5c9b7aaafde5a0ec942327cfc5c33dc.json
++++ /dev/null
+@@ -1,14 +0,0 @@
+-{
+-  "db_name": "PostgreSQL",
+-  "query": "UPDATE queue.scans\n         SET state = 'cancelled', cancel_requested = true, finished_at = now(),\n             error = 'its task ended before a pool took it'\n         WHERE task_id = $1 AND state = 'queued'",
+-  "describe": {
+-    "columns": [],
+-    "parameters": {
+-      "Left": [
+-        "Int8"
+-      ]
+-    },
+-    "nullable": []
+-  },
+-  "hash": "d949d8304985def5cc14c5ac68b8acc8d5c9b7aaafde5a0ec942327cfc5c33dc"
+-}
+diff --git a/crates/ace-core/src/api.rs b/crates/ace-core/src/api.rs
+index a24517bd..44f6d662 100644
+--- a/crates/ace-core/src/api.rs
++++ b/crates/ace-core/src/api.rs
+@@ -2631,15 +2631,6 @@ async fn end_in(
+         }
+         TaskEnd::Cancelled => worker.cancelled(task).await?,
+     }
+-    // a task that ends while its scan still runs doesn't wait for it (PLAN.md 7.7)
+-    let catalog = api.inner.orchestrator.catalog();
+-    if worker
+-        .modules()
+-        .iter()
+-        .any(|m| catalog.get(m).is_some_and(|m| !m.scanners.is_empty()))
+-    {
+-        crate::scans::cancel_for_task(&api.inner.db, task).await?;
+-    }
+     Ok(StatusCode::NO_CONTENT)
+ }
+ 
+diff --git a/crates/ace-core/src/queue.rs b/crates/ace-core/src/queue.rs
+index 79dbfa8b..5bee4587 100644
+--- a/crates/ace-core/src/queue.rs
++++ b/crates/ace-core/src/queue.rs
+@@ -1146,7 +1146,9 @@ impl Worker {
+                     )
+                     .fetch_optional(tx.conn())
+                     .await?;
+-                    // a task whose root was cancelled while it ran ends cancelled, as a delay's does
++                    // a task whose root was cancelled while it ran ends cancelled, as a delay's does.
++                    // Its scans were stopped with the root (`cancel_root`), so unlike `finish_in`
++                    // this has none to stop.
+                     if row
+                         .as_ref()
+                         .is_some_and(|r| r.state == TaskState::Cancelled)
+@@ -1234,7 +1236,29 @@ impl Worker {
+         state: TaskState,
+         error: Option<&str>,
+     ) -> Result<Uuid, QueueError> {
+-        let (root, pass) = self.lock_task_root_in_pass(tx, task).await?;
++        // the task's root, and whether the task has a scan still queued or running, which it no
++        // longer waits for. No scan is queued for a task while it runs but by its own delay.
++        let row = sqlx::query!(
++            r#"SELECT t.root_id,
++                      EXISTS (SELECT 1 FROM queue.scans s
++                              WHERE s.task_id = t.id
++                                AND (s.state = 'queued'
++                                     OR (s.state = 'running' AND NOT s.cancel_requested)))
++                          AS "scanning!"
++               FROM queue.tasks t WHERE t.id = $1"#,
++            task as TaskId
++        )
++        .fetch_optional(tx.conn())
++        .await?
++        .ok_or(QueueError::LeaseLost(task))?;
++        let root = row.root_id;
++        let pass = lock_root_in_pass(tx, root).await?;
++        // a task that ends while its scan still runs doesn't wait for it (PLAN.md 7.7); a task with
++        // none, nearly every one, sends nothing for it. It rolls back with the end if the lease was
++        // lost.
++        if row.scanning {
++            crate::scans::cancel_for_task(tx, task).await?;
++        }
+         // the run that ends here is added to the task's runs in this pass (`crate::metrics`): from
+         // its claim to now(), this transaction's start, by the database's clock at both ends
+         let finished = sqlx::query!(
+diff --git a/crates/ace-core/src/scans.rs b/crates/ace-core/src/scans.rs
+index e9b06cbb..9b8e5e4f 100644
+--- a/crates/ace-core/src/scans.rs
++++ b/crates/ace-core/src/scans.rs
+@@ -167,24 +167,24 @@ pub async fn cancel_for_root(tx: &mut Tx<'_>, root: Uuid) -> Result<(), DbError>
+     Ok(())
+ }
+ 
+-/// Stops the scans of a task that ended without waiting for them, as when its delay ran out first:
+-/// nothing would read what they bring back.
+-pub async fn cancel_for_task(db: &Db, task: TaskId) -> Result<(), DbError> {
++/// Stops the scans of a task that ends without waiting for them, as when its delay ran out first:
++/// nothing would read what they bring back. A queued one ends cancelled, and a running one's pool
++/// learns at its next renewal. It runs in the end's own transaction, after the root's lock and before
++/// the task's row is written, so it takes a scan's row before its task's as a scan's end does
++/// (`ScanWorker::end_in`), and only for a task that has such a scan (`Worker::finish_in`).
++pub async fn cancel_for_task(tx: &mut Tx<'_>, task: TaskId) -> Result<(), DbError> {
++    // each CASE reads the row as it was, so a queued scan ends and a running one is only asked
+     sqlx::query!(
+         "UPDATE queue.scans
+-         SET state = 'cancelled', cancel_requested = true, finished_at = now(),
+-             error = 'its task ended before a pool took it'
+-         WHERE task_id = $1 AND state = 'queued'",
++         SET cancel_requested = true,
++             state = CASE WHEN state = 'queued' THEN 'cancelled'::queue.scan_state ELSE state END,
++             finished_at = CASE WHEN state = 'queued' THEN now() ELSE finished_at END,
++             error = CASE WHEN state = 'queued' THEN 'its task ended before a pool took it'
++                     ELSE error END
++         WHERE task_id = $1 AND (state = 'queued' OR (state = 'running' AND NOT cancel_requested))",
+         task as TaskId,
+     )
+-    .execute(db.pool())
+-    .await?;
+-    sqlx::query!(
+-        "UPDATE queue.scans SET cancel_requested = true
+-         WHERE task_id = $1 AND state = 'running' AND NOT cancel_requested",
+-        task as TaskId,
+-    )
+-    .execute(db.pool())
++    .execute(tx.conn())
+     .await?;
+     Ok(())
+ }
+diff --git a/crates/ace-pool/tests/lease_api.rs b/crates/ace-pool/tests/lease_api.rs
+index f44dcf92..2d90e826 100644
+--- a/crates/ace-pool/tests/lease_api.rs
++++ b/crates/ace-pool/tests/lease_api.rs
+@@ -3800,6 +3800,205 @@ async fn a_scan_ends_at_a_cancellation_and_at_a_lost_lease() {
+     assert_eq!(scans[0].state, ace_core::scans::ScanRowState::Abandoned);
+ }
+ 
++/// Counts the statements that update `queue.scans` from now on, whether or not they change a row, in
++/// `scan_updates`: what a task's end sends to stop its scans, counted by the database.
++async fn count_scan_updates(db: &ace_core::db::Db) {
++    for statement in [
++        "CREATE TABLE public.scan_updates (n integer NOT NULL)",
++        "INSERT INTO public.scan_updates VALUES (0)",
++        "CREATE FUNCTION public.count_scan_update() RETURNS trigger LANGUAGE plpgsql AS
++         $$ BEGIN UPDATE public.scan_updates SET n = n + 1; RETURN NULL; END $$",
++        "CREATE TRIGGER count_scan_updates AFTER UPDATE ON queue.scans
++         FOR EACH STATEMENT EXECUTE FUNCTION public.count_scan_update()",
++    ] {
++        sqlx::query(statement)
++            .execute(db.pool())
++            .await
++            .expect("counts the scans' updates");
++    }
++}
++
++async fn scan_updates(db: &ace_core::db::Db) -> i32 {
++    sqlx::query_scalar("SELECT n FROM public.scan_updates")
++        .fetch_one(db.pool())
++        .await
++        .expect("reads the count")
++}
++
++/// Runs the root's delayed task again now, as when its delay runs out before its scan ends, and
++/// leases it.
++async fn lease_delayed_js_task(core: &Core, root: uuid::Uuid) -> ace_sdk::wire::LeasedTask {
++    sqlx::query(
++        "UPDATE queue.tasks SET run_after = now() WHERE root_id = $1 AND state = 'delayed'",
++    )
++    .bind(root)
++    .execute(core.test_db.db().pool())
++    .await
++    .expect("runs it now");
++    ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser")
++        .expect("a client")
++        .lease(
++            &["javascript_deobfuscation".to_owned()],
++            Duration::from_secs(5),
++        )
++        .await
++        .expect("leases")
++        .expect("the task")
++}
++
++/// #29: a task of a module with scanners that never asked for a scan ends without a statement on the
++/// scans, which it once sent after every end, two of them, each on a connection of its own.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_task_with_no_scan_ends_without_a_statement_on_the_scans() {
++    let core = scans_core(Duration::from_secs(30)).await;
++    let db = core.test_db.db();
++    count_scan_updates(db).await;
++    let client =
++        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
++    for (sample, end) in [
++        (
++            "dropper.js",
++            ace_sdk::wire::TaskEnd::Skipped {
++                reason: "declined".to_owned(),
++                writes: Vec::new(),
++            },
++        ),
++        (
++            "other.js",
++            ace_sdk::wire::TaskEnd::Failed {
++                error: "it broke".to_owned(),
++            },
++        ),
++    ] {
++        let (root, _, _) = core
++            .root_with_file("file", "ace-rs/js/dropper.js", sample)
++            .await;
++        let task = client
++            .lease(
++                &["javascript_deobfuscation".to_owned()],
++                Duration::from_secs(5),
++            )
++            .await
++            .expect("leases")
++            .expect("a task");
++        client.end(task.id, &end).await.expect("ends");
++        assert_ne!(
++            common::task_of(&core, root, "javascript_deobfuscation")
++                .await
++                .0,
++            "running"
++        );
++    }
++    assert_eq!(scan_updates(db).await, 0);
++}
++
++/// PLAN.md 7.7: a task whose delay ran out before its scan ended, and that then ends without
++/// waiting for it, stops the scan: a queued one ends cancelled and no pool takes it, a running one's
++/// pool learns at its next renewal. A delay doesn't stop it, since the module still waits for it.
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn a_task_that_ends_while_its_scan_waits_or_runs_stops_the_scan() {
++    let core = scans_core(Duration::from_secs(30)).await;
++    let db = core.test_db.db();
++    let client =
++        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
++    let scanner =
++        ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "scanner").expect("a client");
++
++    // queued: the task delays again while it waits, then fails
++    let (queued, _, _) = core
++        .root_with_file("file", "ace-rs/js/dropper.js", "dropper.js")
++        .await;
++    run_js_task(&core, "parser").await;
++    let task = lease_delayed_js_task(&core, queued).await;
++    client
++        .end(
++            task.id,
++            &ace_sdk::wire::TaskEnd::Delay {
++                after_seconds: 60.0,
++                state: serde_json::Value::Null,
++                scan: None,
++                writes: Vec::new(),
++            },
++        )
++        .await
++        .expect("delays");
++    let scans = ace_core::scans::for_root(db, queued).await.expect("reads");
++    assert_eq!(
++        (scans[0].state, scans[0].cancel_requested),
++        (ace_core::scans::ScanRowState::Queued, false)
++    );
++    let task = lease_delayed_js_task(&core, queued).await;
++    client
++        .end(
++            task.id,
++            &ace_sdk::wire::TaskEnd::Failed {
++                error: "it broke".to_owned(),
++            },
++        )
++        .await
++        .expect("fails");
++    let scans = ace_core::scans::for_root(db, queued).await.expect("reads");
++    assert_eq!(
++        (
++            scans[0].state,
++            scans[0].cancel_requested,
++            scans[0].error.as_deref()
++        ),
++        (
++            ace_core::scans::ScanRowState::Cancelled,
++            true,
++            Some("its task ended before a pool took it")
++        )
++    );
++    assert!(
++        scanner
++            .lease_scan(Duration::from_secs(1))
++            .await
++            .expect("asks")
++            .is_none()
++    );
++
++    // running: the task is skipped
++    let (running, _, _) = core
++        .root_with_file("file", "ace-rs/js/dropper.js", "running.js")
++        .await;
++    run_js_task(&core, "parser").await;
++    let scan = scanner
++        .lease_scan(Duration::from_secs(5))
++        .await
++        .expect("leases")
++        .expect("a scan");
++    let task = lease_delayed_js_task(&core, running).await;
++    client
++        .end(
++            task.id,
++            &ace_sdk::wire::TaskEnd::Skipped {
++                reason: "done waiting".to_owned(),
++                writes: Vec::new(),
++            },
++        )
++        .await
++        .expect("ends");
++    assert_eq!(
++        common::task_of(&core, running, "javascript_deobfuscation")
++            .await
++            .0,
++        "done"
++    );
++    let scans = ace_core::scans::for_root(db, running).await.expect("reads");
++    assert_eq!(
++        (scans[0].state, scans[0].cancel_requested),
++        (ace_core::scans::ScanRowState::Running, true)
++    );
++    assert!(
++        scanner
++            .renew_scan(scan.id)
++            .await
++            .expect("renews")
++            .cancel_requested
++    );
++}
++
+ /// PLAN.md 7.7: a scan the module doesn't declare, or past its scanner's limits, fails the task, and
+ /// a pool that runs no scanner can't lease one.
+ #[tokio::test]
+diff --git a/docs/measurements/task-cost.md b/docs/measurements/task-cost.md
+index 518c0210..8f702b3d 100644
+--- a/docs/measurements/task-cost.md
++++ b/docs/measurements/task-cost.md
+@@ -714,7 +714,7 @@ It buys no speed in these runs. The owner decided to upgrade anyway, and #28 did
+ 
+ ### Cuts to the core's end handling, ranked
+ 
+-Ranked by the share of an end each could remove, from the stamps' means above (eight samples at once, and `many_hosts.pcap`). Nothing here was built.
++Ranked by the share of an end each could remove, from the stamps' means above (eight samples at once, and `many_hosts.pcap`). Nothing here was built when this was written; 1 was then done in #29 (*The scans stopped inside the end's transaction (#29)*).
+ 
+ 1. **The scan statements after every parser task's end** (`scans::cancel_for_task`): 2.4 to 2.9 ms of a declined parser end's 8.9 to 9.6 ms (27 to 30%) with the samples at once, 6.2 to 7.0 of 20.0 to 20.7 ms (31 to 34%) on `many_hosts.pcap`, and 3.7 to 10.8 ms of an end with a result. Postgres spends 0.014 ms on them. *The cut:* run the two updates only when the task has a scan, or run them as one statement inside the end's own transaction. *Saves* that latency on each parser end, and two connections taken from the pool. *Risk:* low. A task whose scan was queued or running must still have it cancelled, and inside the transaction it would roll back with the end. *Verify:* "after the last commit" for parser tasks falls to the lookups' 0.01 ms, and `tests/e2e/run --only scanners` and `scans::` pass.
+ 2. **Getting a connection and `BEGIN`**: 2.3 to 2.8 ms of every end's mean with the samples at once (25 to 28% of a declined parser task's), 5.2 to 7.2 ms on `many_hosts.pcap`, and 10 to 11 ms at the median for a declined sandbox task there. Postgres spends 0.003 ms on `BEGIN`. *First, find it:* stamp the pool's acquire apart from `BEGIN` and log the pool's size and idle count at each, then try `max_connections` above 10 and the pool's check before handing out a connection turned off, one at a time. *Saves* up to that share if it is the pool. *Costs* more Postgres backends, each a few MB. *Verify:* the stage falls, and Postgres's CPU and the lock wait don't rise.
+@@ -725,6 +725,80 @@ Ranked by the share of an end each could remove, from the stamps' means above (e
+ 
+ Not a cut: `NOTIFY` (under 1%), and PostgreSQL 19.
+ 
++## The scans stopped inside the end's transaction (#29)
++
++Measured 2026-12-02, ace-rs at `729b394e` (HEAD) and that commit with #29's change, on the machine and setup of the baseline (ace3's stack up and idle, a site's dev stack in a restart loop), with PostgreSQL 19.0.
++
++**The short answer.** The time a parser task's end spent after its commit was the core waiting for a connection from its pool, twice, not the two statements: the pool had all 10 of its connections open and none idle at the median acquire. The change sends no scan statement for a task with no scan still queued or running, and for one that has, stops it in the end's own transaction. "After the last commit" fell to 0.010 to 0.015 ms (median) for parser tasks, as for lookups, and a parser task's end handling fell by 1.7 to 10.2 ms (median), beyond the spread in all but one class and root. No run's wall time or CPU moved beyond the spread.
++
++**Where the time went.** `after-commit-instrumentation.patch`, on top of `instrumentation.patch` at `729b394e` only, stamps `scans::cancel_for_task` as it was: each of its two acquires taken apart from its statement, the pool's idle and open connections before each acquire, and `pinged` where the pool has pinged a connection it hands out (sqlx's `test_before_acquire`, through a `before_acquire` hook, so it also splits each transaction's "connection taken and `BEGIN`"). Means in ms for the two HEAD sets (first; second), at `--slots 8`:
++
++| | Parser declined, eight at once | Parser with a result, eight at once | Parser declined, `many_hosts.pcap` | Parser with a result, `many_hosts.pcap` |
++|---|---|---|---|---|
++| After the last commit | 3.03; 2.57 | 4.04; 4.15 | 7.45; 5.44 | 11.80; 10.34 |
++| The first acquire | 1.76; 1.42 | 2.19; 2.11 | 4.79; 3.29 | 6.43; 5.33 |
++| Its statement | 0.10; 0.10 | 0.10; 0.10 | 0.09; 0.09 | 0.09; 0.08 |
++| The second acquire | 1.06; 0.93 | 1.50; 1.70 | 2.45; 1.95 | 5.16; 4.83 |
++| Its statement | 0.10; 0.09 | 0.09; 0.09 | 0.09; 0.09 | 0.09; 0.08 |
++| Idle connections at the first acquire, median (mean) | 0 (1.05; 1.01) | 0 (0.49; 0.50) | 0 (0.38; 0.38) | 0 (0.04; 0.06) |
++
++Every stamped end had 10 connections open, the pool's most (`DbConfig`'s default), and both acquires pinged an idle connection. The rest, from the commit to the first acquire, between the statements and from the second to the answer, was 0.002 to 0.14 ms. A statement is its round trip, 0.08 to 0.10 ms, of which Postgres spends about 0.009 (`pg_stat_statements`). So the time is the wait for one of the pool's 10 connections. That an acquire waits, not the ping or the runtime, is inferred from the idle count: no stamp sits between the pool's permit and its ping. The same wait is in each transaction's start: "connection taken and pinged" is all but 0.06 to 0.08 ms of "connection taken and `BEGIN`" in every class. That is #31.
++
++**Why the statements were after the commit, and what the change keeps.** Nothing in the code or its history gives a reason; the statements ran after any end but a delay or a retry, for every task of a pool with a module that has scanners, scan or not. Moving them into the transaction has to respect the row-lock order the scans already use. A scan's end (`ScanWorker::end_in`) and the reaper (`reap_scans`) take the scan's row, then its task's (`wake_task`). A root's cancellation (`queue::cancel_root`) takes the root's, its tasks', then their scans'. An end takes the root's, then its task's. Stopping the scans after the task's row would take task, then scan, against a scan's end: a deadlock. Before the root's lock, scan then root against a cancellation's root then scan: another. So the change stops them after the root's lock and before the task's row (`Worker::finish_in`), in the order root, scan, task, which a scan's end and the reaper share and the cancellation serializes with on the root. What changes:
++
++- A task with no scan to stop sends nothing for it. Whether it has one is read in the statement that already finds the task's root, before the root's lock: an `EXISTS` on `queue.scans` by `scans_by_task`. That statement's mean went from 0.014 to 0.020 to 0.022 ms in Postgres. No scan is queued for a running task except by its own delay, so the read can't miss one.
++- A task that has one stops it in one statement, under the root's lock, so that end holds the root's lock one round trip longer (about 0.1 ms). These runs had no such task: `pg_stat_statements` counted 397 to 522 pairs of the old statements in a HEAD run and none in the change's.
++- The scans are stopped with the end, and roll back with it, instead of in a request of their own once it committed.
++- Every way a task ends through `finish_in` now stops its scans, not only an end through the lease API: a result the core rejects, and a task the core fails at its lease, which before left a scan running. A retried task that goes back to the queue still keeps its scan, as does a delay. A retry that ends cancelled had nothing to stop: its root's cancellation stopped its scans in the same transaction that asked the task to stop.
++
++**The runs.** `tools/task-cost/measure` at `--slots 8` (8 parser and 8 sandbox slots, 16 lookups, 4 scanners), each collection a warm-up run and three kept runs, on three fresh stacks in the order HEAD, change, HEAD. Every kept run had every sample and every task done: 1,103 to 1,122 tasks with the eight samples, 1,689 on `many_hosts.pcap`. Median (range of the runs' medians), and the mean:
++
++| Eight samples at once | HEAD | Change | HEAD again |
++|---|---|---|---|
++| `ace compare`'s seconds, each run | 11.4, 10.1, 10.1 | 10.6, 11.4, 12.4 | 10.6, 10.9, 11.6 |
++| Postgres, core CPU-seconds, each run | 4.1, 3.7, 3.8; 2.5, 2.3, 2.5 | 3.9, 3.6, 3.5; 2.5, 2.3, 2.3 | 4.0, 3.7, 3.8; 2.5, 2.4, 2.5 |
++| Parser declined (690): the end handled | 6.22 (4.89–9.25), mean 9.74 | 4.02 (3.35–5.03), mean 6.54 | 5.75 (5.39–7.01), mean 9.06 |
++| its claim to the end answered | 28.73 (27.31–31.13), mean 34.81 | 27.20 (24.69–29.00), mean 30.47 | 28.72 (26.80–30.50), mean 33.00 |
++| its time after the last commit | 0.68, mean 3.03 | **0.010, mean 0.011** | 0.64, mean 2.57 |
++| Parser with a result (483): the end handled | 17.77 (17.13–17.95), mean 20.75 | **12.77 (11.94–14.43), mean 16.42** | 16.20 (15.75–17.12), mean 20.80 |
++| its claim to the end answered | 40.50 (39.01–41.83), mean 48.02 | 38.52 (34.16–43.43), mean 44.07 | 42.09 (41.30–43.31), mean 45.86 |
++| its time after the last commit | 1.74, mean 4.04 | **0.014, mean 0.13** | 1.52, mean 4.15 |
++| Lookup (1,809): the end handled | 12.85 (12.44–13.56) | 12.90 (12.36–13.39) | 12.59 (12.47–12.86) |
++
++| `many_hosts.pcap` | HEAD | Change | HEAD again |
++|---|---|---|---|
++| `ace compare`'s seconds, each run | 7.6, 7.6, 8.9 | 8.1, 7.3, 7.6 | 7.6, 8.1, 7.6 |
++| Postgres, core CPU-seconds, each run | 5.4, 5.5, 6.3; 3.0, 3.0, 3.6 | 5.9, 5.2, 5.5; 3.1, 2.8, 2.9 | 5.4, 5.5, 5.7; 3.0, 3.0, 3.1 |
++| Parser declined (774): the end handled | 22.92 (21.06–27.76), mean 23.46 | **14.79 (14.28–15.24), mean 14.39** | 20.39 (19.85–20.83), mean 19.19 |
++| its claim to the end answered | 44.90 (40.21–52.26), mean 55.33 | **35.51 (33.80–36.51)**, mean 46.89 | 41.83 (39.09–43.14), mean 50.37 |
++| its time after the last commit | 4.19, mean 7.45 | **0.008, mean 0.010** | 3.48, mean 5.44 |
++| Parser with a result (792): the end handled | 37.70 (35.84–40.45), mean 48.62 | **27.55 (26.89–28.29), mean 36.65** | 36.26 (34.68–38.01), mean 45.56 |
++| its claim to the end answered | 70.91 (67.13–85.30), mean 92.31 | 60.18 (56.93–64.96), mean 81.59 | 66.02 (64.75–69.46), mean 87.42 |
++| its time after the last commit | 7.63, mean 11.80 | **0.013, mean 0.015** | 7.84, mean 10.34 |
++| Lookup (3,189): the end handled | 19.38 (18.31–22.34) | 19.56 (18.24–21.28) | 18.29 (17.68–19.53) |
++
++In bold, the figures whose runs' medians lie outside both HEAD sets' ranges. The end's handling fell for every parser class by about what was after the commit; for a declined task with the eight samples the change's range (3.35 to 5.03 ms) overlaps the first HEAD set's (4.89 to 9.25), and its mean fell from 9.74 and 9.06 to 6.54. A parser task's claim to its end answered fell beyond the spread only for a declined task on `many_hosts.pcap`; elsewhere its range overlaps HEAD's. The stages before the commit didn't move beyond the spread: the connection taken and `BEGIN` (a declined parser end's mean: 2.51 and 2.28 ms at HEAD, 2.36 with the change; 6.31 and 5.53 against 5.93 on `many_hosts.pcap`), the root's lock statement, and the work under it. So taking 2 fewer connections from the pool per parser end didn't shorten the others' wait for one by as much as these stamps can see. No run's wall time moved beyond the spread: HEAD's runs took 10.1 to 11.6 s with the eight samples and 7.6 to 8.9 s on `many_hosts.pcap`, the change's 10.6 to 12.4 s and 7.3 to 8.1 s, and `ace compare` moves in steps of about 0.25 s. Nor did Postgres's CPU or the core's.
++
++```sh
++git apply tools/task-cost/instrumentation.patch tools/task-cost/after-commit-instrumentation.patch   # at 729b394e
++make prebuilt && cp -a target/prebuilt target/prebuilt-head
++git apply -R tools/task-cost/after-commit-instrumentation.patch tools/task-cost/instrumentation.patch
++# with the change: instrumentation.patch alone, make prebuilt, cp -a target/prebuilt target/prebuilt-change
++for set in head-a:prebuilt-head change:prebuilt-change head-b:prebuilt-head; do
++  rm -rf target/prebuilt && cp -a target/${set#*:} target/prebuilt
++  docker compose -p ace-rs-e2e -f compose.yaml --profile e2e down -v
++  ACE_RS_PREBUILT=target/prebuilt tests/e2e/run --only none --keep
++  tools/task-cost/measure --label i29-${set%%:*}-j8 --runs 3 --build --slots 8 --jobs 8 --statements
++  tools/task-cost/measure --label i29-${set%%:*}-big --runs 3 --slots 8 --sample ace-rs/pcap/many_hosts.pcap --statements
++done
++```
++
++**What these numbers include.** The instrumented builds; HEAD's carried `after-commit-instrumentation.patch` too, whose explicit acquires do what `execute(db.pool())` did and whose `before_acquire` hook adds a stamp to every acquire. The change's build had no such hook. `pg_stat_statements` was loaded for every collection. The stacks' databases held each collection's roots on top of the last, and each stack started empty. Not measured: an end that stops a scan, which no run had (the tests cover it, below), 4 slots, and a pool larger than 10 connections (#31).
++
++**The tests.** `lease_api::a_task_with_no_scan_ends_without_a_statement_on_the_scans` counts the statements that update `queue.scans` with a statement-level trigger, over a skipped and a failed end of a module that has a scanner: 4 at HEAD (it failed there), 0 with the change. `lease_api::a_task_that_ends_while_its_scan_waits_or_runs_stops_the_scan` delays the task again with its scan queued, which leaves the scan as it was, then fails it, which cancels the queued scan so no pool takes it, and skips a second task whose scan is running, which asks the scanner's pool to stop it at its renewal. It passes at HEAD and with the change.
++
++`make e2e PREBUILT=1 ARGS="--only compare,scanners"` on the change (not instrumented) passed every check: 474 samples compared, none failed, 8,295 differences and 0 unexplained, and the scanners check's phishkit and js-deobfuscator scans completed through the queue, a cancelled root's scanner was killed, and an abandoned scan was reported.
++
+ ## Ranked, and what could be cut
+ 
+ The ranking is by the mean share of a declined parser task's 11.11 ms, the most common task that runs a process. Containment itself is 0.10 ms and stays.
+diff --git a/tools/task-cost/after-commit-instrumentation.patch b/tools/task-cost/after-commit-instrumentation.patch
+new file mode 100644
+index 00000000..1bc23b9a
+--- /dev/null
++++ b/tools/task-cost/after-commit-instrumentation.patch
+@@ -0,0 +1,77 @@
++diff --git a/crates/ace-core/src/db.rs b/crates/ace-core/src/db.rs
++index 778a17c9..16b69d5a 100644
++--- a/crates/ace-core/src/db.rs
+++++ b/crates/ace-core/src/db.rs
++@@ -217,6 +217,13 @@ impl Db {
++         let pool = PgPoolOptions::new()
++             .max_connections(config.max_connections)
++             .acquire_timeout(config.acquire_timeout)
+++            // after the pool's ping of an idle connection (`test_before_acquire`)
+++            .before_acquire(|_, _| {
+++                Box::pin(async {
+++                    crate::taskcost::mark("pinged");
+++                    Ok(true)
+++                })
+++            })
++             .connect_with(config.connect_options())
++             .await?;
++         Ok(Db { pool })
++diff --git a/crates/ace-core/src/scans.rs b/crates/ace-core/src/scans.rs
++index e9b06cbb..15270e82 100644
++--- a/crates/ace-core/src/scans.rs
+++++ b/crates/ace-core/src/scans.rs
++@@ -170,6 +170,11 @@ pub async fn cancel_for_root(tx: &mut Tx<'_>, root: Uuid) -> Result<(), DbError>
++ /// Stops the scans of a task that ended without waiting for them, as when its delay ran out first:
++ /// nothing would read what they bring back.
++ pub async fn cancel_for_task(db: &Db, task: TaskId) -> Result<(), DbError> {
+++    crate::taskcost::mark_value("s_idle", db.pool().num_idle() as u64);
+++    crate::taskcost::mark_value("s_size", u64::from(db.pool().size()));
+++    crate::taskcost::mark("s_acquire1");
+++    let mut conn = db.pool().acquire().await?;
+++    crate::taskcost::mark("s_got1");
++     sqlx::query!(
++         "UPDATE queue.scans
++          SET state = 'cancelled', cancel_requested = true, finished_at = now(),
++@@ -177,15 +182,23 @@ pub async fn cancel_for_task(db: &Db, task: TaskId) -> Result<(), DbError> {
++          WHERE task_id = $1 AND state = 'queued'",
++         task as TaskId,
++     )
++-    .execute(db.pool())
+++    .execute(&mut *conn)
++     .await?;
+++    crate::taskcost::mark("s_ran1");
+++    drop(conn);
+++    crate::taskcost::mark_value("s_idle2", db.pool().num_idle() as u64);
+++    crate::taskcost::mark("s_acquire2");
+++    let mut conn = db.pool().acquire().await?;
+++    crate::taskcost::mark("s_got2");
++     sqlx::query!(
++         "UPDATE queue.scans SET cancel_requested = true
++          WHERE task_id = $1 AND state = 'running' AND NOT cancel_requested",
++         task as TaskId,
++     )
++-    .execute(db.pool())
+++    .execute(&mut *conn)
++     .await?;
+++    crate::taskcost::mark("s_ran2");
+++    drop(conn);
++     Ok(())
++ }
++ 
++diff --git a/crates/ace-core/src/taskcost.rs b/crates/ace-core/src/taskcost.rs
++index 67ef1d6b..508f9179 100644
++--- a/crates/ace-core/src/taskcost.rs
+++++ b/crates/ace-core/src/taskcost.rs
++@@ -19,6 +19,12 @@ pub fn mark(name: &'static str) {
++     let _ignored = MARKS.try_with(|marks| marks.borrow_mut().push((name, now)));
++ }
++ 
+++/// Stamps `name` with `value` in place of the time, as the pool's idle count at an acquire.
+++pub fn mark_value(name: &'static str, value: u64) {
+++    // outside an end's scope there is nothing to stamp
+++    let _ignored = MARKS.try_with(|marks| marks.borrow_mut().push((name, value)));
+++}
+++
++ /// Runs `body` with stamps on, and returns its output with the stamps as `name:us,...`.
++ pub async fn scope<F: std::future::Future>(body: F) -> (F::Output, String) {
++     let (out, marks) = MARKS
+diff --git a/tools/task-cost/measure b/tools/task-cost/measure
+index c06085e6..fd2b8e4a 100755
+--- a/tools/task-cost/measure
++++ b/tools/task-cost/measure
+@@ -48,6 +48,8 @@ pg_stat_statements and keeps each run's statements (and pg_stat_lock on PostgreS
+ samples pg_stat_activity each 5 ms and the locks not granted each 50 ms during each run, and
+ --pg-set sets a server variable for the collection and resets it when the collection ends. The instrumented core's `marks` on its end
+ event split the end's handling into its `end: ...` lines.
++For #29, after-commit-instrumentation.patch (at 729b394e, on top of instrumentation.patch) stamps
++the scan statements that followed an end's commit, and each acquire's ping, for `end: after: ...` lines.
+ """
+ 
+ import argparse
+@@ -582,9 +584,18 @@ def end_split(end):
+             out["end: with no transaction"] = (left - entered) / 1e3
+             return out
+         out["end: before the first transaction"] = (marks[begins[0]][1] - entered) / 1e3
++        # after-commit-instrumentation.patch stamps `pinged` between them, where the pool has pinged
++        # the connection it took
++        begun = {i: next((j for j in range(i + 1, len(marks)) if marks[j][0] == "begun"), None)
++                 for i in begins}
+         out["end: connection taken and BEGIN, every transaction"] = sum(
+-            marks[i + 1][1] - marks[i][1] for i in begins
+-            if i + 1 < len(marks) and marks[i + 1][0] == "begun") / 1e3
++            marks[begun[i]][1] - marks[i][1] for i in begins if begun[i] is not None) / 1e3
++        pinged = {i: j for i in begins if (j := begun[i]) is not None and marks[j - 1][0] == "pinged"}
++        if pinged:
++            out["end: connection taken and pinged, every transaction"] = sum(
++                marks[j - 1][1] - marks[i][1] for i, j in pinged.items()) / 1e3
++            out["end: BEGIN, every transaction"] = sum(
++                marks[j][1] - marks[j - 1][1] for j in pinged.values()) / 1e3
+         lock = next((i for i, (n, _) in enumerate(marks) if n == "lock"), None)
+         if lock is not None:
+             begin = max(i for i in begins if i < lock)
+@@ -598,6 +609,22 @@ def end_split(end):
+         committed = [u for n, u in marks if n == "committed"]
+         if committed:
+             out["end: after the last commit"] = (left - committed[-1]) / 1e3
++        # #29: `scans::cancel_for_task`'s two statements after the commit, each on a connection of
++        # its own (after-commit-instrumentation.patch); `s_idle` and `s_idle2` are the pool's idle
++        # connections before each acquire, in place of a time
++        at = {n: u for n, u in marks if n.startswith("s_")}
++        if "s_ran2" in at and committed:
++            out["end: after: to the scans' first acquire"] = (at["s_acquire1"] - committed[-1]) / 1e3
++            for k in ("1", "2"):
++                out[f"end: after: acquire {k}"] = (at[f"s_got{k}"] - at[f"s_acquire{k}"]) / 1e3
++                out[f"end: after: statement {k}"] = (at[f"s_ran{k}"] - at[f"s_got{k}"]) / 1e3
++            out["end: after: between the statements"] = (at["s_acquire2"] - at["s_ran1"]) / 1e3
++            out["end: after: from the second statement to the answer"] = (left - at["s_ran2"]) / 1e3
++            out["end: after: idle connections at the first acquire"] = at["s_idle"]
++            out["end: after: idle connections at the second acquire"] = at["s_idle2"]
++            out["end: after: connections open"] = at["s_size"]
++            names_after = [n for n, _ in marks[marks.index(("s_acquire1", at["s_acquire1"])):]]
++            out["end: after: acquires that pinged"] = names_after.count("pinged")
+         out["end: transactions"] = len(begins)
+         out["end: lock statements"] = names.count("lock")
+         return out

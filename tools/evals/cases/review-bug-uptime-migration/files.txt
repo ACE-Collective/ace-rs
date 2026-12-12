@@ -1,0 +1,15 @@
+D	.sqlx/query-21a527ed9038fcc1cac1405b971bf0f397719e850e0239ca41a4378ee2ab80a5.json
+A	.sqlx/query-7ac1ffe22d47657f3934882c52943a9d0a1cf2257af510aed8a59365d8d67f45.json
+A	.sqlx/query-7bea3bbb332a187bc6a11b5962e1be415ca1df089a35a6dd7b663c43d46ac8d7.json
+R060	.sqlx/query-a1d31a272a03ffc06b3664d923fcc449a7ecfd92283333d42406805e9375cb71.json
+D	.sqlx/query-e08e531e2dacbe7f9562cb88163695d6a44a728762a9368bb2ec4b30495976d4.json
+R065	.sqlx/query-e72abb600d1e744054d568597327c81624ff79258a0dff55a5b080c14bacc6d9.json
+A	crates/ace-core/migrations/0113_task_depth.sql
+A	crates/ace-core/migrations/0114_task_depth_backfill.sql
+A	crates/ace-core/migrations/0115_task_depth_index.sql
+M	crates/ace-core/src/queue.rs
+M	crates/ace-core/src/tree.rs
+M	crates/ace-core/tests/root_plans.rs
+M	crates/ace-core/tests/tree.rs
+M	docs/measurements/task-cost.md
+M	tools/task-cost/settle-paths.sql

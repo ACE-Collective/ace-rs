@@ -1,0 +1,1003 @@
+diff --git a/.sqlx/query-21a527ed9038fcc1cac1405b971bf0f397719e850e0239ca41a4378ee2ab80a5.json b/.sqlx/query-21a527ed9038fcc1cac1405b971bf0f397719e850e0239ca41a4378ee2ab80a5.json
+deleted file mode 100644
+index eac42148..00000000
+--- a/.sqlx/query-21a527ed9038fcc1cac1405b971bf0f397719e850e0239ca41a4378ee2ab80a5.json
++++ /dev/null
+@@ -1,30 +0,0 @@
+-{
+-  "db_name": "PostgreSQL",
+-  "query": "INSERT INTO queue.tasks AS t (root_id, observable_id, module, max_attempts)\n           SELECT $1, min(o.id), $2, $3 FROM analysis.observables o\n           WHERE o.root_id = $1 HAVING min(o.id) IS NOT NULL\n           ON CONFLICT (root_id, observable_id, module) DO UPDATE\n               SET state = 'queued', run_after = now(), attempts = 0, error = NULL,\n                   lease_owner = NULL, lease_expires_at = NULL, delay_state = NULL,\n                   first_delayed_at = NULL, delays = 0, held_back_by = NULL,\n                   held_back_step = NULL, cancel_requested = false,\n                   updated_at = now()\n               WHERE t.state IN ('done', 'cancelled')\n           RETURNING id AS \"id: TaskId\"",
+-  "describe": {
+-    "columns": [
+-      {
+-        "ordinal": 0,
+-        "name": "id: TaskId",
+-        "type_info": "Int8",
+-        "origin": {
+-          "Table": {
+-            "table": "queue.tasks",
+-            "name": "id"
+-          }
+-        }
+-      }
+-    ],
+-    "parameters": {
+-      "Left": [
+-        "Uuid",
+-        "Text",
+-        "Int4"
+-      ]
+-    },
+-    "nullable": [
+-      false
+-    ]
+-  },
+-  "hash": "21a527ed9038fcc1cac1405b971bf0f397719e850e0239ca41a4378ee2ab80a5"
+-}
+diff --git a/.sqlx/query-7ac1ffe22d47657f3934882c52943a9d0a1cf2257af510aed8a59365d8d67f45.json b/.sqlx/query-7ac1ffe22d47657f3934882c52943a9d0a1cf2257af510aed8a59365d8d67f45.json
+new file mode 100644
+index 00000000..83eab2da
+--- /dev/null
++++ b/.sqlx/query-7ac1ffe22d47657f3934882c52943a9d0a1cf2257af510aed8a59365d8d67f45.json
+@@ -0,0 +1,29 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "SELECT t.depth AS \"depth!\"\n           FROM queue.tasks t\n           WHERE t.root_id = $1\n             AND t.state IN ('queued', 'delayed', 'running')\n             AND t.depth IS NOT NULL\n             AND t.module <> ALL($2)\n           ORDER BY t.depth ASC\n           LIMIT 1",
++  "describe": {
++    "columns": [
++      {
++        "ordinal": 0,
++        "name": "depth!",
++        "type_info": "Int4",
++        "origin": {
++          "Table": {
++            "table": "queue.tasks",
++            "name": "depth"
++          }
++        }
++      }
++    ],
++    "parameters": {
++      "Left": [
++        "Uuid",
++        "TextArray"
++      ]
++    },
++    "nullable": [
++      true
++    ]
++  },
++  "hash": "7ac1ffe22d47657f3934882c52943a9d0a1cf2257af510aed8a59365d8d67f45"
++}
+diff --git a/.sqlx/query-7bea3bbb332a187bc6a11b5962e1be415ca1df089a35a6dd7b663c43d46ac8d7.json b/.sqlx/query-7bea3bbb332a187bc6a11b5962e1be415ca1df089a35a6dd7b663c43d46ac8d7.json
+new file mode 100644
+index 00000000..3ff7d80e
+--- /dev/null
++++ b/.sqlx/query-7bea3bbb332a187bc6a11b5962e1be415ca1df089a35a6dd7b663c43d46ac8d7.json
+@@ -0,0 +1,30 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "INSERT INTO queue.tasks AS t (root_id, observable_id, module, max_attempts, depth)\n           SELECT $1, o.id, $2, $3, o.depth FROM analysis.observables o\n           WHERE o.root_id = $1 ORDER BY o.id LIMIT 1\n           ON CONFLICT (root_id, observable_id, module) DO UPDATE\n               SET state = 'queued', run_after = now(), attempts = 0, error = NULL,\n                   lease_owner = NULL, lease_expires_at = NULL, delay_state = NULL,\n                   first_delayed_at = NULL, delays = 0, held_back_by = NULL,\n                   held_back_step = NULL, cancel_requested = false,\n                   depth = EXCLUDED.depth,\n                   updated_at = now()\n               WHERE t.state IN ('done', 'cancelled')\n           RETURNING id AS \"id: TaskId\"",
++  "describe": {
++    "columns": [
++      {
++        "ordinal": 0,
++        "name": "id: TaskId",
++        "type_info": "Int8",
++        "origin": {
++          "Table": {
++            "table": "queue.tasks",
++            "name": "id"
++          }
++        }
++      }
++    ],
++    "parameters": {
++      "Left": [
++        "Uuid",
++        "Text",
++        "Int4"
++      ]
++    },
++    "nullable": [
++      false
++    ]
++  },
++  "hash": "7bea3bbb332a187bc6a11b5962e1be415ca1df089a35a6dd7b663c43d46ac8d7"
++}
+diff --git a/.sqlx/query-e74f2efdd690f03a92624fe477ef173634942c8075eda9d42534b4df5243ed65.json b/.sqlx/query-a1d31a272a03ffc06b3664d923fcc449a7ecfd92283333d42406805e9375cb71.json
+similarity index 60%
+rename from .sqlx/query-e74f2efdd690f03a92624fe477ef173634942c8075eda9d42534b4df5243ed65.json
+rename to .sqlx/query-a1d31a272a03ffc06b3664d923fcc449a7ecfd92283333d42406805e9375cb71.json
+index 8e48106f..ccae453a 100644
+--- a/.sqlx/query-e74f2efdd690f03a92624fe477ef173634942c8075eda9d42534b4df5243ed65.json
++++ b/.sqlx/query-a1d31a272a03ffc06b3664d923fcc449a7ecfd92283333d42406805e9375cb71.json
+@@ -1,6 +1,6 @@
+ {
+   "db_name": "PostgreSQL",
+-  "query": "INSERT INTO queue.tasks (root_id, observable_id, module, max_attempts, input_hashes)\n               SELECT o.root_id, o.id, p.module, $4,\n                      CASE WHEN o.type = 'file' THEN ARRAY[o.value] ELSE '{}' END\n               FROM unnest($2::bigint[], $3::text[]) WITH ORDINALITY AS p (observable_id, module, n)\n               JOIN analysis.observables o ON o.root_id = $1 AND o.id = p.observable_id\n               ORDER BY p.n\n               ON CONFLICT (root_id, observable_id, module) DO NOTHING\n               RETURNING id AS \"id: TaskId\", observable_id, module",
++  "query": "INSERT INTO queue.tasks (root_id, observable_id, module, max_attempts, input_hashes, depth)\n               SELECT o.root_id, o.id, p.module, $4,\n                      CASE WHEN o.type = 'file' THEN ARRAY[o.value] ELSE '{}' END,\n                      o.depth\n               FROM unnest($2::bigint[], $3::text[]) WITH ORDINALITY AS p (observable_id, module, n)\n               JOIN analysis.observables o ON o.root_id = $1 AND o.id = p.observable_id\n               ORDER BY p.n\n               ON CONFLICT (root_id, observable_id, module) DO NOTHING\n               RETURNING id AS \"id: TaskId\", observable_id, module",
+   "describe": {
+     "columns": [
+       {
+@@ -51,5 +51,5 @@
+       false
+     ]
+   },
+-  "hash": "e74f2efdd690f03a92624fe477ef173634942c8075eda9d42534b4df5243ed65"
++  "hash": "a1d31a272a03ffc06b3664d923fcc449a7ecfd92283333d42406805e9375cb71"
+ }
+diff --git a/.sqlx/query-e08e531e2dacbe7f9562cb88163695d6a44a728762a9368bb2ec4b30495976d4.json b/.sqlx/query-e08e531e2dacbe7f9562cb88163695d6a44a728762a9368bb2ec4b30495976d4.json
+deleted file mode 100644
+index cabbc59e..00000000
+--- a/.sqlx/query-e08e531e2dacbe7f9562cb88163695d6a44a728762a9368bb2ec4b30495976d4.json
++++ /dev/null
+@@ -1,24 +0,0 @@
+-{
+-  "db_name": "PostgreSQL",
+-  "query": "SELECT min((SELECT o.depth FROM analysis.observables o\n                       WHERE o.root_id = t.root_id AND o.id = t.observable_id))\n           FROM queue.tasks t\n           WHERE t.root_id = $1\n             AND t.state IN ('queued', 'delayed', 'running')\n             AND t.module <> ALL($2)",
+-  "describe": {
+-    "columns": [
+-      {
+-        "ordinal": 0,
+-        "name": "min",
+-        "type_info": "Int4",
+-        "origin": "Expression"
+-      }
+-    ],
+-    "parameters": {
+-      "Left": [
+-        "Uuid",
+-        "TextArray"
+-      ]
+-    },
+-    "nullable": [
+-      null
+-    ]
+-  },
+-  "hash": "e08e531e2dacbe7f9562cb88163695d6a44a728762a9368bb2ec4b30495976d4"
+-}
+diff --git a/.sqlx/query-8a25917cd9106ecf09308552588b612e57398948dcedb3629fcd0b468d6140f8.json b/.sqlx/query-e72abb600d1e744054d568597327c81624ff79258a0dff55a5b080c14bacc6d9.json
+similarity index 65%
+rename from .sqlx/query-8a25917cd9106ecf09308552588b612e57398948dcedb3629fcd0b468d6140f8.json
+rename to .sqlx/query-e72abb600d1e744054d568597327c81624ff79258a0dff55a5b080c14bacc6d9.json
+index 5afd03c0..f548dc85 100644
+--- a/.sqlx/query-8a25917cd9106ecf09308552588b612e57398948dcedb3629fcd0b468d6140f8.json
++++ b/.sqlx/query-e72abb600d1e744054d568597327c81624ff79258a0dff55a5b080c14bacc6d9.json
+@@ -1,6 +1,6 @@
+ {
+   "db_name": "PostgreSQL",
+-  "query": "SELECT EXISTS (\n               SELECT FROM queue.tasks t\n               WHERE t.root_id = $1\n                 AND t.state IN ('queued', 'delayed', 'running')\n                 AND t.module <> ALL($3)\n                 AND (SELECT o.depth FROM analysis.observables o\n                      WHERE o.root_id = t.root_id AND o.id = t.observable_id) < $2\n           ) AS \"pending!\"",
++  "query": "SELECT EXISTS (\n               SELECT FROM queue.tasks t\n               WHERE t.root_id = $1\n                 AND t.state IN ('queued', 'delayed', 'running')\n                 AND t.depth < $2\n                 AND t.module <> ALL($3)\n           ) AS \"pending!\"",
+   "describe": {
+     "columns": [
+       {
+@@ -21,5 +21,5 @@
+       null
+     ]
+   },
+-  "hash": "8a25917cd9106ecf09308552588b612e57398948dcedb3629fcd0b468d6140f8"
++  "hash": "e72abb600d1e744054d568597327c81624ff79258a0dff55a5b080c14bacc6d9"
+ }
+diff --git a/crates/ace-core/migrations/0113_task_depth.sql b/crates/ace-core/migrations/0113_task_depth.sql
+new file mode 100644
+index 00000000..34088dd1
+--- /dev/null
++++ b/crates/ace-core/migrations/0113_task_depth.sql
+@@ -0,0 +1,48 @@
++-- Keep an observable's depth on its task so tree::shallowest_pending and tree::pending_above read
++-- a partial index on (root_id, depth) instead of scanning every unfinished task of the root
++-- (issue #40). Added nullable here; 0114 backfills existing rows in batches and 0115 builds the
++-- partial index CONCURRENTLY so live, populated tables stay writable.
++
++SET LOCAL lock_timeout = '5s';
++
++ALTER TABLE queue.tasks ADD COLUMN depth integer;
++
++-- Populate depth on inserts that omit it (rolling deploys from older writers and direct SQL
++-- inserts in tests). Writers that already join analysis.observables pass depth explicitly, so the
++-- WHEN predicate skips this trigger on normal queueing.
++CREATE FUNCTION queue.fill_task_depth() RETURNS trigger
++    LANGUAGE plpgsql AS $$
++BEGIN
++    SELECT o.depth INTO NEW.depth
++    FROM analysis.observables o
++    WHERE o.root_id = NEW.root_id AND o.id = NEW.observable_id;
++    RETURN NEW;
++END
++$$;
++
++CREATE TRIGGER tasks_fill_depth
++    BEFORE INSERT ON queue.tasks
++    FOR EACH ROW
++    WHEN (NEW.depth IS NULL)
++    EXECUTE FUNCTION queue.fill_task_depth();
++
++-- Keep queue.tasks.depth in sync if an observable is later added at a shallower depth
++-- (LEAST(o.depth, EXCLUDED.depth) in tree::upsert_observable_unrefreshed / add_once_each) or its
++-- depth is updated directly. Skipped whenever depth does not change.
++CREATE FUNCTION analysis.sync_task_depth() RETURNS trigger
++    LANGUAGE plpgsql AS $$
++BEGIN
++    UPDATE queue.tasks
++    SET depth = NEW.depth
++    WHERE root_id = NEW.root_id
++      AND observable_id = NEW.id
++      AND depth IS DISTINCT FROM NEW.depth;
++    RETURN NULL;
++END
++$$;
++
++CREATE TRIGGER observables_sync_task_depth
++    AFTER UPDATE OF depth ON analysis.observables
++    FOR EACH ROW
++    WHEN (NEW.depth IS DISTINCT FROM OLD.depth)
++    EXECUTE FUNCTION analysis.sync_task_depth();
+diff --git a/crates/ace-core/migrations/0114_task_depth_backfill.sql b/crates/ace-core/migrations/0114_task_depth_backfill.sql
+new file mode 100644
+index 00000000..85ad4ed3
+--- /dev/null
++++ b/crates/ace-core/migrations/0114_task_depth_backfill.sql
+@@ -0,0 +1,25 @@
++-- no-transaction
++-- Backfill queue.tasks.depth from analysis.observables in 1,000-row batches, each committed in its
++-- own transaction so no row stays locked past its batch (issue #40). Idempotent on rerun: rows
++-- inserted after 0113 already carry depth and rows already backfilled are skipped.
++DO $$
++DECLARE
++    last_id bigint := 0;
++    batch_end bigint;
++BEGIN
++    LOOP
++        SELECT max(id) INTO batch_end
++        FROM (SELECT id FROM queue.tasks WHERE id > last_id ORDER BY id LIMIT 1000) b;
++        EXIT WHEN batch_end IS NULL;
++        SET LOCAL lock_timeout = '5s';
++        UPDATE queue.tasks t
++        SET depth = o.depth
++        FROM analysis.observables o
++        WHERE t.id > last_id AND t.id <= batch_end
++          AND t.depth IS NULL
++          AND o.root_id = t.root_id AND o.id = t.observable_id;
++        last_id := batch_end;
++        COMMIT;
++    END LOOP;
++END
++$$;
+diff --git a/crates/ace-core/migrations/0115_task_depth_index.sql b/crates/ace-core/migrations/0115_task_depth_index.sql
+new file mode 100644
+index 00000000..73d603a2
+--- /dev/null
++++ b/crates/ace-core/migrations/0115_task_depth_index.sql
+@@ -0,0 +1,10 @@
++-- no-transaction
++-- Concurrent partial index on (root_id, depth) over unfinished tasks so tree::shallowest_pending
++-- is a single index probe and tree::pending_above is an index range check (issue #40).
++-- Kept narrow (same 20-byte key width as tasks_by_root, over only unfinished rows) so its B-tree
++-- height stays at or below tasks_by_root's and even a custom plan on a root newer than statistics
++-- picks it over tasks_by_root.
++
++CREATE INDEX CONCURRENTLY IF NOT EXISTS tasks_pending_depth
++    ON queue.tasks (root_id, depth)
++    WHERE state IN ('queued', 'delayed', 'running');
+diff --git a/crates/ace-core/src/queue.rs b/crates/ace-core/src/queue.rs
+index 39cf211e..63715aa2 100644
+--- a/crates/ace-core/src/queue.rs
++++ b/crates/ace-core/src/queue.rs
+@@ -165,9 +165,10 @@ impl Pending {
+         let modules = std::mem::take(&mut self.modules);
+         // the rows are inserted, and take their ids, in the order the SELECT gives them
+         let rows = sqlx::query!(
+-            r#"INSERT INTO queue.tasks (root_id, observable_id, module, max_attempts, input_hashes)
++            r#"INSERT INTO queue.tasks (root_id, observable_id, module, max_attempts, input_hashes, depth)
+                SELECT o.root_id, o.id, p.module, $4,
+-                      CASE WHEN o.type = 'file' THEN ARRAY[o.value] ELSE '{}' END
++                      CASE WHEN o.type = 'file' THEN ARRAY[o.value] ELSE '{}' END,
++                      o.depth
+                FROM unnest($2::bigint[], $3::text[]) WITH ORDINALITY AS p (observable_id, module, n)
+                JOIN analysis.observables o ON o.root_id = $1 AND o.id = p.observable_id
+                ORDER BY p.n
+@@ -430,14 +431,15 @@ async fn wake_held_back(tx: &mut Tx<'_>, root: Uuid) -> Result<bool, QueueError>
+ /// ran before, again. Returns None when there's nothing to queue it on, or it failed before.
+ async fn queue_hooks(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<TaskId>, QueueError> {
+     let id = sqlx::query_scalar!(
+-        r#"INSERT INTO queue.tasks AS t (root_id, observable_id, module, max_attempts)
+-           SELECT $1, min(o.id), $2, $3 FROM analysis.observables o
+-           WHERE o.root_id = $1 HAVING min(o.id) IS NOT NULL
++        r#"INSERT INTO queue.tasks AS t (root_id, observable_id, module, max_attempts, depth)
++           SELECT $1, o.id, $2, $3, o.depth FROM analysis.observables o
++           WHERE o.root_id = $1 ORDER BY o.id LIMIT 1
+            ON CONFLICT (root_id, observable_id, module) DO UPDATE
+                SET state = 'queued', run_after = now(), attempts = 0, error = NULL,
+                    lease_owner = NULL, lease_expires_at = NULL, delay_state = NULL,
+                    first_delayed_at = NULL, delays = 0, held_back_by = NULL,
+                    held_back_step = NULL, cancel_requested = false,
++                   depth = EXCLUDED.depth,
+                    updated_at = now()
+                WHERE t.state IN ('done', 'cancelled')
+            RETURNING id AS "id: TaskId""#,
+diff --git a/crates/ace-core/src/tree.rs b/crates/ace-core/src/tree.rs
+index 038ccc0e..f1e828a1 100644
+--- a/crates/ace-core/src/tree.rs
++++ b/crates/ace-core/src/tree.rs
+@@ -1316,26 +1316,22 @@ pub async fn path_settles(
+ /// Whether the root has a task that hasn't finished on an observable shallower than `depth`, of a
+ /// module not in `except`: one whose result could still add a path to a file at `depth`.
+ ///
+-/// It reads the root's tasks and, for each unfinished one, its observable by `(root_id, id)`, so
+-/// no plan reads more than one observable a task (issue #30). As a join, the planner read every
+-/// observable of the root for each task when it estimated the root at one row, as it does for a
+-/// root newer than the table's statistics.
++/// Reads `queue.tasks.depth` through the partial index `tasks_pending_depth` on `(root_id, depth)`
++/// over unfinished tasks (issue #40), so the check is an index range check and does not grow with
++/// the root's unfinished tasks.
+ pub async fn pending_above<'e>(
+     executor: impl PgExecutor<'e>,
+     root: Uuid,
+     depth: i32,
+     except: &[String],
+ ) -> Result<bool, DbError> {
+-    // the observable's depth is a subquery, which the planner doesn't turn into a join: one
+-    // lookup a task
+     Ok(sqlx::query_scalar!(
+         r#"SELECT EXISTS (
+                SELECT FROM queue.tasks t
+                WHERE t.root_id = $1
+                  AND t.state IN ('queued', 'delayed', 'running')
++                 AND t.depth < $2
+                  AND t.module <> ALL($3)
+-                 AND (SELECT o.depth FROM analysis.observables o
+-                      WHERE o.root_id = t.root_id AND o.id = t.observable_id) < $2
+            ) AS "pending!""#,
+         root,
+         depth,
+@@ -1349,25 +1345,27 @@ pub async fn pending_above<'e>(
+ /// not in `except`, or none: a file at that depth or shallower has nothing pending above it
+ /// (`pending_above`).
+ ///
+-/// It reads each unfinished task once, with its observable by `(root_id, id)` in a subquery, as
+-/// `pending_above` does, so `settle_paths` reads them once for all its files rather than once a
+-/// file (issue #30).
++/// Reads `queue.tasks.depth` through the partial index `tasks_pending_depth` on `(root_id, depth)`
++/// over unfinished tasks (issue #40), using `ORDER BY t.depth ASC LIMIT 1` so even a custom plan
++/// on a root newer than the table's statistics picks an index probe over a full scan.
+ pub async fn shallowest_pending<'e>(
+     executor: impl PgExecutor<'e>,
+     root: Uuid,
+     except: &[String],
+ ) -> Result<Option<i32>, DbError> {
+     Ok(sqlx::query_scalar!(
+-        r#"SELECT min((SELECT o.depth FROM analysis.observables o
+-                       WHERE o.root_id = t.root_id AND o.id = t.observable_id))
++        r#"SELECT t.depth AS "depth!"
+            FROM queue.tasks t
+            WHERE t.root_id = $1
+              AND t.state IN ('queued', 'delayed', 'running')
+-             AND t.module <> ALL($2)"#,
++             AND t.depth IS NOT NULL
++             AND t.module <> ALL($2)
++           ORDER BY t.depth ASC
++           LIMIT 1"#,
+         root,
+         except,
+     )
+-    .fetch_one(executor)
++    .fetch_optional(executor)
+     .await?)
+ }
+ 
+diff --git a/crates/ace-core/tests/root_plans.rs b/crates/ace-core/tests/root_plans.rs
+index 23c324c5..de25f212 100644
+--- a/crates/ace-core/tests/root_plans.rs
++++ b/crates/ace-core/tests/root_plans.rs
+@@ -24,6 +24,14 @@ const PENDING_ABOVE_BEFORE: &str = "SELECT EXISTS (
+           AND o.depth < $2
+           AND t.module <> ALL($3))";
+ 
++/// `tree::shallowest_pending` before issue #40, for the equivalence test.
++const SHALLOWEST_PENDING_BEFORE: &str = "SELECT min((SELECT o.depth FROM analysis.observables o
++        WHERE o.root_id = t.root_id AND o.id = t.observable_id))
++    FROM queue.tasks t
++    WHERE t.root_id = $1
++      AND t.state IN ('queued', 'delayed', 'running')
++      AND t.module <> ALL($2)";
++
+ /// `hooks::load`'s tasks with no result before issue #30, for the equivalence test.
+ const TASKS_WITHOUT_RESULT_BEFORE: &str = "SELECT t.observable_id, t.module FROM queue.tasks t
+      WHERE t.root_id = $1 AND t.state = 'done' AND t.module <> $2
+@@ -307,9 +315,10 @@ where
+     rows.into_iter().collect()
+ }
+ 
+-/// The rows `pending_above` reads for a root with 20 queued tasks below the file and `more`
+-/// observables above it with nothing pending, the root newer than the statistics.
+-async fn pending_above_reads(more: i64) -> i64 {
++/// The rows `pending_above` reads (and whether `tasks_pending_depth` was probed) for a root with
++/// 20 queued tasks below the file and `more` observables above it with nothing pending, the root
++/// newer than the statistics.
++async fn pending_above_reads(more: i64) -> (i64, i64) {
+     let test_db = TestDb::new().await;
+     let db = test_db.db();
+     analyzed_beside_others(db).await;
+@@ -317,34 +326,112 @@ async fn pending_above_reads(more: i64) -> i64 {
+     add(db, root, 1, 0, &["mod_a"], "done", true).await;
+     add(db, root, more, 0, &[], "done", false).await;
+     add(db, root, 20, 2, &["mod_a"], "queued", false).await;
+-    reads(&test_db, async |tx| {
++    let mut scans = 0;
++    let rows = reads(&test_db, async |tx| {
+         assert!(
+             !tree::pending_above(tx.conn(), root, 1, &[])
+                 .await
+                 .expect("reads")
+         );
++        scans = sqlx::query_scalar(
++            "SELECT COALESCE(idx_scan, 0)::bigint
++             FROM pg_stat_xact_user_tables
++             WHERE relid = 'queue.tasks'::regclass",
++        )
++        .fetch_one(tx.conn())
++        .await
++        .expect("reads index scans");
+     })
+-    .await
++    .await;
++    (rows, scans)
+ }
+ 
+-/// Whether anything is pending above a file reads the root's unfinished tasks and one observable
+-/// each, however many observables the root has. Before issue #30 it read each of the root's
+-/// observables for each task (about 20,000 rows more with 1,000 more observables).
++/// Whether anything is pending above a file probes `tasks_pending_depth` and reads no rows from
++/// `analysis.observables` or deeper tasks, however many observables the root has. Before issue #30
++/// it read each of the root's observables for each task (about 20,000 rows more with 1,000 more
++/// observables).
+ #[tokio::test]
+ async fn pending_above_reads_the_same_rows_however_many_observables_the_root_has() {
+     const MORE: i64 = 1000;
+-    // the plans of a small root and a larger one may differ by a row or two; a read per
+-    // observable for each of the 20 tasks is 20,000
+     const PLANS: i64 = 10;
+-    let small = pending_above_reads(0).await;
+-    let large = pending_above_reads(MORE).await;
+-    assert!(small > 0, "it read something: {small}");
++    let (small, small_scans) = pending_above_reads(0).await;
++    let (large, large_scans) = pending_above_reads(MORE).await;
++    assert!(small_scans > 0, "probed tasks_pending_depth: {small_scans}");
++    assert!(large_scans > 0, "probed tasks_pending_depth: {large_scans}");
+     assert!(
+-        large <= small + PLANS,
++        large <= small + PLANS && large <= PLANS,
+         "rows read, on the root and with {MORE} more observables: {small}, {large}"
+     );
+ }
+ 
++/// The rows `tree::shallowest_pending` and `tree::pending_above` read for a root with `20 + more`
++/// queued tasks at depth 3, one excluded `last_mod` queued task at depth 0, and optionally one
++/// non-excluded queued task at depth 0 added last in id order.
++async fn pending_depth_reads(more: i64, with_shallow: bool, fresh: bool, plan: Plan) -> (i64, i64) {
++    let test_db = TestDb::new().await;
++    let db = test_db.db();
++    analyzed_beside_others(db).await;
++    let root = new_root(db).await;
++    add(db, root, 1, 0, &["mod_a"], "done", true).await;
++    add(db, root, 1, 0, &["last_mod"], "queued", false).await;
++    add(db, root, 20 + more, 3, &["mod_a"], "queued", false).await;
++    if with_shallow {
++        add(db, root, 1, 0, &["mod_a"], "queued", false).await;
++    }
++    if fresh {
++        sqlx::query("ANALYZE analysis.observables, queue.tasks")
++            .execute(db.pool())
++            .await
++            .expect("analyzes");
++    }
++    let except = vec!["last_mod".to_owned()];
++    let expected_shallowest = if with_shallow { Some(0) } else { Some(3) };
++    let shallowest_rows = reads_planned(&test_db, plan, async |tx| {
++        let got = tree::shallowest_pending(tx.conn(), root, &except)
++            .await
++            .expect("reads");
++        assert_eq!(got, expected_shallowest);
++    })
++    .await;
++    let pending_above_rows = reads_planned(&test_db, plan, async |tx| {
++        let got = tree::pending_above(tx.conn(), root, 2, &except)
++            .await
++            .expect("reads");
++        assert_eq!(got, with_shallow);
++    })
++    .await;
++    (shallowest_rows, pending_above_rows)
++}
++
++/// `tree::shallowest_pending` and `tree::pending_above` are bounded by the partial index on
++/// `queue.tasks (root_id, depth)`: rows read stay constant as the root's unfinished tasks grow,
++/// under both custom and generic plans, with stale or fresh statistics, and with or without a
++/// shallow task pending above. Before issue #40 both scanned every unfinished task (about 2,000
++/// rows more with 1,000 more queued tasks).
++#[tokio::test]
++async fn pending_depth_reads_do_not_grow_with_unfinished_tasks() {
++    const MORE: i64 = 1000;
++    const PLANS: i64 = 10;
++    for with_shallow in [false, true] {
++        for fresh in [false, true] {
++            for plan in [Plan::Custom, Plan::Generic] {
++                let (small_s, small_p) = pending_depth_reads(0, with_shallow, fresh, plan).await;
++                let (large_s, large_p) = pending_depth_reads(MORE, with_shallow, fresh, plan).await;
++                assert!(
++                    large_s <= small_s + PLANS && large_s <= PLANS,
++                    "shallowest_pending (with_shallow={with_shallow}, fresh={fresh}, {plan:?}): \
++                     small={small_s}, large={large_s}"
++                );
++                assert!(
++                    large_p <= small_p + PLANS && large_p <= PLANS,
++                    "pending_above (with_shallow={with_shallow}, fresh={fresh}, {plan:?}): \
++                     small={small_p}, large={large_p}"
++                );
++            }
++        }
++    }
++}
++
+ /// The rows `hooks::tasks_without_result` reads for a root with 20 done tasks, half of them with
+ /// a result, and `more` observables with a result and no task, the root newer than the statistics.
+ async fn tasks_without_result_reads(more: i64) -> i64 {
+@@ -564,9 +651,10 @@ async fn settle_paths_task_reads(files: i64) -> (i64, usize) {
+     (reads, settled.len())
+ }
+ 
+-/// Settling the paths of a landing's kept-type files reads the root's unfinished tasks once, not
+-/// once a file: as many task rows for ten files as for one. Before, `take_kept_types` asked
+-/// `pending_above` for each file, which read the 20 tasks again each time.
++/// Settling the paths of a landing's kept-type files probes `tasks_pending_depth` once for all the
++/// landing's files, not once a file and not scanning every unfinished task: one task row for ten
++/// files as for one. Before #30, `take_kept_types` asked `pending_above` for each file (200 task
++/// reads for ten files); before #40, `shallowest_pending` read all 20 unfinished tasks once.
+ #[tokio::test]
+ async fn settling_files_reads_the_unfinished_tasks_once() {
+     const PLANS: i64 = 10;
+@@ -574,9 +662,12 @@ async fn settling_files_reads_the_unfinished_tasks_once() {
+     assert_eq!(settled, 1);
+     let (ten, settled) = settle_paths_task_reads(10).await;
+     assert_eq!(settled, 10);
+-    assert!(one >= 20, "the tasks were read: {one}");
+     assert!(
+-        ten <= one + PLANS,
++        one > 0 && one <= PLANS,
++        "a single index probe reads one task, not all 20: {one}"
++    );
++    assert_eq!(
++        ten, one,
+         "task rows read settling one file and ten: {one}, {ten}"
+     );
+ }
+@@ -1007,6 +1098,19 @@ async fn the_lookups_answer_as_the_joins_did() {
+                 if now { below += 1 } else { not_below += 1 }
+             }
+         }
++        for except in excepts {
++            let except: Vec<String> = except.iter().map(|m| (*m).to_owned()).collect();
++            let before: Option<i32> = sqlx::query_scalar(SHALLOWEST_PENDING_BEFORE)
++                .bind(root)
++                .bind(&except)
++                .fetch_one(db.pool())
++                .await
++                .expect("reads");
++            let now = tree::shallowest_pending(db.pool(), root, &except)
++                .await
++                .expect("reads");
++            assert_eq!(now, before, "seed {seed}, shallowest, except {except:?}");
++        }
+         for depth in 0..6 {
+             for except in excepts {
+                 let except: Vec<String> = except.iter().map(|m| (*m).to_owned()).collect();
+diff --git a/crates/ace-core/tests/tree.rs b/crates/ace-core/tests/tree.rs
+index 632a71c5..03823652 100644
+--- a/crates/ace-core/tests/tree.rs
++++ b/crates/ace-core/tests/tree.rs
+@@ -1234,3 +1234,261 @@ async fn migration_0082_records_an_analyst_s_directives_from_the_audit() {
+         )]
+     );
+ }
++
++/// `queue.tasks.depth` is set on `Pending::flush`, `queue_hooks`, and raw inserts omitting `depth`
++/// (rolling-deploy fallback), and stays synced when an observable's depth decreases via
++/// `upsert_observable_at` or `add_from_result` (including for finished tasks later requeued).
++#[tokio::test]
++async fn task_depth_tracks_observable_depth_on_queue_and_update() {
++    let test_db = TestDb::new().await;
++    let db = test_db.db();
++    let root = NewRoot::new("analysis");
++    let mut tx = db.begin().await.expect("begins");
++    tree::create_root(&mut tx, &root).await.expect("creates");
++
++    let shallow_obs = tree::upsert_observable_at(
++        &mut tx,
++        root.id,
++        &NewObservable::new(ObservableKind::Fqdn, "shallow.example.com"),
++        1,
++    )
++    .await
++    .expect("adds shallow")
++    .id;
++    let deep_obs = tree::upsert_observable_at(
++        &mut tx,
++        root.id,
++        &NewObservable::new(ObservableKind::Fqdn, "deep.example.com"),
++        3,
++    )
++    .await
++    .expect("adds deep")
++    .id;
++
++    // Pending::flush sets depth directly from analysis.observables.
++    let deep_task = ace_core::queue::enqueue(&mut tx, root.id, deep_obs, "mod_a")
++        .await
++        .expect("enqueues")
++        .expect("new task");
++    let deep_done_task = ace_core::queue::enqueue(&mut tx, root.id, deep_obs, "mod_done")
++        .await
++        .expect("enqueues")
++        .expect("new task");
++    sqlx::query("UPDATE queue.tasks SET state = 'done', incomplete = true WHERE id = $1")
++        .bind(deep_done_task.0)
++        .execute(tx.conn())
++        .await
++        .expect("marks done");
++
++    // Raw insert omitting depth populates depth via tasks_fill_depth trigger.
++    let raw_task: i64 = sqlx::query_scalar(
++        "INSERT INTO queue.tasks (root_id, observable_id, module, state)
++         VALUES ($1, $2, 'mod_raw', 'queued') RETURNING id",
++    )
++    .bind(root.id)
++    .bind(deep_obs.0)
++    .fetch_one(tx.conn())
++    .await
++    .expect("inserts raw task");
++
++    let depths: Vec<(String, Option<i32>)> =
++        sqlx::query_as("SELECT module, depth FROM queue.tasks WHERE id = ANY($1) ORDER BY module")
++            .bind(&[deep_task.0, deep_done_task.0, raw_task][..])
++            .fetch_all(tx.conn())
++            .await
++            .expect("reads depths");
++    assert_eq!(
++        depths,
++        vec![
++            ("mod_a".to_owned(), Some(3)),
++            ("mod_done".to_owned(), Some(3)),
++            ("mod_raw".to_owned(), Some(3)),
++        ]
++    );
++    assert_eq!(
++        tree::shallowest_pending(tx.conn(), root.id, &[])
++            .await
++            .expect("reads"),
++        Some(3)
++    );
++    assert!(
++        !tree::pending_above(tx.conn(), root.id, 3, &[])
++            .await
++            .expect("reads")
++    );
++
++    // Upserting at a deeper depth leaves both observable and task depths at 3.
++    tree::upsert_observable_at(
++        &mut tx,
++        root.id,
++        &NewObservable::new(ObservableKind::Fqdn, "deep.example.com"),
++        5,
++    )
++    .await
++    .expect("merges deeper");
++    assert_eq!(
++        tree::shallowest_pending(tx.conn(), root.id, &[])
++            .await
++            .expect("reads"),
++        Some(3)
++    );
++
++    // Upserting at a shallower depth lowers observable depth to 2 and syncs all tasks on it.
++    tree::upsert_observable_at(
++        &mut tx,
++        root.id,
++        &NewObservable::new(ObservableKind::Fqdn, "deep.example.com"),
++        2,
++    )
++    .await
++    .expect("merges shallower");
++    assert_eq!(
++        tree::shallowest_pending(tx.conn(), root.id, &[])
++            .await
++            .expect("reads"),
++        Some(2)
++    );
++    assert!(
++        tree::pending_above(tx.conn(), root.id, 3, &[])
++            .await
++            .expect("reads")
++    );
++
++    // Finish the two queued tasks and requeue the previously-done task: it already carries depth 2.
++    sqlx::query("UPDATE queue.tasks SET state = 'done' WHERE id = ANY($1)")
++        .bind(&[deep_task.0, raw_task][..])
++        .execute(tx.conn())
++        .await
++        .expect("finishes tasks");
++    assert!(
++        ace_core::queue::requeue_incomplete(&mut tx, deep_done_task)
++            .await
++            .expect("requeues")
++    );
++    assert_eq!(
++        tree::shallowest_pending(tx.conn(), root.id, &[])
++            .await
++            .expect("reads"),
++        Some(2)
++    );
++
++    // Finish the requeued task and let check_completion queue the hooks task on the first
++    // observable (shallow_obs, at depth 1).
++    sqlx::query("UPDATE queue.tasks SET state = 'done' WHERE id = $1")
++        .bind(deep_done_task.0)
++        .execute(tx.conn())
++        .await
++        .expect("finishes task");
++    sqlx::query("UPDATE analysis.roots SET hooks_due = true WHERE id = $1")
++        .bind(root.id)
++        .execute(tx.conn())
++        .await
++        .expect("marks hooks due");
++    assert_eq!(
++        ace_core::queue::check_completion(&mut tx, root.id)
++            .await
++            .expect("checks completion"),
++        None,
++        "hooks task was queued"
++    );
++    let hooks_row: (i64, Option<i32>) = sqlx::query_as(
++        "SELECT observable_id, depth FROM queue.tasks WHERE root_id = $1 AND module = $2",
++    )
++    .bind(root.id)
++    .bind(ace_core::hooks::HOOKS_MODULE)
++    .fetch_one(tx.conn())
++    .await
++    .expect("reads hooks task");
++    assert_eq!(hooks_row, (shallow_obs.0, Some(1)));
++    assert_eq!(
++        tree::shallowest_pending(tx.conn(), root.id, &[])
++            .await
++            .expect("reads"),
++        Some(1)
++    );
++    tx.commit().await.expect("commits");
++}
++
++/// Migration 0114 backfills `queue.tasks.depth` in 1,000-row batches and is idempotent on rerun;
++/// migration 0115 leaves `queue.tasks_pending_depth` valid.
++#[tokio::test]
++async fn migration_0114_backfills_task_depth_in_batches_and_is_idempotent() {
++    let test_db = TestDb::new().await;
++    let db = test_db.db();
++    let root = NewRoot::new("analysis");
++    let mut tx = db.begin().await.expect("begins");
++    tree::create_root(&mut tx, &root).await.expect("creates");
++    tx.commit().await.expect("commits");
++
++    // 1,050 tasks across depths 0..4 so the 1,000-row batched loop executes more than one batch.
++    sqlx::query(
++        "WITH obs AS (
++             INSERT INTO analysis.observables (root_id, type, value, depth)
++             SELECT $1, 'ipv4', '10.0.' || (g / 256) || '.' || (g % 256), (g % 4)::int
++             FROM generate_series(1, 1050) g
++             RETURNING id, depth
++         )
++         INSERT INTO queue.tasks (root_id, observable_id, module, state)
++         SELECT $1, id, 'mod_a', CASE WHEN id % 3 = 0 THEN 'done' ELSE 'queued' END::queue.task_state
++         FROM obs",
++    )
++    .bind(root.id)
++    .execute(db.pool())
++    .await
++    .expect("seeds 1,050 tasks");
++
++    // Simulate pre-0114 rows with NULL depth.
++    sqlx::query("UPDATE queue.tasks SET depth = NULL WHERE root_id = $1")
++        .bind(root.id)
++        .execute(db.pool())
++        .await
++        .expect("clears depths");
++    let nulls_before: i64 =
++        sqlx::query_scalar("SELECT count(*) FROM queue.tasks WHERE root_id = $1 AND depth IS NULL")
++            .bind(root.id)
++            .fetch_one(db.pool())
++            .await
++            .expect("counts nulls");
++    assert_eq!(nulls_before, 1050);
++
++    // Run 0114 twice outside an explicit transaction so its internal COMMIT per batch runs.
++    let backfill = include_str!("../migrations/0114_task_depth_backfill.sql");
++    for _ in 0..2 {
++        sqlx::raw_sql(backfill)
++            .execute(db.pool())
++            .await
++            .expect("backfills");
++    }
++
++    let mismatched: i64 = sqlx::query_scalar(
++        "SELECT count(*) FROM queue.tasks t
++         JOIN analysis.observables o ON o.root_id = t.root_id AND o.id = t.observable_id
++         WHERE t.root_id = $1 AND t.depth IS DISTINCT FROM o.depth",
++    )
++    .bind(root.id)
++    .fetch_one(db.pool())
++    .await
++    .expect("checks depths");
++    assert_eq!(mismatched, 0);
++
++    let index_valid: bool = sqlx::query_scalar(
++        "SELECT i.indisvalid FROM pg_index i
++         WHERE i.indexrelid = 'queue.tasks_pending_depth'::regclass",
++    )
++    .fetch_one(db.pool())
++    .await
++    .expect("checks index validity");
++    assert!(index_valid);
++
++    assert_eq!(
++        tree::shallowest_pending(db.pool(), root.id, &[])
++            .await
++            .expect("reads"),
++        Some(0)
++    );
++    assert!(
++        tree::pending_above(db.pool(), root.id, 1, &[])
++            .await
++            .expect("reads")
++    );
++}
+diff --git a/docs/measurements/task-cost.md b/docs/measurements/task-cost.md
+index 77f41ef7..c89b31f9 100644
+--- a/docs/measurements/task-cost.md
++++ b/docs/measurements/task-cost.md
+@@ -1962,6 +1962,33 @@ The core opened as many connections as its pool allowed at every size, and never
+ 
+ **What these numbers include.** `ace compare`'s wall time, in steps of about 0.3 s. `pg_stat_statements` was loaded in every run, with planning counted. The sampled runs ran with the 5 ms samplers, so their wall times run about 0.3 to 0.5 s above the plain runs'. The instrumented runs carry both patches' stamps and the pool's 5 ms log, and there was one stack of each size, against three for the uninstrumented build. Each stack's database held its collections' roots on top of each other, starting empty. A size's 9 runs came from three stacks spread over the hour, with the other sizes in between. Until this measurement, `measure --analyze` didn't know `lock_root_for`'s merged statement (#32's A1, `9f3eadb0`) or `lock_root`'s current one as root locks: `core_time` counted its wait as "waiting for another lock", `holders` left its waits out, and the sampled tables showed its text. `is_root_lock` and `query_class` now know both (`ROOT_LOCKS`). Analysed again, `p-u5a-big-lk`'s "waiting for another lock", 8,200 backend-ms a run (49% of the busy samples), is gone, and "waiting for the root's lock" went from 3,340 (20%) to 11,515 (69%). The holder's table went from 81 samples to 282. Adding `lock_root`'s statement changed nothing there: it ran in no kept run of that collection. The tables above don't depend on `measure`'s classification. Not measured: 4 slots, a pool of 4, 6 or 7, production-sized roots, many roots at once beyond the eight samples, and `ace serve-ai`, the hunter and `ace compare`, which keep `DbConfig`'s default of 10.
+ 
++## Task depth on `queue.tasks` (#40)
++
++Measured 2026-12-11 on the dev stack's PostgreSQL 18.7, ace-rs at `58f037f0` with #40's migrations (0113 to 0115) and queries.
++
++**The short answer.** Keeping each task's observable depth in `queue.tasks.depth` with a partial index `tasks_pending_depth` on `(root_id, depth) WHERE state IN ('queued', 'delayed', 'running')` turns `tree::shallowest_pending` (run under the root's lock in `settle_paths`) into a single index probe and `tree::pending_above` into an index range check. On `tools/task-cost/settle-paths.sql`'s root of 20,000 observables and 29,997 queued tasks, `shallowest_pending` drops from 90,629 to 90,633 shared buffers and 21.3 to 39.1 ms to 3 to 4 buffers and 0.013 to 0.034 ms, and `pending_above` drops to 2 to 4 buffers and 0.010 to 0.020 ms across stale and fresh statistics, custom and generic plans, and both task states.
++
++**Why the index stays narrow and the query uses `ORDER BY ... LIMIT 1`.** Adding `INCLUDE (module)` to `tasks_pending_depth` widened the index entries enough to raise its B-tree height above `tasks_by_root (root_id, state)` on a 1,020-task root newer than statistics (`cost=0.28..7.12` against `0.15..7.00`). On a one-row estimate for a new root, the planner then picked `Sort -> Index Scan using tasks_by_root` and read all 1,021 tasks. Keeping `tasks_pending_depth` on `(root_id, depth)` matches `tasks_by_root`'s 20-byte key width over strictly fewer or equal rows (unfinished states only), so its tree height never exceeds `tasks_by_root`'s. Writing `shallowest_pending` as `ORDER BY t.depth ASC LIMIT 1` with `t.depth IS NOT NULL` avoids the aggregate plan that a one-row estimate can pick for `min(t.depth)`.
++
++**`tools/task-cost/settle-paths.sql` on 29,997 queued tasks.** Three runs of each mode, each on a fresh scratch database migrated to 0115. Each cell is the shared buffers read (identical across all three runs except where listed) and the median execution time in ms (range), from `EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF)`:
++
++| | Stale, custom | Stale, generic | Fresh, custom | Fresh, generic |
++|---|---|---|---|---|
++| Nothing pending above: `pending_above` (#30) | 90,629; 21.73 (19.93 to 23.24) | 90,629; 21.30 (20.80 to 22.38) | 90,629; 21.14 (20.95 to 21.33) | 90,629; 21.46 (20.05 to 21.61) |
++| `pending_above` (#40) | 2; 0.012 (0.008 to 0.017) | 2; 0.018 (0.014 to 0.019) | 2; 0.015 (0.012 to 0.099) | 2; 0.020 (0.016 to 0.029) |
++| `shallowest_pending` (#30) | 90,629; 21.30 (19.52 to 24.05) | 90,629; 21.78 (21.15 to 22.18) | 90,629; 39.11 (37.38 to 47.68) | 90,629; 21.85 (21.82 to 22.60) |
++| `shallowest_pending` (#40) | 4; 0.034 (0.018 to 0.043) | 3; 0.016 (0.013 to 0.018) | 3; 0.023 (0.020 to 0.030) | 3; 0.017 (0.014 to 0.021) |
++| A task pending above: `pending_above` (#30) | 6; 0.021 (0.016 to 0.021) | 6; 0.021 (0.019 to 0.025) | 6; 0.024 (0.017 to 0.025) | 6 or 90,633; 19.72 (0.033 to 22.37) |
++| `pending_above` (#40) | 4; 0.010 (0.010 to 0.015) | 3; 0.012 (0.011 to 0.015) | 3; 0.020 (0.017 to 0.024) | 3; 0.013 (0.013 to 0.018) |
++| `shallowest_pending` (#30) | 90,633; 23.21 (22.53 to 23.68) | 90,633; 22.32 (20.45 to 23.00) | 90,633; 36.93 (34.23 to 37.49) | 90,633; 22.49 (20.35 to 23.42) |
++| `shallowest_pending` (#40) | 4; 0.013 (0.011 to 0.016) | 3; 0.015 (0.013 to 0.016) | 3; 0.017 (0.013 to 0.019) | 3; 0.013 (0.012 to 0.013) |
++
++With `tasks_pending_depth` present on the table, #30's `pending_above` happened to scan it in depth order and stopped early on the depth-0 task in custom plans and one fresh generic run, then reverted to a bitmap heap scan (90,633 buffers, 19.7 to 22.4 ms) on the other two fresh generic runs. #40's `pending_above` and `shallowest_pending` stayed at 2 to 4 buffers and under 0.05 ms in every run of every mode.
++
++**The tests.** `root_plans::pending_depth_reads_do_not_grow_with_unfinished_tasks` tests both `tree::shallowest_pending` and `tree::pending_above` on roots with 20 and 1,020 queued tasks at depth 3, one excluded `last_mod` queued task at depth 0, and optionally one non-excluded queued task at depth 0 added last in id order, across stale and fresh statistics and custom and generic plans. On HEAD (`58f037f0`) it failed on the first case (`small=41, large=2041`); with #40 every case stays at 2 rows or fewer. `root_plans::the_lookups_answer_as_the_joins_did` now checks `tree::shallowest_pending` directly against #30's SQL (`SHALLOWEST_PENDING_BEFORE`) alongside `pending_above` and `settle_paths` across all 40 varied roots. `tree::task_depth_tracks_observable_depth_on_queue_and_update` checks `Pending::flush`, `queue_hooks`, raw inserts without `depth`, and syncing `queue.tasks.depth` when `upsert_observable_at` lowers an observable's depth. `tree::migration_0114_backfills_task_depth_in_batches_and_is_idempotent` clears `depth` on 1,050 tasks, runs migration 0114 twice across more than one 1,000-row batch, and verifies all rows match `analysis.observables.depth` and `tasks_pending_depth` is valid.
++
++**What these numbers include.** Warm shared buffers in `EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF)` on PostgreSQL 18.7 in the dev stack, comparing the SQL statements directly. Full-stack `tools/task-cost/measure` runs on the small 8-sample and `many_hosts.pcap` roots were not re-run: on those roots `shallowest_pending` already took under 0.7 ms a call, so the saving matters on large roots with tens of thousands of unfinished tasks.
++
+ ## Ranked, and what could be cut
+ 
+ The ranking is by the mean share of a declined parser task's 11.11 ms, the most common task that runs a process. Containment itself is 0.10 ms and stays.
+diff --git a/tools/task-cost/settle-paths.sql b/tools/task-cost/settle-paths.sql
+index 5d8ec13a..78d042df 100644
+--- a/tools/task-cost/settle-paths.sql
++++ b/tools/task-cost/settle-paths.sql
+@@ -1,6 +1,8 @@
+--- What settling a landing's kept-type files costs on a large root (issue #30, review round 41):
+--- HEAD's `pending_above` and the change's, asked once a file, against `shallowest_pending`, asked
+--- once a landing (docs/measurements/task-cost.md, *Lookups a task under the root's lock (#30)*).
++-- What settling a landing's kept-type files costs on a large root (issues #30 and #40):
++-- pre-#30 `pending_above` (`head`), #30's `pending_above` (`change`) and `shallowest_pending`
++-- (`shallowest`), and #40's indexed `pending_above_40` and `shallowest_40`
++-- (docs/measurements/task-cost.md, *Lookups a task under the root's lock (#30)* and
++-- *Task depth on `queue.tasks` (#40)*).
+ -- Run it on a scratch database migrated to the latest migration, which it fills:
+ --
+ --   docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d <scratch> -X -q -f -' \
+@@ -26,10 +28,10 @@ OVERRIDING SYSTEM VALUE
+ SELECT r*100000 + i, ('00000000-0000-0000-0000-0000000000' || lpad(r::text,2,'0'))::uuid, 'ipv4', r||'.'||i,
+        CASE WHEN i = 1 THEN 0 ELSE 3 END
+ FROM generate_series(1,5) r, generate_series(1,2000) i;
+-INSERT INTO queue.tasks (id, root_id, observable_id, module, state)
++INSERT INTO queue.tasks (id, root_id, observable_id, module, state, depth)
+ OVERRIDING SYSTEM VALUE
+ SELECT r*100000 + i*2 + m, ('00000000-0000-0000-0000-0000000000' || lpad(r::text,2,'0'))::uuid, r*100000 + i,
+-       'mod' || m, 'done'
++       'mod' || m, 'done', CASE WHEN i = 1 THEN 0 ELSE 3 END
+ FROM generate_series(1,5) r, generate_series(1,2000) i, generate_series(0,1) m;
+ VACUUM ANALYZE analysis.observables;
+ VACUUM ANALYZE queue.tasks;
+@@ -39,15 +41,15 @@ INSERT INTO analysis.observables (id, root_id, type, value, depth)
+ OVERRIDING SYSTEM VALUE
+ SELECT 600000 + i, '00000000-0000-0000-0000-000000000006', 'ipv4', 'big.'||i, CASE WHEN i = 1 THEN 0 ELSE 3 END
+ FROM generate_series(1,20000) i;
+-INSERT INTO queue.tasks (id, root_id, observable_id, module, state)
++INSERT INTO queue.tasks (id, root_id, observable_id, module, state, depth)
+ OVERRIDING SYSTEM VALUE
+ SELECT 600000 + n, '00000000-0000-0000-0000-000000000006', 600002 + (n % 19999), 'mod' || (n / 19999),
+-       CASE WHEN n < 29997 THEN 'queued' ELSE 'done' END::queue.task_state
++       CASE WHEN n < 29997 THEN 'queued' ELSE 'done' END::queue.task_state, 3
+ FROM generate_series(0, 39996) n;
+ \if :{?pending_above}
+-INSERT INTO queue.tasks (id, root_id, observable_id, module, state)
++INSERT INTO queue.tasks (id, root_id, observable_id, module, state, depth)
+ OVERRIDING SYSTEM VALUE
+-VALUES (700000, '00000000-0000-0000-0000-000000000006', 600001, 'parentmod', 'queued');
++VALUES (700000, '00000000-0000-0000-0000-000000000006', 600001, 'parentmod', 'queued', 0);
+ \endif
+ SET session_replication_role = origin;
+ PREPARE head(uuid,int,text[]) AS SELECT EXISTS (
+@@ -62,6 +64,14 @@ PREPARE shallowest(uuid,text[]) AS SELECT min((SELECT o.depth FROM analysis.obse
+                        WHERE o.root_id = t.root_id AND o.id = t.observable_id))
+   FROM queue.tasks t
+   WHERE t.root_id = $1 AND t.state IN ('queued', 'delayed', 'running') AND t.module <> ALL($2);
++PREPARE pending_above_40(uuid,int,text[]) AS SELECT EXISTS (
++  SELECT FROM queue.tasks t
++  WHERE t.root_id = $1 AND t.state IN ('queued','delayed','running') AND t.depth < $2 AND t.module <> ALL($3));
++PREPARE shallowest_40(uuid,text[]) AS SELECT t.depth
++  FROM queue.tasks t
++  WHERE t.root_id = $1 AND t.state IN ('queued', 'delayed', 'running')
++    AND t.depth IS NOT NULL AND t.module <> ALL($2)
++  ORDER BY t.depth ASC LIMIT 1;
+ \set big '00000000-0000-0000-0000-000000000006'
+ \echo ######## STALE
+ SET plan_cache_mode = force_custom_plan;
+@@ -71,6 +81,10 @@ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE head(:'big', 2, '{}');
+ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE change(:'big', 2, '{}');
+ \echo ==== shallowest, custom
+ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE shallowest(:'big', '{}');
++\echo ==== pending_above_40, custom
++EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE pending_above_40(:'big', 2, '{}');
++\echo ==== shallowest_40, custom
++EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE shallowest_40(:'big', '{}');
+ SET plan_cache_mode = force_generic_plan;
+ \echo ==== head, generic
+ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE head(:'big', 2, '{}');
+@@ -78,6 +92,10 @@ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE head(:'big', 2, '{}');
+ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE change(:'big', 2, '{}');
+ \echo ==== shallowest, generic
+ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE shallowest(:'big', '{}');
++\echo ==== pending_above_40, generic
++EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE pending_above_40(:'big', 2, '{}');
++\echo ==== shallowest_40, generic
++EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE shallowest_40(:'big', '{}');
+ VACUUM ANALYZE analysis.observables;
+ VACUUM ANALYZE queue.tasks;
+ \echo ######## FRESH
+@@ -88,6 +106,10 @@ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE head(:'big', 2, '{}');
+ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE change(:'big', 2, '{}');
+ \echo ==== shallowest, custom
+ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE shallowest(:'big', '{}');
++\echo ==== pending_above_40, custom
++EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE pending_above_40(:'big', 2, '{}');
++\echo ==== shallowest_40, custom
++EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE shallowest_40(:'big', '{}');
+ SET plan_cache_mode = force_generic_plan;
+ \echo ==== head, generic
+ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE head(:'big', 2, '{}');
+@@ -95,3 +117,7 @@ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE head(:'big', 2, '{}');
+ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE change(:'big', 2, '{}');
+ \echo ==== shallowest, generic
+ EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE shallowest(:'big', '{}');
++\echo ==== pending_above_40, generic
++EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE pending_above_40(:'big', 2, '{}');
++\echo ==== shallowest_40, generic
++EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) EXECUTE shallowest_40(:'big', '{}');

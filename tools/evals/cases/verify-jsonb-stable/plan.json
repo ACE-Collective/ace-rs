@@ -1,0 +1,27 @@
+{
+  "single": [
+    {
+      "cid": "C3",
+      "votes": 1
+    },
+    {
+      "cid": "C4",
+      "votes": 1
+    },
+    {
+      "cid": "C5",
+      "votes": 1
+    },
+    {
+      "cid": "C6",
+      "votes": 1
+    }
+  ],
+  "batch": [
+    "C1",
+    "C2"
+  ],
+  "carry": [],
+  "flaws": [],
+  "dismissed": []
+}

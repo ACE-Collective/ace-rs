@@ -1,0 +1,7 @@
+M	crates/ace-mod-encrypted/src/lib.rs
+M	crates/ace-mod-encrypted/src/pdf.rs
+M	crates/ace-mod-encrypted/src/rar.rs
+M	crates/ace-mod-encrypted/src/zip.rs
+M	crates/ace-mod-msoffice/src/lib.rs
+M	crates/ace-mod-oletools/src/lib.rs
+M	crates/ace-mod-oletools/src/py.rs

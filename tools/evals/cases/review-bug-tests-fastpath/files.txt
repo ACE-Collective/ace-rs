@@ -1,0 +1,5 @@
+A	.sqlx/query-d125ab3d1d216e2c97c469279de0af458261da0791b511d93dbdd93f3c77a095.json
+R061	.sqlx/query-f4e2bef752a89d7b989449f3b32f1eb7bd4221f48a4e8c89c86ad13d83fefded.json
+M	crates/ace-core/src/orchestrator.rs
+M	crates/ace-core/tests/root_plans.rs
+M	docs/measurements/task-cost.md

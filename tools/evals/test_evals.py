@@ -9,6 +9,7 @@ Zero network calls and zero live model calls.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import itertools
 import json
@@ -3124,6 +3125,240 @@ class GraderAndCliTests(unittest.TestCase):
                     f"expected argparse exit 2 for {bad_argv}, got {bad_proc.returncode}: {bad_proc.stderr}",
                 )
                 self.assertIn(expected_err, bad_proc.stderr, f"missing {expected_err!r} for {bad_argv}")
+
+
+class CommittedCasesTests(unittest.TestCase):
+    """Validate every curated case committed under tools/evals/cases/."""
+
+    def _validate_case(
+        self,
+        case: dict,
+        repo_root: str,
+        diff_hashes: dict[str, str],
+        tmp_root: str,
+    ) -> None:
+        cid = case["id"]
+        cdir = case["_dir"]
+        kind = case["kind"]
+
+        raw_case = _read_text(os.path.join(cdir, "case.json"))
+        self.assertNotIn("TODO", raw_case, f"{cid}/case.json still contains TODO placeholder")
+
+        # Parse every companion *.json file present in the case directory.
+        for name in sorted(os.listdir(cdir)):
+            if name.endswith(".json"):
+                _read_json(os.path.join(cdir, name))
+
+        diff_path = os.path.join(cdir, "diff.patch")
+        with open(diff_path, "rb") as fp:
+            diff_bytes = fp.read()
+        self.assertGreater(len(diff_bytes), 0, f"{cid}/diff.patch is empty")
+        self.assertNotIn(
+            b"Binary files ",
+            diff_bytes,
+            f"{cid}/diff.patch contains non-applicable binary diff marker",
+        )
+        dhash = hashlib.sha256(diff_bytes).hexdigest()
+        self.assertNotIn(
+            dhash,
+            diff_hashes,
+            f"{cid}/diff.patch duplicates {diff_hashes.get(dhash)}",
+        )
+        diff_hashes[dhash] = cid
+
+        commit_check = subprocess.run(
+            ["git", "-C", repo_root, "cat-file", "-e", f"{case['base_sha']}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(
+            commit_check.returncode,
+            0,
+            f"{cid}: base_sha {case['base_sha']} does not exist in git: {commit_check.stderr}",
+        )
+
+        # Verify diff.patch applies cleanly to base_sha using an isolated temporary index.
+        env = os.environ.copy()
+        env["GIT_INDEX_FILE"] = os.path.join(tmp_root, f"{cid}.index")
+        read_tree = subprocess.run(
+            ["git", "-C", repo_root, "read-tree", case["base_sha"]],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(
+            read_tree.returncode,
+            0,
+            f"{cid}: git read-tree {case['base_sha']} failed: {read_tree.stderr}",
+        )
+        apply_check = subprocess.run(
+            ["git", "-C", repo_root, "apply", "--cached", "--check", "--whitespace=nowarn", diff_path],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(
+            apply_check.returncode,
+            0,
+            f"{cid}: diff.patch does not apply cleanly to {case['base_sha']}: {apply_check.stderr}",
+        )
+
+        expected = case["expected"]
+        if kind == "verify":
+            candidates = _read_json(os.path.join(cdir, "candidates.json"))
+            plan = _read_json(os.path.join(cdir, "plan.json"))
+            flaws = _read_json(os.path.join(cdir, "flaw-candidates.json"))
+            dismissals = _read_json(os.path.join(cdir, "dismissal-candidates.json"))
+            self.assertIsInstance(candidates, list, f"{cid}: candidates.json must be a list")
+            self.assertIsInstance(plan, dict, f"{cid}: plan.json must be an object")
+            self.assertIsInstance(flaws, list, f"{cid}: flaw-candidates.json must be a list")
+            self.assertIsInstance(dismissals, list, f"{cid}: dismissal-candidates.json must be a list")
+
+            cand_ids = {item["cid"] for item in candidates}
+            self.assertEqual(set(expected.keys()), cand_ids, f"{cid}: expected cids != candidates.json")
+
+            planned_single = {item["cid"] for item in plan.get("single", [])}
+            planned_batch = set(plan.get("batch", []))
+            self.assertEqual(
+                planned_single | planned_batch,
+                cand_ids,
+                f"{cid}: plan.json single+batch cids != candidates.json",
+            )
+            self.assertEqual(
+                set(plan.get("flaws", [])),
+                {item["fid"] for item in flaws},
+                f"{cid}: plan.json flaws != flaw-candidates.json",
+            )
+            self.assertEqual(
+                set(plan.get("dismissed", [])),
+                {item["did"] for item in dismissals},
+                f"{cid}: plan.json dismissed != dismissal-candidates.json",
+            )
+
+            for cand_id, exp in expected.items():
+                self.assertIsInstance(exp, dict, f"{cid}/{cand_id}: expected entry must be a dict")
+                verdict = exp.get("verdict")
+                self.assertIn(verdict, ("CONFIRMED", "PLAUSIBLE", "REJECTED"), f"{cid}/{cand_id}")
+                self.assertEqual(
+                    exp.get("group"),
+                    grader.verdict_group(verdict),
+                    f"{cid}/{cand_id}: group disagrees with verdict {verdict}",
+                )
+                if verdict != "REJECTED":
+                    self.assertIn(exp.get("severity"), ("blocker", "fix-first", "nit"), f"{cid}/{cand_id}")
+                    self.assertIn(exp.get("origin"), ("new", "pre-existing"), f"{cid}/{cand_id}")
+        else:
+            verdict = expected.get("verdict")
+            self.assertIn(verdict, ("ship", "fix-first", "rework"), cid)
+            self.assertIn(expected.get("door"), ("one-way", "two-way"), cid)
+            max_blocking = expected.get("max_blocking_findings")
+            self.assertIsInstance(max_blocking, int, f"{cid}: max_blocking_findings must be int")
+            self.assertNotIsInstance(max_blocking, bool, f"{cid}: max_blocking_findings must not be bool")
+            self.assertGreaterEqual(max_blocking, 0, f"{cid}: max_blocking_findings must be >= 0")
+
+            bugs = expected.get("expected_bugs")
+            self.assertIsInstance(bugs, list, f"{cid}: expected_bugs must be a list")
+            if verdict == "ship":
+                self.assertEqual(max_blocking, 0, f"{cid}: ship case must have max_blocking_findings == 0")
+                self.assertEqual(bugs, [], f"{cid}: ship case must have empty expected_bugs")
+            else:
+                self.assertGreater(len(bugs), 0, f"{cid}: non-ship case must list expected_bugs")
+                for bug in bugs:
+                    self.assertIsInstance(bug, dict, f"{cid}: expected_bug must be a dict")
+                    for field in ("id", "summary", "mechanism"):
+                        val = bug.get(field)
+                        self.assertIsInstance(val, str, f"{cid}: bug.{field} must be str")
+                        self.assertTrue(val.strip(), f"{cid}: bug.{field} must be non-empty")
+                    self.assertIn(bug.get("dimension"), runner.ALL_DIMENSIONS, f"{cid}: invalid bug dimension")
+                    self.assertIn(bug.get("severity"), ("blocker", "fix-first", "nit"), f"{cid}: invalid bug severity")
+                    files = bug.get("files")
+                    self.assertIsInstance(files, list, f"{cid}: bug.files must be a list")
+                    self.assertGreater(len(files), 0, f"{cid}: bug.files must be non-empty")
+                    for fpath in files:
+                        self.assertIsInstance(fpath, str, f"{cid}: bug.files entries must be str")
+                        self.assertTrue(fpath.strip(), f"{cid}: bug.files entries must be non-empty")
+
+    def test_committed_cases_are_disjoint_complete_and_resolvable(self) -> None:
+        cases_dir = os.path.join(EVALS_DIR, "cases")
+        self.assertTrue(os.path.isdir(cases_dir), f"missing curated cases dir: {cases_dir}")
+        cases = runner.load_cases(cases_dir)
+        self.assertGreaterEqual(len(cases), 15)
+
+        repo_root = runner.default_repo_root()
+        diff_hashes: dict[str, str] = {}
+        kinds = {"review": 0, "verify": 0}
+
+        with tempfile.TemporaryDirectory(prefix="eval-cases-check-") as tmp_root:
+            for case in cases:
+                kinds[case["kind"]] = kinds.get(case["kind"], 0) + 1
+                self._validate_case(case, repo_root, diff_hashes, tmp_root)
+
+        self.assertGreaterEqual(kinds["review"], 10)
+        self.assertGreaterEqual(kinds["verify"], 5)
+
+    def test_committed_case_validator_rejects_broken_patch_plan_and_expected_fields(self) -> None:
+        repo_root = runner.default_repo_root()
+        src_verify = os.path.join(EVALS_DIR, "cases", "verify-clocks-duplicate")
+        src_review = os.path.join(EVALS_DIR, "cases", "review-bug-logging-span")
+
+        with tempfile.TemporaryDirectory(prefix="eval-cases-mutate-") as tmp_root:
+            # 1. Corrupt hunk in diff.patch fails git apply --cached --check.
+            bad_patch_dir = os.path.join(tmp_root, "bad-patch")
+            shutil.copytree(src_review, bad_patch_dir)
+            with open(os.path.join(bad_patch_dir, "diff.patch"), "w", encoding="utf-8") as fp:
+                fp.write("--- a/crates/ace-core/src/db.rs\n+++ b/crates/ace-core/src/db.rs\n@@ -1,1 +1,1 @@\n-nonexistent line\n+replacement\n")
+            bad_patch_case = runner.load_cases(tmp_root, case_ids=["review-bug-logging-span"])[0]
+            with self.assertRaises(AssertionError):
+                self._validate_case(bad_patch_case, repo_root, {}, tmp_root)
+            shutil.rmtree(bad_patch_dir)
+
+            # 2. Missing cid in plan.json fails verify contract.
+            bad_plan_dir = os.path.join(tmp_root, "bad-plan")
+            shutil.copytree(src_verify, bad_plan_dir)
+            plan = _read_json(os.path.join(bad_plan_dir, "plan.json"))
+            plan["batch"] = [cid for cid in plan["batch"] if cid != "C3"]
+            with open(os.path.join(bad_plan_dir, "plan.json"), "w", encoding="utf-8") as fp:
+                json.dump(plan, fp)
+            bad_plan_case = runner.load_cases(tmp_root, case_ids=["verify-clocks-duplicate"])[0]
+            with self.assertRaises(AssertionError):
+                self._validate_case(bad_plan_case, repo_root, {}, tmp_root)
+            shutil.rmtree(bad_plan_dir)
+
+            # 3. Contradictory group ("keep" on REJECTED) fails verify contract.
+            bad_group_dir = os.path.join(tmp_root, "bad-group")
+            shutil.copytree(src_verify, bad_group_dir)
+            meta = _read_json(os.path.join(bad_group_dir, "case.json"))
+            meta["expected"]["C3"]["group"] = "keep"
+            with open(os.path.join(bad_group_dir, "case.json"), "w", encoding="utf-8") as fp:
+                json.dump(meta, fp)
+            bad_group_case = runner.load_cases(tmp_root, case_ids=["verify-clocks-duplicate"])[0]
+            with self.assertRaises(AssertionError):
+                self._validate_case(bad_group_case, repo_root, {}, tmp_root)
+            shutil.rmtree(bad_group_dir)
+
+            # 4. Empty expected_bugs on fix-first review fails review contract.
+            bad_review_dir = os.path.join(tmp_root, "bad-review")
+            shutil.copytree(src_review, bad_review_dir)
+            meta = _read_json(os.path.join(bad_review_dir, "case.json"))
+            meta["expected"]["expected_bugs"] = []
+            with open(os.path.join(bad_review_dir, "case.json"), "w", encoding="utf-8") as fp:
+                json.dump(meta, fp)
+            bad_review_case = runner.load_cases(tmp_root, case_ids=["review-bug-logging-span"])[0]
+            with self.assertRaises(AssertionError):
+                self._validate_case(bad_review_case, repo_root, {}, tmp_root)
+            shutil.rmtree(bad_review_dir)
+
+            # 5. Malformed companion JSON fails companion JSON check.
+            bad_json_dir = os.path.join(tmp_root, "bad-json")
+            shutil.copytree(src_review, bad_json_dir)
+            with open(os.path.join(bad_json_dir, "leads.json"), "w", encoding="utf-8") as fp:
+                fp.write("{not valid json")
+            bad_json_case = runner.load_cases(tmp_root, case_ids=["review-bug-logging-span"])[0]
+            with self.assertRaises(json.JSONDecodeError):
+                self._validate_case(bad_json_case, repo_root, {}, tmp_root)
 
 
 if __name__ == "__main__":

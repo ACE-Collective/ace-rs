@@ -1,0 +1,406 @@
+diff --git a/crates/ace-mod-encrypted/src/lib.rs b/crates/ace-mod-encrypted/src/lib.rs
+index 13f7667f..ef7bebd4 100644
+--- a/crates/ace-mod-encrypted/src/lib.rs
++++ b/crates/ace-mod-encrypted/src/lib.rs
+@@ -119,7 +119,7 @@ pub(crate) enum Carried {
+     NoBody,
+     /// The text of its body parts, and the candidates in it in ace3's order.
+     Body { text: String, words: Vec<String> },
+-    /// html2text raised on an HTML part.
++    /// html2text raised on an HTML part, with this text, which may be empty.
+     Raised(String),
+ }
+ 
+@@ -133,7 +133,17 @@ pub(crate) fn carried<S: Wordlist>(ctx: &TaskContext<S>) -> Result<Carried, Modu
+             match ace_mod_msoffice::words_from_parts(parts, ctx.settings().limits())? {
+                 Ok(Some((text, words))) => Carried::Body { text, words },
+                 Ok(None) => Carried::NoBody,
+-                Err(error) => Carried::Raised(error.message),
++                Err(error) => {
++                    // ace3's `except Exception` logs it; an AssertionError has no text, so the
++                    // kind is a field of its own
++                    tracing::warn!(
++                        error_kind = error.kind.as_str(),
++                        error_message = error.message.as_str(),
++                        "building the wordlist raised: {}",
++                        error.str_or_name()
++                    );
++                    Carried::Raised(error.message)
++                }
+             }
+         }
+     })
+@@ -231,18 +241,47 @@ pub(crate) mod testing {
+     /// A harness whose file came in an email with `body` as its one text part. The directory holds
+     /// the part, and goes when it drops.
+     pub(crate) fn emailed<M: Parser>(body: &str) -> (Harness<M>, tempfile::TempDir) {
++        emailed_parts(&[(body, false)])
++    }
++
++    /// A harness whose file came in an email with these body parts, each its text and whether it
++    /// is HTML.
++    pub(crate) fn emailed_parts<M: Parser>(
++        parts: &[(&str, bool)],
++    ) -> (Harness<M>, tempfile::TempDir) {
+         let dir = tempfile::tempdir().expect("a directory");
+-        let path = dir.path().join("email_body.0");
+-        std::fs::write(&path, body).expect("written");
++        let parts = parts
++            .iter()
++            .enumerate()
++            .map(|(index, (body, html))| {
++                let path = dir.path().join(format!("email_body.{index}"));
++                std::fs::write(&path, body).expect("written");
++                EmailBodyPart { path, html: *html }
++            })
++            .collect();
+         let harness = Harness::<M>::new()
+             .expect("a harness")
+-            .carrying_email(CarryingEmail::Parts(vec![EmailBodyPart {
+-                path,
+-                html: false,
+-            }]));
++            .carrying_email(CarryingEmail::Parts(parts));
+         (harness, dir)
+     }
+ 
++    /// Checks that `logs` has one WARN that the wordlist raised, naming an `AssertionError`, which
++    /// has no text, by its kind.
++    pub(crate) fn assert_wordlist_assertion_logged(logs: &str) {
++        let records: Vec<&str> = logs
++            .lines()
++            .filter(|line| line.contains("building the wordlist raised"))
++            .collect();
++        assert_eq!(records.len(), 1, "{logs}");
++        assert!(records[0].contains(" WARN "), "{logs}");
++        assert!(
++            records[0].contains("error_kind=\"AssertionError\""),
++            "{}",
++            records[0]
++        );
++        assert!(records[0].contains("error_message=\"\""), "{}", records[0]);
++    }
++
+     /// The lines of `logs` that say the candidates stopped at the deadline.
+     pub(crate) fn deadline_records(logs: &str) -> Vec<&str> {
+         logs.lines()
+diff --git a/crates/ace-mod-encrypted/src/pdf.rs b/crates/ace-mod-encrypted/src/pdf.rs
+index 3a2158f9..c9be09e4 100644
+--- a/crates/ace-mod-encrypted/src/pdf.rs
++++ b/crates/ace-mod-encrypted/src/pdf.rs
+@@ -298,7 +298,8 @@ impl Parser for PdfEncryptionAnalyzer {
+             Carried::Absent => {}
+             Carried::NoBody => details.email = true,
+             Carried::Raised(message) => {
+-                // pdf.py's except Exception: the error, and the engine logs the exception
++                // pdf.py's except Exception: the error, and the engine logs the exception, as
++                // `carried` does
+                 failure = Some(format!("decryption failed: {message}"));
+             }
+             Carried::Body { text, words } => {
+@@ -416,4 +417,23 @@ mod tests {
+             ],
+         );
+     }
++
++    /// html2text raises an AssertionError, which has no text, on `<ol start>`: the record names its
++    /// kind, and the result keeps ace3's words.
++    #[test]
++    fn a_wordlist_that_raises_an_assertion_logs_its_kind() {
++        let (harness, _dir) = crate::testing::emailed_parts::<PdfEncryptionAnalyzer>(&[
++            ("plain", false),
++            ("<ol start>", true),
++        ]);
++        let file = harness
++            .file("invoice.pdf", fixture("rc4_40.pdf"), &[])
++            .expect("a file");
++        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(file));
++        let Outcome::Done(result) = outcome.expect("runs") else {
++            panic!("not done");
++        };
++        assert_eq!(result.error.as_deref(), Some("decryption failed: "));
++        crate::testing::assert_wordlist_assertion_logged(&logs);
++    }
+ }
+diff --git a/crates/ace-mod-encrypted/src/rar.rs b/crates/ace-mod-encrypted/src/rar.rs
+index dfb8e96f..de99bb82 100644
+--- a/crates/ace-mod-encrypted/src/rar.rs
++++ b/crates/ace-mod-encrypted/src/rar.rs
+@@ -775,7 +775,6 @@ impl Parser for RarEncryptionAnalyzer {
+             Carried::Absent => {}
+             Carried::NoBody => details.email = true,
+             Carried::Raised(message) => {
+-                tracing::warn!("building the wordlist raised: {message}");
+                 // rar.py's except Exception around the wordlist (its 41d44392), before it assigns
+                 // anything the wordlist gave
+                 let error = format!("unable to build the password wordlist: {message}");
+@@ -1533,4 +1532,26 @@ mod tests {
+             ],
+         );
+     }
++
++    /// html2text raises an AssertionError, which has no text, on `<ol start>`: the record names its
++    /// kind, and the result keeps ace3's words.
++    #[test]
++    fn a_wordlist_that_raises_an_assertion_logs_its_kind() {
++        let (harness, _dir) = crate::testing::emailed_parts::<RarEncryptionAnalyzer>(&[
++            ("plain", false),
++            ("<ol start>", true),
++        ]);
++        let file = harness
++            .file("invoice.rar", fixture("rar4.rar"), &[])
++            .expect("a file");
++        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(file));
++        let Outcome::Done(result) = outcome.expect("runs") else {
++            panic!("not done");
++        };
++        assert_eq!(
++            result.error.as_deref(),
++            Some("unable to build the password wordlist: ")
++        );
++        crate::testing::assert_wordlist_assertion_logged(&logs);
++    }
+ }
+diff --git a/crates/ace-mod-encrypted/src/zip.rs b/crates/ace-mod-encrypted/src/zip.rs
+index 22f260fd..eae93293 100644
+--- a/crates/ace-mod-encrypted/src/zip.rs
++++ b/crates/ace-mod-encrypted/src/zip.rs
+@@ -335,7 +335,6 @@ impl Parser for ZipEncryptionAnalyzer {
+             Carried::Absent => {}
+             Carried::NoBody => details.email = true,
+             Carried::Raised(message) => {
+-                tracing::warn!("building the wordlist raised: {message}");
+                 // zip.py's except Exception around the wordlist (its 41d44392), before it assigns
+                 // anything the wordlist gave
+                 let error = format!("unable to build the password wordlist: {message}");
+@@ -565,4 +564,31 @@ mod tests {
+         assert!(!logs.contains(" WARN "), "{logs}");
+         assert!(crate::testing::deadline_records(&logs).is_empty(), "{logs}");
+     }
++
++    /// html2text raises an AssertionError, which has no text, on `<ol start>`: the record names its
++    /// kind, and the result keeps ace3's words.
++    #[test]
++    fn a_wordlist_that_raises_an_assertion_logs_its_kind() {
++        let (harness, _dir) = crate::testing::emailed_parts::<ZipEncryptionAnalyzer>(&[
++            ("plain", false),
++            ("<ol start>", true),
++        ]);
++        let file = harness
++            .file(
++                "invoice.zip",
++                Path::new(env!("CARGO_MANIFEST_DIR"))
++                    .join("../../tools/ace3/dumps/fixtures/encrypted/zip/zipcrypto.zip"),
++                &[],
++            )
++            .expect("a file");
++        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(file));
++        let Outcome::Done(result) = outcome.expect("runs") else {
++            panic!("not done");
++        };
++        assert_eq!(
++            result.error.as_deref(),
++            Some("unable to build the password wordlist: ")
++        );
++        crate::testing::assert_wordlist_assertion_logged(&logs);
++    }
+ }
+diff --git a/crates/ace-mod-msoffice/src/lib.rs b/crates/ace-mod-msoffice/src/lib.rs
+index 527c99ae..cb1d65b7 100644
+--- a/crates/ace-mod-msoffice/src/lib.rs
++++ b/crates/ace-mod-msoffice/src/lib.rs
+@@ -16,6 +16,7 @@
+ pub mod html2text;
+ pub mod htmlparser;
+ pub use ace_mod_oletools::msoffcrypto::{method, office};
++pub use ace_mod_oletools::py::PyErr;
+ 
+ use std::collections::HashSet;
+ use std::fs;
+@@ -199,7 +200,7 @@ pub type BodyWords = (String, Vec<String>);
+ pub fn words_from_parts(
+     parts: &[EmailBodyPart],
+     limits: WordlistLimits,
+-) -> Result<Result<Option<BodyWords>, ace_mod_oletools::py::PyErr>, std::io::Error> {
++) -> Result<Result<Option<BodyWords>, PyErr>, std::io::Error> {
+     let mut texts: Vec<String> = Vec::new();
+     for part in parts {
+         let mut content = read_text(&fs::read(&part.path)?);
+@@ -293,7 +294,12 @@ pub fn crack<'a>(
+                 return Cracked::DeadlineReached { hashes: 1, tried };
+             }
+             Err(error) => {
+-                tracing::info!("msoffcrypto's reading stopped: {}", error.message);
++                tracing::info!(
++                    error_kind = error.kind.as_str(),
++                    error_message = error.message.as_str(),
++                    "msoffcrypto's reading stopped: {}",
++                    error.str_or_name()
++                );
+                 return Cracked::Exhausted;
+             }
+         }
+@@ -337,11 +343,8 @@ fn summarize(details: &MsofficeEncryptionAnalysis, error: Option<&str>) -> Strin
+ 
+ /// What ace3's `except Exception` records of an encrypted document whose cracking or decryption
+ /// raised (since its `41d44392`): `decryption failed: {str(e) or type(e).__name__}`.
+-fn decryption_failed(kind: &str, message: &str) -> String {
+-    format!(
+-        "decryption failed: {}",
+-        if message.is_empty() { kind } else { message }
+-    )
++fn decryption_failed(error: &PyErr) -> String {
++    format!("decryption failed: {}", error.str_or_name())
+ }
+ 
+ impl MsofficeEncryption {
+@@ -382,8 +385,13 @@ impl MsofficeEncryption {
+                         }
+                     }
+                     Err(error) => {
+-                        tracing::warn!("reading the email's body raised: {}", error.message);
+-                        *failure = Some(decryption_failed(&error.kind, &error.message));
++                        tracing::warn!(
++                            error_kind = error.kind.as_str(),
++                            error_message = error.message.as_str(),
++                            "reading the email's body raised: {}",
++                            error.str_or_name()
++                        );
++                        *failure = Some(decryption_failed(&error));
+                         return Ok(None);
+                     }
+                 }
+@@ -408,8 +416,13 @@ impl MsofficeEncryption {
+             Ok(plain) => plain,
+             Err(error) => {
+                 // a file that broke the port, or one too large for it. It keeps its password
+-                tracing::warn!("decryption raised {}: {}", error.kind, error.message);
+-                *failure = Some(decryption_failed(&error.kind, &error.message));
++                tracing::warn!(
++                    error_kind = error.kind.as_str(),
++                    error_message = error.message.as_str(),
++                    "decryption raised: {}",
++                    error.str_or_name()
++                );
++                *failure = Some(decryption_failed(&error));
+                 return Ok(None);
+             }
+         };
+@@ -658,6 +671,76 @@ mod tests {
+         assert!(result.details.word_list.is_empty());
+     }
+ 
++    /// msoffcrypto's AssertionError has no text, so the record of a reading that stopped names the
++    /// exception's kind in a field of its own, and its text in another. The PowerPoint's
++    /// CryptSession10Container is given another record type, which msoffcrypto asserts on when it
++    /// loads a key, after it has said the file is encrypted.
++    #[test]
++    fn a_reading_stopped_by_an_assertion_logs_its_kind() {
++        let dir = tempfile::tempdir().expect("a directory");
++        let mut data =
++            fs::read(ace_testkit::samples_dir().join("ace-rs/office/encrypted_cryptoapi.ppt"))
++                .expect("a sample");
++        // the record's header: version 0xF, instance 0, type 0x2F14
++        let header = [0x0f, 0x00, 0x14, 0x2f];
++        let at = data
++            .windows(header.len())
++            .position(|w| w == header)
++            .expect("the CryptSession10Container");
++        data[at + 2] = 0x15;
++        let path = dir.path().join("bad_session.ppt");
++        fs::write(&path, &data).expect("written");
++        let harness = harness();
++        let input = harness
++            .file("bad_session.ppt", &path, &[])
++            .expect("an input");
++        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(input));
++        let result = done(outcome.expect("runs"));
++        assert_eq!(result.details.password, None);
++        let records: Vec<&str> = logs
++            .lines()
++            .filter(|line| line.contains("msoffcrypto's reading stopped"))
++            .collect();
++        assert_eq!(records.len(), 1, "{logs}");
++        assert!(records[0].contains(" INFO "), "{logs}");
++        assert!(
++            records[0].contains("error_kind=\"AssertionError\""),
++            "{}",
++            records[0]
++        );
++        assert!(records[0].contains("error_message=\"\""), "{}", records[0]);
++    }
++
++    /// html2text's AssertionError on `<ol start>` has no text: the record names its kind, and the
++    /// result says decryption failed with it, as ace3's `str(e) or type(e).__name__` does.
++    #[test]
++    fn a_body_that_raises_an_assertion_logs_its_kind() {
++        let dir = tempfile::tempdir().expect("a directory");
++        let harness = harness().carrying_email(email_with(
++            dir.path(),
++            &[(b"plain text", false), (b"<ol start>", true)],
++        ));
++        let input = harness.sample(NO_EMAIL).expect("a sample");
++        let (outcome, logs) = ace_testkit::capture_logs(|| harness.run_parser(input));
++        let result = done(outcome.expect("runs"));
++        assert_eq!(
++            result.error.as_deref(),
++            Some("decryption failed: AssertionError")
++        );
++        let records: Vec<&str> = logs
++            .lines()
++            .filter(|line| line.contains("reading the email's body raised"))
++            .collect();
++        assert_eq!(records.len(), 1, "{logs}");
++        assert!(records[0].contains(" WARN "), "{logs}");
++        assert!(
++            records[0].contains("error_kind=\"AssertionError\""),
++            "{}",
++            records[0]
++        );
++        assert!(records[0].contains("error_message=\"\""), "{}", records[0]);
++    }
++
+     #[test]
+     fn a_default_password_needs_no_email() {
+         let result = done(run(harness(), "ace-rs/office/encrypted_velvet.docx"));
+diff --git a/crates/ace-mod-oletools/src/lib.rs b/crates/ace-mod-oletools/src/lib.rs
+index 1c9c0fe4..a0fc7271 100644
+--- a/crates/ace-mod-oletools/src/lib.rs
++++ b/crates/ace-mod-oletools/src/lib.rs
+@@ -334,14 +334,7 @@ impl Parser for Olevba {
+                 // encrypted zip, and that's a failure only when the file's name says it is one.
+                 // What it found before it failed is kept. `str(e) or type(e).__name__`
+                 if is_office_extension(path) || error.kind != "FileOpenError" {
+-                    failure = Some(format!(
+-                        "olevba failed: {}",
+-                        if error.message.is_empty() {
+-                            &error.kind
+-                        } else {
+-                            &error.message
+-                        }
+-                    ));
++                    failure = Some(format!("olevba failed: {}", error.str_or_name()));
+                 }
+                 if is_office_extension(path) {
+                     tags_and_directive = Some("olevba_failed");
+diff --git a/crates/ace-mod-oletools/src/py.rs b/crates/ace-mod-oletools/src/py.rs
+index 518a137e..d4e80b1c 100644
+--- a/crates/ace-mod-oletools/src/py.rs
++++ b/crates/ace-mod-oletools/src/py.rs
+@@ -35,6 +35,16 @@ impl PyErr {
+         )
+     }
+ 
++    /// Python's `str(e) or type(e).__name__`: the exception's text, or its class's name when it has
++    /// none, as an `AssertionError` raised by a bare `assert` hasn't.
++    pub fn str_or_name(&self) -> &str {
++        if self.message.is_empty() {
++            &self.kind
++        } else {
++            &self.message
++        }
++    }
++
+     pub fn is_value_error(&self) -> bool {
+         matches!(
+             self.kind.as_str(),

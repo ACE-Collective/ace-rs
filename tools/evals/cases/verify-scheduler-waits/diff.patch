@@ -1,0 +1,412 @@
+diff --git a/crates/ace-app/src/export/tests.rs b/crates/ace-app/src/export/tests.rs
+index 8516c3ca..7e67e18f 100644
+--- a/crates/ace-app/src/export/tests.rs
++++ b/crates/ace-app/src/export/tests.rs
+@@ -25,7 +25,9 @@ fn service(test_db: &TestDb) -> Service {
+ fn settings() -> RunSettings {
+     RunSettings {
+         interval: Duration::from_millis(10),
+-        publish_timeout: Duration::from_secs(5),
++        // hang guard: a publish to `Memory` answers at once unless a test makes it take longer;
++        // 5 s failed a publish the database was slow to finish (issue #49)
++        publish_timeout: Duration::from_secs(60),
+     }
+ }
+ 
+diff --git a/crates/ace-app/src/hunter/net.rs b/crates/ace-app/src/hunter/net.rs
+index 0692318a..be16c01f 100644
+--- a/crates/ace-app/src/hunter/net.rs
++++ b/crates/ace-app/src/hunter/net.rs
+@@ -567,6 +567,9 @@ mod tests {
+     /// off; an untrusted certificate is an error, never read.
+     #[test]
+     fn a_certificate_is_read_only_with_a_trusted_chain() {
++        // hang guard: each answer below comes from a server in this process or a refused connect;
++        // a short timeout turned a slow one into TimeoutError, not the answer asserted (issue #49)
++        let timeout = Duration::from_secs(60);
+         let ca_key = rcgen::KeyPair::generate().expect("a key");
+         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+@@ -597,7 +600,7 @@ mod tests {
+         let trusting = RealTls::with_roots(roots);
+         // reached as localhost, a name the certificate doesn't have
+         let cert = trusting
+-            .peer_certificate("localhost", port, Duration::from_secs(5))
++            .peer_certificate("localhost", port, timeout)
+             .expect("the certificate");
+         assert_eq!(cert.dns_names, ["other.test", "www.other.test"]);
+         assert_eq!(
+@@ -621,7 +624,7 @@ mod tests {
+             .expect("a root");
+         let untrusting = RealTls::with_roots(other_roots);
+         assert_eq!(
+-            untrusting.peer_certificate("localhost", port, Duration::from_secs(5)),
++            untrusting.peer_certificate("localhost", port, timeout),
+             Err("SSLCertVerificationError".to_owned())
+         );
+         // no roots: each handshake fails, and the hunter doesn't
+@@ -629,7 +632,7 @@ mod tests {
+             RealTls::with_roots(rustls::RootCertStore::empty()).peer_certificate(
+                 "localhost",
+                 port,
+-                Duration::from_secs(5)
++                timeout
+             ),
+             Err("SSLError".to_owned())
+         );
+@@ -638,7 +641,7 @@ mod tests {
+         let closed_port = closed.local_addr().expect("an address").port();
+         drop(closed);
+         assert_eq!(
+-            trusting.peer_certificate("localhost", closed_port, Duration::from_secs(5)),
++            trusting.peer_certificate("localhost", closed_port, timeout),
+             Err("ConnectionRefusedError".to_owned())
+         );
+     }
+diff --git a/crates/ace-app/src/scheduler/tests.rs b/crates/ace-app/src/scheduler/tests.rs
+index b73871c4..e5fcb3a3 100644
+--- a/crates/ace-app/src/scheduler/tests.rs
++++ b/crates/ace-app/src/scheduler/tests.rs
+@@ -78,7 +78,9 @@ impl Fixture {
+         Scheduler {
+             node: node.to_owned(),
+             poll: Duration::from_millis(50),
+-            stop_wait: Duration::from_secs(2),
++            // hang guard: a stop waits this long for its runs to record their ends; 2 s dropped a
++            // run's "stopped" when the database was slow to take it (issue #49)
++            stop_wait: Duration::from_secs(60),
+             ..Scheduler::new(
+                 self.db().clone(),
+                 self.service.clone(),
+@@ -1939,10 +1941,10 @@ async fn shutdown_stops_a_running_task_within_its_bound() {
+     let stopping = tokio::time::Instant::now();
+     stop.cancel();
+     running.await.expect("stops");
+-    // hang guard: the run never ends by itself, and its timeout is an hour; 3 s catches a stop that
+-    // waits for it
++    // hang guard: the run never ends by itself, and its timeout is an hour; a stop that didn't end
++    // it would wait out the fixture's 60 s stop_wait, so half that tells them apart
+     assert!(
+-        stopping.elapsed() < Duration::from_secs(3),
++        stopping.elapsed() < Duration::from_secs(30),
+         "{:?}",
+         stopping.elapsed()
+     );
+diff --git a/crates/ace-core/tests/completion.rs b/crates/ace-core/tests/completion.rs
+index 3d76dc59..aafc4e44 100644
+--- a/crates/ace-core/tests/completion.rs
++++ b/crates/ace-core/tests/completion.rs
+@@ -67,12 +67,21 @@ async fn drain(worker: Arc<Worker>, orchestrator: Arc<Orchestrator>) {
+     }
+ }
+ 
+-/// Every completion notification about `root` until none comes for `quiet`.
+-async fn notifications(completions: &mut Completions, root: Uuid, quiet: Duration) -> Vec<i32> {
++/// Every completion notification about `root`: the first, waited for up to `first`, then each that
++/// comes before none has for `quiet`. The first is waited for apart from the quiet, which a commit
++/// the database was slow to send could outlast (issue #49).
++async fn notifications(
++    completions: &mut Completions,
++    root: Uuid,
++    first: Duration,
++    quiet: Duration,
++) -> Vec<i32> {
+     let mut passes = Vec::new();
+-    while let Some(Completion { root: r, pass }) = completions.next(quiet).await {
++    let mut wait = first;
++    while let Some(Completion { root: r, pass }) = completions.next(wait).await {
+         if r == root {
+             passes.push(pass);
++            wait = quiet;
+         }
+     }
+     passes
+@@ -114,7 +123,15 @@ async fn each_analysis_pass_ends_with_exactly_one_completion() {
+             }
+         }
+         slots.join_all().await;
+-        let seen = notifications(&mut completions, root, Duration::from_millis(500)).await;
++        // hang guard: the pass's last end sends its notification as it commits; a minute only keeps
++        // one that never comes from hanging the run. Half a second after it catches a second one.
++        let seen = notifications(
++            &mut completions,
++            root,
++            Duration::from_secs(60),
++            Duration::from_millis(500),
++        )
++        .await;
+         assert_eq!(seen, [pass], "pass {pass}'s notifications");
+         let recorded: Vec<i32> = queue::completions(db, root)
+             .await
+diff --git a/crates/ace-gui/tests/gui.rs b/crates/ace-gui/tests/gui.rs
+index 818e16ad..b7ae16c0 100644
+--- a/crates/ace-gui/tests/gui.rs
++++ b/crates/ace-gui/tests/gui.rs
+@@ -2882,7 +2882,9 @@ async fn a_stream_ends_with_its_session_and_checks_its_reader() {
+     let live = format!("/alerts/{root}/live?v={version}");
+ 
+     let mut stream = stack.open_stream(&live, &session).await;
+-    let (beats, ended) = read_stream(&mut stream, std::time::Duration::from_secs(5), |text| {
++    // hang guard: two heartbeats come within half a second; a minute only keeps a stream that
++    // sends none from hanging the run (5 s was short of a stall, issue #49)
++    let (beats, ended) = read_stream(&mut stream, std::time::Duration::from_secs(60), |text| {
+         text.matches(": heartbeat\n").count() >= 2
+     })
+     .await;
+@@ -2894,7 +2896,8 @@ async fn a_stream_ends_with_its_session_and_checks_its_reader() {
+         .await
+         .expect("answered");
+     assert_eq!(logout.status(), StatusCode::SEE_OTHER);
+-    let (_, ended) = read_stream(&mut stream, std::time::Duration::from_secs(5), |_| false).await;
++    // hang guard: the next heartbeat, 200 ms away, finds the session gone and ends the stream
++    let (_, ended) = read_stream(&mut stream, std::time::Duration::from_secs(60), |_| false).await;
+     assert!(ended, "the stream ended with the session");
+     stack.wait_until_closed().await;
+ 
+@@ -23303,13 +23306,17 @@ mod work_panel {
+             done.contains("<td>file_type</td><td class=\"nowrap\">0.5s</td><td>1</td>"),
+             "{done}"
+         );
+-        // done, so the heartbeats read it no more and send only themselves
+-        let (quiet, _) = read_stream(&mut stream, std::time::Duration::from_millis(800), |_| {
+-            false
++        // done, so the heartbeats read it no more and send only themselves: three of them, which
++        // span two whole heartbeats after the done panel. Counted, not timed, so a slow stack
++        // makes this wait longer rather than read too few (issue #49)
++        // hang guard: three heartbeats come within a second; a minute only keeps a stream that sends
++        // none from hanging the run
++        let (quiet, _) = read_stream(&mut stream, std::time::Duration::from_secs(60), |text| {
++            text.matches(": heartbeat\n").count() >= 3
+         })
+         .await;
+         assert!(!quiet.contains("datastar-patch-elements"), "{quiet}");
+-        assert!(quiet.contains(": heartbeat"), "{quiet}");
++        assert!(quiet.matches(": heartbeat\n").count() >= 3, "{quiet}");
+     }
+ }
+ 
+diff --git a/crates/ace-pool/tests/common/mod.rs b/crates/ace-pool/tests/common/mod.rs
+index cbecf921..fb22ab25 100644
+--- a/crates/ace-pool/tests/common/mod.rs
++++ b/crates/ace-pool/tests/common/mod.rs
+@@ -24,6 +24,14 @@ pub const TOKEN: &str = "ace-rs-test-pool-token";
+ /// The admin token, for replays.
+ pub const ADMIN_TOKEN: &str = "ace-rs-test-admin-token";
+ 
++/// How long a test's lease request waits for a task or a scan it expects: the most a core waits,
++/// `ApiConfig::max_wait`'s 20 s. The core claims before it waits, so a task already queued comes back
++/// at once, and the wait counts only while another transaction holds the task's row, which the
++/// claim skips. A few seconds' wait came back empty when the database stalled that long (issue #49).
++// hang guard: a claimable task comes back in one claim; this only keeps a request for a task that
++// never comes from hanging the test
++pub const LEASE_WAIT: Duration = Duration::from_secs(20);
++
+ /// A core serving the lease API on a test database. Pools reach it through a proxy on `port`, so a test
+ /// can stop the API, which cuts every connection, and start a new one on the same port, as when
+ /// `ace serve` restarts.
+diff --git a/crates/ace-pool/tests/lease_api.rs b/crates/ace-pool/tests/lease_api.rs
+index 78a6af90..fe978ac5 100644
+--- a/crates/ace-pool/tests/lease_api.rs
++++ b/crates/ace-pool/tests/lease_api.rs
+@@ -3459,10 +3459,7 @@ async fn run_js_task(core: &Core, worker: &str) -> ace_sdk::wire::TaskEnd {
+     let client =
+         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, worker).expect("a client");
+     let task = client
+-        .lease(
+-            &["javascript_deobfuscation".to_owned()],
+-            Duration::from_secs(5),
+-        )
++        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("a task");
+@@ -3541,7 +3538,7 @@ async fn a_scan_runs_between_a_tasks_two_runs() {
+         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "scanner").expect("a client");
+     let asked = std::time::Instant::now();
+     let scan = scanner
+-        .lease_scan(Duration::from_secs(5))
++        .lease_scan(common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("a scan");
+@@ -3706,7 +3703,7 @@ async fn a_scan_ends_at_a_cancellation_and_at_a_lost_lease() {
+         .await;
+     run_js_task(&core, "parser").await;
+     let scan = scanner
+-        .lease_scan(Duration::from_secs(5))
++        .lease_scan(common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("a scan");
+@@ -3763,7 +3760,7 @@ async fn a_scan_ends_at_a_cancellation_and_at_a_lost_lease() {
+         .await;
+     run_js_task(&core, "parser").await;
+     let scan = scanner
+-        .lease_scan(Duration::from_secs(5))
++        .lease_scan(common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("a scan");
+@@ -3918,7 +3915,7 @@ async fn a_delay_with_a_scan_and_a_scans_end_putting_the_same_bytes_both_commit(
+     let scanner =
+         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "scanner").expect("a client");
+     let scan = scanner
+-        .lease_scan(Duration::from_secs(5))
++        .lease_scan(common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("a scan");
+@@ -3926,10 +3923,7 @@ async fn a_delay_with_a_scan_and_a_scans_end_putting_the_same_bytes_both_commit(
+     let delayer =
+         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "delayer").expect("a client");
+     let task = delayer
+-        .lease(
+-            &["javascript_deobfuscation".to_owned()],
+-            Duration::from_secs(5),
+-        )
++        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("the other task");
+@@ -4030,10 +4024,7 @@ async fn a_delay_with_a_scan_in_a_cancelled_root_keeps_its_input_as_the_roots()
+     let client =
+         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
+     let task = client
+-        .lease(
+-            &["javascript_deobfuscation".to_owned()],
+-            Duration::from_secs(5),
+-        )
++        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("the task");
+@@ -4105,10 +4096,7 @@ async fn a_delay_with_a_scan_that_loses_its_lease_leaves_no_rows_of_its_input()
+     let client =
+         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
+     let task = client
+-        .lease(
+-            &["javascript_deobfuscation".to_owned()],
+-            Duration::from_secs(5),
+-        )
++        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("the task");
+@@ -4198,10 +4186,7 @@ async fn lease_delayed_js_task(core: &Core, task: i64) -> ace_sdk::wire::LeasedT
+         .expect("runs it now");
+     let leased = ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser")
+         .expect("a client")
+-        .lease(
+-            &["javascript_deobfuscation".to_owned()],
+-            Duration::from_secs(5),
+-        )
++        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("the task");
+@@ -4303,10 +4288,7 @@ async fn a_task_with_no_scan_ends_without_a_statement_on_the_scans() {
+         panic!("one scan");
+     };
+     let task = client
+-        .lease(
+-            &["javascript_deobfuscation".to_owned()],
+-            Duration::from_secs(5),
+-        )
++        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("the other task");
+@@ -4331,10 +4313,7 @@ async fn a_task_with_no_scan_ends_without_a_statement_on_the_scans() {
+         .root_with_file("file", "ace-rs/js/dropper.js", "other.js")
+         .await;
+     let task = client
+-        .lease(
+-            &["javascript_deobfuscation".to_owned()],
+-            Duration::from_secs(5),
+-        )
++        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("a task");
+@@ -4427,7 +4406,7 @@ async fn a_task_that_ends_while_its_scan_waits_or_runs_stops_the_scan() {
+         panic!("two scans");
+     };
+     let scan = scanner
+-        .lease_scan(Duration::from_secs(5))
++        .lease_scan(common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("a scan");
+@@ -4600,7 +4579,7 @@ async fn a_result_that_lands_while_its_scan_waits_or_runs_stops_the_scan() {
+         panic!("one scan");
+     };
+     let scan = scanner
+-        .lease_scan(Duration::from_secs(5))
++        .lease_scan(common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("a scan");
+@@ -4640,7 +4619,7 @@ async fn a_scan_request_outside_the_modules_declaration_fails_its_task() {
+     let client =
+         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
+     let task = client
+-        .lease(&[], Duration::from_secs(5))
++        .lease(&[], common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("a task");
+@@ -4966,10 +4945,7 @@ async fn queue_js_scan(core: &Core, settings: serde_json::Value) {
+     let client =
+         ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "parser").expect("a client");
+     let task = client
+-        .lease(
+-            &["javascript_deobfuscation".to_owned()],
+-            Duration::from_secs(5),
+-        )
++        .lease(&["javascript_deobfuscation".to_owned()], common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("a task");
+diff --git a/crates/ace-pool/tests/supervisor.rs b/crates/ace-pool/tests/supervisor.rs
+index f5c7c720..29c5c6d9 100644
+--- a/crates/ace-pool/tests/supervisor.rs
++++ b/crates/ace-pool/tests/supervisor.rs
+@@ -1377,7 +1377,7 @@ async fn shutdown_kills_a_running_task_process_and_gives_its_lease_back_in_time(
+ 
+     let next = ace_pool::client::LeaseClient::new(&core.url, common::TOKEN, "the-next-worker")
+         .expect("a client")
+-        .lease(&[], Duration::from_secs(5))
++        .lease(&[], common::LEASE_WAIT)
+         .await
+         .expect("leases")
+         .expect("the task, given back");
+diff --git a/crates/ace-yara/tests/ruleset.rs b/crates/ace-yara/tests/ruleset.rs
+index d2831fe4..a8f90908 100644
+--- a/crates/ace-yara/tests/ruleset.rs
++++ b/crates/ace-yara/tests/ruleset.rs
+@@ -339,7 +339,9 @@ fn a_ruleset_loaded_from_its_bytes_scans_like_the_one_built() {
+         path: "alert/sample.bin",
+         mime_type: "application/octet-stream",
+         meta_tags: &tags,
+-        timeout: Some(Duration::from_secs(5)),
++        // hang guard: the scan of a few bytes ends at once; a timeout of seconds could end it first
++        // on a loaded machine (issue #49)
++        timeout: Some(Duration::from_secs(60)),
+     };
+     let from_build = Scanner::new(&built.ruleset).scan(&request).unwrap();
+     let from_bytes = Scanner::new(&loaded).scan(&request).unwrap();
+diff --git a/crates/ace-yara/tests/scan.rs b/crates/ace-yara/tests/scan.rs
+index 4bfc170e..d56bf7dc 100644
+--- a/crates/ace-yara/tests/scan.rs
++++ b/crates/ace-yara/tests/scan.rs
+@@ -22,7 +22,9 @@ fn scan(options: &LoadOptions, path: &str, mime_type: &str, meta_tags: &[&str])
+             path,
+             mime_type,
+             meta_tags: &tags,
+-            timeout: Some(Duration::from_secs(5)),
++            // hang guard: the scan of a few bytes ends at once; a timeout of seconds could end it
++            // first on a loaded machine (issue #49)
++            timeout: Some(Duration::from_secs(60)),
+         })
+         .unwrap()
+ }

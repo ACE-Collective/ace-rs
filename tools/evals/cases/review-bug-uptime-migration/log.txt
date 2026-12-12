@@ -1,0 +1,35 @@
+--- 5434a84a Matthew Wilson
+Keep an observable's depth on its task so shallowest_pending and pending_above probe an index
+
+Deciding which of a landing's files can settle ran tree::shallowest_pending
+under the root's lock, scanning every unfinished task of the root and looking
+up each task's observable depth. On a root with 29,997 queued tasks that took
+21 to 39 ms (90,629 shared buffers).
+
+Store the observable's depth on queue.tasks.depth with a narrow partial index
+tasks_pending_depth on (root_id, depth) over unfinished states ('queued',
+'delayed', 'running'). Pending::flush and queue_hooks write depth on insert.
+Migration 0113 adds the nullable column under a 5s lock timeout plus triggers
+that fill depth on inserts omitting it (rolling-deploy fallback) and sync
+queue.tasks.depth if analysis.observables.depth changes. Migration 0114
+backfills existing rows in 1,000-row batches committed per batch with a 5s
+lock timeout. Migration 0115 creates tasks_pending_depth CONCURRENTLY.
+tree::shallowest_pending uses ORDER BY t.depth ASC LIMIT 1 and
+tree::pending_above checks t.depth <  against the partial index.
+
+Checked:
+- Red on HEAD (58f037f0): root_plans::pending_depth_reads_do_not_grow_with_unfinished_tasks
+  failed with shallowest_pending small=41, large=2041.
+- Green with the change: all 52 tests in root_plans::, tree::, and
+  end_statements:: pass, including equivalence against #30's SQL over 40 varied
+  roots, depth sync on observable depth reduction, and 1,050-row batched
+  backfill idempotence.
+- tools/task-cost/settle-paths.sql (3 runs each mode on PostgreSQL 18.7):
+  shallowest_pending dropped from 90,629-90,633 buffers (21.3-39.1 ms) to
+  3-4 buffers (0.013-0.034 ms); pending_above stayed at 2-4 buffers
+  (0.010-0.020 ms). Recorded in docs/measurements/task-cost.md.
+- cargo fmt --all --check, clippy -D warnings, doctests, ace-wall-clock,
+  tools/sqlx-check, and prepare.py --check all clean.
+
+Fixes #40
+

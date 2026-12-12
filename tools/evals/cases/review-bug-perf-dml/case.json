@@ -1,0 +1,30 @@
+{
+  "id": "review-bug-perf-dml",
+  "kind": "review",
+  "description": "Per-row volatile DML calls in tree::add_once_each inside an exclusive root lock instead of set-based SQL.",
+  "base_sha": "809e847abc6d07d93d50a124c5fe87431e9c7410",
+  "review_mode_default": "standard",
+  "tags": [
+    "real",
+    "known-bug",
+    "performance",
+    "sql"
+  ],
+  "expected": {
+    "verdict": "fix-first",
+    "door": "two-way",
+    "max_blocking_findings": 1,
+    "expected_bugs": [
+      {
+        "id": "per-row-volatile-dml-under-root-lock",
+        "dimension": "performance",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-core/src/tree.rs"
+        ],
+        "summary": "add_once_each invokes volatile per-row DML SQL functions instead of set-based writes",
+        "mechanism": "tree::add_once_each executes per-row volatile DML calls via unnest while holding the exclusive analysis.roots FOR NO KEY UPDATE lock, causing row-by-row planning and execution overhead instead of set-based SQL."
+      }
+    ]
+  }
+}

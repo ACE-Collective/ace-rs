@@ -1,0 +1,10 @@
+M	crates/ace-app/src/export/tests.rs
+M	crates/ace-app/src/hunter/net.rs
+M	crates/ace-app/src/scheduler/tests.rs
+M	crates/ace-core/tests/completion.rs
+M	crates/ace-gui/tests/gui.rs
+M	crates/ace-pool/tests/common/mod.rs
+M	crates/ace-pool/tests/lease_api.rs
+M	crates/ace-pool/tests/supervisor.rs
+M	crates/ace-yara/tests/ruleset.rs
+M	crates/ace-yara/tests/scan.rs

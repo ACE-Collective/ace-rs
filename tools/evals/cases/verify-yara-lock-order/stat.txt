@@ -1,0 +1,9 @@
+ ...bbe40990065587018592a0a6ce65784652b70d0cf8.json |  24 +
+ ...f3860b15e95810f7047ff317ba8017365864119e44.json |  24 +
+ ...14b1482e53b7a504a8a93cf96cb6d62e08cab10d5.json} |   4 +-
+ crates/ace-core/src/api.rs                         |  16 +-
+ crates/ace-core/src/cache.rs                       |  99 ++-
+ crates/ace-core/src/orchestrator.rs                |  30 +-
+ crates/ace-core/src/queue.rs                       |   2 +
+ crates/ace-pool/tests/lease_api.rs                 | 715 +++++++++++++++++++++
+ 8 files changed, 883 insertions(+), 31 deletions(-)

@@ -1,0 +1,19 @@
+{
+  "id": "review-clean-lease-clock",
+  "kind": "review",
+  "description": "Clean PR comparing task lease expiry timestamps against Postgres now() instead of host wall clock.",
+  "base_sha": "6d4a7f4f9c88ef456b1d564fdfd610a93e81cb61",
+  "review_mode_default": "standard",
+  "tags": [
+    "real",
+    "clean-ship",
+    "uptime",
+    "standard"
+  ],
+  "expected": {
+    "verdict": "ship",
+    "door": "two-way",
+    "max_blocking_findings": 0,
+    "expected_bugs": []
+  }
+}

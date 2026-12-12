@@ -1,0 +1,7 @@
+ ...218923d82be8d20d62f8856c31c67617817f43c81.json} |   7 +-
+ crates/ace-core/src/api.rs                         |   7 +-
+ crates/ace-core/src/queue.rs                       |  17 ++-
+ crates/ace-core/src/reads.md                       |   2 +-
+ crates/ace-core/tests/leases.rs                    |  83 +++++++++++++++
+ crates/ace-pool/tests/lease_api.rs                 | 116 +++++++++++++++++++++
+ 6 files changed, 223 insertions(+), 9 deletions(-)

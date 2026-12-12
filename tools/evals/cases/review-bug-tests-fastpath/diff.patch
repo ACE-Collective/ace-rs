@@ -1,0 +1,582 @@
+diff --git a/.sqlx/query-d125ab3d1d216e2c97c469279de0af458261da0791b511d93dbdd93f3c77a095.json b/.sqlx/query-d125ab3d1d216e2c97c469279de0af458261da0791b511d93dbdd93f3c77a095.json
+new file mode 100644
+index 00000000..21634fd3
+--- /dev/null
++++ b/.sqlx/query-d125ab3d1d216e2c97c469279de0af458261da0791b511d93dbdd93f3c77a095.json
+@@ -0,0 +1,123 @@
++{
++  "db_name": "PostgreSQL",
++  "query": "SELECT 1 AS \"part!\", id AS \"observable!: ObservableId\", type AS \"kind?\",\n                          value AS \"value?\", directives AS \"directives?\",\n                          exclude_modules AS \"exclude_modules?\", limit_modules AS \"limit_modules?\",\n                          type_result AS \"type_result?\", NULL::text AS \"module?\",\n                          NULL::bigint AS \"task?: TaskId\",\n                          NULL::queue.task_state AS \"state?: TaskState\",\n                          NULL::bool AS \"declined?\", NULL::bool AS \"rerun?\"\n                   FROM analysis.observables\n                   WHERE root_id = $1 AND id = ANY($2)\n                   UNION ALL\n                   SELECT 2, observable_id, NULL, NULL, NULL, NULL, NULL, NULL, module, NULL, NULL,\n                          NULL, NULL\n                   FROM analysis.results\n                   WHERE root_id = $1 AND observable_id = ANY($2)\n                   UNION ALL\n                   SELECT 3, t.observable_id, NULL, NULL, NULL, NULL, NULL, NULL, t.module, t.id,\n                          t.state, t.declined IS NOT NULL,\n                          t.state = 'done' AND t.incomplete\n                          AND ($3 OR (SELECT o.changes FROM analysis.observables o\n                                      WHERE o.root_id = t.root_id AND o.id = t.observable_id)\n                                     > COALESCE(t.seen_changes, -1))\n                   FROM queue.tasks t\n                   WHERE t.root_id = $1 AND t.observable_id = ANY($2)",
++  "describe": {
++    "columns": [
++      {
++        "ordinal": 0,
++        "name": "part!",
++        "type_info": "Int4",
++        "origin": "Expression"
++      },
++      {
++        "ordinal": 1,
++        "name": "observable!: ObservableId",
++        "type_info": "Int8",
++        "origin": "Expression"
++      },
++      {
++        "ordinal": 2,
++        "name": "kind?",
++        "type_info": "Text",
++        "origin": "Expression"
++      },
++      {
++        "ordinal": 3,
++        "name": "value?",
++        "type_info": "Text",
++        "origin": "Expression"
++      },
++      {
++        "ordinal": 4,
++        "name": "directives?",
++        "type_info": "TextArray",
++        "origin": "Expression"
++      },
++      {
++        "ordinal": 5,
++        "name": "exclude_modules?",
++        "type_info": "TextArray",
++        "origin": "Expression"
++      },
++      {
++        "ordinal": 6,
++        "name": "limit_modules?",
++        "type_info": "TextArray",
++        "origin": "Expression"
++      },
++      {
++        "ordinal": 7,
++        "name": "type_result?",
++        "type_info": "Bool",
++        "origin": "Expression"
++      },
++      {
++        "ordinal": 8,
++        "name": "module?",
++        "type_info": "Text",
++        "origin": "Expression"
++      },
++      {
++        "ordinal": 9,
++        "name": "task?: TaskId",
++        "type_info": "Int8",
++        "origin": "Expression"
++      },
++      {
++        "ordinal": 10,
++        "name": "state?: TaskState",
++        "type_info": {
++          "Custom": {
++            "name": "queue.task_state",
++            "kind": {
++              "Enum": [
++                "queued",
++                "delayed",
++                "running",
++                "done",
++                "failed",
++                "cancelled"
++              ]
++            }
++          }
++        },
++        "origin": "Expression"
++      },
++      {
++        "ordinal": 11,
++        "name": "declined?",
++        "type_info": "Bool",
++        "origin": "Expression"
++      },
++      {
++        "ordinal": 12,
++        "name": "rerun?",
++        "type_info": "Bool",
++        "origin": "Expression"
++      }
++    ],
++    "parameters": {
++      "Left": [
++        "Uuid",
++        "Int8Array",
++        "Bool"
++      ]
++    },
++    "nullable": [
++      null,
++      null,
++      null,
++      null,
++      null,
++      null,
++      null,
++      null,
++      null,
++      null,
++      null,
++      null,
++      null
++    ]
++  },
++  "hash": "d125ab3d1d216e2c97c469279de0af458261da0791b511d93dbdd93f3c77a095"
++}
+diff --git a/.sqlx/query-b4ecf44b3a8a203dc24c339b1bb8b26b2c55bd2a2e5ca77b5f08ed110688ff4b.json b/.sqlx/query-f4e2bef752a89d7b989449f3b32f1eb7bd4221f48a4e8c89c86ad13d83fefded.json
+similarity index 61%
+rename from .sqlx/query-b4ecf44b3a8a203dc24c339b1bb8b26b2c55bd2a2e5ca77b5f08ed110688ff4b.json
+rename to .sqlx/query-f4e2bef752a89d7b989449f3b32f1eb7bd4221f48a4e8c89c86ad13d83fefded.json
+index f31ec67a..e5954726 100644
+--- a/.sqlx/query-b4ecf44b3a8a203dc24c339b1bb8b26b2c55bd2a2e5ca77b5f08ed110688ff4b.json
++++ b/.sqlx/query-f4e2bef752a89d7b989449f3b32f1eb7bd4221f48a4e8c89c86ad13d83fefded.json
+@@ -1,6 +1,6 @@
+ {
+   "db_name": "PostgreSQL",
+-  "query": "SELECT 1 AS \"part!\", id AS \"observable!: ObservableId\", type AS \"kind?\",\n                  value AS \"value?\", directives AS \"directives?\",\n                  exclude_modules AS \"exclude_modules?\", limit_modules AS \"limit_modules?\",\n                  type_result AS \"type_result?\", NULL::text AS \"module?\",\n                  NULL::bigint AS \"task?: TaskId\", NULL::queue.task_state AS \"state?: TaskState\",\n                  NULL::bool AS \"declined?\", NULL::bool AS \"rerun?\"\n           FROM analysis.observables\n           WHERE root_id = $1 AND ($2::bigint[] IS NULL OR id = ANY($2))\n           UNION ALL\n           SELECT 2, observable_id, NULL, NULL, NULL, NULL, NULL, NULL, module, NULL, NULL, NULL,\n                  NULL\n           FROM analysis.results\n           WHERE root_id = $1 AND ($2::bigint[] IS NULL OR observable_id = ANY($2))\n           UNION ALL\n           SELECT 3, t.observable_id, NULL, NULL, NULL, NULL, NULL, NULL, t.module, t.id, t.state,\n                  t.declined IS NOT NULL,\n                  t.state = 'done' AND t.incomplete\n                  AND ($3 OR (SELECT o.changes FROM analysis.observables o\n                              WHERE o.root_id = t.root_id AND o.id = t.observable_id)\n                             > COALESCE(t.seen_changes, -1))\n           FROM queue.tasks t\n           WHERE t.root_id = $1 AND ($2::bigint[] IS NULL OR t.observable_id = ANY($2))",
++  "query": "SELECT 1 AS \"part!\", id AS \"observable!: ObservableId\", type AS \"kind?\",\n                          value AS \"value?\", directives AS \"directives?\",\n                          exclude_modules AS \"exclude_modules?\", limit_modules AS \"limit_modules?\",\n                          type_result AS \"type_result?\", NULL::text AS \"module?\",\n                          NULL::bigint AS \"task?: TaskId\",\n                          NULL::queue.task_state AS \"state?: TaskState\",\n                          NULL::bool AS \"declined?\", NULL::bool AS \"rerun?\"\n                   FROM analysis.observables\n                   WHERE root_id = $1\n                   UNION ALL\n                   SELECT 2, observable_id, NULL, NULL, NULL, NULL, NULL, NULL, module, NULL, NULL,\n                          NULL, NULL\n                   FROM analysis.results\n                   WHERE root_id = $1\n                   UNION ALL\n                   SELECT 3, t.observable_id, NULL, NULL, NULL, NULL, NULL, NULL, t.module, t.id,\n                          t.state, t.declined IS NOT NULL,\n                          t.state = 'done' AND t.incomplete\n                          AND ($2 OR (SELECT o.changes FROM analysis.observables o\n                                      WHERE o.root_id = t.root_id AND o.id = t.observable_id)\n                                     > COALESCE(t.seen_changes, -1))\n                   FROM queue.tasks t\n                   WHERE t.root_id = $1",
+   "describe": {
+     "columns": [
+       {
+@@ -99,7 +99,6 @@
+     "parameters": {
+       "Left": [
+         "Uuid",
+-        "Int8Array",
+         "Bool"
+       ]
+     },
+@@ -119,5 +118,5 @@
+       null
+     ]
+   },
+-  "hash": "b4ecf44b3a8a203dc24c339b1bb8b26b2c55bd2a2e5ca77b5f08ed110688ff4b"
++  "hash": "f4e2bef752a89d7b989449f3b32f1eb7bd4221f48a4e8c89c86ad13d83fefded"
+ }
+diff --git a/crates/ace-core/src/orchestrator.rs b/crates/ace-core/src/orchestrator.rs
+index a7b9abd4..d4a2d193 100644
+--- a/crates/ace-core/src/orchestrator.rs
++++ b/crates/ace-core/src/orchestrator.rs
+@@ -290,14 +290,36 @@ async fn flush(
+     Ok(())
+ }
+ 
++/// One row from either the scoped or unscoped eligibility read (`eligibility_read`). Each row is
++/// an observable (part 1), a result (part 2) or a task (part 3), with the other parts' columns
++/// `None`.
++struct EligibilityRow {
++    part: i32,
++    observable: ObservableId,
++    kind: Option<String>,
++    value: Option<String>,
++    directives: Option<Vec<String>>,
++    exclude_modules: Option<Vec<String>>,
++    limit_modules: Option<Vec<String>>,
++    type_result: Option<bool>,
++    module: Option<String>,
++    task: Option<TaskId>,
++    state: Option<TaskState>,
++    declined: Option<bool>,
++    rerun: Option<bool>,
++}
++
+ /// Eligibility's read of a root under its lock: its observables in id order, their results' modules
+-/// and their tasks, of the observables in `only` when it's given (issue #32, B1). One statement, so
+-/// one round trip and one snapshot: the three reads it was, each a branch of a `UNION ALL` with its
+-/// own rows, so each is planned as it was on its own. Nesting each observable's tasks under it would
+-/// look them up one observable at a time, where a plan for a root newer than the statistics may
+-/// choose `tasks_by_root` and read the root's every task for each (issue #30); and the rows as JSON
+-/// aggregates cost Postgres about 35 ms more than the three reads on a root of 20,000 observables
+-/// (docs/measurements/task-cost.md, *Steps 5 to 7*).
++/// and their tasks, of the observables in `only` when it's given (issue #32, B1). One statement per
++/// call, so one round trip and one snapshot: the three reads it was, each a branch of a `UNION ALL`
++/// with its own rows, so each is planned as it was on its own. Scoped (`Some`) and unscoped
++/// (`None`) use separate statements so Postgres pushes `id = ANY($2)` / `observable_id = ANY($2)`
++/// into each branch's index condition under a generic plan too, and unscoped calls cannot switch
++/// the scoped statement's plan cache to a whole-root scan (issue #38). Nesting each observable's
++/// tasks under it would look them up one observable at a time, where a plan for a root newer than
++/// the statistics may choose `tasks_by_root` and read the root's every task for each (issue #30);
++/// and the rows as JSON aggregates cost Postgres about 35 ms more than the three reads on a root
++/// of 20,000 observables (docs/measurements/task-cost.md, *Steps 5 to 7*).
+ ///
+ /// A task's observable's changes are a subquery by `(root_id, id)`, evaluated only for a task that
+ /// ended incomplete, so no plan reads more than one observable a task (issue #30). As a join, the
+@@ -309,37 +331,74 @@ pub async fn eligibility_read(
+     only: Option<&[i64]>,
+     rerun_all: bool,
+ ) -> Result<EligibilityRead, DbError> {
+-    // each row is one of the three reads': an observable (1), a result (2) or a task (3), with the
+-    // other reads' columns NULL
+-    let rows = sqlx::query!(
+-        r#"SELECT 1 AS "part!", id AS "observable!: ObservableId", type AS "kind?",
+-                  value AS "value?", directives AS "directives?",
+-                  exclude_modules AS "exclude_modules?", limit_modules AS "limit_modules?",
+-                  type_result AS "type_result?", NULL::text AS "module?",
+-                  NULL::bigint AS "task?: TaskId", NULL::queue.task_state AS "state?: TaskState",
+-                  NULL::bool AS "declined?", NULL::bool AS "rerun?"
+-           FROM analysis.observables
+-           WHERE root_id = $1 AND ($2::bigint[] IS NULL OR id = ANY($2))
+-           UNION ALL
+-           SELECT 2, observable_id, NULL, NULL, NULL, NULL, NULL, NULL, module, NULL, NULL, NULL,
+-                  NULL
+-           FROM analysis.results
+-           WHERE root_id = $1 AND ($2::bigint[] IS NULL OR observable_id = ANY($2))
+-           UNION ALL
+-           SELECT 3, t.observable_id, NULL, NULL, NULL, NULL, NULL, NULL, t.module, t.id, t.state,
+-                  t.declined IS NOT NULL,
+-                  t.state = 'done' AND t.incomplete
+-                  AND ($3 OR (SELECT o.changes FROM analysis.observables o
+-                              WHERE o.root_id = t.root_id AND o.id = t.observable_id)
+-                             > COALESCE(t.seen_changes, -1))
+-           FROM queue.tasks t
+-           WHERE t.root_id = $1 AND ($2::bigint[] IS NULL OR t.observable_id = ANY($2))"#,
+-        root,
+-        only,
+-        rerun_all,
+-    )
+-    .fetch_all(conn)
+-    .await?;
++    let rows = match only {
++        Some([]) => return Ok(EligibilityRead::default()),
++        Some(ids) => {
++            sqlx::query_as!(
++                EligibilityRow,
++                r#"SELECT 1 AS "part!", id AS "observable!: ObservableId", type AS "kind?",
++                          value AS "value?", directives AS "directives?",
++                          exclude_modules AS "exclude_modules?", limit_modules AS "limit_modules?",
++                          type_result AS "type_result?", NULL::text AS "module?",
++                          NULL::bigint AS "task?: TaskId",
++                          NULL::queue.task_state AS "state?: TaskState",
++                          NULL::bool AS "declined?", NULL::bool AS "rerun?"
++                   FROM analysis.observables
++                   WHERE root_id = $1 AND id = ANY($2)
++                   UNION ALL
++                   SELECT 2, observable_id, NULL, NULL, NULL, NULL, NULL, NULL, module, NULL, NULL,
++                          NULL, NULL
++                   FROM analysis.results
++                   WHERE root_id = $1 AND observable_id = ANY($2)
++                   UNION ALL
++                   SELECT 3, t.observable_id, NULL, NULL, NULL, NULL, NULL, NULL, t.module, t.id,
++                          t.state, t.declined IS NOT NULL,
++                          t.state = 'done' AND t.incomplete
++                          AND ($3 OR (SELECT o.changes FROM analysis.observables o
++                                      WHERE o.root_id = t.root_id AND o.id = t.observable_id)
++                                     > COALESCE(t.seen_changes, -1))
++                   FROM queue.tasks t
++                   WHERE t.root_id = $1 AND t.observable_id = ANY($2)"#,
++                root,
++                ids,
++                rerun_all,
++            )
++            .fetch_all(conn)
++            .await?
++        }
++        None => {
++            sqlx::query_as!(
++                EligibilityRow,
++                r#"SELECT 1 AS "part!", id AS "observable!: ObservableId", type AS "kind?",
++                          value AS "value?", directives AS "directives?",
++                          exclude_modules AS "exclude_modules?", limit_modules AS "limit_modules?",
++                          type_result AS "type_result?", NULL::text AS "module?",
++                          NULL::bigint AS "task?: TaskId",
++                          NULL::queue.task_state AS "state?: TaskState",
++                          NULL::bool AS "declined?", NULL::bool AS "rerun?"
++                   FROM analysis.observables
++                   WHERE root_id = $1
++                   UNION ALL
++                   SELECT 2, observable_id, NULL, NULL, NULL, NULL, NULL, NULL, module, NULL, NULL,
++                          NULL, NULL
++                   FROM analysis.results
++                   WHERE root_id = $1
++                   UNION ALL
++                   SELECT 3, t.observable_id, NULL, NULL, NULL, NULL, NULL, NULL, t.module, t.id,
++                          t.state, t.declined IS NOT NULL,
++                          t.state = 'done' AND t.incomplete
++                          AND ($2 OR (SELECT o.changes FROM analysis.observables o
++                                      WHERE o.root_id = t.root_id AND o.id = t.observable_id)
++                                     > COALESCE(t.seen_changes, -1))
++                   FROM queue.tasks t
++                   WHERE t.root_id = $1"#,
++                root,
++                rerun_all,
++            )
++            .fetch_all(conn)
++            .await?
++        }
++    };
+     let mut read = EligibilityRead::default();
+     for row in rows {
+         let observable = row.observable;
+diff --git a/crates/ace-core/tests/root_plans.rs b/crates/ace-core/tests/root_plans.rs
+index de25f212..9578a870 100644
+--- a/crates/ace-core/tests/root_plans.rs
++++ b/crates/ace-core/tests/root_plans.rs
+@@ -4,8 +4,9 @@
+ //! statements now look each task's row up by its key, so what they read doesn't grow with the root.
+ //!
+ //! Eligibility's read and the declarations' facts, each one statement under the root's lock now
+-//! (issue #32, B1 and B2), are checked here too: they answer as the statements they replaced, and
+-//! read the same rows however large the root, under a custom plan and a generic one.
++//! (issue #32, B1 and B2; issue #38 splits eligibility's read into scoped and unscoped statements),
++//! are checked here too: they answer as the statements they replaced, and read the same rows
++//! however large the root, under a custom plan and a generic one.
+ //!
+ //! The recursive walks over a root's results and additions (issue #36) read each step's rows in a
+ //! fenced subquery now: they answer as their joins did, and read the same rows however large the root.
+@@ -618,6 +619,176 @@ async fn the_rerun_read_reads_the_same_rows_however_many_observables_the_root_ha
+     }
+ }
+ 
++/// The rows per table that a scoped `orchestrator::eligibility_read` reads for 20 observables
++/// (each with two results and two incomplete tasks) after `more` other observables in id order,
++/// under `plan` with stale or fresh statistics.
++async fn scoped_eligibility_reads(
++    more: i64,
++    fresh: bool,
++    plan: Plan,
++) -> std::collections::BTreeMap<String, i64> {
++    let test_db = TestDb::new().await;
++    let db = test_db.db();
++    analyzed_beside_others(db).await;
++    let root = new_root(db).await;
++    // added first so a scan of the root by `root_id` alone walks past all `more` rows
++    add(db, root, more, 1, &["mod_a", "mod_b"], "done", true).await;
++    let target = add(db, root, 20, 1, &["mod_a", "mod_b"], "done", true).await;
++    sqlx::query("UPDATE queue.tasks SET incomplete = true, seen_changes = 0 WHERE root_id = $1")
++        .bind(root)
++        .execute(db.pool())
++        .await
++        .expect("marks the tasks incomplete");
++    if fresh {
++        sqlx::query("ANALYZE analysis.observables, analysis.results, queue.tasks")
++            .execute(db.pool())
++            .await
++            .expect("analyzes");
++    }
++    reads_by_table(&test_db, plan, async |tx| {
++        let read = ace_core::orchestrator::eligibility_read(tx.conn(), root, Some(&target), false)
++            .await
++            .expect("reads");
++        assert_eq!(read.observables.len(), 20);
++        assert_eq!(read.results.len(), 40);
++        assert_eq!(read.tasks.len(), 40);
++    })
++    .await
++}
++
++/// Under a generic plan, a scoped `orchestrator::eligibility_read` uses the observable list on
++/// every branch (`analysis.observables`, `analysis.results`, `queue.tasks`) so its rows read do
++/// not grow with the rest of the root, with stale or fresh statistics. Before issue #38, one
++/// statement handled both scoped and unscoped reads with `($2 IS NULL OR observable_id = ANY($2))`,
++/// which a generic plan cannot push into the index conditions, scanning every row of the root.
++#[tokio::test]
++async fn the_scoped_eligibility_read_reads_the_same_rows_however_large_the_root() {
++    const MORE: i64 = 1000;
++    const PLANS: i64 = 10;
++    for fresh in [false, true] {
++        let small = scoped_eligibility_reads(0, fresh, Plan::Generic).await;
++        let large = scoped_eligibility_reads(MORE, fresh, Plan::Generic).await;
++        for table in ["analysis.observables", "analysis.results", "queue.tasks"] {
++            let s = small.get(table).copied().unwrap_or(0);
++            let l = large.get(table).copied().unwrap_or(0);
++            assert!(s > 0, "fresh={fresh}, {table}: it read something: {s}");
++            assert!(
++                l <= s + PLANS,
++                "fresh={fresh}, {table}: rows read, on the root and with {MORE} more observables: \
++                 {s}, {l}"
++            );
++        }
++    }
++}
++
++/// Under Postgres's default `plan_cache_mode = auto`, seven unscoped calls on one connection
++/// switch a combined `($2 IS NULL OR observable_id = ANY($2))` statement to a generic whole-root
++/// scan; with separate scoped and unscoped statements (issue #38), a scoped call after seven
++/// unscoped calls on the same connection still reads only the requested observables, and an empty
++/// list reads no rows.
++#[tokio::test]
++async fn unscoped_eligibility_reads_do_not_switch_scoped_reads_to_a_whole_root_scan() {
++    const MORE: i64 = 1000;
++    const PLANS: i64 = 10;
++
++    async fn xact_rows(conn: &mut sqlx::PgConnection) -> std::collections::BTreeMap<String, i64> {
++        let rows: Vec<(String, i64)> = sqlx::query_as(
++            "SELECT schemaname || '.' || relname,
++                    (COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0))::bigint
++             FROM pg_stat_xact_user_tables
++             WHERE COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0) > 0",
++        )
++        .fetch_all(conn)
++        .await
++        .expect("reads counts");
++        rows.into_iter().collect()
++    }
++
++    async fn reads_after_unscoped(more: i64) -> (std::collections::BTreeMap<String, i64>, i64) {
++        let test_db = TestDb::new().await;
++        let db = test_db.db();
++        analyzed_beside_others(db).await;
++        let root = new_root(db).await;
++        add(db, root, more, 1, &["mod_a", "mod_b"], "done", true).await;
++        let target = add(db, root, 20, 1, &["mod_a", "mod_b"], "done", true).await;
++        sqlx::query("ANALYZE analysis.observables, analysis.results, queue.tasks")
++            .execute(db.pool())
++            .await
++            .expect("analyzes");
++        let fresh = ace_core::db::Db::connect(test_db.config())
++            .await
++            .expect("connects");
++        // warm the same connection with 7 unscoped calls under default plan_cache_mode = auto
++        let mut conn = fresh.pool().acquire().await.expect("a connection");
++        for _ in 0..7 {
++            let read = ace_core::orchestrator::eligibility_read(&mut conn, root, None, false)
++                .await
++                .expect("unscoped read");
++            assert_eq!(read.observables.len() as i64, 20 + more);
++        }
++        // now run a scoped call on the same warmed connection; take the delta inside one
++        // transaction since pg_stat_xact_user_tables carries unflushed counts from prior statements
++        let mut tx = sqlx::Connection::begin(&mut *conn)
++            .await
++            .expect("begins scoped check");
++        for setting in [
++            "SET LOCAL enable_seqscan = off",
++            "SET LOCAL enable_indexonlyscan = off",
++        ] {
++            sqlx::query(setting).execute(&mut *tx).await.expect("sets");
++        }
++        let before = xact_rows(&mut tx).await;
++        let read = ace_core::orchestrator::eligibility_read(&mut tx, root, Some(&target), false)
++            .await
++            .expect("scoped read");
++        assert_eq!(read.observables.len(), 20);
++        assert_eq!(read.results.len(), 40);
++        assert_eq!(read.tasks.len(), 40);
++        let after = xact_rows(&mut tx).await;
++        tx.rollback().await.expect("rolls back");
++
++        // an empty list short-circuits without touching any table
++        let mut tx = sqlx::Connection::begin(&mut *conn)
++            .await
++            .expect("begins empty check");
++        let empty_before = xact_rows(&mut tx).await;
++        let empty = ace_core::orchestrator::eligibility_read(&mut tx, root, Some(&[]), false)
++            .await
++            .expect("empty read");
++        assert_eq!(empty, ace_core::orchestrator::EligibilityRead::default());
++        let empty_after = xact_rows(&mut tx).await;
++        tx.rollback().await.expect("rolls back");
++        let empty_delta: i64 = empty_after
++            .iter()
++            .map(|(table, &count)| count - empty_before.get(table).copied().unwrap_or(0))
++            .sum();
++
++        let scoped_delta = after
++            .into_iter()
++            .map(|(table, count)| {
++                let prev = before.get(&table).copied().unwrap_or(0);
++                (table, count - prev)
++            })
++            .collect();
++        (scoped_delta, empty_delta)
++    }
++
++    let (small, small_empty) = reads_after_unscoped(0).await;
++    let (large, large_empty) = reads_after_unscoped(MORE).await;
++    for table in ["analysis.observables", "analysis.results", "queue.tasks"] {
++        let s = small.get(table).copied().unwrap_or(0);
++        let l = large.get(table).copied().unwrap_or(0);
++        assert!(s > 0, "{table}: it read something: {s}");
++        assert!(
++            l <= s + PLANS,
++            "{table}: rows read after 7 unscoped calls, on the root and with {MORE} more \
++             observables: {s}, {l}"
++        );
++    }
++    assert_eq!(small_empty, 0, "empty scope reads no rows on small root");
++    assert_eq!(large_empty, 0, "empty scope reads no rows on large root");
++}
++
+ /// The rows of `queue.tasks` that settling `files` files' paths reads, on a root with 20 queued
+ /// tasks deeper than the files, the root newer than the statistics; and the files settled.
+ async fn settle_paths_task_reads(files: i64) -> (i64, usize) {
+@@ -1130,6 +1301,7 @@ async fn the_lookups_answer_as_the_joins_did() {
+         }
+         for only in [
+             None,
++            Some(Vec::new()),
+             Some(ids.iter().step_by(2).copied().collect::<Vec<i64>>()),
+         ] {
+             for rerun_all in [false, true] {
+diff --git a/docs/measurements/task-cost.md b/docs/measurements/task-cost.md
+index d551b99a..c003d228 100644
+--- a/docs/measurements/task-cost.md
++++ b/docs/measurements/task-cost.md
+@@ -825,7 +825,7 @@ In production, with more roots than the 100 most common values the statistics ke
+ 
+ HEAD's bold plans are the bad shape, a scan of the root by `root_id` alone on the inner side of a nested loop; every other plan reads one row a task or uses a hash join. The copy's rows aren't marked all-visible yet, so HEAD's tasks with no result fetched each index entry from the heap (1.3 million heap fetches) and took 152 ms, where the stack's own runs took 27 to 36. The change's plans are bounded with any estimate: the outer side reads the root's tasks, by `tasks_by_root` or `tasks_one_per_module`, and the subplan reads at most one row a task through a unique index on the whole key. They cost more than HEAD's best plan. With fresh statistics HEAD's custom `pending_above` read only the one shallow observable and its tasks (15 hits, 0.09 ms), where the change reads every unfinished task (0.53 ms). HEAD's hash anti-join for the tasks with no result took 0.55 to 0.70 ms, the change's lookups 1.3 to 1.5 ms. That is the price of a plan that can't read the root once per task: at 51 and 4 calls a run on `many_hosts.pcap`, about 25 ms and 3 ms a run at most, against 1.1 s and 0.1 s for the bad plans.
+ 
+-The third row is a statement #30 didn't name. `auto_explain` caught it with the same plan shape: `Orchestrator::queue_eligible`'s read of the root's tasks with their observables' `changes` (100 tasks against 321 observables, 32,164 rows removed by the join filter). Its observable is now a subquery too, which the planner runs only for a task that ended incomplete, and the read is `orchestrator::root_tasks`, so a test can count its rows. In the stack runs below it didn't move beyond the spread (0.12 to 0.55 ms mean a call at HEAD, 0.13 to 0.32 with the change, 1,225 calls a run). Those means are what a read of a whole 1,689-task root costs: the read is scoped to a landing's observables (`Scope::Observables`), but its `$2::bigint[] IS NULL OR t.observable_id = ANY($2)` can't go into the index condition of a generic plan, nor of a custom plan on a root the statistics don't hold, so it reads the whole root's tasks either way (#38).
++The third row is a statement #30 didn't name. `auto_explain` caught it with the same plan shape: `Orchestrator::queue_eligible`'s read of the root's tasks with their observables' `changes` (100 tasks against 321 observables, 32,164 rows removed by the join filter). Its observable is now a subquery too, which the planner runs only for a task that ended incomplete, and the read is `orchestrator::root_tasks`, so a test can count its rows. In the stack runs below it didn't move beyond the spread (0.12 to 0.55 ms mean a call at HEAD, 0.13 to 0.32 with the change, 1,225 calls a run). Those means are what a read of a whole 1,689-task root costs: the read is scoped to a landing's observables (`Scope::Observables`), but its `$2::bigint[] IS NULL OR t.observable_id = ANY($2)` can't go into the index condition of a generic plan, nor of a custom plan on a root the statistics don't hold, so it reads the whole root's tasks either way (#38; split into scoped and unscoped statements later in *Scoped and unscoped eligibility reads (#38)*).
+ 
+ **Settling a landing's files, once a landing.** With the per-task lookup, `pending_above` reads every unfinished task of the root when it answers no, and `Orchestrator::take_kept_types` asked it once for each file whose path it would settle, under the root's lock, with the same modules each time. HEAD's plan with fresh statistics started from the few shallow observables instead. The change reads the depth of the shallowest observable with an unfinished task once a landing (`tree::shallowest_pending`), and `tree::settle_paths` settles each file at that depth or shallower: the files `pending_above` would let settle, since settling a path queues no task. `pending_above` itself stays for the lease's `path_settles`, which asks for one file. `tools/task-cost/settle-paths.sql` measures the statements on a scratch database of the dev stack's PostgreSQL 19.0, each a copy of the tests' migrated template: five finished roots of 2,000 observables, analyzed, then a root of 20,000 observables with 29,997 queued tasks, explained before the tables are analyzed again (stale) and after (fresh). It runs on two such roots: one with no task shallower than depth 3, where `pending_above` for depth 2 answers no and reads the most, and one with a queued task on its depth-0 observable as well (`-v pending_above=1`), where it answers yes and may stop at that task. Measured on 2026-12-02, three runs of each root, each on a new database. Each cell is the shared buffers the statement read, the same in all three runs, then the median ms and the range:
+ 
+@@ -1604,7 +1604,7 @@ Measured 2026-12-03, ace-rs at `daae1907` (HEAD, steps 1 to 4) and that commit w
+ | B3: HEAD's three | 20,458; 3.7 | 252; 0.26 | 252; 0.28 | 252; 0.23 |
+ | B3: the change | 20,496; 3.6 | 290; 0.23 | 290; 0.20 | 290; 0.21 |
+ 
+-Every plan of the change reads each observable's facts by its key, so none reads more a row as the root grows; `root_plans.rs`'s scaling tests check that below. B2 reads about three times HEAD's buffers on a fresh root, the lookups of 20 observables one at a time where HEAD's `= ANY($2)` scans read neighbouring keys once each, in about the same time; B3 reads 38 more, the files' lookups. The stale custom plans' 20,000 buffers are not the change's: HEAD's scoped reads of the observables, by `root_id = $1 AND id = ANY($2)`, scan the root by `observables_one_per_value` on `root_id` alone and filter the ids when the root is estimated at one row, once a statement (`Rows Removed by Filter: 19980`), and the merged statements keep that scan as it was. It is one pass over the root's observables a statement, not one a row; it is #37's estimate, and for B1 #38's shape too, and it isn't changed here.
++Every plan of the change reads each observable's facts by its key, so none reads more a row as the root grows; `root_plans.rs`'s scaling tests check that below. B2 reads about three times HEAD's buffers on a fresh root, the lookups of 20 observables one at a time where HEAD's `= ANY($2)` scans read neighbouring keys once each, in about the same time; B3 reads 38 more, the files' lookups. The stale custom plans' 20,000 buffers are not the change's: HEAD's scoped reads of the observables, by `root_id = $1 AND id = ANY($2)`, scan the root by `observables_one_per_value` on `root_id` alone and filter the ids when the root is estimated at one row, once a statement (`Rows Removed by Filter: 19980`), and the merged statements keep that scan as it was. It is one pass over the root's observables a statement, not one a row; it is #37's estimate, and for B1 #38's shape too, and it isn't changed here (#38 split B1 into scoped and unscoped statements later; *Scoped and unscoped eligibility reads (#38)*).
+ 
+ **The runs.** As step 4's, with `daae1907`'s `instrumentation.patch` and `pool-instrumentation.patch`, which applied to both trees unchanged; HEAD was built from a worktree of `daae1907` in a target directory of its own. Three fresh stacks, HEAD, the change, HEAD, each with a warm-up and three kept runs of the eight samples at once and of `many_hosts.pcap`, at `--slots 8`, with `--statements`; on the first HEAD stack and the change's, one logged run of each for the counts. One of the change's three runs with the eight samples was slower in every class's tail (a lookup's claim to its end answered 285 ms at the 99th percentile, against 55 and 57 ms in its other two runs and 69 and 72 ms over each HEAD set's three runs), which wasn't explained; so a fourth fresh stack ran the change again (`change2`), and both of the change's sets are given. Every other kept run had every sample and every task done: 1,103 to 1,127 tasks with the eight samples, 1,689 on `many_hosts.pcap`.
+ 
+@@ -1672,7 +1672,7 @@ Each merged read was shown to fail a test under a mutant, made and undone. After
+ 
+ Measured 2026-12-03, ace-rs at `daae1907` (HEAD) and that commit with B1 to B3 and the review's fixes (round 51), on the same machine and setup, PostgreSQL 19.0, the core's pool at 5. The owner asked for B2 to be measured under a forced generic plan before the commit.
+ 
+-**The short answer.** B2 now runs with a generic plan. A custom plan for it costs about 0.3 ms to make, more than the statement takes to run, and the plan cache made one at every call on `many_hosts.pcap`. Forced generic there, planning fell from 728 to 775 ms a run to 305 to 315 (HEAD 342 to 475), and a lookup's hold from 1.98 to 1.64 ms and its lock statement from 6.20 to 5.29 ms, beyond the custom plan's spread and HEAD's; Postgres used 3.7 to 3.8 CPU-seconds a run against 4.2 to 4.4 with the custom plan and 3.8 to 4.4 in HEAD's six runs, and the run took 5.3 to 5.6 s against 5.6 to 6.1 and 5.8 to 6.6, at or below every other run. On a large root the statistics don't hold, the statement took 0.27 to 0.29 ms against 3.6 to 4.2, since the custom plan scans the root's observables there (#37) and the generic one reads each by its key. With the eight samples the plan cache had already chosen a generic plan for B2 after its first calls, so forcing it only adds the two statements that set the mode and give it back: the medians there are a little higher (a lookup's hold 1.73 ms against 1.61), within the runs' spread. B3, forced generic as well, was worse on both collections, and B1's generic plan reads the whole root for a scoped read, so both keep the plan cache's own choice.
++**The short answer.** B2 now runs with a generic plan. A custom plan for it costs about 0.3 ms to make, more than the statement takes to run, and the plan cache made one at every call on `many_hosts.pcap`. Forced generic there, planning fell from 728 to 775 ms a run to 305 to 315 (HEAD 342 to 475), and a lookup's hold from 1.98 to 1.64 ms and its lock statement from 6.20 to 5.29 ms, beyond the custom plan's spread and HEAD's; Postgres used 3.7 to 3.8 CPU-seconds a run against 4.2 to 4.4 with the custom plan and 3.8 to 4.4 in HEAD's six runs, and the run took 5.3 to 5.6 s against 5.6 to 6.1 and 5.8 to 6.6, at or below every other run. On a large root the statistics don't hold, the statement took 0.27 to 0.29 ms against 3.6 to 4.2, since the custom plan scans the root's observables there (#37) and the generic one reads each by its key. With the eight samples the plan cache had already chosen a generic plan for B2 after its first calls, so forcing it only adds the two statements that set the mode and give it back: the medians there are a little higher (a lookup's hold 1.73 ms against 1.61), within the runs' spread. B3, forced generic as well, was worse on both collections, and at that commit B1's generic plan read the whole root for a scoped read, so both kept the plan cache's own choice (#38 later split B1 so a scoped generic plan uses the observable list; *Scoped and unscoped eligibility reads (#38)*).
+ 
+ **The change.** `takes::held` sets `plan_cache_mode = force_generic_plan` with `set_config(…, true)` in one statement that also reads the mode before, runs its statement, and sets the mode back in another, so no other statement of the transaction changes plan. Two statements more under the lock, for each landing that reads the declarations' facts: a lookup's landing sends 8 where step 5 to 7 left 6 (`pg_stat_statements`: as many calls of each `set_config` statement as of B2, 1,224 a run on `many_hosts.pcap`). The generic plan is made once a connection and kept until a table's statistics change.
+ 
+@@ -1686,7 +1686,7 @@ Measured 2026-12-03, ace-rs at `daae1907` (HEAD) and that commit with B1 to B3 a
+ | B3: the change | 0.24 to 0.26 + 3.68 to 3.83 | 0.004 + 0.14 to 0.15 | 0.21 + 0.17 | 0.004 + 0.23 to 0.24 |
+ | B1 scoped: the change | 0.15 to 0.19 + 5.6 to 6.0 | 0.01 + 9.3 to 10.4 | 0.11 to 0.12 + 0.05 | 0.004 + 7.1 to 8.4 |
+ 
+-The generic plans of B2 and B3 read the buffers their custom plans read on the fresh root (396 and 293) and those of the fresh root on the stale one, where the custom plans read about 22,000. B1's generic plan reads the root whole for a scoped read (1,900 buffers fresh against 17), so its custom plan stays.
++The generic plans of B2 and B3 read the buffers their custom plans read on the fresh root (396 and 293) and those of the fresh root on the stale one, where the custom plans read about 22,000. At that commit, B1's generic plan read the root whole for a scoped read (1,900 buffers fresh against 17), so its custom plan stayed until #38 split the scoped and unscoped statements.
+ 
+ **The runs.** One instrumented build of the change, with a switch for the measurement alone (`ACE_RS_TASKCOST_PLAN`: `custom`, `held`, or `held,part` for B3 too, read at each call and passed to the core through a copy of compose.yaml, as #31's were), and HEAD's instrumented build from step 5 to 7 (`target/prebuilt-b13-head`). Five fresh stacks, HEAD, the change with the plan cache's own choice, B2 generic, B2 and B3 generic, HEAD, each with a warm-up and three kept runs of the eight samples at once and of `many_hosts.pcap`, at `--slots 8`, with `--statements`, which now counts planning (`track_planning`). Every kept run had every sample and every task done: 1,104 to 1,127 tasks with the eight samples, 1,689 on `many_hosts.pcap`.
+ 
+@@ -1989,6 +1989,27 @@ With `tasks_pending_depth` present on the table, #30's `pending_above` happened
+ 
+ **What these numbers include.** Warm shared buffers in `EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF)` on PostgreSQL 18.7 in the dev stack, comparing the SQL statements directly. Full-stack `tools/task-cost/measure` runs on the small 8-sample and `many_hosts.pcap` roots were not re-run: on those roots `shallowest_pending` already took under 0.7 ms a call, so the saving matters on large roots with tens of thousands of unfinished tasks.
+ 
++## Scoped and unscoped eligibility reads (#38)
++
++Measured 2026-12-11 on the dev stack's PostgreSQL 18.7, ace-rs at `809e847a` with `orchestrator::eligibility_read` split into separate scoped and unscoped statements.
++
++**The short answer.** `orchestrator::eligibility_read` previously used one `UNION ALL` statement for both whole-root and scoped reads, filtering each branch with `($2::bigint[] IS NULL OR id = ANY($2))` (and `observable_id = ANY($2)` on `analysis.results` and `queue.tasks`). Under a generic plan Postgres cannot push an `IS NULL OR = ANY($2)` predicate into the `(root_id, id)` or `(root_id, observable_id)` index conditions, so a scoped read scanned the entire root on all three tables. With Postgres's default `plan_cache_mode = auto`, seven unscoped calls on one connection were enough to switch that prepared statement to a generic plan for subsequent scoped landings. Splitting `eligibility_read` into a scoped statement (`WHERE root_id = $1 AND id = ANY($2)` / `observable_id = ANY($2)`), an unscoped statement (`WHERE root_id = $1`), and an empty-slice fast path gives each shape its own prepared statement and plan. On `tools/task-cost/merged-reads.sql`'s 20,000-observable root (40,000 results and 40,000 tasks), a scoped generic read of 20 observables drops from 2,317 buffers and 8.43 to 13.97 ms (stale) and 1,627 buffers and 7.92 to 19.25 ms (fresh) to 16 buffers and 0.039 to 0.084 ms (stale) and 14 buffers and 0.041 to 0.146 ms (fresh).
++
++**20,000-observable root, scoped read of 20 observables and whole-root read.** Three runs on fresh scratch databases populated with `merged-reads.sql`'s schema and row counts (five analyzed roots of 2,000 observables, then one root of 20,000 observables, two results and two done tasks each). Each cell is shared buffers read (identical across all three runs) and the median execution time in ms (range), from `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`:
++
++| | Stale, custom | Stale, generic | Fresh, custom | Fresh, generic |
++|---|---|---|---|---|
++| Scoped: before (`IS NULL OR ANY`) | 21,011; 6.17 (5.65 to 11.03) | 2,317; 9.57 (8.43 to 13.97) | 14; 0.041 (0.040 to 0.045) | 1,627; 8.73 (7.92 to 19.25) |
++| Scoped: after (`ANY`) | 21,011; 6.14 (5.95 to 12.47) | 16; 0.043 (0.039 to 0.084) | 14; 0.040 (0.039 to 0.042) | 14; 0.042 (0.041 to 0.146) |
++| Whole root: before | 2,361; 12.28 (11.01 to 17.65) | 2,317; 10.89 (10.59 to 20.15) | 2,907; 21.61 (21.08 to 48.71) | 1,627; 10.94 (9.82 to 16.81) |
++| Whole root: after | 2,361; 11.37 (11.13 to 16.03) | 2,317; 20.72 (20.21 to 34.32) | 2,907; 21.89 (20.64 to 51.57) | 1,627; 9.95 (8.97 to 15.27) |
++
++The stale custom scoped plan still scans the root's observables by `root_id` alone (21,011 buffers) because of the one-row estimate for a root missing from statistics (#37). Both generic scoped plans and the fresh custom scoped plan now use the `(root_id, id)` and `(root_id, observable_id)` indexes across all three branches.
++
++**The tests.** `root_plans::the_scoped_eligibility_read_reads_the_same_rows_however_large_the_root` runs `orchestrator::eligibility_read` for 20 target observables (with 40 results and 40 incomplete tasks) beside 0 and 1,000 extra observables under `plan_cache_mode = force_generic_plan`, with both stale and fresh statistics, and bounds rows read per table (`analysis.observables`, `analysis.results`, `queue.tasks`). On HEAD (`809e847a`) it failed on the first case (`fresh=false, analysis.observables: 60, 1060`); with #38 all three tables stay constant. `root_plans::unscoped_eligibility_reads_do_not_switch_scoped_reads_to_a_whole_root_scan` runs seven unscoped calls on one connection under Postgres's default `plan_cache_mode = auto`, checks that an empty slice reads zero rows, and checks that a following scoped call on that connection reads constant rows across all three tables. `root_plans::the_lookups_answer_as_the_joins_did` now also checks `only = Some(&[])` alongside `None` and `Some(ids)` across all 40 varied roots.
++
++**What these numbers include.** Warm shared buffers in `EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF)` on PostgreSQL 18.7 in the dev stack, comparing the SQL statements directly. Full-stack `tools/task-cost/measure` runs on the small 8-sample and `many_hosts.pcap` roots were not re-run.
++
+ ## Ranked, and what could be cut
+ 
+ The ranking is by the mean share of a declined parser task's 11.11 ms, the most common task that runs a process. Containment itself is 0.10 ms and stays.

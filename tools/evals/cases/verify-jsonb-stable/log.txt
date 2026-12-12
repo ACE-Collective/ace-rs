@@ -1,0 +1,43 @@
+--- 3a166075 Matthew Wilson
+Share alert-list filter predicates through analysis.filtered_alerts
+
+Move the alert-list filter predicates and remediation CTEs out of inline
+SQL in alert_page and alert_counts_in into a single set-returning SQL
+function analysis.filtered_alerts(f jsonb) in migration 0110, analogous
+to svs.run_matches (migration 0054).
+
+Because analysis.filtered_alerts omits SET search_path, PostgreSQL 18
+inlines it into both callers and pushes outer predicates (such as search
+Scope::only on analysis.roots.id) and indexes onto analysis.roots and
+analysis.observables. analysis.remediation_matches retains its own
+STRICT and SET search_path (migration 0100), so ace_rs_ai still plans
+and runs queries without a remediation filter under force_generic_plan
+while still being denied queue access when a remediation filter is set.
+
+Removing the redundant self-join on analysis.roots in alert_page also
+halves shared buffer reads for unfiltered pages and eliminates a generic
+plan nested-loop regression.
+
+EXPLAIN (ANALYZE, BUFFERS) on a 25,000-alert table (PostgreSQL 18.7):
+- alert_counts unfiltered: 5.0 ms baseline vs 4.1 ms filtered_alerts
+- alert_counts observable (fqdn): 22.8 ms vs 27.7 ms (same Index Scan on
+  observables_by_value, 58 shared buffer hits)
+- alert_counts detection_point: 18.7 ms vs 16.7 ms (same Hash Join)
+- alert_counts alert_date (1 day): 4.0 ms vs 7.9 ms
+- alert_page unfiltered: 22.8 ms (3094 buffers) vs 12.1 ms (1550 buffers)
+- alert_page scope.only (3 ids): 0.082 ms (Index Scan using roots_pkey)
+
+Checks:
+- Red before migration: cargo nextest run --locked -p ace-service --test
+  service filtered_alerts_function_handles_null_non_array_and_ai_role
+  failed with function analysis.filtered_alerts(unknown) does not exist.
+- Green after migration: 796/796 ace-service tests pass, including
+  filtered_alerts_function_handles_null_non_array_and_ai_role,
+  alert_counts_matches_alert_list_and_isolates_failures_and_permissions
+  (expanded with Alert/Event/Disposition Date and empty Observable Pattern
+  cases), and ai_tests::the_ai_role_holds_what_its_migration_grants_and_no_more.
+- cargo fmt --all --check, clippy -D warnings, doctests, ace-wall-clock,
+  and tools/sqlx-check all pass.
+
+Fixes #98
+

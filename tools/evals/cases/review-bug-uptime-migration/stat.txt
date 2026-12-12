@@ -1,0 +1,16 @@
+ ...5b971bf0f397719e850e0239ca41a4378ee2ab80a5.json |  30 ---
+ ...2c52943a9d0a1cf2257af510aed8a59365d8d67f45.json |  29 +++
+ ...5962e1be415ca1df089a35a6dd7b663c43d46ac8d7.json |  30 +++
+ ...923fcc449a7ecfd92283333d42406805e9375cb71.json} |   4 +-
+ ...88163695d6a44a728762a9368bb2ec4b30495976d4.json |  24 --
+ ...97327c81624ff79258a0dff55a5b080c14bacc6d9.json} |   4 +-
+ crates/ace-core/migrations/0113_task_depth.sql     |  48 ++++
+ .../migrations/0114_task_depth_backfill.sql        |  25 ++
+ .../ace-core/migrations/0115_task_depth_index.sql  |  10 +
+ crates/ace-core/src/queue.rs                       |  12 +-
+ crates/ace-core/src/tree.rs                        |  28 ++-
+ crates/ace-core/tests/root_plans.rs                | 142 ++++++++++--
+ crates/ace-core/tests/tree.rs                      | 258 +++++++++++++++++++++
+ docs/measurements/task-cost.md                     |  27 +++
+ tools/task-cost/settle-paths.sql                   |  44 +++-
+ 15 files changed, 609 insertions(+), 106 deletions(-)

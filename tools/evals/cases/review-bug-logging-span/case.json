@@ -1,0 +1,40 @@
+{
+  "id": "review-bug-logging-span",
+  "kind": "review",
+  "description": "Cancel-safe transaction BEGIN drain task dropping the active tracing span and omitting tests for rollback error and timeout paths.",
+  "base_sha": "57754954030d978314ac5f0a8d350607e7b331e9",
+  "review_mode_default": "standard",
+  "tags": [
+    "real",
+    "known-bug",
+    "logging",
+    "tests"
+  ],
+  "expected": {
+    "verdict": "fix-first",
+    "door": "two-way",
+    "max_blocking_findings": 2,
+    "expected_bugs": [
+      {
+        "id": "cancelled-begin-drops-span-and-fields",
+        "dimension": "logging",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-core/src/db.rs"
+        ],
+        "summary": "Cancelled BEGIN drain task drops active tracing span and logs no identifying fields",
+        "mechanism": "CancelSafeBegin::drop spawns a background drain task with runtime.spawn without .instrument(tracing::Span::current()), and its warning and error log events omit identifying fields such as component or statement."
+      },
+      {
+        "id": "rollback-error-and-timeout-untested",
+        "dimension": "tests",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-core/src/db.rs"
+        ],
+        "summary": "CancelSafeBegin::drop rollback error and timeout branches are untested",
+        "mechanism": "Existing tests cover the happy tx.rollback() path and earlier fallback branches, leaving both the tx.rollback() error-logging branch and rollback timeout guard unexercised."
+      }
+    ]
+  }
+}

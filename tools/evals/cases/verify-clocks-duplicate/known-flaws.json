@@ -1,0 +1,9 @@
+[
+  {
+    "id": 17,
+    "title": "Two Python exception types, ace_mod_oletools::py::PyErr and ace_pycompat::PyErr, duplicate their helpers",
+    "status": "open",
+    "url": "https://github.com/ACE-Collective/ace-rs/issues/17",
+    "body": "ace-rs has two types for a Python exception: `ace_mod_oletools::py::PyErr` (`crates/ace-mod-oletools/src/py.rs`) and `ace_pycompat::PyErr`. Both carry an exception's kind and message, and each grows its own helpers. `ace_pycompat::PyErr` already had `str_or_name()` (Python's `str(e) or type(e).__name__`), and the change for #15 had to add an eight-line copy of it to the oletools type, because msoffice's and olevba's errors are the oletools one.\n\n**Why it's a flaw.** Every helper on an exception has to be written twice or converted between the two, and the two copies can drift, which shows up as a difference from ace3 in whichever module uses the stale one.\n\n**Fix.** Make `ace_mod_oletools::py::PyErr` a re-export of `ace_pycompat::PyErr` (or the reverse, if ace-pycompat is the wrong home), and change its constructor calls: about 138 `PyErr::new` uses. Then remove the copy of `str_or_name`. It's a mechanical change in its own commit. The tests of the crates that use either type must pass unchanged.\n\nFound in the review of the change for #15 (round 22, F1). The owner deferred it.\n"
+  }
+]

@@ -1,0 +1,35 @@
+--- 474b01f7 Matthew Wilson
+api::read checks task lease expiry against Postgres now()
+
+`api::read` previously called `Worker::owned` and filtered the returned
+row with `task.lease_expires_at > Utc::now()`, comparing a timestamp
+written and reaped against Postgres `now()` against the `ace serve` host
+clock. Clock skew between `ace serve` and Postgres caused valid reads to
+fail with 409 LeaseLost when the host clock led Postgres, or allowed
+reads on expired leases when the host clock lagged Postgres.
+
+Add `Worker::owned_unexpired` in `crates/ace-core/src/queue.rs`, sharing
+the query with `Worker::owned` through `owned_where` and evaluating
+`t.lease_expires_at > now()` in Postgres when unexpired ownership is
+required. Switch `api::read` to `Worker::owned_unexpired`, update
+`crates/ace-core/src/reads.md`, and refresh `.sqlx/`.
+
+Red-then-green proof:
+- Added `lease_api::a_read_checks_lease_expiry_against_postgres_now_under_clock_skew`
+  in `crates/ace-pool/tests/lease_api.rs`, shadowing `now()` in the test's
+  isolated database to simulate Postgres leading and lagging the API host.
+- Before the fix: failed with `left: None, right: Some(409)` (accepted an
+  expired lease because `lease_expires_at` was still ahead of `Utc::now()`).
+- After the fix: passed in 0.346s for both skew directions.
+
+Checks run in the dev container:
+- `cargo fmt --all --check`
+- `cargo clippy --locked --all-targets -p ace-core -p ace-pool -- -D warnings`
+- `cargo run --locked --quiet -p ace-wall-clock` (893 files, no unguarded bound)
+- `tools/sqlx-check`
+- `cargo test --doc --locked -p ace-core -p ace-pool`
+- `cargo nextest run --locked -p ace-core -p ace-pool` (781 passed, 18 skipped)
+- `prepare.py --check` on the worktree (`nothing found`)
+
+Fixes #127.
+

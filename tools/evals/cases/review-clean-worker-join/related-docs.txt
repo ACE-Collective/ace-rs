@@ -1,0 +1,3 @@
+crates/ace-app/src/serve.rs	crates/ace-gui/help/svs/developers.md:180:| `crates/ace-app/src/serve.rs` | `ace serve`: reads the overlay, builds the service, and starts the hooks worker, the routing worker, the scheduler and the validation workers. |
+crates/ace-app/src/serve.rs	crates/ace-gui/help/svs/developers.md:718:There is no SVS service process. `ace serve` (`crates/ace-app/src/serve.rs`) runs everything that is not
+crates/ace-app/src/serve.rs	crates/ace-gui/help/svs/developers.md:1033:   `crates/ace-app/src/serve.rs` builds these from the overlay and hands them to the service
