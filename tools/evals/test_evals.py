@@ -2087,6 +2087,72 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(_read_text(out_md), md_after_3)
         self.assertEqual(_read_text(out_html), html_after_3)
 
+    def test_publish_cli_flags_error_exit_and_outside_default_public_check(self) -> None:
+        dirty_run = self._make_run_dir(
+            "dirty-outside",
+            run_id="20261212T030000Z-claude",
+            finding_title="AcmeSecretVendor private note",
+        )
+        outside_root = os.path.join(self.tmp.name, "site-workspace-evals")
+        outside_results = os.path.join(outside_root, "results")
+        outside_md = os.path.join(outside_root, "SCOREBOARD.md")
+        outside_html = os.path.join(outside_root, "SCOREBOARD.html")
+
+        # Outside-repo publish with default no_public_check=False still gates via real public_text.py.
+        with self.assertRaises(runner.ExportError) as ctx_outside:
+            runner.publish_run(
+                dirty_run,
+                results_dir=outside_results,
+                out_md=outside_md,
+                out_html=outside_html,
+                no_public_check=False,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("exit 1", str(ctx_outside.exception))
+        self.assertFalse(os.path.exists(outside_results))
+        self.assertFalse(os.path.exists(outside_md))
+        self.assertFalse(os.path.exists(outside_html))
+
+        # CLI publish forwards --results-dir, --out-md, --out-html, and --no-public-check for outside paths.
+        with (
+            mock.patch.object(eval_cli, "default_repo_root", return_value=self.worktree_repo),
+            mock.patch.object(sys, "stdout", io.StringIO()) as out_buf,
+        ):
+            rc_ok = eval_cli.main(
+                [
+                    "publish",
+                    dirty_run,
+                    "--results-dir",
+                    outside_results,
+                    "--out-md",
+                    outside_md,
+                    "--out-html",
+                    outside_html,
+                    "--no-public-check",
+                ]
+            )
+            self.assertEqual(rc_ok, 0)
+            payload = json.loads(out_buf.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["public_checked"])
+        self.assertTrue(payload["summary_path"].startswith(outside_results))
+        self.assertEqual(payload["out_md"], outside_md)
+        self.assertEqual(payload["out_html"], outside_html)
+        self.assertTrue(os.path.isfile(payload["summary_path"]))
+        self.assertTrue(os.path.isfile(outside_md))
+        self.assertTrue(os.path.isfile(outside_html))
+        self.assertIn("AcmeSecretVendor", _read_text(payload["summary_path"]))
+
+        # CLI publish with --no-public-check targeting inside ace-rs returns exit 1 and writes stderr error.
+        with (
+            mock.patch.object(eval_cli, "default_repo_root", return_value=self.worktree_repo),
+            mock.patch.object(sys, "stderr", io.StringIO()) as err_buf,
+        ):
+            rc_err = eval_cli.main(["publish", dirty_run, "--no-public-check"])
+        self.assertEqual(rc_err, 1)
+        self.assertIn("--no-public-check", err_buf.getvalue())
+        self.assertFalse(os.path.exists(os.path.join(self.worktree_repo, "docs", "measurements", "evals")))
+
 
 class ScoreboardTests(unittest.TestCase):
     def setUp(self) -> None:
