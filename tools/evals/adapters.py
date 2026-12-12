@@ -585,6 +585,8 @@ class CodexAdapter(CliAdapter):
             "--output-schema",
             schema_file,
         ]
+        if not os.path.exists(os.path.join(workdir, ".git")):
+            cmd.append("--skip-git-repo-check")
         if model:
             cmd.extend(["-m", model])
         if effort:

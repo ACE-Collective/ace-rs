@@ -1,0 +1,13 @@
+{
+  "id": "unslop-synthetic",
+  "kind": "unslop",
+  "input": {
+    "draft": "Certainly! Additionally, it is crucial to underscore that the reader skips files larger than 8 MiB — it accepts exactly 8 MiB. I hope this helps!",
+    "instructions": "Keep the literal 8 MiB and the behavior at and above the limit."
+  },
+  "expected": {
+    "must_contain": ["8 MiB"],
+    "must_not_contain": ["it is"],
+    "preserved_facts": ["The reader accepts exactly 8 MiB and skips larger files."]
+  }
+}
