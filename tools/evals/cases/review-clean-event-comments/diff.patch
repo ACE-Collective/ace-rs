@@ -1,0 +1,453 @@
+diff --git a/crates/ace-gui/src/events.rs b/crates/ace-gui/src/events.rs
+index 376cd3b9..0c852319 100644
+--- a/crates/ace-gui/src/events.rs
++++ b/crates/ace-gui/src/events.rs
+@@ -1260,16 +1260,28 @@ pub(crate) async fn event_page(
+     let mut view = event_view(&event, may, gui.service.dispositions());
+     // ace3 reads the alerts' comments with the page; a failure to read them leaves them out, since the
+     // rest of the page is still right
+-    let alerts: Vec<Uuid> = view
+-        .alerts
+-        .iter()
+-        .take(ace_service::MAX_COMMENTED_ALERTS)
+-        .map(|a| a.id)
+-        .collect();
+-    match gui.service.alert_comments(&viewer.actor, &alerts).await {
+-        Ok(comments) => view = with_comments(view, &comments),
+-        Err(error) => {
+-            tracing::warn!(actor = %viewer.actor, "reading an event's alerts' comments failed: {error}");
++    if !view.alerts.is_empty() {
++        let alerts: Vec<Uuid> = view
++            .alerts
++            .iter()
++            .take(ace_service::MAX_COMMENTED_ALERTS)
++            .map(|a| a.id)
++            .collect();
++        match gui
++            .service
++            .alert_comments_if_allowed(&viewer.actor, &alerts)
++            .await
++        {
++            Ok(Some(comments)) => view = with_comments(view, &comments),
++            Ok(None) => {}
++            Err(error) => {
++                tracing::warn!(
++                    actor = %viewer.actor,
++                    event = event.id,
++                    error = &error as &dyn std::error::Error,
++                    "reading an event's alerts' comments failed",
++                );
++            }
+         }
+     }
+     // ace3 shows the badges to whoever sees the event; here they read remediations, which need their own
+diff --git a/crates/ace-gui/tests/gui.rs b/crates/ace-gui/tests/gui.rs
+index f56029c0..0bb632d7 100644
+--- a/crates/ace-gui/tests/gui.rs
++++ b/crates/ace-gui/tests/gui.rs
+@@ -29308,12 +29308,36 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
+     grant_to(&stack, &alert_writer, "alert", "read").await;
+     grant_to(&stack, &alert_writer, "alert", "write").await;
+     let alert_writer_session = session_of(&stack, "alert-writer").await;
++    stack
++        .service
++        .add_alert_comment(&alert_writer, &[alert], "triage note")
++        .await
++        .expect("adds comment");
++
++    let empty_event: i64 = sqlx::query_scalar(
++        "INSERT INTO events.events
++             (creation_date, name, status_id, remediation_id, type_id, vector_id, risk_level_id,
++              prevention_tool_id)
++         VALUES ('2026-11-01'::date, 'empty',
++                 (SELECT id FROM events.statuses WHERE value = 'OPEN'),
++                 (SELECT min(id) FROM events.remediations), (SELECT min(id) FROM events.types),
++                 (SELECT min(id) FROM events.vectors), (SELECT min(id) FROM events.risk_levels),
++                 (SELECT min(id) FROM events.prevention_tools))
++         RETURNING id",
++    )
++    .fetch_one(single_db.pool())
++    .await
++    .expect("creates empty event");
+ 
+     let alert_rem_reader = user(&stack, "alert-rem-reader").await;
+     grant_to(&stack, &alert_rem_reader, "alert", "read").await;
+     grant_to(&stack, &alert_rem_reader, "remediation", "read").await;
+     let alert_rem_reader_session = session_of(&stack, "alert-rem-reader").await;
+ 
++    let event_only_reader = user(&stack, "event-only-reader").await;
++    grant_to(&stack, &event_only_reader, "event", "read").await;
++    let event_only_reader_session = session_of(&stack, "event-only-reader").await;
++
+     let event_reader = user(&stack, "event-reader").await;
+     grant_to(&stack, &event_reader, "event", "read").await;
+     grant_to(&stack, &event_reader, "alert", "read").await;
+@@ -29371,12 +29395,13 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
+ 
+     let alert_path = format!("/alerts/{alert}");
+     let event_path = format!("/events/{event}");
++    let empty_event_path = format!("/events/{empty_event}");
+     let cache_path = "/admin/cache/modules/rdap_analyzer/invalidate";
+ 
+     // Warm up saved-filter seeding and prepared statements before counting scans.
+     let _ = fetch("/", &alert_reader_session).await;
+ 
+-    let cases: [(&str, &str, &Actor, &str, &str, &str); 5] = [
++    let cases: [(&str, &str, &Actor, &str, &str, &str); 6] = [
+         (
+             "list remediation column",
+             "/alerts/list",
+@@ -29401,6 +29426,14 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
+             &alert_rem_reader_session,
+             "<summary>Remediation ",
+         ),
++        (
++            "event alert comments",
++            &event_path,
++            &event_only_reader,
++            &event_only_reader_session,
++            &event_reader_session,
++            "triage note",
++        ),
+         (
+             "event coverage badges",
+             &event_path,
+@@ -29425,15 +29458,13 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
+         let html_without = fetch(path, without_session).await;
+         let scans_without = perm_scans().await - before_without;
+         let logs = captured.text();
+-        let denials: Vec<&str> = logs
++        let warnings: Vec<&str> = logs
+             .lines()
+-            .filter(|line| {
+-                line.contains("permission denied") && line.contains(&without_actor.to_string())
+-            })
++            .filter(|line| line.contains(" WARN ") && line.contains(&without_actor.to_string()))
+             .collect();
+         assert!(
+-            denials.is_empty(),
+-            "{label}: unauthorized load logged denial: {denials:#?}"
++            warnings.is_empty(),
++            "{label}: unauthorized load logged warning: {warnings:#?}"
+         );
+         assert!(
+             !html_without.contains(marker),
+@@ -29452,6 +29483,32 @@ async fn optional_panels_check_permission_once_and_log_no_denial() {
+             "{label}: authorized load ran extra service.permissions scans ({scans_with} vs {scans_without})"
+         );
+     }
++
++    // An event with no alerts skips both optional alert reads (comments and remediation coverage),
++    // saving two `service.permissions` scans and logging no warnings.
++    captured.clear();
++    let _ = fetch(&empty_event_path, &event_only_reader_session).await;
++    let empty_logs = captured.text();
++    let empty_warnings: Vec<&str> = empty_logs
++        .lines()
++        .filter(|line| line.contains(" WARN ") && line.contains(&event_only_reader.to_string()))
++        .collect();
++    assert!(
++        empty_warnings.is_empty(),
++        "empty event load logged warning: {empty_warnings:#?}"
++    );
++    let before_non_empty = perm_scans().await;
++    let _ = fetch(&event_path, &event_reader_session).await;
++    let scans_non_empty = perm_scans().await - before_non_empty;
++    let before_empty = perm_scans().await;
++    let _ = fetch(&empty_event_path, &event_reader_session).await;
++    let scans_empty = perm_scans().await - before_empty;
++    assert_eq!(
++        scans_non_empty - scans_empty,
++        2,
++        "empty event should skip both alert_comments and remediation_coverage permission scans \
++         (non-empty={scans_non_empty}, empty={scans_empty})"
++    );
+ }
+ 
+ /// When reading remediation coverage fails during `GET /events/{id}`, the page still renders
+@@ -29561,6 +29618,93 @@ async fn event_page_remediation_coverage_failure_logs_actor_event_and_error_chai
+     );
+ }
+ 
++/// When reading alert comments fails during `GET /events/{id}`, the page still renders 200 OK
++/// without comments and logs a WARN with `actor`, `event`, and the error source chain.
++#[tokio::test]
++async fn event_page_alert_comments_failure_logs_actor_event_and_error_chain() {
++    // The test HTTP server handles requests on a spawned tokio worker thread, so capture all
++    // threads and filter every log assertion by this test's unique `actor={alice}` UUID.
++    let captured = ace_testkit::LogCapture::all_threads();
++    let stack = stack().await;
++    let alice = user(&stack, "alice").await;
++    grant_to(&stack, &alice, "event", "read").await;
++    grant_to(&stack, &alice, "alert", "read").await;
++    grant_to(&stack, &alice, "alert", "write").await;
++    let session = session_of(&stack, "alice").await;
++
++    let (alert, _) = splunk_alert(&stack).await;
++    let event = gui_event(&stack, "commented event", "2026-11-01", "OPEN").await;
++    sqlx::query("INSERT INTO events.event_alerts (event_id, root_id) VALUES ($1, $2)")
++        .bind(event)
++        .bind(alert)
++        .execute(stack.test_db.db().pool())
++        .await
++        .expect("attaches alert");
++    stack
++        .service
++        .add_alert_comment(&alice, &[alert], "escalated to tier 2")
++        .await
++        .expect("adds comment");
++
++    let path = format!("/events/{event}");
++    let get = || stack.get(&path).header("cookie", cookie(&session)).send();
++
++    // Control: before breaking `analysis.alert_comments`, the comment renders without warning.
++    captured.clear();
++    let control = get().await.expect("answered");
++    assert_eq!(control.status(), StatusCode::OK);
++    let control_body = control.text().await.expect("a page");
++    assert!(
++        control_body.contains("escalated to tier 2"),
++        "{control_body}"
++    );
++    let control_logs = captured.text();
++    let control_warned: Vec<&str> = control_logs
++        .lines()
++        .filter(|line| {
++            line.contains(&format!("actor={alice}"))
++                && line.contains("reading an event's alerts' comments failed")
++        })
++        .collect();
++    assert!(
++        control_warned.is_empty(),
++        "unexpected warning before failure: {control_warned:#?}"
++    );
++
++    sqlx::query("ALTER TABLE analysis.alert_comments RENAME TO alert_comments_gone")
++        .execute(stack.test_db.db().pool())
++        .await
++        .expect("renames analysis.alert_comments");
++
++    captured.clear();
++    let response = get().await.expect("answered");
++    assert_eq!(response.status(), StatusCode::OK);
++    let body = response.text().await.expect("a page");
++    assert!(body.contains("commented event"), "{body}");
++    assert!(!body.contains("escalated to tier 2"), "{body}");
++
++    let logs = captured.text();
++    let warned: Vec<&str> = logs
++        .lines()
++        .filter(|line| {
++            line.contains(&format!("actor={alice}"))
++                && line.contains("reading an event's alerts' comments failed")
++        })
++        .collect();
++    assert_eq!(
++        warned.len(),
++        1,
++        "expected one alert comments warning in {logs}"
++    );
++    let line = warned[0];
++    assert!(line.contains(" WARN "), "{line}");
++    assert!(line.contains(&format!("event={event}")), "{line}");
++    assert!(
++        line.contains(r#"error.sources=[relation "analysis.alert_comments" does not exist"#),
++        "error chain missing: {line}"
++    );
++}
++
+ /// When reading assignable owner choices fails during `GET /`, the alert list still renders
+ /// 200 OK without Assign controls and logs a WARN with `actor` and the error source chain.
+ #[tokio::test]
+diff --git a/crates/ace-service/src/alert_comments.rs b/crates/ace-service/src/alert_comments.rs
+index d67df4b0..2fb4b2bd 100644
+--- a/crates/ace-service/src/alert_comments.rs
++++ b/crates/ace-service/src/alert_comments.rs
+@@ -342,6 +342,25 @@ impl Service {
+             .await
+     }
+ 
++    /// [`Service::alert_comments`] for an optional panel or column: returns `Ok(None)` without
++    /// logging a refusal when `actor` does not hold `alert:read`.
++    pub async fn alert_comments_if_allowed(
++        &self,
++        actor: &Actor,
++        roots: &[Uuid],
++    ) -> Result<Option<HashMap<Uuid, Vec<AlertComment>>>, ServiceError> {
++        if roots.len() > MAX_COMMENTED_ALERTS {
++            return Err(ServiceError::InvalidRequest(format!(
++                "the comments of at most {MAX_COMMENTED_ALERTS} alerts are read at once"
++            )));
++        }
++        self.gate
++            .read_if_allowed(actor, &ALERT_READ, &|tx| {
++                Box::pin(async move { comments_of(tx.conn(), roots).await })
++            })
++            .await
++    }
++
+     /// Adds one comment to each of these alerts, as ace3's Add Comment does for the alerts ticked or the
+     /// one open. It needs `alert:write`, and the actor has to be a person (the module's docs). An id that
+     /// is no alert is left out and returned; none that is one is `NotFound`.
+diff --git a/crates/ace-service/tests/service.rs b/crates/ace-service/tests/service.rs
+index 72200687..7e370001 100644
+--- a/crates/ace-service/tests/service.rs
++++ b/crates/ace-service/tests/service.rs
+@@ -63348,6 +63348,7 @@ mod require_tests {
+             db,
+             "all",
+             &[
++                ("alert", "read"),
+                 ("alert", "write"),
+                 ("remediation", "read"),
+                 ("cache", "read"),
+@@ -63362,6 +63363,14 @@ mod require_tests {
+         else {
+             panic!("user");
+         };
++        grant(
++            db,
++            &Holder::User(denied_user_id),
++            "alert",
++            "read",
++            Effect::Deny,
++        )
++        .await;
+         grant(
+             db,
+             &Holder::User(denied_user_id),
+@@ -63395,9 +63404,25 @@ mod require_tests {
+         let owner_lacks_key = key(key_id, Some(nobody_id));
+ 
+         let root = alert(db).await;
++        sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
++            .bind(root)
++            .execute(db.pool())
++            .await
++            .expect("marks alerted");
++        service
++            .add_alert_comment(&all, &[root], "analyst note")
++            .await
++            .expect("adds comment");
+ 
+         let logs = LogCapture::this_thread();
+         for actor in [&nobody, &denied_user, &owner_lacks_key] {
++            assert_eq!(
++                service
++                    .alert_comments_if_allowed(actor, &[root])
++                    .await
++                    .expect("quiet"),
++                None
++            );
+             assert_eq!(
+                 service
+                     .alert_owner_choices_if_allowed(actor)
+@@ -63441,6 +63466,17 @@ mod require_tests {
+ 
+         // Authorized reads match the strict reads and log no denial.
+         let logs = LogCapture::this_thread();
++        let comments = service
++            .alert_comments_if_allowed(&all, &[root])
++            .await
++            .expect("reads")
++            .expect("allowed");
++        assert_eq!(comments[&root].len(), 1);
++        assert_eq!(comments[&root][0].comment, "analyst note");
++        assert_eq!(
++            comments,
++            service.alert_comments(&all, &[root]).await.expect("strict")
++        );
+         let choices = service
+             .alert_owner_choices_if_allowed(&all)
+             .await
+@@ -63486,6 +63522,15 @@ mod require_tests {
+                 .expect("strict")
+         );
+         // Validation bounds still hold on the optional paths.
++        let too_many_comments: Vec<Uuid> = (0..=ace_service::MAX_COMMENTED_ALERTS)
++            .map(|_| Uuid::new_v4())
++            .collect();
++        assert!(matches!(
++            service
++                .alert_comments_if_allowed(&nobody, &too_many_comments)
++                .await,
++            Err(ServiceError::InvalidRequest(_))
++        ));
+         let too_many: Vec<Uuid> = (0..=ace_service::MAX_TARGET_ALERTS)
+             .map(|_| Uuid::new_v4())
+             .collect();
+@@ -63507,6 +63552,10 @@ mod require_tests {
+ 
+         // Strict reads still refuse with `PermissionDenied` and log the gate's WARN.
+         let logs = LogCapture::this_thread();
++        assert!(matches!(
++            service.alert_comments(&nobody, &[root]).await,
++            Err(ServiceError::PermissionDenied { .. })
++        ));
+         assert!(matches!(
+             service.alert_owner_choices(&nobody).await,
+             Err(ServiceError::PermissionDenied { .. })
+@@ -63527,7 +63576,7 @@ mod require_tests {
+         ));
+         let text = logs.text();
+         drop(logs);
+-        assert_eq!(denials(&text).len(), 4, "{text}");
++        assert_eq!(denials(&text).len(), 5, "{text}");
+     }
+ 
+     /// `Gate::read_if_allowed` never enters `body` when the actor lacks the permission, and
+@@ -63544,6 +63593,7 @@ mod require_tests {
+             db,
+             "allowed",
+             &[
++                ("alert", "read"),
+                 ("alert", "write"),
+                 ("remediation", "read"),
+                 ("cache", "read"),
+@@ -63553,6 +63603,10 @@ mod require_tests {
+         let root = alert(db).await;
+ 
+         // Break the tables that each body queries (without touching `service.permissions`).
++        sqlx::query("ALTER TABLE analysis.alert_comments RENAME TO alert_comments_gone")
++            .execute(db.pool())
++            .await
++            .expect("renames analysis.alert_comments");
+         sqlx::query("ALTER TABLE service.users RENAME TO users_gone")
+             .execute(db.pool())
+             .await
+@@ -63575,6 +63629,13 @@ mod require_tests {
+             .expect("renames cache.results");
+ 
+         let logs = LogCapture::this_thread();
++        assert_eq!(
++            service
++                .alert_comments_if_allowed(&nobody, &[root])
++                .await
++                .expect("skips body"),
++            None
++        );
+         assert_eq!(
+             service
+                 .alert_owner_choices_if_allowed(&nobody)
+@@ -63607,6 +63668,10 @@ mod require_tests {
+         drop(logs);
+         assert!(denials(&text).is_empty(), "{text}");
+ 
++        assert!(matches!(
++            service.alert_comments_if_allowed(&allowed, &[root]).await,
++            Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
++        ));
+         assert!(matches!(
+             service.alert_owner_choices_if_allowed(&allowed).await,
+             Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
+@@ -63638,6 +63703,10 @@ mod require_tests {
+             .await
+             .expect("renames service.permissions");
+         for actor in [&allowed, &nobody] {
++            assert!(matches!(
++                service.alert_comments_if_allowed(actor, &[root]).await,
++                Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))
++            ));
+             assert!(matches!(
+                 service.alert_owner_choices_if_allowed(actor).await,
+                 Err(ServiceError::Orchestrator(OrchestratorError::Db(_)))

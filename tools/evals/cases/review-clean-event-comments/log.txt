@@ -1,0 +1,30 @@
+--- 1c8f3d3e Matthew Wilson
+Read event page alert comments only when allowed and alerts exist
+
+`GET /events/{event}` called `Service::alert_comments` unconditionally,
+which ran a `service.permissions` scan even when an event had no alerts
+and emitted two `WARN` records on every load by a viewer holding
+`event:read` without `alert:read` (the gate's permission denial plus an
+unstructured warning missing `event` and the error source chain).
+
+Add `Service::alert_comments_if_allowed` backed by `Gate::read_if_allowed`
+under `ALERT_READ`, keeping the `MAX_COMMENTED_ALERTS` bound check and
+leaving `Service::alert_comments` strict. Guard the call in
+`events::event_page` with `if !view.alerts.is_empty()` and log genuine
+read failures at `WARN` with `actor`, `event`, and
+`error = &error as &dyn std::error::Error`.
+
+Red before fix:
+- `cargo nextest run --locked -p ace-gui --test gui -E 'test(=optional_panels_check_permission_once_and_log_no_denial) | test(=event_page_alert_comments_failure_logs_actor_event_and_error_chain)'`
+  failed on both tests (2 failed): unauthorized `GET /events/{event}`
+  logged both the gate denial and the unstructured warning, and the
+  database failure test logged neither `event` nor `error.sources=`.
+
+Checks after fix:
+- `cargo fmt --all --check`: passed
+- `cargo clippy --locked --all-targets -p ace-service -p ace-gui -- -D warnings`: passed
+- `cargo nextest run --locked -p ace-service -p ace-gui`: 977 passed, 0 failed
+- `cargo test --doc --locked -p ace-service -p ace-gui`: 4 passed (2 ok, 2 compile_fail)
+- `cargo run --locked --quiet -p ace-wall-clock`: 893 files, no unguarded bound
+- `prepare.py --check`: nothing found
+

@@ -1,0 +1,52 @@
+[
+  {
+    "dimension": "correctness",
+    "file": "crates/ace-pool/tests/lease_api.rs",
+    "line": 7024,
+    "title": "10 s lease waits expecting a task were left (6977, 7024, 7045)",
+    "harm": "If the held task's row is locked when the lease asks, a 10 s wait could come back empty the way the 5 s ones did, failing `.expect(\"the held task\")`.",
+    "why_not": "10 s is already beyond the stalls the PR reproduced (8 s row lock), and nothing in these tests holds the held task's row once client.end has committed; the core claims before it waits, so a slow database only delays the answer, it doesn't empty it.",
+    "did": "D1",
+    "source": "dismissed-correctness.json"
+  },
+  {
+    "dimension": "correctness",
+    "file": "crates/ace-pool/tests/lease_api.rs",
+    "line": 7411,
+    "title": "5 s elapsed caps at 6903 and 7411 remain under a database stall",
+    "harm": "A database stall of 5 s during the lease would fail `asked.elapsed() < 5 s`.",
+    "why_not": "These are elapsed bounds that tell an at-once answer from a 10-20 s wait, carry hang-guard comments, and are outside the issue's scope of short budgets handed to code under test.",
+    "did": "D2",
+    "source": "dismissed-correctness.json"
+  },
+  {
+    "dimension": "tests",
+    "file": "crates/ace-app/src/scheduler/tests.rs",
+    "line": 1947,
+    "title": "The 30 s cap is a literal, not derived from the fixture's stop_wait",
+    "harm": "If the fixture's stop_wait drops below 30 s, `stopping.elapsed() < 30 s` no longer tells a stop that ended the run from one that waited out stop_wait.",
+    "why_not": "The test would still catch that: a stop that didn't end the run waits out stop_wait, then abort_all leaves the run's outcome unrecorded, so `runs[0].outcome == Some(\"stopped\")` fails. The comment names the 60 s interval it depends on, which AGENTS.md's Time rules accept.",
+    "did": "D3",
+    "source": "dismissed-tests.json"
+  },
+  {
+    "dimension": "tests",
+    "file": "crates/ace-pool/tests/lease_api.rs",
+    "line": 3462,
+    "title": "No committed test fails on the code before this stability fix",
+    "harm": "AGENTS.md says a bug fix comes with a test that fails before the fix. Here the evidence of failure is three reproductions with injected slowdowns (row lock 8 s, notify delay 1 s, sessions lock 1.5 s), not committed, covering 3 of the 27 sites.",
+    "why_not": "The fix is to the tests themselves. The only red check would be a slowdown injected into the database or the core, which can't stay in the tree. pr.md gives an account of the runs, and the commit isn't written yet, so the record belongs in its body. The one place the reasoning is wrong (the lease_scan sites) is reported as a finding.",
+    "did": "D4",
+    "source": "dismissed-tests.json"
+  },
+  {
+    "dimension": "uptime",
+    "file": "crates/ace-core/src/api.rs",
+    "line": 752,
+    "title": "A waiting scan lease skips a locked queued scan and re-claims only on a notice",
+    "harm": "lease_scan_for (api.rs:710-757) claims with FOR UPDATE SKIP LOCKED (scans.rs:253-262), then waits in woken() for an '@scan/<scanner>' payload or its deadline. lease_for (api.rs:927-978) instead asks next_due (queue.rs:901), which sees a locked due task, and re-claims after max(due_in, 20 ms). The only notice for a scan is the AFTER INSERT trigger queue.notify_scan (migration 0043), so a queued scan whose row another transaction locked and then released still queued is not re-claimed by a request already waiting: it waits for another scan of that scanner to be inserted, or returns empty at its deadline. lease_action_for (api.rs:683) and lease_command_for have the same shape. In the scanner pool (ace-pool/src/scanners.rs:259) the empty answer is followed at once by a new request, whose first claim takes the scan.",
+    "why_not": "The delay is bounded and nothing is lost. The scan waits at most one request's wait, the pool's LEASE_WAIT of 20 s (scanners.rs:61), capped by ApiConfig::max_wait (api.rs:292). A queued scan's row is locked only by statements that end it (cancel_for_root and cancel_for_task set queued to cancelled, reap_root's untaken update sets it to abandoned) or by another claim that moves it to running, so it stays queued after the lock only when that transaction rolls back. That is rare, and the scan's clock starts at the claim (deadline_at in claim), so 20 s more in the queue costs the module only latency, well inside reap_root's untaken bound of created_at + timeout + grace. Tasks need the 20 ms re-claim because their rows are locked and released still queued all the time (concurrent claims, held-back and eligibility updates), and a task also comes due by time with no notice. So the asymmetry is acceptable, not a product bug, and not a flaw this change works around: the change touches no core code, and its longer scan waits don't depend on it. One consequence for the change's own text: common::LEASE_WAIT's doc (ace-pool/tests/common/mod.rs) says the wait counts while another transaction holds the row, which is true of lease but not of lease_scan, where a longer wait never re-claims a scan whose lock was released. That is the tests reviewer's question 1, not an uptime harm.",
+    "did": "D5",
+    "source": "dismissed-uptime.json"
+  }
+]

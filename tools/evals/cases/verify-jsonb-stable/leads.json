@@ -1,0 +1,9 @@
+[
+  {
+    "check": "offset-paging",
+    "dimension": "performance",
+    "file": "crates/ace-service/src/alerts.rs",
+    "line": 1089,
+    "text": "LIMIT $6 OFFSET $8\"#,"
+  }
+]

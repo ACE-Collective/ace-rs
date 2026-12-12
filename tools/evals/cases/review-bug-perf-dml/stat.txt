@@ -1,0 +1,24 @@
+ ...4e9c1dee77c1b1e5a6e690ee4285654bc3102c203d.json |  18 -
+ ...96627c1e66274ea6ad767de9be2175c5f4ee5c351e.json |  28 ++
+ ...b123ef84142e06db7209e98df66c9f2d496c3ef0bb.json |  40 +++
+ ...2f511d4a27e2369ff14ea6ae8b42c8a040f77b3091.json |  44 +++
+ ...fecbf950e903b7963b073a4622eb8d863607fb36b6.json |  17 -
+ ...90980ec2f68c687f6cd89dd946d4498dc11d7a0354.json |  27 ++
+ ...22f0f92fd4aba94c22a966aeb3bed82586170ad238.json |  92 -----
+ ...bbd63084fd5048fbc888ec6f26534bc0e428f58af.json} |   4 +-
+ ...0351fc4069fa368210bdcb357dc0be7b2d9cec4531.json |  41 +++
+ ...6364317b57bcdc4ad5b4d3c41675cc28e1ce329e6e.json |  49 ---
+ ...450b4acf04703950aa46fb1603ce1441f9ce7d8a97.json |  87 +++++
+ ...0cee589a00afc8283e44aa9562ae9878c38228f825.json |  19 -
+ ...26bb18496e8f61f9dda8acd34666e68efd9ae02da0.json |  18 -
+ ...2d1414b9db944c84cc2f5c9055c93020e3125fc01e.json |  45 ---
+ ...f386f179c8858d9070a6665e252571ba25058dd2d.json} |   4 +-
+ ...c23dc8ca0fcccdb61936d0714649de84cf692dae86.json |  25 ++
+ ...d4efeeeea1e8312b19fd25878e956537989e31ab15.json |  26 ++
+ ...b49fd204c5cc802a7ff710717cd6412cc61f482813.json |  46 ---
+ ...213dc6095d2501b353a263cc6188c90db1e374562.json} |   4 +-
+ .../0115_task_end_and_tree_write_functions.sql     | 194 +++++++++++
+ crates/ace-core/src/queue.rs                       |  86 ++---
+ crates/ace-core/src/tree.rs                        | 271 +++++----------
+ crates/ace-core/tests/end_statements.rs            | 383 +++++++++++++++++++++
+ 23 files changed, 1024 insertions(+), 544 deletions(-)

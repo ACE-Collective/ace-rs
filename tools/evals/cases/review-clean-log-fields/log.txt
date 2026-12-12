@@ -1,0 +1,19 @@
+--- fcb51287 Matthew Wilson
+Alert stream session-ended debug log includes the root UUID
+
+`Streaming::next` in `crates/ace-gui/src/alert.rs` logged `actor` without `root` when a `/alerts/{id}/live` stream ended after its session expired or changed actors. Every sibling log call in `Streaming::next` already includes `root`. Filtering production debug logs by alert UUID missed this event.
+
+Add `root = %self.watch.root()` to the `tracing::debug!` call in `Streaming::next`, and extend `a_stream_ends_with_its_session_and_checks_its_reader` in `crates/ace-gui/tests/gui.rs` with `LogCapture::this_thread()` to assert the DEBUG log includes both `actor={alice}` and `root={root}` after logout and is absent across healthy heartbeats before logout.
+
+Red run before the fix:
+`cargo nextest run --locked -p ace-gui --test gui a_stream_ends_with_its_session_and_checks_its_reader` failed at `crates/ace-gui/tests/gui.rs:2930` because the captured DEBUG line (`DEBUG ace_gui::alert: an alert stream's session ended actor=user:...`) had no `root=` field.
+
+Green run after the fix:
+- `cargo nextest run --locked -p ace-gui --test gui a_stream_ends_with_its_session_and_checks_its_reader`: 1 passed
+- `cargo fmt --all --check`: passed
+- `cargo clippy --locked --all-targets -p ace-gui -- -D warnings`: passed
+- `cargo nextest run --locked -p ace-gui`: 169 passed, 0 failed
+- `cargo test --doc --locked -p ace-gui`: 4 passed, 0 failed
+- `cargo run --locked --quiet -p ace-wall-clock`: 886 files, no unguarded bound on a measured time
+- `python3 .agents/skills/ace-review/scripts/prepare.py --check`: nothing found
+

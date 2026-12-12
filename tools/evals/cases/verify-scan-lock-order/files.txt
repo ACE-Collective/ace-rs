@@ -1,0 +1,11 @@
+D	.sqlx/query-23c43986323a2721ba1ff2875ca1a01fe2559b1fbe2d95f2ab87cead9e48d9de.json
+A	.sqlx/query-5d59d7a957c2987d32c85320d083bc3bef39c63a70c771d60e77489e0117b156.json
+A	.sqlx/query-883409aa63f966a6a1aa964a4febf1bcb03bd1ff07e9fb1f1fb3ff9cfd170e5e.json
+D	.sqlx/query-d949d8304985def5cc14c5ac68b8acc8d5c9b7aaafde5a0ec942327cfc5c33dc.json
+M	crates/ace-core/src/api.rs
+M	crates/ace-core/src/queue.rs
+M	crates/ace-core/src/scans.rs
+M	crates/ace-pool/tests/lease_api.rs
+M	docs/measurements/task-cost.md
+A	tools/task-cost/after-commit-instrumentation.patch
+M	tools/task-cost/measure

@@ -1,0 +1,67 @@
+[
+  {
+    "dimension": "performance",
+    "severity": "nit",
+    "origin": "new",
+    "file": "docs/measurements/task-cost.md",
+    "line": 762,
+    "title": "The after-commit rows give no range, and the summary misquotes their medians",
+    "evidence": "Every other parser row in the two #29 tables gives the pooled median with the range of the runs' medians, as measure prints it (tools/task-cost/measure:958-960). The four 'its time after the last commit' rows (task-cost.md:762, 765, 774, 777) give only the median and the mean, yet are set in bold, which line 786 defines as 'runs' medians outside both HEAD sets' ranges', so the reader can't check the bold. The short answer (line 732) says the stage 'fell to 0.010 to 0.015 ms (median)', but the rows' medians are 0.010, 0.014, 0.008 and 0.013, so 0.008 to 0.014. The 0.13 ms mean for a parser end with a result (line 765), ten times the other three, isn't explained either.",
+    "impact": "The row that is #29's Done-when breaks AGENTS.md's measurement rule (the median and the range), and the summary's figure differs from the table's. A later reader comparing a new run against this one can't tell whether a run's 0.02 ms is inside the spread. The conclusion itself stands: 0.008-0.014 against 0.64-7.84 ms is far apart.",
+    "fix": "Add the runs' medians' range to the four after-commit rows from the kept measure output, change line 732 to 'fell to 0.008 to 0.014 ms (median)', and say what the 0.13 ms mean's tail is (a few ends with a scan cancel would show in pg_stat_statements; otherwise it is the end's own tail).",
+    "cid": "C1",
+    "source": "findings-performance.json"
+  },
+  {
+    "dimension": "tests",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-core/src/queue.rs",
+    "line": 1260,
+    "title": "No test pins the end's lock order: moving the cancel after the task UPDATE passes",
+    "evidence": "finish_in now writes queue.scans and queue.tasks in one transaction, and scans.rs:170-174's doc comment says the order (scan row before the task's, as ScanWorker::end_in takes them, scans.rs:325-353 then wake_task) is what keeps it safe. Both new tests run the end and the scan's end one after the other, never at once, and no test in ace-pool or ace-core touches pg_locks or a deadlock around scans. Mutation: move `if row.scanning { cancel_for_task }` below the `UPDATE queue.tasks ... RETURNING` block. Every test passes. Run concurrently, the end holds the task row and waits on the scan row while the scan's end (running case of a_task_that_ends_while_its_scan_waits_or_runs_stops_the_scan) holds the scan row and waits in wake_task on the task row: a deadlock.",
+    "impact": "A later edit to finish_in that reorders the two statements (for example, cancelling only once the task UPDATE confirms the lease) brings back a deadlock between a parser's end and a scanner's end. Postgres aborts one of them after deadlock_timeout, so a task or scan end fails with a database error, and nothing in make test notices.",
+    "fix": "Add a test in lease_api.rs: lease the delayed js task while its scan runs, hold the scan's row in a side transaction (`SELECT 1 FROM queue.scans WHERE id = $1 FOR UPDATE`), spawn client.end, wait in pg_locks (filtered on current_database()) until the end's backend is waiting, then in the side transaction `UPDATE queue.tasks SET updated_at = updated_at WHERE id = $task`, commit, and assert the end returned Ok and the task is done. Under the reordered mutation the side UPDATE or the end fails with a deadlock. Show it failing under that mutation, as AGENTS.md asks.",
+    "cid": "C2",
+    "source": "findings-tests.json"
+  },
+  {
+    "dimension": "tests",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-core/src/scans.rs",
+    "line": 175,
+    "title": "No test has a second scan on the root, so stopping the whole root's scans passes",
+    "evidence": "cancel_for_task's rewritten UPDATE filters on `task_id = $1`, and finish_in's new EXISTS on `s.task_id = t.id`. In both new tests each root holds one file and one scan (`root_with_file(..., \"dropper.js\")`, then `running.js`), and for_root reads `scans[0]`. Mutation: change the UPDATE's filter to the task's root (`root_id = (SELECT root_id FROM queue.tasks WHERE id = $1)`), or the EXISTS's to `s.root_id = t.root_id`. Every test passes. Before this change cancel_for_task had no test at all, so nothing else pins it.",
+    "impact": "A root with two scanning tasks (two JS files, or a URL's phishkit beside a file's deobfuscation) would have one task's end cancel the other's scan. The other module then sees Cancelled and writes no deobfuscated output, so whatever detection depends on it is lost without an error.",
+    "fix": "In a_task_that_ends_while_its_scan_waits_or_runs_stops_the_scan, or a new test, put two JS files on one root, queue both scans, end one task, and assert that the other task's scan is still queued (or running) with cancel_requested false.",
+    "cid": "C3",
+    "source": "findings-tests.json"
+  },
+  {
+    "dimension": "tests",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-core/src/queue.rs",
+    "line": 1259,
+    "title": "No test shows a late end that lost its lease leaves the scan running",
+    "evidence": "finish_in finds the task and its scan with no check on lease_owner (queue.rs:1241-1253), sends cancel_for_task, and only then finds out at the task UPDATE that the lease is gone. The comment at 1256-1257 says 'It rolls back with the end if the lease was lost'. Neither new test ends a task whose lease was lost while it had a scan: both end a lease they hold. Mutation: commit the cancel even when LeaseLost follows (send it before the transaction, or on db.pool(), as the old code did after the commit). Every test passes.",
+    "impact": "Take a task whose delay ran out while its scan was pending. Its pool stalls past the lease, the task is requeued and leased by another pool, and that pool delays it again to keep waiting. When the first pool's late end then arrives, a regression would cancel the scan the new run is waiting on, and the module reads Cancelled instead of the scanner's output.",
+    "fix": "Add a case: lease the delayed js task with its scan queued, move its lease_expires_at back and requeue it (or lease it again with a second worker name), then send the first worker's end. Assert that the end gets ClientError::LeaseLost and that the scan is still queued with cancel_requested false.",
+    "cid": "C4",
+    "source": "findings-tests.json"
+  },
+  {
+    "dimension": "tests",
+    "severity": "nit",
+    "origin": "new",
+    "file": "crates/ace-core/src/api.rs",
+    "line": 1971,
+    "title": "Untested: a rejected result or a lease-time failure now stops the scan",
+    "evidence": "The intent names a behaviour change: a rejected result (Api::reject, api.rs:1971) and a task failed at its lease (api.rs:1123, 1193) now go through worker.fail -> finish -> finish_in and stop the scan, which the old after-commit block in end_in never reached because those paths return early. Both new tests end through client.end with Skipped or Failed. Mutation: move the cancel back out of finish_in into end_in, inside each TaskEnd arm's transaction. Both tests still pass.",
+    "impact": "Small: if a regression drops the new behaviour, a rejected task's scan runs until its timeout, which wastes scanner time and loses no result.",
+    "fix": "Extend a_task_that_ends_while_its_scan_waits_or_runs_stops_the_scan with a case where the re-leased task ends Done with a result that fails its schema check (the 422 path), then assert that the scan is cancelled.",
+    "cid": "C5",
+    "source": "findings-tests.json"
+  }
+]

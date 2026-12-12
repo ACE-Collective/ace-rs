@@ -1,0 +1,8 @@
+A	.sqlx/query-6933d1d70864299a16678cbbe40990065587018592a0a6ce65784652b70d0cf8.json
+A	.sqlx/query-734ecabaabe9835f8c0ebcf3860b15e95810f7047ff317ba8017365864119e44.json
+R050	.sqlx/query-cd34926df4a4d9c25daa8d414b1482e53b7a504a8a93cf96cb6d62e08cab10d5.json
+M	crates/ace-core/src/api.rs
+M	crates/ace-core/src/cache.rs
+M	crates/ace-core/src/orchestrator.rs
+M	crates/ace-core/src/queue.rs
+M	crates/ace-pool/tests/lease_api.rs

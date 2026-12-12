@@ -1,0 +1,19 @@
+{
+  "id": "review-clean-log-fields",
+  "kind": "review",
+  "description": "Clean compact PR adding structured session identifiers to the alert-stream session-ended debug log.",
+  "base_sha": "57754954030d978314ac5f0a8d350607e7b331e9",
+  "review_mode_default": "compact",
+  "tags": [
+    "real",
+    "clean-ship",
+    "logging",
+    "compact"
+  ],
+  "expected": {
+    "verdict": "ship",
+    "door": "two-way",
+    "max_blocking_findings": 0,
+    "expected_bugs": []
+  }
+}

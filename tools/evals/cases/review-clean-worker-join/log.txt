@@ -1,0 +1,21 @@
+--- 3f9165d3 Matthew Wilson
+Join ace serve background workers concurrently and align container stop timeouts
+
+After stop.cancel() fires in serve_with, all 13 background workers share the same CancellationToken and begin stopping at once, but serve_with awaited join_worker sequentially. Worst-case worker shutdown summed to 80 s (eleven 5 s waits, 15 s for scheduler, 10 s for svs validation workers), pushing total core shutdown to 105 s before runtime.shutdown_timeout(5 s) while ECS defaulted stopTimeout to 30 s and Compose defaulted stop_grace_period to 10 s.
+
+Replace the 13 sequential join_worker awaits with join_workers, which polls all present worker join futures concurrently on the current task so the worker phase is bounded by max(timeouts) (15 s) instead of sum(timeouts) (80 s). Set ECS stopTimeout (60 s on core, 30 s on web) and Compose stop_grace_period (60s on core, 30s on ace) to cover HTTP drain, concurrent worker join, Tokio runtime shutdown, and OTLP flush headroom.
+
+Red before green:
+- join_workers_waits_concurrently_up_to_longest_timeout failed against sequential join_workers under paused Tokio time (timed out at 16 s while sequential joins needed 80 s), then passed (0.046 s) after switching join_workers to poll all futures concurrently.
+- terraform test failed on the new stopTimeout assertion before ecs.tf set stopTimeout, then passed (2 passed, 0 failed) after setting stopTimeout = 60 on core and 30 on web.
+
+Checks run:
+- cargo fmt --all --check
+- cargo clippy --locked --all-targets -p ace-app -- -D warnings
+- cargo nextest run --locked -p ace-app (235 passed, 0 skipped)
+- cargo test --doc --locked -p ace-app (0 passed, 0 failed)
+- cargo run --locked --quiet -p ace-wall-clock (886 files, no unguarded bound)
+- terraform fmt -check && terraform validate && terraform test (2 passed, 0 failed)
+- bin/check-coexistence && tests/coexistence/run (17 passed)
+- prepare.py --check (nothing found)
+

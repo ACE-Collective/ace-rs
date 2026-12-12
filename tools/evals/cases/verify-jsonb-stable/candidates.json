@@ -1,0 +1,122 @@
+[
+  {
+    "dimension": "design",
+    "severity": "nit",
+    "origin": "new",
+    "file": "crates/ace-service/src/alerts.rs",
+    "line": 637,
+    "title": "Fourth copy of the filter JSON key helper in ace-service",
+    "evidence": "AlertFilterParams::resolve defines a local key(slug, inverted) closure at crates/ace-service/src/alerts.rs:637-643 that returns format!(\"not_{slug}\") or slug.to_owned(), repeating the same helper in crates/ace-service/src/svs_run_reads.rs:553, crates/ace-service/src/svs_coverage.rs:403, and crates/ace-service/src/svs_worklist.rs:539.",
+    "impact": "No runtime impact; small duplication of the JSONB filter key naming convention across four modules in ace-service.",
+    "fix": "Add pub(crate) fn json_key(slug: &str, inverted: bool) -> String in crates/ace-service/src/filters.rs and use it in alerts.rs.",
+    "risks": [
+      {
+        "level": "none",
+        "risk": "Moves a pure 5-line string helper to crate::filters; no behavior or JSONB shape changes.",
+        "guard": "Existing ace-service alert filter tests cover all positive and inverted filter keys."
+      }
+    ],
+    "cid": "C1",
+    "source": "findings-design.json"
+  },
+  {
+    "dimension": "design",
+    "severity": "nit",
+    "origin": "new",
+    "file": "crates/ace-service/src/filters.rs",
+    "line": 14,
+    "title": "filters.rs module doc still says alert filter SQL lives inline in alerts",
+    "evidence": "crates/ace-service/src/filters.rs:14-16 says 'The SQL is in `alerts` and `detection_points`: each filter is a fixed condition in one static query', while this change moved the alert list's filter predicates into analysis.filtered_alerts (migration 0110) and updated crates/ace-service/src/alerts.rs:21-24.",
+    "impact": "No runtime impact; a reader checking filters.rs is pointed to inline SQL in alerts.rs instead of analysis.filtered_alerts (migration 0110).",
+    "fix": "Update crates/ace-service/src/filters.rs:14-16 to note that the alert screen's filter predicates live in analysis.filtered_alerts (migration 0110), matching crates/ace-service/src/alerts.rs:21-24.",
+    "risks": [
+      {
+        "level": "none",
+        "risk": "Doc-comment update only; no behavior changes.",
+        "guard": null
+      }
+    ],
+    "cid": "C2",
+    "source": "findings-design.json"
+  },
+  {
+    "dimension": "performance",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-core/migrations/0110_alert_list_filter.sql",
+    "line": 24,
+    "title": "STABLE jsonb_timestamptzs prevents constant folding on date filters",
+    "evidence": "crates/ace-core/migrations/0110_alert_list_filter.sql:24-30 declares analysis.jsonb_timestamptzs(j jsonb) STABLE (because e::timestamptz calls STABLE timestamptz_in) with an ARRAY(SELECT ...) sublink, and lines 50-85 pass it into unnest(...) for all six date-window filters (alert_date, event_date, disposition_date, and their not_* inverses). Unlike IMMUTABLE analysis.jsonb_texts, PostgreSQL cannot constant-fold a STABLE function during custom planning, so unnest(...) keeps runtime function evaluation cost (COST 100 per call) and an unknown array length (estimated at 10 rows instead of the actual window count, usually 1). The PR's own EXPLAIN (ANALYZE, BUFFERS) measurement shows alert_counts with a 1-day Alert Date filter nearly doubled from 4.0 ms to 7.9 ms on 25,000 alerts at the same 1,544 buffers. Both default alert-screen saved filters (Last 24h and Last 7d, crates/ace-service/src/saved_filters.rs:154-177) filter by Alert Date, and GET / (crates/ace-gui/src/list.rs:1420) runs alert_counts over up to MAX_ALERT_COUNTS (20) quick-filter badges plus alert_page.",
+    "impact": "Date-filtered alert list and quick-filter count queries run roughly 2x slower (measured +3.9 ms on 25,000 alerts; argued from the code, ~16 ms extra per query at 100,000 alerts, multiplying across date-filtered quick-filter badges on every GET /), and the 10x overestimated unnest cardinality can skew join estimates when date filters combine with observable, tag, or detection filters. Once migration 0110 merges, changing the JSONB format of starts/ends requires a follow-up migration or dual-format parsing.",
+    "fix": "In AlertFilterParams::resolve (crates/ace-service/src/alerts.rs:647-654), encode starts and ends as integer UTC epoch microseconds via DateTime::timestamp_micros(), and declare analysis.jsonb_timestamptzs IMMUTABLE in crates/ace-core/migrations/0110_alert_list_filter.sql:24-30 using immutable arithmetic: ((TIMESTAMP '1970-01-01 00:00:00' + (e::bigint / 1000000) * INTERVAL '1 second') + (e::bigint % 1000000) * INTERVAL '1 microsecond') AT TIME ZONE 'UTC'. That preserves exact microsecond precision (including pre-1970 timestamps) and lets PostgreSQL constant-fold date arrays at plan time like analysis.jsonb_texts.",
+    "risks": [
+      {
+        "level": "medium",
+        "risk": "Changing starts/ends from RFC 3339 strings to epoch microseconds would fail for any caller passing RFC 3339 strings directly to analysis.filtered_alerts or analysis.jsonb_timestamptzs, and an arithmetic mistake on negative or sub-second values could shift date-filter bounds for analysts on every date-filtered list load; caught immediately by a cast error or wrong counts.",
+        "guard": "AlertFilterParams is the only production caller of this new migration, and the Alert/Event/Disposition Date cases in alert_counts_matches_alert_list_and_isolates_failures_and_permissions plus a direct sub-second/pre-1970 test on analysis.jsonb_timestamptzs verify exact conversion."
+      }
+    ],
+    "cid": "C3",
+    "source": "findings-performance.json"
+  },
+  {
+    "dimension": "performance",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-service/src/alerts.rs",
+    "line": 1038,
+    "title": "alert_page buffers all 18 wide root columns in WindowAgg's tuplestore",
+    "evidence": "crates/ace-service/src/alerts.rs:1038-1059 rewrote alert_page's matched CTE to project all 18 columns (including description text, dispositioned_by jsonb, submitted_by jsonb, tags text[], analysis_mode, event_time_source::text, queue::text, and k) alongside count(*) OVER () AS total, removing the outer JOIN on analysis.roots. Because count(*) OVER () has an unbounded frame, PostgreSQL's WindowAgg must buffer every row of matched into a tuplestore before applying the cursor WHERE, ORDER BY, and LIMIT $6 (101 rows). Previously, matched projected only 4 columns (id, alerted_at, k, total, ~56 bytes/row when sorting by alert_date); carrying all 18 columns widens each buffered row to ~350-600 bytes (~6-10x wider) and casts event_time_source::text and queue::text for every matching row rather than only the returned page. (The PR's 25,000-alert benchmark improved from 22.8 ms / 3,094 buffers to 12.1 ms / 1,550 buffers only because the previous query joined analysis.roots before LIMIT, scanning the table twice.)",
+    "impact": "Argued from the code: ace-rs runs PostgreSQL with default work_mem (4 MB, docs/measurements/load.md:5). At ~400-600 bytes/row, WindowAgg spills to temp disk once a listing matches ~7,000-10,000 alerts (vs ~70,000 with 4 narrow columns). At 100,000 matching alerts (the scale cited in migration 0100), every unfiltered or broad GET / alert list load writes and reads back ~40-60 MB of temp files in WindowAgg's tuplestore, adding latency and local temp-storage I/O under concurrent analysts.",
+    "fix": "Keep matched narrow (r.id, r.alerted_at, k, total), apply the cursor WHERE, ORDER BY, and LIMIT $6 OFFSET $8 in a page CTE (capturing row order with row_number() OVER () AS ord over the <= limit + 1 rows), and then join page p JOIN analysis.roots r ON r.id = p.id ORDER BY p.ord. That keeps the single scan of analysis.roots (plus at most limit + 1 roots_pkey lookups, bounded under force_generic_plan too) while keeping WindowAgg's tuplestore ~6-10x smaller.",
+    "risks": [
+      {
+        "level": "medium",
+        "risk": "Joining analysis.roots after LIMIT without ordering by p.ord would return alert pages out of sort order and break keyset cursor pagination for analysts on GET /, and if the planner picked a hash join instead of roots_pkey index lookups under force_generic_plan it would reintroduce the second scan; caught by existing sort/cursor tests and an EXPLAIN check.",
+        "guard": "ace-service's alert sort, cursor pagination, and the_list_after_a_pattern_lookup_keeps_its_transactions_plan_cache_mode tests verify ordering and generic-plan execution, and EXPLAIN (ANALYZE, BUFFERS) confirms roots_pkey lookups over the limited page CTE."
+      }
+    ],
+    "cid": "C4",
+    "source": "findings-performance.json"
+  },
+  {
+    "dimension": "tests",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-core/migrations/0110_alert_list_filter.sql",
+    "line": 261,
+    "title": "Two inverted branches in analysis.filtered_alerts have no test coverage",
+    "evidence": "Migration 0110 rewrites the alert filter predicates into untyped JSONB lookups in `analysis.filtered_alerts`, where `sqlx` cannot verify key names, and two rewritten inverted branches are never executed by any test:\n1. `crates/ace-core/migrations/0110_alert_list_filter.sql:261-274` (`'False' = ANY (analysis.jsonb_texts(f -> 'not_unconfirmed_detections'))`): `verdict_filters_match_what_they_say` (`crates/ace-service/tests/service.rs:19189-19197`) tests `Unconfirmed Detections` with `[\"True\"]`, `[\"false\"]`, `[\"True\", \"False\"]`, and inverted `[\"True\"]`, but never inverted `[\"False\"]` (`FilterEntry::text(\"Unconfirmed Detections\", true, &[\"False\"])`, also reachable via `!unconfirmed_detections:False` and search `-unconfirmed_detections:False`). `alert_counts_matches_alert_list_and_isolates_failures_and_permissions` (`service.rs:63135`) only tests non-inverted `[\"False\"]`.\n2. `crates/ace-core/migrations/0110_alert_list_filter.sql:211-212` (`u.username::text = ANY (COALESCE(analysis.jsonb_texts(f -> 'not_owner' -> 'names'), '{}'::text[]))`): in `ownership_tests::the_owner_filter_matches_names_nobody_and_the_viewer` (`service.rs:50625-50627`), the inverted `Owner` cases only test `[\"None\"]`, `[\"None\", \"jane\"]` (where `jane` has `display_name = None`, so `COALESCE(u.display_name, u.username::text)` on lines 209-210 already matches), and `[\"$USER\"]`, never an inverted username for a user whose `display_name` is set (`FilterEntry::text(\"Owner\", true, &[\"ann\"])`).\nDeleting either branch or mistyping its JSONB key leaves the whole test suite green.",
+    "impact": "A bug or later migration typo in either inverted branch would silently return wrong alert lists and counts when an analyst, saved filter, or AI query excludes alerts with `Unconfirmed Detections = False` or excludes an owner by username when that user has a display name.",
+    "fix": "Add `assert_eq!(alerts(&[\"False\"], true).await, BTreeSet::from([multi]));` in `verdict_filters_match_what_they_say` (`crates/ace-service/tests/service.rs:19192`) and `(vec![text(\"Owner\", true, &[\"ann\"])], vec![a, c, d])` in `ownership_tests::the_owner_filter_matches_names_nobody_and_the_viewer` (`crates/ace-service/tests/service.rs:50627`).",
+    "risks": [
+      {
+        "level": "none",
+        "risk": "Adds two test cases to existing service tests with no change to production code.",
+        "guard": null
+      }
+    ],
+    "cid": "C5",
+    "source": "findings-tests.json"
+  },
+  {
+    "dimension": "uptime",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-core/migrations/0110_alert_list_filter.sql",
+    "line": 28,
+    "title": "jsonb_timestamptzs fails on valid date filters outside years 0001..9999",
+    "evidence": "`crates/ace-service/src/alerts.rs:647-654` serializes `Vec<DateTime<Utc>>` from `Resolved::windows` into JSONB via `chrono::serde` (RFC 3339), and `crates/ace-core/migrations/0110_alert_list_filter.sql:24-30` casts each string with `e::timestamptz`. `filters::check` (`crates/ace-service/src/filters/dates.rs:51-60, 138-145`) accepts `01-01-0000 00:00` (serialized as `\"0000-01-01T00:00:00Z\"`), `-3000y` (`\"-0974-...\"`), and `+10000y` (`\"+12026-...\"`), all of which worked previously when `AlertFilterParams` bound `$1::timestamptz[]` in sqlx's binary wire format (4713 BC to 294276 AD) but now fail Postgres `::timestamptz` parsing with SQLSTATE `22008`/`22007`. In `Service::alert_counts_in` (`crates/ace-service/src/alerts.rs:942-981`), `ServiceError::Db` is not isolated by the per-filter savepoint catch (`FilterRefused | InvalidRequest`), so it aborts the entire batch.",
+    "impact": "In `ace serve` (`ace-gui` alert list and `ace-api` `/api/v1/alerts`) and `ace serve-ai`, a date filter with year `0000`, `< 0` (e.g. `-3000y`), or `>= 10000` (e.g. `+10000y`) now returns HTTP 500 (`ServiceError::Db`) instead of running. Worse, because `filters::check` allows saving such a filter as a quick-filter indicator, one affected saved filter poisons `Service::alert_counts` for all of that user's quick-filter badges on every alert list load (`crates/ace-gui/src/list.rs:1420-1451` logs `ERROR` and renders no counts).",
+    "fix": "Either reject date-filter endpoints outside years `0001..=9999` in `crates/ace-service/src/filters/dates.rs` (`endpoint`/`Relative::resolve`) so `filters::check` and `AlertFilterParams::resolve` return `ServiceError::InvalidRequest` (which `alert_counts_in` isolates per filter), or format out-of-`0001..=9999` `DateTime<Utc>` values in Postgres's accepted `timestamptz` text syntax (`YYYY-MM-DD HH:MM:SS.ffffff+00 BC` for `year <= 0` and unsigned `YYYYY-...` for `year >= 10000`) when building the JSONB in `alerts.rs` (and clamp/reject values outside Postgres's `4713 BC..=294276 AD` range).",
+    "risks": [
+      {
+        "level": "low",
+        "risk": "If fixed by rejecting years outside `0001..=9999` in `dates.rs`, any existing saved alert or SVS filter containing such a date would return `InvalidRequest` (and lose its own quick-filter badge count, logged at WARN in `ace-gui/src/list.rs:1434`) rather than matching zero alerts; formatting Postgres-compatible strings in `alerts.rs` avoids that for `4713 BC..=294276 AD`.",
+        "guard": "Unit tests in `crates/ace-service/tests/service.rs` covering `01-01-0000 00:00`, `-3000y`, and `+10000y` through both `Service::alerts` and `Service::alert_counts`."
+      }
+    ],
+    "cid": "C6",
+    "source": "findings-uptime.json"
+  }
+]

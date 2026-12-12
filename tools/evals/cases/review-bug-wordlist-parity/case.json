@@ -1,0 +1,42 @@
+{
+  "id": "review-bug-wordlist-parity",
+  "kind": "review",
+  "description": "Encrypted-module wordlist error formatting mismatch against ace3 plus an untested msoffice decryption-raised warning log.",
+  "base_sha": "7cbac0dfe716b0fe2695ef635d8f4d8ffd7f8349",
+  "review_mode_default": "auto",
+  "tags": [
+    "real",
+    "known-bug",
+    "correctness",
+    "tests",
+    "modules"
+  ],
+  "expected": {
+    "verdict": "fix-first",
+    "door": "two-way",
+    "max_blocking_findings": 2,
+    "expected_bugs": [
+      {
+        "id": "wordlist-empty-error-diverges-from-ace3",
+        "dimension": "correctness",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-mod-encrypted/src/zip.rs",
+          "crates/ace-mod-encrypted/src/rar.rs"
+        ],
+        "summary": "New tests pin an empty wordlist error message in zip and rar where ace3 formats the exception type name",
+        "mechanism": "ace3 writes str(e) or type(e).__name__ when building the password wordlist raises an exception with an empty message, whereas the Rust port formats Carried::Raised(error.message) directly and the new tests pin the empty-message divergence."
+      },
+      {
+        "id": "msoffice-decryption-raised-log-untested",
+        "dimension": "tests",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-mod-msoffice/src/lib.rs"
+        ],
+        "summary": "No test checks the updated msoffice decryption-raised warning log and its structured error fields",
+        "mechanism": "The diff moves error_kind and error_message into structured tracing fields on the decryption-raised WARN record and formats text with str_or_name(), but none of the new capture_logs tests asserts on that log record."
+      }
+    ]
+  }
+}

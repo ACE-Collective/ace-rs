@@ -1,0 +1,11 @@
+# #12 a_tasks_run_time_is_from_each_claim_to_its_end_in_the_pass asserts wall-clock upper bounds and fails under load
+
+`ace-core`'s `completion::a_tasks_run_time_is_from_each_claim_to_its_end_in_the_pass` (`crates/ace-core/tests/completion.rs:704`) times real sleeps and asserts the stored run times fall within wall-clock windows. The delayed task's two runs are slept for 150 ms and 100 ms, and the test asserts `(0.25..0.55).contains(&delayed_seconds)`. The held, released and reaped tasks' runs must be in `0.05..0.3`.
+
+It failed once in a `make test` run on 2026-11-30 with `delayed_seconds` = 0.556, then passed 3 times out of 3 when run alone. Its upper bounds leave 0.3 s for everything besides the sleeps: claiming, the database round trips, and scheduling on a loaded machine. AGENTS.md (*Testing*, *Time*) rules out exactly this: a test never asserts that something finished within a fixed time, except as a generous hang guard, and `make coverage` runs tests several times slower.
+
+**Fix.** Check what the test means without timing real sleeps: that a run's time counts from its claim to its end, and that a wait between runs, or a claim given back, adds nothing. Either set the claim and end timestamps in the rows directly and check the arithmetic, or keep the sleeps and assert only lower bounds plus orderings (two runs sum to less than the time the pass was open, and the gap between runs isn't counted), with any upper bound as a generous hang guard.
+
+
+
+Author scope note (hand-off): only crates/ace-core/tests/completion.rs changes. The test now shifts claimed_at back through a new helper claimed_earlier (and pass_started_at by 3600 s, with the reaped lease expired by setting lease_expires_at) instead of sleeping. It asserts exact lower bounds (250 s and 50 s) and upper bounds of the shift plus the measured real time plus a 1 s CLOCKS allowance for the database's clock and the test's clock. Mutating the claim SQL to keep the first claim time made it fail with 700.019. 5/5 runs passed; make test passed (2,907, 38 skipped). Other tight wall-clock bounds elsewhere (e.g. cancellation.rs:133/136) go to a separate issue. Question for the review: is the 1 s CLOCKS upper-bound allowance itself a wall-clock bound AGENTS.md forbids, or a fair allowance for two clocks?

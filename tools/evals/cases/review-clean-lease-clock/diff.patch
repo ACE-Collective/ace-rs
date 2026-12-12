@@ -1,0 +1,320 @@
+diff --git a/.sqlx/query-2c163fa315a8c6d1ec7def7c2d0fbf78f32042672e9b4e193ab6bd46a0510009.json b/.sqlx/query-4b8a80940abdf9940c28f3d218923d82be8d20d62f8856c31c67617817f43c81.json
+similarity index 95%
+rename from .sqlx/query-2c163fa315a8c6d1ec7def7c2d0fbf78f32042672e9b4e193ab6bd46a0510009.json
+rename to .sqlx/query-4b8a80940abdf9940c28f3d218923d82be8d20d62f8856c31c67617817f43c81.json
+index 753a7068..3b4f7f45 100644
+--- a/.sqlx/query-2c163fa315a8c6d1ec7def7c2d0fbf78f32042672e9b4e193ab6bd46a0510009.json
++++ b/.sqlx/query-4b8a80940abdf9940c28f3d218923d82be8d20d62f8856c31c67617817f43c81.json
+@@ -1,6 +1,6 @@
+ {
+   "db_name": "PostgreSQL",
+-  "query": "SELECT t.id AS \"id: TaskId\", t.root_id, t.module, t.attempts, t.input_hashes,\n                      t.lease_expires_at AS \"lease_expires_at!\",\n                      t.delay_state, t.first_delayed_at, t.delays, t.held_back_by,\n                      t.held_back_step, o.id AS \"observable_id: ObservableId\", o.type AS kind, o.value,\n                      o.time, o.directives\n               FROM queue.tasks t JOIN analysis.observables o ON o.id = t.observable_id\n               WHERE t.id = $1 AND t.lease_owner = $2 AND t.state = 'running'",
++  "query": "SELECT t.id AS \"id: TaskId\", t.root_id, t.module, t.attempts, t.input_hashes,\n                      t.lease_expires_at AS \"lease_expires_at!\",\n                      t.delay_state, t.first_delayed_at, t.delays, t.held_back_by,\n                      t.held_back_step, o.id AS \"observable_id: ObservableId\", o.type AS kind, o.value,\n                      o.time, o.directives\n               FROM queue.tasks t JOIN analysis.observables o ON o.id = t.observable_id\n               WHERE t.id = $1 AND t.lease_owner = $2 AND t.state = 'running'\n                 AND (NOT $3 OR t.lease_expires_at > now())",
+   "describe": {
+     "columns": [
+       {
+@@ -183,7 +183,8 @@
+     "parameters": {
+       "Left": [
+         "Int8",
+-        "Text"
++        "Text",
++        "Bool"
+       ]
+     },
+     "nullable": [
+@@ -205,5 +206,5 @@
+       false
+     ]
+   },
+-  "hash": "2c163fa315a8c6d1ec7def7c2d0fbf78f32042672e9b4e193ab6bd46a0510009"
++  "hash": "4b8a80940abdf9940c28f3d218923d82be8d20d62f8856c31c67617817f43c81"
+ }
+diff --git a/crates/ace-core/src/api.rs b/crates/ace-core/src/api.rs
+index 34421f94..092bff43 100644
+--- a/crates/ace-core/src/api.rs
++++ b/crates/ace-core/src/api.rs
+@@ -3072,12 +3072,11 @@ async fn read(
+     async {
+         let worker = api.worker(&headers)?;
+         let Json(request) = body.map_err(|e| Failure::BadRequest(e.body_text()))?;
+-        // Worker::owned doesn't look at the expiry: a lease past it may be claimed by another
+-        // worker at any moment, so it reads nothing
++        // Worker::owned doesn't look at the expiry: a lease past Postgres's `now()` may be
++        // claimed by another worker at any moment, so it reads nothing.
+         let task = worker
+-            .owned(TaskId(id))
++            .owned_unexpired(TaskId(id))
+             .await?
+-            .filter(|task| task.lease_expires_at > Utc::now())
+             .ok_or(Failure::LeaseLost(TaskId(id)))?;
+         api.answer_read(&task, &read, request, worker.name(), Some(worker.name()))
+             .await
+diff --git a/crates/ace-core/src/queue.rs b/crates/ace-core/src/queue.rs
+index e1018625..6221f257 100644
+--- a/crates/ace-core/src/queue.rs
++++ b/crates/ace-core/src/queue.rs
+@@ -933,6 +933,19 @@ impl Worker {
+ 
+     /// A task the worker owns, as it was claimed, or None when the worker doesn't own it.
+     pub async fn owned(&self, task: TaskId) -> Result<Option<Task>, QueueError> {
++        self.owned_where(task, false).await
++    }
++
++    /// A task the worker owns whose lease hasn't passed Postgres's `now()`, or None.
++    pub async fn owned_unexpired(&self, task: TaskId) -> Result<Option<Task>, QueueError> {
++        self.owned_where(task, true).await
++    }
++
++    async fn owned_where(
++        &self,
++        task: TaskId,
++        require_unexpired: bool,
++    ) -> Result<Option<Task>, QueueError> {
+         let row = sqlx::query!(
+             r#"SELECT t.id AS "id: TaskId", t.root_id, t.module, t.attempts, t.input_hashes,
+                       t.lease_expires_at AS "lease_expires_at!",
+@@ -940,9 +953,11 @@ impl Worker {
+                       t.held_back_step, o.id AS "observable_id: ObservableId", o.type AS kind, o.value,
+                       o.time, o.directives
+                FROM queue.tasks t JOIN analysis.observables o ON o.id = t.observable_id
+-               WHERE t.id = $1 AND t.lease_owner = $2 AND t.state = 'running'"#,
++               WHERE t.id = $1 AND t.lease_owner = $2 AND t.state = 'running'
++                 AND (NOT $3 OR t.lease_expires_at > now())"#,
+             task as TaskId,
+             self.name,
++            require_unexpired,
+         )
+         .fetch_optional(self.db.pool())
+         .await?;
+diff --git a/crates/ace-core/src/reads.md b/crates/ace-core/src/reads.md
+index 4968e5db..d6518673 100644
+--- a/crates/ace-core/src/reads.md
++++ b/crates/ace-core/src/reads.md
+@@ -25,7 +25,7 @@ The request is `POST /api/worker/v1/tasks/{id}/reads/{read}`, with `Authorizatio
+ |---|---|
+ | 401 | the token isn't a pool's |
+ | 400 | no worker header, or the body doesn't read |
+-| 409 | the task isn't leased to `<pool>/<worker>` now: another pool's token, another worker of the same pool, a task that ended, or a lease past its `lease_expires_at`. `Worker::owned` alone doesn't check the expiry, so a read also checks `lease_expires_at > now()` |
++| 409 | the task isn't leased to `<pool>/<worker>` now: another pool's token, another worker of the same pool, a task that ended, or a lease past its `lease_expires_at`. `Worker::owned` alone doesn't check the expiry, so a read uses `Worker::owned_unexpired` (`lease_expires_at > now()` in Postgres) |
+ | 403 | the task's module doesn't declare the read, or the request names an observable or file that isn't in the task's root |
+ | 503 | the store behind the read is down. ace3's thread analyzer goes into cooldown when brocess times out, and the port does the same on a 503 |
+ | 200 | the answer. Nothing found is a 200 with an empty answer, not a 404, so a module can tell a miss from a refusal |
+diff --git a/crates/ace-core/tests/leases.rs b/crates/ace-core/tests/leases.rs
+index c589fdaa..02b6fdde 100644
+--- a/crates/ace-core/tests/leases.rs
++++ b/crates/ace-core/tests/leases.rs
+@@ -281,3 +281,86 @@ async fn renewing_extends_the_lease_and_the_keeper_fires_when_the_task_is_lost()
+         .await
+         .expect("the token fires");
+ }
++
++#[tokio::test]
++async fn owned_unexpired_checks_lease_expiry_against_postgres_now() {
++    let test_db = TestDb::new().await;
++    let db = test_db.db();
++    let (root, ids) = root_with(db, "analysis", &[(ObservableKind::Fqdn, "example.com")]).await;
++    let mut tx = db.begin().await.expect("begins");
++    let task = queue::enqueue(&mut tx, root, ids[0], "module")
++        .await
++        .expect("queues")
++        .expect("new");
++    tx.commit().await.expect("commits");
++
++    let holder = worker(&test_db, "holder", &["module"], Duration::from_secs(60)).await;
++    let other = worker(&test_db, "other", &["module"], Duration::from_secs(60)).await;
++    let claimed = holder.claim().await.expect("claims").expect("a task");
++    assert_eq!(claimed.id, task);
++
++    // Active lease: owned by holder, not by another worker.
++    assert_eq!(
++        holder
++            .owned_unexpired(task)
++            .await
++            .expect("queries")
++            .map(|t| t.id),
++        Some(task)
++    );
++    assert!(
++        other
++            .owned_unexpired(task)
++            .await
++            .expect("queries")
++            .is_none()
++    );
++
++    // Expired lease: owned_unexpired rejects it while owned still sees the running row.
++    sqlx::query(
++        "UPDATE queue.tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1",
++    )
++    .bind(task.0)
++    .execute(db.pool())
++    .await
++    .expect("expires the lease");
++    assert!(
++        holder
++            .owned_unexpired(task)
++            .await
++            .expect("queries")
++            .is_none()
++    );
++    assert_eq!(
++        holder.owned(task).await.expect("queries").map(|t| t.id),
++        Some(task)
++    );
++
++    // Restoring lease_expires_at ahead of Postgres now() makes it readable again.
++    sqlx::query(
++        "UPDATE queue.tasks SET lease_expires_at = now() + interval '1 minute' WHERE id = $1",
++    )
++    .bind(task.0)
++    .execute(db.pool())
++    .await
++    .expect("extends the lease");
++    assert_eq!(
++        holder
++            .owned_unexpired(task)
++            .await
++            .expect("queries")
++            .map(|t| t.id),
++        Some(task)
++    );
++
++    // An ended task is rejected by both.
++    holder.complete(task).await.expect("completes");
++    assert!(
++        holder
++            .owned_unexpired(task)
++            .await
++            .expect("queries")
++            .is_none()
++    );
++    assert!(holder.owned(task).await.expect("queries").is_none());
++}
+diff --git a/crates/ace-pool/tests/lease_api.rs b/crates/ace-pool/tests/lease_api.rs
+index 79262f4f..31519667 100644
+--- a/crates/ace-pool/tests/lease_api.rs
++++ b/crates/ace-pool/tests/lease_api.rs
+@@ -473,6 +473,122 @@ async fn a_read_answers_the_task_s_worker_while_it_holds_the_lease_and_refuses_t
+     );
+ }
+ 
++/// Issue #127: `api::read` checks lease expiry against Postgres's `now()`, not the API host's
++/// `Utc::now()`. Shadowing `now()` in this test's isolated database simulates clock skew in both
++/// directions so the test fails if `api::read` compares `lease_expires_at` against `Utc::now()`.
++#[tokio::test]
++async fn a_read_checks_lease_expiry_against_postgres_now_under_clock_skew() {
++    let core = reads_core(snort_rules()).await;
++    let db = core.test_db.db();
++
++    // Install a shiftable `now()` ahead of `pg_catalog` on new connections to this test database.
++    sqlx::raw_sql(
++        r#"
++        CREATE SCHEMA clock_skew;
++        CREATE TABLE clock_skew.clock (offset_secs double precision NOT NULL);
++        INSERT INTO clock_skew.clock VALUES (0.0);
++        CREATE FUNCTION clock_skew.now() RETURNS timestamptz LANGUAGE sql STABLE AS $$
++            SELECT pg_catalog.now() + make_interval(secs => (SELECT offset_secs FROM clock_skew.clock))
++        $$;
++        DO $$
++        BEGIN
++            EXECUTE format(
++                'ALTER DATABASE %I SET search_path = clock_skew, pg_catalog, public',
++                current_database()
++            );
++        END $$;
++        "#,
++    )
++    .execute(db.pool())
++    .await
++    .expect("installs clock skew schema");
++
++    let skewed_db = ace_core::db::Db::connect(core.test_db.config())
++        .await
++        .expect("connects skewed pool");
++    let config = ace_core::api::ApiConfig::new(vec![ace_core::api::PoolAccess::new(
++        "test",
++        common::TOKEN,
++        vec!["snort_signature_analysis_v1".to_owned()],
++    )])
++    .admin_token(common::ADMIN_TOKEN)
++    .lease(Duration::from_secs(30))
++    .snort_rules(snort_rules());
++    let api = ace_core::api::Api::new(
++        skewed_db,
++        core.bucket.clone(),
++        core.orchestrator.clone(),
++        config,
++    )
++    .await
++    .expect("starts skewed API");
++    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
++        .await
++        .expect("binds");
++    let addr = listener.local_addr().expect("local addr");
++    let server = tokio::spawn(async move {
++        axum::serve(listener, api.router())
++            .await
++            .expect("serves skewed API");
++    });
++
++    snort_root(&core, &["1:9000001:3"], "snort_signature_analysis_v1").await;
++    let client = ace_pool::client::LeaseClient::new(&format!("http://{addr}"), common::TOKEN, "w1")
++        .expect("a client");
++    let task = client
++        .lease(&["snort_signature_analysis_v1".to_owned()], Duration::ZERO)
++        .await
++        .expect("leases")
++        .expect("a task");
++
++    // 1. Postgres leads the API host by 1 hour: lease_expires_at is 30 min ahead of host Utc::now()
++    //    but 30 min behind Postgres now(). The read must be refused with 409.
++    sqlx::query("UPDATE clock_skew.clock SET offset_secs = 3600.0")
++        .execute(db.pool())
++        .await
++        .expect("advances postgres clock");
++    sqlx::query(
++        "UPDATE queue.tasks SET lease_expires_at = pg_catalog.now() + interval '30 minutes' WHERE id = $1",
++    )
++    .bind(task.id)
++    .execute(db.pool())
++    .await
++    .expect("sets lease between host now and skewed postgres now");
++    assert_eq!(
++        status(
++            &client
++                .read(task.id, "snort-signature", &serde_json::json!({}), false)
++                .await
++        ),
++        Some(409),
++        "expired by Postgres now() must fail with 409 even when ahead of host Utc::now()"
++    );
++
++    // 2. Postgres lags the API host by 1 hour: lease_expires_at is 30 min behind host Utc::now()
++    //    but 30 min ahead of Postgres now(). The read must succeed.
++    sqlx::query("UPDATE clock_skew.clock SET offset_secs = -3600.0")
++        .execute(db.pool())
++        .await
++        .expect("rewinds postgres clock");
++    sqlx::query(
++        "UPDATE queue.tasks SET lease_expires_at = pg_catalog.now() - interval '30 minutes' WHERE id = $1",
++    )
++    .bind(task.id)
++    .execute(db.pool())
++    .await
++    .expect("sets lease between skewed postgres now and host now");
++    let answer = client
++        .read(task.id, "snort-signature", &serde_json::json!({}), false)
++        .await
++        .expect("unexpired by Postgres now() must succeed even when behind host Utc::now()");
++    assert_eq!(
++        answer["rule"].as_str().map(str::to_owned),
++        ace3_rule("1:9000001:3")
++    );
++
++    server.abort();
++}
++
+ /// A rules file that can't be read is the store behind the read being down: 503, and the module
+ /// fails the task as unavailable, so it runs again later.
+ #[tokio::test]

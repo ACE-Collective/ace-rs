@@ -1,0 +1,4 @@
+crates/ace-gui/tests/gui.rs	crates/ace-gui/help/svs/developers.md:855:- Tests in `crates/ace-gui/tests/gui.rs` check that every registered guide renders, that every link,
+crates/ace-gui/tests/gui.rs	crates/ace-gui/help/svs/developers.md:917:| `crates/ace-gui/tests/gui.rs` | The pages: the permission gates, the forms and what each page shows, and the guides. |
+crates/ace-gui/tests/gui.rs	crates/ace-gui/help/svs/developers.md:972:field and add it to the page's test in `crates/ace-gui/tests/gui.rs`.
+crates/ace-gui/tests/gui.rs	crates/ace-gui/help/svs/developers.md:1021:6. Add a test in `crates/ace-gui/tests/gui.rs` for the permission gate and what the page shows.

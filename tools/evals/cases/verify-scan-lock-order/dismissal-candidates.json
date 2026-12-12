@@ -1,0 +1,72 @@
+[
+  {
+    "dimension": "correctness",
+    "file": "crates/ace-core/src/queue.rs",
+    "line": 1400,
+    "title": "Pre-existing: cancel_root and a scan's end can deadlock on a delayed task",
+    "harm": "cancel_root (root lock, then `UPDATE queue.tasks ... state IN ('queued','delayed')`, which locks a task delayed for its scan, then scans::cancel_for_root, which locks that task's running scan) runs against ScanWorker::end_in or reap_scans (scan row, then wake_task, whose WHERE `state = 'delayed' AND run_after > now()` matches that same task and waits on it). Each holds what the other wants: Postgres aborts one after deadlock_timeout and Db::transaction runs it again (40P01 is retryable), so a disposition or a scan's end pays about a second and a retry. Confirmed from the code as the author says.",
+    "why_not": "Pre-existing, in functions this change doesn't edit (cancel_root, cancel_for_root, end_in, reap_scans), and the change neither creates nor widens it: the new end path takes root, then scan, then task, and a scan's end never waits on a running task's row because wake_task's predicate matches only a delayed one. Raised as a design flaw (the scans' writers don't take the root's lock) instead.",
+    "did": "D1",
+    "source": "dismissed-correctness.json"
+  },
+  {
+    "dimension": "design",
+    "file": "crates/ace-core/src/queue.rs",
+    "line": 1558,
+    "title": "A task the reaper fails at its last lease still leaves its scan running",
+    "harm": "The change makes every end through `Worker::finish_in` stop the task's queued or running scan, but `reap_expired_leases` ends a task failed (or cancelled) with its own UPDATE and never calls `cancel_for_task`. A parser task re-run after its scan's delay whose lease runs out on its last attempt leaves the scan queued or running: a scanner pool spends up to the scan's timeout on output nothing reads. task-cost.md's new section says 'a task the core fails at its lease' now stops its scans, which a reader can take to mean this path.",
+    "why_not": "Pre-existing, in a function the change doesn't edit; the old after-commit cancel didn't cover it either. The cost is a wasted scanner run, bounded by the scan's own timeout, with no wrong result. The doc phrase means the lease-time failures in `Api::lease` (a missing file, a carrying email), which do go through finish_in.",
+    "did": "D2",
+    "source": "dismissed-design.json"
+  },
+  {
+    "dimension": "logging",
+    "file": "crates/ace-core/src/queue.rs",
+    "line": 1259,
+    "title": "The core writes no record when a task's end stops its scans",
+    "harm": "finish_in now also stops a task's scans when its result is rejected or it fails at its lease, and the core logs nothing for it: an operator reading the core's logs alone wouldn't see why a scan ended cancelled.",
+    "why_not": "Nothing was lost: the removed after-commit block in end_in logged nothing either, and its failure took the same Failure::Internal ERROR path the end's own errors take now. A queued scan keeps the reason in its row ('its task ended before a pool took it'), a running one's pool logs 'the scan was cancelled' at INFO with the scan field (ace-pool/src/scanners.rs:390), and the task's end is already logged on the new paths (api.rs:1974 'rejected a result' with task and module fields).",
+    "did": "D3",
+    "source": "dismissed-logging.json"
+  },
+  {
+    "dimension": "performance",
+    "file": "crates/ace-core/src/queue.rs",
+    "line": 1241,
+    "title": "Every task end, lookups included, now runs an EXISTS on queue.scans",
+    "harm": "Lookup ends, which never have a scan, pay a second index probe in the root query on every end, on the core's hottest write path.",
+    "why_not": "It is indexed (scans_by_task on (task_id, id), migration 0043), touches at most a task's few scan rows, and the doc measured the statement at 0.014 -> 0.020-0.022 ms in Postgres; lookup end handling did not move (12.85/12.59 vs 12.90 ms). Gating it on the worker's modules having scanners would save ~0.006 ms at the cost of the catalog check the change removed.",
+    "did": "D4",
+    "source": "dismissed-performance.json"
+  },
+  {
+    "dimension": "performance",
+    "file": "docs/measurements/task-cost.md",
+    "line": 777,
+    "title": "HEAD's builds carried a before_acquire hook the change's builds did not",
+    "harm": "The before/after comparison of end handling ran HEAD with after-commit-instrumentation.patch's before_acquire stamp on every acquire and explicit acquires, so a small part of HEAD's extra time could be the instrumentation rather than the scan statements.",
+    "why_not": "The doc discloses it under 'What these numbers include'; the hook pushes one stamp to a thread-local Vec, microseconds against the 1.7-10.2 ms difference, and the pre-commit stages (which also pass through the hook) matched between HEAD and the change within the spread.",
+    "did": "D5",
+    "source": "dismissed-performance.json"
+  },
+  {
+    "dimension": "tests",
+    "file": "crates/ace-core/src/queue.rs",
+    "line": 1245,
+    "title": "Dropping NOT s.cancel_requested from the EXISTS passes every test",
+    "harm": "If the EXISTS's `AND NOT s.cancel_requested` is dropped, a task whose running scan was already asked to stop sends one UPDATE on queue.scans that matches no row, which is what #29 set out to remove.",
+    "why_not": "One statement on a rare path (a running scan already asked to stop, whose task then ends) costs too little to need a test of its own. The statement-count test already pins the common case, a task with no scan.",
+    "did": "D6",
+    "source": "dismissed-tests.json"
+  },
+  {
+    "dimension": "uptime",
+    "file": "crates/ace-core/src/queue.rs",
+    "line": 1400,
+    "title": "cancel_root and a scan's end lock a delayed task and its scan in opposite orders",
+    "harm": "cancel_root (queue.rs:1400) locks the root, then UPDATEs the root's queued and delayed tasks to cancelled (queue.rs:1406-1413), then cancel_for_root UPDATEs the root's scans (scans.rs:150-167): task then scan. ScanWorker::end_in (scans.rs:320-355, from end_scan in api.rs) UPDATEs the scan, then wake_task (scans.rs:137-145) UPDATEs its task WHERE state = 'delayed' AND run_after > now(): scan then task, with no root lock. reap_scans (scans.rs:415-445) does the same in bulk. When an analyst cancels a root while a delayed task's scan is ending (or being reaped), each transaction holds the row the other wants and Postgres aborts one with 40P01 after deadlock_timeout.",
+    "why_not": "Pre-existing: cancel_root, end_in, wake_task and reap_scans are not edited by this change, and the change's own order (root, scan, task in finish_in) agrees with end_in's and reap_scans' scan-then-task and is serialized with cancel_root by the root lock, so it adds no new cycle. Db::transaction rolls back and reruns a transaction that hit 40P01 (db.rs:11-12, 73, 91-93), so the cost is a one-second stall and a retry, not a hang or a lost end.",
+    "did": "D7",
+    "source": "dismissed-uptime.json"
+  }
+]

@@ -1,0 +1,3 @@
+ crates/ace-gui/src/alert.rs |  6 +++++-
+ crates/ace-gui/tests/gui.rs | 32 ++++++++++++++++++++++++++++++--
+ 2 files changed, 35 insertions(+), 3 deletions(-)

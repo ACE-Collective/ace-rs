@@ -1,0 +1,92 @@
+[
+  {
+    "dimension": "correctness",
+    "file": "crates/ace-core/src/api.rs",
+    "line": 873,
+    "title": "A cancelled root now keeps a scan input's bytes held, named by no tree row",
+    "harm": "When delay_in returns None (root cancelled while the task ran), the transaction still commits the put_in's root hold on the scan input (e.g. the deobfuscator's .dom.json), though no scan is queued and no file row names it. The bytes stay as long as the root does: an alert root never goes, and a cleanup-mode root goes only through cleanup::delete_in's release_holders_in. read_file_in_root also takes a root hold as proof a file is the root's.",
+    "why_not": "It is bounded by the root's life, as every file of the root is. Cleanup releases it with the root's other holds (cleanup.rs:113), it matches what a landing in a cancelled root keeps (orchestrator.rs:2314), and ace3 leaves the module's file in the root's storage directory. A non-cancelled delay already held the input for the root without a file row before this change.",
+    "did": "D1",
+    "source": "dismissed-correctness.json"
+  },
+  {
+    "dimension": "design",
+    "file": "crates/ace-core/src/cache.rs",
+    "line": 460,
+    "title": "hold_files and hold_files_under_root are two holders of a kept result's files",
+    "harm": "Two functions do the same job and differ in waiting versus skipping; hold_files still locks row by row in kept.files order, unsorted, while the new one sorts and batches, so the two can drift.",
+    "why_not": "The shared part (hold_for_root) is extracted, the difference (wait at the lease, never wait under the root's lock) is a real one the comments state, and sqlx's literal SQL forces two queries anyway. Merging them by using SKIP LOCKED at the lease too would turn contended files into module runs there, a trade-off for the owner. Both go once the flaw in flaws-design.json is fixed.",
+    "did": "D2",
+    "source": "dismissed-design.json"
+  },
+  {
+    "dimension": "design",
+    "file": "docs/measurements/task-cost.md",
+    "line": 1421,
+    "title": "task-cost.md still says cache::keep's store.objects update would deadlock if moved",
+    "harm": "The line names cache::hold_files as a hit's holder under the lock; the change moved that hit to hold_files_under_root, which skips instead of waiting.",
+    "why_not": "It is a dated measurement (2026-12-03, at 87327bf7) recording why the code was shaped then; a line recording history is fine, and no operator or agent acts on it.",
+    "did": "D3",
+    "source": "dismissed-design.json"
+  },
+  {
+    "dimension": "logging",
+    "file": "crates/ace-core/src/orchestrator.rs",
+    "line": 1405,
+    "title": "The Locked fallback's INFO can repeat across a burst of roots with the same files",
+    "harm": "When many roots carry the same bytes at once (a campaign of alerts with one attachment), landings of a cacheable module hold the same store.objects rows, and each other root's eligibility lookup of that module that meets one held row logs this INFO, so a burst writes one INFO per (root, module) lookup that lost the race.",
+    "why_not": "It needs two transactions on the same object row at the same moment, and it is bounded by one record per lookup, the same order as the per-task INFO records the queue already writes for claims and cancels; AGENTS.md asks for an INFO when a fallback is taken. The record carries root, module, observable and kept as fields, so it is searchable. DEBUG would hide why a kept result didn't stand in.",
+    "did": "D4",
+    "source": "dismissed-logging.json"
+  },
+  {
+    "dimension": "performance",
+    "file": "crates/ace-core/src/orchestrator.rs",
+    "line": 1403,
+    "title": "A kept file's row locked elsewhere turns an eligibility hit into a queued task",
+    "harm": "hold_files_under_root (cache.rs:495) takes the kept files' store.objects rows FOR UPDATE SKIP LOCKED. Those rows are held until commit by another root's eligibility hit on the same kept result (hold_for_root's UPDATE of last_held_at), by cache::keep, and by any landing that puts the same bytes, which now takes them before it waits for its root's lock (api.rs:869, Api::land). In a campaign burst where many roots carry the same image (ocr, qrcode) or URL (phishkit), these collide in a correlated way, so many eligibility-time hits return Holding::Locked and are counted as misses. Each one queues a task, which waits for a slot in its module's pool (ocr's runs are up to 300 s each) before the lease ends it, so that alert finishes later, and cache.activity shows a miss plus a hit for one lookup.",
+    "why_not": "The module does not rerun. A task queued after a Locked miss is leased through Api::leased, which calls Api::land_kept (api.rs:1118) for every cacheable module before it hands the task to a pool. land_kept uses cache::hold_files, which waits for the row (no root lock is held there, and orchestrator land_kept locks the root after it), so it lands the kept result. The cost is one task row, one lease round trip and the wait for a pool slot, not a module run. No measurement; argued from the code. The INFO line's claim that 'the module runs instead' is inaccurate for this reason, but that is wording, outside this dimension.",
+    "did": "D5",
+    "source": "dismissed-performance.json"
+  },
+  {
+    "dimension": "tests",
+    "file": "crates/ace-core/src/cache.rs",
+    "line": 518,
+    "title": "hold_files_under_root's missing-row and duplicate-file cases are untested",
+    "harm": "A kept result whose alert_files row GC has removed takes the count branch (cache.rs:518-531). A kept result with the same bytes at two paths depends on the sort and dedup (cache.rs:501-502). No test reaches either. If the count's `>` became `>=`, a missing row would be logged as Locked. If the dedup were removed, every hit on such a result would turn into a miss.",
+    "why_not": "Each mutation still returns a miss, never a false hit. The cost is a misleading INFO line or a module run again. a_hit_whose_file_is_going_is_a_miss already pins the Gone-versus-Locked split on the state check.",
+    "did": "D6",
+    "source": "dismissed-tests.json"
+  },
+  {
+    "dimension": "tests",
+    "file": "crates/ace-pool/tests/lease_api.rs",
+    "line": 3879,
+    "title": "sessions_waiting / until_sessions_wait copied a third time",
+    "harm": "lease_api.rs:3879-3899 copies ace-core's tests/common/mod.rs:344 sessions_waiting and tests/scans.rs:61 until_sessions_wait, and sits beside lease_api.rs's own until_a_session_waits_on_a_lock (7027). Fixes to one copy may miss the others.",
+    "why_not": "previous.json's R62-4 already reported this copy class, and its status is seen. The copies are in different test programs, so they can't share one file without a helper in ace-core's testing feature or in ace-testkit.",
+    "did": "D7",
+    "source": "dismissed-tests.json"
+  },
+  {
+    "dimension": "uptime",
+    "file": "crates/ace-core/src/api.rs",
+    "line": 873,
+    "title": "A scan delay in a cancelled root now commits the file and the root's hold on it",
+    "harm": "Before the change, delay_in returned None before any put_in, so a cancelled root got no object. Now put_in runs first and the transaction commits Ok(None), so the uploaded input stays in alert_files, held by the cancelled root, until something releases the root's holds.",
+    "why_not": "cleanup::delete_in deletes finished non-alert roots, a cancelled one included once check_completion runs (delay_in calls it), and release_holders_in drops their root holds. A cancelled alert keeps its files exactly as a landing's files are kept. The root can't be deleted between put_in and delay_in, because cleanup skips roots with a queued, delayed or running task, and this task is running. A lost lease rolls the rows back, and Bucket::orphans removes the uploaded bytes after its grace.",
+    "did": "D8",
+    "source": "dismissed-uptime.json"
+  },
+  {
+    "dimension": "uptime",
+    "file": "crates/ace-core/src/api.rs",
+    "line": 872,
+    "title": "put_in loops lock several objects in request order, not sorted",
+    "harm": "Two transactions putting the same two files in opposite orders (delay_for_scan's inputs, a landing's files, land_kept's hold_files over kept.files) can deadlock on store.objects rows with no root involved.",
+    "why_not": "This predates the change: the loops are unchanged apart from moving ahead of delay_in. Postgres aborts one side with 40P01 and Db::transaction retries it. Today the only extra input a scan's delay uploads is a single file.",
+    "did": "D9",
+    "source": "dismissed-uptime.json"
+  }
+]

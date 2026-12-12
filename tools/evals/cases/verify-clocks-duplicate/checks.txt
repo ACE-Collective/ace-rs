@@ -1,0 +1,624 @@
+== disk: docker compose exec -T -e CI=true dev df -h target
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda1       216G  159G   47G  78% /workspace/target
+exit[disk]=0
+== fmt: docker compose exec -T -e CI=true dev cargo fmt --all --check
+exit[fmt]=0
+== clippy: docker compose exec -T -e CI=true dev cargo clippy --locked --all-targets -p ace-core -- -D warnings
+    Checking subtle v2.6.1
+    Checking once_cell v1.21.4
+    Checking log v0.4.35
+    Checking futures-util v0.3.34
+   Compiling hashbrown v0.17.1
+   Compiling rustls v0.23.46
+    Checking uuid v1.29.0
+   Compiling bitflags v2.13.2
+   Compiling stable_deref_trait v1.2.1
+   Compiling wasmtime-internal-core v48.0.8
+    Checking hybrid-array v0.4.15
+    Checking ctutils v0.4.7
+    Checking tracing-core v0.1.36
+    Checking ahash v0.8.12
+   Compiling yoke v0.8.4
+   Compiling indexmap v2.14.2
+    Checking tempfile v3.27.0
+   Compiling num-traits v0.2.19
+    Checking crypto-common v0.2.2
+    Checking block-buffer v0.12.1
+    Checking tracing v0.1.44
+    Checking block-padding v0.4.2
+    Checking referencing v0.60.2
+    Checking jsonschema-value v0.60.2
+   Compiling zerovec v0.11.9
+    Checking digest v0.11.3
+    Checking inout v0.2.5
+    Checking h2 v0.4.20
+    Checking sha2 v0.11.1
+    Checking hmac v0.13.0
+    Checking cipher v0.5.2
+    Checking jsonschema v0.60.2
+    Checking tower v0.5.3
+    Checking aws-smithy-async v1.3.1
+    Checking md-5 v0.11.0
+    Checking sha1 v0.11.0
+    Checking crypto-bigint v0.7.10
+    Checking aws-smithy-runtime-api v1.19.2
+   Compiling cranelift-bitset v0.135.8
+    Checking tokio-rustls v0.26.6
+    Checking rustls-platform-verifier v0.7.1
+   Compiling rustix v1.1.6
+   Compiling pulley-interpreter v48.0.8
+    Checking tower-http v0.6.11
+    Checking aes v0.9.4
+   Compiling tinystr v0.8.5
+   Compiling smallvec v1.16.4
+   Compiling rustix v0.38.44
+   Compiling icu_locale_core v2.4.0
+   Compiling chrono v0.4.45
+   Compiling potential_utf v0.1.6
+   Compiling zerotrie v0.2.5
+    Checking ff v0.14.0
+    Checking hyper v1.12.0
+    Checking ace-results v0.1.0 (/workspace/crates/ace-results)
+   Compiling icu_provider v2.4.0
+   Compiling icu_collections v2.4.0
+    Checking aws-smithy-schema v1.1.2
+    Checking group v0.14.0
+    Checking regalloc2 v0.15.2
+   Compiling semver v1.0.28
+    Checking hyper-util v0.1.21
+   Compiling which v4.4.2
+   Compiling cranelift-codegen-meta v0.135.8
+    Checking sec1 v0.8.1
+   Compiling icu_properties v2.4.0
+   Compiling rustc_version v0.4.1
+   Compiling icu_normalizer v2.4.0
+    Checking aws-smithy-http v0.64.3
+   Compiling protobuf-parse v3.7.2
+    Checking signature v3.0.0
+   Compiling bstr v1.13.1
+   Compiling object v0.39.1
+   Compiling aws-types v1.7.0
+   Compiling idna_adapter v1.2.2
+   Compiling cranelift-codegen v0.135.8
+    Checking hyper-rustls v0.27.10
+    Checking elliptic-curve v0.14.3
+   Compiling globset v0.4.21
+   Compiling protobuf-codegen v3.7.2
+    Checking rfc6979 v0.6.0
+    Checking reqwest v0.13.5
+    Checking primefield v0.14.0
+   Compiling parking_lot_core v0.9.12
+    Checking aws-credential-types v1.3.1
+   Compiling serde_json v1.0.154
+   Compiling thiserror v2.0.21
+   Compiling toml_edit v0.22.27
+    Checking wnaf v0.14.1
+   Compiling parking_lot v0.12.5
+   Compiling yara-x-proto v1.22.1
+   Compiling hashbrown v0.16.1
+    Checking wasmtime-environ v48.0.8
+   Compiling ignore v0.4.34
+    Checking aws-smithy-http-client v1.5.2
+   Compiling idna v1.1.0
+    Checking aws-smithy-observability v0.3.0
+    Checking cbc v0.2.1
+    Checking lzma-rust2 v0.23.0
+    Checking aws-smithy-xml v0.64.1
+   Compiling ar_archive_writer v0.5.3
+   Compiling url v2.5.8
+   Compiling globwalk v0.9.1
+   Compiling hashlink v0.11.1
+    Checking aws-smithy-runtime v1.16.2
+   Compiling toml v0.8.23
+   Compiling futures-intrusive v0.5.0
+    Checking primeorder v0.14.0
+    Checking aws-sigv4 v1.6.4
+    Checking ecdsa v0.17.0
+    Checking crypto-primes v0.7.2
+    Checking zopfli v0.8.4
+    Checking rc4 v0.2.0
+    Checking pbkdf2 v0.13.0
+   Compiling hkdf v0.13.0
+   Compiling yara-x v1.22.1
+   Compiling psm v0.1.32
+    Checking zip v9.2.2
+   Compiling sqlx-core v0.9.0
+    Checking aws-runtime v1.10.2
+    Checking aws-smithy-json v0.65.1
+   Compiling atoi v2.0.0
+    Checking crossbeam-utils v0.8.23
+    Checking anstyle v1.0.14
+    Checking aws-smithy-query v0.64.0
+    Checking walrus v0.27.3
+    Checking rsa v0.10.0-rc.19
+    Checking crossbeam-queue v0.3.14
+    Checking annotate-snippets v0.12.17
+    Checking dsa v0.7.0
+    Checking protobuf v3.7.2
+   Compiling sqlx-postgres v0.9.0
+    Checking p384 v0.14.0
+    Checking p256 v0.14.0
+    Checking md2 v0.11.0
+    Checking universal-hash v0.6.1
+    Checking tracing-subscriber v0.3.23
+    Checking polyval v0.7.3
+    Checking aws-sdk-sts v1.124.0
+    Checking aws-smithy-checksums v0.65.0
+    Checking opentelemetry v0.33.1
+    Checking axum-core v0.5.6
+    Checking aws-sdk-s3 v1.157.0
+   Compiling sqlx-macros-core v0.9.0
+    Checking ghash v0.6.0
+    Checking stacker v0.1.25
+    Checking rand v0.9.5
+    Checking ace-x509 v0.1.0 (/workspace/crates/ace-x509)
+    Checking aws-config v1.13.0
+    Checking ctr v0.10.1
+    Checking ace-lnkparse v0.1.0 (/workspace/crates/ace-lnkparse)
+    Checking futures-executor v0.3.34
+   Compiling sqlx-macros v0.9.0
+    Checking aead v0.6.1
+    Checking axum v0.8.9
+    Checking opentelemetry_sdk v0.33.1
+    Checking aes-gcm v0.11.1
+    Checking insta v1.49.0
+    Checking tracing-opentelemetry v0.34.0
+    Checking sevenz-rust2 v0.24.2
+    Checking sqlx v0.9.0
+    Checking ace-sdk v0.1.0 (/workspace/crates/ace-sdk)
+    Checking ace-store v0.1.0 (/workspace/crates/ace-store)
+    Checking ace-mod-oletools v0.1.0 (/workspace/crates/ace-mod-oletools)
+    Checking ace-hunt v0.1.0 (/workspace/crates/ace-hunt)
+    Checking ace-mod-email v0.1.0 (/workspace/crates/ace-mod-email)
+    Checking ace-testkit v0.1.0 (/workspace/crates/ace-testkit)
+    Checking ace-mod-rdap v0.1.0 (/workspace/crates/ace-mod-rdap)
+    Checking wasmtime-internal-unwinder v48.0.8
+    Checking cranelift-native v0.135.8
+    Checking cranelift-frontend v0.135.8
+    Checking wasmtime-internal-cranelift v48.0.8
+    Checking wasmtime v48.0.8
+    Checking ace-urlfinder v0.1.0 (/workspace/crates/ace-urlfinder)
+    Checking ace-mod-files v0.1.0 (/workspace/crates/ace-mod-files)
+    Checking ace-mod-splunk v0.1.0 (/workspace/crates/ace-mod-splunk)
+    Checking ace-mod-urls v0.1.0 (/workspace/crates/ace-mod-urls)
+    Checking ace-mod-archive v0.1.0 (/workspace/crates/ace-mod-archive)
+    Checking ace-mod-brocess v0.1.0 (/workspace/crates/ace-mod-brocess)
+    Checking ace-yara v0.1.0 (/workspace/crates/ace-yara)
+    Checking ace-mod-yara v0.1.0 (/workspace/crates/ace-mod-yara)
+    Checking ace-core v0.1.0 (/workspace/crates/ace-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 19.62s
+exit[clippy]=0
+== nextest: docker compose exec -T -e CI=true dev cargo nextest run --locked --no-fail-fast -p ace-core
+   Compiling block-buffer v0.12.1
+   Compiling tracing-core v0.1.36
+   Compiling tokio v1.54.1
+   Compiling futures-util v0.3.34
+   Compiling rustls v0.23.46
+   Compiling uuid v1.29.0
+   Compiling block-padding v0.4.2
+   Compiling ahash v0.8.12
+   Compiling tempfile v3.27.0
+   Compiling regalloc2 v0.15.2
+   Compiling digest v0.11.3
+   Compiling inout v0.2.5
+   Compiling tracing v0.1.44
+   Compiling jsonschema-value v0.60.2
+   Compiling referencing v0.60.2
+   Compiling pulley-interpreter v48.0.8
+   Compiling sha2 v0.11.1
+   Compiling hmac v0.13.0
+   Compiling cipher v0.5.2
+   Compiling md-5 v0.11.0
+   Compiling sha1 v0.11.0
+   Compiling aes v0.9.4
+   Compiling signature v3.0.0
+   Compiling elliptic-curve v0.14.3
+   Compiling jsonschema v0.60.2
+   Compiling rfc6979 v0.6.0
+   Compiling wasmtime-environ v48.0.8
+   Compiling lzma-rust2 v0.23.0
+   Compiling cbc v0.2.1
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling rc4 v0.2.0
+   Compiling pbkdf2 v0.13.0
+   Compiling ecdsa v0.17.0
+   Compiling primeorder v0.14.0
+   Compiling zopfli v0.8.4
+   Compiling walrus v0.27.3
+   Compiling rsa v0.10.0-rc.19
+   Compiling dsa v0.7.0
+   Compiling p384 v0.14.0
+   Compiling p256 v0.14.0
+   Compiling zip v9.2.2
+   Compiling md2 v0.11.0
+   Compiling universal-hash v0.6.1
+   Compiling tracing-subscriber v0.3.23
+   Compiling psm v0.1.32
+   Compiling hkdf v0.13.0
+   Compiling polyval v0.7.3
+   Compiling ace-results v0.1.0 (/workspace/crates/ace-results)
+   Compiling opentelemetry v0.33.1
+   Compiling axum-core v0.5.6
+   Compiling stacker v0.1.25
+   Compiling rand v0.9.5
+   Compiling tokio-util v0.7.20
+   Compiling tower v0.5.3
+   Compiling tokio-rustls v0.26.6
+   Compiling aws-smithy-async v1.3.1
+   Compiling tokio-stream v0.1.19
+   Compiling ghash v0.6.0
+   Compiling ace-x509 v0.1.0 (/workspace/crates/ace-x509)
+   Compiling tower-http v0.6.11
+   Compiling futures-executor v0.3.34
+   Compiling ace-lnkparse v0.1.0 (/workspace/crates/ace-lnkparse)
+   Compiling h2 v0.4.20
+   Compiling aws-smithy-types v1.9.1
+   Compiling ctr v0.10.1
+   Compiling sqlx-core v0.9.0
+   Compiling aead v0.6.1
+   Compiling insta v1.49.0
+   Compiling opentelemetry_sdk v0.33.1
+   Compiling tracing-opentelemetry v0.34.0
+   Compiling aes-gcm v0.11.1
+   Compiling aws-smithy-runtime-api v1.19.2
+   Compiling aws-smithy-eventstream v0.61.6
+   Compiling sevenz-rust2 v0.24.2
+   Compiling sqlx-postgres v0.9.0
+   Compiling aws-smithy-schema v1.1.2
+   Compiling aws-smithy-http v0.64.3
+   Compiling aws-credential-types v1.3.1
+   Compiling aws-smithy-observability v0.3.0
+   Compiling hyper v1.12.0
+   Compiling aws-sigv4 v1.6.4
+   Compiling aws-smithy-checksums v0.65.0
+   Compiling aws-types v1.7.0
+   Compiling aws-smithy-xml v0.64.1
+   Compiling aws-smithy-json v0.65.1
+   Compiling aws-smithy-query v0.64.0
+   Compiling hyper-util v0.1.21
+   Compiling sqlx v0.9.0
+   Compiling hyper-rustls v0.27.10
+   Compiling axum v0.8.9
+   Compiling reqwest v0.13.5
+   Compiling aws-smithy-http-client v1.5.2
+   Compiling ace-sdk v0.1.0 (/workspace/crates/ace-sdk)
+   Compiling cranelift-codegen v0.135.8
+   Compiling aws-smithy-runtime v1.16.2
+   Compiling aws-runtime v1.10.2
+   Compiling aws-sdk-sts v1.124.0
+   Compiling aws-sdk-s3 v1.157.0
+   Compiling ace-mod-oletools v0.1.0 (/workspace/crates/ace-mod-oletools)
+   Compiling ace-hunt v0.1.0 (/workspace/crates/ace-hunt)
+   Compiling ace-mod-email v0.1.0 (/workspace/crates/ace-mod-email)
+   Compiling ace-mod-rdap v0.1.0 (/workspace/crates/ace-mod-rdap)
+   Compiling ace-testkit v0.1.0 (/workspace/crates/ace-testkit)
+   Compiling aws-config v1.13.0
+   Compiling ace-urlfinder v0.1.0 (/workspace/crates/ace-urlfinder)
+   Compiling ace-mod-files v0.1.0 (/workspace/crates/ace-mod-files)
+   Compiling ace-mod-splunk v0.1.0 (/workspace/crates/ace-mod-splunk)
+   Compiling ace-mod-urls v0.1.0 (/workspace/crates/ace-mod-urls)
+   Compiling ace-mod-archive v0.1.0 (/workspace/crates/ace-mod-archive)
+   Compiling ace-mod-brocess v0.1.0 (/workspace/crates/ace-mod-brocess)
+   Compiling cranelift-native v0.135.8
+   Compiling cranelift-frontend v0.135.8
+   Compiling wasmtime-internal-unwinder v48.0.8
+   Compiling wasmtime-internal-cranelift v48.0.8
+   Compiling wasmtime v48.0.8
+   Compiling yara-x v1.22.1
+   Compiling ace-store v0.1.0 (/workspace/crates/ace-store)
+   Compiling ace-yara v0.1.0 (/workspace/crates/ace-yara)
+   Compiling ace-mod-yara v0.1.0 (/workspace/crates/ace-mod-yara)
+   Compiling ace-core v0.1.0 (/workspace/crates/ace-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.89s
+------------
+ Nextest run ID 3f85311c-38c0-4e96-86ac-adbeb9d3ff3f with nextest profile: default
+    Starting 295 tests across 2 binaries (4 tests skipped)
+        PASS [   0.011s] ace-core actions::tests::a_remediation_runs_again_only_when_delayed
+        PASS [   0.014s] ace-core actions::tests::a_collection_completes_when_final_or_out_of_tries
+        PASS [   0.016s] ace-core actions::tests::a_check_ends_as_ace3s_persist_probe_outcome_says
+        PASS [   0.017s] ace-core api::tests::a_pool_leases_the_instances_of_its_modules
+        PASS [   0.017s] ace-core actions::tests::a_supersede_reason_names_its_source
+        PASS [   0.017s] ace-core email_archive::partitions::tests::a_week_is_named_by_its_iso_year_and_week
+        PASS [   0.018s] ace-core api::tests::a_pool_runs_commands_only_when_it_lists_them
+        PASS [   0.018s] ace-core commands::tests::output_is_bounded_at_a_character_and_loses_its_nul
+        PASS [   0.019s] ace-core email_archive::tests::a_changed_byte_fails_the_tag_and_releases_nothing
+        PASS [   0.019s] ace-core cache::tests::a_day_is_named_by_its_date
+        PASS [   0.006s] ace-core email_archive::tests::a_sealed_email_opens_with_its_key_and_no_other
+        PASS [   0.014s] ace-core email_archive::tests::a_gunzip_stops_past_its_bound
+        PASS [   0.013s] ace-core email_archive::tests::a_key_reads_from_64_hex_digits_only
+        PASS [   0.014s] ace-core email_archive::tests::an_archive_is_kept_until_its_week_is_past_retention
+        PASS [   0.016s] ace-core email_archive::tests::truncated_data_says_so
+        PASS [   0.016s] ace-core hooks::rules::tests::actions_change_the_tree_for_the_rules_after_them_and_a_match_isn_t_repeated
+        PASS [   0.017s] ace-core hooks::rules::tests::a_rule_that_doesn_t_compile_is_skipped_and_the_others_kept
+        PASS [   0.017s] ace-core hooks::rules::tests::details_read_as_python_s_str_writes_them
+        PASS [   0.011s] ace-core hooks::rules::tests::ignore_takes_an_observable_from_the_parents_a_rule_names
+        PASS [   0.004s] ace-core modes::tests::a_disabled_module_leaves_its_mode
+        PASS [   0.015s] ace-core hooks::rules::tests::each_scope_finds_what_ace3_s_walk_finds
+        PASS [   0.010s] ace-core hooks::rules::tests::look_around_and_backreferences_compile_and_match_as_python_s
+        PASS [   0.004s] ace-core modes::tests::a_sites_module_joins_a_group
+        PASS [   0.007s] ace-core hooks::rules::tests::observable_match_reads_what_ace3_s_getattr_reads
+        PASS [   0.005s] ace-core modes::tests::a_sites_module_joins_one_mode
+        PASS [   0.005s] ace-core modes::tests::modes_clean_up_as_ace3s
+        PASS [   0.006s] ace-core modes::tests::modes_name_ace3s_groups_and_modules
+        PASS [   0.007s] ace-core monitoring::tests::a_node_s_cache_is_counted_and_left_alone
+        PASS [   0.007s] ace-core monitoring::tests::a_record_s_line_is_ace3_s
+        PASS [   0.008s] ace-core observable_rules::tests::a_refused_observable_goes_with_what_refers_to_it_and_a_changed_one_is_followed
+        PASS [   0.008s] ace-core observable_rules::tests::a_result_the_rules_keep_whole_is_borrowed
+        PASS [   0.010s] ace-core normal::tests::run_fields_go_and_the_sample_s_stay
+        PASS [   0.008s] ace-core reads::tests::rules_are_indexed_by_their_last_sid_and_rev_and_again_when_the_file_changes
+        PASS [   0.012s] ace-core reads::tests::a_conversation_splits_in_two_or_is_all_sender
+        PASS [   0.009s] ace-core scans::tests::a_module_sees_a_queued_or_running_scan_as_pending
+        PASS [   0.010s] ace-core svs::attack::extract::tests::releases_are_named_one_way
+        PASS [   0.012s] ace-core svs::attack::extract::tests::an_extract_is_built_from_a_bundle
+        PASS [   0.007s] ace-core svs::attack::tests::normalize_platforms
+        PASS [   0.009s] ace-core svs::attack::tests::another_format_is_refused
+        PASS [   0.015s] ace-core svs::attack::extract::tests::a_build_refuses_what_it_cannot_place
+        PASS [   0.006s] ace-core svs::attack::tests::normalize_technique_ids
+        PASS [   0.004s] ace-core svs::attack::tests::parents_and_children
+        PASS [   0.006s] ace-core svs::attack::tests::resolve
+        PASS [   0.007s] ace-core svs::attack::tests::syntactic_parents
+        PASS [   0.007s] ace-core svs::attack::tests::tactics
+        PASS [   0.008s] ace-core svs::attack::tests::the_attack_release_must_be_vendored
+        PASS [   0.006s] ace-core svs::attribution::tests::an_event_keeps_a_bounded_number_of_hosts
+        PASS [   0.053s] ace-core hooks::rules::tests::an_evaluation_stops_at_its_budget
+        PASS [   0.011s] ace-core svs::attack::tests::the_catalog
+        PASS [   0.006s] ace-core svs::attribution::tests::bytes_are_read_as_match_data
+        PASS [   0.025s] ace-core svs::attack::extract::tests::the_vendored_extract_is_in_the_rendered_layout
+        PASS [   0.007s] ace-core svs::attribution::tests::event_time
+        PASS [   0.006s] ace-core svs::attribution::tests::involvement
+        PASS [   0.006s] ace-core svs::attribution::tests::keeping_dedupes_and_caps
+        PASS [   0.006s] ace-core svs::attribution::tests::no_claimant_when_claims_overlap
+        PASS [   0.008s] ace-core svs::attribution::tests::json_shaped_data
+        PASS [   0.008s] ace-core svs::attribution::tests::the_hosts_of_an_event
+        PASS [   0.010s] ace-core svs::attribution::tests::none_or_one_claimant
+        PASS [   0.009s] ace-core svs::attribution::tests::the_latest_run_when_the_others_released_the_host_before_it_started
+        PASS [   0.007s] ace-core svs::attribution::tests::the_names_are_ace3_s
+        PASS [   0.010s] ace-core svs::attribution::tests::the_marker_rule_after_a_save
+        PASS [   0.007s] ace-core svs::attribution::tests::the_suppression_owner_and_its_key
+        PASS [   0.010s] ace-core svs::attribution::tests::the_marker_rule_is_file_contents
+        PASS [   0.004s] ace-core svs::catalog::tests::a_url_is_shown_without_its_credentials
+        PASS [   0.025s] ace-core svs::attack::tests::the_vendored_release
+        PASS [   0.005s] ace-core svs::catalog::tests::the_content_hash_follows_the_test_only
+        PASS [   0.010s] ace-core svs::catalog::tests::platforms_become_slugs
+        PASS [   0.010s] ace-core svs::catalog::tests::the_glob_is_atomics_t_t_yaml
+        PASS [   0.011s] ace-core svs::coverage::tests::a_sub_technique_tag_rolls_up
+        PASS [   0.012s] ace-core svs::coverage::tests::a_platform_the_test_has_a_run_on_counts
+        PASS [   0.008s] ace-core svs::coverage::tests::contribution_state_of_each_evaluation
+        PASS [   0.010s] ace-core svs::coverage::tests::a_test_platform_attack_does_not_list_gets_rows
+        PASS [   0.015s] ace-core svs::catalog::tests::parse_atomics_reads_the_tests
+        PASS [   0.005s] ace-core svs::coverage::tests::every_active_technique_has_its_platforms
+        PASS [   0.006s] ace-core svs::coverage::tests::manual_reaches_every_platform_but_not_the_sub_techniques
+        PASS [   0.010s] ace-core svs::coverage::tests::sub_techniques_roll_up_on_their_platform
+        PASS [   0.011s] ace-core svs::coverage::tests::revoked_ids_count_as_their_successor
+        PASS [   0.012s] ace-core svs::coverage::tests::measured_signatures_and_last_review
+        PASS [   0.011s] ace-core svs::coverage::tests::tags_that_do_not_count
+        PASS [   0.011s] ace-core svs::coverage::tests::tags_the_worklist_resolved_remove_do_not_count
+        PASS [   0.010s] ace-core svs::coverage::tests::the_states_are_ace3_s
+        PASS [   0.009s] ace-core svs::coverage::tests::unknown_ids
+        PASS [   0.008s] ace-core svs::coverage::tests::untested_is_below_manual
+        PASS [   0.009s] ace-core svs::coverage::tests::worst_first
+        PASS [   0.009s] ace-core svs::hosts::tests::build_spec_rejects
+        PASS [   0.009s] ace-core svs::hosts::tests::normalize_a_username
+        PASS [   0.010s] ace-core svs::hosts::tests::build_a_spec
+        PASS [   0.008s] ace-core svs::hosts::tests::split_hostname_rejects
+        PASS [   0.004s] ace-core svs::log_search::tests::accepted
+        PASS [   0.011s] ace-core svs::hosts::tests::split_a_hostname
+        PASS [   0.005s] ace-core svs::log_search::tests::the_link
+        PASS [   0.010s] ace-core svs::log_search::tests::refused
+        PASS [   0.011s] ace-core svs::log_search::tests::the_window
+        PASS [   0.011s] ace-core svs::log_search::tests::unset
+        PASS [   0.012s] ace-core svs::marker_rule::tests::markers_in_a_saved_match
+        PASS [   0.004s] ace-core svs::marker_rule::tests::the_rule_mirrors_the_marker_pattern
+        PASS [   0.120s] ace-core hooks::rules::tests::a_pattern_past_its_backtracking_bound_counts_as_not_matching
+        PASS [   0.006s] ace-core svs::markers::tests::markers_are_random
+        PASS [   0.004s] ace-core svs::markers::tests::normalize_a_marker
+        PASS [   0.005s] ace-core svs::markers::tests::new_marker_format
+        PASS [   0.011s] ace-core svs::markers::tests::find_markers_in_text
+        PASS [   0.005s] ace-core svs::results::tests::cleanup_and_ignores
+        PASS [   0.004s] ace-core svs::results::tests::each_status
+        PASS [   0.003s] ace-core svs::results::tests::names_fall_back_to_what_was_known
+        PASS [   0.004s] ace-core svs::results::tests::preconditions
+        PASS [   0.004s] ace-core svs::results::tests::untracked
+        PASS [   0.006s] ace-core svs::runs::tests::a_busy_host_says_what_holds_it
+        PASS [   0.007s] ace-core svs::runs::tests::a_failure_is_an_exit_code_or_an_error
+        PASS [   0.007s] ace-core svs::runs::tests::long_output_keeps_its_start_and_its_end
+        PASS [   0.007s] ace-core svs::runs::tests::a_run_is_on_one_platform
+        PASS [   0.004s] ace-core svs::runs::tests::the_overlay_s_runs_section
+        PASS [   0.003s] ace-core svs::samples::tests::a_match_record_is_summarized
+        PASS [   0.067s] ace-core svs::catalog::tests::hostile_files_are_skipped_within_their_bounds
+        PASS [   0.003s] ace-core svs::samples::tests::aggregate_label_follows_the_strongest_votes
+        PASS [   0.007s] ace-core svs::samples::tests::the_names_are_ace3_s
+        PASS [   0.007s] ace-core svs::signatures::tests::signatures_are_described_from_where_they_are_known
+        PASS [   0.008s] ace-core svs::signatures::tests::mitre_tags_are_technique_ids_or_ignored
+        PASS [   0.006s] ace-core svs::signatures::tests::the_built_ins_are_ace3_s
+        PASS [   0.007s] ace-core svs::test_state::tests::a_history_is_the_worst_of_its_platforms
+        PASS [   0.009s] ace-core svs::signatures::tests::signature_techniques_are_the_hunts_then_the_rules
+        PASS [   0.003s] ace-core svs::test_state::tests::judge_decides_each_state
+        PASS [   0.005s] ace-core svs::tests::the_states_are_ace3_s
+        PASS [   0.007s] ace-core svs::tests::the_status_follows_what_is_attributed
+        PASS [   0.008s] ace-core svs::validations::tests::the_active_key_is_ace3_s
+        PASS [   0.009s] ace-core svs::windows::tests::a_recorded_hunt_reads_back
+        PASS [   0.011s] ace-core svs::windows::tests::hunt_info_keeps_every_hunt_for_results
+        PASS [   0.009s] ace-core svs::windows::tests::hunt_info_reads_tags
+        PASS [   0.006s] ace-core svs::windows::tests::hunt_latencies_are_cached
+        PASS [   0.005s] ace-core svs::windows::tests::hunt_latencies_read_enabled_hunts
+        PASS [   0.005s] ace-core svs::windows::tests::hunt_latency_adds_frequency_time_range_and_offset
+        PASS [   0.006s] ace-core svs::windows::tests::the_attribution_window_is_longer
+        PASS [   0.009s] ace-core svs::windows::tests::hunt_latency_rejects_what_it_cannot_read
+        PASS [   0.008s] ace-core svs::windows::tests::the_window_with_expectations
+        PASS [   0.009s] ace-core svs::windows::tests::the_first_run_waits_for_the_slowest_enabled_hunt
+        PASS [   0.010s] ace-core svs::windows::tests::the_window_stays_within_floor_and_ceiling
+        PASS [   0.005s] ace-core svs::worklist::tests::a_parent_tag_is_confirmed_by_a_sub_technique
+        PASS [   0.006s] ace-core svs::worklist::tests::a_refresh_plans_only_what_changed
+        PASS [   0.005s] ace-core svs::worklist::tests::a_sub_technique_tag_is_not_confirmed_by_its_parent
+        PASS [   0.006s] ace-core svs::worklist::tests::a_sibling_does_not_confirm
+        PASS [   0.004s] ace-core svs::worklist::tests::invalid_resolutions
+        PASS [   0.005s] ace-core svs::worklist::tests::counts
+        PASS [   0.004s] ace-core svs::worklist::tests::status
+        PASS [   0.006s] ace-core svs::worklist::tests::untagged_and_unmeasured_signatures
+        PASS [   0.004s] ace-core svs::yara::diff::tests::a_file_matches_if_any_of_its_scans_matches
+        PASS [   0.007s] ace-core svs::worklist::tests::status_and_kind_values_match_the_model
+        PASS [   0.008s] ace-core svs::worklist::tests::revoked_ids_and_ids_that_meet
+        PASS [   0.009s] ace-core svs::worklist::tests::unknown_ids
+        PASS [   0.006s] ace-core svs::yara::diff::tests::a_rule_tagged_whitelisted_makes_no_detection
+        PASS [   0.040s] ace-core svs::windows::tests::cron_interval_is_the_largest_gap
+        PASS [   0.006s] ace-core svs::yara::diff::tests::a_sample_is_judged_by_its_own_label
+        PASS [   0.007s] ace-core svs::yara::diff::tests::a_rule_that_no_longer_makes_a_detection_regresses_with_a_note
+        PASS [   0.005s] ace-core svs::yara::diff::tests::another_rule_is_judged_by_the_files_labels
+        PASS [   0.007s] ace-core svs::yara::diff::tests::a_scan_that_failed_is_never_a_miss
+        PASS [   0.004s] ace-core svs::yara::diff::tests::diff_lists_changes_and_counts_the_rest
+        PASS [   0.008s] ace-core svs::yara::diff::tests::duplicate_uuids_of_loaded_rules_and_source
+        PASS [   0.008s] ace-core svs::yara::layout::tests::tree_layout_lists_namespaces_and_what_is_not_loaded
+        PASS [   0.009s] ace-core svs::yara::diff::tests::retired_not_testable_removed_and_foreign_rules
+        PASS [   0.043s] ace-core svs::yara::repository::tests::a_failing_fetch_does_not_show_the_url
+        PASS [   0.145s] ace-core svs::marker_rule::tests::the_rule_is_no_alert
+        PASS [   0.152s] ace-core svs::marker_rule::tests::the_rule_finds_every_marker
+        PASS [   0.073s] ace-core svs::yara::repository::tests::a_failing_fetch_does_not_show_the_ssh_key
+        PASS [   0.008s] ace-core svs::yara::repository::tests::an_unknown_commit_is_refused_before_git_sees_it
+        PASS [   0.003s] ace-core svs::yara::repository::tests::valid_shas
+        PASS [   0.004s] ace-core svs::yara::tests::a_repository_s_ssh_key_is_its_secret
+        PASS [   0.003s] ace-core svs::yara::tests::a_work_dir_with_a_dot_is_refused
+        PASS [   0.003s] ace-core svs::yara::tests::only_configured_repositories_resolve
+        PASS [   0.091s] ace-core svs::yara::repository::tests::a_symlink_is_skipped_and_recorded
+        PASS [   0.196s] ace-core svs::marker_rule::tests::the_rule_finds_what_the_regex_finds
+        PASS [   0.126s] ace-core svs::yara::repository::tests::a_commit_no_branch_contains_is_fetched_by_id
+        PASS [   0.152s] ace-core svs::yara::repository::tests::a_fetch_gives_git_the_configured_ssh_key
+        PASS [   0.150s] ace-core svs::yara::repository::tests::an_optional_branch_missing_from_the_remote_is_skipped
+        PASS [   0.149s] ace-core svs::yara::repository::tests::the_export_is_capped
+        PASS [   0.261s] ace-core svs::yara::repository::tests::a_branch_is_listed_and_read_from_git_s_objects
+        PASS [   0.235s] ace-core svs::yara::repository::tests::fetch_resolve_and_export
+        PASS [   0.588s] ace-core::integration cancellation::a_result_that_lands_after_the_cancel_is_kept_and_queues_nothing
+        PASS [   0.665s] ace-core::integration bucket::gc_deletes_what_retention_no_longer_keeps
+        PASS [   0.648s] ace-core::integration bucket::two_puts_leave_one_object_and_a_get_on_another_node_fills_its_cache
+        PASS [   0.541s] ace-core::integration cancellation::each_disposition_runs_a_dispositioned_module_that_stores_nothing_again
+        PASS [   0.640s] ace-core::integration cancellation::a_dispositioned_alert_runs_only_alert_added_to_event
+        PASS [   0.460s] ace-core::integration completion::a_cancelled_root_and_a_root_whose_task_failed_each_emit_their_event
+        PASS [   0.677s] ace-core::integration bucket::an_expired_hold_beside_a_live_one_is_pruned_and_a_permanent_pool_keeps_everything
+        PASS [   1.364s] ace-core::integration cancellation::without_the_notification_the_next_renewal_delivers_the_cancel
+        PASS [   0.889s] ace-core::integration completion::delayed_and_running_tasks_keep_a_root_open
+        PASS [   1.456s] ace-core::integration cancellation::a_running_module_sees_the_cancel_within_one_poll_interval
+        PASS [   0.893s] ace-core::integration completion::a_runs_cost_in_its_pool_adds_up_per_pass_and_null_is_unknown
+        PASS [   0.894s] ace-core::integration completion::a_task_the_reaper_fails_can_end_the_pass_and_a_root_with_no_work_completes_at_start
+        PASS [   0.912s] ace-core::integration completion::a_completed_pass_emits_one_metrics_event_with_the_roots_counts
+        PASS [   0.897s] ace-core::integration completion::a_pass_whose_end_rolls_back_emits_nothing_until_one_commits
+        PASS [   0.006s] ace-core::integration eligibility::a_dependency_settles_when_it_wont_store_a_result
+        PASS [   0.005s] ace-core::integration eligibility::a_dependency_turned_off_in_the_overlay_is_met
+        PASS [   0.901s] ace-core::integration completion::a_tasks_run_time_is_from_each_claim_to_its_end_in_the_pass
+        PASS [   0.624s] ace-core::integration db::migrations_create_each_area
+        PASS [   0.589s] ace-core::integration eligibility::a_failed_type_step_keeps_no_module_off_the_file
+        PASS [   0.594s] ace-core::integration eligibility::a_failed_hooks_task_ends_the_pass_and_doesnt_run_again
+        PASS [   0.610s] ace-core::integration eligibility::a_dependency_its_automation_limit_holds_lets_its_dependents_run
+        PASS [   0.606s] ace-core::integration eligibility::a_fact_that_arrives_later_queues_the_task_a_declaration_declined
+        PASS [   0.614s] ace-core::integration eligibility::a_detection_mid_analysis_queues_the_correlation_group_for_the_tree
+        PASS [   0.389s] ace-core::integration eligibility::a_file_finds_the_yara_rules_of_what_is_below_it
+        PASS [   0.401s] ace-core::integration eligibility::a_file_finds_the_body_of_the_email_that_carried_it
+        PASS [   0.391s] ace-core::integration eligibility::a_file_is_typed_only_where_something_reads_its_type
+        PASS [   0.394s] ace-core::integration eligibility::a_file_is_typed_in_a_mode_without_file_type_and_shows_its_result_once_one_has_it
+        PASS [   0.412s] ace-core::integration eligibility::a_failed_type_step_keeps_nothing_and_the_next_root_types_the_bytes_again
+        PASS [   0.386s] ace-core::integration eligibility::a_file_s_type_step_comes_first_and_its_end_queues_the_rest
+        PASS [   1.003s] ace-core::integration eligibility::a_dependency_that_stores_no_result_lets_its_dependents_run
+        PASS [   0.495s] ace-core::integration eligibility::a_file_whose_bytes_were_typed_before_needs_no_type_step
+        PASS [   0.503s] ace-core::integration eligibility::a_globally_excluded_observable_gets_no_task_and_no_rule
+        PASS [   0.500s] ace-core::integration eligibility::a_hold_after_the_others_last_end_is_due_at_once
+        PASS [   0.500s] ace-core::integration eligibility::a_kept_file_is_named_after_the_new_root_s_path_and_held
+        PASS [   0.500s] ace-core::integration eligibility::a_kept_result_stands_in_for_the_task_in_a_later_root
+        PASS [   0.500s] ace-core::integration eligibility::a_kept_type_serves_a_javascript_name_only_once_it_has_the_javascript_check
+        PASS [   0.517s] ace-core::integration eligibility::a_hash_of_only_what_the_crawler_fetched_is_declined
+        PASS [   3.537s] ace-core email_archive::tests::a_sealed_gzip_bomb_stops_at_the_bound
+        PASS [   0.520s] ace-core::integration eligibility::a_kept_type_test_s_answer_decides_a_declaration_on_it
+        PASS [   0.007s] ace-core::integration eligibility::a_replaced_catalog_is_every_clone_s
+        PASS [   0.516s] ace-core::integration eligibility::a_module_delay_after_a_hold_is_not_woken_as_held_back
+        PASS [   0.502s] ace-core::integration eligibility::a_pre_rule_acts_before_anything_is_queued_for_an_observable
+        PASS [   0.518s] ace-core::integration eligibility::a_keyed_read_s_answer_is_in_the_key
+        PASS [   0.519s] ace-core::integration eligibility::a_module_that_runs_last_waits_for_every_other_module
+        PASS [   2.914s] ace-core::integration completion::each_analysis_pass_ends_with_exactly_one_completion
+        PASS [   0.521s] ace-core::integration eligibility::a_module_that_runs_last_waits_for_one_below_it
+        PASS [   0.524s] ace-core::integration eligibility::a_kept_type_waits_for_the_file_s_path_to_be_settled
+        PASS [   0.345s] ace-core::integration eligibility::a_relationship_a_result_adds_to_its_observable_is_a_change
+        PASS [   0.009s] ace-core::integration eligibility::a_task_held_back_by_the_others_waits_for_their_wake
+        PASS [   0.552s] ace-core::integration eligibility::a_result_links_observables_and_adds_to_what_one_redirects_to
+        PASS [   0.565s] ace-core::integration eligibility::a_result_limits_what_analyzes_what_it_adds
+        PASS [   0.577s] ace-core::integration eligibility::a_rerun_keeps_failed_tasks_failed_and_the_mode_cancellation_and_limit_rules
+        PASS [   0.564s] ace-core::integration eligibility::a_result_s_directives_are_its_module_s
+        PASS [   0.570s] ace-core::integration eligibility::a_result_adds_links_to_its_root_once_each
+        PASS [   0.565s] ace-core::integration eligibility::a_result_makes_its_dependents_eligible_and_a_cancelled_dependency_fails_none
+        PASS [   0.570s] ace-core::integration eligibility::a_result_its_module_asked_not_to_keep_lands_and_isn_t_kept
+        PASS [   0.574s] ace-core::integration eligibility::a_reset_reruns_a_module_and_the_hooks_end_once_nothing_new_matches
+        PASS [   0.481s] ace-core::integration eligibility::a_task_reads_what_is_below_its_observable_and_what_it_depends_on
+        PASS [   0.476s] ace-core::integration eligibility::a_task_reads_who_added_its_observable_and_its_relatives_tags
+        PASS [   0.479s] ace-core::integration eligibility::a_task_walks_its_roots_tree_and_a_result_changes_others_and_its_root
+        PASS [   0.476s] ace-core::integration eligibility::an_incomplete_result_isnt_kept
+        PASS [   0.479s] ace-core::integration eligibility::a_whitelisted_tag_stops_nothing_and_a_root_holding_one_alerts
+        PASS [   0.480s] ace-core::integration eligibility::an_error_isnt_kept_and_other_settings_an_expired_row_or_the_switch_miss
+        PASS [   0.482s] ace-core::integration eligibility::a_task_that_has_not_asked_yet_puts_the_wake_off_until_it_has
+        PASS [   0.483s] ace-core::integration eligibility::a_value_its_type_refuses_isnt_added_and_nothing_refers_to_it
+        PASS [   0.011s] ace-core::integration eligibility::each_rule
+        PASS [   0.566s] ace-core::integration eligibility::migration_0089_moves_a_hold_written_as_a_delay
+        PASS [   0.575s] ace-core::integration eligibility::an_unfinished_email_is_pending_and_a_failed_one_isnt
+        PASS [   0.577s] ace-core::integration eligibility::an_observables_redirection_doesnt_depend_on_which_result_landed_first
+        PASS [   0.583s] ace-core::integration eligibility::an_incomplete_task_holds_no_root_open
+        PASS [   0.577s] ace-core::integration eligibility::the_audit_queues_every_task_and_reports_a_declined_one_that_stored_a_result
+        PASS [   0.568s] ace-core::integration eligibility::the_hooks_run_when_a_pass_ends_and_what_they_do_is_in_the_tree
+        PASS [   0.594s] ace-core::integration eligibility::an_incomplete_result_runs_again_on_each_change_and_on_the_next_pass
+        PASS [   0.006s] ace-core::integration eligibility::the_svs_hook_runs_in_the_modes_that_list_its_module
+        PASS [   0.008s] ace-core::integration eligibility::the_rules_file_is_read_again_when_it_changes
+        PASS [   0.006s] ace-core::integration every_test_file_is_declared
+        PASS [   0.005s] ace-core::integration leases::worker_process
+        PASS [   0.029s] ace-core::integration eligibility::the_hooks_skip_rules_ace3_would_skip
+        PASS [   0.602s] ace-core::integration queue::a_task_whose_peer_was_unavailable_runs_again_until_its_last_attempt
+        PASS [   0.593s] ace-core::integration queue::a_worker_claims_only_its_own_modules_and_only_while_it_owns_a_task_can_it_end_it
+        PASS [   0.607s] ace-core::integration queue::a_claim_takes_the_oldest_across_modules_and_past_what_another_holds
+        PASS [   2.212s] ace-core::integration eligibility::a_task_held_back_for_the_others_is_due_when_the_last_of_them_ends
+        PASS [   0.610s] ace-core::integration queue::a_claim_of_several_takes_the_oldest_due_in_the_order_single_claims_would
+        PASS [   0.519s] ace-core::integration rulesets::the_overlay_s_yara_export_section_is_checked
+        PASS [   1.783s] ace-core::integration eligibility::the_automation_limit_holds_a_root_to_its_limit_and_a_skip_frees_a_place
+        PASS [   4.972s] ace-core::integration delays::the_splunk_module_runs_again_after_each_delay_it_asks_for
+        PASS [   0.450s] ace-core::integration submissions::a_correlation_root_or_a_submitted_detection_is_an_alert_and_tags_are_the_root_s
+        PASS [   0.399s] ace-core::integration submissions::a_root_and_a_result_keep_their_pivot_links
+        PASS [   0.310s] ace-core::integration submissions::a_submission_can_say_what_its_files_are_for_yara
+        PASS [   0.312s] ace-core::integration submissions::a_submission_without_a_mode_gets_the_default_mode
+        PASS [   0.350s] ace-core::integration submissions::a_submission_with_an_unknown_mode_or_a_nul_writes_nothing
+        PASS [   1.949s] ace-core::integration leases::a_task_whose_lease_keeps_expiring_fails_at_its_attempt_limit
+        PASS [   0.336s] ace-core::integration submissions::a_submitted_file_is_in_the_bucket_and_its_tasks_are_queued
+        PASS [   3.029s] ace-core::integration leases::renewing_extends_the_lease_and_the_keeper_fires_when_the_task_is_lost
+        PASS [   1.133s] ace-core::integration submissions::a_submitted_value_its_type_refuses_is_left_out
+        PASS [   1.086s] ace-core::integration transactions::a_serialization_failure_reruns_every_statement_of_the_transaction
+        PASS [   1.121s] ace-core::integration submissions::the_health_endpoint_answers_without_a_token
+        PASS [   2.442s] ace-core::integration rulesets::the_detections_are_rules_of_the_ruleset_and_follow_the_list
+        PASS [   2.445s] ace-core::integration rulesets::a_new_commit_gets_a_row_that_lists_the_files_left_out
+        PASS [   2.449s] ace-core::integration queue::two_workers_draining_1000_tasks_run_each_once
+        PASS [   2.448s] ace-core::integration queue::two_workers_draining_1000_tasks_seven_at_a_time_run_each_once
+        PASS [   0.606s] ace-core::integration tree::a_root_keeps_its_event_time_and_where_it_came_from
+        PASS [   0.612s] ace-core::integration transactions::other_errors_are_not_retried_and_retries_are_bounded
+        PASS [   0.611s] ace-core::integration tree::a_file_is_analyzed_under_its_shallowest_path_then_the_first_in_byte_order
+        PASS [   0.637s] ace-core::integration transactions::a_transaction_runs_at_the_level_it_asks_for
+        PASS [   0.614s] ace-core::integration transactions::dropping_a_transaction_without_committing_rolls_it_back
+        PASS [   0.614s] ace-core::integration tree::a_failed_result_keeps_its_reason_outside_its_details
+        PASS [   0.618s] ace-core::integration transactions::after_commit_runs_only_once_the_transaction_has_committed
+        PASS [   0.375s] ace-core::integration tree::one_result_per_module_with_details_under_a_gin_index
+        PASS [   0.374s] ace-core::integration tree::type_value_and_root_each_make_an_observable_distinct
+        PASS [   0.377s] ace-core::integration tree::the_last_display_type_given_is_the_observable_s
+        PASS [   0.374s] ace-core::integration tree::upserting_an_observable_twice_leaves_one_row
+        PASS [   0.376s] ace-core::integration tree::the_normal_form_holds_the_tree_in_a_fixed_order
+        PASS [   0.381s] ace-core::integration tree::migration_0082_records_an_analyst_s_directives_from_the_audit
+        PASS [   2.764s] ace-core::integration test_db::tests_run_in_parallel_on_separate_databases
+        PASS [   0.854s] ace-core::integration wakeups::a_task_is_claimed_on_its_notification_without_the_fallback_firing
+        PASS [   0.860s] ace-core::integration wakeups::without_a_notification_the_fallback_still_finds_the_task
+        PASS [   5.772s] ace-core::integration leases::killing_a_worker_mid_task_reruns_the_task_after_its_lease_expires
+        PASS [   1.738s] ace-core::integration wakeups::a_task_delayed_while_a_worker_waits_is_claimed_when_its_delay_ends
+        PASS [   3.812s] ace-core::integration tree::a_file_written_under_two_paths_is_analyzed_under_the_same_one_whichever_lands_first
+        PASS [   5.312s] ace-core::integration tree::the_pattern_index_migration_waits_five_seconds_for_its_lock
+------------
+     Summary [  14.489s] 295 tests run: 295 passed, 4 skipped
+exit[nextest]=0
+== doctests: docker compose exec -T -e CI=true dev cargo test --doc --locked -p ace-core
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.68s
+   Doc-tests ace_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit[doctests]=0
+== done

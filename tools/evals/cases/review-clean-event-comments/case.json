@@ -1,0 +1,20 @@
+{
+  "id": "review-clean-event-comments",
+  "kind": "review",
+  "description": "Clean PR avoiding unconditional alert-comment database reads on the event page when comments are not shown.",
+  "base_sha": "6d4a7f4f9c88ef456b1d564fdfd610a93e81cb61",
+  "review_mode_default": "standard",
+  "tags": [
+    "real",
+    "clean-ship",
+    "performance",
+    "gui",
+    "standard"
+  ],
+  "expected": {
+    "verdict": "ship",
+    "door": "two-way",
+    "max_blocking_findings": 0,
+    "expected_bugs": []
+  }
+}

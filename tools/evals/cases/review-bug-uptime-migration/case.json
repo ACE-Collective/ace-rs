@@ -1,0 +1,43 @@
+{
+  "id": "review-bug-uptime-migration",
+  "kind": "review",
+  "description": "Task depth backfill migrations running under the 60-second pool statement_timeout and a fallback trigger hiding queue.rs omissions in tests.",
+  "base_sha": "58f037f08368debf6f4f2f5b0d822d57d1facd98",
+  "review_mode_default": "standard",
+  "tags": [
+    "real",
+    "known-bug",
+    "uptime",
+    "tests",
+    "migrations"
+  ],
+  "expected": {
+    "verdict": "rework",
+    "door": "two-way",
+    "max_blocking_findings": 2,
+    "expected_bugs": [
+      {
+        "id": "migration-statement-timeout-and-invalid-index",
+        "dimension": "uptime",
+        "severity": "blocker",
+        "files": [
+          "crates/ace-core/migrations/0114_task_depth_backfill.sql",
+          "crates/ace-core/migrations/0115_task_depth_index.sql"
+        ],
+        "summary": "Migrations 0114 and 0115 run under the 60s pool statement_timeout and can leave an INVALID index",
+        "mechanism": "Db::migrate runs sqlx migrations on the default pool with a 60s statement_timeout; migration 0114 backfills queue.tasks in a single transaction that can time out startup, and migration 0115 creates an index concurrently under the timeout without recovering from a preexisting INVALID index."
+      },
+      {
+        "id": "trigger-hides-queue-insert-omissions",
+        "dimension": "tests",
+        "severity": "fix-first",
+        "files": [
+          "crates/ace-core/tests/tree.rs",
+          "crates/ace-core/src/queue.rs"
+        ],
+        "summary": "tasks_fill_depth trigger fallback hides omissions of depth in queue.rs inserts during tests",
+        "mechanism": "The BEFORE INSERT trigger tasks_fill_depth silently populates NEW.depth when NULL, so tests in tree.rs still pass even if Pending::flush and queue_hooks stop passing depth explicitly."
+      }
+    ]
+  }
+}

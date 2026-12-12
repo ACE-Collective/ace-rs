@@ -1,0 +1,17 @@
+[
+  {
+    "dimension": "correctness",
+    "title": "A scan's end and the scan reaper change a task without the root's lock",
+    "flaw": "queue::lock_root says every change that queues or ends tasks takes the root's row lock first, and cancel_root, a task's end, delay, hold, release, retry_later and reap_expired_leases do. But crates/ace-core/src/scans.rs's ScanWorker::end_in and reap_scans lock scan rows and then wake the scan's task (wake_task, an UPDATE of queue.tasks) with no root lock. So scans and tasks have two lock orders: scan then task there, root then tasks then scans in cancel_root. That already lets cancel_root deadlock with a scan's end or the reaper on a task delayed for its scan (retried after deadlock_timeout), and it leaves every new writer of scans to work out by hand where it may lock a scan relative to its task.",
+    "area": "queue, scans",
+    "workaround": "finish_in stops the task's scans at one precise point, after the root's lock and before the task's UPDATE, and cancel_for_task's doc comment states that ordering rule, so as not to deadlock with a scan's end (scan, task) or a root's cancellation (root, scans).",
+    "file": "crates/ace-core/src/queue.rs",
+    "line": 1259,
+    "fix_size": "small",
+    "fix": "Have ScanWorker::end_in and reap_scans take the scan's root lock (queue::lock_root on scans.root_id, which the row carries) before they update the scan and wake its task, reaping per root as reap_expired_leases does. The root then serializes every writer of a root's tasks and scans, cancel_root's deadlock goes away, and the order inside a root-locked transaction stops mattering.",
+    "recommendation": "keep going",
+    "why": "The change's order stays correct after that fix and needs nothing undone; the fix is its own change and also removes a deadlock that predates this one.",
+    "fid": "F1",
+    "source": "flaws-correctness.json"
+  }
+]

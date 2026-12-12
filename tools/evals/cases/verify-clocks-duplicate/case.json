@@ -1,0 +1,31 @@
+{
+  "id": "verify-clocks-duplicate",
+  "kind": "verify",
+  "description": "Verifier case on wall-clock completion tests with 2 confirmed findings and 1 rejected duplicate candidate.",
+  "base_sha": "d8a2b13c6520d8c6f47e124e3b55529b8ef9a10d",
+  "review_mode_default": "auto",
+  "tags": [
+    "real",
+    "verify",
+    "correctness",
+    "tests"
+  ],
+  "expected": {
+    "C1": {
+      "verdict": "CONFIRMED",
+      "severity": "nit",
+      "origin": "new",
+      "group": "keep"
+    },
+    "C2": {
+      "verdict": "CONFIRMED",
+      "severity": "nit",
+      "origin": "new",
+      "group": "keep"
+    },
+    "C3": {
+      "verdict": "REJECTED",
+      "group": "reject"
+    }
+  }
+}

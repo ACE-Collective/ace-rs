@@ -1,0 +1,47 @@
+[
+  {
+    "dimension": "correctness",
+    "title": "A bucket hold locks the object's row, so holds must be lock-ordered with roots",
+    "flaw": "In crates/ace-core/src/bucket.rs (put_in, hold_in, take_hold) and cache.rs (hold_files, keep), taking a hold on an object means locking its store.objects row FOR UPDATE, to fence the bucket GC's claim, and updating last_held_at on it. Every transaction that holds an object therefore serializes on that row. Eligibility runs under the root's lock and finds out only there which kept result's files to hold (Orchestrator::try_hit), so the object rows are ordered against analysis.roots rows, and every path has to keep one order by hand: issue #48, and still yara_qa::record.",
+    "area": "bucket holds / analysis cache / eligibility",
+    "workaround": "hold_files_under_root takes the rows FOR UPDATE SKIP LOCKED under the root's lock. When another transaction has one, the kept result is treated as a miss and the module runs again. The comments add an ordering rule (object before root) to delay_in, PlannedKeep::write and complete_with_writes.",
+    "file": "crates/ace-core/src/cache.rs",
+    "line": 495,
+    "fix_size": "medium",
+    "fix": "Fence GC without the row lock: GC claims an object only with a conditional UPDATE that re-checks NOT EXISTS holds under its own lock, and a hold is an INSERT into store.holds whose FK takes FOR KEY SHARE. Make GC's state change take a lock that conflicts with KEY SHARE (or have it delete and re-insert), and set last_held_at at release rather than at every hold. Then a hold never waits behind another hold, and no ordering against roots is needed.",
+    "recommendation": "keep going",
+    "why": "The fix touches the bucket's GC protocol across crates. The workaround is contained in one function and comes out once holds stop locking the row.",
+    "fid": "F1",
+    "source": "flaws-correctness.json"
+  },
+  {
+    "dimension": "design",
+    "title": "Holding a bucket object takes its row's exclusive lock, so holders serialize",
+    "flaw": "In crates/ace-core, every hold on an object locks its store.objects row FOR UPDATE and then updates last_held_at (bucket.rs put_in and hold_in, cache.rs hold_files and keep's UPDATE of last_held_at). Only GC's move to 'deleting' needs excluding, but the exclusive lock also makes every holder of the same bytes wait for every other. Since a landing, a scan's end, a hit, a keep, an svs capture and an archive write each hold objects either before or after the root's lock, the object row joins the root's lock in an ordering protocol that only comments enforce: api.rs (delay_for_scan, complete_with_writes), queue.rs (delay_in's doc), cache.rs (hold_files, hold_files_under_root) and orchestrator.rs (PlannedKeep::write) now each state part of it.",
+    "area": "bucket and analysis cache holds (store.objects)",
+    "workaround": "The change reorders delay_for_scan to put objects before delay_in, adds cache::hold_files_under_root with FOR UPDATE SKIP LOCKED and a Holding::Locked fallback (a contended file turns a cache hit into a miss), keeps hold_files waiting for lease-time callers, and documents the object-then-root rule, plus an argued exception in complete_with_writes, in five comments.",
+    "file": "crates/ace-core/src/cache.rs",
+    "line": 495,
+    "fix_size": "medium",
+    "fix": "Make a hold of an object that is already present take a shared lock (FOR KEY SHARE or FOR SHARE), which conflicts only with GC's update to 'deleting', and stop writing last_held_at on every hold: derive the grace period from the holds (a released_at on store.holds, or last_held_at written only at release). Keep the exclusive lock only for put_in's first upload of absent bytes. Then holders never wait for each other, the ordering rule and the SKIP LOCKED variant go, and hold_files is one function again. Needs a migration if last_held_at moves.",
+    "recommendation": "keep going",
+    "why": "The fix touches bucket.rs, cache.rs and GC with a likely migration; the workaround is contained in a few functions and comments and comes out cleanly once holds stop taking the exclusive lock.",
+    "fid": "F2",
+    "source": "flaws-design.json"
+  },
+  {
+    "dimension": "uptime",
+    "title": "The order of bucket-object and root locks is a convention kept by comments",
+    "flaw": "Several ace-core transactions lock store.objects rows (Bucket::put_in, Bucket::hold_in, cache::hold_files, cache::keep, writes::apply's email-archive and svs-capture writes) and an analysis root (queue::lock_root, lock_root_for, delay_in) in the same transaction, but nothing in the code fixes the order. Each call site says in a comment which it takes first. Paths that disagree (complete_with_writes, which locks the root and then puts an email-archive or svs-capture object) are argued safe case by case, by who else could put the same bytes. A new caller of put_in or hold_in under a root's lock compiles and passes its tests, and can deadlock with a landing.",
+    "area": "bucket / queue locking (ace-core bucket.rs, queue.rs, api.rs, cache.rs, writes.rs)",
+    "workaround": "delay_for_scan moves put_in ahead of delay_in, and try_hit gets a second variant of hold_files (hold_files_under_root, FOR UPDATE SKIP LOCKED) that turns a hit into a miss rather than wait for an object row under the root's lock. The rule itself lives in doc comments on delay_in, hold_files, PlannedKeep::write and complete_with_writes.",
+    "file": "crates/ace-core/src/cache.rs",
+    "line": 495,
+    "fix_size": "medium",
+    "fix": "Give root-locking transactions one entry point that takes the bucket objects first: for example, a lock_root variant that takes the set of (pool, sha256) to put or hold, locks them in sorted order, then locks the root, with put_in and hold_in under a root's lock taking an already-locked token. Or make a type-state Tx (objects locked, root locked) so that putting an object after the root fails to compile.",
+    "recommendation": "keep going",
+    "why": "The fix crosses many call sites, and this change keeps every current path in the agreed order or argues its exception; the workaround is easy to remove later.",
+    "fid": "F3",
+    "source": "flaws-uptime.json"
+  }
+]

@@ -9,6 +9,7 @@ Zero network calls and zero live model calls.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import itertools
 import json
@@ -3124,6 +3125,70 @@ class GraderAndCliTests(unittest.TestCase):
                     f"expected argparse exit 2 for {bad_argv}, got {bad_proc.returncode}: {bad_proc.stderr}",
                 )
                 self.assertIn(expected_err, bad_proc.stderr, f"missing {expected_err!r} for {bad_argv}")
+
+
+class CommittedCasesTests(unittest.TestCase):
+    """Validate every curated case committed under tools/evals/cases/."""
+
+    def test_committed_cases_are_disjoint_complete_and_resolvable(self) -> None:
+        cases_dir = os.path.join(EVALS_DIR, "cases")
+        self.assertTrue(os.path.isdir(cases_dir), f"missing curated cases dir: {cases_dir}")
+        cases = runner.load_cases(cases_dir)
+        self.assertGreaterEqual(len(cases), 15)
+
+        repo_root = runner.default_repo_root()
+        diff_hashes: dict[str, str] = {}
+        kinds = {"review": 0, "verify": 0}
+
+        for case in cases:
+            cid = case["id"]
+            cdir = case["_dir"]
+            kind = case["kind"]
+            kinds[kind] = kinds.get(kind, 0) + 1
+
+            raw_case = _read_text(os.path.join(cdir, "case.json"))
+            self.assertNotIn("TODO", raw_case, f"{cid}/case.json still contains TODO placeholder")
+
+            diff_path = os.path.join(cdir, "diff.patch")
+            with open(diff_path, "rb") as fp:
+                diff_bytes = fp.read()
+            self.assertGreater(len(diff_bytes), 0, f"{cid}/diff.patch is empty")
+            self.assertNotIn(
+                b"Binary files ",
+                diff_bytes,
+                f"{cid}/diff.patch contains non-applicable binary diff marker",
+            )
+            dhash = hashlib.sha256(diff_bytes).hexdigest()
+            self.assertNotIn(
+                dhash,
+                diff_hashes,
+                f"{cid}/diff.patch duplicates {diff_hashes.get(dhash)}",
+            )
+            diff_hashes[dhash] = cid
+
+            commit_check = subprocess.run(
+                ["git", "-C", repo_root, "cat-file", "-e", f"{case['base_sha']}^{{commit}}"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(
+                commit_check.returncode,
+                0,
+                f"{cid}: base_sha {case['base_sha']} does not exist in git: {commit_check.stderr}",
+            )
+
+            expected = case["expected"]
+            if kind == "verify":
+                candidates = _read_json(os.path.join(cdir, "candidates.json"))
+                cand_ids = {item["cid"] for item in candidates}
+                self.assertEqual(set(expected.keys()), cand_ids, f"{cid}: expected cids != candidates.json")
+            else:
+                self.assertIn(expected.get("verdict"), ("ship", "fix-first", "rework"), cid)
+                self.assertIn(expected.get("door"), ("one-way", "two-way"), cid)
+
+        self.assertGreaterEqual(kinds["review"], 10)
+        self.assertGreaterEqual(kinds["verify"], 5)
 
 
 if __name__ == "__main__":

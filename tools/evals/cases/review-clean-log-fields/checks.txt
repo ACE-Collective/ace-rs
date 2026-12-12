@@ -1,0 +1,896 @@
+# reused verified checks for tree 8a6ae8b1cd3a (verified 2026-12-10T05:46:23+00:00)
+== disk: sh -c df -h "${CARGO_TARGET_DIR:-target}"
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda        197G  124G   74G  63% /workspace/target
+exit[disk]=0
+== fmt: cargo fmt --all --check
+exit[fmt]=0
+== clippy: cargo clippy --locked --all-targets -p ace -p ace-app -p ace-gui -p ace-pool -p ace-site-example -- -D warnings
+exit[clippy]=0
+== nextest: cargo nextest run --locked --no-fail-fast -p ace -p ace-app -p ace-gui -p ace-pool -p ace-site-example
+exit[nextest]=0
+== doctests: cargo test --doc --locked -p ace -p ace-app -p ace-gui -p ace-pool -p ace-site-example
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 2 tests
+test crates/ace-gui/src/actions.rs - actions::add_directive_href (line 153) ... ok
+test crates/ace-gui/src/templates.rs - templates (line 6) ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 2 tests
+test crates/ace-gui/src/templates.rs - templates (line 46) - compile fail ... ok
+test crates/ace-gui/src/templates.rs - templates (line 29) - compile fail ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+all doctests ran in 9.03s; merged doctests compilation took 8.83s
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit[doctests]=0
+== wall-clock: cargo run --locked --quiet -p ace-wall-clock
+ace-wall-clock: 886 files, no unguarded bound on a measured time
+exit[wall-clock]=0
+== done
+
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Checking ace-results v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-results)
+    Checking ace-xlrd v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-xlrd)
+    Checking ace-xlsb v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-xlsb)
+    Checking ace-libmagic v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-libmagic)
+   Compiling ace-lxml v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-lxml)
+    Checking ace-x509 v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-x509)
+    Checking ace-dhash v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-dhash)
+    Checking ace-lnkparse v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-lnkparse)
+    Checking ace-yara v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-yara)
+   Compiling qpdf-sys v0.3.7 (/workspace/.claude/worktrees/factory-111/vendor/qpdf-sys)
+    Checking unrar_sys v0.5.8 (/workspace/.claude/worktrees/factory-111/vendor/unrar_sys)
+   Compiling ace-mod-xlm v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-xlm)
+    Checking unrar v0.5.8
+    Checking ace-sdk v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-sdk)
+    Checking ace-store v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-store)
+    Checking ace-mod-oletools v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-oletools)
+    Checking ace-mod-files v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-files)
+    Checking ace-urlfinder v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-urlfinder)
+    Checking ace-hunt v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-hunt)
+    Checking ace-mod-email v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-email)
+    Checking ace-core v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-core)
+    Checking ace-mod-urls v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-urls)
+    Checking ace-mod-archive v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-archive)
+    Checking ace-mod-msoffice v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-msoffice)
+    Checking ace-mod-values v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-values)
+    Checking ace-mod-office v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-office)
+    Checking ace-mod-brocess v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-brocess)
+    Checking ace-mod-emailtree v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-emailtree)
+    Checking ace-mod-html v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-html)
+    Checking ace-mod-pcap v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-pcap)
+    Checking ace-mod-sandbox v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-sandbox)
+    Checking ace-mod-scripts v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-scripts)
+    Checking ace-mod-yara v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-yara)
+    Checking ace-mod-splunk v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-splunk)
+    Checking ace-mod-rdap v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-rdap)
+    Checking ace-mod-emailarchive v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-emailarchive)
+    Checking ace-mod-scanners v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-scanners)
+    Checking ace-mod-svs v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-svs)
+    Checking ace-mod-snort v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-snort)
+    Checking ace-mod-tag v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-tag)
+    Checking ace-mod-dns v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-dns)
+    Checking ace-mod-user v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-user)
+    Checking ace-testkit v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-testkit)
+    Checking ace-mod-nrd v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-nrd)
+    Checking ace-service v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-service)
+    Checking ace-mod-pdf v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-pdf)
+    Checking ace-mod-encrypted v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-encrypted)
+    Checking ace-pool v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-pool)
+    Checking ace-gui v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-gui)
+    Checking ace-search v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-search)
+    Checking ace-api v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-api)
+    Checking ace-app v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-app)
+    Checking ace v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace)
+    Checking ace-site-example v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-site-example)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 39.24s
+   Compiling ace-results v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-results)
+   Compiling ace-lxml v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-lxml)
+   Compiling ace-x509 v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-x509)
+   Compiling ace-lnkparse v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-lnkparse)
+   Compiling ace-yara v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-yara)
+   Compiling ace-mod-xlm v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-xlm)
+   Compiling qpdf-sys v0.3.7 (/workspace/.claude/worktrees/factory-111/vendor/qpdf-sys)
+   Compiling ace-sdk v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-sdk)
+   Compiling ace-store v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-store)
+   Compiling ace-mod-oletools v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-oletools)
+   Compiling ace-mod-email v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-email)
+   Compiling ace-hunt v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-hunt)
+   Compiling ace-mod-pdf v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-pdf)
+   Compiling ace-mod-yara v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-yara)
+   Compiling ace-mod-rdap v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-rdap)
+   Compiling ace-mod-tag v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-tag)
+   Compiling ace-mod-svs v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-svs)
+   Compiling ace-mod-snort v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-snort)
+   Compiling ace-mod-dns v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-dns)
+   Compiling ace-testkit v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-testkit)
+   Compiling ace-mod-nrd v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-nrd)
+   Compiling ace-mod-emailarchive v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-emailarchive)
+   Compiling ace-mod-user v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-user)
+   Compiling ace-mod-files v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-files)
+   Compiling ace-urlfinder v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-urlfinder)
+   Compiling ace-mod-msoffice v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-msoffice)
+   Compiling ace-core v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-core)
+   Compiling ace-mod-splunk v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-splunk)
+   Compiling ace-mod-archive v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-archive)
+   Compiling ace-mod-scripts v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-scripts)
+   Compiling ace-mod-pcap v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-pcap)
+   Compiling ace-mod-sandbox v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-sandbox)
+   Compiling ace-mod-urls v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-urls)
+   Compiling ace-mod-html v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-html)
+   Compiling ace-mod-emailtree v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-emailtree)
+   Compiling ace-mod-scanners v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-scanners)
+   Compiling ace-mod-encrypted v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-encrypted)
+   Compiling ace-mod-brocess v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-brocess)
+   Compiling ace-mod-values v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-values)
+   Compiling ace-mod-office v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-mod-office)
+   Compiling ace-pool v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-pool)
+   Compiling ace-service v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-service)
+   Compiling ace-gui v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-gui)
+   Compiling ace-api v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-api)
+   Compiling ace-search v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-search)
+   Compiling ace-app v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-app)
+   Compiling ace v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace)
+   Compiling ace-site-example v0.1.0 (/workspace/.claude/worktrees/factory-111/crates/ace-site-example)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 33s
+------------
+ Nextest run ID 5ce2f793-c1de-4b48-9074-d10ba9523a33 with nextest profile: default
+    Starting 725 tests across 17 binaries (14 tests skipped)
+        PASS [   0.008s] ace tests::the_open_source_binary_has_no_hunt_scripts
+        PASS [   0.009s] ace tests::the_open_source_hunt_type_is_splunk
+        PASS [   0.010s] ace tests::every_module_has_an_analysis_view
+        PASS [   0.011s] ace tests::every_cacheable_module_reads_only_what_its_key_holds
+        PASS [   0.010s] ace tests::the_binary_s_type_tests_are_its_modules_tests
+        PASS [   0.014s] ace tests::every_module_s_declaration_reads_what_its_lease_carries
+        PASS [   0.016s] ace tests::the_list_takes_an_empty_overlay
+        PASS [   0.016s] ace-app ai::custody::tests::a_conforming_process_starts
+        PASS [   0.016s] ace-app ai::custody::tests::a_backend_that_can_t_be_built_is_a_failure_with_the_rest
+        PASS [   0.016s] ace-app ai::custody::tests::a_role_past_or_short_of_its_grants_fails
+        PASS [   0.018s] ace-app ai::custody::tests::a_process_set_up_as_ace_serve_refuses_to_start
+        PASS [   0.011s] ace-app ai::custody::tests::a_secret_a_backend_declares_passes
+        PASS [   0.017s] ace-app ai::custody::tests::a_role_that_reads_the_email_archive_fails
+        PASS [   0.012s] ace-app ai::custody::tests::a_secret_no_backend_declares_fails
+        PASS [   0.012s] ace-app ai::custody::tests::ace_serve_refuses_an_ai_api_section
+        PASS [   0.014s] ace-app ai::custody::tests::a_secret_out_of_reach_is_permitted
+        PASS [   0.012s] ace-app ai::custody::tests::an_overlay_with_another_process_s_sections_fails
+        PASS [   0.017s] ace-app ai::custody::tests::an_overlay_of_its_own_sections_passes
+        PASS [   0.013s] ace-app ai::custody::tests::an_undeclared_aws_secret_in_the_ai_overlay_is_refused
+        PASS [   0.014s] ace-app ai::custody::tests::no_key_and_no_archive_access_passes
+        PASS [   0.014s] ace-app ai::custody::tests::no_token_and_no_session_access_passes
+        PASS [   0.016s] ace-app ai::custody::tests::another_process_s_secret_in_reach_is_flagged
+        PASS [   0.015s] ace-app ai::custody::tests::the_bucket_s_credential_fails
+        PASS [   0.016s] ace-app ai::custody::tests::the_advisory_sweep_flags_what_reads_as_a_credential
+        PASS [   0.019s] ace-app ai::custody::tests::the_enabled_backends_secrets_are_what_is_declared
+        PASS [   0.017s] ace-app ai::custody::tests::the_encryption_key_in_the_environment_fails
+        PASS [   0.021s] ace-app ai::custody::tests::the_lease_tokens_and_the_gui_s_sessions_fail
+        PASS [   0.018s] ace-app ai::tests::a_failed_search_maps_as_ace3_s
+        PASS [   0.822s] ace-app ai::tests::the_splunk_backend_refuses_what_ace3_s_does
+        PASS [   0.828s] ace-app ai::tests::the_splunk_backend_reads_its_settings
+        PASS [   0.840s] ace-app ai::tests::a_splunk_that_refuses_is_a_502
+        PASS [   0.952s] ace-app ai::tests::rows_at_the_limit_are_truncated_and_say_so
+        PASS [   0.959s] ace-app ai::tests::a_query_is_one_search_with_its_window_and_fields
+        PASS [   1.393s] ace-app ai::tests::a_type_the_binary_lacks_parses_and_then_stops_the_server
+        PASS [   0.559s] ace-app alert_automation::tests::a_list_outside_its_bounds_or_a_date_that_isnt_one_is_refused
+        PASS [   1.404s] ace-app ai::tests::a_backend_gets_only_the_secrets_it_lists
+        PASS [   1.410s] ace-app ai::custody::tests::the_checks_read_the_role_from_the_database
+        PASS [   0.439s] ace-app alert_automation::tests::test_report_counts_a_dry_run_that_decided_no_disposition
+        PASS [   1.403s] ace-app ai::tests::a_backend_s_entry_takes_ace3_s_defaults
+        PASS [   0.440s] ace-app alert_automation::tests::test_report_counts_only_dry_runs_since_the_date
+        PASS [   0.561s] ace-app alert_automation::tests::test_report_compares_the_dry_run_with_what_analysts_did
+        PASS [   1.399s] ace-app ai::tests::only_enabled_backends_are_built
+        PASS [   1.396s] ace-app ai::tests::the_api_is_off_unless_the_overlay_turns_it_on
+        PASS [   1.407s] ace-app ai::tests::a_backend_without_its_credential_stops_the_server
+        PASS [   0.564s] ace-app alert_automation::tests::test_list_shows_the_runs
+        PASS [   0.014s] ace-app cli::tests::a_gui_command_runs_ace_s_own_parser
+        PASS [   0.019s] ace-app cli::tests::cli_parses_serve_mode_flag_and_default
+        PASS [   0.022s] ace-app cli::tests::the_svs_command_s_help_names_what_it_holds
+        PASS [   0.022s] ace-app compare::tests::a_deobfuscated_trace_is_keyed_by_its_path
+        PASS [   0.031s] ace-app collector::tests::a_section_s_numbers
+        PASS [   0.011s] ace-app compare::tests::a_ported_module_missing_from_ace_rs_is_its_difference
+        PASS [   0.021s] ace-app compare::tests::a_module_not_ported_is_skipped_and_counted
+        PASS [   0.029s] ace-app compare::tests::a_kept_value_is_the_same_whatever_order_its_keys_came_in
+        PASS [   0.009s] ace-app compare::tests::a_ported_modules_results_are_counted_on_each_side
+        PASS [   0.007s] ace-app compare::tests::a_roots_sum_is_null_only_when_every_modules_is
+        PASS [   0.039s] ace-app cli::tests::db_config_resolves_scoped_credentials_from_secrets_manager_and_caches
+        PASS [   0.005s] ace-app compare::tests::a_row_is_stale_only_if_it_covers_a_sample_compared
+        PASS [   0.021s] ace-app compare::tests::a_module_not_ported_only_explains_what_ace_rs_lacks
+        PASS [   0.006s] ace-app compare::tests::a_row_s_condition_narrows_it
+        PASS [   0.005s] ace-app compare::tests::a_sample_not_started_is_passed_over_and_a_panic_fails_the_run
+        PASS [   0.006s] ace-app compare::tests::a_samples_timings_have_each_module_that_ran_or_hit_and_the_roots_sums
+        PASS [   0.007s] ace-app compare::tests::a_tree_of_another_form_fails_rather_than_compares
+        PASS [   0.007s] ace-app compare::tests::a_volatile_file_is_keyed_by_its_path
+        PASS [   0.013s] ace-app compare::tests::each_difference_gets_its_row_s_class
+        PASS [   0.012s] ace-app compare::tests::same_members_matches_a_list_in_another_order_only
+        PASS [   0.009s] ace-app compare::tests::the_form_holds_the_sample_under_its_alert_path_with_its_tags
+        PASS [   0.016s] ace-app compare::tests::like_differences_share_a_category
+        PASS [   0.006s] ace-app compare::tests::the_report_counts_by_module_and_class_and_names_what_failed
+        PASS [   0.013s] ace-app compare::tests::the_real_list_reads
+        PASS [   0.006s] ace-app compare::tests::the_threshold_is_met_when_every_difference_has_a_row
+        PASS [   0.007s] ace-app compare::tests::the_threshold_fails_on_unexplained_anywhere_a_stale_row_and_an_absent_sample
+        PASS [   0.063s] ace-app compare::tests::one_job_runs_each_sample_after_the_one_before_ended
+        PASS [   0.004s] ace-app export::tests::run_settings_take_the_section_s_numbers
+        PASS [   0.005s] ace-app export::tests::select_is_ace3_s_select_detections
+        PASS [   0.005s] ace-app export::tests::the_fingerprint_is_ace3_s
+        PASS [   0.133s] ace-app collector::tests::a_submission_is_retried_a_bounded_number_of_times
+        PASS [   0.295s] ace-app compare::tests::at_most_jobs_run_at_once_and_each_output_keeps_its_place
+        PASS [   0.006s] ace-app hunt::tests::a_name_picks_one_hunt_or_none
+        PASS [   0.005s] ace-app hunt::tests::events_print_as_python_s_json_dumps
+        PASS [   0.005s] ace-app hunt::tests::observables_print_as_ace3_s_display_type_and_value
+        PASS [   0.005s] ace-app hunt::tests::times_are_ace3_s_spec_in_the_zone_given
+        PASS [   0.005s] ace-app hunt::tests::times_print_as_python_s_str
+        PASS [   0.004s] ace-app hunter::net::tests::a_bad_name_fails_as_dnspython_s_does
+        PASS [   0.032s] ace-app hunter::net::tests::a_certificate_is_read_only_with_a_trusted_chain
+        PASS [   0.005s] ace-app hunter::net::tests::dates_read_as_getpeercert_writes_them
+        PASS [   0.004s] ace-app hunter::net::tests::records_read_as_dnspython_writes_them
+        PASS [   0.005s] ace-app hunter::tests::a_hand_run_s_window_isn_t_offset
+        PASS [   0.105s] ace-app hunter::tests::a_hunt_run_by_hand_runs_whatever_its_schedule_says
+        PASS [   0.011s] ace-app hunter::tests::a_hunt_submission_becomes_the_core_s
+        PASS [   0.007s] ace-app hunter::tests::a_hunt_type_that_isn_t_schedulable_runs_no_hunts
+        PASS [   0.670s] ace-app collector::tests::a_key_is_its_collector_s_and_expires
+        PASS [   0.656s] ace-app export::tests::a_failed_publish_keeps_what_it_recorded_and_is_tried_again
+        PASS [   0.654s] ace-app export::tests::an_unchanged_list_publishes_nothing_and_a_changed_one_publishes
+        PASS [   0.045s] ace-app hunter::tests::ace_serve_validates_with_splunk_sources_and_no_secrets
+        PASS [   0.711s] ace-app collector::tests::each_item_is_submitted_once
+        PASS [   0.581s] ace-app export::tests::two_processes_never_publish_at_once
+        PASS [   0.659s] ace-app export::tests::an_export_holds_its_class_s_grants_and_reaches_only_its_own_record
+        PASS [   0.660s] ace-app export::tests::a_publish_past_its_timeout_fails_and_lets_its_lease_go
+        PASS [   0.006s] ace-app hunter::tests::rule_dirs_naming_a_type_the_binary_lacks_is_found
+        PASS [   0.006s] ace-app hunter::tests::test_config_entry_rejects_unknown_keys
+        PASS [   0.660s] ace-app export::tests::due_and_force_publish_an_unchanged_list
+        PASS [   0.722s] ace-app collector::tests::a_stop_ends_the_loop_in_time
+        PASS [   0.008s] ace-app hunter::tests::test_default_config_declares_no_command_types
+        PASS [   0.607s] ace-app export::tests::the_loop_runs_until_a_stop_or_once
+        PASS [   0.006s] ace-app hunter::tests::test_execute_query_passes_correct_params
+        PASS [   0.720s] ace-app collector::tests::only_a_collector_holds_the_collector_grant
+        PASS [   0.014s] ace-app hunter::tests::test_failing_type_does_not_abort_others
+        PASS [   0.013s] ace-app hunter::tests::test_no_op_when_hunter_config_absent_for_types
+        PASS [   0.020s] ace-app hunter::tests::test_loaded_flag_prevents_reload
+        PASS [   0.012s] ace-app hunter::tests::test_registers_configured_type_with_kwargs
+        PASS [   0.047s] ace-app hunter::tests::splunk_instances_are_connections_taken_by_name
+        PASS [   0.044s] ace-app hunter::tests::test_default_time_field_and_format
+        PASS [   0.046s] ace-app hunter::tests::test_default_config_name
+        PASS [   0.044s] ace-app hunter::tests::test_format_timespec_unknown_config_raises
+        PASS [   0.049s] ace-app hunter::tests::test_failing_source_does_not_abort_others
+        PASS [   0.010s] ace-app lambda::tests::parser_ruleset_policy_keeps_isolated_parsers_tokenless
+        PASS [   0.008s] ace-app lambda::tests::pool_token_resolves_from_secret_source_or_env
+        PASS [   0.007s] ace-app lambda::tests::resolved_mode_prefers_explicit_arg_over_default
+        PASS [   0.047s] ace-app hunter::tests::test_no_op_when_hunter_config_absent
+        PASS [   0.007s] ace-app lambda_bridge::tests::parses_valid_mappings_and_rejects_bad_ones
+        PASS [   0.055s] ace-app hunter::tests::test_registers_configured_source
+        PASS [   0.008s] ace-app lambda_bridge::tests::parses_valid_schedules_and_rejects_bad_ones
+        PASS [   0.009s] ace-app nrd::tests::lines_split_as_python_s_splitlines_across_chunks
+        PASS [   0.006s] ace-app nrd::tests::the_config_hash_is_ace3_s
+        PASS [   0.005s] ace-app pools::tests::a_contained_pool_reads_the_types_file_s_directory_and_each_settings_file_s
+        PASS [   0.005s] ace-app pools::tests::a_lookup_pool_s_profile_reads_the_types_file_s_directory
+        PASS [   0.062s] ace-app hunter::tests::test_loaded_flag_prevents_double_registration
+        PASS [   0.005s] ace-app pools::tests::a_missing_section_and_a_removed_module_do_not_stop_the_pool
+        PASS [   0.005s] ace-app pools::tests::a_module_that_does_not_build_stops_the_pool_at_its_start
+        PASS [   0.007s] ace-app pools::tests::a_module_whose_tool_the_pool_lacks_stops_the_pool_at_its_start
+        PASS [   0.008s] ace-app pools::tests::a_setting_that_does_not_load_stops_the_pool_at_its_start
+        PASS [   0.009s] ace-app pools::tests::a_settings_file_s_change_is_seen_at_the_next_read
+        PASS [   0.011s] ace-app pools::tests::a_remediator_off_by_default_runs_only_with_an_overlay_entry
+        PASS [   0.005s] ace-app pools::tests::a_task_process_resolves_only_its_own_modules_secrets
+        PASS [   0.007s] ace-app pools::tests::a_task_process_gets_the_block_its_module_was_built_from_at_the_start
+        PASS [   0.005s] ace-app pools::tests::an_instance_the_overlay_may_not_declare_stops_the_pool_at_its_start
+        PASS [   0.004s] ace-app pools::tests::the_pool_reads_the_absolute_paths_it_s_given
+        PASS [   0.005s] ace-app pools::tests::with_s3_config_sandbox_adds_port_and_mirror_write_dir_only_when_s3_is_used
+        PASS [   0.006s] ace-app pools::tests::the_ruleset_module_gets_the_pools_ruleset_directory
+        PASS [   0.005s] ace-app s3_config::tests::endpoint_port_parses_custom_and_default_ports
+        PASS [   0.024s] ace-app pools::tests::a_splunk_instance_s_port_joins_the_lookups_pool_s_sandbox
+        PASS [   0.048s] ace-app lambda_bridge::tests::bridge_deletes_only_succeeded_messages_and_releases_failed_items
+        PASS [   0.165s] ace-app s3_config::tests::s3_config_failure_paths_log_error_once_keep_prior_state_and_recover_at_info
+        PASS [   0.200s] ace-app s3_config::tests::watch_mirrored_files_applies_new_s3_version_on_next_poll_and_stops_cleanly
+        PASS [   0.400s] ace-app s3_config::tests::s3_overlay_settings_rules_types_and_signatures_cold_start_and_live_poll
+        PASS [   0.754s] ace-app hunter::tests::a_reload_records_what_svs_reads_of_each_hunt
+        PASS [   0.886s] ace-app scheduler::tests::a_monitoring_check_is_bounded
+        PASS [   0.944s] ace-app lambda::tests::hunter_lambda_runs_one_pass_with_twenty_five_minute_default_timeout
+        PASS [   0.892s] ace-app scheduler::tests::a_lease_keeps_a_second_run_out_and_an_expired_one_is_abandoned
+        PASS [   0.939s] ace-app lambda::tests::scheduler_lambda_tick_claims_due_tasks_and_releases_expired_run_after_rows
+        PASS [   0.962s] ace-app lambda::tests::collector_lambda_pass_limit_persists_position_in_postgres_and_resumes
+        PASS [   0.960s] ace-app lambda::tests::collector_lambda_sqs_event_source_mapping_reports_only_failed_records
+        PASS [   0.437s] ace-app scheduler::tests::analysis_cache_partitions_keeps_the_days_of_its_run_s_time
+        PASS [   0.720s] ace-app scheduler::tests::alert_automation_sweeps_the_overlay_s_rules
+        PASS [   0.761s] ace-app scheduler::tests::a_task_turned_off_doesnt_run
+        PASS [   0.527s] ace-app scheduler::tests::analysis_cache_partitions_drops_the_old_days_and_makes_the_ones_ahead
+        PASS [   0.619s] ace-app scheduler::tests::nrd_refresh_measures_its_interval_to_its_run_s_time
+        PASS [   0.626s] ace-app scheduler::tests::email_archive_partitions_keeps_the_weeks_of_its_run_s_time
+        PASS [   0.648s] ace-app scheduler::tests::each_task_acts_as_its_own_component_with_only_its_grant
+        PASS [   0.648s] ace-app scheduler::tests::email_archive_partitions_drops_the_old_weeks_and_makes_the_ones_ahead
+        PASS [   0.629s] ace-app scheduler::tests::file_collection_prune_lets_go_of_old_collections_files
+        PASS [   0.650s] ace-app scheduler::tests::bucket_gc_deletes_what_nothing_holds_and_keeps_what_something_does
+        PASS [   1.618s] ace-app hunter::tests::the_cases_submit_as_ace3_s_hunter_does
+        PASS [   0.650s] ace-app scheduler::tests::bucket_orphans_measures_its_grace_to_its_run_s_time
+        PASS [   0.631s] ace-app scheduler::tests::nrd_refresh_goes_through_ace3_s_steps_as_ace3_did
+        PASS [   0.654s] ace-app scheduler::tests::bucket_verify_records_an_intact_object_and_fails_on_a_corrupt_one
+        PASS [   1.317s] ace-app scheduler::tests::svs_coverage_refresh_survives_a_failure
+        PASS [   1.972s] ace-app scheduler::tests::bucket_orphans_deletes_bytes_no_index_row_names
+        PASS [   2.874s] ace-app scheduler::tests::a_hung_task_times_out_without_holding_up_the_others
+        PASS [   1.326s] ace-app scheduler::tests::svs_catalog_refresh_survives_a_failure
+        PASS [   1.332s] ace-app scheduler::tests::nrd_refresh_verifies_certificates_and_runs_as_its_component
+        PASS [   1.328s] ace-app scheduler::tests::root_cleanup_deletes_finished_roots_that_never_became_alerts
+        PASS [   1.328s] ace-app scheduler::tests::root_cleanup_takes_the_overlay_s_cleanup_flags
+        PASS [   1.333s] ace-app scheduler::tests::nrd_refresh_retries_a_server_error_and_a_broken_body_once
+        PASS [   1.330s] ace-app scheduler::tests::svs_catalog_refresh_reads_the_catalog
+        PASS [   1.328s] ace-app scheduler::tests::svs_coverage_refresh_refreshes_coverage
+        PASS [   1.340s] ace-app scheduler::tests::shutdown_stops_a_running_task_within_its_bound
+        PASS [   0.012s] ace-app serve::tests::scheduler_enabled_opt_defaults_true_and_parses_booleans
+        PASS [   0.051s] ace-app scheduler::tests::the_overlay_s_scheduler_section_sets_each_task_over_its_defaults
+        PASS [   0.004s] ace-app serve::tests::serve_mode_parses_env_values_and_rejects_unknown
+        PASS [   0.868s] ace-app scheduler::tests::svs_run_timers_move_runs_by_their_run_s_time
+        PASS [   0.873s] ace-app scheduler::tests::svs_run_timers_move_runs
+        PASS [   0.875s] ace-app scheduler::tests::svs_coverage_snapshot_files_the_day
+        PASS [   0.874s] ace-app scheduler::tests::svs_validations_prune_removes_old_validations
+        PASS [   0.879s] ace-app scheduler::tests::svs_run_timers_survive_a_failure
+        PASS [   0.823s] ace-app serve::tests::serve_mode_web_drains_open_live_alert_stream_on_shutdown
+        PASS [   0.876s] ace-app scheduler::tests::yara_qa_prune_removes_the_expired_matches_with_their_holds_and_an_audit_row
+        PASS [   0.010s] ace-app signatures::tests::a_missing_rule_directory_fails
+        PASS [   0.886s] ace-app scheduler::tests::svs_coverage_snapshot_files_its_run_s_day
+        PASS [   0.859s] ace-app serve::tests::serve_mode_core_serves_only_internal_api_and_workers
+        PASS [   0.017s] ace-app svs::tests::attack_extract_writes_the_extract
+        PASS [   0.038s] ace-app signatures::tests::a_rule_file_past_the_guard_s_bounds_fails_the_check_and_is_named
+        PASS [   0.055s] ace-app signatures::tests::an_overlay_s_source_that_doesn_t_build_is_named_and_a_bad_overlay_is_refused
+        PASS [   0.075s] ace-app signatures::tests::deny_warnings_fails_on_the_deprecated_field
+        PASS [   0.113s] ace-app signatures::tests::a_clean_checkout_passes_with_its_warning_listed
+        PASS [   0.122s] ace-app signatures::tests::rule_directories_given_must_exist_and_name_a_type
+        PASS [   0.141s] ace-app signatures::tests::an_overlay_checks_query_sources_and_splunk_instances
+        PASS [   0.201s] ace-app signatures::tests::a_rule_yara_x_rejects_fails_the_check_and_is_named
+        PASS [   0.632s] ace-app svs::tests::catalog_refresh_with_no_repositories
+        PASS [   0.006s] ace-app svs::tests::coverage_status_counts_the_worklist
+        PASS [   0.544s] ace-app svs::tests::coverage_cli_refresh_and_status
+        PASS [   0.635s] ace-app svs::tests::cli_refresh_and_status
+        PASS [   0.565s] ace-app svs::tests::coverage_cli_acts_at_the_database_s_time
+        PASS [   0.595s] ace-app svs::tests::cli_refresh_reports_an_error
+        PASS [   0.470s] ace-app svs::tests::coverage_cli_snapshot
+        PASS [   0.018s] ace-app svs::tests::layout_prints_every_repository
+        PASS [   1.555s] ace-app scheduler::tests::the_monitoring_checks_run_from_the_scheduler
+        PASS [   0.536s] ace-app svs::tests::coverage_cli_reports_a_failure
+        PASS [   0.688s] ace-app serve::tests::serve_mode_web_serves_only_json_api_and_gui_without_lease_api
+        PASS [   0.621s] ace-app svs::tests::cli_refresh_reports_a_retired_repository
+        PASS [   0.014s] ace-app svs::tests::layout_with_no_repositories
+        PASS [   0.016s] ace-app svs::tests::the_report_prints_every_section
+        PASS [   0.018s] ace-app svs::tests::validate_failure
+        PASS [   0.030s] ace-app svs::tests::the_ssh_keys_come_from_the_overlay_s_secrets
+        PASS [   0.023s] ace-app svs::tests::validate_prints_the_report
+        PASS [   0.032s] ace-app svs::tests::the_report_says_a_ruleset_would_not_load
+        PASS [   0.029s] ace-app tests::a_collector_s_name_is_a_component_s
+        PASS [   0.031s] ace-app tests::a_limit_naming_a_module_the_binary_hasn_t_is_reported
+        PASS [   0.012s] ace-app tests::a_module_in_a_mode_that_isn_t_or_a_module_the_list_hasn_t_is_refused
+        PASS [   0.013s] ace-app tests::a_site_adds_to_a_pool_and_drops_nothing
+        PASS [   0.015s] ace-app tests::a_site_can_t_add_a_module_twice
+        PASS [   0.034s] ace-app tests::a_module_in_a_group_that_isn_t_or_an_instance_the_overlay_hasn_t_is_refused
+        PASS [   0.039s] ace-app tests::a_binary_installs_every_pool_s_type_tests
+        PASS [   0.041s] ace-app svs::tests::validate_as_json
+        PASS [   0.023s] ace-app tests::a_module_in_a_mode_runs_in_that_mode_alone
+        PASS [   0.021s] ace-app tests::a_site_can_t_add_to_a_pool_the_list_hasn_t
+        PASS [   0.017s] ace-app tests::a_site_registers_a_pivot_link_icon
+        PASS [   0.026s] ace-app types_file::tests::the_watched_directory_is_the_types_file_s
+        PASS [   0.032s] ace-app tests::the_core_lists_each_pool_and_its_modules
+        PASS [   0.033s] ace-app types_file::tests::a_re_read_s_failure_is_logged_once_for_each_reason_and_its_end_at_info
+        PASS [   0.028s] ace-gui::gui a_body_s_text_leaves_out_a_character_the_cut_split
+        PASS [   0.021s] ace-gui::gui a_github_alert_becomes_a_callout
+        PASS [   0.024s] ace-gui::gui a_guide_s_raw_html_is_text_and_a_table_has_no_inline_style
+        PASS [   0.059s] ace-gui::gui a_failed_analysis_has_a_badge_its_reason_and_its_place_under_the_observable
+        PASS [   0.081s] ace-app tests::hunt_scripts_are_built_with_their_settings
+        PASS [   1.302s] ace-app svs::tests::prune_dry_run_and_prune
+        PASS [   1.287s] ace-app user::tests::bootstrap_creates_first_user_once_and_skips_when_users_exist
+        PASS [   1.294s] ace-gui::gui a_bulk_disposition_is_each_alert_s_own_write
+        PASS [   1.282s] ace-gui::gui a_failed_tuning_request_leaves_the_disposition_set
+        PASS [   1.310s] ace-app user::tests::bootstrap_rejects_malformed_secret_without_leaking_password
+        PASS [   1.236s] ace-gui::gui a_page_s_refusal_logs_the_gates_warn
+        PASS [   1.258s] ace-gui::gui a_login_goes_on_only_to_a_path_on_this_site
+        PASS [   0.032s] ace-gui::gui a_plain_blockquote_is_left_alone
+        PASS [   1.250s] ace-gui::gui a_login_or_logout_from_another_site_is_refused
+        PASS [   1.296s] ace-gui::gui a_failed_remediation_read_leaves_the_list_drawn_with_an_empty_column
+        PASS [   0.014s] ace-gui::gui a_result_from_the_cache_says_so_and_when_it_ran
+        PASS [   1.276s] ace-gui::gui a_link_ticks_the_add_directive_form_in_advance
+        PASS [   0.016s] ace-gui::gui a_result_with_no_view_is_its_details_as_json
+        PASS [   2.949s] ace-app scheduler::tests::two_replicas_run_a_task_once_for_its_missed_due_times
+        PASS [   0.059s] ace-gui::gui a_view_escapes_bytes_and_bounds_what_a_module_wrote
+        PASS [   1.243s] ace-gui::gui a_section_pin_sets_how_it_starts
+        PASS [   1.259s] ace-gui::gui a_reader_s_pages_log_no_denial
+        PASS [   1.314s] ace-gui::gui a_password_change_changes_it_and_ends_every_session
+        PASS [   1.214s] ace-gui::gui add_directive_adds_the_ticked_directives
+        PASS [   1.185s] ace-gui::gui admin_cache_inspects_filters_pages_and_invalidates_with_permissions
+        PASS [   1.257s] ace-gui::gui a_result_s_page_draws_it_with_its_view
+        PASS [   1.241s] ace-gui::gui a_withdrawal_from_the_alert_page_comes_back_with_the_row_unchecked
+        PASS [   1.239s] ace-gui::gui add_comment_comments_on_the_observable
+        PASS [   0.006s] ace-gui::gui alert_action_a_link_is_a_site_path_https_or_http_to_this_machine
+        PASS [   0.005s] ace-gui::gui alert_action_an_action_is_refused_for_its_name_label_or_sample_link
+        PASS [   0.005s] ace-gui::gui alert_action_links_follow_the_order_the_permission_and_each_alert
+        PASS [   1.254s] ace-gui::gui a_second_withdrawal_keeps_the_first_row_unchecked
+        PASS [   2.284s] ace-gui::gui a_stream_ends_with_its_session_and_checks_its_reader
+        PASS [   2.301s] ace-gui::gui a_result_that_lands_is_pushed_to_an_open_stream
+        PASS [   1.042s] ace-gui::gui alerts_are_added_to_an_event_through_the_form
+        PASS [   1.054s] ace-gui::gui admin_cache_maps_unavailable_to_503_and_confirm_module_degrades
+        PASS [   1.048s] ace-gui::gui alert_and_result_pages_expose_inline_cache_invalidation_for_cache_write
+        PASS [   1.046s] ace-gui::gui alert_page_sections_failure_logs_warn_with_error_chain
+        PASS [   0.005s] ace-gui::gui an_event_time_is_read_as_the_form_sends_it
+        PASS [   1.052s] ace-gui::gui alert_comments_are_added_edited_and_deleted_from_the_alert_page
+        PASS [   1.049s] ace-gui::gui alert_page_work_failure_logs_warn_with_error_chain
+        PASS [   0.004s] ace-gui::gui an_icon_is_a_named_png_and_a_link_shows_it_only_when_registered
+        PASS [   0.009s] ace-gui::gui an_alert_s_summary_is_chosen_by_its_type
+        PASS [   0.007s] ace-gui::gui an_image_links_to_its_full_size_file
+        PASS [   1.067s] ace-gui::gui admin_grant_logs_and_aborts_when_pre_confirm_allowed_check_fails
+        PASS [   1.062s] ace-gui::gui alert_page_remediation_timeline_failure_logs_actor_alert_and_error_chain
+        PASS [   1.064s] ace-gui::gui alert_page_sections_failure_logs_actor_and_alert
+        PASS [   0.004s] ace-gui::gui another_screen_s_saved_filter_views_draw_as_text
+        PASS [   0.006s] ace-gui::gui bodies_are_read_for_a_summary_that_reads_them_by_name_or_by_type
+        PASS [   1.257s] ace-gui::gui assets_are_embedded_hashed_and_cached
+        PASS [   1.281s] ace-gui::gui analyze_pages::a_typed_observable_makes_an_alert_the_analyst_owns
+        PASS [   1.282s] ace-gui::gui an_item_page_lists_its_requests_and_withdraws_one
+        PASS [   1.266s] ace-gui::gui comment_and_directive_pages_read_one_observable_past_tree_limit
+        PASS [   1.291s] ace-gui::gui an_events_page_shows_its_alerts_comments_and_comments_on_the_ticked
+        PASS [   1.289s] ace-gui::gui analyze_pages::files_lines_and_pairs_become_observables
+        PASS [   1.299s] ace-gui::gui an_event_is_edited_through_the_server
+        PASS [   1.287s] ace-gui::gui analyze_pages::the_analyze_page_needs_alert_create
+        PASS [   1.290s] ace-gui::gui analyze_pages::what_cant_be_taken_draws_the_form_again
+        PASS [   0.080s] ace-gui::gui each_module_s_view_draws_its_fixture
+        PASS [   0.088s] ace-gui::gui every_template_escapes_html
+        PASS [   0.135s] ace-gui::gui every_guide_s_links_sections_and_images_resolve
+        PASS [   0.006s] ace-gui::gui guide_links_drop_the_md_suffix
+        PASS [   0.005s] ace-gui::gui guide_slugs_are_unique
+        PASS [   0.888s] ace-gui::gui every_response_has_the_security_headers
+        PASS [   0.921s] ace-gui::gui each_seeded_screen_shows_ace3_s_quick_filters_once
+        PASS [   0.925s] ace-gui::gui detections_are_added_expired_and_removed_through_the_admin_area
+        PASS [   0.828s] ace-gui::gui groups_grants_and_keys_through_the_admin_area
+        PASS [   0.917s] ace-gui::gui fragment_and_redirect_handlers_skip_layout_queries
+        PASS [   0.778s] ace-gui::gui hostile_text_is_escaped
+        PASS [   0.941s] ace-gui::gui detection_verdicts_are_set_through_the_alert_page
+        PASS [   0.913s] ace-gui::gui fragment_and_sse_error_logs_carry_actor_target_and_error_chain
+        PASS [   0.850s] ace-gui::gui fragment_load_shedding_returns_503_before_layout_or_permission_queries
+        PASS [   3.297s] ace-gui::gui an_alert_page_shows_a_summary_its_email_bodies_and_the_site_s_actions
+        PASS [   1.103s] ace-gui::gui logging_in_rotates_the_session_and_logging_out_ends_it
+        PASS [   1.139s] ace-gui::gui list_refresh_manage_columns_failure_logs_warn_and_uses_defaults
+        PASS [   1.105s] ace-gui::gui live_alert_stream_work_failure_logs_warn_with_error_chain
+        PASS [   1.106s] ace-gui::gui live_alert_stream_session_check_failure_logs_warn_with_error_chain
+        PASS [   1.113s] ace-gui::gui live_alert_stream_ends_on_shutdown
+        PASS [   0.005s] ace-gui::gui only_absolute_links_open_in_a_new_tab
+        PASS [   1.120s] ace-gui::gui live_alert_stream_session_check_failure_logs_actor_and_root
+        PASS [   1.120s] ace-gui::gui live_alert_stream_sends_sse_keepalive_comments_on_quiet_connections
+        PASS [   1.127s] ace-gui::gui list_refreshes_are_bounded
+        PASS [   0.006s] ace-gui::gui pivot_links_are_drawn_beside_their_result_and_in_the_summary
+        PASS [   1.131s] ace-gui::gui live_alert_stream_logs_database_errors_at_error_and_routine_ends_at_info
+        PASS [   0.026s] ace-gui::gui no_guide_image_is_unused
+        PASS [   1.080s] ace-gui::gui monitoring_is_read_through_the_admin_area
+        PASS [   1.024s] ace-gui::gui saved_filters_are_renamed_and_reordered
+        PASS [   1.054s] ace-gui::gui monitoring_triggers_scheduled_tasks_and_refreshes_live
+        PASS [   0.005s] ace-gui::gui search_pages::the_search_view_draws_results_as_text
+        PASS [   1.041s] ace-gui::gui quick_filter_indicator_failure_logs_warn_and_omits_count
+        PASS [   4.376s] ace-gui::gui an_open_alert_page_is_told_when_its_owner_changes
+        PASS [   1.058s] ace-gui::gui own_api_keys_are_made_shown_once_changed_and_revoked
+        PASS [   1.051s] ace-gui::gui quick_filter_indicators_do_not_run_one_full_alerts_query_per_badge
+        PASS [   1.045s] ace-gui::gui saved_filters_and_columns_are_forms
+        PASS [   0.006s] ace-gui::gui the_alert_page_draws_its_remediation_timeline
+        PASS [   0.018s] ace-gui::gui the_admin_views_draw_users_groups_grants_and_keys
+        PASS [   0.006s] ace-gui::gui the_alert_page_leads_with_what_decides_the_alert
+        PASS [   1.085s] ace-gui::gui no_credential_reaches_the_log_through_the_routes
+        PASS [   1.081s] ace-gui::gui remediations_and_collections_are_worked_through_the_gui
+        PASS [   1.108s] ace-gui::gui ownership_is_taken_and_assigned_through_the_server
+        PASS [   1.088s] ace-gui::gui signed_in_actor_keeps_auth_checks_and_builds_layout_on_full_page_error
+        PASS [   0.005s] ace-gui::gui the_alert_shows_what_the_hooks_did
+        PASS [   1.082s] ace-gui::gui the_alert_page_draws_the_tree_from_postgres_with_ace3_s_display_types
+        PASS [   1.097s] ace-gui::gui streams_are_bounded_per_user_and_in_all
+        PASS [   1.110s] ace-gui::gui search_pages::search_is_asked_through_the_server
+        PASS [   0.006s] ace-gui::gui the_cli_pages_draw_a_run_as_text
+        PASS [   1.108s] ace-gui::gui set_disposition_requests_tuning_of_the_checked_signatures
+        PASS [   0.006s] ace-gui::gui the_commonalities_panel_draws_a_page_s_groups
+        PASS [   1.052s] ace-gui::gui the_alert_page_shows_its_timeline_to_whoever_reads_remediations
+        PASS [   0.006s] ace-gui::gui the_directive_form_names_what_it_does_not_offer
+        PASS [   1.065s] ace-gui::gui the_alert_page_says_where_each_signature_stands
+        PASS [   0.006s] ace-gui::gui the_edit_views_draw_ace3_s_form
+        PASS [   1.094s] ace-gui::gui the_alert_page_draws_when_its_signatures_to_tune_can_t_be_read
+        PASS [   1.084s] ace-gui::gui the_alert_page_lists_its_signatures_to_tune
+        PASS [   1.112s] ace-gui::gui the_admin_area_needs_admin_read_then_each_page_s_own_permission
+        PASS [   0.005s] ace-gui::gui the_event_views_draw_the_choices_and_the_answer
+        PASS [   0.013s] ace-gui::gui the_event_list_and_page_views_draw_ace3_s_columns
+        PASS [   0.839s] ace-gui::gui the_gui_serves_the_registered_icons_and_nothing_else
+        PASS [   0.849s] ace-gui::gui the_help_pages_are_for_anyone_signed_in
+        PASS [   0.862s] ace-gui::gui the_commonalities_panel_is_kept_across_visits
+        PASS [  12.886s] ace-app scheduler::tests::root_cleanup_is_bounded_and_batched
+        PASS [   0.853s] ace-gui::gui the_list_reads_no_remediation_for_a_viewer_without_remediation_read
+        PASS [   0.851s] ace-gui::gui the_list_s_bulk_form_asks_for_every_signature
+        PASS [   0.863s] ace-gui::gui the_graph_page_loads_vis_and_its_script_with_the_nonce
+        PASS [   0.006s] ace-gui::gui the_lure_view_escapes_what_the_email_wrote
+        PASS [   0.013s] ace-gui::gui the_list_view_draws_a_page_of_alerts
+        PASS [   0.878s] ace-gui::gui the_cli_starts_follows_and_cancels_a_command
+        PASS [   0.885s] ace-gui::gui the_base_layout_renders_for_a_visitor_and_a_user
+        PASS [   0.005s] ace-gui::gui the_network_pool_s_new_views_escape_what_a_module_wrote
+        PASS [   0.005s] ace-gui::gui the_observables_page_draws_detections_as_text
+        PASS [   0.004s] ace-gui::gui the_ownership_notice_names_the_new_owner_as_text
+        PASS [   0.869s] ace-gui::gui the_list_filters_and_pages_through_fixture_alerts
+        PASS [   0.004s] ace-gui::gui the_password_change_view_draws_its_form_and_rules
+        PASS [   0.007s] ace-gui::gui the_ownership_views_draw_owners_as_text
+        PASS [   0.882s] ace-gui::gui the_event_list_and_an_event_s_page_through_the_server
+        PASS [   0.005s] ace-gui::gui the_remediation_areas_draw_hostile_values_as_text
+        PASS [   0.019s] ace-gui::gui the_monitoring_page_draws_runs_and_records_as_text
+        PASS [   0.004s] ace-gui::gui the_samples_views_draw_samples_captures_and_deletions
+        PASS [   0.015s] ace-gui::gui the_preferences_view_draws_the_profile_theme_columns_and_keys
+        PASS [   1.971s] ace-gui::gui the_alert_page_reads_the_alert_s_type_and_draws_the_tree_asked_for
+        PASS [   0.006s] ace-gui::gui the_saved_filters_views_draw_the_order_and_the_rename_form
+        PASS [   0.006s] ace-gui::gui the_signatures_views_draw_rules_versions_files_and_purges
+        PASS [   0.016s] ace-gui::gui the_svs_coverage_views_draw_tests_coverage_and_the_worklist
+        PASS [   1.378s] ace-gui::gui the_list_shows_which_alerts_potentially_relate
+        PASS [   1.407s] ace-gui::gui the_list_shows_each_alert_s_remediation_to_whoever_reads_remediations
+        PASS [   1.380s] ace-gui::gui the_preferences_page_saves_the_profile
+        PASS [   1.390s] ace-gui::gui the_observable_pattern_filter_through_the_list
+        PASS [   0.009s] ace-gui::gui the_svs_review_views_draw_alerts_a_review_and_the_banner
+        PASS [   0.007s] ace-gui::gui the_svs_views_draw_runs_a_run_and_test_hosts
+        PASS [   1.385s] ace-gui::gui the_queue_is_on_the_list_and_the_alert_and_new_people_get_ace3_s_quick_filters
+        PASS [   0.005s] ace-gui::gui the_toc_holds_sections_and_subsections_only
+        PASS [   1.366s] ace-gui::gui the_svs_link_counts_the_runs_that_need_attention
+        PASS [   1.407s] ace-gui::gui the_lists_bulk_add_comment_comments_on_the_ticked_alerts
+        PASS [   0.005s] ace-gui::gui the_tree_offers_each_observable_its_actions
+        PASS [   1.378s] ace-gui::gui the_signatures_area_needs_signature_read_then_download_and_purge
+        PASS [   1.382s] ace-gui::gui the_samples_pages_need_signature_read_then_alert_write_and_svs_admin
+        PASS [   0.005s] ace-gui::gui the_tuning_pages_link_their_first_and_next_pages
+        PASS [   0.003s] ace-gui::gui the_views_helpers_read_bytes_as_ace3_does
+        PASS [   0.005s] ace-gui::gui the_validations_views_draw_validations_and_a_report
+        PASS [   0.006s] ace-gui::gui the_verdicts_view_draws_ace3_s_badges_and_menu
+        PASS [   0.008s] ace-gui::gui the_view_function_draws_a_fixture_tree
+        PASS [   0.009s] ace-gui::gui work_panel::a_span_reads_as_a_person_reads_it
+        PASS [   0.005s] ace-gui::gui work_panel::the_panel_draws_the_work_and_the_times
+        PASS [   2.383s] ace-gui::gui the_svs_pages_need_run_read_then_run_manage_and_svs_admin
+        PASS [   0.014s] ace-pool actions::tests::a_collected_file_must_be_a_plain_file_in_the_tries_directory
+        PASS [   0.010s] ace-pool actions::tests::a_handler_is_added_once
+        PASS [   1.065s] ace-gui::gui the_theme_menu_sets_the_user_s_theme
+        PASS [   1.064s] ace-gui::gui the_validations_pages_need_signature_read
+        PASS [   1.062s] ace-gui::gui viewer_tz_failure_logs_warn_and_falls_back_to_utc
+        PASS [   0.019s] ace-pool actions::tests::only_a_file_collector_collects_files
+        PASS [   0.016s] ace-pool cache::tests::a_tool_s_version_is_what_it_prints_first
+        PASS [   1.077s] ace-gui::gui the_tuning_pages_need_signature_read
+        PASS [   0.011s] ace-pool cache::tests::only_a_result_gets_the_probes
+        PASS [   2.474s] ace-gui::gui the_other_screens_manage_their_saved_filters
+        PASS [   1.112s] ace-gui::gui the_svs_review_pages_need_run_manage_and_the_banner_alert_write
+        PASS [   0.011s] ace-pool commands::tests::a_command_profile_allows_nothing_but_its_time
+        PASS [   1.077s] ace-gui::gui users_are_made_changed_disabled_and_reset_through_the_admin_area
+        PASS [   2.456s] ace-gui::gui the_svs_coverage_pages_need_run_read_then_run_manage
+        PASS [   0.011s] ace-pool commands::tests::output_keeps_its_first_mebibyte
+        PASS [   0.012s] ace-pool containment::seccomp::tests::the_aarch64_tool_filter_lets_threads_through_and_kills_processes
+        PASS [   0.009s] ace-pool containment::seccomp::tests::the_native_tool_numbers_match_libc
+        PASS [   0.014s] ace-pool containment::seccomp::tests::aarch64_blocks_new_processes_and_threads_and_allows_the_rest
+        PASS [   0.011s] ace-pool containment::seccomp::tests::the_native_numbers_match_libc
+        PASS [   0.008s] ace-pool containment::seccomp::tests::the_x86_64_tool_filter_lets_threads_through_and_kills_processes
+        PASS [   1.090s] ace-gui::gui under_tls_the_cookie_is_secure
+        PASS [   0.014s] ace-pool containment::seccomp::tests::x86_64_blocks_new_processes_and_threads_and_allows_the_rest
+        PASS [   0.012s] ace-pool containment::tests::a_lookup_profile_takes_its_ports
+        PASS [   0.006s] ace-pool lambda::tests::record_trace_metadata_prefers_message_attributes_then_aws_trace_header_then_invocation
+        PASS [   0.034s] ace-pool cache::tests::a_tool_that_exits_non_zero_has_no_version
+        PASS [   0.008s] ace-pool containment::tests::a_write_path_cannot_run_files_or_make_devices
+        PASS [   0.007s] ace-pool lambda::tests::sqs_batch_response_serializes_aws_report_batch_item_failures_shape
+        PASS [   0.008s] ace-pool containment::tests::a_parser_profile_takes_its_limits_and_no_ports
+        PASS [   0.018s] ace-pool containment::seccomp::tests::x86_64_kills_x32_calls
+        PASS [   0.009s] ace-pool modules::tests::a_result_kept_for_less_ends_as_a_done_with_its_seconds
+        PASS [   0.006s] ace-pool modules::tests::a_timed_end_reads_back_and_refuses_a_field_it_doesnt_know
+        PASS [   0.006s] ace-pool modules::tests::an_unavailable_peer_ends_the_task_for_a_retry
+        PASS [   0.007s] ace-pool modules::tests::writes_go_only_with_a_result_or_a_skip
+        PASS [   0.009s] ace-pool modules::tests::replaced_modules_are_the_next_task_s
+        PASS [   0.011s] ace-pool modules::tests::an_instance_s_monitor_record_names_the_instance
+        PASS [   0.016s] ace-pool pool::tests::a_url_s_port_is_its_own_or_its_scheme_s
+        PASS [   0.013s] ace-pool reap::tests::a_child_something_else_reaped_is_an_error_and_never_killed
+        PASS [   0.016s] ace-pool pool::tests::the_bucket_s_port_comes_from_its_endpoint
+        PASS [   0.030s] ace-pool modules::tests::a_module_is_told_what_its_lease_and_its_fetched_file_say_of_the_email
+        PASS [   0.008s] ace-pool reap::tests::a_tally_is_unknown_once_one_of_its_reads_failed
+        PASS [   0.021s] ace-pool reap::tests::a_killed_process_is_reaped_with_its_signal
+        PASS [   0.035s] ace-pool modules::tests::a_result_not_to_keep_ends_as_a_done_that_says_so
+        PASS [   0.007s] ace-pool reap::tests::a_wait_status_is_rebuilt_from_waitids_code
+        PASS [   0.019s] ace-pool reap::tests::a_process_that_isnt_ours_has_no_rusage_to_read
+        PASS [   0.014s] ace-pool scanners::docker::tests::names_and_paths_are_encoded
+        PASS [   0.018s] ace-pool scanners::local::tests::execute_runs_in_writable_tmp_cwd_with_unbuffered_python
+        PASS [   0.023s] ace-pool scanners::local::tests::failed_scan_logs_stdout_and_stderr_tails
+        PASS [   0.016s] ace-pool scanners::local::tests::from_lookup_parses_json_and_whitespace_commands
+        PASS [   0.006s] ace-pool scanners::tests::a_scan_that_asks_goes_through_the_pool_s_proxy
+        PASS [   0.037s] ace-pool run::tests::materialize_inline_input_checks_base64_size_and_sha256
+        PASS [   0.019s] ace-pool scanners::local::tests::rewrite_arg_maps_input_and_output_dirs_without_touching_urls_or_traversal
+        PASS [   0.009s] ace-pool scanners::tests::containers_get_their_specs_limits_and_labels
+        PASS [   0.007s] ace-pool scanners::tests::inputs_go_under_the_input_directory_and_the_output_directory_is_made
+        PASS [   0.066s] ace-pool reap::tests::a_dropped_child_is_killed_and_reaped
+        PASS [   0.009s] ace-pool scanners::tests::the_output_is_packed_unread
+        PASS [   0.007s] ace-pool supervisor::tests::a_processs_end_keeps_the_analyze_time_it_wrote
+        PASS [   0.007s] ace-pool supervisor::tests::wipe_dir_contents_removes_readonly_dirs_and_does_not_follow_symlinks
+        PASS [   0.006s] ace-pool task_log::tests::a_task_process_writes_each_event_as_a_line_of_json
+        PASS [   0.007s] ace-pool task_log::tests::a_task_s_identity_is_the_lease_s
+        PASS [   0.014s] ace-pool supervisor::tests::a_tasks_cpu_is_its_processs_and_its_tools_or_none_logged_when_one_isnt_read
+        PASS [   0.016s] ace-pool supervisor::tests::an_analyze_time_longer_than_the_process_ran_is_dropped_and_logged
+        PASS [   0.066s] ace-pool reap::tests::a_wait_dropped_before_the_end_leaves_the_process_to_the_next
+        PASS [   0.013s] ace-pool task_log::tests::a_task_s_monitor_record_is_relayed_with_the_leased_task_s_identifiers
+        PASS [   0.010s] ace-pool task_log::tests::the_supervisor_logs_a_task_s_event_at_its_level_with_its_fields
+        PASS [   0.005s] ace-pool telemetry::tests::log_format_reads_env_and_falls_back_to_text
+        PASS [   0.013s] ace-pool task_log::tests::other_lines_are_logged_and_kept_as_they_were
+        PASS [   0.012s] ace-pool telemetry::tests::json_logs_carry_no_ansi_and_keep_span_and_event_fields
+        PASS [   0.007s] ace-pool telemetry::tests::otlp_traces_endpoint_avoids_doubling_path
+        PASS [   0.009s] ace-pool telemetry::tests::the_filter_passes_relayed_events
+        PASS [   0.007s] ace-pool telemetry::tests::xray_propagator_round_trips_and_rejects_malformed_headers
+        PASS [   0.013s] ace-pool telemetry::tests::xray_id_generator_prefixes_unix_epoch_seconds
+        PASS [   0.014s] ace-pool telemetry::tests::trace_metadata_links_worker_span_to_core_span
+        PASS [   0.020s] ace-pool tools::tests::a_binarys_libraries_are_its_needed_ones_transitively
+        PASS [   0.015s] ace-pool tools::tests::a_request_reads_only_plain_paths_in_its_task
+        PASS [   0.007s] ace-pool tools::tests::a_tools_memory_is_what_it_wrote_and_what_went_to_swap
+        PASS [   0.005s] ace-pool tools::tests::frames_round_trip_and_refuse_a_huge_length
+        PASS [   0.010s] ace-pool tools::tests::open_beneath_via_openat_reads_plain_files_and_refuses_symlinks_and_escapes
+        PASS [   0.161s] ace-pool reap::tests::a_counted_child_adds_its_cpu_at_its_reap_and_one_dropped_unreaped_makes_it_unknown
+        PASS [   0.143s] ace-pool tools::tests::a_data_modules_missing_library_is_left_out_and_a_programs_is_an_error
+        PASS [   0.165s] ace-pool task_log::tests::what_a_task_process_writes_is_bounded
+        PASS [   0.292s] ace-pool reap::tests::a_reaped_process_says_how_it_ended_and_what_cpu_it_used
+        PASS [   0.418s] ace-pool tools::tests::a_signal_during_the_runners_handshake_doesnt_fail_it
+        PASS [   0.574s] ace-pool pool::tests::the_bucket_s_port_is_allowed_for_a_lookup_that_reads_its_file
+        PASS [   0.665s] ace-pool pool::tests::the_bucket_s_port_is_allowed_only_for_a_module_that_adds_fetched_files
+        PASS [   1.666s] ace-pool::integration aws_scanners::phishkit_runs_without_docker_through_local_process_backend
+        PASS [   2.093s] ace-pool::integration async_pool::a_panicking_task_leaves_a_failed_row_while_the_others_finish
+        PASS [   2.216s] ace-pool::integration async_pool::a_contained_pools_lookup_cant_connect_to_a_port_its_manifest_doesnt_allow
+        PASS [   1.812s] ace-pool::integration aws_scanners::local_process_backend_cancels_and_enforces_output_cap
+        PASS [   3.417s] ace-gui::gui work_panel::the_stream_sends_the_panel_when_a_task_is_claimed
+        PASS [   2.173s] ace-pool::integration async_pool::a_lookup_reads_its_input_file_only_when_it_declares_it
+        PASS [   2.095s] ace-pool::integration async_pool::a_pool_reaches_the_bucket_only_when_a_module_adds_files_it_fetched
+        PASS [   2.214s] ace-pool::integration async_pool::a_lookup_gets_a_task_directory_that_goes_with_the_task
+        PASS [   0.036s] ace-pool::integration containment::a_contained_task_runs_one_thread_and_dies_whole_when_killed
+        PASS [   0.035s] ace-pool::integration containment::a_file_replaced_after_containment_reads_when_its_directory_is_allowed
+        PASS [   0.030s] ace-pool::integration containment::containment_refuses_a_process_that_already_runs_threads
+        PASS [   0.048s] ace-pool::integration containment::a_socket_that_already_is_descriptor_3_reaches_the_child
+        PASS [   0.048s] ace-pool::integration containment::exec_kills_the_task
+        PASS [   0.049s] ace-pool::integration containment::fork_kills_the_task
+        PASS [   0.055s] ace-pool::integration containment::connecting_to_a_port_not_allowed_is_refused
+        PASS [   0.071s] ace-pool::integration containment::allocating_past_the_limit_aborts_the_task
+        PASS [   0.020s] ace-pool::integration containment::runner::a_task_file_is_opened_with_no_symlink_followed
+        PASS [   0.038s] ace-pool::integration containment::runner::a_run_whose_outputs_cant_be_kept_still_counts_its_cpu
+        PASS [   0.029s] ace-pool::integration containment::runner::a_tool_is_the_oom_killers_first_choice
+        PASS [   0.026s] ace-pool::integration containment::runner::a_tool_may_start_threads
+        PASS [   0.069s] ace-pool::integration containment::opening_a_file_outside_the_allowed_paths_is_refused
+        PASS [   0.046s] ace-pool::integration containment::runner::a_tool_can_open_no_socket
+        PASS [   0.093s] ace-pool::integration containment::lambda_containment_blocks_fork_without_landlock_prctl_or_seccomp
+        PASS [   0.038s] ace-pool::integration containment::runner::a_tool_past_its_open_files_is_refused_more
+        PASS [   0.032s] ace-pool::integration containment::runner::a_tool_that_execs_again_is_killed
+        PASS [   0.026s] ace-pool::integration containment::runner::a_tool_that_spawns_a_process_is_killed
+        PASS [   0.031s] ace-pool::integration containment::runner::a_tool_that_forks_is_killed
+        PASS [   0.031s] ace-pool::integration containment::runner::a_tool_that_writes_a_file_past_its_limit_is_stopped
+        PASS [   0.082s] ace-pool::integration containment::runner::a_tool_past_its_memory_limit_is_killed_and_logged
+        PASS [   0.028s] ace-pool::integration containment::runner::a_tool_under_its_memory_limit_runs_and_isnt_logged
+        PASS [   0.087s] ace-pool::integration containment::runner::a_tool_reads_only_what_it_was_given
+        PASS [   0.047s] ace-pool::integration containment::runner::a_tool_writes_only_its_working_directory
+        PASS [   0.049s] ace-pool::integration containment::runner::address_space_a_tool_reserves_and_never_touches_isnt_its_memory
+        PASS [   0.128s] ace-pool::integration containment::runner::a_tool_that_writes_too_much_output_is_stopped
+        PASS [   4.441s] ace-gui::gui withdraw_is_offered_to_whoever_may_withdraw_the_request
+        PASS [   1.029s] ace-pool::integration containment::runner::a_tool_past_its_timeout_is_killed
+        PASS [   1.054s] ace-pool::integration containment::runner::a_tool_past_its_cpu_limit_is_killed
+        PASS [   1.196s] ace-pool::integration containment::runner::de4dot_reads_openssl_to_hash_a_public_key
+        PASS [   0.082s] ace-pool::integration containment::runner::only_plain_files_are_kept
+        PASS [   3.845s] ace-pool::integration async_pool::a_pool_with_a_limit_of_4_never_runs_a_fifth_task
+        PASS [   1.014s] ace-pool::integration containment::runner::ilspycmd_writes_il_under_the_runner
+        PASS [   1.822s] ace-pool::integration containment::runner::dmg2img_and_7z_convert_list_and_extract_under_the_runner
+        PASS [   3.940s] ace-pool::integration aws_scanners::local_process_backend_stops_at_deadline_and_escalates_to_sigkill
+        PASS [   2.187s] ace-pool::integration containment::runner::a_run_keeps_at_most_max_kept_files
+        PASS [   2.079s] ace-pool::integration containment::runner::cfr_runs_the_jvms_threads_under_the_runner
+        PASS [   1.149s] ace-pool::integration containment::runner::js_deobfuscator_runs_under_the_runner
+        PASS [   0.033s] ace-pool::integration containment::signalling_the_parent_is_refused
+        PASS [   0.033s] ace-pool::integration containment::spawning_a_process_kills_the_task
+        PASS [   4.586s] ace-pool::integration async_pool::a_killed_pool_takes_as_many_tasks_with_it_as_it_has_slots_and_they_come_back
+        PASS [   0.031s] ace-pool::integration containment::starting_a_thread_kills_the_task
+        PASS [   0.031s] ace-pool::integration containment::udp_is_not_contained
+        PASS [   0.010s] ace-pool::integration every_test_file_is_declared
+        PASS [   0.057s] ace-pool::integration containment::writing_outside_the_write_paths_is_refused
+        PASS [   0.614s] ace-pool::integration containment::runner::tshark_reads_no_lua_or_configuration_from_a_home
+        PASS [   0.432s] ace-pool::integration containment::runner::upx_tests_and_unpacks_under_the_runner
+        PASS [   0.849s] ace-pool::integration containment::runner::tshark_and_capinfos_read_a_capture_under_the_runner
+        PASS [   0.648s] ace-pool::integration containment::runner::tshark_is_stopped_when_it_would_capture
+        PASS [   0.676s] ace-pool::integration containment::runner::unautoit_lists_and_extracts_under_the_runner
+        PASS [   1.915s] ace-pool::integration containment::runner::js_deobfuscator_runs_under_lambda_tool_runner
+        PASS [   3.097s] ace-pool::integration containment::runner::de4dot_detects_and_cleans_under_the_runner
+        PASS [   2.245s] ace-pool::integration containment::running_past_the_cpu_limit_kills_the_task
+        PASS [   3.595s] ace-pool::integration containment::runner::tesseract_and_zbarimg_run_their_threads_under_the_runner
+        PASS [   2.865s] ace-pool::integration hung_tasks::a_command_runs_contained_and_its_output_is_bounded
+        PASS [   2.385s] ace-pool::integration hung_tasks::the_pcap_modules_run_tshark_as_the_task_user
+        PASS [   2.629s] ace-pool::integration hung_tasks::the_macos_image_modules_run_their_tools_as_the_task_user
+        PASS [   2.821s] ace-pool::integration hung_tasks::the_executable_modules_run_their_tools_as_the_task_user
+        PASS [   0.679s] ace-pool::integration lambda_handlers::actions_and_commands_lambda_handler_runs_both_and_reports_only_failed_items
+        PASS [   3.547s] ace-pool::integration hung_tasks::an_infinite_loop_is_killed_at_its_deadline_and_its_row_names_its_inputs
+        PASS [   0.546s] ace-pool::integration lambda_handlers::lookup_lambda_keeps_pool_token_for_core_reads_when_sqs_carries_task_token
+        PASS [   1.710s] ace-pool::integration hung_tasks::the_sandbox_modules_run_opencv_contained
+        PASS [   0.552s] ace-pool::integration lambda_handlers::parsers_lambda_handler_runs_batch_and_reports_only_failed_items
+        PASS [   1.157s] ace-pool::integration lambda_handlers::lookups_lambda_handler_runs_batch_concurrently_and_reports_only_failed_items
+        PASS [   0.626s] ace-pool::integration lease_api::a_checks_transient_errors_back_off_on_their_own_and_spend_no_tries
+        PASS [   0.660s] ace-pool::integration lambda_handlers::phishkit_lambda_handler_runs_scan_without_docker_and_reports_only_failed_items
+        PASS [   0.665s] ace-pool::integration lambda_handlers::sandbox_lambda_handler_runs_tool_under_lambda_mode_and_reports_only_failed_items
+        PASS [   0.655s] ace-pool::integration lease_api::a_delay_with_a_scan_and_a_scans_end_putting_the_same_bytes_both_commit
+        PASS [   1.127s] ace-pool::integration lambda_handlers::yara_lambda_handler_loads_ruleset_at_cold_start_and_preserves_cache_across_tmp_wipe
+        PASS [   0.489s] ace-pool::integration lease_api::a_done_end_that_says_not_to_keep_is_landed_and_not_kept
+        PASS [   0.541s] ace-pool::integration lease_api::a_delay_with_a_scan_in_a_cancelled_root_keeps_its_input_as_the_roots
+        PASS [   0.513s] ace-pool::integration lease_api::a_done_end_kept_for_less_is_kept_for_the_shorter_time
+        PASS [   0.533s] ace-pool::integration lease_api::a_delay_with_a_scan_that_loses_its_lease_leaves_no_rows_of_its_input
+        PASS [   0.998s] ace-pool::integration lease_api::a_hit_and_a_landing_putting_the_same_bytes_in_one_root_both_commit
+        PASS [   2.796s] ace-pool::integration lambda_containment::lambda_parser_mode_blocks_fork_uses_task_token_and_wipes_tmp_after_finish_and_timeout
+        PASS [   0.520s] ace-pool::integration lease_api::a_lease_request_dropped_before_its_answer_gives_its_tasks_back
+        PASS [   5.223s] ace-pool::integration hung_tasks::closing_the_session_leaves_a_command_bounded_by_its_deadline
+        PASS [   0.550s] ace-pool::integration lease_api::a_hit_whose_file_is_going_is_a_miss
+        PASS [   0.524s] ace-pool::integration lease_api::a_lease_carries_the_event_time_and_the_gate_only_to_what_reads_them
+        PASS [   0.533s] ace-pool::integration lease_api::a_landing_releasing_a_file_and_a_request_for_it_both_commit
+        PASS [   0.535s] ace-pool::integration lease_api::a_lease_request_is_answered_with_no_more_than_it_asks_for
+        PASS [   0.758s] ace-pool::integration lease_api::a_module_asks_for_a_file_reads_its_collection_and_lets_go_of_it
+        PASS [   0.748s] ace-pool::integration lease_api::a_read_whose_store_is_down_answers_503
+        PASS [   0.754s] ace-pool::integration lease_api::a_read_answers_the_task_s_worker_while_it_holds_the_lease_and_refuses_the_rest
+        PASS [   0.758s] ace-pool::integration lease_api::a_module_s_remediation_check_is_queued_once_and_its_answers_are_tries
+        PASS [   0.761s] ace-pool::integration lease_api::a_module_s_answer_leaves_a_check_a_pool_holds
+        PASS [   0.743s] ace-pool::integration lease_api::a_remediation_check_is_refused_as_the_contract_says
+        PASS [   0.762s] ace-pool::integration lease_api::a_rate_limit_pauses_its_probe_everywhere_without_spending_a_try
+        PASS [   0.675s] ace-pool::integration lease_api::a_remediator_asks_what_another_removal_covers_and_names_what_it_acted_on
+        PASS [   0.670s] ace-pool::integration lease_api::a_request_for_several_alerts_locks_them_in_the_order_others_do
+        PASS [   6.670s] ace-pool::integration hung_tasks::a_task_whose_tool_is_stopped_or_refused_ends_with_the_reason
+        PASS [   0.680s] ace-pool::integration lease_api::a_renewal_and_a_prune_of_one_qa_match_both_commit
+        PASS [   0.677s] ace-pool::integration lease_api::a_request_for_several_tasks_decides_each_lease_alone
+        PASS [   0.682s] ace-pool::integration lease_api::a_request_for_several_alerts_and_a_delay_asking_for_the_same_file_both_commit
+        PASS [   0.686s] ace-pool::integration lease_api::a_renewal_and_a_purge_of_one_qa_match_both_commit
+        PASS [   7.663s] ace-pool::integration hung_tasks::a_command_doesnt_outlive_its_deadline_when_the_api_restarts
+        PASS [   0.776s] ace-pool::integration lease_api::a_result_that_lands_while_its_scan_waits_or_runs_stops_the_scan
+        PASS [   7.685s] ace-pool::integration hung_tasks::a_cancel_or_a_stopping_pool_kills_a_command
+        PASS [   0.787s] ace-pool::integration lease_api::a_request_without_the_pools_token_is_refused
+        PASS [   0.783s] ace-pool::integration lease_api::a_sandbox_submission_is_recorded_once_and_counts_only_what_was_sent
+        PASS [   0.774s] ace-pool::integration lease_api::a_task_held_back_to_run_last_keeps_its_own_delay
+        PASS [  10.388s] ace-pool::integration containment::runner::exiftool_reads_what_it_reads_plain
+        PASS [   1.379s] ace-pool::integration lease_api::a_scan_request_outside_the_modules_declaration_fails_its_task
+        PASS [   0.654s] ace-pool::integration lease_api::a_task_with_no_scan_ends_without_a_statement_on_the_scans
+        PASS [   2.880s] ace-pool::integration lease_api::a_leases_wait_for_a_delayed_task_ends_when_the_delay_does
+        PASS [   0.649s] ace-pool::integration lease_api::a_type_step_on_bytes_typed_meanwhile_ends_in_the_core
+        PASS [   0.651s] ace-pool::integration lease_api::a_type_step_on_a_kept_type_lacking_a_test_goes_to_the_pool
+        PASS [   1.477s] ace-pool::integration lease_api::a_task_that_runs_last_is_leased_when_the_last_other_task_ends
+        PASS [   0.961s] ace-pool::integration lease_api::a_waiting_lease_claims_again_when_the_listener_reconnects
+        PASS [   2.975s] ace-pool::integration lease_api::a_request_that_outlasts_its_leases_answers_only_with_tasks_it_holds
+        PASS [   0.923s] ace-pool::integration lease_api::a_worker_with_only_an_api_token_runs_a_task_end_to_end
+        PASS [   0.876s] ace-pool::integration lease_api::an_archive_with_an_empty_member_runs_end_to_end
+        PASS [   0.874s] ace-pool::integration lease_api::an_ends_run_cost_is_kept_and_one_that_cant_be_a_time_is_dropped
+        PASS [   0.875s] ace-pool::integration lease_api::an_empty_file_uploads_to_its_presigned_url
+        PASS [   2.303s] ace-pool::integration lease_api::a_scan_runs_between_a_tasks_two_runs
+        PASS [   1.545s] ace-pool::integration lease_api::a_task_s_writes_land_with_its_end_or_not_at_all
+        PASS [   1.104s] ace-pool::integration lease_api::an_action_of_a_handler_the_catalog_leaves_out_is_never_claimed
+        PASS [   2.819s] ace-pool::integration lease_api::a_task_that_ends_while_its_scan_waits_or_runs_stops_the_scan
+        PASS [   1.289s] ace-pool::integration lease_api::email_thread_answers_what_ace3_s_get_conversation_did
+        PASS [   1.287s] ace-pool::integration lease_api::holding_back_a_task_that_runs_last_is_not_a_run
+        PASS [   1.291s] ace-pool::integration lease_api::email_thread_refuses_the_rest_and_says_when_it_cut_the_roles
+        PASS [   1.065s] ace-pool::integration lease_api::only_a_lookup_that_reads_its_file_gets_its_download
+        PASS [   1.300s] ace-pool::integration lease_api::email_thread_says_while_the_root_s_email_is_still_to_be_recorded
+        PASS [   1.293s] ace-pool::integration lease_api::observable_tags_answers_as_ace3_s_database_did_and_only_for_the_task_s_own_observable
+        PASS [   1.360s] ace-pool::integration lease_api::an_incomplete_end_lands_its_result_and_marks_the_task
+        PASS [   1.302s] ace-pool::integration lease_api::newly_registered_answers_as_ace3_s_list_did_and_only_for_the_task_s_own_observable
+        PASS [   1.306s] ace-pool::integration lease_api::email_thread_domains_refuses_what_isn_t_the_root_s_thread_and_says_when_it_truncated
+        PASS [   1.309s] ace-pool::integration lease_api::archived_email_answers_as_ace3_s_archive_did_and_refuses_the_rest
+        PASS [   0.959s] ace-pool::integration lease_api::recorded_message_ids_reaches_a_module_through_the_lease_api
+        PASS [   0.973s] ace-pool::integration lease_api::smtp_counts_answers_as_ace3_counted_and_refuses_the_rest
+        PASS [   0.975s] ace-pool::integration lease_api::remediation_checks_and_file_collections_run_from_the_queue
+        PASS [   0.972s] ace-pool::integration lease_api::svs_capture_state_answers_for_the_task_s_own_file_and_refuses_the_rest
+        PASS [   4.581s] ace-pool::integration lease_api::a_scan_ends_at_a_cancellation_and_at_a_lost_lease
+        PASS [   0.993s] ace-pool::integration lease_api::recorded_message_ids_answers_what_the_store_holds_and_refuses_the_rest
+        PASS [   0.974s] ace-pool::integration lease_api::the_email_logger_runs_through_the_lease_api
+        PASS [   0.983s] ace-pool::integration lease_api::the_archive_readers_add_the_email_the_core_opened
+        PASS [   1.000s] ace-pool::integration lease_api::the_capture_write_is_refused_unless_it_s_the_task_s_own_file_s_matches
+        PASS [   1.028s] ace-pool::integration lease_api::pcap_files_adds_what_pcap_analyzer_stored
+        PASS [   1.217s] ace-pool::integration lease_api::the_sample_capture_runs_through_the_lease_api
+        PASS [   1.229s] ace-pool::integration lease_api::the_nrd_module_reads_the_list_through_the_lease_api
+        PASS [   1.222s] ace-pool::integration lease_api::the_scanner_pool_kills_a_cancelled_scanner_and_reaps_what_a_crash_left
+        PASS [   1.242s] ace-pool::integration lease_api::the_frequency_module_reads_its_counts_through_the_lease_api
+        PASS [   1.253s] ace-pool::integration lease_api::the_file_collection_writes_are_refused_as_the_contract_says
+        PASS [   1.278s] ace-pool::integration lease_api::the_email_logger_s_read_and_writes_replay_ace3_s_thread_dumps
+        PASS [   1.212s] ace-pool::integration lease_api::the_snort_module_reads_its_rule_through_the_lease_api
+        PASS [   1.250s] ace-pool::integration lease_api::the_qa_recorder_and_a_landing_putting_the_same_bytes_both_commit
+        PASS [   1.244s] ace-pool::integration lease_api::the_queue_retries_cancels_expires_and_supersedes_actions
+        PASS [   0.007s] ace-pool::integration rate_limits::a_failed_take_or_pause_logs_its_error_with_every_cause
+        PASS [   2.244s] ace-pool::integration lease_api::the_archive_write_is_refused_unless_it_s_the_task_s_own_email
+        PASS [   0.841s] ace-pool::integration lease_api::two_landings_asking_for_files_in_one_root_both_commit
+        PASS [   0.821s] ace-pool::integration rate_limits::a_take_or_pause_the_core_refuses_is_logged
+        PASS [   2.043s] ace-pool::integration lease_api::the_scanner_pool_stops_a_scanner_at_its_deadline
+        PASS [   0.849s] ace-pool::integration lease_api::the_thread_module_reads_its_conversation_through_the_lease_api
+        PASS [   0.827s] ace-pool::integration rate_limits::a_module_takes_a_slot_delays_without_one_and_pauses_every_process_on_a_429
+        PASS [   0.833s] ace-pool::integration rate_limits::a_slot_and_a_pause_go_through_the_lease_api_and_the_rest_is_refused
+        PASS [   0.834s] ace-pool::integration rate_limits::a_pause_out_of_bounds_is_clamped_and_logged
+        PASS [   0.813s] ace-pool::integration rate_limits::racing_tasks_take_no_more_slots_than_the_limit_has
+        PASS [   0.841s] ace-pool::integration rate_limits::a_failing_database_answers_503_and_the_module_follows_the_limit
+        PASS [   0.867s] ace-pool::integration lease_api::the_user_defined_tagging_module_reads_its_tags_through_the_lease_api
+        PASS [   1.407s] ace-pool::integration rate_limits::without_the_core_a_take_answers_as_the_limit_says_and_is_logged
+        PASS [   1.442s] ace-pool::integration result_writes::a_leased_task_says_what_its_observable_redirects_to_and_is_related_to
+        PASS [   1.435s] ace-pool::integration result_writes::a_nul_from_a_hostile_file_doesnt_stop_a_task_ending
+        PASS [   1.434s] ace-pool::integration result_writes::a_result_that_says_it_failed_lands_with_its_reason_and_its_task_is_done
+        PASS [   1.429s] ace-pool::integration result_writes::an_invalid_result_is_rejected_with_its_fields_path_nothing_is_written_and_its_task_fails
+        PASS [   1.432s] ace-pool::integration result_writes::a_task_end_the_api_cant_read_doesnt_end_the_task
+        PASS [   1.441s] ace-pool::integration result_writes::a_result_relates_its_observable_only_to_one_in_the_root_or_one_it_adds
+        PASS [   0.012s] ace-pool::integration secrets::aws_secret_resolves_against_live_emulator_when_configured
+        PASS [   0.037s] ace-pool::integration secrets::aws_secret_resolves_bound_slot_skips_unbound_and_caches
+        PASS [   0.045s] ace-pool::integration secrets::aws_secret_failure_paths_warn_and_are_not_cached
+        PASS [   1.149s] ace-pool::integration secrets::a_pool_resolves_only_the_secrets_its_modules_declare
+        PASS [   1.119s] ace-pool::integration shutdown::shutdown_with_an_upstream_that_never_answers_releases_the_lease_in_time
+        PASS [   2.573s] ace-pool::integration replay::replaying_a_task_reads_the_body_of_its_carrying_email
+        PASS [   1.094s] ace-pool::integration supervisor::a_panicking_parser_fails_its_task_and_the_supervisor_keeps_leasing
+        PASS [   2.586s] ace-pool::integration result_writes::a_large_result_lands_and_one_past_the_limit_fails_its_task_at_once
+        PASS [   2.318s] ace-pool::integration supervisor::a_modules_log_events_in_a_task_process_reach_the_pools_log_at_their_level
+        PASS [   1.224s] ace-pool::integration supervisor::a_task_process_has_the_types_its_supervisor_read_from_the_types_file
+        PASS [   4.655s] ace-pool::integration overlay::two_splunk_instances_run_different_queries_on_one_observable
+        PASS [   1.251s] ace-pool::integration supervisor::a_task_process_builds_only_its_tasks_module
+        PASS [   2.044s] ace-pool::integration supervisor::a_task_processs_end_carries_its_analyze_time_and_its_cpu_with_its_tools
+        PASS [   2.062s] ace-pool::integration supervisor::a_tool_run_cut_off_by_its_tasks_end_leaves_the_tasks_cpu_unknown
+        PASS [   3.200s] ace-pool::integration shutdown::shutdown_with_a_module_stuck_in_a_blocking_call_releases_the_lease_in_time
+        PASS [   8.606s] ace-pool::integration lease_api::the_archiver_s_write_lands_ace3_s_rows
+        PASS [   1.980s] ace-pool::integration supervisor::cancelling_a_root_kills_its_running_task_process_and_the_task_ends_cancelled
+        PASS [   1.168s] ace-pool::integration supervisor::the_archive_module_unpacks_rar_5_in_a_contained_task_process
+        PASS [   1.190s] ace-pool::integration supervisor::shutdown_kills_a_running_task_process_and_gives_its_lease_back_in_time
+        PASS [   6.337s] ace-pool::integration replay::replaying_the_hung_task_reproduces_the_hang
+        PASS [   4.359s] ace-pool::integration supervisor::a_result_whose_landing_outlasts_the_lease_keeps_the_lease_and_lands_on_its_first_attempt
+        PASS [   1.105s] ace-pool::integration supervisor::the_yara_module_scans_in_a_contained_task_process
+        PASS [   1.838s] ace-pool::integration supervisor::the_pdf_module_reads_an_aes_pdf_in_a_contained_task_process
+        PASS [   0.747s] ace-pool::integration telemetry::json_log_format_writes_valid_json_without_ansi_codes
+        PASS [   0.704s] ace-pool::integration yara_pool::a_look_builds_a_missing_native_copy_of_the_current_ruleset
+        PASS [   1.403s] ace-pool::integration telemetry::one_tasks_spans_appear_together_in_the_collector
+        PASS [   2.014s] ace-pool::integration supervisor::xlm_and_pcode_finish_in_contained_task_processes
+        PASS [   0.017s] ace-site-example::site a_binary_built_from_app_new_runs_the_marker_router
+        PASS [   0.012s] ace-site-example::site a_connection_s_proxy_port_joins_its_pool_s_ports
+        PASS [   0.170s] ace-site-example::site a_contained_replay_reads_only_its_validation
+        PASS [   0.063s] ace-site-example::site a_hunt_s_correlation_is_at_the_run_s_time_not_the_clock_s
+        PASS [   0.007s] ace-site-example::site a_hunt_s_timestamp_field_times_its_rows
+        PASS [   0.031s] ace-site-example::site a_hunt_type_without_a_search_is_skipped_saying_why
+        PASS [   0.008s] ace-site-example::site a_shared_connection_the_overlay_can_t_use_is_refused_with_its_path
+        PASS [   3.115s] ace-pool::integration supervisor::the_lure_module_reads_its_tree_and_its_bodies_in_a_contained_task_process
+        PASS [   0.006s] ace-site-example::site a_site_module_reads_the_root_s_event_time_through_the_testkit
+        PASS [   0.006s] ace-site-example::site a_site_s_alert_action_is_built_from_its_overlay_section
+        PASS [   0.391s] ace-pool::integration yara_pool::waiting_for_the_first_ruleset_becomes_an_error_after_its_patience
+        PASS [   8.221s] ace-pool::integration shutdown::shutdown_gives_up_a_release_the_core_doesnt_answer
+        PASS [   0.988s] ace-site-example::site a_site_s_detection_export_publishes_what_changed
+        PASS [   1.377s] ace-pool::integration yara_qa::a_qa_match_is_recorded_and_raises_no_alert
+        PASS [   0.007s] ace-site-example::site a_site_s_module_in_a_mode_is_eligible_there_alone
+        PASS [   0.039s] ace-site-example::site a_site_s_hunt_type_runs_its_hunts_through_its_own_search
+        PASS [   0.040s] ace-site-example::site a_site_s_parser_logs_from_its_task_process
+        PASS [   0.067s] ace-site-example::site a_site_s_parser_is_built_alone_in_its_task_process
+        PASS [   0.036s] ace-site-example::site a_site_s_query_source_runs_a_correlation_s_query
+        PASS [   0.107s] ace-site-example::site a_site_s_network_pool_holds_only_its_connections_secrets
+        PASS [   0.006s] ace-site-example::site a_splunk_instance_takes_a_site_s_own_type
+        PASS [   0.011s] ace-site-example::site a_task_process_takes_the_observable_types_its_request_carries
+        PASS [   0.023s] ace-site-example::site a_site_s_shared_connection_is_named_once_and_bound_by_its_lookup
+        PASS [   1.234s] ace-site-example::site a_site_module_adds_an_observable_of_the_sites_type
+        PASS [   4.462s] ace-pool::integration supervisor::url_extraction_runs_contained
+        PASS [   0.010s] ace-site-example::site the_overlay_s_hunt_types_and_query_sources_are_checked
+        PASS [   0.006s] ace-site-example::site the_shipped_routers_are_the_marker_router_and_the_built_in_one
+        PASS [   0.046s] ace-site-example::site the_site_binary_checks_a_result_against_its_types_schema
+        PASS [   0.004s] ace-site-example::site the_site_binary_draws_its_alert_type_s_summary
+        PASS [   0.004s] ace-site-example::site the_site_binary_draws_its_results_with_its_own_view
+        PASS [   0.005s] ace-site-example::site the_site_binary_draws_the_summary_a_hunt_names
+        PASS [   0.535s] ace-site-example::site the_example_router_loads_and_routes_only_tagged_alerts
+        PASS [   0.005s] ace-site-example::site the_site_binary_lists_its_directives
+        PASS [   1.747s] ace-site-example::site a_site_s_collector_submits_each_item_once_and_stops
+        PASS [   0.005s] ace-site-example::site the_site_binary_lists_its_file_roles
+        PASS [   0.004s] ace-site-example::site the_site_s_list_is_ace_rs_s_with_its_own_added
+        PASS [   0.632s] ace-site-example::site an_operator_makes_the_first_admin_with_the_sites_binary
+        PASS [   0.143s] ace-site-example::site the_site_binary_exports_its_types_schemas
+        PASS [   0.815s] ace-site-example::site a_site_s_parser_pool_refuses_a_bad_setting_when_it_starts
+        PASS [   0.822s] ace-site-example::site a_validation_run_times_each_row_by_the_hunt_s_timestamp_field
+        PASS [   7.121s] ace-pool::integration supervisor::an_attachment_opens_with_its_emails_body_in_a_contained_task_process
+        PASS [   7.084s] ace-pool::integration supervisor::html_modules_finish_in_contained_task_processes
+        PASS [   6.708s] ace-pool::integration supervisor::olevba_and_rtfobj_finish_in_contained_task_processes
+        PASS [   3.671s] ace-pool::integration yara_pool::a_switch_during_a_stream_of_scans_drops_none
+        PASS [   8.454s] ace-pool::integration supervisor::encrypted_archives_and_pdfs_open_with_their_emails_body_in_a_contained_task_process
+        PASS [  45.381s] ace-pool::integration supervisor::a_pdf_that_exhausts_a_task_leaves_a_row_and_the_supervisor_keeps_leasing
+------------
+     Summary [  84.373s] 725 tests run: 725 passed, 14 skipped
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.75s
+   Doc-tests ace
+   Doc-tests ace_app
+   Doc-tests ace_gui
+   Doc-tests ace_pool
+   Doc-tests ace_site_example

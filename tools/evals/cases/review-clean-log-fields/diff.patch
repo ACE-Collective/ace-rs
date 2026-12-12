@@ -1,0 +1,83 @@
+diff --git a/crates/ace-gui/src/alert.rs b/crates/ace-gui/src/alert.rs
+index 28eaf23a..3afe3fb2 100644
+--- a/crates/ace-gui/src/alert.rs
++++ b/crates/ace-gui/src/alert.rs
+@@ -2517,7 +2517,11 @@ impl Streaming {
+                     {
+                         Ok(actor) if actor == self.actor => {}
+                         Ok(_) | Err(ServiceError::NotAuthenticated) => {
+-                            tracing::debug!(actor = %self.actor, "an alert stream's session ended");
++                            tracing::debug!(
++                                actor = %self.actor,
++                                root = %self.watch.root(),
++                                "an alert stream's session ended",
++                            );
+                             return None;
+                         }
+                         Err(error) => {
+diff --git a/crates/ace-gui/tests/gui.rs b/crates/ace-gui/tests/gui.rs
+index afc57632..9175c4cc 100644
+--- a/crates/ace-gui/tests/gui.rs
++++ b/crates/ace-gui/tests/gui.rs
+@@ -2864,10 +2864,12 @@ async fn a_result_that_lands_is_pushed_to_an_open_stream() {
+     stack.wait_until_closed().await;
+ }
+ 
+-/// The stream checks its session at each heartbeat, so a logout ends it; and it refuses a visitor, an
+-/// actor without `alert:read` and an alert that isn't one.
++/// The stream checks its session at each heartbeat, so a logout ends it and logs `actor` and
++/// `root` at DEBUG; and it refuses a visitor, an actor without `alert:read` and an alert that
++/// isn't one.
+ #[tokio::test]
+ async fn a_stream_ends_with_its_session_and_checks_its_reader() {
++    let captured = ace_testkit::LogCapture::this_thread();
+     let stack = stack_with(LiveLimits {
+         heartbeat: std::time::Duration::from_millis(200),
+         ..LiveLimits::default()
+@@ -2881,6 +2883,7 @@ async fn a_stream_ends_with_its_session_and_checks_its_reader() {
+     let version = stack.page_version(root, &session).await;
+     let live = format!("/alerts/{root}/live?v={version}");
+ 
++    captured.clear();
+     let mut stream = stack.open_stream(&live, &session).await;
+     // hang guard: two heartbeats come within half a second; a minute only keeps a stream that
+     // sends none from hanging the run (5 s was short of a stall, issue #49)
+@@ -2889,6 +2892,15 @@ async fn a_stream_ends_with_its_session_and_checks_its_reader() {
+     })
+     .await;
+     assert!(!ended, "{beats}");
++    let control_logs = captured.text();
++    assert!(
++        !control_logs.lines().any(|line| {
++            line.contains(&format!("actor={alice}"))
++                && line.contains("an alert stream's session ended")
++        }),
++        "unexpected session-ended log before logout:\n{control_logs}"
++    );
++    captured.clear();
+     let logout = stack
+         .post("/logout", &[])
+         .header("cookie", cookie(&session))
+@@ -2900,6 +2912,22 @@ async fn a_stream_ends_with_its_session_and_checks_its_reader() {
+     let (_, ended) = read_stream(&mut stream, std::time::Duration::from_secs(60), |_| false).await;
+     assert!(ended, "the stream ended with the session");
+     stack.wait_until_closed().await;
++    let logs = captured.text();
++    let ended_logs: Vec<&str> = logs
++        .lines()
++        .filter(|line| {
++            line.contains(&format!("actor={alice}"))
++                && line.contains("an alert stream's session ended")
++        })
++        .collect();
++    assert_eq!(
++        ended_logs.len(),
++        1,
++        "expected one session-ended debug log in:\n{logs}"
++    );
++    let line = ended_logs[0];
++    assert!(line.contains(" DEBUG "), "{line}");
++    assert!(line.contains(&format!("root={root}")), "{line}");
+ 
+     let anonymous = stack
+         .get(&live)

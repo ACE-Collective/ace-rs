@@ -1,0 +1,6 @@
+ ...279de0af458261da0791b511d93dbdd93f3c77a095.json | 123 ++++++++++++++
+ ...3b32f1eb7bd4221f48a4e8c89c86ad13d83fefded.json} |   5 +-
+ crates/ace-core/src/orchestrator.rs                | 135 +++++++++++-----
+ crates/ace-core/tests/root_plans.rs                | 176 ++++++++++++++++++++-
+ docs/measurements/task-cost.md                     |  29 +++-
+ 5 files changed, 421 insertions(+), 47 deletions(-)

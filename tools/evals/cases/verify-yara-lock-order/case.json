@@ -1,0 +1,44 @@
+{
+  "id": "verify-yara-lock-order",
+  "kind": "verify",
+  "description": "Verifier case on root-and-object lock ordering with 3 confirmed findings, 1 plausible finding, and 1 rejected hypothetical deadlock with no real caller.",
+  "base_sha": "ac1fa681ffb0e51ec5ed9f37fda9755062640db0",
+  "review_mode_default": "auto",
+  "tags": [
+    "real",
+    "verify",
+    "correctness",
+    "design",
+    "tests"
+  ],
+  "expected": {
+    "C1": {
+      "verdict": "CONFIRMED",
+      "severity": "fix-first",
+      "origin": "new",
+      "group": "keep"
+    },
+    "C2": {
+      "verdict": "CONFIRMED",
+      "severity": "nit",
+      "origin": "new",
+      "group": "keep"
+    },
+    "C3": {
+      "verdict": "REJECTED",
+      "group": "reject"
+    },
+    "C4": {
+      "verdict": "PLAUSIBLE",
+      "severity": "fix-first",
+      "origin": "new",
+      "group": "keep"
+    },
+    "C5": {
+      "verdict": "CONFIRMED",
+      "severity": "fix-first",
+      "origin": "new",
+      "group": "keep"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+ ...875ca1a01fe2559b1fbe2d95f2ab87cead9e48d9de.json |  14 --
+ ...20d083bc3bef39c63a70c771d60e77489e0117b156.json |  14 ++
+ ...4a4febf1bcb03bd1ff07e9fb1f1fb3ff9cfd170e5e.json |  35 ++++
+ ...ac68b8acc8d5c9b7aaafde5a0ec942327cfc5c33dc.json |  14 --
+ crates/ace-core/src/api.rs                         |   9 -
+ crates/ace-core/src/queue.rs                       |  28 ++-
+ crates/ace-core/src/scans.rs                       |  28 +--
+ crates/ace-pool/tests/lease_api.rs                 | 199 +++++++++++++++++++++
+ docs/measurements/task-cost.md                     |  76 +++++++-
+ tools/task-cost/after-commit-instrumentation.patch |  77 ++++++++
+ tools/task-cost/measure                            |  31 +++-
+ 11 files changed, 469 insertions(+), 56 deletions(-)
