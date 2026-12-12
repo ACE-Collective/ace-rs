@@ -1733,6 +1733,8 @@ class PublishTests(unittest.TestCase):
         *,
         run_id: str = "20261212T003000Z-claude",
         timestamp: str = "2026-12-12T00:30:00+00:00",
+        harness: str = "claude",
+        model: str = "sonnet",
         finding_title: str = "Unbounded HTTP send",
     ) -> str:
         run_dir = os.path.join(self.tmp.name, name)
@@ -1749,8 +1751,8 @@ class PublishTests(unittest.TestCase):
             timestamp=timestamp,
             ace_rs_sha="16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
             rubric_sha256="abc123",
-            harness="claude",
-            model="sonnet",
+            harness=harness,
+            model=model,
             effort="medium",
             review_mode="compact",
             judge_harness="codex",
@@ -1996,6 +1998,94 @@ class PublishTests(unittest.TestCase):
             sb_payload["out_html"],
             os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.html"),
         )
+
+    def test_publish_accumulates_runs_deduplicates_republish_and_rejects_corrupt_existing_summary(self) -> None:
+        results_dir = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "results")
+        out_md = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.md")
+        out_html = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.html")
+
+        run1_id = "20261212T003000Z-claude"
+        run2_id = "20261212T013000Z-codex"
+        run1 = self._make_run_dir("run-1", run_id=run1_id, timestamp="2026-12-12T00:30:00+00:00", model="sonnet")
+        run2 = self._make_run_dir(
+            "run-2",
+            run_id=run2_id,
+            timestamp="2026-12-12T01:30:00+00:00",
+            harness="codex",
+            model="gpt-5.4",
+        )
+
+        res1 = runner.publish_run(
+            run1,
+            results_dir=results_dir,
+            out_md=out_md,
+            out_html=out_html,
+            repo_root=self.worktree_repo,
+        )
+        self.assertEqual(res1["runs"], 1)
+
+        # Publishing a second run preserves the first run and includes both in both scoreboards.
+        res2 = runner.publish_run(
+            run2,
+            results_dir=results_dir,
+            out_md=out_md,
+            out_html=out_html,
+            repo_root=self.worktree_repo,
+        )
+        self.assertEqual(res2["runs"], 2)
+        md_after_2 = _read_text(out_md)
+        html_after_2 = _read_text(out_html)
+        for rid in (run1_id, run2_id):
+            self.assertEqual(md_after_2.count(f"| {rid} |"), 1)
+            self.assertEqual(html_after_2.count(f"<details><summary>{rid} |"), 1)
+
+        # Re-publishing an existing (date, run_id) replaces it in place without duplicating rows.
+        run1_updated = self._make_run_dir(
+            "run-1-updated",
+            run_id=run1_id,
+            timestamp="2026-12-12T00:30:00+00:00",
+            model="opus",
+            finding_title="Updated timeout finding",
+        )
+        res3 = runner.publish_run(
+            run1_updated,
+            results_dir=results_dir,
+            out_md=out_md,
+            out_html=out_html,
+            repo_root=self.worktree_repo,
+        )
+        self.assertEqual(res3["runs"], 2)
+        md_after_3 = _read_text(out_md)
+        html_after_3 = _read_text(out_html)
+        self.assertEqual(md_after_3.count(f"| {run1_id} |"), 1)
+        self.assertEqual(md_after_3.count(f"| {run2_id} |"), 1)
+        self.assertEqual(html_after_3.count(f"<details><summary>{run1_id} |"), 1)
+        self.assertEqual(html_after_3.count(f"<details><summary>{run2_id} |"), 1)
+        self.assertIn("opus", md_after_3)
+        self.assertIn("opus", html_after_3)
+        self.assertNotIn("sonnet", md_after_3)
+        self.assertNotIn("sonnet", html_after_3)
+        self.assertEqual(_read_json(res3["summary_path"])["model"], "opus")
+
+        # Malformed pre-existing summary.json in results_dir converts ValueError to ExportError without touching outputs.
+        corrupt_dir = os.path.join(results_dir, "2026-12-11-corrupt-run")
+        os.makedirs(corrupt_dir)
+        with open(os.path.join(corrupt_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            fp.write("{corrupt json")
+        run3_id = "20261212T023000Z-agy"
+        run3 = self._make_run_dir("run-3", run_id=run3_id, timestamp="2026-12-12T02:30:00+00:00", harness="agy")
+        with self.assertRaises(runner.ExportError) as ctx_corrupt:
+            runner.publish_run(
+                run3,
+                results_dir=results_dir,
+                out_md=out_md,
+                out_html=out_html,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("invalid JSON", str(ctx_corrupt.exception))
+        self.assertFalse(os.path.exists(os.path.join(results_dir, f"2026-12-12-{run3_id}")))
+        self.assertEqual(_read_text(out_md), md_after_3)
+        self.assertEqual(_read_text(out_html), html_after_3)
 
 
 class ScoreboardTests(unittest.TestCase):
