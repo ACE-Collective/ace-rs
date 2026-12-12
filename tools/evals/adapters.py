@@ -427,6 +427,10 @@ class CliAdapter:
                 data, usage, env_error = self.parse_output(stdout)
             except (ValueError, KeyError, TypeError) as exc:
                 status = "rate_limited" if is_rate_limit_text(stderr, stdout) else "error"
+                error_msg = f"failed to parse {self.name} JSON output: {exc}"
+                stderr_lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+                if stderr_lines:
+                    error_msg = f"{error_msg}; stderr: {stderr_lines[-1]}"
                 return AdapterResult(
                     harness=self.name,
                     model=model,
@@ -437,7 +441,7 @@ class CliAdapter:
                     duration_s=duration,
                     stdout=stdout,
                     stderr=stderr,
-                    error=f"failed to parse {self.name} JSON output: {exc}",
+                    error=error_msg,
                 )
 
             if env_error:
@@ -652,8 +656,30 @@ class CodexAdapter(CliAdapter):
         raise ValueError("no agent_message found in codex JSONL output")
 
 
+AGY_HEADLESS_SETTINGS = json.dumps({"permissions": {"deny": ["command(*)"]}}, separators=(",", ":"))
+
+
+def _format_denied_actions_error(denied_actions: list[Any]) -> str:
+    parts: list[str] = []
+    for item in denied_actions:
+        if isinstance(item, dict):
+            action = str(item.get("action") or "").strip()
+            display_name = str(item.get("display_name") or "").strip()
+            if action and display_name and display_name != action:
+                parts.append(f"{action} ({display_name})")
+            elif action:
+                parts.append(action)
+            elif display_name:
+                parts.append(display_name)
+            else:
+                parts.append(json.dumps(item, sort_keys=True))
+        else:
+            parts.append(str(item))
+    return f"agy produced no output due to denied action(s): {', '.join(parts)}"
+
+
 class AgyAdapter(CliAdapter):
-    """Adapter for Antigravity CLI (`agy --mode plan --sandbox --output-format json -p=<prompt>`)."""
+    """Adapter for Antigravity CLI (`agy --mode plan --sandbox --settings ... --output-format json -p=<prompt>`)."""
 
     name = "agy"
 
@@ -676,6 +702,8 @@ class AgyAdapter(CliAdapter):
             "--mode",
             "plan",
             "--sandbox",
+            "--settings",
+            AGY_HEADLESS_SETTINGS,
             "--output-format",
             "json",
             "--json-schema",
@@ -689,6 +717,18 @@ class AgyAdapter(CliAdapter):
             cmd.extend(["--add-dir", directory])
         cmd.append(f"-p={prompt}")
         return cmd
+
+    @staticmethod
+    def _parse_payload(value: Any) -> Any:
+        try:
+            return _parse_json_payload(value)
+        except json.JSONDecodeError:
+            if isinstance(value, str):
+                cleaned = _strip_json_fences(value)
+                if cleaned.startswith(("{", "[")):
+                    decoded, _ = json.JSONDecoder().raw_decode(cleaned)
+                    return decoded
+            raise
 
     def parse_output(self, stdout: str) -> tuple[Any, dict[str, int], str | None]:
         raw_text = stdout.strip()
@@ -707,9 +747,21 @@ class AgyAdapter(CliAdapter):
                 err_msg = str(err_val)
             return None, usage, err_msg
 
+        saw_empty_payload = False
         for key in ("structured_output", "result", "response", "text", "output"):
             if key in obj and obj[key] is not None:
-                return _parse_json_payload(obj[key]), usage, None
+                val = obj[key]
+                if isinstance(val, str) and not _strip_json_fences(val):
+                    saw_empty_payload = True
+                    continue
+                return self._parse_payload(val), usage, None
+
+        denied_actions = obj.get("denied_actions")
+        if isinstance(denied_actions, list) and denied_actions:
+            return None, usage, _format_denied_actions_error(denied_actions)
+
+        if saw_empty_payload:
+            raise ValueError("empty JSON payload")
 
         if "type" not in obj and "is_error" not in obj:
             return obj, usage, None

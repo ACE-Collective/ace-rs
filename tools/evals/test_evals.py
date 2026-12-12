@@ -285,6 +285,12 @@ print(json.dumps({{
         self.assertLess(argv.index("--mode"), argv.index("-p=agy prompt"))
         self.assertEqual(argv[argv.index("--mode") + 1], "plan")
         self.assertIn("--sandbox", argv)
+        self.assertIn("--settings", argv)
+        self.assertLess(argv.index("--settings"), argv.index("-p=agy prompt"))
+        self.assertEqual(
+            argv[argv.index("--settings") + 1],
+            '{"permissions":{"deny":["command(*)"]}}',
+        )
         self.assertEqual(argv[argv.index("--output-format") + 1], "json")
         self.assertEqual(json.loads(argv[argv.index("--json-schema") + 1]), self.schema)
         self.assertEqual(argv[argv.index("--model") + 1], "pro")
@@ -646,6 +652,216 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 30, "outpu
         self.assertEqual(res.usage["input_tokens"], 50)
         self.assertEqual(res.usage["output_tokens"], 15)
         self.assertEqual(res.usage["total_tokens"], 65)
+
+    def test_agy_denied_actions_with_empty_response_preserves_usage(self) -> None:
+        fake_denied = _write_executable(
+            os.path.join(self.tmp.name, "agy-denied"),
+            _make_fake_cli_script(
+                "agy",
+                """
+print(
+    'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied',
+    file=sys.stderr,
+)
+print(json.dumps({
+    "status": "SUCCESS",
+    "response": "",
+    "usage": {"prompt_tokens": 120, "completion_tokens": 0, "total_tokens": 120},
+    "denied_actions": [{"action": "command", "display_name": "Bash"}],
+}))
+""",
+            ),
+        )
+        res = adapters.AgyAdapter(fake_denied).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res.status, "error")
+        self.assertEqual(res.returncode, 0)
+        self.assertIsNone(res.data)
+        self.assertIn("command", res.error or "")
+        self.assertIn("Bash", res.error or "")
+        self.assertNotIn("empty JSON payload", res.error or "")
+        self.assertEqual(res.usage["input_tokens"], 120)
+        self.assertEqual(res.usage["output_tokens"], 0)
+        self.assertEqual(res.usage["total_tokens"], 120)
+
+        # Multiple denied actions and missing payload key still surface all entries and keep usage.
+        data_multi, usage_multi, err_multi = adapters.AgyAdapter("agy").parse_output(
+            json.dumps(
+                {
+                    "status": "SUCCESS",
+                    "response": "   ",
+                    "usage": {"prompt_tokens": 40, "completion_tokens": 5},
+                    "denied_actions": [
+                        {"action": "command", "display_name": "Bash"},
+                        {"action": "write"},
+                    ],
+                }
+            )
+        )
+        self.assertIsNone(data_multi)
+        self.assertEqual(usage_multi["total_tokens"], 45)
+        self.assertIn("command (Bash)", err_multi or "")
+        self.assertIn("write", err_multi or "")
+
+        # When response is None and denied_actions is populated, report denied_actions rather than
+        # returning the outer envelope as payload.
+        data_none, usage_none, err_none = adapters.AgyAdapter("agy").parse_output(
+            json.dumps(
+                {
+                    "status": "SUCCESS",
+                    "response": None,
+                    "usage": {"total_tokens": 15},
+                    "denied_actions": [{"action": "command", "display_name": "Bash"}],
+                }
+            )
+        )
+        self.assertIsNone(data_none)
+        self.assertEqual(usage_none["total_tokens"], 15)
+        self.assertIn("command (Bash)", err_none or "")
+
+        # When agy recovers after a denied action and still emits valid JSON, accept the payload.
+        data_ok, usage_ok, err_ok = adapters.AgyAdapter("agy").parse_output(
+            json.dumps(
+                {
+                    "status": "SUCCESS",
+                    "response": json.dumps({"matched": True}),
+                    "usage": {"total_tokens": 90},
+                    "denied_actions": [{"action": "command", "display_name": "Bash"}],
+                }
+            )
+        )
+        self.assertEqual(data_ok, {"matched": True})
+        self.assertEqual(usage_ok["total_tokens"], 90)
+        self.assertIsNone(err_ok)
+
+    def test_agy_trailing_prose_after_json_and_malformed_json(self) -> None:
+        payload = {"verdict": "CONFIRMED", "severity": "blocker", "reason": "real bug"}
+        fake_trailing = _write_executable(
+            os.path.join(self.tmp.name, "agy-trailing-prose"),
+            _make_fake_cli_script(
+                "agy",
+                f"""
+print(json.dumps({{
+    "status": "SUCCESS",
+    "response": json.dumps({payload!r}) + "\\n\\nPlan written to /tmp/plan.md",
+    "usage": {{"prompt_tokens": 70, "completion_tokens": 25, "total_tokens": 95}},
+}}))
+""",
+            ),
+        )
+        res = adapters.AgyAdapter(fake_trailing).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res.status, "ok", res.error)
+        self.assertEqual(res.data, payload)
+        self.assertEqual(res.usage["total_tokens"], 95)
+
+        # Leading JSON array followed by trailing prose is also recovered.
+        arr_data, arr_usage, arr_err = adapters.AgyAdapter("agy").parse_output(
+            json.dumps(
+                {
+                    "status": "SUCCESS",
+                    "response": '[{"cid": "C1"}]\n\nSummary: 1 item.',
+                    "usage": {"total_tokens": 12},
+                }
+            )
+        )
+        self.assertEqual(arr_data, [{"cid": "C1"}])
+        self.assertEqual(arr_usage["total_tokens"], 12)
+        self.assertIsNone(arr_err)
+
+        # Genuinely malformed JSON starting with '{' must still fail.
+        fake_malformed = _write_executable(
+            os.path.join(self.tmp.name, "agy-malformed"),
+            _make_fake_cli_script(
+                "agy",
+                'print(json.dumps({"status": "SUCCESS", "response": "{\\"verdict\\": \\"CONFIRMED\\","}))',
+            ),
+        )
+        res_bad = adapters.AgyAdapter(fake_malformed).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_bad.status, "error")
+        self.assertIn("failed to parse agy JSON output", res_bad.error or "")
+
+        # Leading prose before JSON is not stripped by raw_decode and must fail.
+        with self.assertRaises(json.JSONDecodeError):
+            adapters.AgyAdapter("agy").parse_output(
+                json.dumps({"status": "SUCCESS", "response": 'Plan note: {"verdict": "CONFIRMED"}'})
+            )
+
+    def test_zero_exit_parse_failure_includes_last_stderr_line(self) -> None:
+        fake_with_stderr = _write_executable(
+            os.path.join(self.tmp.name, "agy-empty-with-stderr"),
+            _make_fake_cli_script(
+                "agy",
+                """
+print("startup banner", file=sys.stderr)
+print("jetski: unexpected headless abort", file=sys.stderr)
+print("   ", file=sys.stderr)
+print(json.dumps({"status": "SUCCESS", "response": ""}))
+""",
+            ),
+        )
+        res = adapters.AgyAdapter(fake_with_stderr).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res.status, "error")
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("failed to parse agy JSON output: empty JSON payload", res.error or "")
+        self.assertIn("jetski: unexpected headless abort", res.error or "")
+        self.assertNotIn("startup banner", res.error or "")
+
+        # Whitespace-only stderr does not append an empty stderr suffix.
+        fake_no_stderr = _write_executable(
+            os.path.join(self.tmp.name, "agy-empty-no-stderr"),
+            _make_fake_cli_script(
+                "agy",
+                """
+print("   \\n", file=sys.stderr)
+print(json.dumps({"status": "SUCCESS", "response": ""}))
+""",
+            ),
+        )
+        res_quiet = adapters.AgyAdapter(fake_no_stderr).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_quiet.status, "error")
+        self.assertEqual(res_quiet.error, "failed to parse agy JSON output: empty JSON payload")
+
+    def test_readonly_stage_prompts_forbid_shell_commands(self) -> None:
+        expected = "do NOT run shell or terminal commands; use only file reading and search tools"
+        prompts = {
+            "review": runner._build_review_prompt(
+                dims=["correctness"],
+                skill_dir="/skill",
+                bundle_dir="/bundle",
+                workdir="/work",
+                repo_root="/repo",
+            ),
+            "verify_single": runner._build_verify_single_prompt(
+                cid="C1",
+                vote_k=1,
+                skill_dir="/skill",
+                bundle_dir="/bundle",
+                workdir="/work",
+            ),
+            "verify_batch": runner._build_verify_batch_prompt(
+                plan={"batch": ["C1"], "carry": [], "flaws": [], "dismissed": []},
+                skill_dir="/skill",
+                bundle_dir="/bundle",
+                workdir="/work",
+            ),
+            "lead": runner._build_lead_prompt(
+                skill_dir="/skill",
+                bundle_dir="/bundle",
+                workdir="/work",
+            ),
+        }
+        for name, text in prompts.items():
+            with self.subTest(stage=name):
+                self.assertIn(expected, text)
 
     def test_hanging_subprocess_times_out_and_kills_process_group(self) -> None:
         pid_file = os.path.join(self.tmp.name, "child.pid")
