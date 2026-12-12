@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,8 @@ from typing import Any
 from adapters import (
     CliAdapter,
     DEFAULT_TIMEOUT_SECONDS,
+    KILL_GRACE_SECONDS,
+    ProcessRegistry,
     detect_harnesses,
     get_adapter,
     merge_usage,
@@ -38,6 +41,9 @@ from scoreboard import build_summary
 GIT_TIMEOUT = 60
 FINDINGS_TIMEOUT = 60
 PUBLIC_TEXT_TIMEOUT = 60
+
+# Serializes git worktree add/remove/prune metadata operations against repo_root under --concurrency > 1.
+_WORKTREE_LOCK = threading.Lock()
 
 CORE_DIMENSIONS = ("uptime", "logging", "performance", "design", "correctness")
 ALL_DIMENSIONS = ("uptime", "logging", "tests", "performance", "correctness", "design")
@@ -278,14 +284,17 @@ def default_repo_root() -> str:
 
 
 def _git(repo: str, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    res = subprocess.run(
-        ["git", "-C", repo, *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=GIT_TIMEOUT,
-    )
+    try:
+        res = subprocess.run(
+            ["git", "-C", repo, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=GIT_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise EvalError(f"git {' '.join(args)} failed in {repo}: {exc}") from exc
     if check and res.returncode != 0:
         raise EvalError(f"git {' '.join(args)} failed in {repo}: {res.stderr.strip()}")
     return res
@@ -331,7 +340,11 @@ def compute_rubric_sha256(repo_root: str) -> str:
 
 
 def current_head_sha(repo_root: str) -> str:
-    res = _git(repo_root, "rev-parse", "HEAD", check=False)
+    try:
+        res = _git(repo_root, "rev-parse", "HEAD", check=False)
+    except EvalError as exc:
+        print(f"warning: failed to resolve HEAD sha in {repo_root}: {exc}", file=sys.stderr)
+        return "unknown"
     return res.stdout.strip() if res.returncode == 0 else "unknown"
 
 
@@ -570,18 +583,24 @@ def _build_lead_prompt(
 def _run_findings_cmd(repo_root: str, subcmd: str, bundle_dir: str, *extra: str) -> dict[str, Any]:
     script = os.path.join(repo_root, ".agents", "skills", "ace-review", "scripts", "findings.py")
     cmd = [sys.executable, script, subcmd, bundle_dir, *extra]
-    res = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=FINDINGS_TIMEOUT,
-    )
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=FINDINGS_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise EvalError(f"findings.py {subcmd} failed: {exc}") from exc
     if res.returncode != 0:
         msg = (res.stderr or res.stdout).strip()
         raise EvalError(f"findings.py {subcmd} failed (exit {res.returncode}): {msg}")
-    return json.loads(res.stdout)
+    try:
+        return json.loads(res.stdout)
+    except json.JSONDecodeError as exc:
+        raise EvalError(f"findings.py {subcmd} returned invalid JSON: {exc}") from exc
 
 
 # --- Isolated bundle & worktree preparation --------------------------------------------
@@ -614,10 +633,23 @@ def _prepare_isolated_bundle(
         if text is not None:
             _atomic_write_text(os.path.join(bundle_dir, optional), text)
 
-    # Generate stat.txt and files.txt from the worktree if not provided in case
+    # Generate stat.txt and files.txt from the patch/worktree if not provided in case
     stat_text = _read_text(os.path.join(case_dir, "stat.txt"))
     if stat_text is None:
-        stat_text = _git(workdir, "diff", "--no-color", "--stat", check=False).stdout
+        diff_path = os.path.abspath(os.path.join(case_dir, "diff.patch"))
+        if diff_text.strip() and os.path.isfile(diff_path):
+            stat_res = _git(workdir, "apply", "--stat", diff_path, check=False)
+            if stat_res.returncode != 0:
+                print(
+                    f"warning: case {case['id']} ({base_sha}): git apply --stat failed "
+                    f"(exit {stat_res.returncode}): {stat_res.stderr.strip()}",
+                    file=sys.stderr,
+                )
+                stat_text = ""
+            else:
+                stat_text = stat_res.stdout
+        else:
+            stat_text = ""
     _atomic_write_text(os.path.join(bundle_dir, "stat.txt"), stat_text)
 
     files_text = _read_text(os.path.join(case_dir, "files.txt"))
@@ -636,7 +668,23 @@ def _prepare_isolated_bundle(
     rules_dir = os.path.join(bundle_dir, "rules")
     os.makedirs(rules_dir, exist_ok=True)
     show_agents = _git(repo_root, "show", f"{base_sha}:AGENTS.md", check=False)
-    agents_text = show_agents.stdout if show_agents.returncode == 0 else (_read_text(os.path.join(repo_root, "AGENTS.md")) or "")
+    if show_agents.returncode == 0:
+        agents_text = show_agents.stdout
+        agents_origin = f"{base_sha}:AGENTS.md"
+    else:
+        print(
+            f"warning: case {case['id']}: git show {base_sha}:AGENTS.md failed "
+            f"(exit {show_agents.returncode}): {show_agents.stderr.strip()}; "
+            "falling back to working-tree AGENTS.md",
+            file=sys.stderr,
+        )
+        fallback_agents = _read_text(os.path.join(repo_root, "AGENTS.md"))
+        if fallback_agents is None:
+            raise EvalError(
+                f"case {case['id']}: AGENTS.md missing at {base_sha} and in working tree {repo_root}"
+            )
+        agents_text = fallback_agents
+        agents_origin = "working-tree:AGENTS.md"
     _atomic_write_text(os.path.join(rules_dir, "AGENTS.md"), agents_text)
 
     changed_files = _changed_files_from_patch(diff_text)
@@ -662,6 +710,7 @@ def _prepare_isolated_bundle(
         "review_mode": effective_mode,
         "review_groups": groups,
         "skip_dimensions": skip_dims,
+        "rules": {"AGENTS.md": agents_origin},
         # Mark checks_reused=True so findings.py finish does not write to local/ace-review/verified-checks.
         "checks_reused": True,
         "wall_clock_leads": "ok",
@@ -755,9 +804,11 @@ def _remove_tree_robust(path: str, max_attempts: int = 8) -> None:
                 func(target)
                 return
             except OSError:
+                # Re-raise the original PermissionError below so the retry loop sees it.
                 pass
         raise exc
 
+    last_err: OSError | None = None
     for attempt in range(max_attempts):
         if not os.path.exists(path):
             return
@@ -770,20 +821,47 @@ def _remove_tree_robust(path: str, max_attempts: int = 8) -> None:
                 shutil.rmtree(path, onerror=_handle_perm_311)
         except FileNotFoundError:
             return
-        except OSError:
-            pass
+        except OSError as exc:
+            last_err = exc
         if not os.path.exists(path):
             return
         if attempt + 1 < max_attempts:
             time.sleep(0.05 * (attempt + 1))
-    shutil.rmtree(path, ignore_errors=True)
+
+    if os.path.exists(path):
+        print(
+            f"warning: failed to remove directory {path} after {max_attempts} attempts: {last_err}",
+            file=sys.stderr,
+        )
 
 
 def _cleanup_worktree(repo_root: str, workdir: str, wt_container: str, worktree_created: bool) -> None:
+    remove_err: str | None = None
     if worktree_created:
-        _git(repo_root, "worktree", "remove", "--force", workdir, check=False)
+        try:
+            with _WORKTREE_LOCK:
+                rem = _git(repo_root, "worktree", "remove", "--force", workdir, check=False)
+            if rem.returncode != 0:
+                remove_err = f"exit {rem.returncode}: {rem.stderr.strip()}"
+        except EvalError as exc:
+            print(f"warning: git worktree remove --force {workdir} errored: {exc}", file=sys.stderr)
     _remove_tree_robust(wt_container)
-    _git(repo_root, "worktree", "prune", check=False)
+    if remove_err and os.path.exists(wt_container):
+        print(
+            f"warning: git worktree remove --force {workdir} failed ({remove_err}) and {wt_container} remains",
+            file=sys.stderr,
+        )
+    try:
+        with _WORKTREE_LOCK:
+            prune = _git(repo_root, "worktree", "prune", check=False)
+        if prune.returncode != 0:
+            print(
+                f"warning: git worktree prune in {repo_root} failed (exit {prune.returncode}): "
+                f"{prune.stderr.strip()}",
+                file=sys.stderr,
+            )
+    except EvalError as exc:
+        print(f"warning: git worktree prune in {repo_root} errored: {exc}", file=sys.stderr)
 
 
 # --- Trial execution -------------------------------------------------------------------
@@ -804,6 +882,8 @@ def _execute_trial(
     judge_model: str | None,
     self_judged: bool,
     env: dict[str, str] | None = None,
+    stop_event: threading.Event | None = None,
+    process_registry: ProcessRegistry | None = None,
 ) -> dict[str, Any]:
     """Execute one eval trial in a temporary detached git worktree under local/evals/."""
     case_id = case["id"]
@@ -858,14 +938,128 @@ def _execute_trial(
     os.makedirs(worktrees_root, exist_ok=True)
     safe_prefix = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{case_id}-t{trial_num}-")
     wt_container = tempfile.mkdtemp(prefix=safe_prefix, dir=worktrees_root)
-    workdir = os.path.join(wt_container, "wt")
+    # Give each worktree checkout a unique basename so concurrent git worktree add calls never collide.
+    workdir = os.path.join(wt_container, os.path.basename(wt_container))
     worktree_created = False
 
+    def is_stopped() -> bool:
+        return stop_event is not None and stop_event.is_set()
+
+    def run_verification_stages(
+        plan: dict[str, Any],
+        effective_mode: str,
+        extra_dirs: list[str],
+        outcome_extra: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        nonlocal usage_totals
+        for item in plan.get("single", []):
+            cid = item["cid"]
+            votes = int(item.get("votes", 1))
+            for k in range(1, votes + 1):
+                stage_id = f"verify-{cid}-{k}"
+                if is_stopped():
+                    return make_outcome(
+                        status="error",
+                        effective_mode=effective_mode,
+                        error=f"{stage_id}: eval sweep interrupted",
+                        **outcome_extra,
+                    )
+                prompt = _build_verify_single_prompt(
+                    cid=cid,
+                    vote_k=k,
+                    skill_dir=skill_dir,
+                    bundle_dir=bundle_dir,
+                    workdir=workdir,
+                )
+                res = subject_adapter.run(
+                    prompt=prompt,
+                    workdir=workdir,
+                    schema=VERIFY_SINGLE_SCHEMA,
+                    model=model,
+                    effort=effort,
+                    timeout=timeout,
+                    extra_read_dirs=extra_dirs,
+                    env=env,
+                    process_registry=process_registry,
+                )
+                usage_totals = merge_usage(usage_totals, res.usage)
+                save_raw(f"stage-{stage_id}.json", res.to_log_dict())
+                if res.status != "ok":
+                    return make_outcome(
+                        status=res.status,
+                        effective_mode=effective_mode,
+                        error=f"{stage_id}: {res.error}",
+                        **outcome_extra,
+                    )
+                try:
+                    vote = _validate_verify_vote(res.data, expected_cid=cid)
+                except EvalError as exc:
+                    raise EvalError(f"{stage_id}: {exc}") from exc
+                _atomic_write_json(os.path.join(bundle_dir, "verify", f"{cid}-{k}.json"), vote)
+
+        if any(plan.get(k) for k in ("batch", "carry", "flaws", "dismissed")):
+            stage_id = "verify-batch"
+            if is_stopped():
+                return make_outcome(
+                    status="error",
+                    effective_mode=effective_mode,
+                    error=f"{stage_id}: eval sweep interrupted",
+                    **outcome_extra,
+                )
+            prompt = _build_verify_batch_prompt(
+                plan=plan,
+                skill_dir=skill_dir,
+                bundle_dir=bundle_dir,
+                workdir=workdir,
+            )
+            res = subject_adapter.run(
+                prompt=prompt,
+                workdir=workdir,
+                schema=VERIFY_BATCH_SCHEMA,
+                model=model,
+                effort=effort,
+                timeout=timeout,
+                extra_read_dirs=extra_dirs,
+                env=env,
+                process_registry=process_registry,
+            )
+            usage_totals = merge_usage(usage_totals, res.usage)
+            save_raw("stage-verify-batch.json", res.to_log_dict())
+            if res.status != "ok":
+                return make_outcome(
+                    status=res.status,
+                    effective_mode=effective_mode,
+                    error=f"{stage_id}: {res.error}",
+                    **outcome_extra,
+                )
+            if not isinstance(res.data, dict):
+                return make_outcome(
+                    status="error",
+                    effective_mode=effective_mode,
+                    error=f"{stage_id}: output is not a JSON object",
+                    **outcome_extra,
+                )
+            try:
+                validated_candidates = [_validate_verify_vote(v) for v in (res.data.get("candidates") or [])]
+            except EvalError as exc:
+                raise EvalError(f"{stage_id}: {exc}") from exc
+            validated_batch = {
+                "candidates": validated_candidates,
+                "carried": list(res.data.get("carried") or []),
+                "flaws": list(res.data.get("flaws") or []),
+                "dismissed": list(res.data.get("dismissed") or []),
+            }
+            _atomic_write_json(os.path.join(bundle_dir, "verify", "batch.json"), validated_batch)
+        return None
+
     try:
-        _git(repo_root, "worktree", "add", "--detach", workdir, case["base_sha"])
+        if is_stopped():
+            return make_outcome(status="error", error="eval sweep interrupted")
+        with _WORKTREE_LOCK:
+            _git(repo_root, "worktree", "add", "--detach", workdir, case["base_sha"])
         worktree_created = True
 
-        diff_path = os.path.join(case["_dir"], "diff.patch")
+        diff_path = os.path.abspath(os.path.join(case["_dir"], "diff.patch"))
         diff_text = _read_text(diff_path) or ""
         if diff_text.strip():
             _git(workdir, "apply", "--whitespace=nowarn", diff_path)
@@ -882,66 +1076,9 @@ def _execute_trial(
 
         if kind == "verify":
             plan = _read_json(os.path.join(bundle_dir, "plan.json"), {})
-            # 1. Single-finding verifiers
-            for item in plan.get("single", []):
-                cid = item["cid"]
-                votes = int(item.get("votes", 1))
-                for k in range(1, votes + 1):
-                    prompt = _build_verify_single_prompt(
-                        cid=cid,
-                        vote_k=k,
-                        skill_dir=skill_dir,
-                        bundle_dir=bundle_dir,
-                        workdir=workdir,
-                    )
-                    res = subject_adapter.run(
-                        prompt=prompt,
-                        workdir=workdir,
-                        schema=VERIFY_SINGLE_SCHEMA,
-                        model=model,
-                        effort=effort,
-                        timeout=timeout,
-                        extra_read_dirs=extra_dirs,
-                        env=env,
-                    )
-                    usage_totals = merge_usage(usage_totals, res.usage)
-                    save_raw(f"stage-verify-{cid}-{k}.json", res.to_log_dict())
-                    if res.status != "ok":
-                        return make_outcome(status=res.status, effective_mode=effective_mode, error=res.error)
-                    vote = _validate_verify_vote(res.data, expected_cid=cid)
-                    _atomic_write_json(os.path.join(bundle_dir, "verify", f"{cid}-{k}.json"), vote)
-
-            # 2. Batch verifier
-            if any(plan.get(k) for k in ("batch", "carry", "flaws", "dismissed")):
-                prompt = _build_verify_batch_prompt(
-                    plan=plan,
-                    skill_dir=skill_dir,
-                    bundle_dir=bundle_dir,
-                    workdir=workdir,
-                )
-                res = subject_adapter.run(
-                    prompt=prompt,
-                    workdir=workdir,
-                    schema=VERIFY_BATCH_SCHEMA,
-                    model=model,
-                    effort=effort,
-                    timeout=timeout,
-                    extra_read_dirs=extra_dirs,
-                    env=env,
-                )
-                usage_totals = merge_usage(usage_totals, res.usage)
-                save_raw("stage-verify-batch.json", res.to_log_dict())
-                if res.status != "ok":
-                    return make_outcome(status=res.status, effective_mode=effective_mode, error=res.error)
-                if not isinstance(res.data, dict):
-                    return make_outcome(status="error", effective_mode=effective_mode, error="verify batch output is not a JSON object")
-                validated_batch = {
-                    "candidates": [_validate_verify_vote(v) for v in (res.data.get("candidates") or [])],
-                    "carried": list(res.data.get("carried") or []),
-                    "flaws": list(res.data.get("flaws") or []),
-                    "dismissed": list(res.data.get("dismissed") or []),
-                }
-                _atomic_write_json(os.path.join(bundle_dir, "verify", "batch.json"), validated_batch)
+            early = run_verification_stages(plan, effective_mode, extra_dirs, {})
+            if early is not None:
+                return early
 
             # 3. Tally votes via findings.py tally
             _run_findings_cmd(repo_root, "tally", bundle_dir)
@@ -975,11 +1112,23 @@ def _execute_trial(
 
         # --- kind == "review" ----------------------------------------------------------
         expected = case.get("expected") or {}
+        review_extra = {
+            "expected_verdict": expected.get("verdict"),
+            "expected_door": expected.get("door"),
+        }
         stage_groups: list[list[str]] = list(target["review_groups"]) + [["tests"]]
 
         # 1. Dimension reviewer stages
         for group in stage_groups:
             group_label = "-".join(group)
+            stage_id = f"review-{group_label}"
+            if is_stopped():
+                return make_outcome(
+                    status="error",
+                    effective_mode=effective_mode,
+                    error=f"{stage_id}: eval sweep interrupted",
+                    **review_extra,
+                )
             prompt = _build_review_prompt(
                 dims=group,
                 skill_dir=skill_dir,
@@ -996,24 +1145,23 @@ def _execute_trial(
                 timeout=timeout,
                 extra_read_dirs=extra_dirs,
                 env=env,
+                process_registry=process_registry,
             )
             usage_totals = merge_usage(usage_totals, res.usage)
-            save_raw(f"stage-review-{group_label}.json", res.to_log_dict())
+            save_raw(f"stage-{stage_id}.json", res.to_log_dict())
             if res.status != "ok":
                 return make_outcome(
                     status=res.status,
                     effective_mode=effective_mode,
-                    expected_verdict=expected.get("verdict"),
-                    expected_door=expected.get("door"),
-                    error=res.error,
+                    error=f"{stage_id}: {res.error}",
+                    **review_extra,
                 )
             if not isinstance(res.data, dict):
                 return make_outcome(
                     status="error",
                     effective_mode=effective_mode,
-                    expected_verdict=expected.get("verdict"),
-                    expected_door=expected.get("door"),
-                    error=f"review stage {group_label} output is not a JSON object",
+                    error=f"{stage_id}: output is not a JSON object",
+                    **review_extra,
                 )
 
             per_dim_findings: dict[str, list[dict[str, Any]]] = {d: [] for d in group}
@@ -1022,7 +1170,10 @@ def _execute_trial(
 
             fallback_dim = group[0] if len(group) == 1 else None
             for raw_f in res.data.get("findings") or []:
-                valid = _validate_finding_item(raw_f, fallback_dim=fallback_dim)
+                try:
+                    valid = _validate_finding_item(raw_f, fallback_dim=fallback_dim)
+                except EvalError as exc:
+                    raise EvalError(f"{stage_id}: {exc}") from exc
                 target_dim = valid["dimension"] if valid["dimension"] in per_dim_findings else group[0]
                 per_dim_findings[target_dim].append(valid)
             for raw_flaw in res.data.get("flaws") or []:
@@ -1044,90 +1195,23 @@ def _execute_trial(
         # 2. Collect findings via findings.py collect
         plan = _run_findings_cmd(repo_root, "collect", bundle_dir)
 
-        # 3. Single-finding verifiers
-        for item in plan.get("single", []):
-            cid = item["cid"]
-            votes = int(item.get("votes", 1))
-            for k in range(1, votes + 1):
-                prompt = _build_verify_single_prompt(
-                    cid=cid,
-                    vote_k=k,
-                    skill_dir=skill_dir,
-                    bundle_dir=bundle_dir,
-                    workdir=workdir,
-                )
-                res = subject_adapter.run(
-                    prompt=prompt,
-                    workdir=workdir,
-                    schema=VERIFY_SINGLE_SCHEMA,
-                    model=model,
-                    effort=effort,
-                    timeout=timeout,
-                    extra_read_dirs=extra_dirs,
-                    env=env,
-                )
-                usage_totals = merge_usage(usage_totals, res.usage)
-                save_raw(f"stage-verify-{cid}-{k}.json", res.to_log_dict())
-                if res.status != "ok":
-                    return make_outcome(
-                        status=res.status,
-                        effective_mode=effective_mode,
-                        expected_verdict=expected.get("verdict"),
-                        expected_door=expected.get("door"),
-                        error=res.error,
-                    )
-                vote = _validate_verify_vote(res.data, expected_cid=cid)
-                _atomic_write_json(os.path.join(bundle_dir, "verify", f"{cid}-{k}.json"), vote)
-
-        # 4. Batch verifier if needed
-        if any(plan.get(k) for k in ("batch", "carry", "flaws", "dismissed")):
-            prompt = _build_verify_batch_prompt(
-                plan=plan,
-                skill_dir=skill_dir,
-                bundle_dir=bundle_dir,
-                workdir=workdir,
-            )
-            res = subject_adapter.run(
-                prompt=prompt,
-                workdir=workdir,
-                schema=VERIFY_BATCH_SCHEMA,
-                model=model,
-                effort=effort,
-                timeout=timeout,
-                extra_read_dirs=extra_dirs,
-                env=env,
-            )
-            usage_totals = merge_usage(usage_totals, res.usage)
-            save_raw("stage-verify-batch.json", res.to_log_dict())
-            if res.status != "ok":
-                return make_outcome(
-                    status=res.status,
-                    effective_mode=effective_mode,
-                    expected_verdict=expected.get("verdict"),
-                    expected_door=expected.get("door"),
-                    error=res.error,
-                )
-            if not isinstance(res.data, dict):
-                return make_outcome(
-                    status="error",
-                    effective_mode=effective_mode,
-                    expected_verdict=expected.get("verdict"),
-                    expected_door=expected.get("door"),
-                    error="verify batch output is not a JSON object",
-                )
-            validated_batch = {
-                "candidates": [_validate_verify_vote(v) for v in (res.data.get("candidates") or [])],
-                "carried": list(res.data.get("carried") or []),
-                "flaws": list(res.data.get("flaws") or []),
-                "dismissed": list(res.data.get("dismissed") or []),
-            }
-            _atomic_write_json(os.path.join(bundle_dir, "verify", "batch.json"), validated_batch)
+        # 3 & 4. Single-finding and batch verifiers
+        early = run_verification_stages(plan, effective_mode, extra_dirs, review_extra)
+        if early is not None:
+            return early
 
         # 5. Tally via findings.py tally
         _run_findings_cmd(repo_root, "tally", bundle_dir)
         survivors = _read_json(os.path.join(bundle_dir, "survivors.json"), [])
 
         # 6. Lead ranking and door-rating stage
+        if is_stopped():
+            return make_outcome(
+                status="error",
+                effective_mode=effective_mode,
+                error="lead: eval sweep interrupted",
+                **review_extra,
+            )
         lead_prompt = _build_lead_prompt(
             skill_dir=skill_dir,
             bundle_dir=bundle_dir,
@@ -1142,6 +1226,7 @@ def _execute_trial(
             timeout=timeout,
             extra_read_dirs=extra_dirs,
             env=env,
+            process_registry=process_registry,
         )
         usage_totals = merge_usage(usage_totals, lead_res.usage)
         save_raw("stage-lead.json", lead_res.to_log_dict())
@@ -1149,20 +1234,21 @@ def _execute_trial(
             return make_outcome(
                 status=lead_res.status,
                 effective_mode=effective_mode,
-                expected_verdict=expected.get("verdict"),
-                expected_door=expected.get("door"),
-                error=lead_res.error,
+                error=f"lead: {lead_res.error}",
+                **review_extra,
             )
         if not isinstance(lead_res.data, dict):
             return make_outcome(
                 status="error",
                 effective_mode=effective_mode,
-                expected_verdict=expected.get("verdict"),
-                expected_door=expected.get("door"),
-                error="lead output is not a JSON object",
+                error="lead: output is not a JSON object",
+                **review_extra,
             )
 
-        ranked = _normalize_ranked_output(list(lead_res.data.get("ranked") or []), survivors)
+        try:
+            ranked = _normalize_ranked_output(list(lead_res.data.get("ranked") or []), survivors)
+        except EvalError as exc:
+            raise EvalError(f"lead: {exc}") from exc
         _atomic_write_json(os.path.join(bundle_dir, "ranked.json"), ranked)
 
         # 7. Finish via findings.py finish
@@ -1188,6 +1274,8 @@ def _execute_trial(
             timeout=timeout,
             raw_log_callback=save_raw,
             env=env,
+            process_registry=process_registry,
+            stop_event=stop_event,
         )
         usage_totals = merge_usage(usage_totals, judge_usage)
         if g_status != "ok":
@@ -1353,6 +1441,7 @@ def run_eval_sweep(
             work_items.append((case, t, ckpt_path))
 
     stop_event = threading.Event()
+    process_registry = ProcessRegistry()
     lock = threading.Lock()
 
     def run_one(item: tuple[dict[str, Any], int, str]) -> None:
@@ -1373,7 +1462,11 @@ def run_eval_sweep(
             judge_model=eff_judge_model,
             self_judged=self_judged,
             env=env,
+            stop_event=stop_event,
+            process_registry=process_registry,
         )
+        if process_registry.aborted:
+            return
         _atomic_write_json(ckpt_path, outcome)
         with lock:
             results_by_key[(case["id"], t_num)] = outcome
@@ -1381,12 +1474,18 @@ def run_eval_sweep(
             stop_event.set()
 
     if concurrency <= 1:
-        for item in work_items:
-            if stop_event.is_set():
-                break
-            run_one(item)
+        try:
+            for item in work_items:
+                if stop_event.is_set():
+                    break
+                run_one(item)
+        except BaseException:
+            stop_event.set()
+            process_registry.signal_all(signal.SIGTERM)
+            raise
     else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=concurrency)
+        try:
             futures: list[concurrent.futures.Future[None]] = []
             for item in work_items:
                 if stop_event.is_set():
@@ -1394,6 +1493,14 @@ def run_eval_sweep(
                 futures.append(pool.submit(run_one, item))
             for fut in concurrent.futures.as_completed(futures):
                 fut.result()
+        except BaseException:
+            stop_event.set()
+            process_registry.signal_all(signal.SIGTERM)
+            if not process_registry.wait_empty(timeout=KILL_GRACE_SECONDS):
+                process_registry.signal_all(signal.SIGKILL)
+            raise
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
 
     ordered_cases = [
         results_by_key[(case["id"], t)]

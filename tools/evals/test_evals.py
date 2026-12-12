@@ -540,6 +540,7 @@ class FakeReviewVerifyShimBuilder:
         return _make_fake_cli_script(
             harness,
             f"""
+import fcntl
 import glob
 
 STATE_FILE = {state_file!r}
@@ -547,14 +548,17 @@ WT_LOG = {verify_worktree_log!r}
 RATE_LIMIT_AT = {rate_limit_on_call!r}
 FAIL_AT = {fail_on_call!r}
 
-if os.path.exists(STATE_FILE):
-    with open(STATE_FILE, encoding="utf-8") as fp:
-        state = json.load(fp)
-else:
-    state = {{"calls": 0, "stages": []}}
-
-state["calls"] += 1
-call_no = state["calls"]
+with open(STATE_FILE + ".lock", "w", encoding="utf-8") as _lfp:
+    fcntl.flock(_lfp.fileno(), fcntl.LOCK_EX)
+    if os.path.exists(STATE_FILE):
+        with open(STATE_FILE, encoding="utf-8") as fp:
+            state = json.load(fp)
+    else:
+        state = {{"calls": 0, "stages": []}}
+    state["calls"] += 1
+    call_no = state["calls"]
+    with open(STATE_FILE, "w", encoding="utf-8") as fp:
+        json.dump(state, fp)
 
 if WT_LOG:
     # Record whether any expected answer file leaked into the worktree
@@ -575,14 +579,10 @@ if WT_LOG:
         }}) + "\\n")
 
 if RATE_LIMIT_AT is not None and call_no == RATE_LIMIT_AT:
-    with open(STATE_FILE, "w", encoding="utf-8") as fp:
-        json.dump(state, fp)
     print("Error 429: Subscription usage limit reached. Please try again later.", file=sys.stderr)
     sys.exit(1)
 
 if FAIL_AT is not None and call_no == FAIL_AT:
-    with open(STATE_FILE, "w", encoding="utf-8") as fp:
-        json.dump(state, fp)
     print("simulated CLI crash", file=sys.stderr)
     sys.exit(2)
 
@@ -683,9 +683,13 @@ else:
     else:
         payload = {{"findings": [], "flaws": [], "dismissed": []}}
 
-state["stages"].append(stage)
-with open(STATE_FILE, "w", encoding="utf-8") as fp:
-    json.dump(state, fp)
+with open(STATE_FILE + ".lock", "w", encoding="utf-8") as _lfp:
+    fcntl.flock(_lfp.fileno(), fcntl.LOCK_EX)
+    with open(STATE_FILE, encoding="utf-8") as fp:
+        state = json.load(fp)
+    state["stages"].append(stage)
+    with open(STATE_FILE, "w", encoding="utf-8") as fp:
+        json.dump(state, fp)
 
 if HARNESS == "codex":
     print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", "text": json.dumps(payload)}}}}))
@@ -896,9 +900,177 @@ class EndToEndRunnerTests(unittest.TestCase):
         after_wts = set(_git_worktree_paths(REPO_ROOT))
         self.assertEqual(before_wts, after_wts)
         self.assertEqual(summary["cases"][0]["status"], "error")
+        self.assertIn("verify-C1-1:", summary["cases"][0]["error"] or "")
         wt_records = [json.loads(line) for line in _read_text(wt_log).splitlines()]
         self.assertEqual(len(wt_records), 1)
         self.assertFalse(os.path.exists(wt_records[0]["cwd"]))
+
+    def test_concurrent_sweep_completes_cleanly_with_unique_worktree_names(self) -> None:
+        state_file = os.path.join(self.tmp.name, "conc-state.json")
+        wt_log = os.path.join(self.tmp.name, "conc-wt.jsonl")
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(
+                harness="claude",
+                state_file=state_file,
+                verify_worktree_log=wt_log,
+            ),
+        )
+        before_wts = set(_git_worktree_paths(REPO_ROOT))
+        summary = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=FIXTURES_DIR,
+            out_dir=self.out_dir,
+            repo_root=REPO_ROOT,
+            case_ids=["verify-mixed"],
+            trials=4,
+            concurrency=4,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        after_wts = set(_git_worktree_paths(REPO_ROOT))
+        self.assertEqual(before_wts, after_wts)
+        self.assertEqual([c["status"] for c in summary["cases"]], ["ok", "ok", "ok", "ok"])
+        wt_records = [json.loads(line) for line in _read_text(wt_log).splitlines()]
+        basenames = {os.path.basename(r["cwd"]) for r in wt_records}
+        self.assertNotIn("wt", basenames)
+        self.assertEqual(len(basenames), 4)
+
+    def test_concurrent_sweep_sigint_terminates_children_and_cleans_worktrees(self) -> None:
+        pid_dir = os.path.join(self.tmp.name, "pids")
+        os.makedirs(pid_dir)
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            f"""#!/bin/sh
+echo $$ > "{pid_dir}/$$.tmp" && mv "{pid_dir}/$$.tmp" "{pid_dir}/$$.pid"
+sleep 60 &
+wait
+""",
+        )
+
+        def send_sigint_when_two_running() -> None:
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                ready = [f for f in os.listdir(pid_dir) if f.endswith(".pid")]
+                if len(ready) >= 2:
+                    os.kill(os.getpid(), signal.SIGINT)
+                    return
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        before_wts = set(_git_worktree_paths(REPO_ROOT))
+        interrupter = threading.Thread(target=send_sigint_when_two_running, daemon=True)
+        interrupter.start()
+        with self.assertRaises(KeyboardInterrupt):
+            runner.run_eval_sweep(
+                harness="claude",
+                cases_dir=FIXTURES_DIR,
+                out_dir=self.out_dir,
+                repo_root=REPO_ROOT,
+                case_ids=["verify-mixed"],
+                trials=4,
+                concurrency=2,
+                timeout=3.0,
+                path_env=self.bin_dir,
+            )
+        interrupter.join(timeout=5.0)
+
+        pid_files = sorted(f for f in os.listdir(pid_dir) if f.endswith(".pid"))
+        # Queued trials 3 and 4 must be cancelled rather than started after SIGINT.
+        self.assertEqual(len(pid_files), 2, f"expected 2 started trials, got {pid_files}")
+        for pf in pid_files:
+            pid = int(_read_text(os.path.join(pid_dir, pf)).strip())
+            deadline = time.monotonic() + 5.0
+            alive = True
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    alive = False
+                    break
+                time.sleep(0.05)
+            self.assertFalse(alive, f"child pid {pid} still alive after SIGINT")
+        self.assertEqual(before_wts, set(_git_worktree_paths(REPO_ROOT)))
+
+    def test_runner_wraps_subprocess_timeouts_logs_cleanup_and_records_rules_provenance(self) -> None:
+        # R1-4: _git and _run_findings_cmd convert TimeoutExpired / JSONDecodeError to EvalError
+        with mock.patch.object(
+            runner.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd=["git"], timeout=1)
+        ):
+            with self.assertRaises(runner.EvalError):
+                runner._git(REPO_ROOT, "status")
+            with self.assertRaises(runner.EvalError):
+                runner._run_findings_cmd(REPO_ROOT, "collect", self.tmp.name)
+            stderr_buf = io.StringIO()
+            with mock.patch.object(sys, "stderr", stderr_buf):
+                self.assertEqual(runner.current_head_sha(REPO_ROOT), "unknown")
+            self.assertIn("warning:", stderr_buf.getvalue())
+
+        bad_json_proc = subprocess.CompletedProcess(args=["findings.py"], returncode=0, stdout="{bad", stderr="")
+        with mock.patch.object(runner.subprocess, "run", return_value=bad_json_proc):
+            with self.assertRaises(runner.EvalError):
+                runner._run_findings_cmd(REPO_ROOT, "collect", self.tmp.name)
+
+        # R1-4 & R1-6: _cleanup_worktree still removes wt_container when git worktree remove times out
+        wt_container = os.path.join(self.tmp.name, "leaked-wt")
+        os.makedirs(os.path.join(wt_container, "inner"))
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(runner, "_git", side_effect=runner.EvalError("git timed out")),
+            mock.patch.object(sys, "stderr", stderr_buf),
+        ):
+            runner._cleanup_worktree(REPO_ROOT, os.path.join(wt_container, "inner"), wt_container, True)
+        self.assertFalse(os.path.exists(wt_container))
+        self.assertIn("git timed out", stderr_buf.getvalue())
+
+        # R1-6: _cleanup_worktree warns when git worktree prune exits non-zero
+        prune_fail = subprocess.CompletedProcess(
+            args=["git", "worktree", "prune"], returncode=128, stdout="", stderr="fatal: prune failed"
+        )
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(runner, "_git", return_value=prune_fail),
+            mock.patch.object(sys, "stderr", stderr_buf),
+        ):
+            runner._cleanup_worktree(REPO_ROOT, os.path.join(self.tmp.name, "gone"), os.path.join(self.tmp.name, "gone"), False)
+        self.assertIn("fatal: prune failed", stderr_buf.getvalue())
+
+        # R1-6: _remove_tree_robust warns on stderr if path still exists after retries
+        stuck_dir = os.path.join(self.tmp.name, "stuck")
+        os.makedirs(stuck_dir)
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(runner.shutil, "rmtree", side_effect=OSError("busy dir")),
+            mock.patch.object(sys, "stderr", stderr_buf),
+        ):
+            runner._remove_tree_robust(stuck_dir, max_attempts=1)
+        self.assertIn(stuck_dir, stderr_buf.getvalue())
+        self.assertIn("busy dir", stderr_buf.getvalue())
+
+        # R1-7: _prepare_isolated_bundle warns and records working-tree provenance when base_sha lacks AGENTS.md
+        case = runner.load_cases(FIXTURES_DIR, case_ids=["review-clean-ship"])[0]
+        bundle_dir = os.path.join(self.tmp.name, "bundle-fallback")
+        real_git = runner._git
+
+        def fake_git(repo: str, *args: str, check: bool = True):
+            if args[:1] == ("show",) and args[1].endswith(":AGENTS.md"):
+                return subprocess.CompletedProcess(
+                    args=["git", *args], returncode=128, stdout="", stderr="fatal: path 'AGENTS.md' does not exist"
+                )
+            return real_git(repo, *args, check=check)
+
+        stderr_buf = io.StringIO()
+        with mock.patch.object(runner, "_git", side_effect=fake_git), mock.patch.object(sys, "stderr", stderr_buf):
+            target = runner._prepare_isolated_bundle(
+                case=case,
+                repo_root=REPO_ROOT,
+                workdir=REPO_ROOT,
+                bundle_dir=bundle_dir,
+                requested_mode="auto",
+            )
+        self.assertIn("review-clean-ship", stderr_buf.getvalue())
+        self.assertIn("AGENTS.md", stderr_buf.getvalue())
+        self.assertEqual(target["rules"]["AGENTS.md"], "working-tree:AGENTS.md")
 
 
 class ExportTests(unittest.TestCase):
