@@ -1,0 +1,16 @@
+[
+  {
+    "check": "no-timeout",
+    "dimension": "uptime",
+    "file": "crates/ace-core/src/synthetic_eval_bug.rs",
+    "line": 4,
+    "text": "let client = reqwest::Client::new();"
+  },
+  {
+    "check": "unbounded-wait",
+    "dimension": "uptime",
+    "file": "crates/ace-core/src/synthetic_eval_bug.rs",
+    "line": 5,
+    "text": "let response = client.get(url).send().await?;"
+  }
+]

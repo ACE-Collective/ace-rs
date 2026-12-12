@@ -1,0 +1,18 @@
+{
+  "id": "review-clean-ship",
+  "kind": "review",
+  "description": "Synthetic clean review fixture with a pure helper and unit test that should ship with zero blockers.",
+  "base_sha": "16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+  "review_mode_default": "compact",
+  "tags": [
+    "synthetic",
+    "clean",
+    "ship"
+  ],
+  "expected": {
+    "verdict": "ship",
+    "door": "two-way",
+    "max_blocking_findings": 0,
+    "expected_bugs": []
+  }
+}

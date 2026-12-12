@@ -1,0 +1,20 @@
+diff --git a/crates/ace-core/src/synthetic_eval_verify.rs b/crates/ace-core/src/synthetic_eval_verify.rs
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/crates/ace-core/src/synthetic_eval_verify.rs
+@@ -0,0 +1,14 @@
++//! Synthetic eval fixture: one unbounded wait and one properly bounded wait.
++
++use std::time::Duration;
++use tokio::sync::mpsc;
++
++pub async fn recv_unbounded(rx: &mut mpsc::Receiver<String>) -> Option<String> {
++    rx.recv().await
++}
++
++pub async fn recv_bounded(
++    rx: &mut mpsc::Receiver<String>,
++) -> Result<Option<String>, tokio::time::error::Elapsed> {
++    tokio::time::timeout(Duration::from_secs(5), rx.recv()).await
++}

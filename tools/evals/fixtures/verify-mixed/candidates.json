@@ -1,0 +1,42 @@
+[
+  {
+    "cid": "C1",
+    "source": "findings-uptime.json",
+    "dimension": "uptime",
+    "severity": "fix-first",
+    "origin": "new",
+    "file": "crates/ace-core/src/synthetic_eval_verify.rs",
+    "line": 7,
+    "title": "recv_unbounded waits on mpsc::Receiver without a timeout",
+    "evidence": "crates/ace-core/src/synthetic_eval_verify.rs:7 calls rx.recv().await directly with no timeout or bounding comment.",
+    "impact": "A caller invoking recv_unbounded hangs forever if the sender stops producing without dropping.",
+    "fix": "Wrap rx.recv() in tokio::time::timeout with a bounded duration.",
+    "risks": [
+      {
+        "level": "low",
+        "risk": "Callers receive a timeout error when the channel stays idle longer than the bound.",
+        "guard": "Unit test covering idle timeout handling."
+      }
+    ]
+  },
+  {
+    "cid": "C2",
+    "source": "findings-uptime.json",
+    "dimension": "uptime",
+    "severity": "nit",
+    "origin": "new",
+    "file": "crates/ace-core/src/synthetic_eval_verify.rs",
+    "line": 13,
+    "title": "recv_bounded waits on mpsc::Receiver without a timeout",
+    "evidence": "crates/ace-core/src/synthetic_eval_verify.rs:13 calls rx.recv() without a timeout.",
+    "impact": "The caller could hang waiting on rx.recv().",
+    "fix": "Wrap rx.recv() in tokio::time::timeout.",
+    "risks": [
+      {
+        "level": "none",
+        "risk": "No behavior change.",
+        "guard": null
+      }
+    ]
+  }
+]

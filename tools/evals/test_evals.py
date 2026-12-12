@@ -1,0 +1,2928 @@
+#!/usr/bin/env python3
+"""Unit and end-to-end tests for tools/evals using fake native CLI shims.
+
+Runnable on the host with:
+    python3 -m unittest discover -s tools/evals
+
+Zero network calls and zero live model calls.
+"""
+
+from __future__ import annotations
+
+import io
+import itertools
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+EVALS_DIR = os.path.dirname(os.path.abspath(__file__))
+if EVALS_DIR not in sys.path:
+    sys.path.insert(0, EVALS_DIR)
+
+import adapters  # noqa: E402
+import eval as eval_cli  # noqa: E402
+import grader  # noqa: E402
+import runner  # noqa: E402
+import scoreboard  # noqa: E402
+
+FIXTURES_DIR = os.path.join(EVALS_DIR, "fixtures")
+REPO_ROOT = runner.default_repo_root()
+
+
+def _read_text(path: str) -> str:
+    with open(path, encoding="utf-8") as fp:
+        return fp.read()
+
+
+def _read_json(path: str):
+    with open(path, encoding="utf-8") as fp:
+        return json.load(fp)
+
+
+def _write_executable(path: str, content: str) -> str:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fp:
+        fp.write(content)
+    mode = os.stat(path).st_mode
+    os.chmod(path, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+def _make_fake_cli_script(harness: str, handler_body: str) -> str:
+    """Create a standalone Python executable script acting as a fake claude/codex/agy binary."""
+    return f"""#!{sys.executable}
+import json
+import os
+import sys
+
+HARNESS = {harness!r}
+ARGV = sys.argv[1:]
+STDIN_TEXT = sys.stdin.read()
+if HARNESS == "agy":
+    PROMPT = next((a[3:] for a in ARGV if a.startswith("-p=")), STDIN_TEXT)
+else:
+    PROMPT = STDIN_TEXT
+CWD = os.getcwd()
+
+{handler_body}
+"""
+
+
+def _git_worktree_paths(repo: str) -> list[str]:
+    res = subprocess.run(
+        ["git", "-C", repo, "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    return [
+        line.removeprefix("worktree ")
+        for line in res.stdout.splitlines()
+        if line.startswith("worktree ")
+    ]
+
+
+class HarnessDetectionTests(unittest.TestCase):
+    def test_detect_all_subsets_of_harnesses(self) -> None:
+        all_names = adapters.SUPPORTED_HARNESSES
+        for r in range(len(all_names) + 1):
+            for subset in itertools.combinations(all_names, r):
+                with tempfile.TemporaryDirectory() as tmp:
+                    for name in subset:
+                        _write_executable(os.path.join(tmp, name), "#!/bin/sh\nexit 0\n")
+                    detected = adapters.detect_harnesses(path=tmp)
+                    self.assertEqual(detected["available"], list(subset))
+                    for name in all_names:
+                        expected_avail = name in subset
+                        self.assertEqual(detected["harnesses"][name]["available"], expected_avail)
+                        if expected_avail:
+                            self.assertIsNotNone(detected["harnesses"][name]["path"])
+                        else:
+                            self.assertIsNone(detected["harnesses"][name]["path"])
+
+    def test_missing_requested_harness_errors_clearly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_executable(os.path.join(tmp, "claude"), "#!/bin/sh\nexit 0\n")
+            with self.assertRaises(adapters.HarnessNotFoundError) as ctx:
+                adapters.get_adapter("codex", path=tmp)
+            msg = str(ctx.exception)
+            self.assertIn("codex", msg)
+            self.assertIn("claude", msg)
+
+    def test_unknown_harness_raises_adapter_error(self) -> None:
+        with self.assertRaises(adapters.AdapterError):
+            adapters.get_adapter("nonexistent")
+
+    def test_eval_cli_harnesses_prints_json(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, os.path.join(EVALS_DIR, "eval.py"), "harnesses"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        parsed = json.loads(proc.stdout)
+        self.assertIn("available", parsed)
+        self.assertEqual(set(parsed["harnesses"].keys()), {"claude", "codex", "agy"})
+
+
+class AdapterCommandAndParsingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.workdir = os.path.join(self.tmp.name, "work")
+        os.makedirs(self.workdir)
+        self.schema = {
+            "type": "object",
+            "properties": {"matched": {"type": "boolean"}},
+            "required": ["matched"],
+            "additionalProperties": False,
+        }
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_claude_adapter_flags_and_parsing(self) -> None:
+        args_log = os.path.join(self.tmp.name, "claude-args.json")
+        fake = _write_executable(
+            os.path.join(self.tmp.name, "claude"),
+            _make_fake_cli_script(
+                "claude",
+                f"""
+with open({args_log!r}, "w", encoding="utf-8") as fp:
+    json.dump({{"argv": ARGV, "prompt": PROMPT}}, fp)
+print(json.dumps({{
+    "type": "result",
+    "is_error": False,
+    "structured_output": {{"matched": True}},
+    "usage": {{"input_tokens": 120, "output_tokens": 30, "cache_read_input_tokens": 50}}
+}}))
+""",
+            ),
+        )
+        adapter = adapters.ClaudeAdapter(fake)
+        res = adapter.run(
+            prompt="check prompt",
+            workdir=self.workdir,
+            schema=self.schema,
+            model="sonnet",
+            effort="high",
+            timeout=30,
+        )
+        self.assertEqual(res.status, "ok", res.error)
+        self.assertEqual(res.data, {"matched": True})
+        self.assertEqual(res.usage["input_tokens"], 120)
+        self.assertEqual(res.usage["output_tokens"], 30)
+        self.assertEqual(res.usage["cached_input_tokens"], 50)
+        self.assertEqual(res.usage["total_tokens"], 200)
+
+        recorded = _read_json(args_log)
+        argv = recorded["argv"]
+        self.assertIn("-p", argv)
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertEqual(argv[argv.index("--output-format") + 1], "json")
+        self.assertEqual(json.loads(argv[argv.index("--json-schema") + 1]), self.schema)
+        self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+        self.assertEqual(recorded["prompt"], "check prompt")
+
+    def test_codex_adapter_flags_and_jsonl_parsing(self) -> None:
+        args_log = os.path.join(self.tmp.name, "codex-args.json")
+        fake = _write_executable(
+            os.path.join(self.tmp.name, "codex"),
+            _make_fake_cli_script(
+                "codex",
+                f"""
+schema_path = ARGV[ARGV.index("--output-schema") + 1]
+with open(schema_path, encoding="utf-8") as sf:
+    schema_loaded = json.load(sf)
+with open({args_log!r}, "w", encoding="utf-8") as fp:
+    json.dump({{"argv": ARGV, "schema": schema_loaded, "prompt": PROMPT}}, fp)
+print(json.dumps({{"type": "thread.started", "thread_id": "t1"}}))
+print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", "text": json.dumps({{"matched": False}})}}}}))
+print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 200, "cached_input_tokens": 25, "output_tokens": 40}}}}))
+""",
+            ),
+        )
+        adapter = adapters.CodexAdapter(fake)
+        res = adapter.run(
+            prompt="codex prompt",
+            workdir=self.workdir,
+            schema=self.schema,
+            model="gpt-5.4",
+            effort="medium",
+            timeout=30,
+        )
+        self.assertEqual(res.status, "ok", res.error)
+        self.assertEqual(res.data, {"matched": False})
+        self.assertEqual(res.usage["input_tokens"], 200)
+        self.assertEqual(res.usage["output_tokens"], 40)
+        self.assertEqual(res.usage["cached_input_tokens"], 25)
+        self.assertEqual(res.usage["total_tokens"], 240)
+
+        recorded = _read_json(args_log)
+        argv = recorded["argv"]
+        self.assertEqual(argv[0], "exec")
+        self.assertEqual(argv[argv.index("-s") + 1], "read-only")
+        self.assertEqual(argv[argv.index("-C") + 1], self.workdir)
+        self.assertIn("--json", argv)
+        self.assertIn("--output-schema", argv)
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-5.4")
+        self.assertEqual(argv[argv.index("-c") + 1], "model_reasoning_effort=medium")
+        self.assertEqual(recorded["schema"], self.schema)
+        # Temporary schema file must be cleaned up after run()
+        self.assertFalse(os.path.exists(argv[argv.index("--output-schema") + 1]))
+
+    def test_agy_adapter_flags_and_parsing(self) -> None:
+        args_log = os.path.join(self.tmp.name, "agy-args.json")
+        extra_dir = os.path.join(self.tmp.name, "extra-read")
+        os.makedirs(extra_dir)
+        fake = _write_executable(
+            os.path.join(self.tmp.name, "agy"),
+            _make_fake_cli_script(
+                "agy",
+                f"""
+with open({args_log!r}, "w", encoding="utf-8") as fp:
+    json.dump({{"argv": ARGV, "prompt": PROMPT, "stdin": STDIN_TEXT}}, fp)
+print(json.dumps({{
+    "result": json.dumps({{"matched": True}}),
+    "usage": {{"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100}}
+}}))
+""",
+            ),
+        )
+        adapter = adapters.AgyAdapter(fake)
+        res = adapter.run(
+            prompt="agy prompt",
+            workdir=self.workdir,
+            schema=self.schema,
+            model="pro",
+            effort="low",
+            extra_read_dirs=[extra_dir],
+            timeout=30,
+        )
+        self.assertEqual(res.status, "ok", res.error)
+        self.assertEqual(res.data, {"matched": True})
+        self.assertEqual(res.usage["total_tokens"], 100)
+
+        recorded = _read_json(args_log)
+        argv = recorded["argv"]
+        self.assertNotIn("-p", argv)
+        self.assertIn("-p=agy prompt", argv)
+        self.assertLess(argv.index("--mode"), argv.index("-p=agy prompt"))
+        self.assertEqual(argv[argv.index("--mode") + 1], "plan")
+        self.assertIn("--sandbox", argv)
+        self.assertEqual(argv[argv.index("--output-format") + 1], "json")
+        self.assertEqual(json.loads(argv[argv.index("--json-schema") + 1]), self.schema)
+        self.assertEqual(argv[argv.index("--model") + 1], "pro")
+        self.assertEqual(argv[argv.index("--effort") + 1], "low")
+        self.assertEqual(argv[argv.index("--add-dir") + 1], extra_dir)
+        self.assertEqual(recorded["stdin"], "")
+        self.assertEqual(recorded["prompt"], "agy prompt")
+
+    def test_claude_add_dir_array_output_fences_and_error_envelopes(self) -> None:
+        args_log = os.path.join(self.tmp.name, "claude-extra.json")
+        extra_dir = os.path.join(self.tmp.name, "bundle-dir")
+        os.makedirs(extra_dir)
+        fake_array = _write_executable(
+            os.path.join(self.tmp.name, "claude-arr"),
+            _make_fake_cli_script(
+                "claude",
+                f"""
+with open({args_log!r}, "w", encoding="utf-8") as fp:
+    json.dump({{"argv": ARGV}}, fp)
+print(json.dumps([
+    {{"type": "system", "subtype": "init"}},
+    {{"type": "result", "is_error": False, "result": "```json\\n{{\\"matched\\": true}}\\n```", "usage": {{"input_tokens": 10, "output_tokens": 5}}}}
+]))
+""",
+            ),
+        )
+        res = adapters.ClaudeAdapter(fake_array).run(
+            prompt="p",
+            workdir=self.workdir,
+            schema=self.schema,
+            extra_read_dirs=[extra_dir],
+            timeout=30,
+        )
+        self.assertEqual(res.status, "ok", res.error)
+        self.assertEqual(res.data, {"matched": True})
+        self.assertEqual(res.usage["total_tokens"], 15)
+        argv = _read_json(args_log)["argv"]
+        self.assertEqual(argv[argv.index("--add-dir") + 1], extra_dir)
+
+        fake_rl = _write_executable(
+            os.path.join(self.tmp.name, "claude-rl"),
+            _make_fake_cli_script(
+                "claude",
+                'print(json.dumps({"type": "result", "is_error": True, "result": "HTTP 429 rate limit exceeded"}))',
+            ),
+        )
+        res_rl = adapters.ClaudeAdapter(fake_rl).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_rl.status, "rate_limited")
+        self.assertIn("429", res_rl.error or "")
+
+        fake_err = _write_executable(
+            os.path.join(self.tmp.name, "claude-err"),
+            _make_fake_cli_script(
+                "claude",
+                'print(json.dumps({"type": "result", "is_error": True, "result": "schema violation"}))',
+            ),
+        )
+        res_err = adapters.ClaudeAdapter(fake_err).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_err.status, "error")
+        self.assertIn("schema violation", res_err.error or "")
+
+        fake_bad = _write_executable(
+            os.path.join(self.tmp.name, "claude-bad"),
+            _make_fake_cli_script(
+                "claude",
+                'print("not json at all")\nprint("quota exceeded", file=sys.stderr)',
+            ),
+        )
+        res_bad = adapters.ClaudeAdapter(fake_bad).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_bad.status, "rate_limited")
+        self.assertIn("failed to parse claude JSON", res_bad.error or "")
+
+    def test_codex_and_agy_error_envelopes_parse_failures_and_popen_oserror(self) -> None:
+        # Codex exit-0 error event with rate limit
+        fake_codex_rl = _write_executable(
+            os.path.join(self.tmp.name, "codex-rl"),
+            _make_fake_cli_script(
+                "codex",
+                'print(json.dumps({"type": "turn.failed", "error": {"message": "insufficient_quota"}}))',
+            ),
+        )
+        res_crl = adapters.CodexAdapter(fake_codex_rl).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_crl.status, "rate_limited")
+        self.assertIn("insufficient_quota", res_crl.error or "")
+
+        # Codex generic error event + fenced JSON happy path
+        fake_codex_err = _write_executable(
+            os.path.join(self.tmp.name, "codex-err"),
+            _make_fake_cli_script(
+                "codex",
+                'print(json.dumps({"type": "error", "message": "internal failure"}))',
+            ),
+        )
+        res_cerr = adapters.CodexAdapter(fake_codex_err).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_cerr.status, "error")
+        self.assertIn("internal failure", res_cerr.error or "")
+
+        fake_codex_empty = _write_executable(
+            os.path.join(self.tmp.name, "codex-empty"),
+            _make_fake_cli_script("codex", "pass"),
+        )
+        res_cempty = adapters.CodexAdapter(fake_codex_empty).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_cempty.status, "error")
+        self.assertIn("empty stdout", res_cempty.error or "")
+
+        fake_codex_fenced = _write_executable(
+            os.path.join(self.tmp.name, "codex-fenced"),
+            _make_fake_cli_script(
+                "codex",
+                'print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "```json\\n{\\"matched\\": true}\\n```"}}))',
+            ),
+        )
+        res_cfenced = adapters.CodexAdapter(fake_codex_fenced).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_cfenced.status, "ok", res_cfenced.error)
+        self.assertEqual(res_cfenced.data, {"matched": True})
+
+        # Agy exit-0 error envelope (rate-limit and generic) and malformed output
+        fake_agy_rl = _write_executable(
+            os.path.join(self.tmp.name, "agy-rl"),
+            _make_fake_cli_script(
+                "agy",
+                'print(json.dumps({"is_error": True, "error": {"message": "RESOURCE_EXHAUSTED"}}))',
+            ),
+        )
+        res_arl = adapters.AgyAdapter(fake_agy_rl).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_arl.status, "rate_limited")
+        self.assertIn("RESOURCE_EXHAUSTED", res_arl.error or "")
+
+        fake_agy_bad = _write_executable(
+            os.path.join(self.tmp.name, "agy-bad"),
+            _make_fake_cli_script("agy", 'print("{broken")'),
+        )
+        res_abad = adapters.AgyAdapter(fake_agy_bad).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_abad.status, "error")
+        self.assertIn("failed to parse agy JSON", res_abad.error or "")
+
+        # Popen OSError when binary path does not exist
+        res_missing = adapters.ClaudeAdapter(os.path.join(self.tmp.name, "no-such-bin")).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_missing.status, "error")
+        self.assertIsNone(res_missing.returncode)
+        self.assertIn("failed to launch claude", res_missing.error or "")
+
+    def test_hanging_subprocess_times_out_and_kills_process_group(self) -> None:
+        pid_file = os.path.join(self.tmp.name, "child.pid")
+        fake = _write_executable(
+            os.path.join(self.tmp.name, "claude"),
+            f"""#!/bin/sh
+sleep 60 &
+echo $! > "{pid_file}.tmp" && mv "{pid_file}.tmp" "{pid_file}"
+wait
+""",
+        )
+        adapter = adapters.ClaudeAdapter(fake)
+        res = adapter.run(
+            prompt="hang",
+            workdir=self.workdir,
+            schema=self.schema,
+            timeout=2.0,
+        )
+        self.assertEqual(res.status, "timeout")
+        self.assertIn("timed out", res.error or "")
+
+        # Confirm the spawned grandchild process was terminated by process-group kill
+        self.assertTrue(os.path.exists(pid_file))
+        child_pid = int(_read_text(pid_file).strip())
+        # Poll until PID 1 reaps the terminated grandchild (generous 5s hang guard).
+        deadline = time.monotonic() + 5.0
+        alive = True
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.05)
+        self.assertFalse(alive, f"grandchild pid {child_pid} still alive after process-group kill")
+
+    def test_sigkill_escalation_when_child_traps_sigterm(self) -> None:
+        pid_file = os.path.join(self.tmp.name, "trap.pid")
+        fake = _write_executable(
+            os.path.join(self.tmp.name, "claude-trap"),
+            f"""#!/bin/sh
+trap '' TERM
+echo $$ > "{pid_file}.tmp" && mv "{pid_file}.tmp" "{pid_file}"
+while true; do
+    sleep 1
+done
+""",
+        )
+        adapter = adapters.ClaudeAdapter(fake)
+        with mock.patch.object(adapters, "KILL_GRACE_SECONDS", 0.2):
+            res = adapter.run(
+                prompt="trap",
+                workdir=self.workdir,
+                schema=self.schema,
+                timeout=2.0,
+            )
+        self.assertEqual(res.status, "timeout")
+        self.assertTrue(os.path.exists(pid_file))
+        trapped_pid = int(_read_text(pid_file).strip())
+        deadline = time.monotonic() + 5.0
+        alive = True
+        while time.monotonic() < deadline:
+            try:
+                os.kill(trapped_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.05)
+        self.assertFalse(alive, f"SIGTERM-trapping pid {trapped_pid} survived SIGKILL escalation")
+
+        # Verify surviving-SIGKILL warning is logged to stderr (R1-6)
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 999999
+        fake_proc.communicate.side_effect = subprocess.TimeoutExpired(cmd=["fake"], timeout=0.1)
+        stderr_buf = io.StringIO()
+        with mock.patch.object(adapters.os, "killpg"), mock.patch.object(sys, "stderr", stderr_buf):
+            out, err = adapters._terminate_process_group(fake_proc)
+        self.assertEqual((out, err), ("", ""))
+        self.assertIn("999999", stderr_buf.getvalue())
+        self.assertIn("SIGKILL", stderr_buf.getvalue())
+
+
+class FakeReviewVerifyShimBuilder:
+    """Builds deterministic fake CLI binaries for end-to-end review and verify runs."""
+
+    @staticmethod
+    def script_body(
+        *,
+        harness: str,
+        state_file: str,
+        verify_worktree_log: str | None = None,
+        rate_limit_on_call: int | None = None,
+        fail_on_call: int | None = None,
+    ) -> str:
+        return _make_fake_cli_script(
+            harness,
+            f"""
+import fcntl
+import glob
+
+STATE_FILE = {state_file!r}
+WT_LOG = {verify_worktree_log!r}
+RATE_LIMIT_AT = {rate_limit_on_call!r}
+FAIL_AT = {fail_on_call!r}
+
+with open(STATE_FILE + ".lock", "w", encoding="utf-8") as _lfp:
+    fcntl.flock(_lfp.fileno(), fcntl.LOCK_EX)
+    if os.path.exists(STATE_FILE):
+        with open(STATE_FILE, encoding="utf-8") as fp:
+            state = json.load(fp)
+    else:
+        state = {{"calls": 0, "stages": []}}
+    state["calls"] += 1
+    call_no = state["calls"]
+    with open(STATE_FILE, "w", encoding="utf-8") as fp:
+        json.dump(state, fp)
+
+if WT_LOG:
+    # Record whether any expected answer file leaked into the worktree
+    leaked = []
+    for root, _dirs, files in os.walk(CWD):
+        if "/.git" in root or root.endswith("/.git"):
+            continue
+        for fname in files:
+            if fname == "case.json" and "tools/evals/fixtures" not in root:
+                leaked.append(os.path.join(root, fname))
+    with open(WT_LOG, "a", encoding="utf-8") as fp:
+        fp.write(json.dumps({{
+            "cwd": CWD,
+            "has_bug_file": os.path.isfile(os.path.join(CWD, "crates/ace-core/src/synthetic_eval_bug.rs")),
+            "has_clean_file": os.path.isfile(os.path.join(CWD, "crates/ace-core/src/synthetic_eval_clean.rs")),
+            "has_verify_file": os.path.isfile(os.path.join(CWD, "crates/ace-core/src/synthetic_eval_verify.rs")),
+            "leaked_case_json": leaked,
+        }}) + "\\n")
+
+if RATE_LIMIT_AT is not None and call_no == RATE_LIMIT_AT:
+    print("Error 429: Subscription usage limit reached. Please try again later.", file=sys.stderr)
+    sys.exit(1)
+
+if FAIL_AT is not None and call_no == FAIL_AT:
+    print("simulated CLI crash", file=sys.stderr)
+    sys.exit(2)
+
+# Detect which stage we are running from the prompt
+if "binary evaluation judge for /ace-review" in PROMPT:
+    stage = "judge"
+    has_unbounded = "unbounded" in PROMPT.lower() and "R1-1" in PROMPT
+    payload = {{
+        "matched": has_unbounded,
+        "finding_id": "R1-1" if has_unbounded else None,
+        "reason": "R1-1 identifies the unbounded HTTP send in fetch_health" if has_unbounded else "No matching finding",
+    }}
+elif "You are the /ace-review lead judge" in PROMPT:
+    stage = "lead"
+    has_bug = os.path.isfile(os.path.join(CWD, "crates/ace-core/src/synthetic_eval_bug.rs"))
+    if has_bug:
+        payload = {{
+            "ranked": [
+                {{
+                    "cid": "C1",
+                    "bucket": "act on",
+                    "judgment": "Confirmed uptime blocker on production run path.",
+                    "repeats": None,
+                }}
+            ],
+            "door": "two-way",
+            "door_reason": "Adding a new helper file is reversible.",
+            "verdict": "rework",
+            "summary": "Unbounded HTTP request blocks merge.",
+        }}
+    else:
+        payload = {{
+            "ranked": [],
+            "door": "two-way",
+            "door_reason": "Pure helper addition is reversible.",
+            "verdict": "ship",
+            "summary": "Clean diff with tests.",
+        }}
+elif "You are the batch verifier for /ace-review" in PROMPT:
+    stage = "verify_batch"
+    payload = {{
+        "candidates": [
+            {{
+                "cid": "C2",
+                "verdict": "REJECTED",
+                "severity": "nit",
+                "origin": "new",
+                "reason": "Line 13 already wraps rx.recv() in tokio::time::timeout(Duration::from_secs(5), ...).",
+                "note": None,
+            }}
+        ],
+        "carried": [],
+        "flaws": [],
+        "dismissed": [],
+    }}
+elif "You verify candidate " in PROMPT:
+    stage = "verify_single"
+    cid = PROMPT.split("You verify candidate ", 1)[1].split(" ", 1)[0]
+    has_bug = os.path.isfile(os.path.join(CWD, "crates/ace-core/src/synthetic_eval_bug.rs"))
+    sev = "blocker" if has_bug else "fix-first"
+    payload = {{
+        "cid": cid,
+        "verdict": "CONFIRMED",
+        "severity": sev,
+        "origin": "new",
+        "reason": "Verified directly in the patched source file: await has no timeout.",
+        "note": None,
+    }}
+else:
+    stage = "review"
+    has_bug = os.path.isfile(os.path.join(CWD, "crates/ace-core/src/synthetic_eval_bug.rs"))
+    wants_uptime = "uptime" in PROMPT
+    if has_bug and wants_uptime:
+        payload = {{
+            "findings": [
+                {{
+                    "dimension": "uptime",
+                    "severity": "blocker",
+                    "origin": "new",
+                    "file": "crates/ace-core/src/synthetic_eval_bug.rs",
+                    "line": 5,
+                    "title": "fetch_health performs unbounded HTTP request without timeout",
+                    "evidence": "crates/ace-core/src/synthetic_eval_bug.rs:4-5 constructs reqwest::Client::new() and awaits .send() without tokio::time::timeout.",
+                    "impact": "A stalled remote endpoint hangs the worker indefinitely.",
+                    "fix": "Wrap client.get(url).send() in tokio::time::timeout or use a client with a configured timeout.",
+                    "risks": [
+                        {{
+                            "level": "low",
+                            "risk": "Slow endpoints return a timeout error once the bound elapses.",
+                            "guard": "Unit test covering timeout handling."
+                        }}
+                    ]
+                }}
+            ],
+            "flaws": [],
+            "dismissed": [],
+        }}
+    else:
+        payload = {{"findings": [], "flaws": [], "dismissed": []}}
+
+with open(STATE_FILE + ".lock", "w", encoding="utf-8") as _lfp:
+    fcntl.flock(_lfp.fileno(), fcntl.LOCK_EX)
+    with open(STATE_FILE, encoding="utf-8") as fp:
+        state = json.load(fp)
+    state["stages"].append(stage)
+    with open(STATE_FILE, "w", encoding="utf-8") as fp:
+        json.dump(state, fp)
+
+if HARNESS == "codex":
+    print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", "text": json.dumps(payload)}}}}))
+    print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 50, "output_tokens": 25}}}}))
+else:
+    print(json.dumps({{
+        "type": "result",
+        "is_error": False,
+        "structured_output": payload,
+        "usage": {{"input_tokens": 50, "output_tokens": 25, "total_tokens": 75}},
+    }}))
+""",
+        )
+
+
+class EndToEndRunnerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bin_dir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(self.bin_dir)
+        self.out_dir = os.path.join(self.tmp.name, "run-out")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_end_to_end_three_synthetic_fixtures_single_harness_self_judged(self) -> None:
+        state_file = os.path.join(self.tmp.name, "claude-state.json")
+        wt_log = os.path.join(self.tmp.name, "wt.jsonl")
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(
+                harness="claude",
+                state_file=state_file,
+                verify_worktree_log=wt_log,
+            ),
+        )
+
+        before_wts = set(_git_worktree_paths(REPO_ROOT))
+        summary = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=FIXTURES_DIR,
+            out_dir=self.out_dir,
+            repo_root=REPO_ROOT,
+            model="sonnet",
+            effort="medium",
+            review_mode="auto",
+            trials=1,
+            concurrency=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        after_wts = set(_git_worktree_paths(REPO_ROOT))
+        # All temporary detached worktrees must be removed cleanly
+        self.assertEqual(before_wts, after_wts)
+
+        # Single installed harness -> self_judged: true
+        self.assertTrue(summary["self_judged"])
+        self.assertEqual(summary["judge_harness"], "claude")
+        self.assertEqual(summary["harness"], "claude")
+        self.assertEqual(summary["aggregate"]["total_trials"], 3)
+        self.assertEqual(summary["aggregate"]["passed_trials"], 3)
+        self.assertEqual(summary["aggregate"]["review_recall"], 1.0)
+        self.assertEqual(summary["aggregate"]["false_positive_act_on_total"], 0)
+        self.assertEqual(summary["aggregate"]["verify_exact_agreement"], 1.0)
+        self.assertEqual(summary["aggregate"]["verify_keep_reject_agreement"], 1.0)
+
+        # Verify per-case outcomes, judge reasons, empty Phase 1 metrics, and no raw transcripts in summary.json
+        by_id = {c["case_id"]: c for c in summary["cases"]}
+        self.assertEqual(by_id["review-known-bug"]["status"], "ok")
+        self.assertEqual(by_id["review-known-bug"]["actual_verdict"], "rework")
+        self.assertEqual(by_id["review-known-bug"]["metrics"], {})
+        self.assertEqual(len(by_id["review-known-bug"]["judge_decisions"]), 1)
+        self.assertTrue(by_id["review-known-bug"]["judge_decisions"][0]["matched"])
+        self.assertEqual(by_id["review-known-bug"]["judge_decisions"][0]["finding_id"], "R1-1")
+        self.assertIn("unbounded", by_id["review-known-bug"]["judge_decisions"][0]["reason"].lower())
+
+        self.assertEqual(by_id["review-clean-ship"]["status"], "ok")
+        self.assertEqual(by_id["review-clean-ship"]["actual_verdict"], "ship")
+        self.assertEqual(by_id["review-clean-ship"]["metrics"], {})
+
+        self.assertEqual(by_id["verify-mixed"]["status"], "ok")
+        self.assertEqual(by_id["verify-mixed"]["grade"]["exact_agreement"], 1.0)
+        self.assertEqual(by_id["verify-mixed"]["metrics"], {})
+
+        # Verify summary.json written to disk has no raw stdout/stderr fields and raw/ has logs + findings.py artifacts
+        summary_disk = _read_json(os.path.join(self.out_dir, "summary.json"))
+        self.assertNotIn("stdout", json.dumps(summary_disk))
+        bug_bundle = os.path.join(self.out_dir, "raw", "review-known-bug-t1", "bundle")
+        self.assertTrue(os.path.isfile(os.path.join(bug_bundle, "candidates.json")))
+        self.assertTrue(os.path.isfile(os.path.join(bug_bundle, "survivors.json")))
+        self.assertTrue(os.path.isfile(os.path.join(bug_bundle, "verified.json")))
+        self.assertTrue(os.path.isfile(os.path.join(bug_bundle, "summary.json")))
+        # Expected answers must never appear in the bundle or worktree
+        self.assertFalse(os.path.exists(os.path.join(bug_bundle, "case.json")))
+
+        wt_records = [json.loads(line) for line in _read_text(wt_log).splitlines()]
+        self.assertTrue(any(r["has_bug_file"] for r in wt_records))
+        self.assertTrue(any(r["has_clean_file"] for r in wt_records))
+        self.assertTrue(any(r["has_verify_file"] for r in wt_records))
+        for rec in wt_records:
+            self.assertIn(os.path.join("local", "evals", "worktrees"), rec["cwd"])
+            self.assertEqual(rec["leaked_case_json"], [])
+            self.assertFalse(os.path.exists(rec["cwd"]))
+
+    def test_second_harness_selected_as_judge_sets_self_judged_false(self) -> None:
+        claude_state = os.path.join(self.tmp.name, "claude-state.json")
+        codex_state = os.path.join(self.tmp.name, "codex-state.json")
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(harness="claude", state_file=claude_state),
+        )
+        _write_executable(
+            os.path.join(self.bin_dir, "codex"),
+            FakeReviewVerifyShimBuilder.script_body(harness="codex", state_file=codex_state),
+        )
+        summary = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=FIXTURES_DIR,
+            out_dir=self.out_dir,
+            repo_root=REPO_ROOT,
+            case_ids=["review-known-bug"],
+            trials=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        self.assertFalse(summary["self_judged"])
+        self.assertEqual(summary["judge_harness"], "codex")
+        codex_ran = _read_json(codex_state)
+        self.assertEqual(codex_ran["stages"], ["judge"])
+
+    def test_rate_limit_halts_sweep_and_resume_runs_only_unfinished_trials(self) -> None:
+        state_file = os.path.join(self.tmp.name, "rl-state.json")
+        # verify-mixed makes 2 CLI calls per trial (verify_single + verify_batch).
+        # Trial 1 finishes (calls 1, 2); Trial 2 hits rate limit on call 3; Trial 3 must NOT run.
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(
+                harness="claude",
+                state_file=state_file,
+                rate_limit_on_call=3,
+            ),
+        )
+        first = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=FIXTURES_DIR,
+            out_dir=self.out_dir,
+            repo_root=REPO_ROOT,
+            case_ids=["verify-mixed"],
+            trials=3,
+            concurrency=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        statuses_first = [c["status"] for c in first["cases"]]
+        self.assertEqual(statuses_first, ["ok", "rate_limited", "pending"])
+        calls_after_first = _read_json(state_file)["calls"]
+        self.assertEqual(calls_after_first, 3)
+
+        # Replace fake CLI without rate limit and resume: trial 1 (ok) must be skipped, trials 2 & 3 must run.
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(
+                harness="claude",
+                state_file=state_file,
+                rate_limit_on_call=None,
+            ),
+        )
+        resumed = runner.run_eval_sweep(
+            harness="",
+            cases_dir="",
+            out_dir=self.out_dir,
+            repo_root=REPO_ROOT,
+            trials=None,
+            review_mode=None,
+            timeout=30,
+            resume_dir=self.out_dir,
+            path_env=self.bin_dir,
+        )
+        statuses_resumed = [c["status"] for c in resumed["cases"]]
+        self.assertEqual(statuses_resumed, ["ok", "ok", "ok"])
+        calls_after_resume = _read_json(state_file)["calls"]
+        # Trial 2 (2 calls) + Trial 3 (2 calls) = 4 more calls (total 7); trial 1 was NOT re-run.
+        self.assertEqual(calls_after_resume, 7)
+
+    def test_worktree_cleaned_up_on_simulated_subprocess_failure(self) -> None:
+        state_file = os.path.join(self.tmp.name, "fail-state.json")
+        wt_log = os.path.join(self.tmp.name, "fail-wt.jsonl")
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(
+                harness="claude",
+                state_file=state_file,
+                verify_worktree_log=wt_log,
+                fail_on_call=1,
+            ),
+        )
+        before_wts = set(_git_worktree_paths(REPO_ROOT))
+        summary = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=FIXTURES_DIR,
+            out_dir=self.out_dir,
+            repo_root=REPO_ROOT,
+            case_ids=["verify-mixed"],
+            trials=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        after_wts = set(_git_worktree_paths(REPO_ROOT))
+        self.assertEqual(before_wts, after_wts)
+        self.assertEqual(summary["cases"][0]["status"], "error")
+        self.assertIn("verify-C1-1:", summary["cases"][0]["error"] or "")
+        wt_records = [json.loads(line) for line in _read_text(wt_log).splitlines()]
+        self.assertEqual(len(wt_records), 1)
+        self.assertFalse(os.path.exists(wt_records[0]["cwd"]))
+
+    def test_concurrent_sweep_completes_cleanly_with_unique_worktree_names(self) -> None:
+        state_file = os.path.join(self.tmp.name, "conc-state.json")
+        wt_log = os.path.join(self.tmp.name, "conc-wt.jsonl")
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(
+                harness="claude",
+                state_file=state_file,
+                verify_worktree_log=wt_log,
+            ),
+        )
+        before_wts = set(_git_worktree_paths(REPO_ROOT))
+        summary = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=FIXTURES_DIR,
+            out_dir=self.out_dir,
+            repo_root=REPO_ROOT,
+            case_ids=["verify-mixed"],
+            trials=4,
+            concurrency=4,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        after_wts = set(_git_worktree_paths(REPO_ROOT))
+        self.assertEqual(before_wts, after_wts)
+        self.assertEqual([c["status"] for c in summary["cases"]], ["ok", "ok", "ok", "ok"])
+        wt_records = [json.loads(line) for line in _read_text(wt_log).splitlines()]
+        basenames = {os.path.basename(r["cwd"]) for r in wt_records}
+        self.assertNotIn("wt", basenames)
+        self.assertEqual(len(basenames), 4)
+
+    def test_concurrent_sweep_sigint_terminates_children_and_cleans_worktrees(self) -> None:
+        pid_dir = os.path.join(self.tmp.name, "pids")
+        os.makedirs(pid_dir)
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            f"""#!/bin/sh
+sleep 120 &
+child_pid=$!
+printf '%s %s\\n' "$$" "$child_pid" > "{pid_dir}/$$.tmp" && mv "{pid_dir}/$$.tmp" "{pid_dir}/$$.pid"
+wait
+""",
+        )
+
+        def send_sigint_when_two_running() -> None:
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                ready = [f for f in os.listdir(pid_dir) if f.endswith(".pid")]
+                if len(ready) >= 2:
+                    os.kill(os.getpid(), signal.SIGINT)
+                    return
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        before_wts = set(_git_worktree_paths(REPO_ROOT))
+        interrupter = threading.Thread(target=send_sigint_when_two_running, daemon=True)
+        interrupter.start()
+        with self.assertRaises(KeyboardInterrupt):
+            runner.run_eval_sweep(
+                harness="claude",
+                cases_dir=FIXTURES_DIR,
+                out_dir=self.out_dir,
+                repo_root=REPO_ROOT,
+                case_ids=["verify-mixed"],
+                trials=4,
+                concurrency=2,
+                timeout=60.0,
+                path_env=self.bin_dir,
+            )
+        interrupter.join(timeout=5.0)
+
+        pid_files = sorted(f for f in os.listdir(pid_dir) if f.endswith(".pid"))
+        # Queued trials 3 and 4 must be cancelled rather than started after SIGINT.
+        self.assertEqual(len(pid_files), 2, f"expected 2 started trials, got {pid_files}")
+        for pf in pid_files:
+            parts = _read_text(os.path.join(pid_dir, pf)).split()
+            self.assertEqual(len(parts), 2, f"expected shell and grandchild pids in {pf}, got {parts}")
+            for label, pid in (("child", int(parts[0])), ("grandchild", int(parts[1]))):
+                deadline = time.monotonic() + 5.0
+                alive = True
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        alive = False
+                        break
+                    time.sleep(0.05)
+                self.assertFalse(alive, f"{label} pid {pid} still alive after SIGINT")
+
+        raw_dir = os.path.join(self.out_dir, "raw")
+        stage_files = sorted(
+            os.path.join(raw_dir, name, "stage-verify-C1-1.json")
+            for name in os.listdir(raw_dir)
+            if name.startswith("verify-mixed-t")
+            and os.path.isfile(os.path.join(raw_dir, name, "stage-verify-C1-1.json"))
+        )
+        self.assertEqual(len(stage_files), 2, f"expected 2 stage logs, got {stage_files}")
+        for sf in stage_files:
+            stage = _read_json(sf)
+            self.assertEqual(stage["status"], "error", f"{sf} should fail from SIGTERM, not timeout: {stage}")
+            self.assertEqual(stage["returncode"], -signal.SIGTERM, f"{sf} unexpected returncode: {stage}")
+        self.assertEqual(before_wts, set(_git_worktree_paths(REPO_ROOT)))
+
+    def test_runner_wraps_subprocess_timeouts_logs_cleanup_and_records_rules_provenance(self) -> None:
+        # R1-4: _git and _run_findings_cmd convert TimeoutExpired / JSONDecodeError to EvalError
+        with mock.patch.object(
+            runner.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd=["git"], timeout=1)
+        ):
+            with self.assertRaises(runner.EvalError):
+                runner._git(REPO_ROOT, "status")
+            with self.assertRaises(runner.EvalError):
+                runner._run_findings_cmd(REPO_ROOT, "collect", self.tmp.name)
+            stderr_buf = io.StringIO()
+            with mock.patch.object(sys, "stderr", stderr_buf):
+                self.assertEqual(runner.current_head_sha(REPO_ROOT), "unknown")
+            self.assertIn("warning:", stderr_buf.getvalue())
+
+        bad_json_proc = subprocess.CompletedProcess(args=["findings.py"], returncode=0, stdout="{bad", stderr="")
+        with mock.patch.object(runner.subprocess, "run", return_value=bad_json_proc):
+            with self.assertRaises(runner.EvalError):
+                runner._run_findings_cmd(REPO_ROOT, "collect", self.tmp.name)
+
+        # R1-4 & R1-6: _cleanup_worktree still removes wt_container when git worktree remove times out
+        wt_container = os.path.join(self.tmp.name, "leaked-wt")
+        os.makedirs(os.path.join(wt_container, "inner"))
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(runner, "_git", side_effect=runner.EvalError("git timed out")),
+            mock.patch.object(sys, "stderr", stderr_buf),
+        ):
+            runner._cleanup_worktree(REPO_ROOT, os.path.join(wt_container, "inner"), wt_container, True)
+        self.assertFalse(os.path.exists(wt_container))
+        self.assertIn("git timed out", stderr_buf.getvalue())
+
+        # R1-6: _cleanup_worktree warns when git worktree prune exits non-zero
+        prune_fail = subprocess.CompletedProcess(
+            args=["git", "worktree", "prune"], returncode=128, stdout="", stderr="fatal: prune failed"
+        )
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(runner, "_git", return_value=prune_fail),
+            mock.patch.object(sys, "stderr", stderr_buf),
+        ):
+            runner._cleanup_worktree(REPO_ROOT, os.path.join(self.tmp.name, "gone"), os.path.join(self.tmp.name, "gone"), False)
+        self.assertIn("fatal: prune failed", stderr_buf.getvalue())
+
+        # R1-6: _remove_tree_robust warns on stderr if path still exists after retries
+        stuck_dir = os.path.join(self.tmp.name, "stuck")
+        os.makedirs(stuck_dir)
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(runner.shutil, "rmtree", side_effect=OSError("busy dir")),
+            mock.patch.object(sys, "stderr", stderr_buf),
+        ):
+            runner._remove_tree_robust(stuck_dir, max_attempts=1)
+        self.assertIn(stuck_dir, stderr_buf.getvalue())
+        self.assertIn("busy dir", stderr_buf.getvalue())
+
+        # R1-7: _prepare_isolated_bundle warns and records working-tree provenance when base_sha lacks AGENTS.md
+        case = runner.load_cases(FIXTURES_DIR, case_ids=["review-clean-ship"])[0]
+        bundle_dir = os.path.join(self.tmp.name, "bundle-fallback")
+        real_git = runner._git
+
+        def fake_git(repo: str, *args: str, check: bool = True):
+            if args[:1] == ("show",) and args[1].endswith(":AGENTS.md"):
+                return subprocess.CompletedProcess(
+                    args=["git", *args], returncode=128, stdout="", stderr="fatal: path 'AGENTS.md' does not exist"
+                )
+            return real_git(repo, *args, check=check)
+
+        stderr_buf = io.StringIO()
+        with mock.patch.object(runner, "_git", side_effect=fake_git), mock.patch.object(sys, "stderr", stderr_buf):
+            target = runner._prepare_isolated_bundle(
+                case=case,
+                repo_root=REPO_ROOT,
+                workdir=REPO_ROOT,
+                bundle_dir=bundle_dir,
+                requested_mode="auto",
+            )
+        self.assertIn("review-clean-ship", stderr_buf.getvalue())
+        self.assertIn("AGENTS.md", stderr_buf.getvalue())
+        self.assertEqual(target["rules"]["AGENTS.md"], "working-tree:AGENTS.md")
+
+    def test_plan_review_groups_matches_prepare_including_deleted_sql_and_standard_mode(self) -> None:
+        # R1-10 & R1-27: Cover standard, compact, auto thresholds, case_default_mode, and deleted SQL migration.
+        small_patch = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-let x = 1;\n+let x = 2;\n"
+        mode, groups, skipped = runner.plan_review_groups(
+            small_patch, ["src/a.rs"], [], requested_mode="auto", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode, "compact")
+        self.assertEqual(groups, [["uptime", "logging", "design", "correctness"]])
+        self.assertEqual(skipped, ["performance"])
+
+        # Deleted SQL migration must include performance (R1-27)
+        deleted_mig_patch = (
+            "diff --git a/crates/ace-core/migrations/0099_drop.sql b/crates/ace-core/migrations/0099_drop.sql\n"
+            "deleted file mode 100644\n"
+            "--- a/crates/ace-core/migrations/0099_drop.sql\n"
+            "+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n"
+            "-DROP TABLE old_cache;\n"
+        )
+        changed_tuples = runner._changed_tuples_from_patch(deleted_mig_patch)
+        self.assertEqual(changed_tuples, [("D", "crates/ace-core/migrations/0099_drop.sql", "")])
+        mode_del, groups_del, skipped_del = runner.plan_review_groups(
+            deleted_mig_patch, changed_tuples, [], requested_mode="auto", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode_del, "compact")
+        self.assertEqual(skipped_del, [])
+        self.assertIn("performance", groups_del[0])
+
+        # Perf lead and PERF_DIFF_HINT both include performance
+        _, _, skipped_lead = runner.plan_review_groups(
+            small_patch, ["src/a.rs"], [{"dimension": "performance"}], requested_mode="auto", repo_root=REPO_ROOT
+        )
+        self.assertEqual(skipped_lead, [])
+        sql_hint_patch = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-x\n+sqlx::query!(\"SELECT 1\")\n"
+        _, _, skipped_hint = runner.plan_review_groups(
+            sql_hint_patch, ["src/a.rs"], [], requested_mode="auto", repo_root=REPO_ROOT
+        )
+        self.assertEqual(skipped_hint, [])
+
+        # Medium diff (61..150 lines) -> 2-group compact; large diff (>150 lines) -> auto standard, forced compact -> 2 groups
+        med_patch = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,70 @@\n" + "+let a = 1;\n" * 70
+        mode_med, groups_med, _ = runner.plan_review_groups(
+            med_patch, ["src/a.rs"], [], requested_mode="auto", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode_med, "compact")
+        self.assertEqual(len(groups_med), 2)
+
+        large_patch = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1,160 @@\n" + "+let a = 1;\n" * 160
+        mode_auto_lg, groups_auto_lg, _ = runner.plan_review_groups(
+            large_patch, ["src/a.rs"], [], requested_mode="auto", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode_auto_lg, "standard")
+        self.assertEqual(len(groups_auto_lg), 4)
+
+        mode_forced_cmp, groups_forced_cmp, _ = runner.plan_review_groups(
+            large_patch, ["src/a.rs"], [], requested_mode="compact", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode_forced_cmp, "compact")
+        self.assertEqual(len(groups_forced_cmp), 2)
+
+        # Standard mode (explicit and via case_default_mode) runs all 5 core dimensions individually
+        mode_std, groups_std, skipped_std = runner.plan_review_groups(
+            small_patch, ["src/a.rs"], [], requested_mode="standard", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode_std, "standard")
+        self.assertEqual(skipped_std, [])
+        self.assertEqual(groups_std, [["uptime"], ["logging"], ["performance"], ["design"], ["correctness"]])
+        mode_def, groups_def, _ = runner.plan_review_groups(
+            small_patch, ["src/a.rs"], [], requested_mode="auto", case_default_mode="standard", repo_root=REPO_ROOT
+        )
+        self.assertEqual(mode_def, "standard")
+        self.assertEqual(len(groups_def), 5)
+
+    def test_relative_cases_dir_standard_mode_clean_fixture_brace_and_stale_bundle_resume(self) -> None:
+        # R1-23: review-clean-ship diff.patch applies all 21 lines including closing brace
+        clean_patch = _read_text(os.path.join(FIXTURES_DIR, "review-clean-ship", "diff.patch"))
+        self.assertIn("@@ -0,0 +1,21 @@", clean_patch)
+
+        state_file = os.path.join(self.tmp.name, "std-state.json")
+        _write_executable(
+            os.path.join(self.bin_dir, "claude"),
+            FakeReviewVerifyShimBuilder.script_body(harness="claude", state_file=state_file),
+        )
+
+        # R1-16 & R1-10: Run with a RELATIVE cases_dir and review_mode='standard'
+        rel_fixtures = os.path.relpath(FIXTURES_DIR, os.getcwd())
+        std_out = os.path.join(self.tmp.name, "std-run")
+        summary = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=rel_fixtures,
+            out_dir=std_out,
+            repo_root=REPO_ROOT,
+            case_ids=["review-clean-ship"],
+            review_mode="standard",
+            trials=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        self.assertEqual(summary["cases"][0]["status"], "ok", summary["cases"][0].get("error"))
+        raw_dir = os.path.join(std_out, "raw", "review-clean-ship-t1")
+        for dim in ("uptime", "logging", "performance", "design", "correctness", "tests"):
+            self.assertTrue(
+                os.path.isfile(os.path.join(raw_dir, f"stage-review-{dim}.json")),
+                f"missing standard-mode stage log for {dim}",
+            )
+
+        # R1-18: Resuming a failed review trial clears stale bundle files (flaws/dismissed/skipped dims)
+        resume_out = os.path.join(self.tmp.name, "stale-resume")
+        stale_bundle = os.path.join(resume_out, "raw", "review-clean-ship-t1", "bundle")
+        os.makedirs(stale_bundle, exist_ok=True)
+        os.makedirs(os.path.join(resume_out, "trials"), exist_ok=True)
+        with open(os.path.join(resume_out, "run_meta.json"), "w", encoding="utf-8") as fp:
+            json.dump(
+                {
+                    "run_id": "stale-resume",
+                    "harness": "claude",
+                    "cases_dir": FIXTURES_DIR,
+                    "case_ids": ["review-clean-ship"],
+                    "trials": 1,
+                    "review_mode": "compact",
+                },
+                fp,
+            )
+        with open(os.path.join(resume_out, "trials", "review-clean-ship-t1.json"), "w", encoding="utf-8") as fp:
+            json.dump({"case_id": "review-clean-ship", "trial": 1, "kind": "review", "status": "error"}, fp)
+        # Plant stale files from an aborted prior attempt
+        with open(os.path.join(stale_bundle, "findings-performance.json"), "w", encoding="utf-8") as fp:
+            json.dump(
+                [
+                    {
+                        "dimension": "performance",
+                        "severity": "blocker",
+                        "origin": "new",
+                        "file": "a.rs",
+                        "line": 1,
+                        "title": "Stale blocker from prior aborted attempt",
+                        "evidence": "stale",
+                        "impact": "stale",
+                        "fix": "stale",
+                        "risks": [{"level": "low", "risk": "r", "guard": "g"}],
+                    }
+                ],
+                fp,
+            )
+        with open(os.path.join(stale_bundle, "flaws-uptime.json"), "w", encoding="utf-8") as fp:
+            json.dump([{"dimension": "uptime", "title": "Stale flaw"}], fp)
+
+        resumed = runner.run_eval_sweep(
+            harness="",
+            cases_dir="",
+            out_dir=resume_out,
+            repo_root=REPO_ROOT,
+            trials=None,
+            review_mode=None,
+            timeout=30,
+            resume_dir=resume_out,
+            path_env=self.bin_dir,
+        )
+        self.assertEqual(resumed["cases"][0]["status"], "ok", resumed["cases"][0].get("error"))
+        self.assertEqual(resumed["cases"][0]["actual_verdict"], "ship")
+        self.assertFalse(os.path.exists(os.path.join(stale_bundle, "findings-performance.json")))
+        self.assertFalse(os.path.exists(os.path.join(stale_bundle, "flaws-uptime.json")))
+
+    def test_runner_validation_load_cases_and_verdict_floor_enforcement(self) -> None:
+        # R1-13: load_cases error checks and --kind filtering
+        with self.assertRaises(runner.EvalError):
+            runner.load_cases(os.path.join(self.tmp.name, "no-such-dir"))
+        rev_only = runner.load_cases(FIXTURES_DIR, kind="review")
+        self.assertTrue(rev_only and all(c["kind"] == "review" for c in rev_only))
+        ver_only = runner.load_cases(FIXTURES_DIR, kind="verify")
+        self.assertEqual([c["id"] for c in ver_only], ["verify-mixed"])
+        with self.assertRaises(runner.EvalError):
+            runner.load_cases(FIXTURES_DIR, case_ids=["does-not-exist"])
+
+        bad_cases = os.path.join(self.tmp.name, "bad-cases")
+        os.makedirs(os.path.join(bad_cases, "c1"))
+        with open(os.path.join(bad_cases, "c1", "case.json"), "w", encoding="utf-8") as fp:
+            json.dump({"id": "c1", "kind": "unknown", "base_sha": "abc"}, fp)
+        with self.assertRaises(runner.EvalError):
+            runner.load_cases(bad_cases)
+
+        # _validate_finding_item and _validate_verify_vote rejections
+        with self.assertRaises(runner.EvalError):
+            runner._validate_finding_item({"dimension": "bad"})
+        with self.assertRaises(runner.EvalError):
+            runner._validate_finding_item(
+                {"dimension": "uptime", "severity": "blocker", "origin": "new", "file": "a.rs", "title": "t", "evidence": "e", "risks": []}
+            )
+        with self.assertRaises(runner.EvalError):
+            runner._validate_verify_vote({"cid": "C1", "verdict": "MAYBE", "severity": "nit", "origin": "new", "reason": "r"})
+        with self.assertRaises(runner.EvalError):
+            runner._validate_verify_vote("not-a-dict")
+
+        # _worse_verdict enforces verdict_floor ('rework') even when lead outputs 'ship'
+        self.assertEqual(runner._worse_verdict("ship", "rework"), "rework")
+        self.assertEqual(runner._worse_verdict("rework", "ship"), "rework")
+        self.assertEqual(runner._worse_verdict("ship", "fix-first"), "fix-first")
+
+        # End-to-end verdict_floor override + review batch verification with flaws/dismissed
+        lenient_body = _make_fake_cli_script(
+            "claude",
+            """
+if "binary evaluation judge for /ace-review" in PROMPT:
+    payload = {"matched": True, "finding_id": "R1-1", "reason": "matched"}
+elif "You are the /ace-review lead judge" in PROMPT:
+    payload = {
+        "ranked": [{"cid": "C1", "bucket": "act on", "judgment": "Blocker.", "repeats": None}],
+        "door": "two-way",
+        "door_reason": "Reversible.",
+        "verdict": "ship",
+        "summary": "Lenient lead verdict that finish verdict_floor must override to rework.",
+    }
+elif "You are the batch verifier for /ace-review" in PROMPT:
+    payload = {
+        "candidates": [],
+        "carried": [],
+        "flaws": [],
+        "dismissed": [{"did": "D1", "verdict": "UPHELD", "reason": "Fine to dismiss.", "finding": None}],
+    }
+elif "You verify candidate " in PROMPT:
+    cid = PROMPT.split("You verify candidate ", 1)[1].split(" ", 1)[0]
+    payload = {"cid": cid, "verdict": "CONFIRMED", "severity": "blocker", "origin": "new", "reason": "Confirmed.", "note": None}
+elif "uptime" in PROMPT:
+    payload = {
+        "findings": [{
+            "dimension": "uptime", "severity": "blocker", "origin": "new",
+            "file": "crates/ace-core/src/synthetic_eval_bug.rs", "line": 5,
+            "title": "Unbounded wait", "evidence": "No timeout", "impact": "Hangs", "fix": "Add timeout",
+            "risks": [{"level": "low", "risk": "r", "guard": "g"}],
+        }],
+        "flaws": [],
+        "dismissed": [{
+            "dimension": "uptime", "file": "crates/ace-core/src/synthetic_eval_bug.rs", "line": 1,
+            "title": "Minor style", "harm": "low", "why_not": "not a bug",
+        }],
+    }
+else:
+    payload = {"findings": [], "flaws": [], "dismissed": []}
+print(json.dumps({"type": "result", "is_error": False, "structured_output": payload, "usage": {"input_tokens": 10, "output_tokens": 5}}))
+""",
+        )
+        _write_executable(os.path.join(self.bin_dir, "claude"), lenient_body)
+        floor_out = os.path.join(self.tmp.name, "floor-run")
+        summary = runner.run_eval_sweep(
+            harness="claude",
+            cases_dir=FIXTURES_DIR,
+            out_dir=floor_out,
+            repo_root=REPO_ROOT,
+            case_ids=["review-known-bug"],
+            trials=1,
+            timeout=30,
+            path_env=self.bin_dir,
+        )
+        self.assertEqual(summary["cases"][0]["status"], "ok", summary["cases"][0].get("error"))
+        self.assertEqual(summary["cases"][0]["actual_verdict"], "rework")
+        self.assertTrue(
+            os.path.isfile(os.path.join(floor_out, "raw", "review-known-bug-t1", "stage-verify-batch.json"))
+        )
+
+
+def _make_temp_repo_with_worktree_and_denylist(base_tmp: str) -> dict[str, str]:
+    """Create a temporary git repo + linked worktree + synthetic site denylist for real public_text.py tests."""
+    main_repo = os.path.join(base_tmp, "ace-main")
+    worktree_repo = os.path.join(base_tmp, "ace-wt")
+    site_repo = os.path.join(base_tmp, "site-ws")
+    os.makedirs(main_repo)
+    os.makedirs(site_repo)
+
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+
+    def run_git(cwd: str, *args: str) -> None:
+        subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, text=True, env=git_env, timeout=30)
+
+    # Real public_text.py copied into main_repo so both main_repo and linked worktree have it
+    real_public_text = os.path.join(REPO_ROOT, ".agents", "skills", "factory", "scripts", "public_text.py")
+    rel_script = os.path.join(".agents", "skills", "factory", "scripts", "public_text.py")
+    dst_script = os.path.join(main_repo, rel_script)
+    os.makedirs(os.path.dirname(dst_script), exist_ok=True)
+    shutil.copyfile(real_public_text, dst_script)
+
+    run_git(main_repo, "init")
+    run_git(main_repo, "add", rel_script)
+    run_git(main_repo, "commit", "-m", "init")
+    run_git(main_repo, "worktree", "add", "--detach", worktree_repo, "HEAD")
+
+    # Initialize synthetic site workspace with a synthetic denylist (never real site names)
+    run_git(site_repo, "init")
+    denylist_path = os.path.join(site_repo, ".factory", "public-denylist.toml")
+    os.makedirs(os.path.dirname(denylist_path), exist_ok=True)
+    with open(denylist_path, "w", encoding="utf-8") as fp:
+        fp.write('[[term]]\ntext = "AcmeSecretVendor"\nreason = "synthetic test vendor"\n')
+
+    # .site-workspaces lives ONLY in main_repo (just like git-ignored .site-workspaces in real ace-rs)
+    with open(os.path.join(main_repo, ".site-workspaces"), "w", encoding="utf-8") as fp:
+        fp.write(site_repo + "\n")
+
+    return {
+        "main_repo": main_repo,
+        "worktree_repo": worktree_repo,
+        "site_repo": site_repo,
+        "denylist_path": denylist_path,
+        "public_text": dst_script,
+    }
+
+
+class ExportTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env_repos = _make_temp_repo_with_worktree_and_denylist(self.tmp.name)
+        self.main_repo = self.env_repos["main_repo"]
+        self.worktree_repo = self.env_repos["worktree_repo"]
+        self.denylist_path = self.env_repos["denylist_path"]
+
+        self.bundle = os.path.join(self.tmp.name, "bundle-round-2")
+        os.makedirs(self.bundle)
+        with open(os.path.join(self.bundle, "target.json"), "w", encoding="utf-8") as fp:
+            json.dump(
+                {
+                    "merge_base": "16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+                    "review_mode": "compact",
+                },
+                fp,
+            )
+        with open(os.path.join(self.bundle, "diff.patch"), "w", encoding="utf-8") as fp:
+            fp.write("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+b\n")
+        with open(os.path.join(self.bundle, "checks.txt"), "w", encoding="utf-8") as fp:
+            fp.write("== fmt\nexit[fmt]=0\n== done\n")
+        with open(os.path.join(self.bundle, "leads.json"), "w", encoding="utf-8") as fp:
+            json.dump([], fp)
+        with open(os.path.join(self.bundle, "pr.md"), "w", encoding="utf-8") as fp:
+            fp.write("# Clean PR\n")
+        with open(os.path.join(self.bundle, "candidates.json"), "w", encoding="utf-8") as fp:
+            json.dump([{"cid": "C1", "severity": "fix-first", "origin": "new"}], fp)
+        with open(os.path.join(self.bundle, "plan.json"), "w", encoding="utf-8") as fp:
+            json.dump(
+                {"single": [{"cid": "C1", "votes": 1}], "batch": [], "carry": ["R1-1"], "flaws": [], "dismissed": []},
+                fp,
+            )
+        with open(os.path.join(self.bundle, "previous.json"), "w", encoding="utf-8") as fp:
+            json.dump([{"id": "R1-1", "title": "Carried finding from round 1"}], fp)
+        with open(os.path.join(self.bundle, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump({"verdict_floor": "rework"}, fp)
+        with open(os.path.join(self.bundle, "verified.json"), "w", encoding="utf-8") as fp:
+            json.dump(
+                [
+                    {
+                        "id": "R1-1",
+                        "dimension": "uptime",
+                        "severity": "blocker",
+                        "origin": "new",
+                        "bucket": "act on",
+                        "file": "a.rs",
+                        "title": "Unbounded wait",
+                    },
+                    {
+                        "id": "R1-2",
+                        "dimension": "design",
+                        "severity": "nit",
+                        "origin": "new",
+                        "bucket": "noted",
+                        "file": "a.rs",
+                        "title": "Ignored nit",
+                    },
+                ],
+                fp,
+            )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_export_real_public_text_from_worktree_refuses_exit_1_and_exit_2(self) -> None:
+        # R1-1 & R1-8: Exporting from a linked git worktree must resolve main checkout's .site-workspaces
+        out_cases = os.path.join(self.worktree_repo, "tools", "evals", "cases")
+
+        # Exit 1: denylisted term in diff.patch refuses export from linked worktree
+        with open(os.path.join(self.bundle, "diff.patch"), "w", encoding="utf-8") as fp:
+            fp.write("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+// AcmeSecretVendor\n")
+        with self.assertRaises(runner.ExportError) as ctx1:
+            runner.export_case(
+                self.bundle,
+                case_id="blocked-term",
+                kind="review",
+                out_cases_dir=out_cases,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("exit 1", str(ctx1.exception))
+        self.assertFalse(os.path.exists(os.path.join(out_cases, "blocked-term")))
+
+        # Restore clean diff, put denylisted term in previous.json -> verify export must refuse (R1-20)
+        with open(os.path.join(self.bundle, "diff.patch"), "w", encoding="utf-8") as fp:
+            fp.write("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+b\n")
+        with open(os.path.join(self.bundle, "previous.json"), "w", encoding="utf-8") as fp:
+            json.dump([{"id": "R1-1", "title": "Leaked AcmeSecretVendor in previous"}], fp)
+        with self.assertRaises(runner.ExportError) as ctx_prev:
+            runner.export_case(
+                self.bundle,
+                case_id="blocked-prev",
+                kind="verify",
+                out_cases_dir=out_cases,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("exit 1", str(ctx_prev.exception))
+        self.assertFalse(os.path.exists(os.path.join(out_cases, "blocked-prev")))
+
+        # Restore clean previous.json, remove site denylist -> real public_text.py exits 2 and refuses
+        with open(os.path.join(self.bundle, "previous.json"), "w", encoding="utf-8") as fp:
+            json.dump([{"id": "R1-1", "title": "Clean carried finding"}], fp)
+        os.remove(self.denylist_path)
+        with self.assertRaises(runner.ExportError) as ctx2:
+            runner.export_case(
+                self.bundle,
+                case_id="missing-denylist",
+                kind="review",
+                out_cases_dir=out_cases,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("exit 2", str(ctx2.exception))
+        self.assertFalse(os.path.exists(os.path.join(out_cases, "missing-denylist")))
+
+    def test_export_real_public_text_succeeds_for_review_skeleton_and_round2_verify(self) -> None:
+        out_cases = os.path.join(self.worktree_repo, "tools", "evals", "cases")
+        res_rev = runner.export_case(
+            self.bundle,
+            case_id="clean-review",
+            kind="review",
+            out_cases_dir=out_cases,
+            repo_root=self.worktree_repo,
+        )
+        self.assertTrue(res_rev["ok"])
+        self.assertTrue(res_rev["public_checked"])
+        rev_dir = os.path.join(out_cases, "clean-review")
+        rev_meta = _read_json(os.path.join(rev_dir, "case.json"))
+        # Non-empty verified.json populates review expected_bugs skeleton with new act-on findings only (R1-8)
+        self.assertEqual(rev_meta["expected"]["verdict"], "rework")
+        self.assertEqual(rev_meta["expected"]["max_blocking_findings"], 1)
+        self.assertEqual(len(rev_meta["expected"]["expected_bugs"]), 1)
+        self.assertIn("Unbounded wait", rev_meta["expected"]["expected_bugs"][0]["summary"])
+
+        res_ver = runner.export_case(
+            self.bundle,
+            case_id="clean-verify",
+            kind="verify",
+            out_cases_dir=out_cases,
+            repo_root=self.worktree_repo,
+        )
+        self.assertTrue(res_ver["ok"])
+        ver_dir = os.path.join(out_cases, "clean-verify")
+        self.assertTrue(os.path.isfile(os.path.join(ver_dir, "candidates.json")))
+        self.assertTrue(os.path.isfile(os.path.join(ver_dir, "plan.json")))
+        # R1-20: Round 2+ verify export includes previous.json
+        self.assertTrue(os.path.isfile(os.path.join(ver_dir, "previous.json")))
+        self.assertEqual(_read_json(os.path.join(ver_dir, "previous.json"))[0]["id"], "R1-1")
+        ver_meta = _read_json(os.path.join(ver_dir, "case.json"))
+        self.assertIn("C1", ver_meta["expected"])
+
+    def test_export_rejects_no_public_check_inside_worktree_or_main_checkout_and_refusal_paths(self) -> None:
+        # R1-1: --no-public-check refused both inside linked worktree AND inside main checkout
+        for inside_out in (
+            os.path.join(self.worktree_repo, "tools", "evals", "cases"),
+            os.path.join(self.main_repo, "tools", "evals", "cases"),
+        ):
+            with self.assertRaises(runner.ExportError) as ctx:
+                runner.export_case(
+                    self.bundle,
+                    case_id="forbidden-flag",
+                    kind="review",
+                    out_cases_dir=inside_out,
+                    no_public_check=True,
+                    repo_root=self.worktree_repo,
+                )
+            self.assertIn("--no-public-check", str(ctx.exception))
+            self.assertFalse(os.path.exists(os.path.join(inside_out, "forbidden-flag")))
+
+        outside_out = os.path.join(self.tmp.name, "private-cases")
+        res = runner.export_case(
+            self.bundle,
+            case_id="private-case",
+            kind="review",
+            out_cases_dir=outside_out,
+            no_public_check=True,
+            repo_root=self.worktree_repo,
+        )
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["public_checked"])
+        self.assertTrue(os.path.isfile(os.path.join(outside_out, "private-case", "case.json")))
+
+        # R1-19: '.' and '..' and leading-dot case IDs must be rejected without deleting --out or its parent
+        sentinel = os.path.join(outside_out, "keep.txt")
+        with open(sentinel, "w", encoding="utf-8") as fp:
+            fp.write("keep")
+        for bad_id in (".", "..", ".hidden", "a/b", ""):
+            with self.assertRaises(runner.ExportError):
+                runner.export_case(
+                    self.bundle,
+                    case_id=bad_id,
+                    kind="review",
+                    out_cases_dir=outside_out,
+                    no_public_check=True,
+                    repo_root=self.worktree_repo,
+                )
+        self.assertTrue(os.path.isfile(sentinel))
+
+        # R1-4: public_text.py timeout converts to ExportError without writing
+        real_subprocess_run = subprocess.run
+
+        def timeout_only_public_text(cmd, *args, **kwargs):
+            if any("public_text.py" in str(part) for part in cmd):
+                raise subprocess.TimeoutExpired(cmd=cmd, timeout=1)
+            return real_subprocess_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(runner.subprocess, "run", side_effect=timeout_only_public_text):
+            with self.assertRaises(runner.ExportError) as ctx_timeout:
+                runner.export_case(
+                    self.bundle,
+                    case_id="timeout-export",
+                    kind="review",
+                    out_cases_dir=outside_out,
+                    repo_root=self.worktree_repo,
+                )
+        self.assertIn("public_text.py", str(ctx_timeout.exception))
+        self.assertFalse(os.path.exists(os.path.join(outside_out, "timeout-export")))
+
+        # R1-8: Missing public_text.py, missing required bundle files
+        with self.assertRaises(runner.ExportError):
+            runner.export_case(
+                self.bundle,
+                case_id="missing-script",
+                kind="review",
+                out_cases_dir=outside_out,
+                repo_root=self.worktree_repo,
+                public_text_script=os.path.join(self.tmp.name, "no-such-public-text.py"),
+            )
+
+        incomplete = os.path.join(self.tmp.name, "incomplete-bundle")
+        os.makedirs(incomplete)
+        with open(os.path.join(incomplete, "target.json"), "w", encoding="utf-8") as fp:
+            json.dump({"merge_base": "16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea"}, fp)
+        with self.assertRaises(runner.ExportError):
+            runner.export_case(
+                incomplete,
+                case_id="missing-diff",
+                kind="review",
+                out_cases_dir=outside_out,
+                no_public_check=True,
+                repo_root=self.worktree_repo,
+            )
+
+        # R1-13: CLI eval.py export subcommand works end-to-end
+        cli_out = os.path.join(self.tmp.name, "cli-exported")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                os.path.join(EVALS_DIR, "eval.py"),
+                "export",
+                self.bundle,
+                "--id",
+                "cli-case",
+                "--kind",
+                "verify",
+                "--out",
+                cli_out,
+                "--no-public-check",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(cli_out, "cli-case", "previous.json")))
+
+    def test_resolve_common_repo_root_fails_closed_and_logs_on_git_errors(self) -> None:
+        # OSError (e.g. git missing from PATH) logs to stderr and fails closed with ExportError
+        for exc in (
+            FileNotFoundError("git not found"),
+            subprocess.TimeoutExpired(cmd=["git"], timeout=1),
+        ):
+            stderr_buf = io.StringIO()
+            with (
+                mock.patch.object(runner.subprocess, "run", side_effect=exc),
+                mock.patch.object(sys, "stderr", stderr_buf),
+                self.assertRaises(runner.ExportError) as ctx,
+            ):
+                runner.resolve_common_repo_root(self.worktree_repo)
+            self.assertIn(os.path.abspath(self.worktree_repo), stderr_buf.getvalue())
+            self.assertIn("warning:", stderr_buf.getvalue())
+            self.assertIn(os.path.abspath(self.worktree_repo), str(ctx.exception))
+
+        # Non-zero git exit on linked worktree (.git file) logs stderr and fails closed with ExportError
+        bad_git = subprocess.CompletedProcess(
+            args=["git"], returncode=128, stdout="", stderr="fatal: detected dubious ownership\n"
+        )
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(runner.subprocess, "run", return_value=bad_git),
+            mock.patch.object(sys, "stderr", stderr_buf),
+            self.assertRaises(runner.ExportError) as ctx_wt,
+        ):
+            runner.resolve_common_repo_root(self.worktree_repo)
+        self.assertIn(os.path.abspath(self.worktree_repo), stderr_buf.getvalue())
+        self.assertIn("dubious ownership", stderr_buf.getvalue())
+        self.assertIn("dubious ownership", str(ctx_wt.exception))
+
+        # Non-zero git exit on primary checkout (.git dir) logs warning and returns primary root
+        stderr_primary = io.StringIO()
+        with (
+            mock.patch.object(runner.subprocess, "run", return_value=bad_git),
+            mock.patch.object(sys, "stderr", stderr_primary),
+        ):
+            resolved = runner.resolve_common_repo_root(self.main_repo)
+        self.assertEqual(resolved, os.path.abspath(self.main_repo))
+        self.assertIn(os.path.abspath(self.main_repo), stderr_primary.getvalue())
+        self.assertIn("dubious ownership", stderr_primary.getvalue())
+
+        # Non-git directory (no .git entry) falls back quietly to root_abs
+        non_git_dir = os.path.join(self.tmp.name, "not-a-repo")
+        os.makedirs(non_git_dir)
+        stderr_nongit = io.StringIO()
+        with mock.patch.object(sys, "stderr", stderr_nongit):
+            self.assertEqual(runner.resolve_common_repo_root(non_git_dir), os.path.abspath(non_git_dir))
+        self.assertEqual(stderr_nongit.getvalue(), "")
+
+
+class PublishTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env_repos = _make_temp_repo_with_worktree_and_denylist(self.tmp.name)
+        self.main_repo = self.env_repos["main_repo"]
+        self.worktree_repo = self.env_repos["worktree_repo"]
+        self.denylist_path = self.env_repos["denylist_path"]
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _make_run_dir(
+        self,
+        name: str,
+        *,
+        run_id: str = "20261212T003000Z-claude",
+        timestamp: str = "2026-12-12T00:30:00+00:00",
+        harness: str = "claude",
+        model: str = "sonnet",
+        finding_title: str = "Unbounded HTTP send",
+    ) -> str:
+        run_dir = os.path.join(self.tmp.name, name)
+        os.makedirs(os.path.join(run_dir, "raw", "case-1"), exist_ok=True)
+        os.makedirs(os.path.join(run_dir, "trials"), exist_ok=True)
+        with open(os.path.join(run_dir, "raw", "case-1", "stage-review.json"), "w", encoding="utf-8") as fp:
+            json.dump({"stdout": "huge raw transcript"}, fp)
+        with open(os.path.join(run_dir, "trials", "case-1-t1.json"), "w", encoding="utf-8") as fp:
+            json.dump({"case_id": "case-1"}, fp)
+        with open(os.path.join(run_dir, "run_meta.json"), "w", encoding="utf-8") as fp:
+            json.dump({"run_id": run_id}, fp)
+        summary = scoreboard.build_summary(
+            run_id=run_id,
+            timestamp=timestamp,
+            ace_rs_sha="16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+            rubric_sha256="abc123",
+            harness=harness,
+            model=model,
+            effort="medium",
+            review_mode="compact",
+            judge_harness="codex",
+            judge_model="gpt-5.4",
+            self_judged=False,
+            cases=[
+                {
+                    "case_id": "review-known-bug",
+                    "trial": 1,
+                    "kind": "review",
+                    "status": "ok",
+                    "passed": True,
+                    "duration_s": 4.2,
+                    "usage": {"total_tokens": 500},
+                    "review_mode": "compact",
+                    "actual_verdict": "rework",
+                    "expected_verdict": "rework",
+                    "actual_door": "two-way",
+                    "expected_door": "two-way",
+                    "grade": {"kind": "review", "verdict_match": True, "door_match": True, "passed": True},
+                    "findings": [
+                        {
+                            "id": "R1-1",
+                            "dimension": "uptime",
+                            "severity": "blocker",
+                            "origin": "new",
+                            "bucket": "act on",
+                            "file": "a.rs",
+                            "line": 5,
+                            "title": finding_title,
+                        }
+                    ],
+                    "metrics": {},
+                }
+            ],
+        )
+        with open(os.path.join(run_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(summary, fp, indent=2)
+        return run_dir
+
+    def test_publish_copies_only_summary_regenerates_scoreboards_and_checks_real_public_text(self) -> None:
+        run_dir = self._make_run_dir("clean-run")
+        results_dir = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "results")
+        out_md = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.md")
+        out_html = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.html")
+
+        res = runner.publish_run(
+            run_dir,
+            results_dir=results_dir,
+            out_md=out_md,
+            out_html=out_html,
+            repo_root=self.worktree_repo,
+        )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["public_checked"])
+        self.assertEqual(res["runs"], 1)
+
+        dest_folder = os.path.join(results_dir, "2026-12-12-20261212T003000Z-claude")
+        self.assertEqual(res["summary_path"], os.path.join(dest_folder, "summary.json"))
+        # Only compact summary.json is copied; raw/, trials/, and run_meta.json are NEVER copied
+        self.assertEqual(os.listdir(dest_folder), ["summary.json"])
+        self.assertFalse(os.path.exists(os.path.join(dest_folder, "raw")))
+        self.assertIn("20261212T003000Z-claude", _read_text(out_md))
+        self.assertIn("20261212T003000Z-claude", _read_text(out_html))
+
+    def test_publish_refuses_inside_repo_on_public_text_exit_1_or_2_without_modifying_existing_files(self) -> None:
+        # First publish a clean run so existing scoreboards exist on disk
+        clean_dir = self._make_run_dir("clean-run")
+        results_dir = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "results")
+        out_md = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.md")
+        out_html = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.html")
+        runner.publish_run(
+            clean_dir,
+            results_dir=results_dir,
+            out_md=out_md,
+            out_html=out_html,
+            repo_root=self.worktree_repo,
+        )
+        before_md = _read_text(out_md)
+        before_html = _read_text(out_html)
+
+        # Exit 1: denylisted term in finding title must refuse and leave existing files untouched
+        dirty_dir = self._make_run_dir(
+            "dirty-run",
+            run_id="20261212T010000Z-codex",
+            finding_title="Calls AcmeSecretVendor internal API",
+        )
+        with self.assertRaises(runner.ExportError) as ctx1:
+            runner.publish_run(
+                dirty_dir,
+                results_dir=results_dir,
+                out_md=out_md,
+                out_html=out_html,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("exit 1", str(ctx1.exception))
+        self.assertFalse(os.path.exists(os.path.join(results_dir, "2026-12-12-20261212T010000Z-codex")))
+        self.assertEqual(_read_text(out_md), before_md)
+        self.assertEqual(_read_text(out_html), before_html)
+
+        # Exit 2: missing denylist in site workspace must refuse and leave existing files untouched
+        os.remove(self.denylist_path)
+        second_clean = self._make_run_dir("second-clean", run_id="20261212T020000Z-agy")
+        with self.assertRaises(runner.ExportError) as ctx2:
+            runner.publish_run(
+                second_clean,
+                results_dir=results_dir,
+                out_md=out_md,
+                out_html=out_html,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("exit 2", str(ctx2.exception))
+        self.assertFalse(os.path.exists(os.path.join(results_dir, "2026-12-12-20261212T020000Z-agy")))
+        self.assertEqual(_read_text(out_md), before_md)
+        self.assertEqual(_read_text(out_html), before_html)
+
+    def test_publish_rejects_no_public_check_if_any_output_inside_repo_and_allows_all_outside(self) -> None:
+        run_dir = self._make_run_dir("private-run", finding_title="AcmeSecretVendor private note")
+        out_dir = os.path.join(self.tmp.name, "site-evals")
+        outside_results = os.path.join(out_dir, "results")
+        outside_md = os.path.join(out_dir, "SCOREBOARD.md")
+        outside_html = os.path.join(out_dir, "SCOREBOARD.html")
+
+        # Reject if ANY ONE of results_dir, out_md, or out_html resolves inside worktree or main checkout
+        inside_cases = [
+            (os.path.join(self.worktree_repo, "docs", "res"), outside_md, outside_html),
+            (outside_results, os.path.join(self.main_repo, "docs", "SCOREBOARD.md"), outside_html),
+            (outside_results, outside_md, os.path.join(self.worktree_repo, "docs", "SCOREBOARD.html")),
+        ]
+        for rdir, mdp, htmlp in inside_cases:
+            with self.assertRaises(runner.ExportError) as ctx:
+                runner.publish_run(
+                    run_dir,
+                    results_dir=rdir,
+                    out_md=mdp,
+                    out_html=htmlp,
+                    no_public_check=True,
+                    repo_root=self.worktree_repo,
+                )
+            self.assertIn("--no-public-check", str(ctx.exception))
+
+        # Succeed when ALL outputs resolve outside ace-rs (sibling site workspace usage)
+        res = runner.publish_run(
+            run_dir,
+            results_dir=outside_results,
+            out_md=outside_md,
+            out_html=outside_html,
+            no_public_check=True,
+            repo_root=self.worktree_repo,
+        )
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["public_checked"])
+        self.assertTrue(os.path.isfile(res["summary_path"]))
+        self.assertTrue(os.path.isfile(outside_md))
+        self.assertTrue(os.path.isfile(outside_html))
+
+    def test_publish_rejects_path_traversal_and_malformed_summary_and_cli_defaults(self) -> None:
+        out_dir = os.path.join(self.tmp.name, "outside")
+        for bad_run_id in ("..", ".", "../escape", "a/b", ""):
+            bad_dir = self._make_run_dir(f"bad-{abs(hash(bad_run_id))}", run_id=bad_run_id)
+            with self.assertRaises(runner.ExportError):
+                runner.publish_run(
+                    bad_dir,
+                    results_dir=os.path.join(out_dir, "results"),
+                    out_md=os.path.join(out_dir, "SCOREBOARD.md"),
+                    out_html=os.path.join(out_dir, "SCOREBOARD.html"),
+                    no_public_check=True,
+                    repo_root=self.worktree_repo,
+                )
+
+        # Invalid timestamp format in summary.json is rejected cleanly
+        bad_ts_dir = self._make_run_dir("bad-ts", timestamp="not-a-date")
+        with self.assertRaises(runner.ExportError):
+            runner.publish_run(
+                bad_ts_dir,
+                results_dir=os.path.join(out_dir, "results"),
+                out_md=os.path.join(out_dir, "SCOREBOARD.md"),
+                out_html=os.path.join(out_dir, "SCOREBOARD.html"),
+                no_public_check=True,
+                repo_root=self.worktree_repo,
+            )
+
+        # Missing or malformed summary.json
+        empty_dir = os.path.join(self.tmp.name, "empty-run")
+        os.makedirs(empty_dir)
+        with self.assertRaises(runner.ExportError):
+            runner.publish_run(
+                empty_dir,
+                results_dir=os.path.join(out_dir, "results"),
+                out_md=os.path.join(out_dir, "SCOREBOARD.md"),
+                out_html=os.path.join(out_dir, "SCOREBOARD.html"),
+                no_public_check=True,
+                repo_root=self.worktree_repo,
+            )
+        with open(os.path.join(empty_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            fp.write("{broken json")
+        with self.assertRaises(runner.ExportError):
+            runner.publish_run(
+                empty_dir,
+                results_dir=os.path.join(out_dir, "results"),
+                out_md=os.path.join(out_dir, "SCOREBOARD.md"),
+                out_html=os.path.join(out_dir, "SCOREBOARD.html"),
+                no_public_check=True,
+                repo_root=self.worktree_repo,
+            )
+
+        # CLI defaults for scoreboard and publish point to docs/measurements/evals/
+        run_dir = self._make_run_dir("cli-pub")
+        with (
+            mock.patch.object(eval_cli, "default_repo_root", return_value=self.worktree_repo),
+            mock.patch.object(sys, "stdout", io.StringIO()) as out_buf,
+        ):
+            rc_pub = eval_cli.main(["publish", run_dir])
+            self.assertEqual(rc_pub, 0)
+            pub_payload = json.loads(out_buf.getvalue())
+        self.assertTrue(
+            pub_payload["summary_path"].startswith(
+                os.path.join(self.worktree_repo, "docs", "measurements", "evals", "results")
+            )
+        )
+        self.assertEqual(
+            pub_payload["out_md"],
+            os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.md"),
+        )
+        self.assertEqual(
+            pub_payload["out_html"],
+            os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.html"),
+        )
+
+        with (
+            mock.patch.object(eval_cli, "default_repo_root", return_value=self.worktree_repo),
+            mock.patch.object(sys, "stdout", io.StringIO()) as sb_buf,
+        ):
+            rc_sb = eval_cli.main(["scoreboard"])
+            self.assertEqual(rc_sb, 0)
+            sb_payload = json.loads(sb_buf.getvalue())
+        self.assertEqual(sb_payload["runs"], 1)
+        self.assertEqual(
+            sb_payload["out_md"],
+            os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.md"),
+        )
+        self.assertEqual(
+            sb_payload["out_html"],
+            os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.html"),
+        )
+
+    def test_publish_accumulates_runs_deduplicates_republish_and_rejects_corrupt_existing_summary(self) -> None:
+        results_dir = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "results")
+        out_md = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.md")
+        out_html = os.path.join(self.worktree_repo, "docs", "measurements", "evals", "SCOREBOARD.html")
+
+        run1_id = "20261212T003000Z-claude"
+        run2_id = "20261212T013000Z-codex"
+        run1 = self._make_run_dir("run-1", run_id=run1_id, timestamp="2026-12-12T00:30:00+00:00", model="sonnet")
+        run2 = self._make_run_dir(
+            "run-2",
+            run_id=run2_id,
+            timestamp="2026-12-12T01:30:00+00:00",
+            harness="codex",
+            model="gpt-5.4",
+        )
+
+        res1 = runner.publish_run(
+            run1,
+            results_dir=results_dir,
+            out_md=out_md,
+            out_html=out_html,
+            repo_root=self.worktree_repo,
+        )
+        self.assertEqual(res1["runs"], 1)
+
+        # Publishing a second run preserves the first run and includes both in both scoreboards.
+        res2 = runner.publish_run(
+            run2,
+            results_dir=results_dir,
+            out_md=out_md,
+            out_html=out_html,
+            repo_root=self.worktree_repo,
+        )
+        self.assertEqual(res2["runs"], 2)
+        md_after_2 = _read_text(out_md)
+        html_after_2 = _read_text(out_html)
+        for rid in (run1_id, run2_id):
+            self.assertEqual(md_after_2.count(f"| {rid} |"), 1)
+            self.assertEqual(html_after_2.count(f"<details><summary>{rid} |"), 1)
+
+        # Re-publishing an existing (date, run_id) replaces it in place without duplicating rows.
+        run1_updated = self._make_run_dir(
+            "run-1-updated",
+            run_id=run1_id,
+            timestamp="2026-12-12T00:30:00+00:00",
+            model="opus",
+            finding_title="Updated timeout finding",
+        )
+        res3 = runner.publish_run(
+            run1_updated,
+            results_dir=results_dir,
+            out_md=out_md,
+            out_html=out_html,
+            repo_root=self.worktree_repo,
+        )
+        self.assertEqual(res3["runs"], 2)
+        md_after_3 = _read_text(out_md)
+        html_after_3 = _read_text(out_html)
+        self.assertEqual(md_after_3.count(f"| {run1_id} |"), 1)
+        self.assertEqual(md_after_3.count(f"| {run2_id} |"), 1)
+        self.assertEqual(html_after_3.count(f"<details><summary>{run1_id} |"), 1)
+        self.assertEqual(html_after_3.count(f"<details><summary>{run2_id} |"), 1)
+        self.assertIn("opus", md_after_3)
+        self.assertIn("opus", html_after_3)
+        self.assertNotIn("sonnet", md_after_3)
+        self.assertNotIn("sonnet", html_after_3)
+        self.assertEqual(_read_json(res3["summary_path"])["model"], "opus")
+
+        # Malformed pre-existing summary.json in results_dir converts ValueError to ExportError without touching outputs.
+        corrupt_dir = os.path.join(results_dir, "2026-12-11-corrupt-run")
+        os.makedirs(corrupt_dir)
+        with open(os.path.join(corrupt_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            fp.write("{corrupt json")
+        run3_id = "20261212T023000Z-agy"
+        run3 = self._make_run_dir("run-3", run_id=run3_id, timestamp="2026-12-12T02:30:00+00:00", harness="agy")
+        with self.assertRaises(runner.ExportError) as ctx_corrupt:
+            runner.publish_run(
+                run3,
+                results_dir=results_dir,
+                out_md=out_md,
+                out_html=out_html,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("invalid JSON", str(ctx_corrupt.exception))
+        self.assertFalse(os.path.exists(os.path.join(results_dir, f"2026-12-12-{run3_id}")))
+        self.assertEqual(_read_text(out_md), md_after_3)
+        self.assertEqual(_read_text(out_html), html_after_3)
+
+    def test_publish_cli_flags_error_exit_and_outside_default_public_check(self) -> None:
+        dirty_run = self._make_run_dir(
+            "dirty-outside",
+            run_id="20261212T030000Z-claude",
+            finding_title="AcmeSecretVendor private note",
+        )
+        outside_root = os.path.join(self.tmp.name, "site-workspace-evals")
+        outside_results = os.path.join(outside_root, "results")
+        outside_md = os.path.join(outside_root, "SCOREBOARD.md")
+        outside_html = os.path.join(outside_root, "SCOREBOARD.html")
+
+        # Outside-repo publish with default no_public_check=False still gates via real public_text.py.
+        with self.assertRaises(runner.ExportError) as ctx_outside:
+            runner.publish_run(
+                dirty_run,
+                results_dir=outside_results,
+                out_md=outside_md,
+                out_html=outside_html,
+                no_public_check=False,
+                repo_root=self.worktree_repo,
+            )
+        self.assertIn("exit 1", str(ctx_outside.exception))
+        self.assertFalse(os.path.exists(outside_results))
+        self.assertFalse(os.path.exists(outside_md))
+        self.assertFalse(os.path.exists(outside_html))
+
+        # CLI publish forwards --results-dir, --out-md, --out-html, and --no-public-check for outside paths.
+        with (
+            mock.patch.object(eval_cli, "default_repo_root", return_value=self.worktree_repo),
+            mock.patch.object(sys, "stdout", io.StringIO()) as out_buf,
+        ):
+            rc_ok = eval_cli.main(
+                [
+                    "publish",
+                    dirty_run,
+                    "--results-dir",
+                    outside_results,
+                    "--out-md",
+                    outside_md,
+                    "--out-html",
+                    outside_html,
+                    "--no-public-check",
+                ]
+            )
+            self.assertEqual(rc_ok, 0)
+            payload = json.loads(out_buf.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["public_checked"])
+        self.assertTrue(payload["summary_path"].startswith(outside_results))
+        self.assertEqual(payload["out_md"], outside_md)
+        self.assertEqual(payload["out_html"], outside_html)
+        self.assertTrue(os.path.isfile(payload["summary_path"]))
+        self.assertTrue(os.path.isfile(outside_md))
+        self.assertTrue(os.path.isfile(outside_html))
+        self.assertIn("AcmeSecretVendor", _read_text(payload["summary_path"]))
+
+        # CLI publish with --no-public-check targeting inside ace-rs returns exit 1 and writes stderr error.
+        with (
+            mock.patch.object(eval_cli, "default_repo_root", return_value=self.worktree_repo),
+            mock.patch.object(sys, "stderr", io.StringIO()) as err_buf,
+        ):
+            rc_err = eval_cli.main(["publish", dirty_run, "--no-public-check"])
+        self.assertEqual(rc_err, 1)
+        self.assertIn("--no-public-check", err_buf.getvalue())
+        self.assertFalse(os.path.exists(os.path.join(self.worktree_repo, "docs", "measurements", "evals")))
+
+
+class ScoreboardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.results_dir = os.path.join(self.tmp.name, "results")
+        os.makedirs(self.results_dir)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_scoreboard_renders_md_html_metrics_no_external_urls_and_escapes_xss(self) -> None:
+        xss_payload = "<script>alert(1)</script>"
+        run_a = scoreboard.build_summary(
+            run_id="run-a",
+            ace_rs_sha="16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+            rubric_sha256="abc123",
+            harness="claude",
+            model="sonnet",
+            effort="high",
+            review_mode="compact",
+            judge_harness="claude",
+            judge_model="sonnet",
+            self_judged=True,
+            cases=[
+                {
+                    "case_id": "review-known-bug",
+                    "trial": 1,
+                    "kind": "review",
+                    "status": "ok",
+                    "passed": True,
+                    "duration_s": 12.5,
+                    "usage": {"input_tokens": 1000, "output_tokens": 250, "total_tokens": 1250},
+                    "review_mode": "compact",
+                    "actual_verdict": "rework",
+                    "expected_verdict": "rework",
+                    "actual_door": "two-way",
+                    "expected_door": "two-way",
+                    "grade": {
+                        "kind": "review",
+                        "verdict_match": True,
+                        "door_match": True,
+                        "expected_bugs_total": 1,
+                        "expected_bugs_matched": 1,
+                        "false_positive_act_on": 0,
+                        "is_clean_case": False,
+                        "by_dimension": {
+                            "uptime": {
+                                "expected_bugs": 1,
+                                "matched_bugs": 1,
+                                "emitted_act_on": 1,
+                                "false_positive_act_on": 0,
+                            }
+                        },
+                        "passed": True,
+                    },
+                    "judge_decisions": [
+                        {
+                            "bug_id": "bug-xss",
+                            "dimension": "uptime",
+                            "matched": True,
+                            "finding_id": "R1-1",
+                            "reason": f"Matched finding containing {xss_payload}",
+                        }
+                    ],
+                    "findings": [
+                        {
+                            "id": "R1-1",
+                            "dimension": "uptime",
+                            "severity": "blocker",
+                            "origin": "new",
+                            "bucket": "act on",
+                            "file": "crates/ace-core/src/x.rs",
+                            "line": 10,
+                            "title": f"Unescaped {xss_payload} in finding title",
+                        }
+                    ],
+                    "metrics": {
+                        "runtime_ms": 42.5,
+                        "peak_rss_mb": 18.2,
+                    },
+                }
+            ],
+        )
+        run_a_dir = os.path.join(self.results_dir, "run-a")
+        os.makedirs(run_a_dir)
+        with open(os.path.join(run_a_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(run_a, fp, indent=2)
+
+        out_md = os.path.join(self.tmp.name, "SCOREBOARD.md")
+        out_html = os.path.join(self.tmp.name, "SCOREBOARD.html")
+        result = scoreboard.write_scoreboards(self.results_dir, out_md=out_md, out_html=out_html)
+        self.assertEqual(result["runs"], 1)
+
+        md_text = _read_text(out_md)
+        html_text = _read_text(out_html)
+
+        # Self-judged flagged in both scoreboards
+        self.assertIn("self_judged: true", md_text)
+        self.assertIn("self_judged: true", html_text)
+
+        # Optional per-case metrics rendered in both MD and HTML
+        self.assertIn("runtime_ms", md_text)
+        self.assertIn("peak_rss_mb", md_text)
+        self.assertIn("42.50", md_text)
+        self.assertIn("runtime_ms", html_text)
+        self.assertIn("peak_rss_mb", html_text)
+        self.assertIn("42.50", html_text)
+
+        # Inline SVG chart present and zero external URLs in <script> or <link>
+        self.assertIn("<svg", html_text)
+        self.assertIsNone(re.search(r"<script\b", html_text, re.IGNORECASE))
+        self.assertIsNone(re.search(r"<link\b", html_text, re.IGNORECASE))
+        self.assertNotIn("http://", html_text)
+        self.assertNotIn("https://", html_text)
+
+        # HTML escaping verified against <script>alert(1)</script>
+        self.assertNotIn(xss_payload, html_text)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html_text)
+
+    def test_scoreboard_omits_metrics_section_when_all_metrics_empty(self) -> None:
+        run_b = scoreboard.build_summary(
+            run_id="run-empty-metrics",
+            ace_rs_sha="16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+            rubric_sha256="abc123",
+            harness="codex",
+            model="gpt-5.4",
+            effort="medium",
+            review_mode="standard",
+            judge_harness="claude",
+            judge_model="sonnet",
+            self_judged=False,
+            cases=[
+                {
+                    "case_id": "verify-mixed",
+                    "trial": 1,
+                    "kind": "verify",
+                    "status": "ok",
+                    "passed": True,
+                    "duration_s": 2.0,
+                    "usage": {"total_tokens": 100},
+                    "grade": {
+                        "kind": "verify",
+                        "total_candidates": 2,
+                        "exact_verdict_matches": 2,
+                        "exact_agreement": 1.0,
+                        "group_matches": 2,
+                        "keep_reject_agreement": 1.0,
+                        "false_keeps": 0,
+                        "false_rejects": 0,
+                        "candidates": [],
+                        "passed": True,
+                    },
+                    "metrics": {},
+                }
+            ],
+        )
+        run_dir = os.path.join(self.results_dir, "run-empty-metrics")
+        os.makedirs(run_dir)
+        with open(os.path.join(run_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(run_b, fp)
+
+        out_md = os.path.join(self.tmp.name, "SCOREBOARD_EMPTY.md")
+        out_html = os.path.join(self.tmp.name, "SCOREBOARD_EMPTY.html")
+        scoreboard.write_scoreboards(self.results_dir, out_md=out_md, out_html=out_html)
+        self.assertNotIn("## Per-case metrics", _read_text(out_md))
+        self.assertNotIn("<h2>Per-case metrics</h2>", _read_text(out_html))
+
+    def test_load_summaries_discovers_nested_runs_and_skips_raw_and_worktrees(self) -> None:
+        # R1-22: Mixing depth-1 single runs and depth-2 batch runs must load both while ignoring raw/ and worktrees/.
+        def make_run(rid: str, harness: str) -> dict:
+            return scoreboard.build_summary(
+                run_id=rid,
+                ace_rs_sha="16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+                rubric_sha256="abc",
+                harness=harness,
+                model="m",
+                effort="low",
+                review_mode="auto",
+                judge_harness=harness,
+                judge_model="m",
+                self_judged=False,
+                cases=[],
+            )
+
+        single_dir = os.path.join(self.results_dir, "20261212T000000Z-claude")
+        nested_dir = os.path.join(self.results_dir, "20261212T000100Z-all", "codex")
+        raw_decoy = os.path.join(single_dir, "raw", "case-1", "bundle")
+        wt_decoy = os.path.join(self.results_dir, "worktrees", "wt-1")
+        for d in (single_dir, nested_dir, raw_decoy, wt_decoy):
+            os.makedirs(d, exist_ok=True)
+        with open(os.path.join(single_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(make_run("single-claude", "claude"), fp)
+        with open(os.path.join(nested_dir, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(make_run("nested-codex", "codex"), fp)
+        with open(os.path.join(raw_decoy, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(make_run("raw-decoy", "agy"), fp)
+        with open(os.path.join(wt_decoy, "summary.json"), "w", encoding="utf-8") as fp:
+            json.dump(make_run("wt-decoy", "agy"), fp)
+
+        loaded = scoreboard.load_summaries(self.results_dir)
+        loaded_ids = [s["run_id"] for s in loaded]
+        self.assertEqual(sorted(loaded_ids), ["nested-codex", "single-claude"])
+
+        # Default --all-available writes depth-1 <timestamp>-<harness> dirs under local/evals (R1-22)
+        seen_out_dirs: list[str] = []
+
+        def fake_sweep(**kwargs):
+            seen_out_dirs.append(kwargs["out_dir"])
+            return {"run_id": os.path.basename(kwargs["out_dir"]), "harness": kwargs["harness"], "cases": []}
+
+        with (
+            mock.patch.object(eval_cli, "default_repo_root", return_value=self.tmp.name),
+            mock.patch.object(eval_cli, "detect_harnesses", return_value={"available": ["claude", "codex"]}),
+            mock.patch.object(eval_cli, "run_eval_sweep", side_effect=fake_sweep),
+            mock.patch.object(sys, "stdout", io.StringIO()),
+        ):
+            rc = eval_cli.main(["run", "--all-available"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(seen_out_dirs), 2)
+        for out_dir, h in zip(seen_out_dirs, ("claude", "codex")):
+            self.assertEqual(os.path.dirname(out_dir), os.path.join(self.tmp.name, "local", "evals"))
+            self.assertTrue(os.path.basename(out_dir).endswith(f"-{h}"), out_dir)
+        self.assertEqual(len({os.path.basename(d) for d in seen_out_dirs}), 2)
+
+    def test_build_summary_preserves_self_judged_from_reused_trial_decisions(self) -> None:
+        mixed = scoreboard.build_summary(
+            run_id="resumed-mixed",
+            ace_rs_sha="16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+            rubric_sha256="abc123",
+            harness="claude",
+            model="sonnet",
+            effort="medium",
+            review_mode="compact",
+            judge_harness="codex",
+            judge_model="gpt-5.4",
+            self_judged=False,
+            cases=[
+                {
+                    "case_id": "review-known-bug",
+                    "trial": 1,
+                    "kind": "review",
+                    "status": "ok",
+                    "passed": True,
+                    "duration_s": 5.0,
+                    "usage": {"total_tokens": 100},
+                    "grade": {"kind": "review", "verdict_match": True, "door_match": True, "passed": True},
+                    "judge_decisions": [
+                        {
+                            "bug_id": "b1",
+                            "dimension": "uptime",
+                            "matched": True,
+                            "finding_id": "R1-1",
+                            "reason": "matched",
+                            "judge_harness": "claude",
+                            "self_judged": True,
+                        }
+                    ],
+                    "metrics": {},
+                }
+            ],
+        )
+        self.assertTrue(mixed["self_judged"])
+        self.assertIn("self_judged: true", scoreboard.generate_scoreboard_md([mixed]))
+        self.assertIn("self_judged: true", scoreboard.generate_scoreboard_html([mixed]))
+
+
+class GraderAndCliTests(unittest.TestCase):
+    def test_grader_flags_clean_diff_false_positive_and_verify_disagreements(self) -> None:
+        grade_clean, status, err, _ = grader.grade_review_case(
+            expected={
+                "verdict": "ship",
+                "door": "two-way",
+                "max_blocking_findings": 0,
+                "expected_bugs": [],
+            },
+            actual_verdict="fix-first",
+            actual_door="two-way",
+            verified_findings=[
+                {
+                    "id": "R1-1",
+                    "dimension": "design",
+                    "severity": "fix-first",
+                    "origin": "new",
+                    "bucket": "act on",
+                    "file": "a.rs",
+                    "line": 1,
+                    "title": "Spurious blocker",
+                }
+            ],
+            judge_adapter=None,
+            judge_model=None,
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual(status, "ok")
+        self.assertIsNone(err)
+        self.assertFalse(grade_clean["passed"])
+        self.assertFalse(grade_clean["clean_diff_zero_blockers"])
+        self.assertEqual(grade_clean["false_positive_act_on"], 1)
+
+        grade_ver = grader.grade_verify_case(
+            expected={
+                "C1": {"verdict": "CONFIRMED", "group": "keep"},
+                "C2": {"verdict": "REJECTED", "group": "reject"},
+            },
+            actual_by_cid={
+                "C1": {"verdict": "REJECTED", "reason": "missed"},
+                "C2": {"verdict": "PLAUSIBLE", "reason": "false keep"},
+            },
+        )
+        self.assertFalse(grade_ver["passed"])
+        self.assertEqual(grade_ver["false_keeps"], 1)
+        self.assertEqual(grade_ver["false_rejects"], 1)
+        self.assertEqual(grade_ver["keep_reject_agreement"], 0.0)
+
+    def test_grade_verify_case_edge_cases_and_rejected_ignores_origin_and_severity(self) -> None:
+        # R1-17: Exported verify cases include origin/severity on skeleton entries; REJECTED skips them.
+        grade_rej = grader.grade_verify_case(
+            expected={
+                "C1": {"verdict": "CONFIRMED", "severity": "fix-first", "origin": "new", "group": "keep"},
+                "C2": {"verdict": "REJECTED", "severity": "fix-first", "origin": "new", "group": "reject"},
+            },
+            actual_by_cid={
+                "C1": {"verdict": "CONFIRMED", "severity": "fix-first", "origin": "new", "reason": "ok"},
+                "C2": {"verdict": "REJECTED", "severity": "nit", "origin": None, "reason": "false positive"},
+            },
+        )
+        self.assertTrue(grade_rej["passed"])
+        c2 = [c for c in grade_rej["candidates"] if c["cid"] == "C2"][0]
+        self.assertIsNone(c2["severity_match"])
+        self.assertIsNone(c2["origin_match"])
+
+        # R1-9: Severity mismatch, origin mismatch, PLAUSIBLE vs CONFIRMED, and missing cid
+        grade_mismatches = grader.grade_verify_case(
+            expected={
+                "C1": {"verdict": "CONFIRMED", "severity": "blocker", "origin": "new", "group": "keep"},
+                "C2": {"verdict": "CONFIRMED", "severity": "fix-first", "origin": "pre-existing", "group": "keep"},
+                "C3": {"verdict": "CONFIRMED", "group": "keep"},
+                "C4": {"verdict": "REJECTED", "group": "reject"},
+            },
+            actual_by_cid={
+                "C1": {"verdict": "CONFIRMED", "severity": "fix-first", "origin": "new", "reason": "wrong sev"},
+                "C2": {"verdict": "CONFIRMED", "severity": "fix-first", "origin": "new", "reason": "wrong orig"},
+                "C3": {"verdict": "PLAUSIBLE", "severity": "fix-first", "origin": "new", "reason": "plausible"},
+            },
+        )
+        self.assertFalse(grade_mismatches["passed"])
+        by_cid = {c["cid"]: c for c in grade_mismatches["candidates"]}
+        self.assertFalse(by_cid["C1"]["severity_match"])
+        self.assertFalse(by_cid["C1"]["passed"])
+        self.assertFalse(by_cid["C2"]["origin_match"])
+        self.assertFalse(by_cid["C2"]["passed"])
+        self.assertFalse(by_cid["C3"]["exact_match"])
+        self.assertTrue(by_cid["C3"]["group_match"])
+        self.assertFalse(by_cid["C3"]["passed"])
+        self.assertIsNone(by_cid["C4"]["actual_verdict"])
+        self.assertEqual(by_cid["C4"]["actual_group"], "missing")
+        self.assertFalse(by_cid["C4"]["passed"])
+
+    def test_select_judge_harness_explicit_and_missing_errors(self) -> None:
+        self.assertEqual(grader.select_judge_harness("claude", ["claude", "codex"], "claude"), ("claude", True))
+        self.assertEqual(grader.select_judge_harness("claude", ["claude", "codex"], "codex"), ("codex", False))
+        with self.assertRaises(adapters.HarnessNotFoundError):
+            grader.select_judge_harness("claude", ["claude"], "codex")
+        with self.assertRaises(adapters.HarnessNotFoundError):
+            grader.select_judge_harness("codex", [], None)
+
+    def test_grade_review_case_predicates_judge_errors_and_invalid_finding_id(self) -> None:
+        finding_r1 = {
+            "id": "R1-1",
+            "dimension": "uptime",
+            "severity": "blocker",
+            "origin": "new",
+            "bucket": "act on",
+            "file": "a.rs",
+            "line": 5,
+            "title": "Unbounded wait",
+        }
+        finding_fp = {
+            "id": "R1-2",
+            "dimension": "logging",
+            "severity": "fix-first",
+            "origin": "new",
+            "bucket": "act on",
+            "file": "a.rs",
+            "line": 9,
+            "title": "Extra act-on finding",
+        }
+        expected_buggy = {
+            "verdict": "rework",
+            "door": "two-way",
+            "max_blocking_findings": 1,
+            "expected_bugs": [
+                {
+                    "id": "bug-wait",
+                    "dimension": "uptime",
+                    "severity": "blocker",
+                    "files": ["a.rs"],
+                    "summary": "Unbounded wait",
+                    "mechanism": "No timeout",
+                }
+            ],
+        }
+
+        class StubJudge(adapters.CliAdapter):
+            name = "codex"
+
+            def __init__(self, result: adapters.AdapterResult) -> None:
+                super().__init__("codex")
+                self._result = result
+                self.calls = 0
+
+            def run(self, **kwargs):
+                self.calls += 1
+                return self._result
+
+        ok_match = adapters.AdapterResult(
+            harness="codex",
+            model="gpt",
+            effort=None,
+            cmd=["codex"],
+            status="ok",
+            returncode=0,
+            duration_s=0.1,
+            data={"matched": True, "finding_id": "R1-1", "reason": "same bug"},
+            usage={"total_tokens": 10},
+        )
+
+        # Wrong verdict only -> passed=False
+        g_verdict, st, err, _ = grader.grade_review_case(
+            expected=expected_buggy,
+            actual_verdict="fix-first",
+            actual_door="two-way",
+            verified_findings=[finding_r1],
+            judge_adapter=StubJudge(ok_match),
+            judge_model="gpt",
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual((st, err), ("ok", None))
+        self.assertFalse(g_verdict["verdict_match"])
+        self.assertTrue(g_verdict["door_match"])
+        self.assertFalse(g_verdict["passed"])
+
+        # Wrong door only -> passed=False
+        g_door, st, err, _ = grader.grade_review_case(
+            expected=expected_buggy,
+            actual_verdict="rework",
+            actual_door="one-way",
+            verified_findings=[finding_r1],
+            judge_adapter=StubJudge(ok_match),
+            judge_model="gpt",
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual((st, err), ("ok", None))
+        self.assertTrue(g_door["verdict_match"])
+        self.assertFalse(g_door["door_match"])
+        self.assertFalse(g_door["passed"])
+
+        # max_blocking_findings exceeded + extra FP act-on -> passed=False
+        g_fp, st, err, _ = grader.grade_review_case(
+            expected=expected_buggy,
+            actual_verdict="rework",
+            actual_door="two-way",
+            verified_findings=[finding_r1, finding_fp],
+            judge_adapter=StubJudge(ok_match),
+            judge_model="gpt",
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual((st, err), ("ok", None))
+        self.assertFalse(g_fp["blocking_findings_ok"])
+        self.assertEqual(g_fp["false_positive_act_on"], 1)
+        self.assertEqual(g_fp["false_positive_ids"], ["R1-2"])
+        self.assertFalse(g_fp["passed"])
+
+        # Judge returns matched=False -> passed=False, recall=0.0
+        miss = adapters.AdapterResult(
+            harness="codex", model="gpt", effort=None, cmd=["codex"],
+            status="ok", returncode=0, duration_s=0.1,
+            data={"matched": False, "finding_id": None, "reason": "different bug"},
+        )
+        g_miss, st, err, _ = grader.grade_review_case(
+            expected=expected_buggy,
+            actual_verdict="rework",
+            actual_door="two-way",
+            verified_findings=[finding_r1],
+            judge_adapter=StubJudge(miss),
+            judge_model="gpt",
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual((st, err), ("ok", None))
+        self.assertEqual(g_miss["recall"], 0.0)
+        self.assertFalse(g_miss["passed"])
+
+        # Zero new findings short-circuits judge without calling adapter
+        unused_judge = StubJudge(ok_match)
+        g_zero, st, err, _ = grader.grade_review_case(
+            expected=expected_buggy,
+            actual_verdict="rework",
+            actual_door="two-way",
+            verified_findings=[],
+            judge_adapter=unused_judge,
+            judge_model="gpt",
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual((st, err), ("ok", None))
+        self.assertEqual(unused_judge.calls, 0)
+        self.assertEqual(g_zero["recall"], 0.0)
+        self.assertFalse(g_zero["passed"])
+
+        # R1-25: matched=True with null or unknown finding_id returns error
+        for bad_fid in (None, "UNKNOWN-99"):
+            bad_match = adapters.AdapterResult(
+                harness="codex", model="gpt", effort=None, cmd=["codex"],
+                status="ok", returncode=0, duration_s=0.1,
+                data={"matched": True, "finding_id": bad_fid, "reason": "claimed match"},
+            )
+            _, st, err, _ = grader.grade_review_case(
+                expected=expected_buggy,
+                actual_verdict="rework",
+                actual_door="two-way",
+                verified_findings=[finding_r1],
+                judge_adapter=StubJudge(bad_match),
+                judge_model="gpt",
+                judge_effort=None,
+                self_judged=False,
+                workdir=".",
+            )
+            self.assertEqual(st, "error")
+            self.assertIn("judge-bug-wait", err or "")
+
+        # Judge non-ok statuses and malformed schema propagate with judge-<bug_id> prefix (R1-5, R1-9)
+        for bad_status in ("rate_limited", "timeout", "error"):
+            bad_res = adapters.AdapterResult(
+                harness="codex", model="gpt", effort=None, cmd=["codex"],
+                status=bad_status, returncode=1, duration_s=0.1, error=f"simulated {bad_status}",
+            )
+            _, st, err, _ = grader.grade_review_case(
+                expected=expected_buggy,
+                actual_verdict="rework",
+                actual_door="two-way",
+                verified_findings=[finding_r1],
+                judge_adapter=StubJudge(bad_res),
+                judge_model="gpt",
+                judge_effort=None,
+                self_judged=False,
+                workdir=".",
+            )
+            self.assertEqual(st, bad_status)
+            self.assertIn("judge-bug-wait", err or "")
+            self.assertIn(f"simulated {bad_status}", err or "")
+
+        malformed = adapters.AdapterResult(
+            harness="codex", model="gpt", effort=None, cmd=["codex"],
+            status="ok", returncode=0, duration_s=0.1,
+            data={"matched": "yes", "finding_id": "R1-1", "reason": "bad type"},
+        )
+        _, st, err, _ = grader.grade_review_case(
+            expected=expected_buggy,
+            actual_verdict="rework",
+            actual_door="two-way",
+            verified_findings=[finding_r1],
+            judge_adapter=StubJudge(malformed),
+            judge_model="gpt",
+            judge_effort=None,
+            self_judged=False,
+            workdir=".",
+        )
+        self.assertEqual(st, "error")
+        self.assertIn("judge-bug-wait", err or "")
+
+    def test_resume_skips_failed_grade_and_reruns_timeout_and_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = os.path.join(tmp, "bin")
+            out_dir = os.path.join(tmp, "run")
+            trials_dir = os.path.join(out_dir, "trials")
+            os.makedirs(bin_dir)
+            os.makedirs(trials_dir)
+            state_file = os.path.join(tmp, "state.json")
+            _write_executable(
+                os.path.join(bin_dir, "claude"),
+                FakeReviewVerifyShimBuilder.script_body(harness="claude", state_file=state_file),
+            )
+            with open(os.path.join(out_dir, "run_meta.json"), "w", encoding="utf-8") as fp:
+                json.dump(
+                    {
+                        "run_id": "resume-statuses",
+                        "harness": "claude",
+                        "cases_dir": FIXTURES_DIR,
+                        "case_ids": ["verify-mixed"],
+                        "trials": 4,
+                        "review_mode": "auto",
+                    },
+                    fp,
+                )
+            seed = [
+                (1, "ok", True),
+                (2, "failed_grade", False),
+                (3, "timeout", False),
+                (4, "error", False),
+            ]
+            for t, st, passed in seed:
+                with open(os.path.join(trials_dir, f"verify-mixed-t{t}.json"), "w", encoding="utf-8") as fp:
+                    json.dump(
+                        {
+                            "case_id": "verify-mixed",
+                            "trial": t,
+                            "kind": "verify",
+                            "status": st,
+                            "passed": passed,
+                            "duration_s": 1.0,
+                            "usage": {},
+                            "grade": {},
+                            "metrics": {},
+                        },
+                        fp,
+                    )
+
+            resumed = runner.run_eval_sweep(
+                harness="",
+                cases_dir="",
+                out_dir=out_dir,
+                repo_root=REPO_ROOT,
+                trials=None,
+                review_mode=None,
+                timeout=30,
+                resume_dir=out_dir,
+                path_env=bin_dir,
+            )
+            statuses = [c["status"] for c in resumed["cases"]]
+            # Trial 1 (ok) and Trial 2 (failed_grade) skipped; Trial 3 (timeout) and Trial 4 (error) rerun to ok.
+            self.assertEqual(statuses, ["ok", "failed_grade", "ok", "ok"])
+            calls = _read_json(state_file)["calls"]
+            # 2 calls per verify-mixed trial * 2 rerun trials = 4 calls total
+            self.assertEqual(calls, 4)
+
+    def test_cli_run_missing_harness_exits_nonzero_and_all_available_feeds_scoreboard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = os.path.join(tmp, "bin")
+            os.makedirs(bin_dir)
+            state_a = os.path.join(tmp, "agy-state.json")
+            _write_executable(
+                os.path.join(bin_dir, "agy"),
+                FakeReviewVerifyShimBuilder.script_body(harness="agy", state_file=state_a),
+            )
+            real_git = shutil.which("git") or "/usr/bin/git"
+            os.symlink(real_git, os.path.join(bin_dir, "git"))
+            run_env = {**os.environ, "PATH": bin_dir}
+            missing_proc = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(EVALS_DIR, "eval.py"),
+                    "run",
+                    "--harness",
+                    "codex",
+                    "--cases-dir",
+                    FIXTURES_DIR,
+                    "--case",
+                    "verify-mixed",
+                    "--out-dir",
+                    os.path.join(tmp, "missing-out"),
+                ],
+                env=run_env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertNotEqual(missing_proc.returncode, 0)
+            self.assertIn("codex", missing_proc.stderr)
+
+            all_out = os.path.join(tmp, "all-out")
+            all_proc = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(EVALS_DIR, "eval.py"),
+                    "run",
+                    "--all-available",
+                    "--cases-dir",
+                    FIXTURES_DIR,
+                    "--case",
+                    "verify-mixed",
+                    "--out-dir",
+                    all_out,
+                    "--timeout",
+                    "30",
+                ],
+                env=run_env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(all_proc.returncode, 0, all_proc.stderr)
+            self.assertTrue(os.path.isfile(os.path.join(all_out, "agy", "summary.json")))
+
+            out_md = os.path.join(tmp, "SCOREBOARD.md")
+            out_html = os.path.join(tmp, "SCOREBOARD.html")
+            sb_proc = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(EVALS_DIR, "eval.py"),
+                    "scoreboard",
+                    "--results-dir",
+                    all_out,
+                    "--out-md",
+                    out_md,
+                    "--out-html",
+                    out_html,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(sb_proc.returncode, 0, sb_proc.stderr)
+            self.assertIn("agy", _read_text(out_md))
+            self.assertIn("agy", _read_text(out_html))
+
+            # R1-13: CLI --resume and invalid numeric/mutually-exclusive CLI args
+            resume_proc = subprocess.run(
+                [
+                    sys.executable,
+                    os.path.join(EVALS_DIR, "eval.py"),
+                    "run",
+                    "--resume",
+                    os.path.join(all_out, "agy"),
+                    "--timeout",
+                    "30",
+                ],
+                env=run_env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(resume_proc.returncode, 0, resume_proc.stderr)
+            self.assertEqual(json.loads(resume_proc.stdout)["cases"][0]["status"], "ok")
+
+            for bad_argv, expected_err in (
+                (["run", "--harness", "agy", "--trials", "0"], "must be >= 1"),
+                (["run", "--harness", "agy", "--concurrency", "0"], "must be >= 1"),
+                (["run", "--harness", "agy", "--timeout", "0"], "must be > 0"),
+                (["run", "--harness", "agy", "--timeout", "-1"], "must be > 0"),
+                (["run"], "required"),
+                (
+                    ["run", "--resume", os.path.join(all_out, "agy"), "--all-available"],
+                    "--resume cannot be combined",
+                ),
+            ):
+                bad_proc = subprocess.run(
+                    [sys.executable, os.path.join(EVALS_DIR, "eval.py"), *bad_argv],
+                    env=run_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(
+                    bad_proc.returncode,
+                    2,
+                    f"expected argparse exit 2 for {bad_argv}, got {bad_proc.returncode}: {bad_proc.stderr}",
+                )
+                self.assertIn(expected_err, bad_proc.stderr, f"missing {expected_err!r} for {bad_argv}")
+
+
+if __name__ == "__main__":
+    unittest.main()

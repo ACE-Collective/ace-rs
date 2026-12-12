@@ -1,0 +1,27 @@
+diff --git a/crates/ace-core/src/synthetic_eval_clean.rs b/crates/ace-core/src/synthetic_eval_clean.rs
+new file mode 100644
+index 0000000..2222222
+--- /dev/null
++++ b/crates/ace-core/src/synthetic_eval_clean.rs
+@@ -0,0 +1,21 @@
++//! Synthetic eval fixture: small pure helper with unit tests.
++
++pub fn normalize_tag(raw: &str) -> Option<String> {
++    let trimmed = raw.trim().to_ascii_lowercase();
++    if trimmed.is_empty() {
++        None
++    } else {
++        Some(trimmed)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::normalize_tag;
++
++    #[test]
++    fn normalizes_and_rejects_blank_tags() {
++        assert_eq!(normalize_tag("  Alert "), Some("alert".to_string()));
++        assert_eq!(normalize_tag("   "), None);
++    }
++}

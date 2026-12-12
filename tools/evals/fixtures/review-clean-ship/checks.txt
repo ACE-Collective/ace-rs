@@ -1,0 +1,14 @@
+== disk: df -h target
+exit[disk]=0
+== fmt: cargo fmt --all --check
+exit[fmt]=0
+== clippy: cargo clippy --locked --all-targets -p ace-core -- -D warnings
+exit[clippy]=0
+== nextest: cargo nextest run --locked --no-fail-fast -p ace-core
+     Summary [   0.310s] 2 tests run: 2 passed, 0 skipped
+exit[nextest]=0
+== doctests: cargo test --doc --locked -p ace-core
+exit[doctests]=0
+== wall-clock: cargo run --locked --quiet -p ace-wall-clock
+exit[wall-clock]=0
+== done

@@ -1,0 +1,9 @@
+[
+  {
+    "check": "unbounded-wait",
+    "dimension": "uptime",
+    "file": "crates/ace-core/src/synthetic_eval_verify.rs",
+    "line": 7,
+    "text": "rx.recv().await"
+  }
+]
