@@ -8,7 +8,8 @@ python3 tools/evals/eval.py run --harness codex --cases-dir tools/evals/fixtures
 python3 -m unittest discover -s tools/evals
 ```
 
-Use `--kind pr_description`, `issue_authoring`, `unslop`, `backlog_triage` or `rebase` to select a workflow.
+Use `--kind pr_description`, `issue_authoring`, `unslop`, `backlog_triage`, `rebase`,
+`ticket_replay` or `module_port` to select a workflow.
 The default case directory holds the historical review and verification cases.
 
 ## Writing a case
@@ -51,6 +52,53 @@ Only use trusted fixtures. An optional `expected.check` names a Python script be
 `case.json`. It runs on the host with a 30-second timeout in a temporary copy of the
 committed files. Treat those files as untrusted input. The mechanical case compiles the
 merged Python file without running it.
+
+## Rust trials
+
+After rebuilding the dev image with GNU time, start the dev service. Populate its Cargo
+registry with a normal trusted build first. The trials cannot download dependencies or reach
+databases. Run the synthetic cases with either kind.
+
+```sh
+python3 tools/evals/eval.py run --harness codex --cases-dir tools/evals/fixtures --kind ticket_replay
+python3 tools/evals/eval.py run --harness claude --cases-dir tools/evals/fixtures --kind module_port
+```
+
+The runner checks dev health before calling the model. It creates a detached worktree at
+`base_sha` under `local/evals/worktrees/`. The CLI starts in an empty directory and requests
+file operations, read-only Git commands and checks through JSON. Use a CLI version that
+accepts the sandbox flags in `adapters.py`. Use an agy profile without plugins or MCP servers.
+
+The host runner reserves a slot through `tools/dev-build-slot`. Each requested check gets a
+disposable container with networking disabled. It sees the trial and Cargo dependencies
+read-only. The build target lives in memory and counts toward the dev service's memory limit
+for the trial. Grading starts in a fresh container. Sweeps with Rust trials run serially
+unless you pass both `--allow-parallel-builds` and a higher `--concurrency`.
+
+Use a trusted case directory outside the trial checkout. Pin a full commit SHA. Give a
+replay a `ticket.md` and `target_crates`, or a port a `module_spec.md` and `crate_name`.
+The runner reads those files directly and ignores `diff.patch`. By default a model can change
+only the named crates. Override `allowed_paths` with a list of file names or directory names
+ending in `/`. Set `expected.door` to `one-way` or `two-way` to check the answer.
+
+The grader compares the model's file list with Git, checks the summary and runs formatting,
+Clippy, the wall-clock check on changed Rust files and nextest. Ports also run the layering
+check. Set `differences_budget` to allow added difference rows. The default is zero.
+For hidden tests, set `oracle_test_patch` to a patch file beside `case.json`. It should add a
+standalone test absent from the base commit. The grader applies the patch after editing ends
+and runs nextest again, optionally with a nextest expression in `oracle_test_filter`.
+The pinned commit must enable nextest's default JUnit report at
+`target/nextest/default/junit.xml`. The grader compares the reports and requires at least
+one new test to run and pass. A patch that conflicts with the model's edits fails the grade.
+A patch that fails against the original commit produces a runner error, so resume retries it.
+
+A passing case with a `benchmark` builds the named `package` and binary `target` in release
+mode and passes `args` to it. One warmup precedes `runs` measured iterations (default 5).
+Each has a `timeout_s` (default 60 seconds). The grader records the executable's byte size
+and each run's elapsed milliseconds and peak resident memory in kilobytes. Times include
+process startup and GNU time overhead. Compare medians only on the same machine and
+container build. Optional limits are `max_runtime_ms`, `max_peak_rss_kb` and
+`max_binary_size_bytes` inside `benchmark`. Without limits the values are informational.
 
 ## Reading the results
 

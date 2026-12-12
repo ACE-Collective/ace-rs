@@ -31,8 +31,9 @@ touch "$state/last"
 
 while true; do
     touch "$state/next"
+    # A trial may be inside a linked worktree. Leave all trial files to the eval runner.
     find "$root" \
-        \( -path "$root/target" -o -path "$root/.git" -o -path "$root/samples" \) -prune \
+        \( -path "$root/target" -o -path "$root/.git" -o -path "$root/samples" -o -path "*/local/evals/worktrees" \) -prune \
         -o -type f -newer "$state/last" -print0 |
         while IFS= read -r -d '' file; do
             # If the file is gone by now, -r fails before touch creates anything.

@@ -104,6 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Run only the named case id (repeatable)",
     )
+    p_run.add_argument("--allow-parallel-builds", action="store_true")
     p_run.add_argument("--kind", choices=KINDS, default=None, help="Filter cases by kind")
     p_run.add_argument(
         "--out-dir",
@@ -257,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
                     kind=args.kind,
                     trials=args.trials,
                     concurrency=args.concurrency,
+                    allow_parallel_builds=args.allow_parallel_builds,
                     timeout=args.timeout,
                     judge_harness=args.judge_harness,
                     judge_model=args.judge_model,
@@ -294,6 +296,7 @@ def main(argv: list[str] | None = None) -> int:
                             kind=args.kind,
                             trials=trials,
                             concurrency=args.concurrency,
+                            allow_parallel_builds=args.allow_parallel_builds,
                             timeout=args.timeout,
                             judge_harness=args.judge_harness,
                             judge_model=args.judge_model,
@@ -318,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
                 kind=args.kind,
                 trials=trials,
                 concurrency=args.concurrency,
+                allow_parallel_builds=args.allow_parallel_builds,
                 timeout=args.timeout,
                 judge_harness=args.judge_harness,
                 judge_model=args.judge_model,

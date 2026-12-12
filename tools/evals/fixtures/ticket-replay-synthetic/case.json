@@ -1,0 +1,22 @@
+{
+  "kind": "ticket_replay",
+  "base_sha": "8fc76c747e6b39465d41bf3cc4f9568b74ed70fa",
+  "allowed_paths": [
+    "crates/ace-pycompat/src/bin/normalize.rs"
+  ],
+  "expected": {
+    "door": "two-way"
+  },
+  "oracle_test_patch": "oracle.patch",
+  "oracle_test_filter": "test(eval_normalize)",
+  "benchmark": {
+    "package": "ace-pycompat",
+    "target": "normalize",
+    "args": [
+      "A.B.C"
+    ]
+  },
+  "target_crates": [
+    "ace-pycompat"
+  ]
+}

@@ -29,7 +29,7 @@ import time
 from typing import Any
 
 from adapters import (
-    CliAdapter,
+    AdapterError, AgyAdapter, CliAdapter,
     DEFAULT_TIMEOUT_SECONDS,
     KILL_GRACE_SECONDS,
     ProcessRegistry,
@@ -37,7 +37,10 @@ from adapters import (
     get_adapter,
     merge_usage,
 )
+import trial_dev_exec
 from grader import (
+    permitted, rust_paths,
+    grade_module_port_case, grade_ticket_replay_case,
     expected_facts, grade_review_case, grade_skill_case, grade_verify_case, select_judge_harness,
 )
 from rebase_repo import prepare_rebase
@@ -592,7 +595,67 @@ SKILL_SCHEMAS = {
         id=_STRING, duplicate=_NULLABLE, tracker=_NULLABLE, title=_NULLABLE, body=_NULLABLE)}),
 }
 
-KINDS = ("review", "verify", *SKILL_SCHEMAS)
+RUST_KINDS = {"ticket_replay": "ticket.md", "module_port": "module_spec.md"}
+KINDS = ("review", "verify", *SKILL_SCHEMAS, *RUST_KINDS)
+
+
+_RUST_SCHEMA = _object_schema(
+    summary=_STRING, changed_files={"type": "array", "items": _STRING},
+    door={"type": "string", "enum": ["one-way", "two-way"]},
+    actions={"type": "array", "items": {"type": "array", "items": _STRING}},
+)
+
+
+def _validate_rust(case, cid, directory):
+    crates = [case.get("crate_name")] if case["kind"] == "module_port" else case.get("target_crates")
+    config = case.get("benchmark")
+    if (not CASE_ID_RE.fullmatch(cid) or not re.fullmatch("[0-9a-f]{40}", case.get("base_sha", ""))
+            or not isinstance(crates, list) or not crates
+            or not all(isinstance(c, str) and CASE_ID_RE.fullmatch(c) for c in crates)
+            or not (directory / RUST_KINDS[case["kind"]]).is_file()):
+        raise EvalError(f"Invalid Rust case {cid}")
+    if patch := case.get("oracle_test_patch"):
+        if Path(patch).name != patch or not (directory / patch).is_file():
+            raise EvalError(f"Missing oracle patch for {cid}")
+    if config is not None and (
+        not isinstance(config, dict) or not all(CASE_ID_RE.fullmatch(config.get(k, "")) for k in ("package", "target"))
+        or not isinstance(config.get("args"), list) or not all(isinstance(a, str) for a in config["args"])
+        or not isinstance(config.get("runs", 5), int) or not 1 <= config.get("runs", 5) <= 100
+        or not 0 < config.get("timeout_s", 60) <= 600
+    ):
+        raise EvalError(f"Invalid benchmark for {cid}")
+
+
+def _action(args, root, tree, helper, allowed=(), registry=None):
+    if len(args) == 2 and args[0] == "git" and args[1] in ("status", "diff", "log", "show"):
+        extra = ["-5"] if args[1] == "log" else []
+        return _git(str(tree), args[1], *extra).stdout[:12000]
+    if args[:4] == helper:
+        trial_dev_exec.command(args[4:])
+        with trial_dev_exec.sandbox(root, helper[2], registry) as trial:
+            return trial.run(args[4:])[-12000:] or "Passed"
+    if len(args) not in (2, 3) or args[0] not in ("list", "read", "write", "delete"):
+        raise ValueError("Unsupported action")
+    path = tree / args[1]
+    if (Path(args[1]).is_absolute() or ".." in path.parts or path.resolve() != path
+            or any(part.lower().startswith(".git") for part in Path(args[1]).parts)):
+        raise ValueError("Invalid file path")
+    if args[0] == "list":
+        return "\n".join(sorted(p.name for p in path.iterdir()))[:12000]
+    if args[0] == "read":
+        with path.open() as source:
+            return source.read(24000)
+    relative = path.relative_to(tree).as_posix()
+    if not permitted(relative, allowed):
+        raise ValueError(f"Edits outside allowed paths are forbidden: {relative}")
+    if args[0] == "delete":
+        path.unlink()
+    elif len(args) == 3:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(args[2])
+    else:
+        raise ValueError("Missing file contents")
+    return "OK"
 
 
 def _matches_schema(data: Any, schema: dict) -> bool:
@@ -710,7 +773,9 @@ def load_cases(
         ckind = meta.get("kind")
         if ckind not in KINDS:
             raise EvalError(f"case {cid} has invalid kind {ckind!r}")
-        if ckind in SKILL_SCHEMAS:
+        if ckind in RUST_KINDS:
+            _validate_rust(meta, cid, Path(case_dir))
+        elif ckind in SKILL_SCHEMAS:
             if not isinstance(meta.get("input"), dict) or not isinstance(meta.get("expected"), dict):
                 raise EvalError(f"case {cid} needs input and expected objects")
             if ckind == "rebase":
@@ -722,7 +787,7 @@ def load_cases(
                 _validate_backlog(cid, meta)
         elif not meta.get("base_sha"):
             raise EvalError(f"case {cid} is missing base_sha")
-        if meta.get("base_sha") and not os.path.isfile(os.path.join(case_dir, "diff.patch")):
+        if ckind not in RUST_KINDS and meta.get("base_sha") and not os.path.isfile(os.path.join(case_dir, "diff.patch")):
             raise EvalError(f"case {cid} is missing diff.patch")
         if ckind == "verify":
             for req in ("candidates.json", "plan.json"):
@@ -1233,20 +1298,24 @@ def _execute_trial(
             "expected_verdict": expected_verdict,
             "actual_door": actual_door,
             "expected_door": expected_door,
-            "grade": grade or {},
+            "grade": {k: v for k, v in (grade or {}).items() if k != "metrics"},
             "judge_decisions": judge_decisions or [],
             "findings": findings or [],
             "error": error,
-            "metrics": {},
+            "metrics": (grade or {}).get("metrics", {}),
         }
 
     # Place temporary detached worktrees under git-ignored local/evals/worktrees/
     worktrees_root = os.path.join(repo_root, "local", "evals", "worktrees")
+    if kind in RUST_KINDS and Path(worktrees_root).resolve() != Path(repo_root).resolve() / trial_dev_exec.TRIALS:
+        return make_outcome(status="error", error="Trial directory cannot be a symlink")
     os.makedirs(worktrees_root, exist_ok=True)
     safe_prefix = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{case_id}-t{trial_num}-")
     wt_container = tempfile.mkdtemp(prefix=safe_prefix, dir=worktrees_root if case.get("base_sha") else None)
     # Give each worktree checkout a unique basename so concurrent git worktree add calls never collide.
     workdir = os.path.join(wt_container, os.path.basename(wt_container))
+    if kind in RUST_KINDS:
+        workdir = wt_container
     worktree_created = False
 
     def is_stopped() -> bool:
@@ -1373,10 +1442,68 @@ def _execute_trial(
             with _WORKTREE_LOCK:
                 _git(repo_root, "worktree", "add", "--detach", workdir, case["base_sha"])
             worktree_created = True
-            if diff_text.strip():
+            if kind not in RUST_KINDS and diff_text.strip():
                 _git(workdir, "apply", "--whitespace=nowarn", diff_path)
         else:
             os.mkdir(workdir)
+
+        if kind in RUST_KINDS:
+            root = Path(repo_root).resolve()
+            tree = Path(workdir).resolve()
+            rel = str(tree.relative_to(root))
+            trial_dev_exec.scope(root, rel)
+            helper = ["python3", "tools/evals/trial_dev_exec.py", rel, "--"]
+            prompt = (
+                "Work through JSON actions only. Each action is an array of strings. Use ['list', '.'], "
+                "['read', path], ['write', path, full_text], ['delete', path], ['git', op] for status, "
+                "diff, log or show, or the following array with Cargo arguments appended for checks. "
+                f"{json.dumps(helper)}. Send actions=[] when done, with a plain summary, changed_files "
+                "relative to the repository and door one-way or two-way.\n"
+                + (Path(case["_dir"]) / RUST_KINDS[kind]).read_text()
+            )
+            # Never start a subscription CLI in a directory containing model-written settings.
+            with tempfile.TemporaryDirectory() as empty:
+                if isinstance(subject_adapter, AgyAdapter):
+                    subject_adapter.check_extensions(empty)
+                allowed = rust_paths(case)
+                for turn in range(24):
+                    if is_stopped():
+                        raise EvalError("Trial interrupted")
+                    res = subject_adapter.run(
+                        prompt=prompt, workdir=empty, schema=_RUST_SCHEMA, workspace_mode="container-dev",
+                        model=model, effort=effort, timeout=timeout, env=env, process_registry=process_registry,
+                    )
+                    usage_totals = merge_usage(usage_totals, res.usage)
+                    save_raw(f"stage-{kind}-{turn}.json", res.to_log_dict())
+                    if res.status != "ok":
+                        return make_outcome(status=res.status, error=res.error)
+                    if isinstance(res.data, dict):
+                        res.data.setdefault("actions", [])
+                    if not _matches_schema(res.data, _RUST_SCHEMA) or len(res.data["actions"]) > 16:
+                        raise EvalError("Invalid Rust response")
+                    actions = res.data.pop("actions")
+                    if not actions:
+                        break
+                    for args in actions:
+                        trial_dev_exec.check_abort(process_registry)
+                        try:
+                            answer = _action(args, root, tree, helper, allowed, process_registry)
+                        except InterruptedError:
+                            raise
+                        except (OSError, ValueError) as exc:
+                            answer = str(exc)
+                        prompt += "\nActions completed: " + json.dumps([args, answer])
+                    if len(prompt.encode()) > 100000:
+                        raise EvalError("Trial transcript too large")
+                else:
+                    raise EvalError("Too many action requests")
+            grade_fn = grade_module_port_case if kind == "module_port" else grade_ticket_replay_case
+            trial_dev_exec.check_abort(process_registry)
+            with trial_dev_exec.sandbox(root, rel, process_registry) as trial:
+                grade = grade_fn(case, res.data, tree, trial)
+            return make_outcome(status="ok" if grade["passed"] else "failed_grade",
+                                passed=grade["passed"], grade=grade, actual_door=res.data["door"],
+                                expected_door=case.get("expected", {}).get("door"))
 
         if kind in SKILL_SCHEMAS:
             schema = SKILL_SCHEMAS[kind]
@@ -1664,13 +1791,14 @@ def _execute_trial(
     except subprocess.CalledProcessError as exc:
         # Git can print private paths, arguments and file contents. Keep only known diagnostics.
         output = (exc.stderr or b"").strip() or exc.stdout or b""
-        reasons = ("nothing to commit", "nothing added to commit", "not a git repository",
+        reasons = ("no valid patches", "corrupt patch", "patch does not apply",
+                   "nothing to commit", "nothing added to commit", "not a git repository",
                    "permission denied", "no such file or directory", "no space left on device",
                    "bad object", "invalid object name", "unable to create", "cannot lock ref")
         message = output[:4096].decode(errors="replace").lower()
         reason = next((text for text in reasons if text in message), "unrecognized Git diagnostic")
         return make_outcome(status="error", error=f"Git exited with status {exc.returncode}: {reason}")
-    except (EvalError, OSError, ValueError) as exc:
+    except (AdapterError, EvalError, OSError, ValueError) as exc:
         return make_outcome(status="error", error=str(exc))
     finally:
         if case.get("base_sha"):
@@ -1695,6 +1823,7 @@ def run_eval_sweep(
     kind: str | None = None,
     trials: int | None = 1,
     concurrency: int = 1,
+    allow_parallel_builds: bool = False,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     judge_harness: str | None = None,
     judge_model: str | None = None,
@@ -1800,6 +1929,13 @@ def run_eval_sweep(
             results_by_key[(case["id"], t)] = existing or pending_entry
             work_items.append((case, t, ckpt_path))
 
+    if any(case["kind"] in RUST_KINDS for case, _, _ in work_items):
+        if not allow_parallel_builds:
+            concurrency = 1
+        try:
+            trial_dev_exec.preflight(benchmark=any(c.get("benchmark") for c, _, _ in work_items))
+        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            raise EvalError(f"Cannot start Rust trials: {exc}") from exc
     stop_event = threading.Event()
     process_registry = ProcessRegistry()
     lock = threading.Lock()
@@ -1833,7 +1969,7 @@ def run_eval_sweep(
         if outcome["status"] == "rate_limited":
             stop_event.set()
 
-    if concurrency <= 1:
+    if concurrency <= 1 or not work_items:
         try:
             for item in work_items:
                 if stop_event.is_set():

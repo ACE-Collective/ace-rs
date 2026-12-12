@@ -4018,5 +4018,133 @@ class CommittedCasesTests(unittest.TestCase):
                 self._validate_case(bad_json_case, repo_root, {}, tmp_root)
 
 
+
+class RustSweepTests(unittest.TestCase):
+    def test_replay_and_port(self):
+        import contextlib
+        from pathlib import Path
+        import trial_dev_exec
+
+        cases = ["ticket-replay-synthetic", "module-port-synthetic"]
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_executable(os.path.join(tmp, "claude"), """#!/usr/bin/env python3
+import json, sys
+prompt = sys.stdin.read()
+assert 'eval_normalize' not in prompt
+path = 'crates/ace-pycompat/src/bin/normalize.rs'
+actions = [] if 'Actions completed' in prompt else [['write', path, 'fn main() {}']]
+print(json.dumps({'structured_output': dict(actions=actions, summary='Added a parser.', door='two-way',
+                                            changed_files=[path])}))
+""")
+            args = dict(harness="claude", path_env=tmp, cases_dir=FIXTURES_DIR, case_ids=cases,
+                        concurrency=3, out_dir=os.path.join(tmp, "run"))
+            trees = []
+            @contextlib.contextmanager
+            def sandbox(root, rel, registry):
+                trees.append(Path(root) / rel)
+                trial = mock.Mock()
+                trial.run.return_value = json.dumps(dict(reason="compiler-artifact", target=dict(name="normalize"),
+                                                         executable="/tmp/target/release/normalize"))
+                trial.execute.side_effect = [
+                    '<testsuites uuid="before"/>',
+                    '<testsuites uuid="after"><testsuite><testcase name="eval_normalize" classname="eval"/>'
+                    '</testsuite></testsuites>',
+                    *([json.dumps([10, "Maximum resident set size (kbytes): 20", 30])] * 6),
+                ]
+                yield trial
+                self.assertTrue((trees[-1] / "crates/ace-pycompat/tests/eval.rs").is_file())
+            with mock.patch.object(trial_dev_exec, "preflight"), mock.patch.object(
+                trial_dev_exec, "sandbox", sandbox
+            ), mock.patch.object(runner.concurrent.futures, "ThreadPoolExecutor", side_effect=AssertionError):
+                summary = runner.run_eval_sweep(**args)
+                self.assertEqual(["ok", "ok"], [r["status"] for r in summary["cases"]], summary["cases"])
+                runner.run_eval_sweep(**args, resume_dir=args["out_dir"])
+            self.assertEqual(2, len(trees))
+            self.assertFalse(any(t.exists() for t in trees))
+            for row in summary["cases"]:
+                self.assertEqual(dict(runtime_median_ms=10, peak_rss_kb=20, binary_size_bytes=30), row["metrics"])
+            for render in (scoreboard.generate_scoreboard_md, scoreboard.generate_scoreboard_html):
+                report = render([summary])
+                for text in ("runtime_median_ms", "peak_rss_kb", "binary_size_bytes", "Oracle pass", "same machine"):
+                    self.assertIn(text, report)
+
+    def rust_trial(self, tmp, case, actions, **kwargs):
+        adapter = mock.Mock()
+        responses = [
+            adapters.AdapterResult("claude", None, None, [], "ok", 0, 0,
+                                   data=dict(actions=batch, summary="Added a parser.", door="two-way",
+                                             changed_files=case["allowed_paths"]))
+            for batch in (actions, [])
+        ]
+        def respond(prompt, **options):
+            if callable(actions):
+                responses[0].data["actions"] = actions(prompt)
+            return responses.pop(0)
+        adapter.run.side_effect = respond
+        return runner._execute_trial(case=case, trial_num=1, repo_root=REPO_ROOT, out_dir=tmp,
+                                     subject_adapter=adapter, model=None, effort=None, review_mode="full",
+                                     timeout=30, judge_adapter=None, judge_model=None, self_judged=False, **kwargs)
+
+    def test_cancel_action_batch(self):
+        case = runner.load_cases(FIXTURES_DIR, case_ids=["ticket-replay-synthetic"])[0]
+        registry = adapters.ProcessRegistry()
+        stop = threading.Event()
+        def actions(prompt):
+            start = prompt.index('["python3"')
+            helper, _ = json.JSONDecoder().raw_decode(prompt[start:])
+            return [[*helper, "cargo", cmd] for cmd in ("check", "build")]
+        def interrupt(cmd):
+            stop.set()
+            registry.signal_all()
+            return "ok"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("trial_dev_exec.sandbox") as sandbox:
+            trial = sandbox.return_value.__enter__.return_value
+            trial.run.side_effect = interrupt
+            row = self.rust_trial(tmp, case, actions, stop_event=stop, process_registry=registry)
+            self.assertEqual("error", row["status"])
+            trial.run.assert_called_once_with(["cargo", "check"])
+            sandbox.assert_called_once()
+
+    def test_oracle_errors(self):
+        from pathlib import Path
+        case = runner.load_cases(FIXTURES_DIR, case_ids=["ticket-replay-synthetic"])[0]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("trial_dev_exec.sandbox") as sandbox:
+            trial = sandbox.return_value.__enter__.return_value
+            trial.execute.return_value = '<testsuites uuid="before"/>'
+            shutil.copytree(case["_dir"], tmp, dirs_exist_ok=True)
+            case["_dir"] = tmp
+            patch = Path(tmp) / case["oracle_test_patch"]
+            original = patch.read_text()
+            actions = [["write", case["allowed_paths"][0], "fn main() {}"]]
+            patch.write_text("invalid private fixture")
+            row = self.rust_trial(tmp, case, actions)
+            self.assertEqual("error", row["status"])
+            self.assertIn("no valid patches", row["error"])
+            self.assertNotIn("private", row["error"])
+            patch.write_text(original.replace("tests/eval.rs", "src/lib.rs"))
+            row = self.rust_trial(tmp, case, actions)
+            self.assertEqual("error", row["status"])
+            patch.write_text(original.replace("tests/eval.rs", "src/bin/normalize.rs"))
+            row = self.rust_trial(tmp, case, actions)
+            self.assertEqual("failed_grade", row["status"])
+            self.assertFalse(row["grade"]["checks"]["oracle_apply"])
+
+    def test_rust_interruption(self):
+        import trial_dev_exec
+        before = set(_git_worktree_paths(REPO_ROOT))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(trial_dev_exec, "preflight"):
+            args = dict(harness="claude", path_env=tmp, cases_dir=FIXTURES_DIR,
+                        kind="ticket_replay", out_dir=os.path.join(tmp, "run"))
+            _write_executable(os.path.join(tmp, "claude"), "#!/bin/sh\nexit 1\n")
+            summary = runner.run_eval_sweep(**args)
+            self.assertEqual("error", summary["cases"][0]["status"])
+            self.assertEqual(before, set(_git_worktree_paths(REPO_ROOT)))
+            with mock.patch.object(adapters.ClaudeAdapter, "run", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    runner.run_eval_sweep(**args)
+            self.assertEqual(before, set(_git_worktree_paths(REPO_ROOT)))
+
+
+
 if __name__ == "__main__":
     unittest.main()
