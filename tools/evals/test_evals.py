@@ -1442,9 +1442,13 @@ def git(*args, check=True):
     return subprocess.run(["git", *args], timeout=15, check=check, capture_output=True).returncode
 outcome = "rebased"
 if Path("formats.py").exists():
+    os.environ["GIT_EDITOR"] = "false"
     assert git("rebase", "origin/main", check=False)
     Path("formats.py").write_text("formats = ['text', 'csv', 'json']")
     git("add", ".")
+    if "git commit --no-edit" in PROMPT.partition("git rebase --continue")[0]:
+        git("commit", "--no-edit")
+    assert "git rebase --continue" in PROMPT
     git("rebase", "--continue")
 elif Path("migrations").exists():
     git("rebase", "origin/main")
