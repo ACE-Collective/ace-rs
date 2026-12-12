@@ -942,8 +942,9 @@ class EndToEndRunnerTests(unittest.TestCase):
         _write_executable(
             os.path.join(self.bin_dir, "claude"),
             f"""#!/bin/sh
-echo $$ > "{pid_dir}/$$.tmp" && mv "{pid_dir}/$$.tmp" "{pid_dir}/$$.pid"
-sleep 60 &
+sleep 120 &
+child_pid=$!
+printf '%s %s\\n' "$$" "$child_pid" > "{pid_dir}/$$.tmp" && mv "{pid_dir}/$$.tmp" "{pid_dir}/$$.pid"
 wait
 """,
         )
@@ -970,7 +971,7 @@ wait
                 case_ids=["verify-mixed"],
                 trials=4,
                 concurrency=2,
-                timeout=3.0,
+                timeout=60.0,
                 path_env=self.bin_dir,
             )
         interrupter.join(timeout=5.0)
@@ -979,17 +980,32 @@ wait
         # Queued trials 3 and 4 must be cancelled rather than started after SIGINT.
         self.assertEqual(len(pid_files), 2, f"expected 2 started trials, got {pid_files}")
         for pf in pid_files:
-            pid = int(_read_text(os.path.join(pid_dir, pf)).strip())
-            deadline = time.monotonic() + 5.0
-            alive = True
-            while time.monotonic() < deadline:
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    alive = False
-                    break
-                time.sleep(0.05)
-            self.assertFalse(alive, f"child pid {pid} still alive after SIGINT")
+            parts = _read_text(os.path.join(pid_dir, pf)).split()
+            self.assertEqual(len(parts), 2, f"expected shell and grandchild pids in {pf}, got {parts}")
+            for label, pid in (("child", int(parts[0])), ("grandchild", int(parts[1]))):
+                deadline = time.monotonic() + 5.0
+                alive = True
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        alive = False
+                        break
+                    time.sleep(0.05)
+                self.assertFalse(alive, f"{label} pid {pid} still alive after SIGINT")
+
+        raw_dir = os.path.join(self.out_dir, "raw")
+        stage_files = sorted(
+            os.path.join(raw_dir, name, "stage-verify-C1-1.json")
+            for name in os.listdir(raw_dir)
+            if name.startswith("verify-mixed-t")
+            and os.path.isfile(os.path.join(raw_dir, name, "stage-verify-C1-1.json"))
+        )
+        self.assertEqual(len(stage_files), 2, f"expected 2 stage logs, got {stage_files}")
+        for sf in stage_files:
+            stage = _read_json(sf)
+            self.assertEqual(stage["status"], "error", f"{sf} should fail from SIGTERM, not timeout: {stage}")
+            self.assertEqual(stage["returncode"], -signal.SIGTERM, f"{sf} unexpected returncode: {stage}")
         self.assertEqual(before_wts, set(_git_worktree_paths(REPO_ROOT)))
 
     def test_runner_wraps_subprocess_timeouts_logs_cleanup_and_records_rules_provenance(self) -> None:
