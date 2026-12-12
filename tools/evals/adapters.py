@@ -390,9 +390,25 @@ class CliAdapter:
             returncode = proc.returncode
 
             if returncode != 0:
-                status = "rate_limited" if is_rate_limit_text(stderr, stdout) else "error"
-                msg = (stderr or stdout).strip().splitlines()
-                summary_err = msg[-1] if msg else f"{self.name} exited with code {returncode}"
+                parsed_usage: dict[str, int] = {}
+                env_error: str | None = None
+                try:
+                    _data, parsed_usage, env_error = self.parse_output(stdout)
+                except (ValueError, KeyError, TypeError):
+                    # Best-effort parse: a non-zero exit may leave empty or partial stdout.
+                    pass
+                env_error = env_error.strip() if env_error else None
+                if env_error:
+                    status = "rate_limited" if is_rate_limit_text(env_error, stderr) else "error"
+                    error_msg = f"{self.name} exited with code {returncode}: {env_error}"
+                else:
+                    status = "rate_limited" if is_rate_limit_text(stderr, stdout) else "error"
+                    fallback_text = stderr.strip() or stdout.strip()
+                    lines = [line.strip() for line in fallback_text.splitlines() if line.strip()]
+                    if lines:
+                        error_msg = f"{self.name} exited with code {returncode}: {lines[-1]}"
+                    else:
+                        error_msg = f"{self.name} exited with code {returncode}"
                 return AdapterResult(
                     harness=self.name,
                     model=model,
@@ -401,9 +417,10 @@ class CliAdapter:
                     status=status,
                     returncode=returncode,
                     duration_s=duration,
+                    usage=parsed_usage,
                     stdout=stdout,
                     stderr=stderr,
-                    error=f"{self.name} exited with code {returncode}: {summary_err}",
+                    error=error_msg,
                 )
 
             try:
@@ -528,7 +545,7 @@ class ClaudeAdapter(CliAdapter):
 
 
 class CodexAdapter(CliAdapter):
-    """Adapter for Codex CLI (`codex exec -s read-only -C <workdir> --json --output-schema`)."""
+    """Adapter for Codex CLI (`codex exec -s read-only -c approval_policy="never" -C <workdir> --json --output-schema`)."""
 
     name = "codex"
 
@@ -553,6 +570,8 @@ class CodexAdapter(CliAdapter):
             "exec",
             "-s",
             "read-only",
+            "-c",
+            'approval_policy="never"',
             "-C",
             workdir,
             "--json",
@@ -582,6 +601,7 @@ class CodexAdapter(CliAdapter):
         usage: dict[str, int] = {}
         last_message: Any = None
         last_error: str | None = None
+        turn_failed_error: str | None = None
 
         for ev in events:
             ev_type = ev.get("type")
@@ -590,9 +610,14 @@ class CodexAdapter(CliAdapter):
             if ev_type in ("error", "turn.failed"):
                 err = ev.get("error")
                 if isinstance(err, dict):
-                    last_error = str(err.get("message") or err)
+                    err_msg = str(err.get("message") or err)
                 else:
-                    last_error = str(ev.get("message") or err or "codex turn failed")
+                    err_msg = str(ev.get("message") or err or "codex turn failed")
+                last_error = err_msg
+                if ev_type == "turn.failed":
+                    turn_failed_error = err_msg
+            elif ev_type == "turn.completed":
+                turn_failed_error = None
             elif ev_type == "item.completed":
                 item = ev.get("item")
                 if isinstance(item, dict) and item.get("type") in ("agent_message", "message", "output_text"):
@@ -610,6 +635,9 @@ class CodexAdapter(CliAdapter):
                 last_message = ev["structured_output"]
             elif "result" in ev and ev["result"] is not None and ev_type in (None, "result"):
                 last_message = ev["result"]
+
+        if turn_failed_error:
+            return None, usage, turn_failed_error
 
         if last_error and last_message is None:
             return None, usage, last_error

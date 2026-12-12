@@ -238,7 +238,9 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 200, "ca
         self.assertIn("--json", argv)
         self.assertIn("--output-schema", argv)
         self.assertEqual(argv[argv.index("-m") + 1], "gpt-5.4")
-        self.assertEqual(argv[argv.index("-c") + 1], "model_reasoning_effort=medium")
+        c_values = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-c" and i + 1 < len(argv)]
+        self.assertIn('approval_policy="never"', c_values)
+        self.assertIn("model_reasoning_effort=medium", c_values)
         self.assertEqual(recorded["schema"], self.schema)
         # Temporary schema file must be cleaned up after run()
         self.assertFalse(os.path.exists(argv[argv.index("--output-schema") + 1]))
@@ -443,6 +445,206 @@ print(json.dumps([
         self.assertEqual(res_missing.status, "error")
         self.assertIsNone(res_missing.returncode)
         self.assertIn("failed to launch claude", res_missing.error or "")
+
+    def test_nonzero_exit_prefers_structured_stdout_error_and_preserves_usage(self) -> None:
+        # Codex exits 1 with approval_policy warning on stderr and turn.failed quota error + usage on stdout.
+        quota_msg = "You\u2019ve hit your usage limit... try again at 10:31 PM."
+        fake_codex = _write_executable(
+            os.path.join(self.tmp.name, "codex-nonzero-quota"),
+            _make_fake_cli_script(
+                "codex",
+                f"""
+print("WARNING: approval prompts are enabled in your profile", file=sys.stderr)
+print("- To disable approval prompts for this and future turns, pass `--config 'approval_policy=\\"never\\"'` to `codex exec resume`.", file=sys.stderr)
+print(json.dumps({{"type": "thread.started", "thread_id": "t1"}}))
+print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 120, "output_tokens": 15}}}}))
+print(json.dumps({{"type": "turn.failed", "error": {{"message": {quota_msg!r}}}}}))
+sys.exit(1)
+""",
+            ),
+        )
+        res = adapters.CodexAdapter(fake_codex).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res.status, "rate_limited")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn(quota_msg, res.error or "")
+        self.assertNotIn("approval_policy", res.error or "")
+        self.assertEqual(res.usage["input_tokens"], 120)
+        self.assertEqual(res.usage["output_tokens"], 15)
+        self.assertEqual(res.usage["total_tokens"], 135)
+
+        # Codex exits 1 after an intermediate non-JSON agent_message followed by turn.failed.
+        fake_codex_after_msg = _write_executable(
+            os.path.join(self.tmp.name, "codex-nonzero-after-msg"),
+            _make_fake_cli_script(
+                "codex",
+                """
+print("boilerplate stderr warning", file=sys.stderr)
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "Inspecting files..."}}))
+print(json.dumps({"type": "turn.failed", "usage": {"input_tokens": 50, "output_tokens": 10}, "error": {"message": "upstream model error"}}))
+sys.exit(1)
+""",
+            ),
+        )
+        res_after_msg = adapters.CodexAdapter(fake_codex_after_msg).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_after_msg.status, "error")
+        self.assertEqual(res_after_msg.returncode, 1)
+        self.assertIn("upstream model error", res_after_msg.error or "")
+        self.assertNotIn("boilerplate stderr warning", res_after_msg.error or "")
+        self.assertEqual(res_after_msg.usage["total_tokens"], 60)
+
+        # Claude exits 1 with structured is_error envelope + usage on stdout and warning on stderr.
+        fake_claude = _write_executable(
+            os.path.join(self.tmp.name, "claude-nonzero-env"),
+            _make_fake_cli_script(
+                "claude",
+                """
+print("claude stderr hint", file=sys.stderr)
+print(json.dumps({
+    "type": "result",
+    "is_error": True,
+    "result": "invalid tool arguments",
+    "usage": {"input_tokens": 40, "output_tokens": 10},
+}))
+sys.exit(1)
+""",
+            ),
+        )
+        res_claude = adapters.ClaudeAdapter(fake_claude).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_claude.status, "error")
+        self.assertEqual(res_claude.returncode, 1)
+        self.assertIn("invalid tool arguments", res_claude.error or "")
+        self.assertNotIn("claude stderr hint", res_claude.error or "")
+        self.assertEqual(res_claude.usage["total_tokens"], 50)
+
+        # Agy exits 1 with structured error envelope + usage on stdout and warning on stderr.
+        fake_agy = _write_executable(
+            os.path.join(self.tmp.name, "agy-nonzero-env"),
+            _make_fake_cli_script(
+                "agy",
+                """
+print("agy stderr hint", file=sys.stderr)
+print(json.dumps({
+    "is_error": True,
+    "error": {"message": "RESOURCE_EXHAUSTED"},
+    "usage": {"prompt_tokens": 30, "completion_tokens": 5, "total_tokens": 35},
+}))
+sys.exit(1)
+""",
+            ),
+        )
+        res_agy = adapters.AgyAdapter(fake_agy).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_agy.status, "rate_limited")
+        self.assertEqual(res_agy.returncode, 1)
+        self.assertIn("RESOURCE_EXHAUSTED", res_agy.error or "")
+        self.assertNotIn("agy stderr hint", res_agy.error or "")
+        self.assertEqual(res_agy.usage["total_tokens"], 35)
+
+    def test_nonzero_exit_falls_back_to_stderr_or_stdout_on_non_json_output(self) -> None:
+        # Non-JSON stdout with multi-line stderr falls back to last non-empty stderr line.
+        fake_stderr = _write_executable(
+            os.path.join(self.tmp.name, "codex-nonjson-stderr"),
+            _make_fake_cli_script(
+                "codex",
+                """
+print("partial non-json stdout")
+print("first stderr line", file=sys.stderr)
+print("fatal: sandbox denied", file=sys.stderr)
+print("   ", file=sys.stderr)
+sys.exit(2)
+""",
+            ),
+        )
+        res = adapters.CodexAdapter(fake_stderr).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res.status, "error")
+        self.assertEqual(res.returncode, 2)
+        self.assertEqual(res.error, "codex exited with code 2: fatal: sandbox denied")
+        self.assertEqual(res.usage, {})
+
+        # Whitespace-only stderr falls back to last non-empty stdout line.
+        fake_stdout = _write_executable(
+            os.path.join(self.tmp.name, "codex-nonjson-stdout"),
+            _make_fake_cli_script(
+                "codex",
+                """
+print("   \\n", file=sys.stderr)
+print("line one")
+print("HTTP 429 rate limit exceeded")
+print("")
+sys.exit(1)
+""",
+            ),
+        )
+        res_out = adapters.CodexAdapter(fake_stdout).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_out.status, "rate_limited")
+        self.assertEqual(res_out.error, "codex exited with code 1: HTTP 429 rate limit exceeded")
+        self.assertEqual(res_out.usage, {})
+
+        # Empty stdout and stderr produce a single exit-code message without duplication.
+        fake_empty = _write_executable(
+            os.path.join(self.tmp.name, "codex-nonzero-empty"),
+            _make_fake_cli_script("codex", "sys.exit(3)"),
+        )
+        res_empty = adapters.CodexAdapter(fake_empty).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_empty.status, "error")
+        self.assertEqual(res_empty.error, "codex exited with code 3")
+
+        # Non-zero exit with valid JSON stdout but no envelope error falls back to stderr,
+        # preserves parsed usage, and does not return data.
+        fake_valid_no_err = _write_executable(
+            os.path.join(self.tmp.name, "codex-nonzero-valid-stdout"),
+            _make_fake_cli_script(
+                "codex",
+                """
+print("fatal: post-run flush failed", file=sys.stderr)
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"matched": True})}}))
+print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 25, "output_tokens": 5}}))
+sys.exit(1)
+""",
+            ),
+        )
+        res_valid = adapters.CodexAdapter(fake_valid_no_err).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res_valid.status, "error")
+        self.assertIsNone(res_valid.data)
+        self.assertEqual(res_valid.error, "codex exited with code 1: fatal: post-run flush failed")
+        self.assertEqual(res_valid.usage["total_tokens"], 30)
+
+    def test_codex_turn_completed_clears_earlier_turn_failed(self) -> None:
+        fake_codex = _write_executable(
+            os.path.join(self.tmp.name, "codex-turn-recovery"),
+            _make_fake_cli_script(
+                "codex",
+                """
+print(json.dumps({"type": "turn.failed", "usage": {"input_tokens": 20, "output_tokens": 5}, "error": {"message": "transient upstream error"}}))
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"matched": True})}}))
+print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 30, "output_tokens": 10}}))
+""",
+            ),
+        )
+        res = adapters.CodexAdapter(fake_codex).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res.status, "ok", res.error)
+        self.assertEqual(res.data, {"matched": True})
+        self.assertIsNone(res.error)
+        self.assertEqual(res.usage["input_tokens"], 50)
+        self.assertEqual(res.usage["output_tokens"], 15)
+        self.assertEqual(res.usage["total_tokens"], 65)
 
     def test_hanging_subprocess_times_out_and_kills_process_group(self) -> None:
         pid_file = os.path.join(self.tmp.name, "child.pid")
