@@ -268,3 +268,7 @@ FROM dev-common AS dev-amd64
 ENV OPENCV_LINK_LIBS=static=opencv_objdetect,static=opencv_photo,static=opencv_features,static=opencv_flann,static=opencv_imgcodecs,static=opencv_imgproc,static=opencv_geometry,static=opencv_core,static=liblibjpeg-turbo,static=liblibopenjp2,static=liblibpng,static=liblibtiff,static=liblibwebp,static=zlib,static=ipphal,static=ippiw,static=ippicv,static=ittnotify,stdc++
 
 FROM dev-${TARGETARCH}
+
+# Offline evals measure the peak resident set of a release binary with GNU time.
+RUN apt-get update && apt-get install -y --no-install-recommends time \
+    && rm -rf /var/lib/apt/lists/*

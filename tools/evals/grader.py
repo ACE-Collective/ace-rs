@@ -11,8 +11,10 @@ Standard library only; runs on the host with python3.
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 import re
+from statistics import median
 from pathlib import Path
 import subprocess
 import sys
@@ -681,3 +683,142 @@ def grade_rebase_case(case: dict, output: dict, trial: RebaseRepo) -> dict:
                                    capture_output=True, env=trial.env)
             checks["check"] = check.returncode == 0
     return _grade(case, checks, output["summary"])
+
+
+def executable(messages, name):
+    for line in messages.splitlines():
+        item = json.loads(line)
+        if (item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == name
+                and item.get("executable") == f"/tmp/target/release/{name}"):
+            return item["executable"]
+    raise ValueError(f"No release executable for {name}")
+
+
+def peak_rss(report):
+    match = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", report)
+    if not match or not int(match[1]):
+        raise ValueError("Missing peak RSS")
+    return int(match[1])
+
+
+# Measure inside Linux so Docker startup and the host clock do not affect the result.
+_MEASURE = """
+import json, os, subprocess, sys, tempfile, time
+cmd = sys.argv[1:]
+size = os.stat(cmd[0]).st_size
+with tempfile.NamedTemporaryFile() as report:
+    cmd = ['/usr/bin/time', '-v', '-o', report.name, *cmd]
+    start = time.monotonic_ns()
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    elapsed = (time.monotonic_ns() - start) / 1e6
+    rss = report.read().decode()
+print(json.dumps([elapsed, rss, size]))
+"""
+
+
+def benchmark(trial, config):
+    name = config["target"]
+    build = trial.run(["cargo", "build", "--release", "--locked", "--message-format=json",
+                       "-p", config["package"], "--bin", name])
+    cmd = ["python3", "-I", "-c", _MEASURE, executable(build, name), *config["args"]]
+    samples = []
+    for iteration in range(config.get("runs", 5) + 1):
+        data = trial.execute(cmd, timeout=config.get("timeout_s", 60))
+        ms, report, size = json.loads(data)
+        if iteration:
+            samples.append([ms, peak_rss(report)])
+    times, peaks = zip(*samples)
+    return dict(runtime_median_ms=median(times), peak_rss_kb=median(peaks), binary_size_bytes=size), samples
+
+
+def _git_output(tree, *args):
+    return subprocess.run(["git", "--literal-pathspecs", *args], cwd=tree, timeout=30,
+                          capture_output=True, check=True).stdout.decode()
+
+
+def _added_rows(tree, path):
+    def rows(content):
+        return Counter(line for line in content.splitlines() if line.strip().startswith("|")
+                       and not re.fullmatch(r"[\s|:-]+", line) and not line.startswith("| Dumps |"))
+    tracked = _git_output(tree, "ls-files", "--", path)
+    old = _git_output(tree, "show", "HEAD:" + path) if tracked else ""
+    return sum((rows((tree / path).read_text()) - rows(old)).values())
+
+
+def grade_ticket_replay_case(case, output, tree, trial):
+    return _grade_rust(case, output, tree, trial, case["target_crates"], port=False)
+
+
+def grade_module_port_case(case, output, tree, trial):
+    return _grade_rust(case, output, tree, trial, [case["crate_name"]], port=True)
+
+
+def _grade_rust(case, output, tree, trial, crates, port):
+    changed = set(_git_output(tree, "diff", "--name-only", "--no-renames", "-z", "HEAD").split("\0"))
+    changed.update(_git_output(tree, "ls-files", "--others", "-z").split("\0"))
+    changed.discard("")
+    expected = case.get("expected", {})
+    allowed = case.get("allowed_paths", expected.get("allowed_paths", [f"crates/{c}/" for c in crates]))
+
+    def permitted(path):
+        for prefix in allowed:
+            if path.startswith("tools/evals/") and not prefix.startswith("tools/evals/"):
+                continue
+            if path == prefix or (prefix.endswith("/") and path.startswith(prefix)):
+                return True
+        return False
+
+    checks = {
+        "paths": bool(changed) and all(map(permitted, changed)),
+        "changed_files": sorted(changed) == sorted(output["changed_files"]),
+        "door": output["door"] == expected.get("door", output["door"]),
+    }
+    files = sorted(p for p in changed if (tree / p).is_file())
+    if port:
+        additions = sum(_added_rows(tree, p) for p in files if Path(p).name == "differences.md")
+        checks["differences"] = additions <= case.get("differences_budget", 0)
+    grade = _grade(case, checks, output["summary"])
+    if not checks["paths"]:
+        return grade
+    packages = [arg for crate in crates for arg in ("-p", crate)]
+    tests = ["cargo", "nextest", "run", "--locked", *packages]
+    commands = [
+        ["cargo", "fmt", "--check", *packages],
+        ["cargo", "clippy", "--locked", *packages, "--all-targets", "--", "-D", "warnings"],
+    ]
+    rust = [p for p in files if p.endswith(".rs")]
+    if rust:
+        commands.append(["ace-wall-clock", *rust])
+    if port:
+        commands.append(["ace-layering"])
+    commands.append(tests)
+    checks["build"] = False
+    try:
+        for cmd in commands:
+            trial.run(cmd)
+        checks["build"] = True
+        if patch := case.get("oracle_test_patch"):
+            checks["oracle_apply"] = False
+            try:
+                _git_output(tree, "apply", "--", str(Path(case["_dir"]) / patch))
+            except subprocess.CalledProcessError:
+                grade.update(passed=False, diagnostic="Could not apply oracle patch")
+                return grade
+            checks["oracle_apply"] = True
+            checks["oracle"] = False
+            selector = case.get("oracle_test_filter")
+            cmd = [*tests, *(["-E", selector] if selector else [])]
+            trial.run(cmd)
+            checks["oracle"] = True
+        if all(checks.values()) and (config := case.get("benchmark")):
+            checks["benchmark"] = False
+            grade["metrics"], grade["samples"] = benchmark(trial, config)
+            checks["benchmark"] = True
+            for key, value in grade["metrics"].items():
+                limit = "max_" + key.replace("_median", "")
+                if limit in config:
+                    checks[limit] = value <= config[limit]
+    except ValueError as exc:
+        grade["diagnostic"] = str(exc)
+    grade["passed"] = all(checks.values())
+    return grade

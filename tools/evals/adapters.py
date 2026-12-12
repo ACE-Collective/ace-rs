@@ -497,7 +497,7 @@ LOCAL_GIT = ("status", "diff", "show", "log", "rev-parse", "merge-base", "ls-fil
 
 
 def _writable(mode: str) -> bool:
-    if mode not in ("read-only", "workspace-write"):
+    if mode not in ("read-only", "workspace-write", "container-dev"):
         raise AdapterError(f"Unknown workspace mode {mode!r}")
     return mode == "workspace-write"
 
@@ -529,6 +529,9 @@ class ClaudeAdapter(CliAdapter):
             "--json-schema",
             json.dumps(schema, separators=(",", ":")),
         ]
+        if workspace_mode == "container-dev":
+            cmd[cmd.index("--tools") + 1] = ""
+            cmd.extend(["--restricted", "--strict-mcp-config", "--permission-mode", "dontAsk"])
         if workspace_mode == "workspace-write":
             cmd.extend([
                 "--permission-mode", "acceptEdits",
@@ -616,6 +619,10 @@ class CodexAdapter(CliAdapter):
             metadata = os.path.join(workdir, ".git")
             if os.path.isdir(metadata) and not os.path.islink(metadata):
                 cmd.extend(["--add-dir", metadata])
+        if workspace_mode == "container-dev":
+            cmd.extend(["--ignore-user-config", "--ignore-rules", "--ephemeral",
+                        "-c", "features.shell_tool=false", "-c", 'web_search="disabled"',
+                        "-c", "mcp_servers={}", "-c", "features.apps=false"])
         if not os.path.exists(os.path.join(workdir, ".git")):
             cmd.append("--skip-git-repo-check")
         if model:
@@ -721,6 +728,14 @@ class AgyAdapter(CliAdapter):
 
     name = "agy"
 
+    def check_extensions(self, workdir):
+        # agy has no per-call switch to ignore installed tools.
+        for tool, empty in (("plugin", "No plugins installed."), ("mcp", "No MCP servers configured.")):
+            result = subprocess.run([self.binary, tool, "list"], cwd=workdir, capture_output=True,
+                                    text=True, timeout=10)
+            if result.returncode or (result.stdout + (result.stderr or "")).strip() != empty:
+                raise AdapterError(f"Rust evals require an agy profile without {tool} extensions")
+
     def prompt_on_stdin(self) -> bool:
         return False
 
@@ -761,6 +776,11 @@ class AgyAdapter(CliAdapter):
         if workspace_mode == "read-only":
             for directory in extra_read_dirs or []:
                 cmd.extend(["--add-dir", directory])
+        if workspace_mode == "container-dev":
+            cmd.append("--disable-slash-commands")
+            cmd[cmd.index("--settings") + 1] = json.dumps({
+                "permissions": {"deny": ["command(*)", "read_url(*)", "search_web(*)"]}
+            })
         cmd.append(f"-p={prompt}")
         return cmd
 

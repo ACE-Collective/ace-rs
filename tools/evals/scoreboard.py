@@ -16,6 +16,7 @@ import datetime
 import html
 import json
 import os
+from statistics import median
 from typing import Any
 
 DIMENSIONS_ORDER = ("uptime", "logging", "tests", "performance", "correctness", "design")
@@ -71,6 +72,17 @@ def _by_kind(cases: list[dict]) -> dict:
             "unslop_pass_rate": _rate([row["unslop"] for row in checks if "unslop" in row]),
             "denylist_pass_rate": _rate([row["denylist"] for row in checks if "denylist" in row]),
         }
+        if kind in ("ticket_replay", "module_port"):
+            values = {}
+            for case in completed:
+                for key, value in (case.get("metrics") or {}).items():
+                    values.setdefault(key, []).append(value)
+            result[kind].update(
+                build_pass_rate=_rate([row["build"] for row in checks if "build" in row]),
+                oracle_pass_rate=_rate([row.get("oracle", False) for row in checks if "oracle_apply" in row
+                                        or "oracle" in row]),
+                metrics={key: median(samples) for key, samples in values.items()},
+            )
         if kind == "rebase":
             result[kind].update(
                 outcome_accuracy=_rate([row["outcome"] for row in checks if "outcome" in row]),
@@ -347,8 +359,10 @@ def _aggregate_dimensions_across_runs(summaries: list[dict[str, Any]]) -> list[d
     return rows
 
 
+_RUST_METRICS = ("runtime_median_ms", "peak_rss_kb", "binary_size_bytes")
+_TIMING_NOTE = "Compare timings only on the same machine and container build."
 _KIND_COLUMNS = ("Run", "Kind", "Completed", "Pass", "Deterministic checks", "Fact recall", "Unslop", "Denylist",
-                 "Outcome accuracy", "Clean abort")
+                 "Outcome accuracy", "Clean abort", "Build pass", "Oracle pass", *_RUST_METRICS)
 
 
 def _kind_rows(summaries: list[dict]) -> list[list]:
@@ -357,11 +371,13 @@ def _kind_rows(summaries: list[dict]) -> list[list]:
     for summary in summaries:
         groups = (summary.get("aggregate") or {}).get("by_kind") or _by_kind(summary.get("cases") or [])
         for kind, metrics in sorted(groups.items()):
-            has_skills |= kind in ("rebase", "pr_description", "issue_authoring", "unslop", "backlog_triage")
+            has_skills |= kind in ("ticket_replay", "module_port", "rebase", "pr_description", "issue_authoring", "unslop", "backlog_triage")
             rows.append([summary.get("run_id"), kind, metrics.get("completed", 0),
                          *[_fmt_pct(metrics.get(key)) for key in ("pass_rate", "deterministic_pass_rate",
                                                                 "fact_recall", "unslop_pass_rate", "denylist_pass_rate",
-                                                                "outcome_accuracy", "clean_abort_rate")]])
+                                                                "outcome_accuracy", "clean_abort_rate",
+                                                                "build_pass_rate", "oracle_pass_rate")],
+                         *[_fmt_num(metrics.get("metrics", {}).get(key)) for key in _RUST_METRICS]])
     return rows if has_skills else []
 
 
@@ -443,6 +459,8 @@ def generate_scoreboard_md(summaries: list[dict[str, Any]]) -> str:
     metric_keys = _collect_metric_keys(summaries)
     if metric_keys:
         lines.append("## Per-case metrics")
+        if "runtime_median_ms" in metric_keys:
+            lines.extend(["", _TIMING_NOTE])
         lines.append("")
         header = ["Run", "Case", "Trial", *metric_keys]
         lines.append("| " + " | ".join(_md_cell(h) for h in header) + " |")
@@ -670,6 +688,8 @@ def generate_scoreboard_html(summaries: list[dict[str, Any]]) -> str:
         metric_keys = _collect_metric_keys(summaries)
         if metric_keys:
             body_parts.append("<h2>Per-case metrics</h2>")
+            if "runtime_median_ms" in metric_keys:
+                body_parts.append(f"<p>{_TIMING_NOTE}</p>")
             body_parts.append("<table><thead><tr><th>Run</th><th>Case</th><th>Trial</th>")
             for key in metric_keys:
                 body_parts.append(f"<th>{_esc(key)}</th>")

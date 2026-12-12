@@ -1,0 +1,1 @@
+Add crates/ace-pycompat/src/bin/normalize.rs. Port the synthetic ace3 suffix parser. Print the text after the last dot in the first argument, or the whole argument if it has no dot. End the line with a newline.
