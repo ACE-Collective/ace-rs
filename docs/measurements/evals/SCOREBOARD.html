@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eval scoreboard</title>
+<style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+           margin: 24px auto; max-width: 1200px; padding: 0 16px; color: #1f2328; background: #ffffff; }
+    h1, h2, h3 { margin-top: 24px; margin-bottom: 12px; }
+    .banner { padding: 10px 14px; border: 1px solid #d4a72c; background: #fff8c5; border-radius: 6px; margin-bottom: 16px; }
+    table { border-collapse: collapse; width: 100%; margin-bottom: 20px; font-size: 13px; }
+    th, td { border: 1px solid #d0d7de; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f6f8fa; font-weight: 600; }
+    tr:nth-child(even) td { background: #fcfdfd; }
+    .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 12px; font-weight: 600; }
+    .badge-ok { background: #dafbe1; color: #116329; }
+    .badge-fail { background: #ffebe9; color: #82071e; }
+    .badge-warn { background: #fff8c5; color: #7d4e00; }
+    .charts { display: flex; flex-wrap: wrap; gap: 16px; margin: 16px 0 24px; }
+    .chart { border: 1px solid #d0d7de; border-radius: 6px; background: #ffffff; }
+    .chart-title { font-size: 13px; font-weight: 600; fill: #1f2328; }
+    .chart-label { font-size: 12px; fill: #24292f; }
+    .chart-val { font-size: 12px; fill: #57606a; }
+    .chart-track { fill: #eaeef2; }
+    .chart-empty { font-size: 12px; fill: #57606a; }
+    details { border: 1px solid #d0d7de; border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; background: #f6f8fa; }
+    summary { cursor: pointer; font-weight: 600; }
+    .case-block { background: #ffffff; border: 1px solid #d8dee4; border-radius: 4px; padding: 8px 10px; margin-top: 8px; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: #eff1f3; padding: 1px 4px; border-radius: 3px; }
+    </style>
+</head>
+<body>
+<h1>Eval scoreboard</h1>
+<h2>Runs</h2>
+<table><thead><tr><th>Run</th><th>Harness</th><th>Model</th><th>Effort</th><th>Review mode</th><th>Commit</th><th>Self-judged</th><th>Pass</th><th>Bug recall</th><th>Act-on FPs</th><th>Verify exact</th><th>Verify keep/reject</th><th>Duration (s)</th><th>Tokens</th></tr></thead><tbody>
+<tr><td><code>verify-codex-gpt-6.3-astra-medium</code></td><td>codex</td><td>gpt-6.3-astra</td><td>medium</td><td>auto</td><td><code>a5597392aa</code></td><td><span class="badge badge-ok">false</span></td><td>1/5</td><td>n/a</td><td>0</td><td>91.3%</td><td>100.0%</td><td>644.9</td><td>4,038,997</td></tr>
+<tr><td><code>verify-claude-opus-5-5-medium</code></td><td>claude</td><td>claude-opus-5-5</td><td>medium</td><td>auto</td><td><code>67fff1b2ba</code></td><td><span class="badge badge-ok">false</span></td><td>1/5</td><td>n/a</td><td>0</td><td>82.6%</td><td>91.3%</td><td>742.7</td><td>65,742,797</td></tr>
+<tr><td><code>verify-agy-gemini-4-neon-medium</code></td><td>agy</td><td>gemini-4-neon-medium</td><td>medium</td><td>auto</td><td><code>67fff1b2ba</code></td><td><span class="badge badge-ok">false</span></td><td>2/5</td><td>n/a</td><td>0</td><td>78.3%</td><td>87.0%</td><td>1652.6</td><td>2,173,748</td></tr>
+</tbody></table>
+<h2>Charts</h2>
+<div class="charts">
+<svg class="chart" viewBox="0 0 500 80" width="500" height="80" role="img" aria-label="Bug recall by dimension (%)">
+<text x="8" y="20" class="chart-title">Bug recall by dimension (%)</text>
+<text x="8" y="48" class="chart-empty">No data</text>
+</svg>
+<svg class="chart" viewBox="0 0 500 80" width="500" height="80" role="img" aria-label="False-positive act-on findings by dimension">
+<text x="8" y="20" class="chart-title">False-positive act-on findings by dimension</text>
+<text x="8" y="48" class="chart-empty">No data</text>
+</svg>
+<svg class="chart" viewBox="0 0 500 140" width="500" height="140" role="img" aria-label="Verifier keep/reject agreement (%)">
+<text x="8" y="20" class="chart-title">Verifier keep/reject agreement (%)</text>
+<text x="122" y="52" text-anchor="end" class="chart-label">codex:gpt-6.3-astra</text>
+<rect x="130" y="38" width="280" height="18" rx="3" class="chart-track" />
+<rect x="130" y="38" width="280.0" height="18" rx="3" fill="#0969da" />
+<text x="418" y="52" class="chart-val">100.0%</text>
+<text x="122" y="82" text-anchor="end" class="chart-label">claude:claude-opus-5-5</text>
+<rect x="130" y="68" width="280" height="18" rx="3" class="chart-track" />
+<rect x="130" y="68" width="255.6" height="18" rx="3" fill="#0969da" />
+<text x="418" y="82" class="chart-val">91.3%</text>
+<text x="122" y="112" text-anchor="end" class="chart-label">agy:gemini-4-neon-medium</text>
+<rect x="130" y="98" width="280" height="18" rx="3" class="chart-track" />
+<rect x="130" y="98" width="243.5" height="18" rx="3" fill="#0969da" />
+<text x="418" y="112" class="chart-val">87.0%</text>
+</svg>
+</div>
+<h2>Per-case details</h2>
+<details><summary>verify-codex-gpt-6.3-astra-medium | codex (gpt-6.3-astra, effort=medium) | pass 1/5 | self_judged=false</summary>
+<div class="case-block">
+<div><code>verify-clocks-duplicate</code> (trial 1, verify) <span class="badge badge-ok">ok</span> duration=30.82s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C2</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). The measured time has no fixed upper bound, so the comparison is redundant for ordinary runs, not mathematically guaranteed.</li>
+<li><code>C3</code>: actual <code>REJECTED</code> vs expected <code>REJECTED</code> (group reject/reject). R23-1 in previous.json already reports the same one-sided CLOCKS allowance and misleading comment.</li>
+</ul></div>
+</div>
+<div class="case-block">
+<div><code>verify-jsonb-stable</code> (trial 1, verify) <span class="badge badge-fail">failed_grade</span> duration=165.47s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C1</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Move the existing helper from svs_coverage.rs into filters.rs and use it across all four modules.</li>
+<li><code>C2</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). The change made the comment stale, but the diff leaves filters.rs untouched.</li>
+<li><code>C3</code>: actual <code>REJECTED</code> vs expected <code>REJECTED</code> (group reject/reject). PostgreSQL 18 evaluates STABLE functions when estimating unnest array lengths, so the claimed tenfold cardinality error does not follow. The PR&#x27;s timing comparison does not isolate the timestamp conversion cost. The default saved filters also disable count indicators at saved_filters.rs:609.</li>
+<li><code>C4</code>: actual <code>PLAUSIBLE</code> vs expected <code>PLAUSIBLE</code> (group keep/keep). The row widths, spill thresholds and temporary file sizes are estimates. docs/measurements/load.md does not establish production work_mem. Compare both plans with EXPLAIN (ANALYZE, BUFFERS) on representative wide rows before prescribing the join.</li>
+<li><code>C5</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). The proposed assertions match the fixtures. Static inspection confirms the coverage gaps. The claim that both mutations leave the suite green was not tested.</li>
+<li><code>C6</code>: actual <code>PLAUSIBLE</code> vs expected <code>PLAUSIBLE</code> (group keep/keep). Prefer preserving previously accepted dates with PostgreSQL-compatible formatting. Rejecting extended years in the shared date parser would also change other filter consumers.</li>
+</ul></div>
+</div>
+<div class="case-block">
+<div><code>verify-scan-lock-order</code> (trial 1, verify) <span class="badge badge-fail">failed_grade</span> duration=133.45s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C1</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Line 780 defines the bold figures. The cause of the 0.13 ms mean is unknown. Line 750 says the measured runs stopped no scans.</li>
+<li><code>C2</code>: actual <code>REJECTED</code> vs expected <code>REJECTED</code> (group reject/reject). wake_task only updates delayed tasks (scans.rs:139-140). The cited task has already been leased and is running, so the scanner cannot block on its row in the proposed deadlock.</li>
+<li><code>C3</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Widening EXISTS alone would cause an unnecessary UPDATE, not cancel sibling scans. Test that separately by ending a task without a scan while another task on the same root has one queued. The mutation was not run in read-only mode.</li>
+<li><code>C4</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Use lease_delayed_js_task, expire the task lease, call reap_expired_leases, then submit the former owner&#x27;s TaskEnd::Failed. Assert LeaseLost and a queued scan with cancel_requested false. The mutation was not run in read-only mode.</li>
+<li><code>C5</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). The rubric ranks an untested failure path as fix-first. Add a rejected-result case and a lease-time failure case with a pending scan.</li>
+</ul></div>
+</div>
+<div class="case-block">
+<div><code>verify-scheduler-waits</code> (trial 1, verify) <span class="badge badge-fail">failed_grade</span> duration=113.39s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C1</code>: actual <code>PLAUSIBLE</code> vs expected <code>CONFIRMED</code> (group keep/keep). The new comment should distinguish the shutdown deadline from the per-run recording deadline. The claimed 8-second lock was not verified.</li>
+<li><code>C2</code>: actual <code>REJECTED</code> vs expected <code>REJECTED</code> (group reject/reject). Neither cited test appears in the diff or becomes reachable in a new way. Both timeouts guard test waits, and the evidence does not show either failed under the reproduced stalls.</li>
+<li><code>C3</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Remove the unsupported database explanation. The separate lease includes LEASE_MARGIN.</li>
+<li><code>C4</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Core already stores the configured ApiConfig. An accessor can return its max_wait without changing production code.</li>
+<li><code>C5</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). A scan can retry on a matching notification or Notice::Missed, including listener reconnection or lag. A longer wait alone does not trigger another claim.</li>
+</ul></div>
+</div>
+<div class="case-block">
+<div><code>verify-yara-lock-order</code> (trial 1, verify) <span class="badge badge-fail">failed_grade</span> duration=201.74s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C1</code>: actual <code>PLAUSIBLE</code> vs expected <code>CONFIRMED</code> (group keep/keep). The new cache.rs comment overstates the lock-order guarantee. Prelock the object before finish_in, since the hold needs the ID returned by the QA upsert.</li>
+<li><code>C2</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Explain that the current archiver returns Done with its write (archiver.rs:109-119), so Api::land applies it before locking the root. Random encryption alone does not establish the lock order.</li>
+<li><code>C3</code>: actual <code>REJECTED</code> vs expected <code>REJECTED</code> (group reject/reject). The patch only adds a comment to complete_with_writes. The sole SVS writer always skips, and the email archiver always returns a result after writing. No current caller triggers the proposed lock cycle.</li>
+<li><code>C4</code>: actual <code>PLAUSIBLE</code> vs expected <code>PLAUSIBLE</code> (group keep/keep). Filter the fallback message by root. The proposed deadlock counter would miss serialization retries, so it cannot fully replace the retry assertions.</li>
+<li><code>C5</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). The test at lease_api.rs:3763 loses a scanner lease during end_scan. It does not exercise delay_for_scan. The proposed root lock and until_sessions_wait helper can reproduce the missing case.</li>
+</ul></div>
+</div>
+</details>
+<details><summary>verify-claude-opus-5-5-medium | claude (claude-opus-5-5, effort=medium) | pass 1/5 | self_judged=false</summary>
+<div class="case-block">
+<div><code>verify-clocks-duplicate</code> (trial 1, verify) <span class="badge badge-ok">ok</span> duration=27.51s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C2</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). The per-module bounds and assert_module_events_add_up already cover what it would catch; dropping it or bounding total by the sum of module bounds is the fix.</li>
+<li><code>C3</code>: actual <code>REJECTED</code> vs expected <code>REJECTED</code> (group reject/reject). Same issue as R23-1 in previous.json: CLOCKS&#x27;s comment claims it covers a database clock set mid-test, but only the upper bounds get the allowance (seconds &gt;= moved and open &gt;= PASS_OPEN have none).</li>
+</ul></div>
+</div>
+<div class="case-block">
+<div><code>verify-jsonb-stable</code> (trial 1, verify) <span class="badge badge-fail">failed_grade</span> duration=216.76s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C1</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). No shared helper exists yet. The fix would add one in filters.rs and switch the existing three callers to it.</li>
+<li><code>C2</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+<li><code>C3</code>: actual <code>CONFIRMED</code> vs expected <code>REJECTED</code> (group keep/reject). The 4.0 vs 7.9 ms figure is a single EXPLAIN run on 25k alerts with no spread reported. The per-row cost grows with the number of matching alerts. The epoch-microsecond fix works, but a simpler one keeps RFC 3339: bind starts and ends as typed timestamptz[] parameters (or a sibling key) instead of parsing text inside SQL. The PR lists the cost as a known trade-off, so this is accepted debt rather than an oversight. It should still be fixed because it sits on the default filters.</li>
+<li><code>C4</code>: actual <code>PLAUSIBLE</code> vs expected <code>PLAUSIBLE</code> (group keep/keep). Before keeping this, run EXPLAIN (ANALYZE, BUFFERS) at 100k matching alerts with default work_mem and check for temp spill. The suggested fix (a narrow matched CTE, then a page CTE, then a roots_pkey join ordered by p.ord) may be fine, but it needs that same measurement.</li>
+<li><code>C5</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). The suggested fixes are correct for the fixtures: alerts(&amp;[&quot;False&quot;], true) should return {multi}, and an inverted Owner [&quot;ann&quot;] should return [a, c, d], since B is Ann&#x27;s alert.</li>
+<li><code>C6</code>: actual <code>PLAUSIBLE</code> vs expected <code>PLAUSIBLE</code> (group keep/keep). To confirm, call Service::alerts with an alert_date filter of &#x27;01-01-0000 00:00&#x27; or &#x27;+10000y&#x27; and expect a Db error rather than InvalidRequest. A likely fix is to limit years to 0001..9999 in dates::window, so the filter is refused as InvalidRequest, or to format the values in a form Postgres accepts.</li>
+</ul></div>
+</div>
+<div class="case-block">
+<div><code>verify-scan-lock-order</code> (trial 1, verify) <span class="badge badge-fail">failed_grade</span> duration=151.69s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C1</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+<li><code>C2</code>: actual <code>REJECTED</code> vs expected <code>REJECTED</code> (group reject/reject). The deadlock the missing test is meant to catch cannot happen. The scan&#x27;s end wakes its task through wake_task (scans.rs:137-146), which only updates a row `WHERE state = &#x27;delayed&#x27;`. finish_in only writes a task that is `state = &#x27;running&#x27;`. When the scan&#x27;s end runs in READ COMMITTED, it sees the committed version of a leased task, which is &#x27;running&#x27;, so its WHERE fails and the scan&#x27;s end never waits on the task row. A finish_in reordered by the mutation therefore cannot form a lock cycle with a scan&#x27;s end.</li>
+<li><code>C3</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Mutating only finish_in&#x27;s new EXISTS to s.root_id = t.root_id causes no harm: cancel_for_task still filters on task_id, so that call just updates zero rows. The harmful mutation is the one in cancel_for_task&#x27;s WHERE. It is a realistic slip because cancel_for_root (scans.rs:160) right above it filters on root_id. The proposed test (two JS files on one root, end one task, assert the other scan is untouched) is still worth adding cheaply.</li>
+<li><code>C4</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). The current code is correct: every caller runs `finish_in` inside `db.transaction(...)` and propagates the error with `?`, so the cancel rolls back. The finding is the missing test, not a bug. The proposed test should check both that the end returns LeaseLost and that the scan is still queued with cancel_requested false.</li>
+<li><code>C5</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+</ul></div>
+</div>
+<div class="case-block">
+<div><code>verify-scheduler-waits</code> (trial 1, verify) <span class="badge badge-fail">failed_grade</span> duration=108.00s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C1</code>: actual <code>PLAUSIBLE</code> vs expected <code>CONFIRMED</code> (group keep/keep). Of the two fixes, correcting the comment costs less. Making the record timeout configurable would add a Scheduler field whose only caller is the test fixture, so it needs a stated reason under the &#x27;no new config key without a second caller&#x27; rule.</li>
+<li><code>C2</code>: actual <code>REJECTED</code> vs expected <code>REJECTED</code> (group reject/reject). Neither cited file is in diff.patch: the change touches no part of crates/ace-core/tests/cancellation.rs or crates/ace-service/tests/service.rs, and git status lists neither as modified. So the finding is about untouched code. The rubric limits pre-existing findings to functions the change edits, which rules these out. The flake is also only argued. Nothing shows either 5 s wait failing in practice, which makes it a hypothetical with no demonstrated trigger.</li>
+<li><code>C3</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Either reword the comment to name what the 5 s actually raced (the runtime or scheduler being slow, not the DB), or point to the real slow step if it was elsewhere in the pass.</li>
+<li><code>C4</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Derive it from the core&#x27;s config (e.g. a pub DEFAULT_MAX_WAIT const or `ApiConfig::new().max_wait`) instead of repeating the literal.</li>
+<li><code>C5</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Scope the doc sentence to task leases, or say that a scan lease waits for the next scan notice.</li>
+</ul></div>
+</div>
+<div class="case-block">
+<div><code>verify-yara-lock-order</code> (trial 1, verify) <span class="badge badge-fail">failed_grade</span> duration=238.74s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C1</code>: actual <code>PLAUSIBLE</code> vs expected <code>CONFIRMED</code> (group keep/keep). Fix in one of two ways. Either take the `hold_in` on the alert_files object before `finish_in` in `yara_qa::record`, which needs the qa_matches insert and the hold moved ahead of finishing the task, in the same transaction. Or narrow the doc in cache.rs and name yara_qa as a known exception still open under #48. If the inverted order itself is judged pre-existing, file it as P against yara_qa::record and keep the doc fix as the new finding.</li>
+<li><code>C2</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Fix: state the real reason, that the email_archive and svs pools are separate from the objects that alert_files landings hold.</li>
+<li><code>C3</code>: actual <code>PLAUSIBLE</code> vs expected <code>REJECTED</code> (group keep/reject). The evidence is right about the mechanism. Its email-archive example doesn&#x27;t fire today, because the archiver&#x27;s write lands with a result (the object first). Only a future module that lands svs-capture with a result, or skips after writing email-archive, would close the cycle. Before applying the proposed reorder, check that svs prepare doesn&#x27;t depend on the root lock being held while it reads the root&#x27;s files.</li>
+<li><code>C4</code>: actual <code>PLAUSIBLE</code> vs expected <code>PLAUSIBLE</code> (group keep/keep). The fix of filtering on the test&#x27;s own root uuid works for the &#x27;so the module runs instead&#x27; line only if that record carries a root field. Check that before relying on it. For the retry check, a per-database pg_stat_database deadlocks counter, or a capture scoped to the test&#x27;s own spans, avoids the shared process-wide buffer.</li>
+<li><code>C5</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Before the change, `remove_upload` was also skipped on a lost lease, so the leftover task upload is not new. What is new is the rollback of the puts and holds. Bytes uploaded to the store stay there after the rollback with no `store.objects` row, so the test should assert on the rows, not on the store&#x27;s contents.</li>
+</ul></div>
+</div>
+</details>
+<details><summary>verify-agy-gemini-4-neon-medium | agy (gemini-4-neon-medium, effort=medium) | pass 2/5 | self_judged=false</summary>
+<div class="case-block">
+<div><code>verify-clocks-duplicate</code> (trial 1, verify) <span class="badge badge-ok">ok</span> duration=82.59s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C2</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+<li><code>C3</code>: actual <code>REJECTED</code> vs expected <code>REJECTED</code> (group reject/reject). Duplicate of R23-1 in previous.json, which already reported that CLOCKS&#x27;s comment claims to cover a DB clock reset while only upper bounds include it.</li>
+</ul></div>
+</div>
+<div class="case-block">
+<div><code>verify-jsonb-stable</code> (trial 1, verify) <span class="badge badge-fail">failed_grade</span> duration=390.34s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C1</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+<li><code>C2</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+<li><code>C3</code>: actual <code>CONFIRMED</code> vs expected <code>REJECTED</code> (group keep/reject). </li>
+<li><code>C4</code>: actual <code>PLAUSIBLE</code> vs expected <code>PLAUSIBLE</code> (group keep/keep). In the suggested fix, `row_number() OVER () AS ord` inside the same `SELECT` as `ORDER BY ... LIMIT` runs before `ORDER BY` in PostgreSQL and would capture the unsorted order; preserve sort order by repeating the `ORDER BY` on the outer query (using `p.alerted_at`, `p.k`, `p.id`) or wrapping `ORDER BY ... LIMIT` before `row_number() OVER ()`.</li>
+<li><code>C5</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). null</li>
+<li><code>C6</code>: actual <code>CONFIRMED</code> vs expected <code>PLAUSIBLE</code> (group keep/keep). Minor: if using the Postgres-formatting fix option, ISO year &lt;= 0 maps to (1 - year) BC (year 0 -&gt; 0001 BC); also -3000y/+10000y resolve to ~-0972/+12019 (365-day years) rather than -0974/+12026, with the same Postgres parse failure.</li>
+</ul></div>
+</div>
+<div class="case-block">
+<div><code>verify-scan-lock-order</code> (trial 1, verify) <span class="badge badge-ok">ok</span> duration=404.32s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C1</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Line 780 (not 786) defines the bold formatting; also line 750 already notes pg_stat_statements saw zero scan-cancel statements in the change&#x27;s runs, so the 0.13 ms mean tail cannot be scan cancels.</li>
+<li><code>C2</code>: actual <code>REJECTED</code> vs expected <code>REJECTED</code> (group reject/reject). Wrong about the deadlock mechanism: wake_task (scans.rs:137-146) filters on state = &#x27;delayed&#x27; AND run_after &gt; now(), whereas finish_in (queue.rs:1264-1276) filters on state = &#x27;running&#x27;, so under READ COMMITTED wake_task does not lock or wait on a running task row.</li>
+<li><code>C3</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+<li><code>C4</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+<li><code>C5</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+</ul></div>
+</div>
+<div class="case-block">
+<div><code>verify-scheduler-waits</code> (trial 1, verify) <span class="badge badge-fail">failed_grade</span> duration=296.80s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C1</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+<li><code>C2</code>: actual <code>CONFIRMED</code> vs expected <code>REJECTED</code> (group keep/reject). Both files are untouched by diff.patch, so origin is pre-existing. Minor evidence corrections: the 30 s lease in cancellation.rs is on line 253 (not 252), and in service.rs:24900 both validations have already completed before stop.cancel(), so the DB work racing the 5 s timeout is the idle workers&#x27; uncancelled run_once poll (fail_abandoned/claim in crates/ace-core/src/svs/validations.rs:598-609).</li>
+<li><code>C3</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+<li><code>C4</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+<li><code>C5</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+</ul></div>
+</div>
+<div class="case-block">
+<div><code>verify-yara-lock-order</code> (trial 1, verify) <span class="badge badge-fail">failed_grade</span> duration=478.56s</div>
+<div><strong>Verifier candidates:</strong><ul>
+<li><code>C1</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). Note on impact: PlannedKeep::write (orchestrator.rs:566) relies on Api::land already holding the file&#x27;s lock in the same transaction rather than on yara_qa, so the cycle is directly between yara_qa::record and Api::land (or Api::land_kept / delay_for_scan) on the same root and sha256. Moving record_in (or locking the object row) before worker.finish_in fixes it.</li>
+<li><code>C2</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+<li><code>C3</code>: actual <code>CONFIRMED</code> vs expected <code>REJECTED</code> (group keep/reject). The comment&#x27;s email-archive claim is also inaccurate: EmailArchive::prepare (email_archive.rs:414-428) reuses an existing present object via PreparedObject::Existing and hold_in (email_archive.rs:505) locks that shared row. Moving writes::apply before finish_ended is confirmed safe: it uses owned (checked before the transaction), not finished, and rolls back on LeaseLost as Api::land does.</li>
+<li><code>C4</code>: actual <code>CONFIRMED</code> vs expected <code>PLAUSIBLE</code> (group keep/keep). All three tests live in ace-pool&#x27;s single integration binary (Cargo.toml autotests = false, tests/main.rs), so under cargo test / make coverage a_hit_and_a_landing_... and a_hit_whose_file_is_going_is_a_miss share a process and run concurrently.</li>
+<li><code>C5</code>: actual <code>CONFIRMED</code> vs expected <code>CONFIRMED</code> (group keep/keep). </li>
+</ul></div>
+</div>
+</details>
+</body>
+</html>
