@@ -2742,13 +2742,16 @@ class GraderAndCliTests(unittest.TestCase):
             self.assertEqual(resume_proc.returncode, 0, resume_proc.stderr)
             self.assertEqual(json.loads(resume_proc.stdout)["cases"][0]["status"], "ok")
 
-            for bad_argv in (
-                ["run", "--harness", "agy", "--trials", "0"],
-                ["run", "--harness", "agy", "--concurrency", "0"],
-                ["run", "--harness", "agy", "--timeout", "0"],
-                ["run", "--harness", "agy", "--timeout", "-1"],
-                ["run"],
-                ["run", "--resume", os.path.join(all_out, "agy"), "--all-available"],
+            for bad_argv, expected_err in (
+                (["run", "--harness", "agy", "--trials", "0"], "must be >= 1"),
+                (["run", "--harness", "agy", "--concurrency", "0"], "must be >= 1"),
+                (["run", "--harness", "agy", "--timeout", "0"], "must be > 0"),
+                (["run", "--harness", "agy", "--timeout", "-1"], "must be > 0"),
+                (["run"], "required"),
+                (
+                    ["run", "--resume", os.path.join(all_out, "agy"), "--all-available"],
+                    "--resume cannot be combined",
+                ),
             ):
                 bad_proc = subprocess.run(
                     [sys.executable, os.path.join(EVALS_DIR, "eval.py"), *bad_argv],
@@ -2757,7 +2760,12 @@ class GraderAndCliTests(unittest.TestCase):
                     text=True,
                     timeout=30,
                 )
-                self.assertNotEqual(bad_proc.returncode, 0, f"expected failure for {bad_argv}")
+                self.assertEqual(
+                    bad_proc.returncode,
+                    2,
+                    f"expected argparse exit 2 for {bad_argv}, got {bad_proc.returncode}: {bad_proc.stderr}",
+                )
+                self.assertIn(expected_err, bad_proc.stderr, f"missing {expected_err!r} for {bad_argv}")
 
 
 if __name__ == "__main__":
