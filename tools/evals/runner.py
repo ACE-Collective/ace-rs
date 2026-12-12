@@ -644,7 +644,8 @@ def _build_review_prompt(
         f"The change bundle is in {bundle_dir} (target.json, stat.txt, files.txt, diff.patch, leads.json; "
         f"pr.md, log.txt, related-docs.txt if present).{extra_tests}\n"
         f"The checked-out repository under review is {workdir}; ace-rs is {repo_root}.\n"
-        "Do NOT edit any files, do NOT run builds or tests, and do NOT write files to disk.\n"
+        "Do NOT edit any files, do NOT run builds or tests, do NOT write files to disk, "
+        "and do NOT run shell or terminal commands; use only file reading and search tools.\n"
         f"Review ONLY for dimension(s): {dims_str}. Include findings in the JSON array matching the schema "
         "(plus any design flaws in 'flaws' and dismissals in 'dismissed'; use empty arrays when none).\n"
         "Return ONLY JSON matching the output schema."
@@ -665,7 +666,8 @@ def _build_verify_single_prompt(
         "then follow its 'One finding' section.\n"
         f"The bundle is in {bundle_dir} (candidates.json, diff.patch, rules/AGENTS.md, checks.txt, leads.json). "
         f"The checked-out repository under review is {workdir}.\n"
-        "Do NOT edit files, do NOT run builds or tests, and do NOT write files to disk.\n"
+        "Do NOT edit files, do NOT run builds or tests, do NOT write files to disk, "
+        "and do NOT run shell or terminal commands; use only file reading and search tools.\n"
         f"Judge candidate {cid} and return ONLY JSON matching the output schema."
     )
 
@@ -688,7 +690,8 @@ def _build_verify_batch_prompt(
         f"carried={json.dumps(plan.get('carry', []))}, "
         f"flaws={json.dumps(plan.get('flaws', []))}, "
         f"dismissed={json.dumps(plan.get('dismissed', []))}.\n"
-        "Do NOT edit files, do NOT run builds or tests, and do NOT write files to disk.\n"
+        "Do NOT edit files, do NOT run builds or tests, do NOT write files to disk, "
+        "and do NOT run shell or terminal commands; use only file reading and search tools.\n"
         "Return ONLY JSON matching the output schema."
     )
 
@@ -710,7 +713,9 @@ def _build_lead_prompt(
         "with its 'cid', 'bucket' ('act on', 'consider', or 'noted'), one-line 'judgment', and 'repeats' (null unless repeating an earlier finding).\n"
         "Follow the rubric strictly: confirmed blockers must be 'act on'; PLAUSIBLE findings are at most 'consider'; nits are never 'act on'.\n"
         "Rate the whole change as a 'one-way' or 'two-way' door, give 'door_reason', and give final 'verdict' ('ship', 'fix-first', or 'rework').\n"
-        "Do NOT edit files or write files to disk. Return ONLY JSON matching the output schema."
+        "Do NOT edit files or write files to disk, "
+        "and do NOT run shell or terminal commands; use only file reading and search tools. "
+        "Return ONLY JSON matching the output schema."
     )
 
 
