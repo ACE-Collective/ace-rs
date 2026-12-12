@@ -624,6 +624,28 @@ sys.exit(1)
         self.assertEqual(res_valid.error, "codex exited with code 1: fatal: post-run flush failed")
         self.assertEqual(res_valid.usage["total_tokens"], 30)
 
+    def test_codex_turn_completed_clears_earlier_turn_failed(self) -> None:
+        fake_codex = _write_executable(
+            os.path.join(self.tmp.name, "codex-turn-recovery"),
+            _make_fake_cli_script(
+                "codex",
+                """
+print(json.dumps({"type": "turn.failed", "usage": {"input_tokens": 20, "output_tokens": 5}, "error": {"message": "transient upstream error"}}))
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"matched": True})}}))
+print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 30, "output_tokens": 10}}))
+""",
+            ),
+        )
+        res = adapters.CodexAdapter(fake_codex).run(
+            prompt="p", workdir=self.workdir, schema=self.schema, timeout=30
+        )
+        self.assertEqual(res.status, "ok", res.error)
+        self.assertEqual(res.data, {"matched": True})
+        self.assertIsNone(res.error)
+        self.assertEqual(res.usage["input_tokens"], 50)
+        self.assertEqual(res.usage["output_tokens"], 15)
+        self.assertEqual(res.usage["total_tokens"], 65)
+
     def test_hanging_subprocess_times_out_and_kills_process_group(self) -> None:
         pid_file = os.path.join(self.tmp.name, "child.pid")
         fake = _write_executable(
