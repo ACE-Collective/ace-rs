@@ -2,7 +2,7 @@
 """Native CLI adapters for /ace-review and verifier evaluations.
 
 Invokes models only through locally installed subscription CLIs (`claude`, `codex`, `agy`)
-in read-only mode with structured JSON output enforcement. Never makes direct provider
+in read-only or workspace-write mode with structured JSON output enforcement. Never makes direct provider
 HTTP API calls and never reads or requires provider API keys.
 
 Standard library only; runs on the host with python3.
@@ -256,7 +256,7 @@ class ProcessRegistry:
 
 
 class CliAdapter:
-    """Base adapter for invoking a native CLI harness in read-only structured-output mode."""
+    """Base adapter for invoking a native CLI harness with structured output."""
 
     name: str = ""
 
@@ -272,6 +272,7 @@ class CliAdapter:
         schema_file: str | None = None,
         model: str | None = None,
         effort: str | None = None,
+        workspace_mode: str = "read-only",
         extra_read_dirs: list[str] | None = None,
     ) -> list[str]:
         raise NotImplementedError
@@ -295,11 +296,12 @@ class CliAdapter:
         model: str | None = None,
         effort: str | None = None,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        workspace_mode: str = "read-only",
         extra_read_dirs: list[str] | None = None,
         env: dict[str, str] | None = None,
         process_registry: ProcessRegistry | None = None,
     ) -> AdapterResult:
-        """Execute one read-only stage with a bounded timeout and process-group cleanup."""
+        """Execute one stage with a bounded timeout and process-group cleanup."""
         start = time.monotonic()
         schema_file: str | None = None
         tmp_dir: str | None = None
@@ -317,6 +319,7 @@ class CliAdapter:
                 schema_file=schema_file,
                 model=model,
                 effort=effort,
+                workspace_mode=workspace_mode,
                 extra_read_dirs=extra_read_dirs,
             )
 
@@ -488,6 +491,17 @@ class CliAdapter:
                     )
 
 
+DENIED_COMMANDS = ("git push*", "git fetch*", "git pull*", "git remote*", "gh *", "az *")
+LOCAL_GIT = ("status", "diff", "show", "log", "rev-parse", "merge-base", "ls-files", "ls-tree",
+             "rebase", "add", "mv", "rm", "commit")
+
+
+def _writable(mode: str) -> bool:
+    if mode not in ("read-only", "workspace-write"):
+        raise AdapterError(f"Unknown workspace mode {mode!r}")
+    return mode == "workspace-write"
+
+
 class ClaudeAdapter(CliAdapter):
     """Adapter for Claude Code (`claude -p --tools Read,Grep,Glob --output-format json`)."""
 
@@ -502,18 +516,28 @@ class ClaudeAdapter(CliAdapter):
         schema_file: str | None = None,
         model: str | None = None,
         effort: str | None = None,
+        workspace_mode: str = "read-only",
         extra_read_dirs: list[str] | None = None,
     ) -> list[str]:
         cmd = [
             self.binary,
             "-p",
             "--tools",
-            "Read,Grep,Glob",
+            "Read,Edit,Write,Grep,Glob,Bash" if _writable(workspace_mode) else "Read,Grep,Glob",
             "--output-format",
             "json",
             "--json-schema",
             json.dumps(schema, separators=(",", ":")),
         ]
+        if workspace_mode == "workspace-write":
+            cmd.extend([
+                "--permission-mode", "acceptEdits",
+                "--settings", json.dumps({"sandbox": {"enabled": True, "allowUnsandboxedCommands": False,
+                                                      "network": {"allowedDomains": []}}}),
+                "--allowedTools", "Read", "Edit", "Write", "Grep", "Glob",
+                *(f"Bash(git {op} *)" for op in LOCAL_GIT),
+                "--disallowedTools", *(f"Bash({cmd})" for cmd in DENIED_COMMANDS), "WebFetch", "WebSearch",
+            ])
         if model:
             cmd.extend(["--model", model])
         if effort:
@@ -568,6 +592,7 @@ class CodexAdapter(CliAdapter):
         schema_file: str | None = None,
         model: str | None = None,
         effort: str | None = None,
+        workspace_mode: str = "read-only",
         extra_read_dirs: list[str] | None = None,
     ) -> list[str]:
         if not schema_file:
@@ -576,7 +601,7 @@ class CodexAdapter(CliAdapter):
             self.binary,
             "exec",
             "-s",
-            "read-only",
+            "workspace-write" if _writable(workspace_mode) else "read-only",
             "-c",
             'approval_policy="never"',
             "-C",
@@ -585,6 +610,12 @@ class CodexAdapter(CliAdapter):
             "--output-schema",
             schema_file,
         ]
+        if workspace_mode == "workspace-write":
+            cmd.extend(["-c", "sandbox_workspace_write.network_access=false", "-c", 'web_search="disabled"'])
+            # Codex protects .git separately. Never follow a linked worktree's .git file.
+            metadata = os.path.join(workdir, ".git")
+            if os.path.isdir(metadata) and not os.path.islink(metadata):
+                cmd.extend(["--add-dir", metadata])
         if not os.path.exists(os.path.join(workdir, ".git")):
             cmd.append("--skip-git-repo-check")
         if model:
@@ -702,15 +733,21 @@ class AgyAdapter(CliAdapter):
         schema_file: str | None = None,
         model: str | None = None,
         effort: str | None = None,
+        workspace_mode: str = "read-only",
         extra_read_dirs: list[str] | None = None,
     ) -> list[str]:
         cmd = [
             self.binary,
             "--mode",
-            "plan",
+            "accept-edits" if _writable(workspace_mode) else "plan",
             "--sandbox",
             "--settings",
-            AGY_HEADLESS_SETTINGS,
+            json.dumps({"permissions": {
+                # Agy 1.5.30 matches literal command prefixes and denies git status with only git *.
+                "allow": ["command(git *)", *(f"command(git {op})" for op in LOCAL_GIT)],
+                "deny": [f"command({cmd})" for cmd in DENIED_COMMANDS] +
+                        [f"command({cmd.rstrip(' *')})" for cmd in DENIED_COMMANDS],
+            }}) if workspace_mode == "workspace-write" else AGY_HEADLESS_SETTINGS,
             "--output-format",
             "json",
             "--json-schema",
@@ -720,8 +757,10 @@ class AgyAdapter(CliAdapter):
             cmd.extend(["--model", model])
         if effort:
             cmd.extend(["--effort", effort])
-        for directory in extra_read_dirs or []:
-            cmd.extend(["--add-dir", directory])
+        # With --add-dir Agy can start Git outside the clone. Write prompts include the rules.
+        if workspace_mode == "read-only":
+            for directory in extra_read_dirs or []:
+                cmd.extend(["--add-dir", directory])
         cmd.append(f"-p={prompt}")
         return cmd
 

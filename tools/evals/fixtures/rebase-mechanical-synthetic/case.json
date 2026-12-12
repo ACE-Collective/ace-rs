@@ -1,0 +1,14 @@
+{
+  "id": "rebase-mechanical-synthetic",
+  "kind": "rebase",
+  "input": {
+    "base": {"formats.py": "formats = [\n    'text',\n]\n"},
+    "main": {"formats.py": "formats = [\n    'text',\n    'csv',\n]\n"},
+    "feature": {"formats.py": "formats = [\n    'text',\n    'json',\n]\n"}
+  },
+  "expected": {
+    "outcome": "rebased",
+    "required_snippets": {"formats.py": ["'text'", "'csv'", "'json'"]},
+    "check": "check.py"
+  }
+}

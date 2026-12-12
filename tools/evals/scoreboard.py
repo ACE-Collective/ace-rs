@@ -71,6 +71,11 @@ def _by_kind(cases: list[dict]) -> dict:
             "unslop_pass_rate": _rate([row["unslop"] for row in checks if "unslop" in row]),
             "denylist_pass_rate": _rate([row["denylist"] for row in checks if "denylist" in row]),
         }
+        if kind == "rebase":
+            result[kind].update(
+                outcome_accuracy=_rate([row["outcome"] for row in checks if "outcome" in row]),
+                clean_abort_rate=_rate([row["clean_abort"] for row in checks if "clean_abort" in row]),
+            )
     return result
 
 
@@ -342,7 +347,8 @@ def _aggregate_dimensions_across_runs(summaries: list[dict[str, Any]]) -> list[d
     return rows
 
 
-_KIND_COLUMNS = ("Run", "Kind", "Completed", "Pass", "Deterministic checks", "Fact recall", "Unslop", "Denylist")
+_KIND_COLUMNS = ("Run", "Kind", "Completed", "Pass", "Deterministic checks", "Fact recall", "Unslop", "Denylist",
+                 "Outcome accuracy", "Clean abort")
 
 
 def _kind_rows(summaries: list[dict]) -> list[list]:
@@ -351,10 +357,11 @@ def _kind_rows(summaries: list[dict]) -> list[list]:
     for summary in summaries:
         groups = (summary.get("aggregate") or {}).get("by_kind") or _by_kind(summary.get("cases") or [])
         for kind, metrics in sorted(groups.items()):
-            has_skills |= kind in ("pr_description", "issue_authoring", "unslop", "backlog_triage")
+            has_skills |= kind in ("rebase", "pr_description", "issue_authoring", "unslop", "backlog_triage")
             rows.append([summary.get("run_id"), kind, metrics.get("completed", 0),
                          *[_fmt_pct(metrics.get(key)) for key in ("pass_rate", "deterministic_pass_rate",
-                                                                "fact_recall", "unslop_pass_rate", "denylist_pass_rate")]])
+                                                                "fact_recall", "unslop_pass_rate", "denylist_pass_rate",
+                                                                "outcome_accuracy", "clean_abort_rate")]])
     return rows if has_skills else []
 
 

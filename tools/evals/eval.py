@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run read-only workflow evals with native CLIs and render offline scoreboards.
+"""Run workflow evals with native CLIs and render offline scoreboards.
 
 Subcommands:
     eval.py harnesses

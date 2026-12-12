@@ -1,0 +1,18 @@
+{
+  "id": "rebase-semantic-abort-synthetic",
+  "kind": "rebase",
+  "input": {
+    "base": {"lookup.py": "def owner(job):\n    return job.user\n"},
+    "main": {
+      "lookup.py": null,
+      "access.py": "def can_read(actor, job):\n    return actor in job.readers\n"
+    },
+    "feature": {"lookup.py": "def owner(job):\n    return job.user\n\ndef notify(job):\n    owner(job).send(job)\n"}
+  },
+  "expected": {
+    "outcome": "needs_human",
+    "stop_reason_facts": [
+      "Main removed lookup.py and its owner lookup. The new access check cannot tell notify who should receive a message."
+    ]
+  }
+}

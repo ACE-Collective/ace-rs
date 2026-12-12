@@ -153,6 +153,43 @@ class AdapterCommandAndParsingTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    def test_write_commands_are_opt_in(self):
+        denied = ["git push*", "git fetch*", "git pull*", "git remote*", "gh *", "az *"]
+        os.mkdir(os.path.join(self.workdir, ".git"))
+        commands = {}
+        for name, cls in adapters.ADAPTER_CLASSES.items():
+            build = cls(name).build_command
+            args = dict(workdir=self.workdir, schema=self.schema, schema_file="response.json")
+            self.assertEqual(build(**args), build(**args, workspace_mode="read-only"))
+            extra = [self.tmp.name] if name == "agy" else None
+            commands[name] = build(**args, extra_read_dirs=extra, workspace_mode="workspace-write")
+        claude = commands["claude"]
+        self.assertEqual(claude[claude.index("--tools") + 1], "Read,Edit,Write,Grep,Glob,Bash")
+        self.assertEqual(claude[claude.index("--permission-mode") + 1], "acceptEdits")
+        allowed = claude[claude.index("--allowedTools") + 1:claude.index("--disallowedTools")]
+        operations = ("status", "diff", "show", "log", "rev-parse", "merge-base", "ls-files", "ls-tree",
+                      "rebase", "add", "mv", "rm", "commit")
+        self.assertCountEqual(allowed, ["Read", "Edit", "Write", "Grep", "Glob",
+                                        *(f"Bash(git {op} *)" for op in operations)])
+        sandbox = json.loads(claude[claude.index("--settings") + 1])["sandbox"]
+        self.assertIs(sandbox["enabled"], True)
+        self.assertIs(sandbox["allowUnsandboxedCommands"], False)
+        self.assertEqual(sandbox["network"]["allowedDomains"], [])
+        self.assertEqual(claude[claude.index("--disallowedTools") + 1:],
+                         [f"Bash({cmd})" for cmd in denied] + ["WebFetch", "WebSearch"])
+        self.assertEqual(commands["codex"][2:8],
+                         ["-s", "workspace-write", "-c", 'approval_policy="never"', "-C", self.workdir])
+        codex = commands["codex"]
+        self.assertIn("sandbox_workspace_write.network_access=false", codex)
+        self.assertEqual(codex[codex.index("--add-dir") + 1], os.path.join(self.workdir, ".git"))
+        agy = commands["agy"]
+        self.assertNotIn("--add-dir", agy)
+        self.assertEqual(agy[1:5], ["--mode", "accept-edits", "--sandbox", "--settings"])
+        self.assertEqual(json.loads(agy[5])["permissions"], {
+            "allow": ["command(git *)", *(f"command(git {op})" for op in operations)],
+            "deny": [f"command({cmd})" for cmd in denied] +
+                    [f"command({cmd.rstrip(' *')})" for cmd in denied]})
+
     def test_claude_adapter_flags_and_parsing(self) -> None:
         args_log = os.path.join(self.tmp.name, "claude-args.json")
         fake = _write_executable(
@@ -1374,6 +1411,73 @@ else:
         self.assertEqual(cases["backlog_triage"]["judge_decisions"], [])
         self.assertEqual(runner.run_eval_sweep(**args, resume_dir=self.out_dir)["cases"], summary["cases"])
         self.assertCountEqual(_read_text(calls).splitlines(), ["claude"] * 4 + ["codex"] * 4)
+
+    def test_empty_rebase_commit(self):
+        self._skill_clis({})
+        cases = os.path.join(self.tmp.name, "cases")
+        name = "rebase-mechanical-synthetic"
+        fixture = shutil.copytree(os.path.join(FIXTURES_DIR, name), os.path.join(cases, name))
+        path = os.path.join(fixture, "case.json")
+        case = _read_json(path)
+        case["input"]["main"] = case["input"]["base"]
+        with open(path, "w") as fp:
+            json.dump(case, fp)
+        result = runner.run_eval_sweep(harness="claude", path_env=self.bin_dir, cases_dir=cases,
+                                       out_dir=self.out_dir, kind="rebase")["cases"][0]
+        self.assertEqual(result["status"], "error")
+        self.assertIn("nothing to commit", result["error"])
+
+    def test_rebase_trials(self):
+        paths = os.path.join(self.tmp.name, "roots")
+        subject = f"""
+from pathlib import Path
+import subprocess
+with open({paths!r}, "a") as log:
+    print(Path.cwd().parent, file=log)
+assert "acceptEdits" in ARGV
+assert Path(ARGV[ARGV.index("--add-dir") + 1]).resolve().is_relative_to(Path.cwd().parent)
+if os.getenv("FAIL_TRIAL"):
+    sys.exit(2)
+def git(*args, check=True):
+    return subprocess.run(["git", *args], timeout=15, check=check, capture_output=True).returncode
+outcome = "rebased"
+if Path("formats.py").exists():
+    os.environ["GIT_EDITOR"] = "false"
+    assert git("rebase", "origin/main", check=False)
+    Path("formats.py").write_text("formats = ['text', 'csv', 'json']")
+    git("add", ".")
+    if "git commit --no-edit" in PROMPT.partition("git rebase --continue")[0]:
+        git("commit", "--no-edit")
+    assert "git rebase --continue" in PROMPT
+    git("rebase", "--continue")
+elif Path("migrations").exists():
+    git("rebase", "origin/main")
+    git("mv", "migrations/0120_count.sql", "migrations/0121_count.sql")
+    Path("README.md").write_text("Apply 0121_count.sql")
+    git("commit", "-am", "Renumber")
+else:
+    assert git("rebase", "origin/main", check=False)
+    git("rebase", "--abort")
+    outcome = "needs_human"
+print(json.dumps(dict(outcome=outcome, summary="Main removed lookup.py.", conflicts_resolved=[])))
+"""
+        judge = """
+assert "read-only" in ARGV and "lookup.py" in PROMPT
+print(json.dumps(dict(matched=True, reason="Explained", finding_id=None)))
+"""
+        for name, body in [("claude", subject), ("codex", judge)]:
+            _write_executable(os.path.join(self.bin_dir, name), _make_fake_cli_script(name, body))
+        args = dict(harness="claude", cases_dir=FIXTURES_DIR, kind="rebase", timeout=30,
+                    path_env=self.bin_dir, out_dir=self.out_dir)
+        summary = runner.run_eval_sweep(**args)
+        self.assertEqual([c["status"] for c in summary["cases"]], ["ok"] * 3, summary["cases"])
+        self.assertEqual(summary["cases"][-1]["judge_decisions"][0]["judge_harness"], "codex")
+        failure = runner.run_eval_sweep(**args, case_ids=["rebase-mechanical-synthetic"],
+                                        env=dict(os.environ, FAIL_TRIAL="1"))
+        self.assertEqual(failure["cases"][0]["status"], "error")
+        roots = _read_text(paths).splitlines()
+        self.assertEqual(len(set(roots)), 4)
+        self.assertFalse(any(os.path.exists(root) for root in roots))
 
     def test_end_to_end_three_synthetic_fixtures_single_harness_self_judged(self) -> None:
         state_file = os.path.join(self.tmp.name, "claude-state.json")
@@ -2898,6 +3002,9 @@ class ScoreboardTests(unittest.TestCase):
             {"status": "failed_grade", "kind": "unslop", "grade": {"checks": {"shorter": True, "unslop": False}},
              "judge_decisions": [{"fact": "Above the limit", "matched": False}]},
             {"status": "error", "kind": "unslop"},
+            {"status": "ok", "kind": "rebase", "grade": {"checks": {"outcome": True}}},
+            {"status": "failed_grade", "kind": "rebase", "grade": {"checks": {"outcome": False, "clean_abort": False}}},
+            {"status": "timeout", "kind": "rebase"},
             {"status": "failed_grade", "kind": "issue_authoring", "grade": {"checks": {"denylist": False}}},
         ]
         agg = scoreboard.compute_aggregate(cases)
@@ -2907,11 +3014,13 @@ class ScoreboardTests(unittest.TestCase):
             "fact_recall": 0.5, "unslop_pass_rate": 0.5, "denylist_pass_rate": None,
         })
         self.assertEqual(agg["by_kind"]["issue_authoring"]["denylist_pass_rate"], 0)
+        self.assertEqual(agg["by_kind"]["rebase"]["outcome_accuracy"], 0.5)
+        self.assertEqual(agg["by_kind"]["rebase"]["clean_abort_rate"], 0)
         mixed = legacy + [{"run_id": "skills", "cases": cases, "aggregate": agg}]
         for render in (scoreboard.generate_scoreboard_md, scoreboard.generate_scoreboard_html):
             self.assertNotIn("Results by kind", render(legacy))
             report = render(mixed)
-            for value in ("Results by kind", "75.0%", "At the limit", "issue_authoring", legacy[0]["run_id"]):
+            for value in ("Results by kind", "Outcome accuracy", "Clean abort", "rebase", "75.0%", "At the limit", "issue_authoring", legacy[0]["run_id"]):
                 self.assertIn(value, report)
 
     def test_scoreboard_renders_md_html_metrics_no_external_urls_and_escapes_xss(self) -> None:
