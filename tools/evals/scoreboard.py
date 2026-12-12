@@ -47,6 +47,33 @@ def _md_cell(value: Any) -> str:
     return text.replace("|", "\\|").replace("\n", " ").strip()
 
 
+def _rate(results: list[bool]) -> float | None:
+    return round(sum(results) / len(results), 4) if results else None
+
+
+def _by_kind(cases: list[dict]) -> dict:
+    groups = {}
+    for case in cases:
+        kind = case.get("kind")
+        if kind:
+            completed = groups.setdefault(kind, [])
+            if case.get("status") in ("ok", "failed_grade"):
+                completed.append(case)
+    result = {}
+    for kind, completed in groups.items():
+        checks = [(case.get("grade") or {}).get("checks", {}) for case in completed]
+        facts = [d["matched"] for case in completed for d in case.get("judge_decisions") or [] if "fact" in d]
+        result[kind] = {
+            "completed": len(completed),
+            "pass_rate": _rate([case["status"] == "ok" for case in completed]),
+            "deterministic_pass_rate": _rate([ok for row in checks for ok in row.values()]),
+            "fact_recall": _rate(facts),
+            "unslop_pass_rate": _rate([row["unslop"] for row in checks if "unslop" in row]),
+            "denylist_pass_rate": _rate([row["denylist"] for row in checks if "denylist" in row]),
+        }
+    return result
+
+
 def compute_aggregate(cases: list[dict[str, Any]]) -> dict[str, Any]:
     """Compute compact aggregate metrics from per-case trial outcomes."""
     status_counts = {
@@ -171,6 +198,7 @@ def compute_aggregate(cases: list[dict[str, Any]]) -> dict[str, Any]:
         "verify_false_keeps": verify_false_keeps,
         "verify_false_rejects": verify_false_rejects,
         "by_dimension": dim_summary,
+        "by_kind": _by_kind(cases),
         "total_duration_s": round(total_duration, 3),
         "mean_duration_s": round(total_duration / total, 3) if total else 0.0,
         "usage": usage_totals,
@@ -314,6 +342,22 @@ def _aggregate_dimensions_across_runs(summaries: list[dict[str, Any]]) -> list[d
     return rows
 
 
+_KIND_COLUMNS = ("Run", "Kind", "Completed", "Pass", "Deterministic checks", "Fact recall", "Unslop", "Denylist")
+
+
+def _kind_rows(summaries: list[dict]) -> list[list]:
+    rows = []
+    has_skills = False
+    for summary in summaries:
+        groups = (summary.get("aggregate") or {}).get("by_kind") or _by_kind(summary.get("cases") or [])
+        for kind, metrics in sorted(groups.items()):
+            has_skills |= kind in ("pr_description", "issue_authoring", "unslop", "backlog_triage")
+            rows.append([summary.get("run_id"), kind, metrics.get("completed", 0),
+                         *[_fmt_pct(metrics.get(key)) for key in ("pass_rate", "deterministic_pass_rate",
+                                                                "fact_recall", "unslop_pass_rate", "denylist_pass_rate")]])
+    return rows if has_skills else []
+
+
 def generate_scoreboard_md(summaries: list[dict[str, Any]]) -> str:
     """Render SCOREBOARD.md from a list of summary dicts."""
     lines: list[str] = ["# Eval scoreboard", ""]
@@ -368,6 +412,13 @@ def generate_scoreboard_md(summaries: list[dict[str, Any]]) -> str:
             + " |"
         )
     lines.append("")
+
+    if rows := _kind_rows(summaries):
+        lines.extend(["## Results by kind", "", "| " + " | ".join(_KIND_COLUMNS) + " |",
+                      "|" + "---|" * len(_KIND_COLUMNS)])
+        for row in rows:
+            lines.append("| " + " | ".join(map(_md_cell, row)) + " |")
+        lines.append("")
 
     dim_rows = _aggregate_dimensions_across_runs(summaries)
     if dim_rows:
@@ -433,6 +484,9 @@ def generate_scoreboard_md(summaries: list[dict[str, Any]]) -> str:
             lines.append(detail)
             for dec in case.get("judge_decisions") or []:
                 match_str = "matched" if dec.get("matched") else "missed"
+                if "fact" in dec:
+                    lines.append(f"  - {match_str} fact {_md_cell(dec['fact'])}. {_md_cell(dec.get('reason'))}")
+                    continue
                 fid = dec.get("finding_id") or "none"
                 lines.append(
                     f"  - bug `{_md_cell(dec.get('bug_id'))}` ({_md_cell(dec.get('dimension'))}): "
@@ -567,6 +621,14 @@ def generate_scoreboard_html(summaries: list[dict[str, Any]]) -> str:
             )
         body_parts.append("</tbody></table>")
 
+        if rows := _kind_rows(summaries):
+            body_parts.append("<h2>Results by kind</h2><table><thead><tr>")
+            body_parts.extend(f"<th>{key}</th>" for key in _KIND_COLUMNS)
+            body_parts.append("</tr></thead><tbody>")
+            for row in rows:
+                body_parts.append("<tr>" + "".join(f"<td>{_esc(value)}</td>" for value in row) + "</tr>")
+            body_parts.append("</tbody></table>")
+
         # Inline SVG charts
         dim_rows = _aggregate_dimensions_across_runs(summaries)
         recall_bars = [
@@ -664,6 +726,9 @@ def generate_scoreboard_html(summaries: list[dict[str, Any]]) -> str:
                     body_parts.append("<div><strong>Judge decisions:</strong><ul>")
                     for dec in decisions:
                         verdict_str = "MATCHED" if dec.get("matched") else "MISSED"
+                        if "fact" in dec:
+                            body_parts.append(f"<li>{verdict_str} fact {_esc(dec['fact'])}. {_esc(dec.get('reason'))}</li>")
+                            continue
                         body_parts.append(
                             f'<li><code>{_esc(dec.get("bug_id"))}</code> ({_esc(dec.get("dimension"))}): '
                             f'<strong>{verdict_str}</strong> (finding <code>{_esc(dec.get("finding_id") or "none")}</code>). '

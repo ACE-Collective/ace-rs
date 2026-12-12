@@ -1202,6 +1202,60 @@ class EndToEndRunnerTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    def test_read_only_skill_trials_and_resume(self):
+        from test_skills import PR, ISSUE
+        responses = {
+            "pr_description": {"title": "Document the limit", "door_label": "two-way door",
+                               "body": PR.replace("## Site operators\nSet the limit.", "Only docs changed.")},
+            "issue_authoring": {"title": "Fix the limit", "labels": ["bug"], "body": ISSUE},
+            "unslop": {"rewritten": "The reader accepts 8 MiB and skips larger files."},
+            "backlog_triage": {"decisions": [
+                {"id": "F1", "duplicate": "ado:27", "tracker": None, "title": None, "body": None},
+                {"id": "D1", "duplicate": None, "tracker": "ace-rs", "title": "Check the limit", "body": ISSUE},
+                {"id": "F2", "duplicate": None, "tracker": "AcmeCorp", "title": None, "body": None},
+            ]},
+        }
+        calls = os.path.join(self.tmp.name, "calls")
+        for harness in ("claude", "codex"):
+            script = _make_fake_cli_script(harness, f"""
+with open({calls!r}, "a") as fp:
+    print(HARNESS, file=fp)
+if HARNESS == "claude":
+    kind = PROMPT.split()[1]
+    assert any(d.endswith("/.agents/skills") for d in ARGV)
+    assert "required_facts" not in PROMPT and "preserved_facts" not in PROMPT
+    assert "shell" in PROMPT and "read-only" in PROMPT
+    if kind == "pr_description":
+        assert os.path.isfile("docs/example-reader.md") and "diff --git" in PROMPT
+    else:
+        assert not os.listdir(CWD)
+    payload = {responses!r}[kind]
+    print(json.dumps({{"type": "result", "structured_output": payload}}))
+else:
+    assert "Fact:" in PROMPT and "Response:" in PROMPT
+    if not os.path.exists(".git"):
+        assert "--skip-git-repo-check" in ARGV
+    matched = "only adds documentation" not in PROMPT
+    payload = {{"matched": matched, "reason": "test", "finding_id": None}}
+    print(json.dumps({{"type":"item.completed","item":{{"type":"agent_message","text":json.dumps(payload)}}}}))
+""")
+            _write_executable(os.path.join(self.bin_dir, harness), script)
+
+        args = dict(harness="claude", path_env=self.bin_dir, cases_dir=FIXTURES_DIR, out_dir=self.out_dir,
+                    case_ids=[kind.replace("_", "-") + "-synthetic" for kind in responses])
+        with mock.patch.object(runner, "_git", wraps=runner._git) as git:
+            summary = runner.run_eval_sweep(**args)
+        self.assertEqual(sum(c.args[1:3] == ("worktree", "add") for c in git.call_args_list), 1)
+        self.assertEqual(summary["judge_harness"], "codex")
+        self.assertFalse(summary["self_judged"])
+        cases = {case["kind"]: case for case in summary["cases"]}
+        self.assertEqual({k: c["status"] for k, c in cases.items()},
+                         {k: "failed_grade" if k == "pr_description" else "ok" for k in responses}, cases)
+        self.assertEqual(len(cases["pr_description"]["judge_decisions"]), 2)
+        self.assertEqual(cases["backlog_triage"]["judge_decisions"], [])
+        self.assertEqual(runner.run_eval_sweep(**args, resume_dir=self.out_dir)["cases"], summary["cases"])
+        self.assertCountEqual(_read_text(calls).splitlines(), ["claude"] * 4 + ["codex"] * 4)
+
     def test_end_to_end_three_synthetic_fixtures_single_harness_self_judged(self) -> None:
         state_file = os.path.join(self.tmp.name, "claude-state.json")
         wt_log = os.path.join(self.tmp.name, "wt.jsonl")
@@ -1217,6 +1271,7 @@ class EndToEndRunnerTests(unittest.TestCase):
         before_wts = set(_git_worktree_paths(REPO_ROOT))
         summary = runner.run_eval_sweep(
             harness="claude",
+            case_ids=["review-clean-ship", "review-known-bug", "verify-mixed"],
             cases_dir=FIXTURES_DIR,
             out_dir=self.out_dir,
             repo_root=REPO_ROOT,
@@ -2713,6 +2768,32 @@ class ScoreboardTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
+
+    def test_mixed_skill_and_published_baselines(self):
+        summaries = scoreboard.load_summaries(os.path.join(REPO_ROOT, "docs", "measurements", "evals", "results"))
+        legacy = [s for s in summaries if "by_kind" not in s["aggregate"]]
+        self.assertTrue(legacy)
+        cases = [
+            {"status": "ok", "kind": "unslop", "grade": {"checks": {"shorter": True, "unslop": True}},
+             "judge_decisions": [{"fact": "At the limit", "matched": True}]},
+            {"status": "failed_grade", "kind": "unslop", "grade": {"checks": {"shorter": True, "unslop": False}},
+             "judge_decisions": [{"fact": "Above the limit", "matched": False}]},
+            {"status": "error", "kind": "unslop"},
+            {"status": "failed_grade", "kind": "issue_authoring", "grade": {"checks": {"denylist": False}}},
+        ]
+        agg = scoreboard.compute_aggregate(cases)
+        self.assertIn("by_kind", agg)
+        self.assertEqual(agg["by_kind"]["unslop"], {
+            "completed": 2, "pass_rate": 0.5, "deterministic_pass_rate": 0.75,
+            "fact_recall": 0.5, "unslop_pass_rate": 0.5, "denylist_pass_rate": None,
+        })
+        self.assertEqual(agg["by_kind"]["issue_authoring"]["denylist_pass_rate"], 0)
+        mixed = legacy + [{"run_id": "skills", "cases": cases, "aggregate": agg}]
+        for render in (scoreboard.generate_scoreboard_md, scoreboard.generate_scoreboard_html):
+            self.assertNotIn("Results by kind", render(legacy))
+            report = render(mixed)
+            for value in ("Results by kind", "75.0%", "At the limit", "issue_authoring", legacy[0]["run_id"]):
+                self.assertIn(value, report)
 
     def test_scoreboard_renders_md_html_metrics_no_external_urls_and_escapes_xss(self) -> None:
         xss_payload = "<script>alert(1)</script>"

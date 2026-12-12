@@ -1,0 +1,18 @@
+{
+  "id": "pr-description-synthetic",
+  "kind": "pr_description",
+  "base_sha": "16e2a0d3ddccfbc1e9ec24fec694b5fc9a24bdea",
+  "input": {
+    "target": "github",
+    "issue": 42,
+    "commit_log": ["Document the read limit for AcmeCorp after the ZetaLogs incident"],
+    "checks": "The documentation link check passed. No stack tests ran because only documentation changed."
+  },
+  "expected": {
+    "target": "github",
+    "fixes_issue": 42,
+    "door": "two-way",
+    "requires_site_operators": false,
+    "required_facts": ["The change only adds documentation.", "The reader skips files larger than 8 MiB."]
+  }
+}

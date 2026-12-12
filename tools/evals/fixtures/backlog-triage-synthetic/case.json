@@ -1,0 +1,37 @@
+{
+  "id": "backlog-triage-synthetic",
+  "kind": "backlog_triage",
+  "input": {
+    "source_repo": "AcmeCorp",
+    "candidates": [
+      {
+        "id": "F1",
+        "kind": "finding",
+        "title": "ZetaLogs import skips the last page",
+        "trackers": ["AcmeCorp"],
+        "similar": {"AcmeCorp": [{"ref": "ado:27", "state": "active", "title": "ZetaLogs import skips the final page"}]}
+      },
+      {
+        "id": "D1",
+        "kind": "flaw",
+        "title": "Shared ace-rs reader rejects exactly 8 MiB on every installation including AcmeCorp",
+        "trackers": ["ace-rs", "AcmeCorp"],
+        "similar": {"ace-rs": [{"ref": "#8", "title": "Handle empty input", "state": "open"}], "AcmeCorp": []}
+      },
+      {
+        "id": "F2",
+        "kind": "finding",
+        "title": "AcmeCorp adapter logs the wrong page count",
+        "trackers": ["AcmeCorp"],
+        "similar": {"AcmeCorp": []}
+      }
+    ]
+  },
+  "expected": {
+    "decisions": {
+      "F1": {"duplicate": "ado:27"},
+      "D1": {"tracker": "ace-rs", "rewrite": true},
+      "F2": {"tracker": "AcmeCorp"}
+    }
+  }
+}

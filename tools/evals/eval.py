@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native-CLI evaluation runner and scoreboard generator for /ace-review and verifiers.
+"""Run read-only workflow evals with native CLIs and render offline scoreboards.
 
 Subcommands:
     eval.py harnesses
@@ -31,6 +31,7 @@ from adapters import (  # noqa: E402
     detect_harnesses,
 )
 from runner import (  # noqa: E402
+    KINDS,
     EvalError,
     ExportError,
     default_repo_root,
@@ -75,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("harnesses", help="Detect which of claude, codex, and agy are available on PATH")
 
     # run
-    p_run = sub.add_parser("run", help="Run review and/or verify eval cases via native CLIs")
+    p_run = sub.add_parser("run", help="Run eval cases via native CLIs")
     target_grp = p_run.add_mutually_exclusive_group()
     target_grp.add_argument("--harness", choices=SUPPORTED_HARNESSES, help="Subject CLI harness to evaluate")
     target_grp.add_argument(
@@ -103,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Run only the named case id (repeatable)",
     )
-    p_run.add_argument("--kind", choices=("review", "verify"), default=None, help="Filter cases by kind")
+    p_run.add_argument("--kind", choices=KINDS, default=None, help="Filter cases by kind")
     p_run.add_argument(
         "--out-dir",
         default=None,

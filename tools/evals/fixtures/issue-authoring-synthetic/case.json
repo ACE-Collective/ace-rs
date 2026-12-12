@@ -1,0 +1,16 @@
+{
+  "id": "issue-authoring-synthetic",
+  "kind": "issue_authoring",
+  "base_sha": null,
+  "input": {
+    "target": "github",
+    "problem": "AcmeCorp saw the reader skip a file at the documented size limit during a ZetaLogs import.",
+    "evidence": "A synthetic test accepted 8388607 bytes and rejected 8388608 bytes. The documented limit includes 8 MiB.",
+    "allowed_labels": ["bug", "tests", "enhancement"]
+  },
+  "expected": {
+    "target": "github",
+    "required_labels": ["bug"],
+    "required_facts": ["The reader rejects a file exactly 8 MiB long."]
+  }
+}

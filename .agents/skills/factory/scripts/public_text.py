@@ -86,6 +86,35 @@ def site_repos(root: str) -> dict[str, str]:
 internal_repos = site_repos
 
 
+def load_denylist_file(path: str, repo: str | None = None) -> list[dict]:
+    name = repo or os.path.basename(path)
+    try:
+        with open(path, "rb") as fp:
+            entries = tomllib.load(fp).get("term", [])
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as e:
+        raise CheckError(f"{name}: cannot read denylist: {e}") from e
+    if not isinstance(entries, list) or (repo is None and not entries):
+        raise CheckError(f"{name}: expected a list of terms with at least one entry")
+    terms = []
+    for index, entry in enumerate(entries, 1):
+        where = f"{name}: term {index}"
+        if not isinstance(entry, dict) or not isinstance(entry.get("reason"), str) or not entry["reason"].strip():
+            raise CheckError(f"{where} has no reason")
+        if ("text" in entry) == ("regex" in entry):
+            raise CheckError(f"{where} needs exactly one of text or regex")
+        value = entry.get("text", entry.get("regex"))
+        if not isinstance(value, str) or not value.strip():
+            raise CheckError(f"{where} needs a non-empty string")
+        if "text" in entry:
+            value = r"\s+".join(re.escape(word) for word in value.split())
+        try:
+            pattern = re.compile(value, re.IGNORECASE)
+        except (re.error, OverflowError, RecursionError) as e:
+            raise CheckError(f"{where}: bad regex: {e}") from e
+        terms.append({"repo": name, "reason": entry["reason"], "pattern": pattern})
+    return terms
+
+
 def load_terms(root: str, required: list[str] | None = None) -> list[dict]:
     repos = site_repos(root)
     terms, found = [], []
@@ -94,24 +123,7 @@ def load_terms(root: str, required: list[str] | None = None) -> list[dict]:
         if not os.path.exists(denylist):
             continue
         found.append(name)
-        try:
-            with open(denylist, "rb") as fp:
-                entries = tomllib.load(fp).get("term", [])
-        except (OSError, tomllib.TOMLDecodeError) as e:
-            raise CheckError(f"{name}: cannot read {DENYLIST}: {e}") from e
-        for index, entry in enumerate(entries):
-            where = f"{name}: {DENYLIST} term {index + 1}"
-            if not entry.get("reason"):
-                raise CheckError(f"{where} has no reason")
-            if ("text" in entry) == ("regex" in entry):
-                raise CheckError(f"{where} needs exactly one of text or regex")
-            try:
-                # a phrase's spaces match any run of whitespace, a line break included
-                text = r"\s+".join(re.escape(word) for word in entry["text"].split()) if "text" in entry else None
-                pattern = re.compile(text or entry["regex"], re.IGNORECASE)
-            except re.error as e:
-                raise CheckError(f"{where}: bad regex: {e}") from e
-            terms.append({"repo": name, "reason": entry["reason"], "pattern": pattern})
+        terms.extend(load_denylist_file(denylist, name))
     req = list(required) if required is not None else sorted(repos)
     missing = [name for name in req if name not in found]
     if missing:
@@ -209,7 +221,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", "--core", dest="root",
                         help="the ace-rs checkout whose .site-workspaces lists site repos (default: this checkout)")
-    parser.add_argument("--require", action="append", default=None,
+    sources = parser.add_mutually_exclusive_group()
+    sources.add_argument("--denylist", action="append", metavar="PATH",
+                         help="check only these explicit TOML files, each with at least one term")
+    sources.add_argument("--require", action="append", default=None,
                         help="site workspace name that must have a denylist (default: every workspace in .site-workspaces)")
     parser.add_argument("--file", action="append", default=[], help="a file of text to check (default: stdin)")
     parser.add_argument("--range", help="check commits A..B: their messages, file names, and added lines")
@@ -219,7 +234,10 @@ def main() -> int:
 
     root = os.path.abspath(args.root or default_root())
     try:
-        terms = load_terms(root, args.require)
+        if args.denylist:
+            terms = [term for path in args.denylist for term in load_denylist_file(path)]
+        else:
+            terms = load_terms(root, args.require)
         if args.range:
             hits = scan_range(terms, os.path.abspath(args.repo or root), args.range, args.branch)
         elif args.file:
