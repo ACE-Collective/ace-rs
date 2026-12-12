@@ -1581,10 +1581,15 @@ class ExportTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(sentinel))
 
         # R1-4: public_text.py timeout converts to ExportError without writing
-        with mock.patch.object(
-            runner.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd=["public_text.py"], timeout=1)
-        ):
-            with self.assertRaises(runner.ExportError):
+        real_subprocess_run = subprocess.run
+
+        def timeout_only_public_text(cmd, *args, **kwargs):
+            if any("public_text.py" in str(part) for part in cmd):
+                raise subprocess.TimeoutExpired(cmd=cmd, timeout=1)
+            return real_subprocess_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(runner.subprocess, "run", side_effect=timeout_only_public_text):
+            with self.assertRaises(runner.ExportError) as ctx_timeout:
                 runner.export_case(
                     self.bundle,
                     case_id="timeout-export",
@@ -1592,6 +1597,7 @@ class ExportTests(unittest.TestCase):
                     out_cases_dir=outside_out,
                     repo_root=self.worktree_repo,
                 )
+        self.assertIn("public_text.py", str(ctx_timeout.exception))
         self.assertFalse(os.path.exists(os.path.join(outside_out, "timeout-export")))
 
         # R1-8: Missing public_text.py, missing required bundle files
@@ -1641,6 +1647,57 @@ class ExportTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(os.path.isfile(os.path.join(cli_out, "cli-case", "previous.json")))
+
+    def test_resolve_common_repo_root_fails_closed_and_logs_on_git_errors(self) -> None:
+        # OSError (e.g. git missing from PATH) logs to stderr and fails closed with ExportError
+        for exc in (
+            FileNotFoundError("git not found"),
+            subprocess.TimeoutExpired(cmd=["git"], timeout=1),
+        ):
+            stderr_buf = io.StringIO()
+            with (
+                mock.patch.object(runner.subprocess, "run", side_effect=exc),
+                mock.patch.object(sys, "stderr", stderr_buf),
+                self.assertRaises(runner.ExportError) as ctx,
+            ):
+                runner.resolve_common_repo_root(self.worktree_repo)
+            self.assertIn(os.path.abspath(self.worktree_repo), stderr_buf.getvalue())
+            self.assertIn("warning:", stderr_buf.getvalue())
+            self.assertIn(os.path.abspath(self.worktree_repo), str(ctx.exception))
+
+        # Non-zero git exit on linked worktree (.git file) logs stderr and fails closed with ExportError
+        bad_git = subprocess.CompletedProcess(
+            args=["git"], returncode=128, stdout="", stderr="fatal: detected dubious ownership\n"
+        )
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(runner.subprocess, "run", return_value=bad_git),
+            mock.patch.object(sys, "stderr", stderr_buf),
+            self.assertRaises(runner.ExportError) as ctx_wt,
+        ):
+            runner.resolve_common_repo_root(self.worktree_repo)
+        self.assertIn(os.path.abspath(self.worktree_repo), stderr_buf.getvalue())
+        self.assertIn("dubious ownership", stderr_buf.getvalue())
+        self.assertIn("dubious ownership", str(ctx_wt.exception))
+
+        # Non-zero git exit on primary checkout (.git dir) logs warning and returns primary root
+        stderr_primary = io.StringIO()
+        with (
+            mock.patch.object(runner.subprocess, "run", return_value=bad_git),
+            mock.patch.object(sys, "stderr", stderr_primary),
+        ):
+            resolved = runner.resolve_common_repo_root(self.main_repo)
+        self.assertEqual(resolved, os.path.abspath(self.main_repo))
+        self.assertIn(os.path.abspath(self.main_repo), stderr_primary.getvalue())
+        self.assertIn("dubious ownership", stderr_primary.getvalue())
+
+        # Non-git directory (no .git entry) falls back quietly to root_abs
+        non_git_dir = os.path.join(self.tmp.name, "not-a-repo")
+        os.makedirs(non_git_dir)
+        stderr_nongit = io.StringIO()
+        with mock.patch.object(sys, "stderr", stderr_nongit):
+            self.assertEqual(runner.resolve_common_repo_root(non_git_dir), os.path.abspath(non_git_dir))
+        self.assertEqual(stderr_nongit.getvalue(), "")
 
 
 class PublishTests(unittest.TestCase):

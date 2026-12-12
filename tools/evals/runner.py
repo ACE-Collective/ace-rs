@@ -319,8 +319,15 @@ def _atomic_write_text(path: str, text: str) -> None:
 
 
 def resolve_common_repo_root(root: str) -> str:
-    """Resolve the main checkout root for a git worktree via --git-common-dir, falling back to root."""
+    """Resolve the main checkout root for a git worktree via --git-common-dir.
+
+    Fails closed with ExportError when git cannot run or when a linked worktree's
+    main checkout cannot be resolved, and logs git failures to stderr.
+    """
     root_abs = os.path.abspath(root)
+    git_entry = os.path.join(root_abs, ".git")
+    has_git_entry = os.path.exists(git_entry)
+    is_linked_worktree = os.path.isfile(git_entry)
     try:
         res = subprocess.run(
             ["git", "-C", root_abs, "rev-parse", "--git-common-dir"],
@@ -330,13 +337,32 @@ def resolve_common_repo_root(root: str) -> str:
             errors="replace",
             timeout=GIT_TIMEOUT,
         )
-        if res.returncode == 0 and res.stdout.strip():
-            common = res.stdout.strip()
-            common = common if os.path.isabs(common) else os.path.normpath(os.path.join(root_abs, common))
-            if os.path.basename(common) == ".git":
-                return os.path.dirname(common)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(
+            f"warning: git rev-parse --git-common-dir failed for {root_abs}: {exc}",
+            file=sys.stderr,
+        )
+        raise ExportError(f"failed to resolve git common root for {root_abs}: {exc}") from exc
+
+    if res.returncode == 0 and res.stdout.strip():
+        common = res.stdout.strip()
+        common = common if os.path.isabs(common) else os.path.normpath(os.path.join(root_abs, common))
+        if os.path.basename(common) == ".git":
+            return os.path.dirname(common)
+        detail = f"unexpected --git-common-dir output: {common!r}"
+    else:
+        detail = res.stderr.strip() or f"exit {res.returncode}"
+
+    if has_git_entry:
+        print(
+            f"warning: git rev-parse --git-common-dir failed for {root_abs}: {detail}",
+            file=sys.stderr,
+        )
+        if is_linked_worktree:
+            raise ExportError(
+                f"failed to resolve main checkout for linked worktree {root_abs}: {detail}"
+            )
+    # Non-git directories have no separate main checkout, so fall back quietly to root_abs.
     return root_abs
 
 
