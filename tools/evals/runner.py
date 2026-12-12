@@ -1661,7 +1661,16 @@ def _execute_trial(
         )
     except subprocess.TimeoutExpired as exc:
         return make_outcome(status="timeout", error=str(exc))
-    except (EvalError, subprocess.CalledProcessError, OSError, ValueError) as exc:
+    except subprocess.CalledProcessError as exc:
+        # Git can print private paths, arguments and file contents. Keep only known diagnostics.
+        output = (exc.stderr or b"").strip() or exc.stdout or b""
+        reasons = ("nothing to commit", "nothing added to commit", "not a git repository",
+                   "permission denied", "no such file or directory", "no space left on device",
+                   "bad object", "invalid object name", "unable to create", "cannot lock ref")
+        message = output[:4096].decode(errors="replace").lower()
+        reason = next((text for text in reasons if text in message), "unrecognized Git diagnostic")
+        return make_outcome(status="error", error=f"Git exited with status {exc.returncode}: {reason}")
+    except (EvalError, OSError, ValueError) as exc:
         return make_outcome(status="error", error=str(exc))
     finally:
         if case.get("base_sha"):

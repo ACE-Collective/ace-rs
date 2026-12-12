@@ -1412,6 +1412,21 @@ else:
         self.assertEqual(runner.run_eval_sweep(**args, resume_dir=self.out_dir)["cases"], summary["cases"])
         self.assertCountEqual(_read_text(calls).splitlines(), ["claude"] * 4 + ["codex"] * 4)
 
+    def test_empty_rebase_commit(self):
+        self._skill_clis({})
+        cases = os.path.join(self.tmp.name, "cases")
+        name = "rebase-mechanical-synthetic"
+        fixture = shutil.copytree(os.path.join(FIXTURES_DIR, name), os.path.join(cases, name))
+        path = os.path.join(fixture, "case.json")
+        case = _read_json(path)
+        case["input"]["main"] = case["input"]["base"]
+        with open(path, "w") as fp:
+            json.dump(case, fp)
+        result = runner.run_eval_sweep(harness="claude", path_env=self.bin_dir, cases_dir=cases,
+                                       out_dir=self.out_dir, kind="rebase")["cases"][0]
+        self.assertEqual(result["status"], "error")
+        self.assertIn("nothing to commit", result["error"])
+
     def test_rebase_trials(self):
         paths = os.path.join(self.tmp.name, "roots")
         subject = f"""
