@@ -2434,6 +2434,21 @@ async fn comment_and_directive_pages_read_one_observable_past_tree_limit() {
     .execute(db.pool())
     .await
     .expect("children");
+    // The GUI also checks result ownership, so a 404 alone would miss a service regression.
+    let child: i64 = sqlx::query_scalar(
+        "SELECT id FROM analysis.observables WHERE root_id = $1 AND value = 'child-3.example'",
+    )
+    .bind(id)
+    .fetch_one(db.pool())
+    .await
+    .expect("child");
+    assert!(matches!(
+        stack
+            .service
+            .alert_branch(&alice, id, child, Some(result))
+            .await,
+        Err(ace_service::ServiceError::NotFound(_))
+    ));
     let read = |session: &str, path: &str| stack.get(path).header("cookie", cookie(session)).send();
     let preview = read(&alice_session, &format!("/alerts/{id}/preview"))
         .await
