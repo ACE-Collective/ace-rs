@@ -295,6 +295,7 @@ fn the_admin_views_draw_users_groups_grants_and_keys() {
     assert!(!format!("{secret:?}").contains("s3cret-value"));
     let secret = drawn_safely(&secret);
     assert_eq!(shown_secret(&secret), "s3cret-value");
+    assert!(secret.contains(r#"<p data-workspace-return="secret"><a href="/admin/users">"#));
     assert!(secret.contains(&format!("The password for {HOSTILE_ESCAPED} is below.")));
 }
 

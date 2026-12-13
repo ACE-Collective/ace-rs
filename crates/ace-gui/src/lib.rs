@@ -173,7 +173,7 @@ const MAX_FORM_BYTES: usize = 16 << 10;
 /// cookie follows.
 #[derive(Clone)]
 pub struct Gui {
-    workspace: &'static workspace::Workspace,
+    workspaces: workspace::Workspaces,
     service: Service,
     transport: Transport,
     live: std::sync::Arc<alert::Live>,
@@ -198,7 +198,7 @@ impl Gui {
     /// A GUI whose alert streams have these limits, rather than the defaults.
     pub fn with_limits(service: Service, transport: Transport, limits: LiveLimits) -> Self {
         Gui {
-            workspace: &workspace::CLASSIC,
+            workspaces: workspace::Workspace::select("classic", &[], &[]),
             service,
             transport,
             live: std::sync::Arc::new(alert::Live::new(limits)),
@@ -227,9 +227,10 @@ impl Gui {
         }
     }
 
-    /// Use the workspace the overlay selected at startup.
-    pub fn with_workspace(mut self, workspace: &'static workspace::Workspace) -> Self {
-        self.workspace = workspace;
+    /// Use the workspaces enabled at startup.
+    pub fn with_workspace(mut self, workspaces: workspace::Workspaces) -> Self {
+        self.service = self.service.with_workspace_ids(workspaces.ids());
+        self.workspaces = workspaces;
         self
     }
 
@@ -435,6 +436,7 @@ impl Gui {
                 post(preferences::revoke_key),
             )
             .route("/preferences/theme", post(preferences::set_theme))
+            .route("/preferences/workspace", post(preferences::set_workspace))
             .route(
                 "/preferences/alert-section",
                 post(preferences::set_alert_section),
@@ -657,6 +659,10 @@ impl Gui {
             .route("/static/{name}", get(assets::serve))
             .route("/icons/{file}", get(icons::serve))
             .layer(DefaultBodyLimit::max(MAX_FORM_BYTES))
+            .layer(axum::middleware::map_response_with_state(
+                self.workspaces.clone(),
+                workspace::keep_preview,
+            ))
             .layer(axum::middleware::from_fn(headers::secure))
             .layer(axum::middleware::from_fn(session::with_source))
             .with_state(self.clone())

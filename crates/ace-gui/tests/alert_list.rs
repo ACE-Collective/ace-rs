@@ -1373,7 +1373,7 @@ fn the_ownership_views_draw_owners_as_text() {
             "1 alert dispositioned; left 2 alerts owned by other analysts alone ({HOSTILE_ESCAPED} 1, plain 1)."
         )) && bulk.contains(&format!(
             r#"<li><a href="/alerts/{one}">{one}</a>: owned by {HOSTILE_ESCAPED}</li>"#
-        )) && bulk.contains(r#"<form method="post" action="/alerts/disposition/review" class="take-owned">"#)
+        )) && bulk.contains(r#"<form data-workspace-pending method="post" action="/alerts/disposition/review" class="take-owned">"#)
             && bulk.contains(&format!(
                 r#"<input type="hidden" name="take_owned" value="{}">"#,
                 left.take_owned
@@ -1412,7 +1412,7 @@ fn the_ownership_views_draw_owners_as_text() {
     assert!(
         owned.contains("<h1>Assign Ownership</h1>")
             && owned.contains(&format!("<p>assigned 1 alerts to {HOSTILE_ESCAPED}; left 2 alerts"))
-            && owned.contains(r#"<form method="post" action="/alerts/owner" class="take-owned">"#)
+            && owned.contains(r#"<form data-workspace-pending method="post" action="/alerts/owner" class="take-owned">"#)
             && owned.contains(r#"<input type="hidden" name="owner" value="assign">"#)
             && owned.contains(
                 r#"<input type="hidden" name="assignee" value="00000000-0000-0000-0000-000000000009">"#
@@ -1696,7 +1696,7 @@ async fn ownership_is_taken_and_assigned_through_the_server() {
         )) && page.contains(&format!(
             r#"<input type="hidden" name="take_owned" value="{three}:{jane_id}">"#
         )) && page.contains(
-            r#"<form method="post" action="/alerts/disposition/review" class="take-owned">"#
+            r#"<form data-workspace-pending method="post" action="/alerts/disposition/review" class="take-owned">"#
         ),
         "{page}"
     );
@@ -4017,7 +4017,7 @@ async fn the_list_shows_which_alerts_potentially_relate() {
             // the editor's form keeps the panel
             r#"<input type="hidden" name="common" value="1">"#,
             // the refresh asks for it too
-            r#"data-refresh="/alerts/list?common=1""#,
+            r#"data-refresh="/alerts/list?common=1&#38;workspace=classic""#,
             "Hide commonalities",
         ],
     );

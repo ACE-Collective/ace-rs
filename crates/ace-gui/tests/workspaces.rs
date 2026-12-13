@@ -1,5 +1,5 @@
 use ace_gui::list::AlertList;
-use ace_gui::workspace::{Investigation, Preview, Queue, Workspace};
+use ace_gui::workspace::{Investigation, Preview, Queue, Workspace, Workspaces};
 use std::sync::LazyLock;
 
 use crate::common::*;
@@ -19,7 +19,7 @@ async fn an_old_overlay_still_draws_classic() {
     .await;
 }
 
-async fn check_classic_queue(workspace: &'static Workspace) {
+async fn check_classic_queue(workspace: Workspaces) {
     let (stack, _, session) = signed_in(workspace).await;
     list_alert(&stack, "<invoice>", "2026-01-12T10:35:00Z", None).await;
     let html = get(&stack, &session, "/").await;
@@ -69,6 +69,7 @@ pub(crate) const TRIAL: Workspace = Workspace {
     name: "Trial",
     version: 2,
     queue: Some(Queue {
+        selection: false,
         page: |page| {
             TrialPage {
                 layout: &page.layout,
@@ -146,7 +147,7 @@ async fn a_queue_only_workspace_refreshes_its_own_list() {
     assert_eq!(attribute(&page, "data-version").as_deref(), Some("2"));
     assert_eq!(
         attribute(&page, "data-refresh").as_deref(),
-        Some("/alerts/list")
+        Some("/alerts/list?workspace=trial")
     );
     let style = TRIAL_STYLE.url();
     assert!(page.contains(&style));
@@ -200,7 +201,7 @@ fn only_registered_enabled_defaults_are_available() {
     ] {
         let (selected, logs) =
             ace_testkit::capture_logs(|| Workspace::select(default, &enabled, &[TRIAL]));
-        assert_eq!(selected.id, CLASSIC.id);
+        assert_eq!(selected.default.id, CLASSIC.id);
         let warnings = logs
             .lines()
             .filter(|line| line.contains("WARN"))
@@ -214,16 +215,16 @@ fn only_registered_enabled_defaults_are_available() {
     }
 
     let selected = Workspace::select("trial", &["trial".into()], &[TRIAL]);
-    assert_eq!(selected.id, "trial");
-    assert_eq!(selected.queue().0.id, "trial");
-    let (renderer, preview) = selected.preview();
+    assert_eq!(selected.default.id, "trial");
+    assert_eq!(selected.default.queue().0.id, "trial");
+    let (renderer, preview) = selected.default.preview();
     assert_eq!(renderer.id, "classic");
     let alert = fixture_summary(uuid::Uuid::from_u128(1), "<trial>", None);
     let html = preview(&Preview { alert: &alert }).expect("preview");
     assert!(html.contains("&#60;trial&#62;"));
-    assert_eq!(selected.investigation().0.id, "classic");
+    assert_eq!(selected.default.investigation().0.id, "classic");
     assert_eq!(
-        Workspace::select("classic", &[], REGISTERED).name,
+        Workspace::select("classic", &[], REGISTERED).default.name,
         "Classic"
     );
 }
@@ -238,7 +239,7 @@ struct TrialTree {
 #[template(
     source = r#"{% extends "base.html" %}{% block content %}
 <h1>{{ page.title }}</h1>
-<section data-init="@get('/alerts/{{ page.id }}/live?v={{ page.version }}')">{% include "tests/trial_tree.html" %}</section>
+<section data-init="@get('/alerts/{{ page.id }}/live?v={{ page.version }}&amp;workspace={{ layout.workspace.id }}')">{% include "tests/trial_tree.html" %}</section>
 {% endblock %}"#,
     ext = "html"
 )]
@@ -290,7 +291,7 @@ fn a_custom_preview_renders_the_selected_alert() {
 
 #[tokio::test]
 async fn a_workspace_without_a_queue_loads_and_refreshes_classic() {
-    check_classic_queue(&CUSTOM).await;
+    check_classic_queue(Workspace::select("trial", &["trial".into()], &[CUSTOM])).await;
 }
 
 #[tokio::test]
@@ -306,7 +307,7 @@ async fn an_investigation_versions_and_streams_its_own_tree() {
         &[
             tree,
             "One &#60;alert&#62;",
-            &format!("/live?v={version}"),
+            &format!("/live?v={version}&amp;workspace=trial"),
             &TRIAL_STYLE.url(),
         ],
     );
@@ -353,7 +354,7 @@ fn the_binary_registers_unique_lowercase_workspace_ids() {
     use ace_gui::workspace::{CLASSIC, REGISTERED};
     let mut ids = BTreeSet::new();
     for entry in std::iter::once(&CLASSIC).chain(REGISTERED) {
-        assert!(!entry.id.is_empty());
+        assert!((1..=64).contains(&entry.id.len()));
         assert!(
             entry
                 .id
@@ -364,7 +365,7 @@ fn the_binary_registers_unique_lowercase_workspace_ids() {
     }
 }
 
-async fn signed_in(workspace: &'static Workspace) -> (Stack, Actor, String) {
+async fn signed_in(workspace: Workspaces) -> (Stack, Actor, String) {
     let stack =
         stack_from(|service| Gui::new(service, Transport::Plain).with_workspace(workspace)).await;
     let alice = user(&stack, "alice").await;
@@ -386,6 +387,7 @@ fn assert_logged(log: &ace_testkit::LogCapture, message: &str) {
 async fn renderer_errors_stay_in_the_log() {
     const BROKEN: Workspace = Workspace {
         queue: Some(Queue {
+            selection: false,
             page: |_| Err(askama::Error::custom("failed queue page")),
             refresh: |_| Err(askama::Error::custom("failed queue refresh")),
         }),
@@ -395,7 +397,8 @@ async fn renderer_errors_stay_in_the_log() {
         }),
         ..TRIAL
     };
-    let (stack, _, session) = signed_in(&BROKEN).await;
+    let (stack, _, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[BROKEN])).await;
     let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
     for (path, message) in [
         ("/", "failed queue page"),
@@ -436,7 +439,8 @@ async fn a_tree_error_fails_the_page_and_ends_the_stream() {
         }),
         ..TRIAL
     };
-    let (stack, _, session) = signed_in(&BROKEN).await;
+    let (stack, _, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[BROKEN])).await;
     let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
     check_render_failure(
         &stack,
@@ -457,7 +461,8 @@ async fn an_owner_notice_error_ends_the_stream() {
         }),
         ..TRIAL
     };
-    let (stack, alice, session) = signed_in(&BROKEN).await;
+    let (stack, alice, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[BROKEN])).await;
     let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
     take_alert(&stack, &alice, id).await;
     check_stream_failure(&stack, &session, id, "failed owner notice").await;
@@ -485,7 +490,8 @@ async fn a_panel_error_still_allows_later_tree_updates() {
         }),
         ..TRIAL
     };
-    let (stack, _, session) = signed_in(&BROKEN).await;
+    let (stack, _, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[BROKEN])).await;
     let (root, fqdn) = splunk_alert(&stack).await;
     let log = ace_testkit::LogCapture::this_thread();
     let mut stream = stack
@@ -511,4 +517,324 @@ async fn a_panel_error_still_allows_later_tree_updates() {
             "{text}"
         );
     }
+}
+
+#[tokio::test]
+async fn preview_uses_an_enabled_workspace_without_changing_the_default() {
+    let stack = stack_from(|service| {
+        Gui::new(service, Transport::Plain).with_workspace(Workspace::select(
+            "classic",
+            &["trial".into()],
+            &[TRIAL],
+        ))
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let session = session_of(&stack, "alice").await;
+    let before = workspace_writes(&stack).await;
+    let preview = get(&stack, &session, "/?workspace=trial").await;
+    assert_eq!(
+        attribute(&preview, "data-renderer").as_deref(),
+        Some("trial")
+    );
+    assert_eq!(
+        stack
+            .get(&TRIAL_STYLE.url())
+            .send()
+            .await
+            .expect("CSS")
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        attribute(&get(&stack, &session, "/").await, "data-renderer").as_deref(),
+        Some("classic")
+    );
+    assert_eq!(workspace_writes(&stack).await, before);
+}
+
+async fn workspace_writes(stack: &Stack) -> i64 {
+    // Toggling Commonalities also writes a preference.
+    sqlx_count(
+        &stack.test_db,
+        "SELECT count(*) FROM service.audit WHERE action IN ('set_preference', 'reset_preference') AND target_id LIKE '%/workspace'",
+    )
+    .await
+}
+
+async fn save(stack: &Stack, session: &str, id: &str) -> StatusCode {
+    stack
+        .post("/preferences/workspace", &[("id", id)])
+        .header("cookie", cookie(session))
+        .send()
+        .await
+        .expect("save response")
+        .status()
+}
+
+#[tokio::test]
+async fn only_an_explicit_save_changes_future_logins_and_only_for_that_user() {
+    let (stack, alice, session) =
+        signed_in(Workspace::select("classic", &["trial".into()], &[TRIAL])).await;
+    let bob = user(&stack, "bob").await;
+    grant_alert_read(&stack, &bob).await;
+    let before = workspace_writes(&stack).await;
+    assert_eq!(
+        save(&stack, &session, "trial").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(workspace_writes(&stack).await, before + 1);
+    assert_eq!(last_action(&stack).await, "set_preference");
+    let id = list_alert(&stack, "Quarterly report", "2026-12-01T10:00:00Z", None).await;
+    let link = format!("/alerts/{id}");
+    let fresh = session_of(&stack, "alice").await;
+    let other = session_of(&stack, "bob").await;
+    let before = workspace_writes(&stack).await;
+    let cases = [
+        (&fresh, "/?workspace=classic", "classic", "classic"),
+        (&fresh, "/?workspace=gone", "trial", "trial"),
+        (&fresh, "/", "trial", "trial"),
+        (&fresh, link.as_str(), "trial", "classic"),
+        (&other, link.as_str(), "classic", "classic"),
+    ];
+    for (session, path, workspace, renderer) in cases {
+        let page = get(&stack, session, path).await;
+        assert_eq!(
+            attribute(&page, "data-workspace").as_deref(),
+            Some(workspace),
+            "{path}"
+        );
+        assert_eq!(
+            attribute(&page, "data-renderer").as_deref(),
+            Some(renderer),
+            "{path}"
+        );
+    }
+    assert_eq!(save(&stack, &fresh, "gone").await, StatusCode::BAD_REQUEST);
+    assert_eq!(workspace_writes(&stack).await, before);
+    let saved = stack
+        .service
+        .preference(&alice, ace_service::PreferenceKey::Workspace)
+        .await
+        .expect("preference");
+    assert_eq!(saved.value.to_json(), serde_json::json!({"id": "trial"}));
+}
+
+#[tokio::test]
+async fn a_save_in_another_tab_cannot_replace_the_open_queue_or_stream() {
+    const BOTH: Workspace = Workspace {
+        queue: TRIAL.queue,
+        ..CUSTOM
+    };
+    let (stack, _, session) =
+        signed_in(Workspace::select("classic", &["trial".into()], &[BOTH])).await;
+    let id = list_alert(&stack, "Invoice", "2026-12-01T10:00:00Z", None).await;
+    let trial = get(&stack, &session, &format!("/alerts/{id}?workspace=trial")).await;
+    let tree = r#"<div id="alert-tree" class="custom">0 observables</div>"#;
+    assert!(trial.contains(tree), "the preview needs the Trial tree");
+    let live = attribute(&trial, "data-init").expect("trial stream");
+    assert!(live.contains("&workspace=trial"), "{live}");
+    let mut stream = stack
+        .open_stream(&format!("/alerts/{id}/live?workspace=trial"), &session)
+        .await;
+    let (event, _) = read_event(
+        &mut stream,
+        std::time::Duration::from_secs(10),
+        "alert-tree",
+    )
+    .await;
+    assert!(
+        event.contains(tree),
+        "the live preview needs the Trial tree"
+    );
+    drop(stream);
+
+    let queue = get(&stack, &session, "/?size=1").await;
+    let investigation = get(&stack, &session, &format!("/alerts/{id}")).await;
+    assert_eq!(
+        save(&stack, &session, "trial").await,
+        StatusCode::NO_CONTENT
+    );
+    let refresh = attribute(&queue, "data-refresh")
+        .expect("poll")
+        .replace("&#38;", "&");
+    let fragment = stack
+        .get(&refresh)
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("poll")
+        .text()
+        .await
+        .expect("list");
+    contains_all(&fragment, &[r#"<div id="alert-list">"#, "Invoice"]);
+    let live = attribute(&investigation, "data-init").expect("stream");
+    assert!(live.contains("&workspace=classic"), "{live}");
+    let mut stream = stack
+        .open_stream(&format!("/alerts/{id}/live?workspace=classic"), &session)
+        .await;
+    let (event, _) = read_event(
+        &mut stream,
+        std::time::Duration::from_secs(10),
+        "alert-tree",
+    )
+    .await;
+    assert!(!event.contains("custom"), "{event}");
+}
+
+#[tokio::test]
+async fn the_shared_header_offers_enabled_choices_and_save_refuses_disabled_ones() {
+    let (stack, alice, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
+    let unavailable = ace_service::PreferenceKey::Workspace
+        .parse(serde_json::json!({"id": "retired"}))
+        .expect("a formerly available ID");
+    stack
+        .service
+        .clone()
+        .with_workspace_ids(["classic", "retired"])
+        .set_preference(&alice, &unavailable)
+        .await
+        .expect("stores the ID");
+    let shared = get(&stack, &session, "/preferences").await;
+    contains_all(
+        &shared,
+        &[
+            r#"id="workspace-menu""#,
+            r#"data-workspace="trial""#,
+            r#"data-switch="classic""#,
+            "Make default",
+            "/static/workspace.",
+        ],
+    );
+    assert!(!shared.contains(r#"data-switch="trial""#));
+
+    let (stack, _, session) = signed_in(Workspace::select("classic", &[], &[TRIAL])).await;
+    assert!(
+        !get(&stack, &session, "/")
+            .await
+            .contains(r#"id="workspace-menu""#)
+    );
+    assert_eq!(
+        save(&stack, &session, "trial").await,
+        StatusCode::BAD_REQUEST
+    );
+    let page = get(&stack, &session, "/?workspace=trial").await;
+    assert_eq!(
+        attribute(&page, "data-renderer").as_deref(),
+        Some("classic")
+    );
+}
+
+#[tokio::test]
+async fn a_failed_workspace_read_warns_and_uses_the_configured_queue() {
+    let (stack, alice, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
+    assert_eq!(
+        save(&stack, &session, "classic").await,
+        StatusCode::NO_CONTENT
+    );
+    let page = get(&stack, &session, "/").await;
+    assert_eq!(
+        attribute(&page, "data-renderer").as_deref(),
+        Some("classic")
+    );
+
+    sqlx::query("ALTER TABLE service.user_preferences RENAME TO user_preferences_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("break preference reads");
+    let captured = ace_testkit::LogCapture::this_thread();
+    let page = get(&stack, &session, "/").await;
+    assert_eq!(attribute(&page, "data-renderer").as_deref(), Some("trial"));
+    let logs = captured.text();
+    assert!(
+        logs.lines().any(|line| {
+            line.contains(" WARN ")
+                && line.contains(&format!("actor={alice}"))
+                && line.contains("could not read the workspace preference")
+                && line.contains(r#"relation "service.user_preferences" does not exist"#)
+        }),
+        "missing workspace warning for {alice}: {logs}"
+    );
+}
+
+/// See workspace_browser.py for the pinned Chromium command.
+#[tokio::test]
+#[ignore = "run by the workspace browser check with Chromium on the dev container's loopback"]
+async fn workspace_browser() {
+    const COMPACT: Workspace = Workspace {
+        id: "compact",
+        name: "Compact",
+        ..CUSTOM
+    };
+    let (stack, alice, _) = signed_in(Workspace::select(
+        "classic",
+        &["trial".into(), "compact".into()],
+        &[TRIAL, COMPACT],
+    ))
+    .await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    grant_to(&stack, &alice, "event", "read").await;
+    grant_to(&stack, &alice, "event", "write").await;
+    let event = gui_event(&stack, "Invoices", "2026-01-12", "OPEN").await;
+    for minor in ["admin", "run_register", "run_read", "run_manage"] {
+        grant_to(&stack, &alice, "svs", minor).await;
+    }
+    let run = gui_run(&stack, &alice).await;
+    let bob = user(&stack, "bob").await;
+    grant_to(&stack, &bob, "svs", "run_manage").await;
+    stack
+        .service
+        .take_svs_runs(&bob, &[run], &Default::default(), chrono::Utc::now())
+        .await
+        .expect("Bob owns the run");
+    let owned = list_alert(&stack, "Assigned", "2026-01-12T10:00:00Z", None).await;
+    take_alert(&stack, &bob, owned).await;
+    sqlx::query("ALTER TABLE analysis.alert_comments ADD CHECK (comment <> 'Retry this comment')")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("reject one disposition comment");
+    grant_to(&stack, &alice, "user", "self").await;
+    for (i, title) in [
+        "Invoice from reports.example.com",
+        "Invoice from billing.example.com",
+        "Invoice from alice@example.com",
+    ]
+    .iter()
+    .enumerate()
+    {
+        list_alert(&stack, title, &format!("2026-01-12T10:3{i}:00Z"), None).await;
+    }
+    // Fail a real preference write for Compact only.
+    sqlx::query("ALTER TABLE service.user_preferences ADD CHECK (key <> 'workspace' OR value->>'id' <> 'compact')")
+        .execute(stack.test_db.db().pool()).await.expect("reject Compact");
+    let url = stack.url.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("timeout")
+            .args([
+                "90",
+                "python3",
+                "tests/workspace_browser.py",
+                &url,
+                PASSWORD,
+                &event.to_string(),
+            ])
+            .status()
+    })
+    .await
+    .expect("joins")
+    .expect("runs Chromium check");
+    assert!(result.success());
+    assert_eq!(workspace_writes(&stack).await, 1);
+    // Only the last alert on the second page should have a saved disposition.
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM analysis.roots WHERE disposition IS NOT NULL"
+        )
+        .await,
+        1
+    );
 }

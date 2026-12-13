@@ -2,9 +2,13 @@
 //! choice. The handlers still authenticate the request and read through the service.
 
 use std::collections::BTreeSet;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
+use ace_service::{Actor, PreferenceKey, PreferenceValue};
 use askama::Template;
+use axum::extract::{OriginalUri, State};
+use axum::http::{StatusCode, header};
+use axum::response::Response;
 
 use crate::Asset;
 use crate::alert::{AlertPage, AlertTreeFragment, AlertWorkFragment, OwnerNoticeFragment};
@@ -14,6 +18,8 @@ pub type Render<T> = fn(&T) -> askama::Result<String>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Queue {
+    /// The queue implements Classic's alert checkboxes and ace-select event.
+    pub selection: bool,
     pub page: Render<ListPage>,
     pub refresh: Render<AlertListFragment>,
 }
@@ -51,6 +57,7 @@ pub struct Workspace {
 const CLASSIC_PREVIEW: PreviewRenderer = |preview| preview.render();
 
 const CLASSIC_QUEUE: Queue = Queue {
+    selection: true,
     page: Template::render,
     refresh: Template::render,
 };
@@ -77,15 +84,102 @@ pub static CLASSIC: Workspace = Workspace {
 /// Register additional workspaces here. Classic is always available.
 pub const REGISTERED: &[Workspace] = &[];
 
+/// The overlay can enable a trial without making it everyone's default.
+#[derive(Debug, Clone)]
+pub struct Workspaces {
+    pub default: &'static Workspace,
+    pub enabled: Arc<[&'static Workspace]>,
+}
+
+impl Workspaces {
+    pub fn ids(&self) -> impl Iterator<Item = &'static str> {
+        self.enabled.iter().map(|entry| entry.id)
+    }
+
+    pub(crate) fn find(&self, id: &str) -> Option<&'static Workspace> {
+        self.enabled.iter().copied().find(|entry| entry.id == id)
+    }
+}
+
+/// Handlers return to a neutral queue or alert URL. Keep an explicit preview
+/// on the redirect alone so links on the resulting page stay shareable.
+pub(crate) async fn keep_preview(
+    State(choices): State<Workspaces>,
+    OriginalUri(uri): OriginalUri,
+    mut response: Response,
+) -> Response {
+    if response.status() == StatusCode::SEE_OTHER
+        && let Some(query) = uri.query()
+        && let Some(entry) = crate::list::one(&crate::list::pairs(query.as_bytes()), "workspace")
+            .and_then(|id| choices.find(id))
+        && let Some(location) = response.headers_mut().get_mut(header::LOCATION)
+        && let Ok(target) = location.to_str()
+        && let Some(updated) = preview_return(target, entry.id)
+    {
+        *location = updated;
+    }
+    response
+}
+
+fn preview_return(target: &str, id: &str) -> Option<axum::http::HeaderValue> {
+    let (url, fragment) = target.split_at(target.find('#').unwrap_or(target.len()));
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    if path != "/"
+        && path
+            .strip_prefix("/alerts/")?
+            .parse::<uuid::Uuid>()
+            .is_err()
+    {
+        return None;
+    }
+    if crate::list::one(&crate::list::pairs(query.as_bytes()), "workspace").is_some() {
+        return None;
+    }
+    let join = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{join}workspace={id}{fragment}").parse().ok()
+}
+
+impl crate::Gui {
+    /// A refresh carries the active ID, so it skips the preference lookup.
+    pub(crate) async fn workspace_for(
+        &self,
+        actor: &Actor,
+        query: &[(String, String)],
+    ) -> &'static Workspace {
+        let choices = &self.workspaces;
+        if choices.enabled.len() == 1 {
+            return choices.default;
+        }
+        if let Some(entry) = crate::list::one(query, "workspace").and_then(|id| choices.find(id)) {
+            return entry;
+        }
+        match self
+            .service
+            .preference(actor, PreferenceKey::Workspace)
+            .await
+        {
+            Ok(saved) => {
+                if let PreferenceValue::Workspace(pref) = saved.value
+                    && let Some(entry) = pref.id.as_deref().and_then(|id| choices.find(id))
+                {
+                    return entry;
+                }
+            }
+            Err(error) => tracing::warn!(
+                %actor, error = &error as &dyn std::error::Error,
+                "could not read the workspace preference, using the configured default"
+            ),
+        }
+        choices.default
+    }
+}
+
 impl Workspace {
     /// Resolve the overlay once at startup. Repeated unknown IDs in either setting
     /// should produce a single warning.
-    pub fn select(
-        default: &str,
-        enabled: &[String],
-        entries: &'static [Workspace],
-    ) -> &'static Self {
+    pub fn select(default: &str, enabled: &[String], entries: &'static [Workspace]) -> Workspaces {
         let mut selected = &CLASSIC;
+        let mut available = vec![&CLASSIC];
         let mut seen = BTreeSet::new();
         for id in enabled.iter().map(String::as_str).chain([default]) {
             if id == CLASSIC.id || !seen.insert(id) {
@@ -98,6 +192,7 @@ impl Workspace {
                 ),
                 Some(entry) if id == default => {
                     if enabled.iter().any(|s| s == id) {
+                        available.push(entry);
                         selected = entry;
                     } else {
                         tracing::warn!(
@@ -106,10 +201,17 @@ impl Workspace {
                         );
                     }
                 }
-                Some(_) => {}
+                Some(entry) => available.push(entry),
             }
         }
-        selected
+        Workspaces {
+            default: selected,
+            enabled: available.into(),
+        }
+    }
+
+    pub fn supports_selection(&self) -> bool {
+        self.queue.unwrap_or(CLASSIC_QUEUE).selection
     }
 
     fn screen<T>(

@@ -6,7 +6,7 @@
 {% block content %}
 <section class="signatures detection svs-acted">
   {%- include "svs/tabs.html" %}
-  <p><a href="{{ view.back }}">Back</a></p>
+  <p data-workspace-return><a href="{{ view.back }}">Back</a></p>
   <h2>{{ view.label }}</h2>
   {%- if !view.done.is_empty() %}
   <h3>Done ({{ view.done.len() }})</h3>
@@ -18,7 +18,7 @@
   {%- endif %}
   {%- if !view.left_alone.is_empty() %}
   <h3>Left alone: someone else owns them ({{ view.left_alone.len() }})</h3>
-  <form method="post" action="/svs/runs/bulk" class="bulk">
+  <form data-workspace-pending method="post" action="/svs/runs/bulk" class="bulk">
     <input type="hidden" name="action" value="{{ view.action }}">
     <input type="hidden" name="reason" value="{{ view.reason }}">
     <input type="hidden" name="back" value="{{ view.back }}">

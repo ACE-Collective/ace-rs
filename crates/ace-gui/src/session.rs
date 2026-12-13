@@ -81,6 +81,10 @@ pub(crate) async fn layout_for(gui: &Gui, actor: Option<&Actor>, parts: &Parts) 
         Actor::ApiKey { .. } | Actor::Internal { .. } => None,
     };
     let mut layout = Layout::new(&nonce, theme, username, path);
+    let query = crate::list::pairs(parts.uri.query().unwrap_or_default().as_bytes());
+    layout.workspace = gui.workspace_for(actor, &query).await;
+    layout.choices = gui.workspaces.enabled.clone();
+    layout.posted = parts.method != axum::http::Method::GET;
     layout.admin = gui
         .service
         .allowed(actor, &ace_service::ADMIN_READ)

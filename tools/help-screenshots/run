@@ -363,7 +363,6 @@ class DevTools:
             fail(f"the browser refused the DevTools connection: {head[:200]!r}")
         self.next_id = 0
         self.events = []
-        self.gui = gui_in_stack()
 
     def _read(self, n):
         while len(self.buffer) < n:
@@ -450,8 +449,8 @@ def gui_in_stack():
     return f"http://{address[0]}:8000"
 
 
-def open_browser():
-    port = compose("port", "browser", "9222", capture=True).strip().rsplit(":", 1)[1]
+def open_browser(*, gui=None, port=None, password=ANALYST_PASSWORD):
+    port = port or compose("port", "browser", "9222", capture=True).strip().rsplit(":", 1)[1]
     request = urllib.request.Request(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT")
 
     def new_tab():
@@ -463,6 +462,7 @@ def open_browser():
 
     target = wait_for("the browser to answer", new_tab, within=30)
     page = DevTools(re.sub(r"^ws://[^/]+", f"ws://127.0.0.1:{port}", target["webSocketDebuggerUrl"]))
+    page.gui = gui or gui_in_stack()
     for domain in ("Page", "Runtime"):
         page.call(f"{domain}.enable")
     page.call("Emulation.setDeviceMetricsOverride", width=WIDTH, height=900, deviceScaleFactor=1,
@@ -472,7 +472,7 @@ def open_browser():
               "document.querySelector('form[action=\"/login\"]') !== null")
     page.evaluate(
         "(() => { const f = document.querySelector('form[action=\"/login\"]');"
-        f" f.username.value = {json.dumps(ANALYST)}; f.password.value = {json.dumps(ANALYST_PASSWORD)};"
+        f" f.username.value = {json.dumps(ANALYST)}; f.password.value = {json.dumps(password)};"
         " f.submit(); })()"
     )
     page.wait("the login", "location.pathname === '/' && document.readyState === 'complete' && "

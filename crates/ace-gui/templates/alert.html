@@ -5,13 +5,13 @@
     whose summary line says what it holds, each with the viewer's pin, and the analysis tree, which
     starts at the branches that carry a detection with the whole tree a link away (src/alert.rs).
     data-init opens the live stream, whose URL holds only the alert's uuid, the tree's and the analysis
-    panel's hex versions,
+    panel's hex versions, the active workspace,
     the uuid of who owned the alert when the page was drawn and which tree it drew. The stream fills
     #owner-notice when the alert has another owner, ace3's "Alert Ownership Changed!". -#}
 {% extends "base.html" %}
 {% block title %}{{ title }} · ACE{% endblock %}
 {% block content %}
-<section class="alert" data-init="@get('/alerts/{{ id }}/live?v={{ version }}&amp;w={{ work_version }}&amp;o={{ owner }}{{ self.stream_tree() }}')">
+<section class="alert" data-init="@get('/alerts/{{ id }}/live?v={{ version }}&amp;w={{ work_version }}&amp;workspace={{ layout.workspace.id }}&amp;o={{ owner }}{{ self.stream_tree() }}')">
   <header class="alert-header">
   <h1>{{ title }}</h1>
   <p id="owner-notice" hidden></p>
@@ -41,6 +41,7 @@
   {%- if !dispositions.is_empty() %}
   {#- the list's bulk disposition (src/list.rs), with this one alert -#}
   <form method="post" action="/alerts/disposition/review" class="inline disposition">
+    <input type="hidden" name="workspace" value="{{ layout.workspace.id }}">
     <input type="hidden" name="alert" value="{{ id }}" data-title="{{ title }}" data-version="{{ decision_version }}">
     <input type="hidden" name="next" value="/alerts/{{ id }}">
     <label for="alert-disposition" title="Press f to review this alert as a false positive">Disposition</label>

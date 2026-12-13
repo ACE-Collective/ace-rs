@@ -21,7 +21,7 @@
     <li><a href="/alerts/{{ alert.0 }}">{{ alert.0 }}</a>: owned by {{ alert.1 }}</li>
     {%- endfor %}
   </ul>
-  <form method="post" action="/alerts/owner" class="take-owned">
+  <form data-workspace-pending method="post" action="/alerts/owner" class="take-owned">
     {%- for alert in left_alone.alerts %}
     <input type="hidden" name="alert" value="{{ alert.0 }}">
     {%- endfor %}
@@ -31,6 +31,6 @@
     <input type="hidden" name="next" value="{{ next }}">
     <button type="submit" title="One that changed hands since this page was drawn is left alone again.">Take them from their owners</button>
   </form>
-  <p><a href="{{ next }}">Back</a></p>
+  <p data-workspace-return><a href="{{ next }}">Back</a></p>
 </section>
 {% endblock %}

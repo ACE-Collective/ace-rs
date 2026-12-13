@@ -1,4 +1,5 @@
 <form id="disposition-review" method="post" action="/alerts/disposition/review">
+  <input type="hidden" name="workspace" value="{{ layout.workspace.id }}">
   <h2 id="review-heading">Review disposition</h2>
   <ul>
     {%- for target in review.targets %}

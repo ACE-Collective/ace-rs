@@ -1492,7 +1492,12 @@ pub(crate) async fn page(
     if query.commonalities {
         crate::commonalities::compare(&gui, actor, &page, &query, &mut view.list).await;
     }
-    let (renderer, queue) = gui.workspace.queue();
+    let workspace = viewer.layout.workspace;
+    let (renderer, queue) = workspace.queue();
+    view.refresh
+        .push(if view.refresh.contains('?') { '&' } else { '?' });
+    view.refresh.push_str("workspace=");
+    view.refresh.push_str(workspace.id);
     let mut page = ListPage::new(viewer.layout, view);
     page.layout.renderer = Some(renderer);
     crate::session::rendered((queue.page)(&page))
@@ -1545,7 +1550,7 @@ pub(crate) async fn refresh(
     if query.commonalities {
         crate::commonalities::compare(&gui, actor, &page, &query, &mut list).await;
     }
-    let (_, queue) = gui.workspace.queue();
+    let (_, queue) = gui.workspace_for(actor, &pairs).await.queue();
     crate::session::rendered((queue.refresh)(&AlertListFragment { list }))
 }
 
@@ -1560,12 +1565,15 @@ fn next_of(form: &[(String, String)]) -> String {
 /// separate URL so that server rejects them. An old form here can only open a review.
 pub(crate) async fn bulk_disposition(
     State(gui): State<Gui>,
-    viewer: SignedIn,
+    mut viewer: SignedIn,
     parts: Parts,
     body: Bytes,
 ) -> Response {
     let form = pairs(&body);
     let next = next_of(&form);
+    if let Some(entry) = one(&form, "workspace").and_then(|id| gui.workspaces.find(id)) {
+        viewer.layout.workspace = entry;
+    }
     let Ok([disposition]) = <[String; 1]>::try_from(all(&form, "disposition")) else {
         return Failure::new(StatusCode::BAD_REQUEST, "Choose a disposition.", &parts)
             .into_response();

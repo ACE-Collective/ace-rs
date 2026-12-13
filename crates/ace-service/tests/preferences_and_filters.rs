@@ -187,7 +187,7 @@ async fn preferences_are_a_user_s_own_and_checked_by_key() {
     .await
     .expect("adds a row");
     let all = service.preferences(&alice).await.expect("reads");
-    assert_eq!(all.len(), 4);
+    assert_eq!(all.len(), 5);
     assert_eq!(all[0].value, theme(Theme::Light));
     assert_eq!(all[1].value.key(), PreferenceKey::AlertSections);
     assert!(all[1].is_default);
@@ -195,6 +195,8 @@ async fn preferences_are_a_user_s_own_and_checked_by_key() {
     assert!(all[2].is_default);
     assert_eq!(all[3].value.key(), PreferenceKey::AlertCommonalities);
     assert!(all[3].is_default);
+    assert_eq!(all[4].value.key(), PreferenceKey::Workspace);
+    assert!(all[4].is_default);
 
     // Only a user has preferences. A key, even one of the user's own holding everything, and a
     // component are refused, and change nothing; their pages have the default theme.
@@ -2969,4 +2971,24 @@ async fn alert_counts_preserves_fatal_db_error_when_savepoint_connection_drops()
         Some("57P01"),
         "expected original FATAL 57P01 error, got {err:?}"
     );
+}
+
+#[test]
+fn workspace_keeps_only_a_stable_id() {
+    let key = PreferenceKey::named("workspace").expect("workspace key");
+    assert_eq!(key.default_value().to_json(), json!({"id": null}));
+    let value = json!({"id": "trial-1_a"});
+    assert_eq!(key.parse(value.clone()).expect("valid").to_json(), value);
+    for invalid in [
+        json!({"id": ""}),
+        json!({"id": "TRIAL"}),
+        json!({"id": "a&b"}),
+        json!({"id": "a".repeat(65)}),
+        json!({"id": "trial", "cursor": "next"}),
+    ] {
+        assert!(matches!(
+            key.parse(invalid),
+            Err(ServiceError::InvalidRequest(_))
+        ));
+    }
 }

@@ -13,12 +13,15 @@
 <link rel="stylesheet" href="{{ style.url() }}">
 {%- endif %}
 {%- endif %}
+{%- if layout.choices.len() > 1 %}
+<script nonce="{{ layout.nonce }}" src="{{ layout.workspace_script() }}" defer></script>
+{%- endif %}
 <script type="module" nonce="{{ layout.nonce }}" src="{{ layout.datastar }}"></script>
 {%- for script in layout.scripts %}
 <script nonce="{{ layout.nonce }}" src="{{ script }}" defer></script>
 {%- endfor %}
 </head>
-<body{% if let Some(renderer) = layout.renderer %} data-renderer="{{ renderer.id }}" data-version="{{ renderer.version }}"{% endif %}>
+<body data-workspace="{{ layout.workspace.id }}"{% if let Some(renderer) = layout.renderer %} data-renderer="{{ renderer.id }}" data-version="{{ renderer.version }}"{% endif %}>
 <a class="skip" href="#content">Skip to the page</a>
 <header class="bar">
   <a class="brand" href="/">ACE</a>
@@ -48,6 +51,21 @@
     {%- endif %}
   </nav>
   <nav class="menu account" aria-label="Account">
+    {%- if layout.choices.len() > 1 %}
+    <details class="user-menu" id="workspace-menu" hidden{% if layout.posted %} data-posted{% endif %}>
+      <summary>Workspace <strong>{{ layout.workspace.name }}</strong></summary>
+      <div class="user-menu-items">
+        <span class="muted">Switch in this tab</span>
+        {%- for choice in layout.choices %}
+        {%- if choice.id != layout.workspace.id %}
+        <button type="button" data-switch="{{ choice.id }}" data-selection="{{ choice.supports_selection() }}">{{ choice.name }}</button>
+        {%- endif %}
+        {%- endfor %}
+        <button type="button" id="workspace-default" class="primary">Make default</button>
+        <span role="status"></span>
+      </div>
+    </details>
+    {%- endif %}
     <a href="/help"{% if layout.section() == "help" %} aria-current="page"{% endif %}>Documentation</a>
     {#- the viewer's own items, grouped under their name: a disclosure, so it needs no script -#}
     <details class="user-menu">

@@ -215,6 +215,15 @@ and pass the result to the chosen renderer. A screen and its Datastar updates us
 When an override is absent, the page records Classic as its renderer and omits the other
 workspace's stylesheet. All workspaces share the navigation, actions and remaining pages.
 
+When more than one workspace is available, the header offers a switch for the current tab.
+An enabled `?workspace=` ID takes precedence over the analyst's saved choice, then the configured
+default, then Classic. Only **Make default** saves the ID. Ordinary alert links omit it. A poll or
+stream includes the page's active ID so a save in another tab cannot change its renderer.
+
+A switch keeps the URL's filters, cursor and alert. Queues that support selection restore ticked
+IDs from the tab's history, limited to the rows still visible. The header warns before discarding
+drafts or unsupported selections. A switch leaves any disposition review without confirming it.
+
 An existing overlay needs no change. These are the defaults, and Classic remains available even
 if the list omits it.
 

@@ -1257,6 +1257,7 @@ pub(crate) async fn preferences(client: &mut Client<'_>) {
                 "updated_at": null,
                 "is_default": true,
             },
+            {"key": "workspace", "value": {"id": null}, "updated_at": null, "is_default": true},
         ]})
     );
     let one = client
@@ -1423,4 +1424,63 @@ pub(crate) async fn preferences(client: &mut Client<'_>) {
         .json(M::GET, PREFERENCE, &theme, t, Send::Nothing, S::OK)
         .await;
     assert_eq!(read["value"], json!({"mode": "system"}));
+}
+
+#[tokio::test]
+async fn a_workspace_can_be_read_after_retirement_but_not_saved() {
+    use Method as M;
+    use StatusCode as S;
+    let stack = stack().await;
+    let mut client = Client::new(&stack);
+    let (id, token) = session_of(&stack, "prefers", &[]).await;
+    let t = Some(token.as_str());
+    let path = "/api/users/v1/me/preferences/workspace";
+    let saved = client
+        .json(
+            M::PUT,
+            PREFERENCE,
+            path,
+            t,
+            Send::Json(json!({"id":"classic"})),
+            S::OK,
+        )
+        .await;
+    let before = audit_count(&stack).await;
+    client
+        .json(
+            M::PUT,
+            PREFERENCE,
+            path,
+            t,
+            Send::Json(json!({"id":"retired"})),
+            S::BAD_REQUEST,
+        )
+        .await;
+    assert_eq!(audit_count(&stack).await, before);
+    assert_eq!(
+        client
+            .json(M::GET, PREFERENCE, path, t, Send::Nothing, S::OK)
+            .await,
+        saved
+    );
+
+    // The previous configuration could write the ID to this same database.
+    let actor = Actor::User {
+        id: ace_service::UserId(id),
+        name: "prefers".into(),
+    };
+    let value = ace_service::PreferenceKey::Workspace
+        .parse(json!({"id": "retired"}))
+        .expect("valid ID");
+    stack
+        .service
+        .clone()
+        .with_workspace_ids(["classic", "retired"])
+        .set_preference(&actor, &value)
+        .await
+        .expect("previously available");
+    let old = client
+        .json(M::GET, PREFERENCE, path, t, Send::Nothing, S::OK)
+        .await;
+    assert_eq!(old["value"], json!({"id":"retired"}));
 }

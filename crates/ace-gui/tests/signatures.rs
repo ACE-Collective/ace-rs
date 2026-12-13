@@ -350,6 +350,9 @@ fn the_signatures_views_draw_rules_versions_files_and_purges() {
         "{purged}"
     );
     assert!(purged.contains(&format!(
+        r#"<p data-workspace-return><a href="{rule}">Back to the rule</a>"#
+    )));
+    assert!(purged.contains(&format!(
         r#"<a href="{rule}/purge?version=v">Purge again…</a>"#
     )));
 }
@@ -1048,6 +1051,7 @@ fn the_samples_views_draw_samples_captures_and_deletions() {
         purged: false,
     });
     assert!(deleted.contains("couldn't be purged yet"), "{deleted}");
+    assert!(deleted.contains(r#"<p data-workspace-return><a href="/signatures/samples">"#));
 }
 
 /// A sample in the GUI's database, as the core's capture leaves one: a DELIVERY alert's file with two

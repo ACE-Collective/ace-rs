@@ -52,6 +52,6 @@
     <textarea id="reason" name="reason" maxlength="{{ view.max_reason }}" rows="3">{{ view.reason }}</textarea>
     <button type="submit">Purge</button>
   </form>
-  <p><a href="{{ view.rule_href }}">Cancel</a></p>
+  <p data-workspace-cancel><a href="{{ view.rule_href }}">Cancel</a></p>
 </section>
 {% endblock %}

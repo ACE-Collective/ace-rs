@@ -33,6 +33,7 @@ pub enum PreferenceKey {
     AlertSections,
     ManageColumns,
     AlertCommonalities,
+    Workspace,
 }
 
 impl PreferenceKey {
@@ -42,6 +43,7 @@ impl PreferenceKey {
         PreferenceKey::AlertSections,
         PreferenceKey::ManageColumns,
         PreferenceKey::AlertCommonalities,
+        PreferenceKey::Workspace,
     ];
 
     pub fn name(self) -> &'static str {
@@ -50,6 +52,7 @@ impl PreferenceKey {
             PreferenceKey::AlertSections => "alert_sections",
             PreferenceKey::ManageColumns => "manage_columns",
             PreferenceKey::AlertCommonalities => "alert_commonalities",
+            PreferenceKey::Workspace => "workspace",
         }
     }
 
@@ -61,6 +64,7 @@ impl PreferenceKey {
     /// What a user who never set this key has.
     pub fn default_value(self) -> PreferenceValue {
         match self {
+            PreferenceKey::Workspace => PreferenceValue::Workspace(WorkspacePreference::default()),
             PreferenceKey::Theme => PreferenceValue::Theme(ThemePreference::default()),
             PreferenceKey::AlertSections => {
                 PreferenceValue::AlertSections(AlertSectionsPreference::default())
@@ -88,6 +92,9 @@ impl PreferenceKey {
             )));
         }
         match self {
+            PreferenceKey::Workspace => serde_json::from_value(value)
+                .map(PreferenceValue::Workspace)
+                .map_err(invalid),
             PreferenceKey::Theme => serde_json::from_value(value)
                 .map(PreferenceValue::Theme)
                 .map_err(invalid),
@@ -122,11 +129,13 @@ pub enum PreferenceValue {
     AlertSections(AlertSectionsPreference),
     ManageColumns(ManageColumnsPreference),
     AlertCommonalities(CommonalitiesPreference),
+    Workspace(WorkspacePreference),
 }
 
 impl PreferenceValue {
     pub fn key(&self) -> PreferenceKey {
         match self {
+            PreferenceValue::Workspace(_) => PreferenceKey::Workspace,
             PreferenceValue::Theme(_) => PreferenceKey::Theme,
             PreferenceValue::AlertSections(_) => PreferenceKey::AlertSections,
             PreferenceValue::ManageColumns(_) => PreferenceKey::ManageColumns,
@@ -138,6 +147,29 @@ impl PreferenceValue {
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).expect("a preference is JSON")
     }
+}
+
+/// An unset choice follows the configured default. An ID can outlive its workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspacePreference {
+    #[serde(default, deserialize_with = "workspace_id")]
+    pub id: Option<String>,
+}
+
+fn workspace_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let id = Option::<String>::deserialize(deserializer)?;
+    if id.as_deref().is_some_and(|id| {
+        !(1..=64).contains(&id.len())
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+    }) {
+        return Err(serde::de::Error::custom(
+            "a workspace ID is 1 to 64 of a-z, 0-9, - and _",
+        ));
+    }
+    Ok(id)
 }
 
 /// ace3's `ThemePreference`: the GUI's look.
@@ -470,6 +502,12 @@ fn from_row(user: Uuid, key: PreferenceKey, value: Value, updated_at: DateTime<U
 }
 
 impl Service {
+    /// The web adapters share the same enabled IDs. Only new writes require a live workspace.
+    pub fn with_workspace_ids(mut self, ids: impl IntoIterator<Item = &'static str>) -> Self {
+        self.workspace_ids = ids.into_iter().collect();
+        self
+    }
+
     /// Every key's preference for the caller, defaults filled in, in `PreferenceKey::ALL`'s order. Only a
     /// user has preferences; it needs no grant.
     pub async fn preferences(&self, actor: &Actor) -> Result<Vec<Preference>, ServiceError> {
@@ -540,6 +578,7 @@ impl Service {
             PreferenceValue::Theme(theme) => Ok(theme.mode),
             PreferenceValue::AlertSections(_)
             | PreferenceValue::ManageColumns(_)
+            | PreferenceValue::Workspace(_)
             | PreferenceValue::AlertCommonalities(_) => Ok(Theme::default()),
         }
     }
@@ -560,6 +599,7 @@ impl Service {
             PreferenceValue::AlertSections(sections) => Ok(sections.sections),
             PreferenceValue::Theme(_)
             | PreferenceValue::ManageColumns(_)
+            | PreferenceValue::Workspace(_)
             | PreferenceValue::AlertCommonalities(_) => Ok(BTreeMap::new()),
         }
     }
@@ -580,6 +620,7 @@ impl Service {
             PreferenceValue::ManageColumns(columns) => Ok(columns),
             PreferenceValue::Theme(_)
             | PreferenceValue::AlertSections(_)
+            | PreferenceValue::Workspace(_)
             | PreferenceValue::AlertCommonalities(_) => Ok(ManageColumnsPreference::default()),
         }
     }
@@ -600,6 +641,7 @@ impl Service {
             PreferenceValue::AlertCommonalities(panel) => Ok(panel),
             PreferenceValue::Theme(_)
             | PreferenceValue::AlertSections(_)
+            | PreferenceValue::Workspace(_)
             | PreferenceValue::ManageColumns(_) => Ok(CommonalitiesPreference::default()),
         }
     }
@@ -612,6 +654,14 @@ impl Service {
         value: &PreferenceValue,
     ) -> Result<Preference, ServiceError> {
         let (user, _) = as_user(actor, "set_preference")?;
+        if let PreferenceValue::Workspace(pref) = value
+            && let Some(id) = pref.id.as_deref()
+            && !self.workspace_ids.contains(&id)
+        {
+            return Err(ServiceError::InvalidRequest(
+                "That workspace is unavailable.".into(),
+            ));
+        }
         let (user, key) = (user.0, value.key());
         let json = value.to_json();
         let json = &json;
