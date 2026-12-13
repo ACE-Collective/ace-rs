@@ -105,6 +105,7 @@ async fn get(stack: &Stack, session: &str, path: &str) -> String {
         .expect("policy")
         .to_owned();
     let html = response.text().await.expect("HTML");
+    let path = path.split('?').next().unwrap();
     if path != "/alerts/list" && !path.ends_with("/preview") {
         let nonce = attribute(&html, "data-nonce").expect("nonce");
         assert_eq!(policy, ace_gui::content_security_policy(&nonce));
@@ -119,11 +120,7 @@ async fn get(stack: &Stack, session: &str, path: &str) -> String {
 #[tokio::test]
 async fn a_queue_only_workspace_refreshes_its_own_list() {
     let stack = stack_from(|service| {
-        Gui::new(service, Transport::Plain).with_workspace(Workspace::select(
-            "trial",
-            &["trial".into()],
-            &[TRIAL],
-        ))
+        Gui::new(service, Transport::Plain).with_workspace(stable("trial", &[TRIAL]))
     })
     .await;
     let alice = user(&stack, "alice").await;
@@ -214,7 +211,7 @@ fn only_registered_enabled_defaults_are_available() {
         }
     }
 
-    let selected = Workspace::select("trial", &["trial".into()], &[TRIAL]);
+    let selected = stable("trial", &[TRIAL]);
     assert_eq!(selected.default.id, "trial");
     assert_eq!(selected.default.queue().0.id, "trial");
     assert_eq!(selected.default.preview().0.id, "classic");
@@ -276,13 +273,12 @@ const CUSTOM: Workspace = Workspace {
 
 #[tokio::test]
 async fn a_workspace_without_a_queue_loads_and_refreshes_classic() {
-    check_classic_queue(Workspace::select("trial", &["trial".into()], &[CUSTOM])).await;
+    check_classic_queue(stable("trial", &[CUSTOM])).await;
 }
 
 #[tokio::test]
 async fn an_investigation_versions_and_streams_its_own_tree() {
-    let (stack, alice, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[CUSTOM])).await;
+    let (stack, alice, session) = signed_in(stable("trial", &[CUSTOM])).await;
     let id = list_alert(&stack, "One <alert>", "2026-01-12T10:35:00Z", None).await;
     let page = get(&stack, &session, &format!("/alerts/{id}")).await;
     let tree = r#"<div id="alert-tree" class="custom">0 observables</div>"#;
@@ -383,8 +379,7 @@ async fn renderer_errors_stay_in_the_log() {
         }),
         ..TRIAL
     };
-    let (stack, _, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[BROKEN])).await;
+    let (stack, _, session) = signed_in(stable("trial", &[BROKEN])).await;
     let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
     for (path, message) in [
         ("/", "failed queue page"),
@@ -426,8 +421,7 @@ async fn a_tree_error_fails_the_page_and_ends_the_stream() {
         }),
         ..TRIAL
     };
-    let (stack, _, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[BROKEN])).await;
+    let (stack, _, session) = signed_in(stable("trial", &[BROKEN])).await;
     let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
     check_render_failure(
         &stack,
@@ -448,8 +442,7 @@ async fn an_owner_notice_error_ends_the_stream() {
         }),
         ..TRIAL
     };
-    let (stack, alice, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[BROKEN])).await;
+    let (stack, alice, session) = signed_in(stable("trial", &[BROKEN])).await;
     let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
     take_alert(&stack, &alice, id).await;
     check_stream_failure(&stack, &session, id, "failed owner notice").await;
@@ -477,8 +470,7 @@ async fn a_panel_error_still_allows_later_tree_updates() {
         }),
         ..TRIAL
     };
-    let (stack, _, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[BROKEN])).await;
+    let (stack, _, session) = signed_in(stable("trial", &[BROKEN])).await;
     let (root, fqdn) = splunk_alert(&stack).await;
     let log = ace_testkit::LogCapture::this_thread();
     let mut stream = stack
@@ -509,11 +501,7 @@ async fn a_panel_error_still_allows_later_tree_updates() {
 #[tokio::test]
 async fn preview_uses_an_enabled_workspace_without_changing_the_default() {
     let stack = stack_from(|service| {
-        Gui::new(service, Transport::Plain).with_workspace(Workspace::select(
-            "classic",
-            &["trial".into()],
-            &[TRIAL],
-        ))
+        Gui::new(service, Transport::Plain).with_workspace(stable("classic", &[TRIAL]))
     })
     .await;
     let alice = user(&stack, "alice").await;
@@ -562,8 +550,7 @@ async fn save(stack: &Stack, session: &str, id: &str) -> StatusCode {
 
 #[tokio::test]
 async fn only_an_explicit_save_changes_future_logins_and_only_for_that_user() {
-    let (stack, alice, session) =
-        signed_in(Workspace::select("classic", &["trial".into()], &[TRIAL])).await;
+    let (stack, alice, session) = signed_in(stable("classic", &[TRIAL])).await;
     let bob = user(&stack, "bob").await;
     grant_alert_read(&stack, &bob).await;
     let before = workspace_writes(&stack).await;
@@ -580,7 +567,7 @@ async fn only_an_explicit_save_changes_future_logins_and_only_for_that_user() {
     let before = workspace_writes(&stack).await;
     let cases = [
         (&fresh, "/?workspace=classic", "classic", "classic"),
-        (&fresh, "/?workspace=gone", "trial", "trial"),
+        (&fresh, "/?workspace=gone", "classic", "classic"),
         (&fresh, "/", "trial", "trial"),
         (&fresh, link.as_str(), "trial", "classic"),
         (&other, link.as_str(), "classic", "classic"),
@@ -614,8 +601,7 @@ async fn a_save_in_another_tab_cannot_replace_the_open_queue_or_stream() {
         queue: TRIAL.queue,
         ..CUSTOM
     };
-    let (stack, _, session) =
-        signed_in(Workspace::select("classic", &["trial".into()], &[BOTH])).await;
+    let (stack, _, session) = signed_in(stable("classic", &[BOTH])).await;
     let id = list_alert(&stack, "Invoice", "2026-12-01T10:00:00Z", None).await;
     let trial = get(&stack, &session, &format!("/alerts/{id}?workspace=trial")).await;
     let tree = r#"<div id="alert-tree" class="custom">0 observables</div>"#;
@@ -672,8 +658,7 @@ async fn a_save_in_another_tab_cannot_replace_the_open_queue_or_stream() {
 
 #[tokio::test]
 async fn the_shared_header_offers_enabled_choices_and_save_refuses_disabled_ones() {
-    let (stack, alice, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
+    let (stack, alice, session) = signed_in(stable("trial", &[TRIAL])).await;
     let unavailable = ace_service::PreferenceKey::Workspace
         .parse(serde_json::json!({"id": "retired"}))
         .expect("a formerly available ID");
@@ -717,8 +702,7 @@ async fn the_shared_header_offers_enabled_choices_and_save_refuses_disabled_ones
 #[tokio::test]
 async fn the_preview_uses_the_selected_workspace_and_requires_alert_read() {
     assert_eq!(CUSTOM.preview().0.id, "trial");
-    let (stack, _, session) =
-        signed_in(Workspace::select("classic", &["trial".into()], &[CUSTOM])).await;
+    let (stack, _, session) = signed_in(stable("classic", &[CUSTOM])).await;
     let id = list_alert(&stack, "Selected", "2026-01-12T10:35:00Z", None).await;
     let path = format!("/alerts/{id}/preview?workspace=trial");
     let read = |session: &str| stack.get(&path).header("cookie", cookie(session)).send();
@@ -739,8 +723,7 @@ async fn the_preview_uses_the_selected_workspace_and_requires_alert_read() {
 
 #[tokio::test]
 async fn classic_preview_links_to_the_same_evidence_as_the_investigation() {
-    let (stack, alice, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
+    let (stack, alice, session) = signed_in(stable("trial", &[TRIAL])).await;
     let id = list_alert(&stack, "Reported <link>", "2026-01-12T10:35:00Z", None).await;
     let path = format!("/alerts/{id}/preview");
     let read = || stack.get(&path).header("cookie", cookie(&session)).send();
@@ -889,8 +872,7 @@ async fn the_queue_offers_previews_without_reading_each_alert() {
 
 #[tokio::test]
 async fn a_failed_workspace_read_warns_and_uses_the_configured_queue() {
-    let (stack, alice, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
+    let (stack, alice, session) = signed_in(stable("trial", &[TRIAL])).await;
     assert_eq!(
         save(&stack, &session, "classic").await,
         StatusCode::NO_CONTENT
@@ -926,13 +908,27 @@ async fn a_failed_workspace_read_warns_and_uses_the_configured_queue() {
 async fn workspace_browser() {
     const COMPACT: Workspace = Workspace {
         id: "compact",
+        name: "Compact 2",
+        ..CUSTOM
+    };
+    const LEGACY: Workspace = Workspace {
+        id: "legacy",
         name: "Compact",
         ..CUSTOM
     };
-    let (stack, alice, _) = signed_in(Workspace::select(
-        "classic",
-        &["trial".into(), "compact".into()],
-        &[TRIAL, COMPACT],
+    let overlay = ace_sdk::Overlay::from_yaml(
+        "gui:
+  workspaces:
+    enabled: [trial, compact, legacy]
+    trials:
+      trial: {stage: preview}
+      compact: {stage: stable}
+      legacy: {stage: deprecated}",
+    )
+    .expect("trial settings");
+    let (stack, alice, _) = signed_in(Workspace::configured(
+        &overlay.gui.workspaces,
+        &[TRIAL, COMPACT, LEGACY],
     ))
     .await;
     grant_to(&stack, &alice, "alert", "write").await;
@@ -1063,8 +1059,7 @@ async fn a_preview_timeout_leaves_the_queue_available_and_can_be_retried() {
 
 #[tokio::test]
 async fn missing_preview_coverage_can_have_a_removal_in_the_timeline() {
-    let (stack, alice, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
+    let (stack, alice, session) = signed_in(stable("trial", &[TRIAL])).await;
     grant_to(&stack, &alice, "remediation", "read").await;
     let id = list_alert(&stack, "Removal", "2026-01-12T10:35:00Z", None).await;
     let db = stack.test_db.db();
@@ -1102,8 +1097,7 @@ async fn missing_preview_coverage_can_have_a_removal_in_the_timeline() {
 
 #[tokio::test]
 async fn preview_detections_and_keys_show_the_same_file_as_classic() {
-    let (stack, _, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
+    let (stack, _, session) = signed_in(stable("trial", &[TRIAL])).await;
     let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
     sqlx::query(
         "WITH o AS (
@@ -1143,8 +1137,7 @@ async fn preview_detections_and_keys_show_the_same_file_as_classic() {
 
 #[tokio::test]
 async fn preview_keys_keep_classics_first_manual_detection_at_the_cutoff() {
-    let (stack, _, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
+    let (stack, _, session) = signed_in(stable("trial", &[TRIAL])).await;
     let id = list_alert(&stack, "Domains", "2026-01-12T10:35:00Z", None).await;
     sqlx::query(
         r#"WITH o AS (
@@ -1187,8 +1180,7 @@ async fn preview_keys_keep_classics_first_manual_detection_at_the_cutoff() {
 
 #[tokio::test]
 async fn a_preview_refuses_non_alerts_missing_roots_and_malformed_ids() {
-    let (stack, _, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
+    let (stack, _, session) = signed_in(stable("trial", &[TRIAL])).await;
     let id = list_alert(&stack, "Private title", "2026-01-12T10:35:00Z", None).await;
     sqlx::query("WITH cleared AS (UPDATE analysis.roots SET alerted_at=NULL WHERE id=$1 RETURNING id)
                  INSERT INTO analysis.detections(root_id,description) SELECT id,'Private finding' FROM cleared")
@@ -1212,8 +1204,7 @@ async fn a_preview_refuses_non_alerts_missing_roots_and_malformed_ids() {
 
 #[tokio::test]
 async fn the_preview_warns_when_a_short_finding_would_be_omitted() {
-    let (stack, _, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
+    let (stack, _, session) = signed_in(stable("trial", &[TRIAL])).await;
     let id = list_alert(&stack, "Findings", "2026-01-12T10:35:00Z", None).await;
     let db = stack.test_db.db();
     let path = format!("/alerts/{id}/preview");
@@ -1246,12 +1237,421 @@ async fn the_preview_warns_when_a_short_finding_would_be_omitted() {
 
 #[tokio::test]
 async fn the_preview_warns_when_only_the_text_is_clipped() {
-    let (stack, _, session) =
-        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
+    let (stack, _, session) = signed_in(stable("trial", &[TRIAL])).await;
     let id = list_alert(&stack, &"à".repeat(321), "2026-01-12T10:35:00Z", None).await;
     let html = get(&stack, &session, &format!("/alerts/{id}/preview")).await;
     contains_all(
         &html,
         &["Preview truncated", &format!("{}…", "à".repeat(320))],
     );
+}
+
+#[tokio::test]
+async fn an_enabled_workspace_without_a_trial_has_no_testers() {
+    let (stack, _, session) =
+        signed_in(Workspace::select("classic", &["trial".into()], &[TRIAL])).await;
+    let page = get(&stack, &session, "/?workspace=trial").await;
+    assert_eq!(
+        attribute(&page, "data-workspace").as_deref(),
+        Some("classic")
+    );
+    assert!(!page.contains("Trial queue"));
+    assert!(!page.contains(r#"data-switch="trial""#));
+    assert_eq!(
+        save(&stack, &session, "trial").await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(workspace_writes(&stack).await, 0);
+}
+
+pub(crate) fn configured(stage: &str, entries: &'static [Workspace]) -> Workspaces {
+    let yaml = format!(
+        "gui:
+  workspaces:
+    default: trial
+    enabled: [trial]
+    trials:
+      classic: {{stage: retired}}
+      trial: {{stage: {stage}, groups: [Other, Testers]}}"
+    );
+    Workspace::configured(
+        &ace_sdk::Overlay::from_yaml(&yaml)
+            .expect("overlay")
+            .gui
+            .workspaces,
+        entries,
+    )
+}
+
+pub(crate) async fn join_group(
+    stack: &Stack,
+    actor: &Actor,
+    name: &str,
+) -> (ace_service::GroupId, ace_service::UserId) {
+    let Actor::User { id, .. } = actor else {
+        panic!("user")
+    };
+    grant_to(stack, actor, "user", "write").await;
+    let group = stack
+        .service
+        .create_group(actor, name)
+        .await
+        .expect("group");
+    stack
+        .service
+        .add_group_member(actor, group, *id)
+        .await
+        .expect("join");
+    (group, *id)
+}
+
+#[tokio::test]
+async fn trial_stages_control_the_site_default_menu_links_and_saves() {
+    for (stage, site, tester, other, saveable) in [
+        ("experimental", "classic", "trial", "classic", true),
+        ("preview", "classic", "trial", "trial", true),
+        ("stable", "trial", "trial", "trial", true),
+        ("deprecated", "classic", "trial", "trial", false),
+        ("retired", "classic", "classic", "classic", false),
+    ] {
+        let (stack, alice, session) = signed_in(configured(stage, &[TRIAL])).await;
+        join_group(&stack, &alice, "Testers").await;
+        let bob = user(&stack, "bob").await;
+        grant_alert_read(&stack, &bob).await;
+        join_group(&stack, &bob, "testers").await;
+        let excluded = session_of(&stack, "bob").await;
+        for (who, expected) in [(&session, tester), (&excluded, other)] {
+            let page = get(&stack, who, "/").await;
+            assert_eq!(
+                attribute(&page, "data-workspace").as_deref(),
+                Some(site),
+                "{stage}"
+            );
+            let menu = get(&stack, who, "/?workspace=classic").await;
+            assert_eq!(
+                menu.contains(r#"data-switch="trial""#),
+                expected == "trial",
+                "{stage}"
+            );
+            let link = get(&stack, who, "/?workspace=trial").await;
+            assert_eq!(
+                attribute(&link, "data-workspace").as_deref(),
+                Some(expected),
+                "{stage}"
+            );
+            assert_eq!(
+                link.contains("Trial is being retired"),
+                stage == "deprecated"
+            );
+            assert_eq!(
+                link.contains("workspace is unavailable"),
+                expected == "classic"
+            );
+            assert_eq!(
+                link.contains("Make default"),
+                expected == "trial" && saveable
+            );
+            let status = if expected == "trial" && saveable {
+                StatusCode::NO_CONTENT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            assert_eq!(save(&stack, who, "trial").await, status, "{stage}");
+            assert_eq!(save(&stack, who, "classic").await, StatusCode::NO_CONTENT);
+        }
+    }
+}
+
+pub(crate) fn stable(default: &str, entries: &'static [Workspace]) -> Workspaces {
+    use ace_sdk::overlay::{WorkspaceStage, WorkspaceTrial, Workspaces as Settings};
+    let settings = Settings {
+        default: default.into(),
+        enabled: entries.iter().map(|w| w.id.to_string()).collect(),
+        trials: entries
+            .iter()
+            .map(|w| {
+                (
+                    w.id.to_string(),
+                    WorkspaceTrial {
+                        stage: WorkspaceStage::Stable,
+                        groups: vec![],
+                    },
+                )
+            })
+            .collect(),
+    };
+    Workspace::configured(&settings, entries)
+}
+
+async fn trial_stream(heartbeat: std::time::Duration) -> Stack {
+    const BOTH: Workspace = Workspace {
+        queue: TRIAL.queue,
+        ..CUSTOM
+    };
+    stack_from(|service| {
+        Gui::with_limits(
+            service,
+            Transport::Plain,
+            LiveLimits {
+                heartbeat,
+                ..Default::default()
+            },
+        )
+        .with_workspace(configured("experimental", &[BOTH]))
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_redraw_after_revocation_closes_the_stream_before_any_more_patches() {
+    // The heartbeat cannot trigger the notice within the hang guard.
+    let stack = trial_stream(std::time::Duration::from_secs(120)).await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let session = session_of(&stack, "alice").await;
+    let (group, tester) = join_group(&stack, &alice, "Testers").await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    let mut stream = stack
+        .open_stream(&format!("/alerts/{id}/live?workspace=trial"), &session)
+        .await;
+    let within = std::time::Duration::from_secs(10);
+    let (initial, _) = read_stream(&mut stream, within, |text| {
+        event_with(text, "alert-tree").is_some() && event_with(text, "alert-work").is_some()
+    })
+    .await;
+    contains_all(&initial, &[r#"class="custom""#, "Trial work"]);
+    let logs = ace_testkit::LogCapture::this_thread();
+    stack
+        .service
+        .remove_group_member(&alice, group, tester)
+        .await
+        .unwrap();
+    take_alert(&stack, &alice, id).await;
+    let (updates, ended) = read_stream(&mut stream, within, |_| false).await;
+    assert!(
+        ended
+            && !updates.contains("owner-notice")
+            && !updates.contains("alert-tree")
+            && !updates.contains("alert-work"),
+        "{updates}"
+    );
+    contains_all(
+        &updates,
+        &[
+            "workspace-notice",
+            &format!(r#"href="/alerts/{id}?workspace=classic""#),
+        ],
+    );
+    assert!(
+        logs.text().lines().any(|line| {
+            line.contains("ending an alert stream")
+                && line.contains(r#"workspace="trial""#)
+                && line.contains(&id.to_string())
+        }),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test]
+async fn losing_membership_while_an_alert_is_open_rechecks_the_stream_and_fragments() {
+    let stack = trial_stream(std::time::Duration::from_millis(100)).await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let session = session_of(&stack, "alice").await;
+    let (group, tester) = join_group(&stack, &alice, "Testers").await;
+    assert_eq!(
+        save(&stack, &session, "trial").await,
+        StatusCode::NO_CONTENT
+    );
+    let id = list_alert(&stack, "Quarterly report", "2026-12-01T10:00:00Z", None).await;
+    let link = format!("/alerts/{id}");
+    let path = format!("{link}/live?workspace=trial");
+    assert!(
+        get(&stack, &session, &link)
+            .await
+            .contains(r#"class="custom""#)
+    );
+    let queue = get(&stack, &session, "/").await;
+    assert!(queue.contains("Trial queue") && !queue.contains(r#"id="bulk""#));
+    let mut stream = stack.open_stream(&path, &session).await;
+    let within = std::time::Duration::from_secs(10);
+    let (event, _) = read_event(&mut stream, within, "alert-tree").await;
+    assert!(event.contains(r#"class="custom""#));
+    stack
+        .service
+        .remove_group_member(&alice, group, tester)
+        .await
+        .expect("leave");
+    let (event, _) = read_event(&mut stream, within, "workspace-notice").await;
+    contains_all(
+        &event,
+        &[
+            "workspace is unavailable",
+            &format!(r#"href="{link}?workspace=classic""#),
+        ],
+    );
+    let (rest, ended) = read_stream(&mut stream, within, |_| false).await;
+    assert!(ended && !rest.contains("Trial"), "{rest}");
+    let mut stream = stack.open_stream(&path, &session).await;
+    let poll = get(&stack, &session, "/alerts/list?workspace=trial").await;
+    contains_all(
+        &poll,
+        &["workspace-notice", r#"href="""#, "Reload this page"],
+    );
+    assert!(
+        !poll.contains("alert-list") && !poll.contains("Quarterly report"),
+        "{poll}"
+    );
+    let (updates, ended) = read_stream(&mut stream, within, |_| false).await;
+    assert!(
+        ended && !updates.contains("alert-tree") && !updates.contains("alert-work"),
+        "{updates}"
+    );
+    contains_all(
+        &updates,
+        &[
+            "workspace-notice",
+            &format!(r#"href="{link}?workspace=classic""#),
+        ],
+    );
+    let page = get(&stack, &session, &link).await;
+    contains_all(
+        &page,
+        &[
+            "workspace is unavailable",
+            "Quarterly report",
+            r#"data-workspace="classic""#,
+        ],
+    );
+    let preview = get(&stack, &session, &format!("{link}/preview?workspace=trial")).await;
+    contains_all(&preview, &["Quarterly report", "workspace is unavailable"]);
+    assert!(!preview.contains("<aside>"));
+    assert_eq!(
+        save(&stack, &session, "trial").await,
+        StatusCode::BAD_REQUEST
+    );
+    stack
+        .service
+        .add_group_member(&alice, group, tester)
+        .await
+        .expect("restore");
+    assert!(
+        get(&stack, &session, &link)
+            .await
+            .contains(r#"class="custom""#)
+    );
+    assert_eq!(workspace_writes(&stack).await, 1);
+}
+
+#[tokio::test]
+async fn retiring_and_removing_a_renderer_keeps_the_alert_and_saved_choice_for_rollback() {
+    let (mut stack, _, session) = signed_in(configured("preview", &[CUSTOM])).await;
+    assert_eq!(
+        save(&stack, &session, "trial").await,
+        StatusCode::NO_CONTENT
+    );
+    let id = list_alert(&stack, "Report", "2026-12-01T10:00:00Z", None).await;
+    for (workspaces, expected, notice) in [
+        (
+            configured("deprecated", &[CUSTOM]),
+            "trial",
+            "Trial is being retired",
+        ),
+        (
+            configured("retired", &[CUSTOM]),
+            "classic",
+            "workspace is unavailable",
+        ),
+        (
+            Workspace::select("classic", &[], &[CUSTOM]),
+            "classic",
+            "workspace is unavailable",
+        ),
+        (
+            configured("stable", &[]),
+            "classic",
+            "workspace is unavailable",
+        ),
+        (
+            configured("preview", &[CUSTOM]),
+            "trial",
+            r#"class="custom""#,
+        ),
+    ] {
+        stack.task.abort();
+        stack.gui = Gui::new(stack.service.clone(), Transport::Plain).with_workspace(workspaces);
+        (stack.url, stack.task) = serve_gui(&stack.gui).await;
+        let fresh = session_of(&stack, "alice").await;
+        for suffix in ["", "?tree=full&workspace=trial"] {
+            let page = get(&stack, &fresh, &format!("/alerts/{id}{suffix}")).await;
+            assert_eq!(
+                attribute(&page, "data-workspace").as_deref(),
+                Some(expected)
+            );
+            contains_all(&page, &["Report", notice, &format!("/alerts/{id}/live")]);
+        }
+        assert_eq!(workspace_writes(&stack).await, 1);
+    }
+}
+
+#[tokio::test]
+async fn missing_group_data_excludes_experiments_and_logs_the_failure() {
+    let (stack, alice, session) = signed_in(configured("experimental", &[TRIAL])).await;
+    join_group(&stack, &alice, "Testers").await;
+    assert_eq!(
+        save(&stack, &session, "trial").await,
+        StatusCode::NO_CONTENT
+    );
+    sqlx::query("ALTER TABLE service.groups RENAME TO unavailable_groups")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("break group reads");
+    let logs = ace_testkit::LogCapture::this_thread();
+    let page = get(&stack, &session, "/").await;
+    contains_all(
+        &page,
+        &[r#"data-workspace="classic""#, "workspace is unavailable"],
+    );
+    assert!(!page.contains(r#"data-switch="trial""#));
+    assert_logged(&logs, r#"relation "service.groups" does not exist"#);
+    assert_eq!(
+        save(&stack, &session, "trial").await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        save(&stack, &session, "classic").await,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn disabling_a_registered_stable_default_overrides_its_trial_policy() {
+    let settings = ace_sdk::Overlay::from_yaml(
+        "gui:
+  workspaces:
+    default: trial
+    enabled: [classic]
+    trials:
+      trial: {stage: stable}",
+    )
+    .expect("disabled default");
+    let (stack, _, session) =
+        signed_in(Workspace::configured(&settings.gui.workspaces, &[TRIAL])).await;
+    let page = get(&stack, &session, "/").await;
+    assert_eq!(
+        attribute(&page, "data-workspace").as_deref(),
+        Some("classic")
+    );
+    assert!(!page.contains(r#"data-switch="trial""#));
+    let link = get(&stack, &session, "/?workspace=trial").await;
+    contains_all(
+        &link,
+        &[r#"data-workspace="classic""#, "workspace is unavailable"],
+    );
+    assert_eq!(
+        save(&stack, &session, "trial").await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(workspace_writes(&stack).await, 0);
 }

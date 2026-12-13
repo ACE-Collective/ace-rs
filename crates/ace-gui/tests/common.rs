@@ -139,6 +139,22 @@ pub(crate) async fn stack_of_db(
         .with_actions(test_actions())
         .with_dispositions(ace_service::Dispositions::configured(&overlay).expect("good sections"));
     let gui = build(service.clone(), test_db.db());
+    let (url, task) = serve_gui(&gui).await;
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client");
+    Stack {
+        test_db,
+        service,
+        gui,
+        url,
+        http,
+        task,
+    }
+}
+
+pub(crate) async fn serve_gui(gui: &Gui) -> (String, tokio::task::JoinHandle<()>) {
     let router = gui.router();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -154,18 +170,7 @@ pub(crate) async fn stack_of_db(
             eprintln!("the GUI stopped: {e}");
         }
     });
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("a client");
-    Stack {
-        test_db,
-        service,
-        gui,
-        url,
-        http,
-        task,
-    }
+    (url, task)
 }
 
 pub(crate) fn bootstrap() -> Actor {

@@ -69,10 +69,12 @@ pub(crate) async fn interactions(
     // must not silently count as use of a different workspace.
     let workspace = match pairs.as_slice() {
         [] if gui.workspaces.enabled.len() == 1 => gui.workspaces.default,
-        [(key, id)] if key == "workspace" => match gui.workspaces.find(id) {
-            Some(workspace) => workspace,
-            None => return StatusCode::BAD_REQUEST,
-        },
+        [(key, id)] if key == "workspace" => {
+            let Some(workspace) = gui.workspaces.find(id) else {
+                return StatusCode::BAD_REQUEST;
+            };
+            workspace
+        }
         _ => return StatusCode::BAD_REQUEST,
     };
     let events = batch
@@ -127,6 +129,7 @@ impl Gui {
             .record_workspace_events(actor, page, review, events);
         match tokio::time::timeout(Duration::from_millis(300), write).await {
             Ok(Ok(())) => return StatusCode::NO_CONTENT,
+            Ok(Err(ServiceError::InvalidRequest(_))) => return StatusCode::BAD_REQUEST,
             Ok(Err(ServiceError::PermissionDenied { .. })) => return StatusCode::FORBIDDEN,
             // The service logged the failing operation without the rejected row.
             Ok(Err(_)) => return StatusCode::SERVICE_UNAVAILABLE,

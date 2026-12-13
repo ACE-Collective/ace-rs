@@ -145,7 +145,7 @@
 
     const save = document.getElementById("workspace-default");
     const status = menu.querySelector("[role=status]");
-    save.addEventListener("click", async () => {
+    save?.addEventListener("click", async () => {
         save.disabled = true;
         status.textContent = "Saving…";
         try {

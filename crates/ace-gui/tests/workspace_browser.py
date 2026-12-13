@@ -49,6 +49,20 @@ def reload_page():
     wait("reload", '!window.oldDocument && document.readyState === "complete"')
 
 
+page.open("/?workspace=legacy")
+assert "Compact is being retired" in read('document.querySelector("#workspace-notice").textContent')
+assert not read('document.getElementById("workspace-default")')
+switch("classic")
+
+# A stale tab refreshes its list and preview with an ID the server no longer has.
+read('document.body.dataset.workspace = "gone"; document.querySelector("#alert-page").dataset.refresh = "/alerts/list?workspace=gone"')
+# Allow two of the queue's 30-second refresh periods.
+wait("stale poll", 'document.querySelector("#workspace-notice").textContent.includes("workspace is unavailable")', within=60)
+read('document.querySelector("[data-preview]").click()')
+wait("stale preview", 'document.querySelector("#preview-content").textContent.includes("workspace is unavailable")')
+assert read('document.querySelectorAll("#workspace-notice").length') == 1
+read('document.querySelector("#alert-preview").close()')
+
 page.open("/?f=description:Invoice&sort=description&dir=asc&size=1")
 read('document.querySelector("a[rel=next]").click()')
 wait("page two", 'location.search.includes("after=") && document.readyState === "complete"')
@@ -275,3 +289,16 @@ switch("trial", False)
 assert read('document.querySelector("#new-key") !== null')
 switch("trial", True)
 assert read("location.pathname") == "/preferences"
+
+# A withdrawn trial has no bulk form. Its poll must leave its own list in
+# place until the analyst follows the notice back to the filtered queue.
+page.open("/?f=description:Invoice&workspace=trial")
+read('''history.replaceState(null, "", "/?f=description:Invoice&workspace=gone");
+    document.querySelector("[data-refresh]").dataset.refresh = "/alerts/list?f=description:Invoice&workspace=gone"''')
+wait("withdrawn trial", 'document.querySelector("#workspace-notice a") !== null')
+assert read('document.querySelector("ul.trial") !== null && !document.querySelector("input[form=bulk]")')
+read('document.querySelector("#workspace-notice a").click()')
+switched("classic")
+assert read('new URL(location.href).searchParams.get("f")') == "description:Invoice"
+assert read('document.querySelector("#workspace-notice").textContent.includes("Showing Classic")')
+assert read('document.querySelector("#alert-list input[name=alert]").form.id') == "bulk"

@@ -99,6 +99,8 @@ pub struct Layout {
     /// A partial workspace stays selected when Classic supplies this screen.
     pub workspace: &'static crate::workspace::Workspace,
     pub choices: std::sync::Arc<[&'static crate::workspace::Workspace]>,
+    pub workspace_fallback: bool,
+    pub workspace_deprecated: bool,
     pub posted: bool,
     /// The renderer that supplied this page. Shared screens have no workspace styles.
     pub renderer: Option<&'static crate::workspace::Workspace>,
@@ -126,6 +128,8 @@ impl Layout {
             file_collections: false,
             workspace: &crate::workspace::CLASSIC,
             choices: Default::default(),
+            workspace_fallback: false,
+            workspace_deprecated: false,
             posted: false,
             renderer: None,
             stylesheet: STYLESHEET.url(),

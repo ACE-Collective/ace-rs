@@ -230,16 +230,34 @@ impl Service {
             .execute(tx.conn())
             .await
             .map_err(|e| failed("set_timeout", e.into()))?;
+        let interaction = events
+            .iter()
+            .any(|event| matches!(event.kind, Kind::Interaction(_)));
+        if interaction {
+            // Use the batch's connection and statement timeout for trial membership too.
+            let groups = if self.workspace_needs_groups(page.workspace) {
+                crate::users::group_names(tx.conn(), Some(*id))
+                    .await
+                    .map_err(|e| failed("workspace_groups", e))?
+            } else {
+                Vec::new()
+            };
+            if self
+                .workspace_stage_with_groups(page.workspace, &groups)
+                .is_none()
+            {
+                return Err(ServiceError::InvalidRequest(
+                    "That workspace is unavailable.".into(),
+                ));
+            }
+        }
         if !crate::gate::holds(tx.conn(), actor, &ALERT_READ)
             .await
             .map_err(|e| failed("permission", e))?
         {
             // A server action already succeeded or failed on its own terms.
             // Only an explicit interaction request needs a refusal.
-            if events
-                .iter()
-                .any(|event| matches!(event.kind, Kind::Interaction(_)))
-            {
+            if interaction {
                 return Err(crate::gate::denied(
                     "redacted",
                     &ALERT_READ,

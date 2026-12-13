@@ -72,6 +72,10 @@ Only changing a closed decision to `OPEN` counts as a reopen. Confirming `OPEN` 
 already open alert counts as `other_decision`. False positives follow the site's
 `disposition_classification` at the time of the decision. Changing it leaves past counts intact.
 
+If access ends between review and confirmation, the GUI still submits the disposition
+and keeps its audit record. It logs the number of dropped measurements and leaves the
+decision out of the fallback workspace's counts.
+
 A disposition records the number selected and whether the request included a nonblank comment.
 All targets of a bulk submission share a review ID. The server accepts an optional random
 `review_id` on the confirmation form and otherwise generates one. Browser timing and the
@@ -98,7 +102,8 @@ and events. Retry with unchanged event IDs. The limit is 8192 bytes and 32 event
 An accepted batch returns 204, including repeats and events for missing alerts that the server
 ignores. Unknown fields, server outcomes and invalid IDs are rejected. Storage failure or
 saturation returns 503. The GUI allows four concurrent metric writes per process and two per
-user. It waits up to 300 ms for one batch, with a 200 ms database statement timeout. The log
+user. It waits up to 300 ms for one batch, including any trial membership check, with a
+200 ms database statement timeout. The log
 reports `dropped` for the affected batch. A timeout during commit can leave a row, so use the
 event ID when retrying. A failed measurement leaves the analyst's result unchanged.
 

@@ -1025,10 +1025,10 @@ async fn user_detail(conn: &mut PgConnection, id: UserId) -> Result<UserDetail, 
 }
 
 /// Every group, or only a member's.
-async fn group_rows(
+pub(crate) async fn group_names(
     conn: &mut PgConnection,
     member: Option<UserId>,
-) -> Result<Vec<Group>, ServiceError> {
+) -> Result<Vec<(Uuid, String)>, ServiceError> {
     let groups = sqlx::query!(
         "SELECT id, name FROM service.groups
          WHERE $1::uuid IS NULL
@@ -1038,7 +1038,15 @@ async fn group_rows(
     )
     .fetch_all(&mut *conn)
     .await?;
-    let ids: Vec<Uuid> = groups.iter().map(|group| group.id).collect();
+    Ok(groups.into_iter().map(|g| (g.id, g.name)).collect())
+}
+
+async fn group_rows(
+    conn: &mut PgConnection,
+    member: Option<UserId>,
+) -> Result<Vec<Group>, ServiceError> {
+    let groups = group_names(conn, member).await?;
+    let ids: Vec<Uuid> = groups.iter().map(|(id, _)| *id).collect();
     let mut members: BTreeMap<Uuid, Vec<UserId>> = BTreeMap::new();
     for row in sqlx::query!(
         "SELECT m.group_id, m.user_id FROM service.group_members m
@@ -1073,11 +1081,11 @@ async fn group_rows(
     }
     Ok(groups
         .into_iter()
-        .map(|group| Group {
-            id: GroupId(group.id),
-            members: members.remove(&group.id).unwrap_or_default(),
-            grants: grants.remove(&group.id).unwrap_or_default(),
-            name: group.name,
+        .map(|(id, name)| Group {
+            id: GroupId(id),
+            members: members.remove(&id).unwrap_or_default(),
+            grants: grants.remove(&id).unwrap_or_default(),
+            name,
         })
         .collect())
 }

@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 
+use ace_sdk::overlay::{WorkspaceStage, WorkspaceTrial};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -502,10 +503,93 @@ fn from_row(user: Uuid, key: PreferenceKey, value: Value, updated_at: DateTime<U
 }
 
 impl Service {
-    /// The web adapters share the same enabled IDs. Only new writes require a live workspace.
-    pub fn with_workspace_ids(mut self, ids: impl IntoIterator<Item = &'static str>) -> Self {
-        self.workspace_ids = ids.into_iter().collect();
+    /// Explicit stable IDs for callers without an overlay.
+    pub fn with_workspace_ids(self, ids: impl IntoIterator<Item = &'static str>) -> Self {
+        self.with_workspace_trials(ids.into_iter().map(|id| {
+            (
+                id,
+                WorkspaceTrial {
+                    stage: WorkspaceStage::Stable,
+                    groups: Vec::new(),
+                },
+            )
+        }))
+    }
+
+    /// Both web adapters use the same registered, enabled layouts.
+    pub fn with_workspace_trials(
+        mut self,
+        trials: impl IntoIterator<Item = (&'static str, WorkspaceTrial)>,
+    ) -> Self {
+        self.workspace_trials = std::sync::Arc::new(trials.into_iter().collect());
         self
+    }
+
+    pub(crate) fn workspace_needs_groups(&self, id: &str) -> bool {
+        id != "classic"
+            && self
+                .workspace_trials
+                .get(id)
+                .is_some_and(|t| t.stage == WorkspaceStage::Experimental && !t.groups.is_empty())
+    }
+
+    pub(crate) fn workspace_stage_with_groups(
+        &self,
+        id: &str,
+        groups: &[(Uuid, String)],
+    ) -> Option<WorkspaceStage> {
+        use WorkspaceStage::*;
+        if id == "classic" {
+            return Some(Stable);
+        }
+        let trial = self.workspace_trials.get(id)?;
+        match trial.stage {
+            Experimental => groups
+                .iter()
+                .any(|(_, name)| trial.groups.contains(name))
+                .then_some(Experimental),
+            Preview | Stable | Deprecated => Some(trial.stage),
+            Retired => None,
+        }
+    }
+
+    async fn workspace_groups(&self, actor: &Actor, needed: bool) -> Vec<(Uuid, String)> {
+        if needed && let Actor::User { id, .. } = actor {
+            match self
+                .gate
+                .read_own(&|tx| Box::pin(crate::users::group_names(tx.conn(), Some(*id))))
+                .await
+            {
+                Ok(names) => return names,
+                Err(error) => tracing::error!(%actor, error = &error as &dyn std::error::Error,
+                    "could not check workspace groups, excluding experimental workspaces"),
+            }
+        }
+        Vec::new()
+    }
+
+    /// A pinned tab or a preference write needs only the requested layout.
+    pub async fn workspace_stage(&self, actor: &Actor, id: &str) -> Option<WorkspaceStage> {
+        let groups = self
+            .workspace_groups(actor, self.workspace_needs_groups(id))
+            .await;
+        self.workspace_stage_with_groups(id, &groups)
+    }
+
+    /// A group change takes effect on the next request or alert stream refresh.
+    pub async fn workspace_choices(&self, actor: &Actor) -> BTreeMap<&'static str, WorkspaceStage> {
+        let mut choices = BTreeMap::from([("classic", WorkspaceStage::Stable)]);
+        let needed = self
+            .workspace_trials
+            .keys()
+            .any(|id| self.workspace_needs_groups(id));
+        let groups = self.workspace_groups(actor, needed).await;
+        for &id in self.workspace_trials.keys() {
+            if let Some(stage) = self.workspace_stage_with_groups(id, &groups) {
+                choices.insert(id, stage);
+            }
+        }
+        choices
     }
 
     /// Every key's preference for the caller, defaults filled in, in `PreferenceKey::ALL`'s order. Only a
@@ -676,7 +760,12 @@ impl Preference {
         let (user, _) = as_user(actor, "set_preference")?;
         if let PreferenceValue::Workspace(pref) = value
             && let Some(id) = pref.id.as_deref()
-            && !service.workspace_ids.contains(&id)
+            && !matches!(
+                service.workspace_stage(actor, id).await,
+                Some(
+                    WorkspaceStage::Stable | WorkspaceStage::Preview | WorkspaceStage::Experimental
+                )
+            )
         {
             return Err(ServiceError::InvalidRequest(
                 "That workspace is unavailable.".into(),

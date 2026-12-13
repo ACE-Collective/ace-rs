@@ -1926,8 +1926,15 @@ pub(crate) async fn preview(
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
-    let (_, draw) = gui.workspace_for(&viewer.actor, &query).await.preview();
-    crate::session::rendered(draw(&crate::workspace::Preview { alert: &alert }))
+    let choice = gui.workspace_update(&viewer.actor, &query).await;
+    let (_, draw) = choice.workspace.preview();
+    let preview = draw(&crate::workspace::Preview { alert: &alert });
+    crate::session::rendered(preview.map(|mut html| {
+        if choice.fallback {
+            html.insert_str(0, r#"<p class="notice">That workspace is unavailable. Close this preview and reload the queue to switch layouts.</p>"#);
+        }
+        html
+    }))
 }
 
 /// `GET /alerts/{id}`.
@@ -2559,6 +2566,8 @@ impl Credentials {
 /// A stream's state between events.
 struct Streaming {
     gui: Gui,
+    experiment: Option<&'static str>,
+    withdrawn: bool,
     investigation: Investigation,
     actor: Actor,
     credentials: Credentials,
@@ -2649,6 +2658,9 @@ impl Streaming {
             if let Some(event) = self.pending.pop_front() {
                 return Some((Ok(event), self));
             }
+            if self.withdrawn {
+                return None;
+            }
             let next = if self.dirty {
                 Next::Draw
             } else {
@@ -2660,6 +2672,23 @@ impl Streaming {
             };
             if self.shutdown.is_cancelled() {
                 continue;
+            }
+            if !self.dirty
+                && let Some(id) = self.experiment
+                && self
+                    .gui
+                    .service
+                    .workspace_stage(&self.actor, id)
+                    .await
+                    .is_none()
+            {
+                let root = self.watch.root();
+                tracing::info!(actor = %self.actor, %root, workspace = id, "ending an alert stream after workspace access changed");
+                self.withdrawn = true;
+                return Some((
+                    Ok(workspace_notice(root, self.gui.workspaces.default.id)),
+                    self,
+                ));
             }
             match next {
                 Next::Beat => {
@@ -2817,6 +2846,16 @@ fn patch_elements(html: &str, version: Option<&str>) -> Event {
     .data(data)
 }
 
+/// Only the alert UUID and the binary's registered ID go into the local link.
+fn workspace_notice(root: Uuid, stable: &'static str) -> Event {
+    patch_elements(
+        &format!(
+            r#"<div id="workspace-notice" role="status"><p class="notice">That workspace is unavailable. <a href="/alerts/{root}?workspace={stable}">Reopen this alert in the site default.</a></p></div>"#
+        ),
+        None,
+    )
+}
+
 /// `GET /alerts/{id}/live`.
 pub(crate) async fn live(
     State(gui): State<Gui>,
@@ -2882,11 +2921,15 @@ pub(crate) async fn live(
     heartbeat.reset();
     let keepalive = gui.live.keepalive;
     let shutdown = gui.shutdown.clone();
-    let (_, investigation) = gui
-        .workspace_for(&viewer.actor, &query)
-        .await
-        .investigation();
+    let choice = gui.workspace_update(&viewer.actor, &query).await;
+    let (_, investigation) = choice.workspace.investigation();
+    let mut pending = std::collections::VecDeque::new();
+    if choice.fallback {
+        pending.push_back(workspace_notice(id, choice.workspace.id));
+    }
     let state = Streaming {
+        experiment: choice.experiment(),
+        withdrawn: choice.fallback,
         investigation,
         credentials: Credentials::from(&parts.headers, gui.transport),
         gui,
@@ -2896,7 +2939,7 @@ pub(crate) async fn live(
         version,
         mode,
         owner,
-        pending: std::collections::VecDeque::new(),
+        pending,
         work: named("w").unwrap_or_default(),
         work_active: true,
         dirty: true,

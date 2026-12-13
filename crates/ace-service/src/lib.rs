@@ -688,7 +688,8 @@ pub struct Service {
     orchestrator: Orchestrator,
     passwords: auth::Passwords,
     workspace_metrics: ace_sdk::overlay::WorkspaceMetrics,
-    workspace_ids: std::sync::Arc<[&'static str]>,
+    workspace_trials:
+        std::sync::Arc<std::collections::BTreeMap<&'static str, ace_sdk::overlay::WorkspaceTrial>>,
     /// The result listener, which the alert view's watches share.
     feed: std::sync::Arc<alert_view::Feed>,
     /// The action handlers the binary has (PLAN.md 7.9): what remediates and collects, and what it
@@ -751,7 +752,7 @@ impl Service {
             orchestrator,
             passwords: auth::Passwords::new(),
             workspace_metrics: Default::default(),
-            workspace_ids: ["classic"].into(),
+            workspace_trials: Default::default(),
             feed: std::sync::Arc::default(),
             actions: ace_core::actions::ActionCatalog::default(),
             dispositions: std::sync::Arc::default(),
