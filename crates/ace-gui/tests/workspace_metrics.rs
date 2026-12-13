@@ -891,10 +891,7 @@ async fn interactions_require_random_ids_and_an_eligible_alert_outside_the_queue
 
 #[tokio::test]
 async fn a_forged_trial_id_cannot_select_the_review_or_record_an_interaction() {
-    let stack = stack_from(|service| {
-        metrics(service).with_workspace(crate::workspaces::configured("experimental", &[TRIAL]))
-    })
-    .await;
+    let stack = experiment().await;
     let session = writer(&stack).await;
     let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
     let review = stack
@@ -926,4 +923,161 @@ async fn a_forged_trial_id_cannot_select_the_review_or_record_an_interaction() {
         .expect("metrics");
     assert_eq!(sent.status(), StatusCode::BAD_REQUEST);
     assert_eq!(event_count(&stack).await, 0);
+}
+
+async fn experiment() -> Stack {
+    stack_from(|service| {
+        metrics(service).with_workspace(crate::workspaces::configured("experimental", &[TRIAL]))
+    })
+    .await
+}
+
+#[tokio::test]
+async fn withdrawing_a_trial_after_review_keeps_the_decision_out_of_classic_metrics() {
+    let stack = experiment().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let session = session_of(&stack, "alice").await;
+    let (group, tester) = crate::workspaces::join_group(&stack, &alice, "Testers").await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    let form = [
+        ("alert", id.to_string()),
+        ("disposition", "FALSE_POSITIVE".into()),
+        ("workspace", "trial".into()),
+    ];
+    let review = stack
+        .disposition_post(&session, &form)
+        .await
+        .text()
+        .await
+        .unwrap();
+    let posted = confirmation(&review);
+    assert!(posted.contains(&("workspace".into(), "trial".into())));
+    stack
+        .service
+        .remove_group_member(&alice, group, tester)
+        .await
+        .unwrap();
+    let audit = stack.audit_count().await;
+    let logs = ace_testkit::LogCapture::this_thread();
+    let done = stack.disposition_post(&session, &posted).await;
+    assert_eq!(done.status(), StatusCode::OK);
+    assert_eq!(stack.audit_count().await, audit + 1);
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM analysis.roots WHERE disposition = 'FALSE_POSITIVE'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(event_count(&stack).await, 0);
+    assert!(
+        logs.text()
+            .lines()
+            .any(|line| line.contains("workspace unavailable") && line.contains("dropped=1"))
+    );
+}
+
+#[tokio::test]
+async fn experimental_metrics_retry_when_membership_is_blocked_or_unreadable() {
+    let stack = experiment().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    crate::workspaces::join_group(&stack, &alice, "Testers").await;
+    let session = session_of(&stack, "alice").await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    let body = batch(id);
+    let send = || send_in(&stack, &session, &body, "?workspace=trial").send();
+    let mut lock = stack.test_db.db().begin().await.unwrap();
+    sqlx::query("LOCK TABLE service.groups IN ACCESS EXCLUSIVE MODE")
+        .execute(lock.conn())
+        .await
+        .unwrap();
+    let logs = ace_testkit::LogCapture::this_thread();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(15), send()).await;
+    lock.rollback().await.unwrap();
+    assert_eq!(
+        result.ok().map(|r| r.unwrap().status()),
+        Some(StatusCode::SERVICE_UNAVAILABLE)
+    );
+    assert!(
+        logs.text()
+            .lines()
+            .any(|line| line.contains("workspace metrics storage") && line.contains("dropped=2"))
+    );
+    assert_eq!(event_count(&stack).await, 0);
+    assert_eq!(send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    sqlx::query("ALTER TABLE service.groups RENAME TO unavailable_groups")
+        .execute(stack.test_db.db().pool())
+        .await
+        .unwrap();
+    let result = send_in(&stack, &session, &batch(id), "?workspace=trial")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(result.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        logs.text()
+            .lines()
+            .any(|line| line.contains("workspace_groups")
+                && line.contains("42P01")
+                && line.contains("dropped=2"))
+    );
+    assert_eq!(event_count(&stack).await, 2);
+}
+
+#[tokio::test]
+async fn classic_updates_saves_and_metrics_do_not_wait_for_unrelated_experiments() {
+    let stack = experiment().await;
+    let session = reader(&stack, "alice").await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    let mut lock = stack.test_db.db().begin().await.unwrap();
+    sqlx::query("LOCK TABLE service.groups IN ACCESS EXCLUSIVE MODE")
+        .execute(lock.conn())
+        .await
+        .unwrap();
+    let classic = async {
+        for path in [
+            format!("/alerts/{id}/preview?workspace=classic"),
+            "/alerts/list?workspace=classic".into(),
+        ] {
+            let response = stack
+                .get(&path)
+                .header("cookie", cookie(&session))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(response.text().await.unwrap().contains("Invoice"));
+        }
+        let mut stream = stack
+            .open_stream(&format!("/alerts/{id}/live?workspace=classic"), &session)
+            .await;
+        read_event(
+            &mut stream,
+            std::time::Duration::from_secs(10),
+            "alert-tree",
+        )
+        .await;
+        let saved = stack
+            .post("/preferences/workspace", &[("id", "classic")])
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(saved.status(), StatusCode::NO_CONTENT);
+        let sent = send_in(&stack, &session, &batch(id), "?workspace=classic")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sent.status(), StatusCode::NO_CONTENT);
+        assert_eq!(event_count(&stack).await, 3);
+    };
+    tokio::select! {
+        () = classic => {}
+        () = wait_for_writers(&stack, 1) => panic!("a Classic request waited for the group lock"),
+    }
+    lock.rollback().await.unwrap();
 }

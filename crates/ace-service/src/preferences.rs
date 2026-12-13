@@ -525,35 +525,68 @@ impl Service {
         self
     }
 
-    /// A group change takes effect on the next request or alert stream refresh.
-    pub async fn workspace_choices(&self, actor: &Actor) -> BTreeMap<&'static str, WorkspaceStage> {
+    pub(crate) fn workspace_needs_groups(&self, id: &str) -> bool {
+        id != "classic"
+            && self
+                .workspace_trials
+                .get(id)
+                .is_some_and(|t| t.stage == WorkspaceStage::Experimental && !t.groups.is_empty())
+    }
+
+    pub(crate) fn workspace_stage_with_groups(
+        &self,
+        id: &str,
+        groups: &[(Uuid, String)],
+    ) -> Option<WorkspaceStage> {
         use WorkspaceStage::*;
-        let mut choices = BTreeMap::from([("classic", Stable)]);
-        let mut groups = Vec::new();
-        if self
-            .workspace_trials
-            .values()
-            .any(|t| t.stage == Experimental && !t.groups.is_empty())
-            && let Actor::User { id, .. } = actor
-        {
+        if id == "classic" {
+            return Some(Stable);
+        }
+        let trial = self.workspace_trials.get(id)?;
+        match trial.stage {
+            Experimental => groups
+                .iter()
+                .any(|(_, name)| trial.groups.contains(name))
+                .then_some(Experimental),
+            Preview | Stable | Deprecated => Some(trial.stage),
+            Retired => None,
+        }
+    }
+
+    async fn workspace_groups(&self, actor: &Actor, needed: bool) -> Vec<(Uuid, String)> {
+        if needed && let Actor::User { id, .. } = actor {
             match self
                 .gate
                 .read_own(&|tx| Box::pin(crate::users::group_names(tx.conn(), Some(*id))))
                 .await
             {
-                Ok(names) => groups = names,
+                Ok(names) => return names,
                 Err(error) => tracing::error!(%actor, error = &error as &dyn std::error::Error,
                     "could not check workspace groups, excluding experimental workspaces"),
             }
         }
-        for (&id, trial) in self.workspace_trials.iter() {
-            let allowed = match trial.stage {
-                Experimental => groups.iter().any(|(_, name)| trial.groups.contains(name)),
-                Preview | Stable | Deprecated => true,
-                Retired => false,
-            };
-            if allowed && id != "classic" {
-                choices.insert(id, trial.stage);
+        Vec::new()
+    }
+
+    /// A pinned tab or a preference write needs only the requested layout.
+    pub async fn workspace_stage(&self, actor: &Actor, id: &str) -> Option<WorkspaceStage> {
+        let groups = self
+            .workspace_groups(actor, self.workspace_needs_groups(id))
+            .await;
+        self.workspace_stage_with_groups(id, &groups)
+    }
+
+    /// A group change takes effect on the next request or alert stream refresh.
+    pub async fn workspace_choices(&self, actor: &Actor) -> BTreeMap<&'static str, WorkspaceStage> {
+        let mut choices = BTreeMap::from([("classic", WorkspaceStage::Stable)]);
+        let needed = self
+            .workspace_trials
+            .keys()
+            .any(|id| self.workspace_needs_groups(id));
+        let groups = self.workspace_groups(actor, needed).await;
+        for &id in self.workspace_trials.keys() {
+            if let Some(stage) = self.workspace_stage_with_groups(id, &groups) {
+                choices.insert(id, stage);
             }
         }
         choices
@@ -728,7 +761,7 @@ impl Preference {
         if let PreferenceValue::Workspace(pref) = value
             && let Some(id) = pref.id.as_deref()
             && !matches!(
-                service.workspace_choices(actor).await.get(id),
+                service.workspace_stage(actor, id).await,
                 Some(
                     WorkspaceStage::Stable | WorkspaceStage::Preview | WorkspaceStage::Experimental
                 )

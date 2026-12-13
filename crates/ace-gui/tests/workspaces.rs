@@ -105,6 +105,7 @@ async fn get(stack: &Stack, session: &str, path: &str) -> String {
         .expect("policy")
         .to_owned();
     let html = response.text().await.expect("HTML");
+    let path = path.split('?').next().unwrap();
     if path != "/alerts/list" && !path.ends_with("/preview") {
         let nonce = attribute(&html, "data-nonce").expect("nonce");
         assert_eq!(policy, ace_gui::content_security_policy(&nonce));
@@ -1282,14 +1283,18 @@ pub(crate) fn configured(stage: &str, entries: &'static [Workspace]) -> Workspac
     )
 }
 
-async fn make_tester(stack: &Stack, actor: &Actor) -> (ace_service::GroupId, ace_service::UserId) {
+pub(crate) async fn join_group(
+    stack: &Stack,
+    actor: &Actor,
+    name: &str,
+) -> (ace_service::GroupId, ace_service::UserId) {
     let Actor::User { id, .. } = actor else {
         panic!("user")
     };
     grant_to(stack, actor, "user", "write").await;
     let group = stack
         .service
-        .create_group(actor, "Testers")
+        .create_group(actor, name)
         .await
         .expect("group");
     stack
@@ -1310,9 +1315,10 @@ async fn trial_stages_control_the_site_default_menu_links_and_saves() {
         ("retired", "classic", "classic", "classic", false),
     ] {
         let (stack, alice, session) = signed_in(configured(stage, &[TRIAL])).await;
-        make_tester(&stack, &alice).await;
+        join_group(&stack, &alice, "Testers").await;
         let bob = user(&stack, "bob").await;
         grant_alert_read(&stack, &bob).await;
+        join_group(&stack, &bob, "testers").await;
         let excluded = session_of(&stack, "bob").await;
         for (who, expected) in [(&session, tester), (&excluded, other)] {
             let page = get(&stack, who, "/").await;
@@ -1377,28 +1383,83 @@ pub(crate) fn stable(default: &str, entries: &'static [Workspace]) -> Workspaces
     Workspace::configured(&settings, entries)
 }
 
-#[tokio::test]
-async fn losing_membership_while_an_alert_is_open_rechecks_the_stream_and_fragments() {
+async fn trial_stream(heartbeat: std::time::Duration) -> Stack {
     const BOTH: Workspace = Workspace {
         queue: TRIAL.queue,
         ..CUSTOM
     };
-    let stack = stack_from(|service| {
+    stack_from(|service| {
         Gui::with_limits(
             service,
             Transport::Plain,
             LiveLimits {
-                heartbeat: std::time::Duration::from_millis(100),
+                heartbeat,
                 ..Default::default()
             },
         )
         .with_workspace(configured("experimental", &[BOTH]))
     })
-    .await;
+    .await
+}
+
+#[tokio::test]
+async fn a_redraw_after_revocation_closes_the_stream_before_any_more_patches() {
+    // The heartbeat cannot trigger the notice within the hang guard.
+    let stack = trial_stream(std::time::Duration::from_secs(120)).await;
     let alice = user(&stack, "alice").await;
     grant_alert_read(&stack, &alice).await;
     let session = session_of(&stack, "alice").await;
-    let (group, tester) = make_tester(&stack, &alice).await;
+    let (group, tester) = join_group(&stack, &alice, "Testers").await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    let mut stream = stack
+        .open_stream(&format!("/alerts/{id}/live?workspace=trial"), &session)
+        .await;
+    let within = std::time::Duration::from_secs(10);
+    let (initial, _) = read_stream(&mut stream, within, |text| {
+        event_with(text, "alert-tree").is_some() && event_with(text, "alert-work").is_some()
+    })
+    .await;
+    contains_all(&initial, &[r#"class="custom""#, "Trial work"]);
+    let logs = ace_testkit::LogCapture::this_thread();
+    stack
+        .service
+        .remove_group_member(&alice, group, tester)
+        .await
+        .unwrap();
+    take_alert(&stack, &alice, id).await;
+    let (updates, ended) = read_stream(&mut stream, within, |_| false).await;
+    assert!(
+        ended
+            && !updates.contains("owner-notice")
+            && !updates.contains("alert-tree")
+            && !updates.contains("alert-work"),
+        "{updates}"
+    );
+    contains_all(
+        &updates,
+        &[
+            "workspace-notice",
+            &format!(r#"href="/alerts/{id}?workspace=classic""#),
+        ],
+    );
+    assert!(
+        logs.text().lines().any(|line| {
+            line.contains("ending an alert stream")
+                && line.contains(r#"workspace="trial""#)
+                && line.contains(&id.to_string())
+        }),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test]
+async fn losing_membership_while_an_alert_is_open_rechecks_the_stream_and_fragments() {
+    let stack = trial_stream(std::time::Duration::from_millis(100)).await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let session = session_of(&stack, "alice").await;
+    let (group, tester) = join_group(&stack, &alice, "Testers").await;
     assert_eq!(
         save(&stack, &session, "trial").await,
         StatusCode::NO_CONTENT
@@ -1411,6 +1472,8 @@ async fn losing_membership_while_an_alert_is_open_rechecks_the_stream_and_fragme
             .await
             .contains(r#"class="custom""#)
     );
+    let queue = get(&stack, &session, "/").await;
+    assert!(queue.contains("Trial queue") && !queue.contains(r#"id="bulk""#));
     let mut stream = stack.open_stream(&path, &session).await;
     let within = std::time::Duration::from_secs(10);
     let (event, _) = read_event(&mut stream, within, "alert-tree").await;
@@ -1431,9 +1494,27 @@ async fn losing_membership_while_an_alert_is_open_rechecks_the_stream_and_fragme
     let (rest, ended) = read_stream(&mut stream, within, |_| false).await;
     assert!(ended && !rest.contains("Trial"), "{rest}");
     let mut stream = stack.open_stream(&path, &session).await;
-    let (event, updates) = read_event(&mut stream, within, "alert-tree").await;
-    assert!(updates.contains("workspace-notice"));
-    assert!(!event.contains(r#"class="custom""#));
+    let poll = get(&stack, &session, "/alerts/list?workspace=trial").await;
+    contains_all(
+        &poll,
+        &["workspace-notice", r#"href="""#, "Reload this page"],
+    );
+    assert!(
+        !poll.contains("alert-list") && !poll.contains("Quarterly report"),
+        "{poll}"
+    );
+    let (updates, ended) = read_stream(&mut stream, within, |_| false).await;
+    assert!(
+        ended && !updates.contains("alert-tree") && !updates.contains("alert-work"),
+        "{updates}"
+    );
+    contains_all(
+        &updates,
+        &[
+            "workspace-notice",
+            &format!(r#"href="{link}?workspace=classic""#),
+        ],
+    );
     let page = get(&stack, &session, &link).await;
     contains_all(
         &page,
@@ -1443,28 +1524,9 @@ async fn losing_membership_while_an_alert_is_open_rechecks_the_stream_and_fragme
             r#"data-workspace="classic""#,
         ],
     );
-    for (path, expected) in [
-        (
-            "/alerts/list?workspace=trial".into(),
-            r#"<div id="alert-list">"#,
-        ),
-        (
-            format!("{link}/preview?workspace=trial"),
-            "Quarterly report",
-        ),
-    ] {
-        let fragment = stack
-            .get(&path)
-            .header("cookie", cookie(&session))
-            .send()
-            .await
-            .expect("answers")
-            .text()
-            .await
-            .expect("HTML");
-        contains_all(&fragment, &[expected, "workspace is unavailable"]);
-        assert!(!fragment.contains("class=\"trial\"") && !fragment.contains("<aside>"));
-    }
+    let preview = get(&stack, &session, &format!("{link}/preview?workspace=trial")).await;
+    contains_all(&preview, &["Quarterly report", "workspace is unavailable"]);
+    assert!(!preview.contains("<aside>"));
     assert_eq!(
         save(&stack, &session, "trial").await,
         StatusCode::BAD_REQUEST
@@ -1536,7 +1598,7 @@ async fn retiring_and_removing_a_renderer_keeps_the_alert_and_saved_choice_for_r
 #[tokio::test]
 async fn missing_group_data_excludes_experiments_and_logs_the_failure() {
     let (stack, alice, session) = signed_in(configured("experimental", &[TRIAL])).await;
-    make_tester(&stack, &alice).await;
+    join_group(&stack, &alice, "Testers").await;
     assert_eq!(
         save(&stack, &session, "trial").await,
         StatusCode::NO_CONTENT
@@ -1561,4 +1623,35 @@ async fn missing_group_data_excludes_experiments_and_logs_the_failure() {
         save(&stack, &session, "classic").await,
         StatusCode::NO_CONTENT
     );
+}
+
+#[tokio::test]
+async fn disabling_a_registered_stable_default_overrides_its_trial_policy() {
+    let settings = ace_sdk::Overlay::from_yaml(
+        "gui:
+  workspaces:
+    default: trial
+    enabled: [classic]
+    trials:
+      trial: {stage: stable}",
+    )
+    .expect("disabled default");
+    let (stack, _, session) =
+        signed_in(Workspace::configured(&settings.gui.workspaces, &[TRIAL])).await;
+    let page = get(&stack, &session, "/").await;
+    assert_eq!(
+        attribute(&page, "data-workspace").as_deref(),
+        Some("classic")
+    );
+    assert!(!page.contains(r#"data-switch="trial""#));
+    let link = get(&stack, &session, "/?workspace=trial").await;
+    contains_all(
+        &link,
+        &[r#"data-workspace="classic""#, "workspace is unavailable"],
+    );
+    assert_eq!(
+        save(&stack, &session, "trial").await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(workspace_writes(&stack).await, 0);
 }

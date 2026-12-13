@@ -2647,9 +2647,6 @@ impl Streaming {
     /// The next event, or None to end the stream.
     async fn next(mut self) -> Option<(Result<Event, Infallible>, Self)> {
         loop {
-            if self.withdrawn {
-                return None;
-            }
             if self.shutdown.is_cancelled() {
                 tracing::debug!(
                     actor = %self.actor,
@@ -2660,6 +2657,9 @@ impl Streaming {
             }
             if let Some(event) = self.pending.pop_front() {
                 return Some((Ok(event), self));
+            }
+            if self.withdrawn {
+                return None;
             }
             let next = if self.dirty {
                 Next::Draw
@@ -2675,12 +2675,12 @@ impl Streaming {
             }
             if !self.dirty
                 && let Some(id) = self.experiment
-                && !self
+                && self
                     .gui
                     .service
-                    .workspace_choices(&self.actor)
+                    .workspace_stage(&self.actor, id)
                     .await
-                    .contains_key(id)
+                    .is_none()
             {
                 let root = self.watch.root();
                 tracing::info!(actor = %self.actor, %root, workspace = id, "ending an alert stream after workspace access changed");
@@ -2929,7 +2929,7 @@ pub(crate) async fn live(
     }
     let state = Streaming {
         experiment: choice.experiment(),
-        withdrawn: false,
+        withdrawn: choice.fallback,
         investigation,
         credentials: Credentials::from(&parts.headers, gui.transport),
         gui,

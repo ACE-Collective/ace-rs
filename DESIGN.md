@@ -227,10 +227,11 @@ IDs from the tab's history, limited to the rows still visible. The header warns 
 drafts or unsupported selections. A switch leaves any disposition review without confirming it.
 
 Polls and streams use the page's active ID so a save in another tab cannot change its renderer.
-The service checks group membership on each request for an experimental layout. Alert streams
-check again when they refresh the session. When access ends, the stream sends a link to the
-same alert in the stable layout and stops sending trial updates. Layout access grants no
-permissions on alert data.
+The service checks membership for an experimental layout on each request. Alert streams
+check again on redraws and session refreshes. When access ends, a queue poll leaves the
+rows in place and offers a link to reload the queue. A stream sends a link to the same
+alert and closes. Both links load a full page in the stable layout. Layout access grants
+no permissions on alert data.
 
 ##### Running a trial
 

@@ -149,7 +149,6 @@ fn preview_return(target: &str, id: &str) -> Option<axum::http::HeaderValue> {
 
 pub(crate) struct Selection {
     pub workspace: &'static Workspace,
-    choices: Arc<[&'static Workspace]>,
     pub fallback: bool,
     stage: WorkspaceStage,
 }
@@ -158,16 +157,67 @@ impl Selection {
     pub fn experiment(&self) -> Option<&'static str> {
         (self.stage == WorkspaceStage::Experimental).then_some(self.workspace.id)
     }
+}
 
-    pub fn apply(self, layout: &mut crate::templates::Layout) {
-        layout.workspace = self.workspace;
-        layout.choices = self.choices;
-        layout.workspace_fallback = self.fallback;
-        layout.workspace_deprecated = self.stage == WorkspaceStage::Deprecated;
+impl Workspaces {
+    /// A posted form can select a different workspace from the saved one.
+    /// Use the menu already checked for this request.
+    pub(crate) fn apply_menu(
+        &self,
+        actor: &Actor,
+        requested: Option<&str>,
+        layout: &mut crate::templates::Layout,
+    ) {
+        let selected = requested.and_then(|id| layout.choices.iter().copied().find(|w| w.id == id));
+        let choice = self.resolve(actor, requested, selected);
+        layout.workspace = choice.workspace;
+        layout.workspace_fallback = choice.fallback;
+        layout.workspace_deprecated = choice.stage == WorkspaceStage::Deprecated;
+    }
+
+    fn resolve(
+        &self,
+        actor: &Actor,
+        requested: Option<&str>,
+        selected: Option<&'static Workspace>,
+    ) -> Selection {
+        let workspace = selected.unwrap_or(self.default);
+        let fallback = requested.is_some_and(|id| id != workspace.id);
+        if fallback {
+            tracing::info!(%actor, workspace = workspace.id, "using the stable GUI workspace because the requested layout is unavailable");
+        }
+        let stage = self
+            .trials
+            .iter()
+            .find(|(id, _)| *id == workspace.id)
+            .map_or(WorkspaceStage::Stable, |(_, trial)| trial.stage);
+        Selection {
+            workspace,
+            fallback,
+            stage,
+        }
     }
 }
 
 impl crate::Gui {
+    async fn saved_workspace(&self, actor: &Actor) -> Option<String> {
+        match self
+            .service
+            .preference(actor, PreferenceKey::Workspace)
+            .await
+        {
+            Ok(pref) => match pref.value {
+                PreferenceValue::Workspace(pref) => pref.id,
+                _ => None,
+            },
+            Err(error) => {
+                tracing::warn!(%actor, error = &error as &dyn std::error::Error,
+                    "could not read the workspace preference, using the configured default");
+                None
+            }
+        }
+    }
+
     /// With only Classic, a fragment without a workspace ID can render without
     /// waiting on preferences. Full pages still need to flag stale saved IDs.
     pub(crate) async fn workspace_update(
@@ -175,59 +225,47 @@ impl crate::Gui {
         actor: &Actor,
         query: &[(String, String)],
     ) -> Selection {
-        let requested = crate::list::one(query, "workspace")
-            .or_else(|| (self.workspaces.enabled.len() == 1).then_some(CLASSIC.id));
-        self.workspace_for(actor, requested).await
+        let saved;
+        let requested = match crate::list::one(query, "workspace") {
+            Some(id) => Some(id),
+            None if self.workspaces.enabled.len() == 1 => Some(CLASSIC.id),
+            None => {
+                saved = self.saved_workspace(actor).await;
+                saved.as_deref()
+            }
+        };
+        let selected = match requested {
+            Some(id) if self.service.workspace_stage(actor, id).await.is_some() => {
+                self.workspaces.find(id)
+            }
+            _ => None,
+        };
+        self.workspaces.resolve(actor, requested, selected)
     }
 
-    /// An explicit ID pins the tab through preference changes elsewhere. A stale
-    /// ID always selects a stable layout, even if the saved preference is a trial.
-    pub(crate) async fn workspace_for(&self, actor: &Actor, requested: Option<&str>) -> Selection {
+    /// An explicit ID pins the tab through preference changes elsewhere.
+    pub(crate) async fn workspace_for(
+        &self,
+        actor: &Actor,
+        requested: Option<&str>,
+        layout: &mut crate::templates::Layout,
+    ) {
         let allowed = self.service.workspace_choices(actor).await;
-        let saved;
-        let requested = if let Some(id) = requested {
-            Some(id)
-        } else {
-            saved = match self
-                .service
-                .preference(actor, PreferenceKey::Workspace)
-                .await
-            {
-                Ok(pref) => match pref.value {
-                    PreferenceValue::Workspace(pref) => pref.id,
-                    _ => None,
-                },
-                Err(error) => {
-                    tracing::warn!(%actor, error = &error as &dyn std::error::Error,
-                        "could not read the workspace preference, using the configured default");
-                    None
-                }
-            };
-            saved.as_deref()
-        };
-        let entries = &self.workspaces;
-        let choices: Arc<[_]> = entries
+        layout.choices = self
+            .workspaces
             .enabled
             .iter()
             .copied()
             .filter(|w| allowed.contains_key(w.id))
             .collect();
-        let workspace = requested
-            .and_then(|id| choices.iter().copied().find(|entry| entry.id == id))
-            .unwrap_or(entries.default);
-        let fallback = requested.is_some_and(|id| id != workspace.id);
-        if fallback {
-            tracing::info!(%actor, workspace = workspace.id, "using the stable GUI workspace because the requested layout is unavailable");
-        }
-        Selection {
-            workspace,
-            choices,
-            fallback,
-            stage: allowed
-                .get(workspace.id)
-                .copied()
-                .unwrap_or(WorkspaceStage::Stable),
-        }
+        let saved;
+        let requested = if requested.is_none() {
+            saved = self.saved_workspace(actor).await;
+            saved.as_deref()
+        } else {
+            requested
+        };
+        self.workspaces.apply_menu(actor, requested, layout);
     }
 }
 

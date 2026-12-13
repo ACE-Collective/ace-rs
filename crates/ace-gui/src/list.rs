@@ -1544,6 +1544,11 @@ pub(crate) async fn refresh(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    let choice = gui.workspace_update(actor, &pairs).await;
+    if choice.fallback {
+        // The stable list may depend on controls the open page lacks.
+        return axum::response::Html(r#"<div id="workspace-notice" role="status"><p class="notice">That workspace is unavailable. <a href="">Reload this page to switch layouts.</a></p></div>"#).into_response();
+    }
     let columns = list_columns(&gui, actor).await;
     let mut list = alert_list(&page, &query, &columns, tz, gui.service.dispositions());
     list.refused = refused;
@@ -1551,15 +1556,8 @@ pub(crate) async fn refresh(
     if query.commonalities {
         crate::commonalities::compare(&gui, actor, &page, &query, &mut list).await;
     }
-    let choice = gui.workspace_update(actor, &pairs).await;
     let (_, queue) = choice.workspace.queue();
-    let fragment = (queue.refresh)(&AlertListFragment { list });
-    crate::session::rendered(fragment.map(|mut html| {
-        if choice.fallback {
-            html.insert_str(0, r#"<div id="workspace-notice" role="status"><p class="notice">That workspace is unavailable. <a href="">Reload this page to switch layouts.</a></p></div>"#);
-        }
-        html
-    }))
+    crate::session::rendered((queue.refresh)(&AlertListFragment { list }))
 }
 
 fn next_of(form: &[(String, String)]) -> String {
@@ -1580,9 +1578,8 @@ pub(crate) async fn bulk_disposition(
     let form = pairs(&body);
     let next = next_of(&form);
     if let Some(id) = one(&form, "workspace") {
-        gui.workspace_for(&viewer.actor, Some(id))
-            .await
-            .apply(&mut viewer.layout);
+        gui.workspaces
+            .apply_menu(&viewer.actor, Some(id), &mut viewer.layout);
     }
     let Ok([disposition]) = <[String; 1]>::try_from(all(&form, "disposition")) else {
         return Failure::new(StatusCode::BAD_REQUEST, "Choose a disposition.", &parts)
@@ -1701,7 +1698,12 @@ pub(crate) async fn bulk_disposition(
         }
     }
     // One bounded wait for the entire selection, after every audit transaction.
-    if !metrics.is_empty() {
+    if !metrics.is_empty() && viewer.layout.workspace_fallback {
+        tracing::error!(
+            dropped = metrics.len(),
+            "workspace unavailable, dropping decision metrics"
+        );
+    } else if !metrics.is_empty() {
         use crate::workspace_metrics::Screen;
         let screen = if next.starts_with("/alerts/") {
             Screen::Investigation

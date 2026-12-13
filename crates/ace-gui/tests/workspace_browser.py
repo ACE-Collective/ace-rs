@@ -289,3 +289,16 @@ switch("trial", False)
 assert read('document.querySelector("#new-key") !== null')
 switch("trial", True)
 assert read("location.pathname") == "/preferences"
+
+# A withdrawn trial has no bulk form. Its poll must leave its own list in
+# place until the analyst follows the notice back to the filtered queue.
+page.open("/?f=description:Invoice&workspace=trial")
+read('''history.replaceState(null, "", "/?f=description:Invoice&workspace=gone");
+    document.querySelector("[data-refresh]").dataset.refresh = "/alerts/list?f=description:Invoice&workspace=gone"''')
+wait("withdrawn trial", 'document.querySelector("#workspace-notice a") !== null')
+assert read('document.querySelector("ul.trial") !== null && !document.querySelector("input[form=bulk]")')
+read('document.querySelector("#workspace-notice a").click()')
+switched("classic")
+assert read('new URL(location.href).searchParams.get("f")') == "description:Invoice"
+assert read('document.querySelector("#workspace-notice").textContent.includes("Showing Classic")')
+assert read('document.querySelector("#alert-list input[name=alert]").form.id') == "bulk"
