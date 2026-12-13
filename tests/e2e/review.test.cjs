@@ -159,7 +159,7 @@ function tab(overrides = {}) {
             ...overrides,
         });
         return {
-            document, preview, form, cursor,
+            document, preview, form, dialog, cursor,
             submit(target = form) {
                 window.dispatchEvent(Object.defineProperty(new Event("submit"), "target", {value: target}));
             },
@@ -172,18 +172,26 @@ function tab(overrides = {}) {
 test("a bulk decision pauses the preview and resumes only a valid alert", () => {
     for (const changed of [false, true]) {
         const {load, events, advance} = tab();
-        const {preview, cursor, form, submit, leave} = load("/", true, true);
+        const {preview, cursor, form, dialog, submit, leave} = load("/", true, true);
         preview.dataset = {alert: "reading"};
         preview.dispatchEvent(new CustomEvent("ace-preview", {detail: "request"}));
         advance(30);
         preview.dispatchEvent(new CustomEvent("ace-preview", {detail: "ready"}));
-        advance(100);
+        advance(40);
         form.querySelectorAll = () => [{value: "a"}, {value: changed ? "reading" : "b"}];
+        form.dispatchEvent(new Event("ace-review"));
+        advance(500);
+        dialog.dispatchEvent(new Event("cancel"));
+        advance(60);
         form.dispatchEvent(new Event("ace-review"));
         advance(600);
         submit();
+        dialog.inert = true;
+        dialog.dispatchEvent(new Event("cancel"));
+        advance(13000);
         cursor.elements.alert.disabled = changed;
         form.dispatchEvent(new CustomEvent("ace-submitted", {detail: false}));
+        dialog.inert = false;
         advance(200);
         leave();
         const reading = events.filter(e => e.id === events[0].id);

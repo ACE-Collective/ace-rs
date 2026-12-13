@@ -275,6 +275,8 @@
     }
     // close fires asynchronously, sometimes after the next review has opened.
     function cancel() {
+        // Workbench blocks Escape during a save. Only ace-submitted can resume the preview.
+        if (inline && dialog.inert) return;
         review.record("cancellation");
         // A new bulk selection can name a different set of alerts.
         if (paused || review.current?.alert === null) review.abandon();
