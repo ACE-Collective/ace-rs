@@ -150,6 +150,7 @@ use crate::places::{Place, Places};
 use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::templates::Layout;
 use crate::verdicts::VerdictsView;
+use crate::workspace::{Investigation, Render};
 
 /// The shortest time between two draws a stream sends, so a burst of landings is drawn once.
 const MIN_REDRAW: Duration = Duration::from_millis(250);
@@ -1133,7 +1134,11 @@ pub struct AlertTreeFragment {
 impl AlertTreeFragment {
     /// The fragment's HTML and its version, a hash of it.
     pub fn render_versioned(&self) -> Result<(String, String), askama::Error> {
-        let html = self.render()?;
+        self.versioned(Investigation::CLASSIC.tree)
+    }
+
+    fn versioned(&self, render: Render<Self>) -> askama::Result<(String, String)> {
+        let html = render(self)?;
         let version = hex::encode(&Sha256::digest(html.as_bytes())[..8]);
         Ok((html, version))
     }
@@ -1548,7 +1553,12 @@ impl AlertPage {
             mode,
             options.can_invalidate_cache,
         );
-        let (_, version) = AlertTreeFragment { tree: view.clone() }.render_versioned()?;
+        // The live stream compares this hash to the tree its renderer sends.
+        let renderer = layout
+            .renderer
+            .and_then(|entry| entry.investigation)
+            .unwrap_or(Investigation::CLASSIC);
+        let (_, version) = AlertTreeFragment { tree: view.clone() }.versioned(renderer.tree)?;
         let time =
             |time: chrono::DateTime<chrono::Utc>| time.format("%Y-%m-%d %H:%M:%S UTC").to_string();
         let disposition = summary
@@ -2035,15 +2045,11 @@ pub(crate) async fn page(
             }
         }
     };
-    match AlertPage::with(
-        viewer.layout,
-        &tree,
-        &comments,
-        &gui.actions,
-        &sections,
-        options,
-    ) {
-        Ok(page) => render(
+    let (renderer, investigation) = gui.workspace.investigation();
+    let mut layout = viewer.layout;
+    layout.renderer = Some(renderer);
+    match AlertPage::with(layout, &tree, &comments, &gui.actions, &sections, options) {
+        Ok(page) => crate::session::rendered((investigation.page)(
             &page
                 .with_verdicts(verdicts)
                 .with_svs(svs)
@@ -2058,7 +2064,7 @@ pub(crate) async fn page(
                 .with_work(work)
                 .with_add_observable(add_observable)
                 .with_cache_notice(cache_notice),
-        ),
+        )),
         Err(error) => {
             tracing::error!(
                 %actor,
@@ -2429,6 +2435,7 @@ impl Credentials {
 /// A stream's state between events.
 struct Streaming {
     gui: Gui,
+    investigation: Investigation,
     actor: Actor,
     credentials: Credentials,
     watch: AlertWatch,
@@ -2480,7 +2487,7 @@ impl Streaming {
         if self.work == version && !(beat && fragment.work.active) {
             return None;
         }
-        let html = match fragment.render() {
+        let html = match (self.investigation.work)(&fragment) {
             Ok(html) => html,
             Err(error) => {
                 tracing::error!(
@@ -2616,7 +2623,7 @@ impl Streaming {
                             can_invalidate_cache,
                         ),
                     };
-                    let (html, version) = match fragment.render_versioned() {
+                    let (html, version) = match fragment.versioned(self.investigation.tree) {
                         Ok(drawn) => drawn,
                         Err(error) => {
                             tracing::error!(
@@ -2635,7 +2642,7 @@ impl Streaming {
                     }
                     // the alert has an owner the page doesn't know of: ace3's "Alert Ownership Changed!"
                     if let Some(notice) = OwnerNoticeFragment::of(&tree.alert.summary, self.owner) {
-                        match notice.render() {
+                        match (self.investigation.owner)(&notice) {
                             Ok(html) => {
                                 self.owner = tree.alert.summary.owner.as_ref().map(|o| o.id.0);
                                 // no id: a reconnect still says which tree the page has
@@ -2751,7 +2758,9 @@ pub(crate) async fn live(
     heartbeat.reset();
     let keepalive = gui.live.keepalive;
     let shutdown = gui.shutdown.clone();
+    let (_, investigation) = gui.workspace.investigation();
     let state = Streaming {
+        investigation,
         credentials: Credentials::from(&parts.headers, gui.transport),
         gui,
         actor: viewer.actor,

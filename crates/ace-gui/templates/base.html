@@ -8,12 +8,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}ACE{% endblock %}</title>
 <link rel="stylesheet" href="{{ layout.stylesheet }}">
+{%- if let Some(renderer) = layout.renderer %}
+{%- if let Some(style) = renderer.stylesheet %}
+<link rel="stylesheet" href="{{ style.url() }}">
+{%- endif %}
+{%- endif %}
 <script type="module" nonce="{{ layout.nonce }}" src="{{ layout.datastar }}"></script>
 {%- for script in layout.scripts %}
 <script nonce="{{ layout.nonce }}" src="{{ script }}" defer></script>
 {%- endfor %}
 </head>
-<body>
+<body{% if let Some(renderer) = layout.renderer %} data-renderer="{{ renderer.id }}" data-version="{{ renderer.version }}"{% endif %}>
 <a class="skip" href="#content">Skip to the page</a>
 <header class="bar">
   <a class="brand" href="/">ACE</a>

@@ -96,6 +96,8 @@ pub struct Layout {
     /// areas (PLAN.md 7.9).
     pub remediations: bool,
     pub file_collections: bool,
+    /// The renderer that supplied this page. Shared screens have no workspace styles.
+    pub renderer: Option<&'static crate::workspace::Workspace>,
     pub stylesheet: String,
     pub datastar: String,
     /// The page's own scripts, after Datastar, each loaded with the nonce and deferred. Only the graph's
@@ -119,6 +121,7 @@ impl Layout {
             events: false,
             remediations: false,
             file_collections: false,
+            renderer: None,
             stylesheet: STYLESHEET.url(),
             datastar: DATASTAR.url(),
             scripts: Vec::new(),

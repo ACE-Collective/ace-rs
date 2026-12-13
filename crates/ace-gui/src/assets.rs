@@ -8,7 +8,7 @@
 
 use std::sync::LazyLock;
 
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
@@ -30,6 +30,11 @@ impl Asset {
             bytes,
             content_type,
         }
+    }
+
+    /// A workspace's embedded stylesheet.
+    pub fn stylesheet(stem: &str, bytes: &'static [u8]) -> Self {
+        Asset::new(stem, "css", bytes, "text/css; charset=utf-8")
     }
 
     /// The path a page links to.
@@ -81,14 +86,8 @@ pub(crate) static SELECT_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
 });
 
 /// The stylesheet, with ace3's five themes.
-pub(crate) static STYLESHEET: LazyLock<Asset> = LazyLock::new(|| {
-    Asset::new(
-        "ace",
-        "css",
-        include_bytes!("../static/ace.css"),
-        "text/css; charset=utf-8",
-    )
-});
+pub(crate) static STYLESHEET: LazyLock<Asset> =
+    LazyLock::new(|| Asset::stylesheet("ace", include_bytes!("../static/ace.css")));
 
 /// The asset whose hashed name this is.
 pub fn asset_named(name: &str) -> Option<&'static Asset> {
@@ -104,8 +103,13 @@ pub fn asset_named(name: &str) -> Option<&'static Asset> {
 }
 
 /// `GET /static/{name}`.
-pub(crate) async fn serve(Path(name): Path<String>) -> Response {
-    let Some(asset) = asset_named(&name) else {
+pub(crate) async fn serve(State(gui): State<crate::Gui>, Path(name): Path<String>) -> Response {
+    let Some(asset) = asset_named(&name).or_else(|| {
+        gui.workspace
+            .stylesheet
+            .map(|css| &**css)
+            .filter(|css| css.name == name)
+    }) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut response = asset.bytes.into_response();

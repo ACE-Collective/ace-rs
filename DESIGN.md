@@ -206,6 +206,33 @@ The GUI keeps ACE's current model, server-rendered HTML with Datastar:
 
 A page that needs real client-side interaction, such as an observable relationship graph, loads one vendored component and feeds it JSON from the API.
 
+#### GUI workspaces
+
+A workspace can replace the alert queue, preview or investigation independently. Each entry in
+`ace_gui::workspace` has a stable lowercase ID, display name and presentation version. Classic
+provides the default renderers. After authentication, the same handlers read through the service
+and pass the result to the chosen renderer. A screen and its Datastar updates use one entry.
+When an override is absent, the page records Classic as its renderer and omits the other
+workspace's stylesheet. All workspaces share the navigation, actions and remaining pages.
+
+An existing overlay needs no change. These are the defaults, and Classic remains available even
+if the list omits it.
+
+```yaml
+gui:
+  workspaces:
+    default: classic
+    enabled: [classic]
+```
+
+1. Deploy readers of `gui.workspaces` to **every** process that loads the shared overlay before
+   adding the section. Older builds reject unknown keys at startup.
+2. Once every web server has the same registered renderers, add the desired ID to `enabled`
+   and set `default` to that ID. Restart the web servers. Each warns once per unknown ID or
+   disabled default at startup. An unavailable default selects Classic. Only Classic ships today.
+3. Before rolling back, remove `gui.workspaces` from the shared overlay and verify the queue
+   and its refresh use Classic. Then deploy the older binaries.
+
 ### Site integrations
 
 ace3 loads integrations at run time as Python packages cloned into [`ace3/integrations/`](../ace3/integrations/), and each one runs registration hooks when it is imported ([#1031](https://github.com/ACE-Collective/ace3/issues/1031)). A site's integration is one of them. It is its own repository, ignored by ace3's git, and holds the site's email collector and its vendor integrations.

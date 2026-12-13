@@ -356,10 +356,17 @@ pub(crate) async fn holds(gui: &Gui, actor: &Actor, permission: &PermissionName)
 
 /// A page, as HTML, or a 500 if it can't be drawn.
 pub(crate) fn render(page: &impl Template) -> Response {
-    match page.render() {
+    rendered(page.render())
+}
+
+pub(crate) fn rendered(result: askama::Result<String>) -> Response {
+    match result {
         Ok(html) => Html(html).into_response(),
         Err(error) => {
-            tracing::error!("a page couldn't be drawn: {error}");
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "a page couldn't be drawn"
+            );
             (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
         }
     }

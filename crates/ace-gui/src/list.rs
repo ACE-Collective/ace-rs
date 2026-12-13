@@ -1486,7 +1486,10 @@ pub(crate) async fn page(
     if query.commonalities {
         crate::commonalities::compare(&gui, actor, &page, &query, &mut view.list).await;
     }
-    render(&ListPage::new(viewer.layout, view))
+    let (renderer, queue) = gui.workspace.queue();
+    let mut page = ListPage::new(viewer.layout, view);
+    page.layout.renderer = Some(renderer);
+    crate::session::rendered((queue.page)(&page))
 }
 
 /// `GET /alerts/list`: the list's fragment, for the page's refresh.
@@ -1536,7 +1539,8 @@ pub(crate) async fn refresh(
     if query.commonalities {
         crate::commonalities::compare(&gui, actor, &page, &query, &mut list).await;
     }
-    render(&AlertListFragment { list })
+    let (_, queue) = gui.workspace.queue();
+    crate::session::rendered((queue.refresh)(&AlertListFragment { list }))
 }
 
 fn next_of(form: &[(String, String)]) -> String {

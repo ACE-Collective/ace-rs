@@ -1,0 +1,9 @@
+<ul id="alert-list" class="trial">
+  {%- for row in list.rows %}
+  {%- for cell in row.cells %}
+  {%- if cell.id == "description" %}
+  <li><a href="/alerts/{{ row.id }}">{{ cell.text }}</a></li>
+  {%- endif %}
+  {%- endfor %}
+  {%- endfor %}
+</ul>
