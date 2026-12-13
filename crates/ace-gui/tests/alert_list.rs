@@ -197,11 +197,15 @@ fn the_list_view_draws_a_page_of_alerts() {
         "the page includes the same fragment"
     );
 
-    // range selection (ace3 5fb36276): the page loads its one script after Datastar, from this origin
+    // range selection (ace3 5fb36276): the page loads its scripts after Datastar, from this origin
     // with the nonce and deferred, and nothing inline. The script finds a row's box by what the bulk
     // form posts, and sends the page one event, whose handler is fixed text over the ids it names.
     let scripts = script_tags(&html);
-    assert_eq!(scripts.len(), 2, "Datastar and the list's: {scripts:?}");
+    assert_eq!(
+        scripts.len(),
+        3,
+        "Datastar, selection and disposition review: {scripts:?}"
+    );
     let select = asset_named(
         scripts[1]
             .split("src=\"/static/")
@@ -370,7 +374,7 @@ async fn the_list_filters_and_pages_through_fixture_alerts() {
     assert!(!policy.contains("unsafe"), "{policy}");
     assert!(inline_free(&page), "{page}");
     let scripts = script_tags(&page);
-    assert_eq!(scripts.len(), 2, "{scripts:?}");
+    assert_eq!(scripts.len(), 3, "{scripts:?}");
     let url = scripts[1]
         .split("src=\"")
         .nth(1)
@@ -448,15 +452,7 @@ async fn a_bulk_disposition_is_each_alert_s_own_write() {
     let session = session_of(&stack, "alice").await;
     let one = list_alert(&stack, "one", "2026-01-01T10:00:00Z", None).await;
     let two = list_alert(&stack, "two", "2026-01-02T10:00:00Z", None).await;
-    let post = |form: Vec<(&'static str, String)>| {
-        let request = stack
-            .http
-            .post(format!("{}/alerts/disposition", stack.url))
-            .header("origin", &stack.url)
-            .header("cookie", cookie(&session))
-            .form(&form);
-        async move { request.send().await.expect("answered") }
-    };
+    let post = |form| stack.confirm_disposition(&session, form);
     let form = |ids: &[String]| {
         let mut form = vec![
             ("disposition", "FALSE_POSITIVE".to_owned()),
@@ -499,7 +495,7 @@ async fn a_bulk_disposition_is_each_alert_s_own_write() {
     assert_eq!(done.status(), StatusCode::OK);
     let page = done.text().await.expect("a page");
     assert!(page.contains("2 alerts dispositioned, 2 not"), "{page}");
-    assert!(page.contains(&format!("{missing}: it couldn")), "{page}");
+    assert!(page.contains(&format!("{missing}: no alert")), "{page}");
     assert!(
         page.contains(r#"<a href="/?f=disposition:OPEN">Back to the list</a>"#),
         "{page}"
@@ -593,7 +589,11 @@ async fn a_bulk_disposition_is_each_alert_s_own_write() {
         "{page}"
     );
     assert!(
-        !page.contains(&format!(r#"name="alert" value="{two}""#)),
+        !page
+            .split_once(r#"class="save-to-event""#)
+            .expect("event form")
+            .1
+            .contains(&format!(r#"name="alert" value="{two}""#)),
         "{page}"
     );
     let page = post(with("FALSE_POSITIVE", &[one]))
@@ -1685,7 +1685,9 @@ async fn ownership_is_taken_and_assigned_through_the_server() {
         form.extend(take_owned.map(|pairs| ("take_owned", pairs)));
         form
     };
-    let done = post("/alerts/disposition", dispose(&[three, five], None)).await;
+    let done = stack
+        .confirm_disposition(&session, dispose(&[three, five], None))
+        .await;
     assert_eq!(done.status(), StatusCode::OK);
     let page = done.text().await.expect("a page");
     assert!(
@@ -1710,11 +1712,12 @@ async fn ownership_is_taken_and_assigned_through_the_server() {
         "a disposition takes it"
     );
     // the take_owned field is the analyst agreeing to take the alert from its owner
-    let done = post(
-        "/alerts/disposition",
-        dispose(&[three], Some(format!("{three}:{jane_id}"))),
-    )
-    .await;
+    let done = stack
+        .confirm_disposition(
+            &session,
+            dispose(&[three], Some(format!("{three}:{jane_id}"))),
+        )
+        .await;
     assert_eq!(done.status(), StatusCode::OK);
     let page = done.text().await.expect("a page");
     assert!(
@@ -4001,7 +4004,7 @@ async fn the_list_shows_which_alerts_potentially_relate() {
 
     let shown = get("/?common=1").await;
     assert!(inline_free(&shown), "{shown}");
-    assert_eq!(script_tags(&shown).len(), 2, "no script of its own");
+    assert_eq!(script_tags(&shown).len(), 3, "no script of its own");
     contains_all(
         &shown,
         &[
@@ -4290,19 +4293,16 @@ line 2</p>"#,
 
     // the page's Set Disposition takes a comment, which goes on the alert
     let set = stack
-        .post(
-            "/alerts/disposition",
-            &[
-                ("alert", root.to_string().as_str()),
-                ("disposition", "FALSE_POSITIVE"),
-                ("comment", "the vendor's mailer"),
-                ("next", &format!("/alerts/{root}")),
+        .confirm_disposition(
+            &alices,
+            vec![
+                ("alert", root.to_string()),
+                ("disposition", "FALSE_POSITIVE".to_owned()),
+                ("comment", "the vendor's mailer".to_owned()),
+                ("next", format!("/alerts/{root}")),
             ],
         )
-        .header("cookie", cookie(&alices))
-        .send()
-        .await
-        .expect("answered");
+        .await;
     assert_eq!(set.status(), StatusCode::OK);
     let comments = alert_comments_of(&stack, root).await;
     assert_eq!(
@@ -4456,20 +4456,17 @@ async fn the_lists_bulk_add_comment_comments_on_the_ticked_alerts() {
 
     // Set Disposition sends the box too: each alert it dispositions gets the comment
     let set = stack
-        .http
-        .post(format!("{}/alerts/disposition", stack.url))
-        .header("origin", &stack.url)
-        .header("cookie", cookie(&alices))
-        .form(&[
-            ("disposition", "FALSE_POSITIVE"),
-            ("comment", "closed together"),
-            ("alert", &two.to_string()),
-            ("alert", &three.to_string()),
-            ("next", "/"),
-        ])
-        .send()
-        .await
-        .expect("answered");
+        .confirm_disposition(
+            &alices,
+            vec![
+                ("disposition", "FALSE_POSITIVE".to_owned()),
+                ("comment", "closed together".to_owned()),
+                ("alert", two.to_string()),
+                ("alert", three.to_string()),
+                ("next", "/".to_owned()),
+            ],
+        )
+        .await;
     assert_eq!(set.status(), StatusCode::OK);
     for root in [two, three] {
         let comments = alert_comments_of(&stack, root).await;
@@ -4710,4 +4707,132 @@ async fn the_commonalities_panel_is_kept_across_visits() {
     let page = get(&alices, &next).await;
     assert!(page.contains("commonality-panel"), "{page}");
     assert!(stored().await.is_default());
+}
+
+#[tokio::test]
+async fn disposition_review_shows_the_targets_without_writing() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let session = session_of(&stack, "alice").await;
+    let id = list_alert(&stack, HOSTILE, "2026-01-01T10:00:00Z", None).await;
+    let audit = stack.audit_count().await;
+    let answer = stack
+        .post(
+            "/alerts/disposition",
+            &[
+                ("alert", &id.to_string()),
+                ("disposition", "FALSE_POSITIVE"),
+                ("comment", "a draft"),
+            ],
+        )
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("answered");
+    assert_eq!(answer.status(), StatusCode::OK);
+    let review = answer.text().await.expect("review");
+    assert_eq!(stack.audit_count().await, audit, "review must not write");
+    assert!(alert_comments_of(&stack, id).await.is_empty());
+    assert!(
+        review.contains(&id.to_string()) && review.contains(HOSTILE_ESCAPED),
+        "{review}"
+    );
+    assert!(
+        review.contains(">a draft</textarea>")
+            && review.contains("Confirm FALSE_POSITIVE for 1 alert"),
+        "{review}"
+    );
+}
+
+#[tokio::test]
+async fn confirming_the_same_review_twice_writes_one_comment() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let session = session_of(&stack, "alice").await;
+    let id = list_alert(&stack, "known maintenance", "2026-01-01T10:00:00Z", None).await;
+    let mut form = vec![
+        ("alert", id.to_string()),
+        ("disposition", "FALSE_POSITIVE".to_owned()),
+        ("comment", "scheduled".to_owned()),
+    ];
+    let review = stack
+        .disposition_post(&session, &form)
+        .await
+        .text()
+        .await
+        .expect("review");
+    add_confirmation(&mut form, &review);
+    let audit = stack.audit_count().await;
+    let (a, b) = tokio::join!(
+        stack.disposition_post(&session, &form),
+        stack.disposition_post(&session, &form)
+    );
+    assert_eq!(
+        stack.audit_count().await,
+        audit + 1,
+        "only one submit can win"
+    );
+    let mut statuses = [a.status(), b.status()];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    let summary = stack
+        .service
+        .alert(&alice, id)
+        .await
+        .expect("alert")
+        .summary;
+    assert_eq!(summary.disposition.as_deref(), Some("FALSE_POSITIVE"));
+    assert_eq!(summary.owner.expect("owner").username, "alice");
+    let comments = summary.comments.expect("comments");
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].comment, "scheduled");
+}
+
+#[tokio::test]
+async fn a_changed_selection_or_bad_comment_needs_another_review() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let session = session_of(&stack, "alice").await;
+    let id = list_alert(&stack, "original", "2026-01-01T10:00:00Z", None).await;
+    let other = list_alert(&stack, "other", "2026-01-01T10:00:00Z", None).await;
+    let mut form = vec![
+        ("alert", id.to_string()),
+        ("disposition", "FALSE_POSITIVE".to_owned()),
+    ];
+    let review = stack
+        .disposition_post(&session, &form)
+        .await
+        .text()
+        .await
+        .expect("review");
+    add_confirmation(&mut form, &review);
+    let audit = stack.audit_count().await;
+    let mut changed = form.clone();
+    changed[0].1 = other.to_string();
+    assert_eq!(
+        stack.disposition_post(&session, &changed).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let mut changed = form.clone();
+    changed[1].1 = "IGNORE".to_owned();
+    assert_eq!(
+        stack.disposition_post(&session, &changed).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let draft = "x".repeat(ace_service::MAX_COMMENT_CHARS + 1);
+    form.push(("comment", draft.clone()));
+    let bad = stack.disposition_post(&session, &form).await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    let html = bad.text().await.expect("a page");
+    assert!(
+        html.contains(&draft) && html.contains("a comment is at most"),
+        "a failed review keeps the draft"
+    );
+    assert_eq!(stack.audit_count().await, audit);
 }

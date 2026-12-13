@@ -2404,11 +2404,7 @@ async fn set_disposition_requests_tuning_of_the_checked_signatures() {
     let stack = stack().await;
     let (_, session) = analyst(&stack, "tuning-dispositioner", &[]).await;
     let (owner, _) = analyst(&stack, "tuning-owner", &[]).await;
-    let dispose = |form: Vec<(&'static str, String)>| {
-        let session = session.clone();
-        let stack = &stack;
-        async move { post(stack, &session, "/alerts/disposition", &form).await }
-    };
+    let dispose = |form| stack.confirm_disposition(&session, form);
     let on_page = |alert: uuid::Uuid, disposition: &str| {
         vec![
             ("alert", alert.to_string()),
@@ -2530,17 +2526,16 @@ async fn a_failed_tuning_request_leaves_the_disposition_set() {
         .expect("breaks it");
     captured.clear();
 
-    let answer = post(
-        &stack,
-        &session,
-        "/alerts/disposition",
-        &[
-            ("alert", alert.to_string()),
-            ("disposition", "FALSE_POSITIVE".to_owned()),
-            ("request_signature_tuning", "1".to_owned()),
-        ],
-    )
-    .await;
+    let answer = stack
+        .confirm_disposition(
+            &session,
+            vec![
+                ("alert", alert.to_string()),
+                ("disposition", "FALSE_POSITIVE".to_owned()),
+                ("request_signature_tuning", "1".to_owned()),
+            ],
+        )
+        .await;
 
     assert_eq!(answer.status(), StatusCode::OK);
     let text = answer.text().await.expect("a page");

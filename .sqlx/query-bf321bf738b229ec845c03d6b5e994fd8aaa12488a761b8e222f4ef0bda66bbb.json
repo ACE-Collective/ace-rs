@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT disposition, dispositioned_by AS \"dispositioned_by: Value\",\n                      analysis_mode, event_time, created_at, owner_id,\n                      left(description, $2) AS \"title!\"\n               FROM analysis.roots WHERE id = $1 FOR UPDATE",
+  "query": "SELECT disposition, dispositioned_by AS \"dispositioned_by: Value\",\n                      dispositioned_at, alerted_at, analysis_mode, event_time, created_at, owner_id,\n                      left(description, $2) AS \"title!\"\n               FROM analysis.roots WHERE id = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,28 @@
       },
       {
         "ordinal": 2,
+        "name": "dispositioned_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "dispositioned_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "alerted_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "alerted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "analysis_mode",
         "type_info": "Text",
         "origin": {
@@ -37,7 +59,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 5,
         "name": "event_time",
         "type_info": "Timestamptz",
         "origin": {
@@ -48,7 +70,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 6,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -59,7 +81,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 7,
         "name": "owner_id",
         "type_info": "Uuid",
         "origin": {
@@ -70,7 +92,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 8,
         "name": "title!",
         "type_info": "Text",
         "origin": "Expression"
@@ -85,6 +107,8 @@
     "nullable": [
       true,
       true,
+      true,
+      true,
       false,
       true,
       false,
@@ -92,5 +116,5 @@
       null
     ]
   },
-  "hash": "b830780832eca19b4bdb8994186055ae43e0df8b22d976b9515918bc4880e6b6"
+  "hash": "bf321bf738b229ec845c03d6b5e994fd8aaa12488a761b8e222f4ef0bda66bbb"
 }

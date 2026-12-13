@@ -835,6 +835,24 @@ pub(crate) fn no_alert(id: Uuid) -> ServiceError {
 }
 
 impl Service {
+    /// The alerts in a disposition review. A root that has stopped being an alert drops out.
+    pub async fn disposition_targets(
+        &self,
+        actor: &crate::Actor,
+        ids: &[Uuid],
+    ) -> Result<std::collections::BTreeMap<Uuid, AlertSummary>, ServiceError> {
+        if ids.len() > MAX_ALERTS_PAGE as usize {
+            return Err(ServiceError::InvalidRequest(
+                "Too many alerts to review.".to_owned(),
+            ));
+        }
+        self.gate
+            .read(actor, "disposition_targets", &ALERT_READ, &|tx| {
+                Box::pin(async move { summaries_in(tx.conn(), ids).await })
+            })
+            .await
+    }
+
     /// A page of the alerts `query` matches, in its order, of up to `limit` (100 when None, at most
     /// `MAX_ALERTS_PAGE`), after the cursor `after`, a page's `next`. A cursor of another order, or one that
     /// names no alert, is `InvalidRequest`, and so is a filter the alert screen can't take

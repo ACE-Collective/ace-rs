@@ -128,6 +128,7 @@ pub mod cache;
 pub mod cli;
 pub mod commonalities;
 pub mod detection;
+mod disposition;
 pub mod events;
 mod headers;
 pub mod help;
@@ -320,7 +321,8 @@ impl Gui {
             .route(
                 "/alerts/disposition",
                 post(list::bulk_disposition).layer(DefaultBodyLimit::max(
-                    alert_comments::MAX_COMMENT_FORM_BYTES,
+                    // Each review also posts the previous decision and timestamp with its id.
+                    alert_comments::MAX_COMMENT_FORM_BYTES + list::MAX_BULK * 160,
                 )),
             )
             .route(

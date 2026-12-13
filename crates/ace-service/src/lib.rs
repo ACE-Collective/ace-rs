@@ -610,6 +610,41 @@ struct DispositionState {
 
 impl Recorded for DispositionState {}
 
+/// Identifies the decision an analyst saw. The timestamp distinguishes two identical decisions.
+pub fn disposition_version(
+    id: Uuid,
+    disposition: Option<&str>,
+    at: Option<DateTime<Utc>>,
+) -> String {
+    let stamp = at
+        .map(|time| time.timestamp_micros().to_string())
+        .unwrap_or_default();
+    format!("{id}:{stamp}:{}", disposition.unwrap_or_default())
+}
+
+/// A GUI decision must still match the version the analyst reviewed. API and automated callers
+/// continue to pass the alert id alone.
+#[derive(Clone, Copy)]
+pub struct DispositionTarget<'a> {
+    id: Uuid,
+    version: Option<&'a str>,
+}
+
+impl<'a> DispositionTarget<'a> {
+    pub fn reviewed(id: Uuid, version: &'a str) -> Self {
+        Self {
+            id,
+            version: Some(version),
+        }
+    }
+}
+
+impl From<Uuid> for DispositionTarget<'_> {
+    fn from(id: Uuid) -> Self {
+        Self { id, version: None }
+    }
+}
+
 /// What's needed to read a disposition's audit row after its alert is deleted. ace3 records these
 /// and the alert's type, tool, queue, company and owner, which ace-rs's roots don't have yet.
 #[derive(Serialize)]
@@ -840,14 +875,15 @@ impl Service {
     /// and named in the disposition's audit row. A comment that's only whitespace is none, as ace3's
     /// `if user_comment` has it; one from an actor that isn't a person is `Forbidden` and leaves the
     /// disposition unmade.
-    pub async fn disposition(
+    pub async fn disposition<'a>(
         &self,
         actor: &Actor,
-        root: Uuid,
+        target: impl Into<DispositionTarget<'a>>,
         disposition: &str,
         take_from: Option<UserId>,
         comment: Option<&str>,
     ) -> Result<Dispositioned, ServiceError> {
+        let target = target.into();
         let comment = comment
             .filter(|text| !observable_comments::normalize_comment(text).is_empty())
             .map(observable_comments::checked)
@@ -878,7 +914,7 @@ impl Service {
             .write(actor, "disposition", &ALERT_WRITE, &|tx| {
                 Box::pin(async move {
                     let (dispositioned, change) = self
-                        .disposition_in(tx, root, disposition, actor, comment, take_from)
+                        .disposition_in(tx, target, disposition, actor, comment, take_from)
                         .await?;
                     Ok(Audited::changed(dispositioned, change))
                 })
@@ -897,10 +933,10 @@ impl Service {
     /// checks and takes ownership (`disposition`'s docs), `take_from` being who they confirmed taking the
     /// alert from; a component's does neither, and its callers pick alerts nobody owns. Returns what the
     /// analysis did and the audit row's change, which the caller's write records.
-    pub(crate) async fn disposition_in(
+    pub(crate) async fn disposition_in<'a>(
         &self,
         tx: &mut ace_core::db::Tx<'_>,
-        root: Uuid,
+        target: impl Into<DispositionTarget<'a>>,
         disposition: &str,
         by: &Actor,
         comment: Option<&str>,
@@ -912,11 +948,12 @@ impl Service {
             Some(_) if dispositions::is_analyst(by) => Some(observable_comments::author_of(by)?),
             _ => None,
         };
+        let DispositionTarget { id: root, version } = target.into();
         // Locks first, so `before` is what this write replaces. The title is capped here,
         // not by the column: it's whatever the alert's sender wrote.
         let found = sqlx::query!(
             r#"SELECT disposition, dispositioned_by AS "dispositioned_by: Value",
-                      analysis_mode, event_time, created_at, owner_id,
+                      dispositioned_at, alerted_at, analysis_mode, event_time, created_at, owner_id,
                       left(description, $2) AS "title!"
                FROM analysis.roots WHERE id = $1 FOR UPDATE"#,
             root,
@@ -924,7 +961,25 @@ impl Service {
         )
         .fetch_optional(tx.conn())
         .await?
-        .ok_or(OrchestratorError::NoRoot(root))?;
+        .ok_or_else(|| {
+            if version.is_some() {
+                alerts::no_alert(root)
+            } else {
+                OrchestratorError::NoRoot(root).into()
+            }
+        })?;
+        if let Some(version) = version {
+            if found.alerted_at.is_none() {
+                return Err(alerts::no_alert(root));
+            }
+            if version
+                != disposition_version(root, found.disposition.as_deref(), found.dispositioned_at)
+            {
+                return Err(ServiceError::Conflict(
+                    "The disposition changed. Review the alert again.".to_owned(),
+                ));
+            }
+        }
         if dispositions::is_analyst(by) && self.dispositions.is_frozen(found.disposition.as_deref())
         {
             return Err(ServiceError::Conflict(format!(

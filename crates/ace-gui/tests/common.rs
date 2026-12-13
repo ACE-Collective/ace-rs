@@ -977,3 +977,43 @@ pub(crate) fn icons() -> ace_gui::PivotIcons {
     ace_gui::PivotIcons::builtin()
         .with(ace_gui::PivotIcon::new("example_portal", ICON_PNG).expect("an icon"))
 }
+
+impl Stack {
+    pub(crate) async fn disposition_post(
+        &self,
+        session: &str,
+        form: &[(&str, String)],
+    ) -> reqwest::Response {
+        self.http
+            .post(format!("{}/alerts/disposition", self.url))
+            .header("origin", &self.url)
+            .header("cookie", cookie(session))
+            .form(form)
+            .send()
+            .await
+            .expect("answered")
+    }
+
+    /// Submit the review form as a browser without scripts would. Keep the submitted comment and tuning choices.
+    pub(crate) async fn confirm_disposition(
+        &self,
+        session: &str,
+        mut form: Vec<(&str, String)>,
+    ) -> reqwest::Response {
+        let review = self.disposition_post(session, &form).await;
+        if !review.status().is_success() {
+            return review;
+        }
+        let html = review.text().await.expect("review page");
+        add_confirmation(&mut form, &html);
+        self.disposition_post(session, &form).await
+    }
+}
+
+pub(crate) fn add_confirmation(form: &mut Vec<(&str, String)>, html: &str) {
+    for name in ["review", "confirm"] {
+        for field in html.split(&format!(r#"name="{name}" value=""#)).skip(1) {
+            form.push((name, field.split('"').next().expect("value").to_owned()));
+        }
+    }
+}

@@ -41,19 +41,14 @@
   {%- if !dispositions.is_empty() %}
   {#- the list's bulk disposition (src/list.rs), with this one alert -#}
   <form method="post" action="/alerts/disposition" class="inline disposition">
-    <input type="hidden" name="alert" value="{{ id }}">
+    <input type="hidden" name="alert" value="{{ id }}" data-title="{{ title }}" data-version="{{ decision_version }}">
     <input type="hidden" name="next" value="/alerts/{{ id }}">
-    <label for="alert-disposition">Disposition</label>
+    <label for="alert-disposition" title="Press f to review this alert as a false positive">Disposition</label>
     <select id="alert-disposition" name="disposition">
       {%- for name in dispositions %}
       <option value="{{ name }}"{% if name.as_str() == disposition.as_str() %} selected{% endif %}>{{ name }}</option>
       {%- endfor %}
     </select>
-    <details class="bulk-comment">
-      <summary>with a comment</summary>
-      <label for="alert-disposition-comment">Comment, added to the alert with the disposition</label>
-      <textarea id="alert-disposition-comment" name="comment" rows="2" maxlength="16384"></textarea>
-    </details>
     {#- ace3's Request signature tuning (PLAN.md 5.17, src/signature_tuning.rs): unchecked each time, and the
         alert's signatures each checked, so Set Disposition asks for the ones left checked. Withdraw posts
         this form to the request's own path, which comes back with that row unchecked, and with the rows
@@ -337,4 +332,7 @@
     {%- endif %}
   </section>
 </section>
+{% if !dispositions.is_empty() %}
+{% include "review_dialog.html" %}
+{% endif %}
 {% endblock %}

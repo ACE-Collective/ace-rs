@@ -2589,3 +2589,61 @@ a.pivot img {
 .signature-tuning .table-wrap {
   margin: var(--space-1) 0;
 }
+
+/* Disposition review on an alert, the queue and an event. */
+#disposition-dialog {
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  box-shadow: var(--shadow);
+}
+
+#disposition-dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+#disposition-review {
+  display: grid;
+  gap: var(--space-3);
+  width: min(36rem, 75vw);
+  margin: auto;
+  overflow-wrap: anywhere;
+}
+
+#disposition-review h2, #disposition-review ul {
+  margin: 0;
+  padding: 0;
+}
+
+#disposition-review ul {
+  max-height: 40vh;
+  overflow: auto;
+  list-style: none;
+  background: var(--surface);
+  border-radius: var(--radius-md);
+}
+
+#disposition-review li {
+  padding: var(--space-2) var(--space-3);
+}
+
+#disposition-review code {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+#disposition-review > div {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+#disposition-review button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

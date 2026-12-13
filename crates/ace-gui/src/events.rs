@@ -876,6 +876,7 @@ pub struct EventListPageHtml {
 /// One of an event's alerts, ace3's `event_alerts.html` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventAlertRow {
+    pub decision_version: String,
     pub id: Uuid,
     pub href: String,
     pub date: String,
@@ -1007,6 +1008,11 @@ pub fn event_view(event: &Event, may: EventMay, dispositions: &Dispositions) -> 
             .alerts
             .iter()
             .map(|alert| EventAlertRow {
+                decision_version: ace_service::disposition_version(
+                    alert.id,
+                    alert.disposition.as_deref(),
+                    alert.dispositioned_at,
+                ),
                 id: alert.id,
                 href: format!("/alerts/{}", alert.id),
                 date: utc(alert.alerted_at),
@@ -1309,10 +1315,11 @@ pub(crate) async fn event_page(
             }
         }
     }
-    render(&EventPageHtml {
-        layout: viewer.layout,
-        view,
-    })
+    let mut layout = viewer.layout;
+    if !view.dispositions.is_empty() {
+        layout.scripts.push(crate::assets::DISPOSITION_SCRIPT.url());
+    }
+    render(&EventPageHtml { layout, view })
 }
 
 /// `GET /events/{event}/close`: the confirm, for a viewer with `event:write`.

@@ -1700,16 +1700,16 @@ async fn an_event_is_edited_through_the_server() {
     assert!(page.contains(
         r#"<button type="submit" formaction="/alerts/disposition">Set Disposition</button>"#
     ));
-    let response = post(
-        "/alerts/disposition".to_owned(),
-        pairs(&[
-            ("alert", &one.to_string()),
-            ("disposition", "DAMAGE"),
-            ("next", &format!("/events/{open}")),
-        ]),
-        here.clone(),
-    )
-    .await;
+    let response = stack
+        .confirm_disposition(
+            &session,
+            vec![
+                ("alert", one.to_string()),
+                ("disposition", "DAMAGE".to_owned()),
+                ("next", format!("/events/{open}")),
+            ],
+        )
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
     let page = response.text().await.expect("a page");
     assert!(page.contains("1 alert dispositioned"), "{page}");

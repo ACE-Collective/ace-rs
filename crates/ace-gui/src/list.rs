@@ -48,11 +48,9 @@
 //! A range of rows is ticked as in ace3 since `5fb36276` (`manage_alerts.js`): shift+click on a row's box
 //! sets every row from the last one clicked to this one to this one's new state, ticked or not, and
 //! pressing on a box and dragging over other rows sets the rows between to the first box's new state,
-//! putting back the rows the pointer leaves again. It is `static/select.js`, the page's one script of its
-//! own, loaded as the graph's is: from this origin, with the response's nonce, so the policy is as it
-//! was. It is a file and not Datastar expressions because the behaviour is four document handlers that
-//! share state (the anchor, the drag) and one function, which as attributes would be the same code
-//! written out four times in the page. It changes no box: it sends `#alert-page` one `ace-select` event
+//! putting back the rows the pointer leaves again. The page loads `static/select.js` and
+//! `static/disposition.js` from this origin with the response's nonce. The selection handlers share
+//! the anchor and the drag state. They send `#alert-page` one `ace-select` event
 //! with the ids to tick and to untick, and the page's `data-on:ace-select` folds them into `$_sel`, so
 //! the boxes follow `$_sel` as they do for a single click, and the bulk forms read them as before. At the
 //! edges it is ace3's:
@@ -81,15 +79,13 @@
 //! - Without the script (it failed to load, or scripts are off) each box still ticks by itself and the
 //!   bulk forms still post the ticked rows.
 //!
-//! Bulk disposition is ace3's "Set Disposition" on the ticked rows. Each alert is its own
-//! `Service::disposition`, which checks `alert:write` and writes its audit row, so the result is per alert:
-//! the page lists the alerts it dispositioned and those it couldn't, with why. ace3's runs them in one
-//! transaction. As in ace3, an alert another analyst owns is left alone (PLAN.md 7.17): the page says so
-//! in ace3's words (`left 1 alert owned by Jane alone`) and has a form that dispositions those too, taking
-//! them. That form is ace3's selection guard (`selection_guard.js`), which asks before the request is
-//! sent; here the first request leaves them alone and the second carries the confirmation, ace3's
-//! `take_owned` field: `alert:owner` pairs naming who owned each alert when the analyst looked, so one
-//! that changed hands since is left alone again. The menu offers the
+//! The alert list, the event page and a single alert share a disposition review. The button reviews
+//! the ticked alerts or the alert on its own page. Pressing `f` reviews only the focused alert.
+//! Without JavaScript a POST draws the review page. Only the confirmation button sends `confirm`.
+//! `Service::disposition` checks the reviewed version and `alert:write` under the same
+//! transaction as the comment and audit. Each alert can succeed or fail independently. An alert
+//! another analyst owns needs a separate takeover review. Its `take_owned` field pairs each alert
+//! with its owner, so one that changed hands since stays with its new owner. The menu offers the
 //! site's dispositions an analyst may choose, in their order, as ace3's modal does (`Dispositions`), and the
 //! filter editor's suggestions are all of them. A disposition with `show_save_to_event`, chosen in ace3's
 //! modal, shows its Save to Event button, which opens the event modal for the alerts; here the answer page
@@ -524,6 +520,8 @@ fn marks(alert: &AlertSummary) -> Vec<Mark> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub id: Uuid,
+    pub title: String,
+    pub decision_version: String,
     pub cells: Vec<Cell>,
 }
 
@@ -846,6 +844,12 @@ fn row(
         .collect();
     Row {
         id: alert.id,
+        title: alert.title.clone(),
+        decision_version: ace_service::disposition_version(
+            alert.id,
+            alert.disposition.as_deref(),
+            alert.dispositioned_at,
+        ),
         cells,
     }
 }
@@ -1153,10 +1157,12 @@ pub struct ListPage {
 }
 
 impl ListPage {
-    /// The page of `view`, which loads the list's script (`static/select.js`) after Datastar, with the
-    /// response's nonce, as the graph's page loads its own.
+    /// Load range selection and disposition review outside the refreshed list.
     pub fn new(mut layout: Layout, view: ListView) -> Self {
-        layout.scripts = vec![crate::assets::SELECT_SCRIPT.url()];
+        layout.scripts = vec![
+            crate::assets::SELECT_SCRIPT.url(),
+            crate::assets::DISPOSITION_SCRIPT.url(),
+        ];
         ListPage {
             layout,
             list: view.list.clone(),
@@ -1556,7 +1562,7 @@ pub(crate) async fn bulk_disposition(
 ) -> Response {
     let form = pairs(&body);
     let next = next_of(&form);
-    let Some(disposition) = one(&form, "disposition").map(str::to_owned) else {
+    let Ok([disposition]) = <[String; 1]>::try_from(all(&form, "disposition")) else {
         return Failure::new(StatusCode::BAD_REQUEST, "Choose a disposition.", &parts)
             .into_response();
     };
@@ -1573,6 +1579,44 @@ pub(crate) async fn bulk_disposition(
         )
         .into_response();
     }
+    if !gui
+        .service
+        .dispositions()
+        .get(&disposition)
+        .is_some_and(|choice| choice.analyst_selectable)
+    {
+        return Failure::new(
+            StatusCode::BAD_REQUEST,
+            "Choose a selectable disposition.",
+            &parts,
+        )
+        .into_response();
+    }
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<_> = ids
+        .into_iter()
+        .filter(|raw| raw.parse::<Uuid>().map_or(true, |id| seen.insert(id)))
+        .collect();
+    let versions = all(&form, "review");
+    let confirm = all(&form, "confirm");
+    if confirm.is_empty() {
+        return crate::disposition::review(&gui, viewer, &form, &parts, disposition, ids, next)
+            .await;
+    }
+    if confirm.as_slice() != [disposition.as_str()]
+        || ids.len() != versions.len()
+        || ids
+            .iter()
+            .zip(&versions)
+            .any(|(id, version)| !version.starts_with(&format!("{id}:")))
+    {
+        return Failure::new(
+            StatusCode::BAD_REQUEST,
+            "The selection changed. Review the alerts again.",
+            &parts,
+        )
+        .into_response();
+    }
     // ace3's take_owned: the alerts the analyst agreed to take, each with who owned it then
     let takes = ace_service::confirmed_takes(one(&form, "take_owned").unwrap_or(""));
     // ace3's comment with the disposition, added to each alert it dispositions (PLAN.md 5.15)
@@ -1580,19 +1624,17 @@ pub(crate) async fn bulk_disposition(
     let mut done = Vec::new();
     let mut failed = Vec::new();
     let mut skipped = Vec::new();
-    for raw in ids {
+    let mut failure_status = StatusCode::CONFLICT;
+    for (raw, version) in ids.into_iter().zip(versions) {
         let Ok(id) = raw.parse::<Uuid>() else {
             failed.push((Uuid::nil(), format!("{raw:?} isn't an alert's id")));
             continue;
         };
-        if done.contains(&id) {
-            continue;
-        }
         match gui
             .service
             .disposition(
                 &viewer.actor,
-                id,
+                ace_service::DispositionTarget::reviewed(id, &version),
                 &disposition,
                 takes.get(&id).copied(),
                 comment,
@@ -1606,17 +1648,19 @@ pub(crate) async fn bulk_disposition(
                 name,
             }),
             Err(ServiceError::InvalidRequest(why)) => {
-                return Failure::new(StatusCode::BAD_REQUEST, why, &parts).into_response();
+                failure_status = StatusCode::BAD_REQUEST;
+                failed.push((id, why));
             }
-            Err(
-                error @ (ServiceError::PermissionDenied { .. }
-                | ServiceError::NotFound(_)
-                | ServiceError::Conflict(_)),
-            ) => {
+            Err(error @ ServiceError::PermissionDenied { .. }) => {
+                failure_status = StatusCode::FORBIDDEN;
+                failed.push((id, error.to_string()));
+            }
+            Err(error @ (ServiceError::NotFound(_) | ServiceError::Conflict(_))) => {
                 failed.push((id, error.to_string()));
             }
             Err(error) => {
-                tracing::warn!(actor = %viewer.actor, "a bulk disposition failed on {id}: {error}");
+                failure_status = StatusCode::INTERNAL_SERVER_ERROR;
+                tracing::error!(actor = %viewer.actor, alert = %id, error = &error as &dyn std::error::Error, "a bulk disposition failed");
                 failed.push((id, "it couldn't be dispositioned".to_owned()));
             }
         }
@@ -1633,7 +1677,7 @@ pub(crate) async fn bulk_disposition(
             .await
             .unwrap_or(false);
     let status = if done.is_empty() && !failed.is_empty() {
-        StatusCode::FORBIDDEN
+        failure_status
     } else {
         StatusCode::OK
     };

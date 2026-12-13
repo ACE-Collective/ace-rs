@@ -1304,6 +1304,7 @@ pub struct PageOptions<'a> {
 #[derive(Debug, Template)]
 #[template(path = "alert.html")]
 pub struct AlertPage {
+    pub decision_version: String,
     pub layout: Layout,
     pub id: Uuid,
     pub title: String,
@@ -1670,6 +1671,11 @@ impl AlertPage {
             layout,
             id: summary.id,
             title: summary.title.clone(),
+            decision_version: ace_service::disposition_version(
+                summary.id,
+                summary.disposition.as_deref(),
+                summary.dispositioned_at,
+            ),
             disposition_css: dispositions.css(summary.disposition.as_deref()).to_owned(),
             disposition,
             queue: summary.queue.clone(),
@@ -1784,6 +1790,11 @@ impl AlertPage {
 
     /// The page with its disposition form's choices.
     pub fn with_dispositions(mut self, dispositions: Vec<String>) -> Self {
+        if !dispositions.is_empty() {
+            self.layout
+                .scripts
+                .push(crate::assets::DISPOSITION_SCRIPT.url());
+        }
         self.dispositions = dispositions;
         self
     }
