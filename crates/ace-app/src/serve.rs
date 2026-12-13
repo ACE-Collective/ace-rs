@@ -591,6 +591,11 @@ async fn serve_with(
             );
         }
         let gui = ace_gui::Gui::new(service.clone(), web_config.transport)
+            .with_workspace(ace_gui::workspace::Workspace::select(
+                &overlay.gui.workspaces.default,
+                &overlay.gui.workspaces.enabled,
+                ace_gui::workspace::REGISTERED,
+            ))
             .with_sse_keepalive(sse_keepalive())
             .with_shutdown(stop.clone())
             .with_views(app.views().clone())

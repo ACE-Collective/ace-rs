@@ -22,6 +22,7 @@ mod search_pages;
 mod signatures;
 mod svs;
 mod work_panel;
+mod workspaces;
 
 #[test]
 fn every_test_file_is_declared() {

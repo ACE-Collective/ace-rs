@@ -237,6 +237,25 @@ pub struct GuiSection {
     /// listed ancestor (`email_from` as `email_address`), and an unlisted one comes last. Left out, it is
     /// ace3's list; given, it replaces it, as in ace3.
     pub commonalities_priority_types: Option<Vec<String>>,
+    /// Which of the binary's layouts the GUI may use.
+    pub workspaces: Workspaces,
+}
+
+/// The GUI always allows Classic, even when `enabled` omits it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Workspaces {
+    pub default: String,
+    pub enabled: Vec<String>,
+}
+
+impl Default for Workspaces {
+    fn default() -> Self {
+        Self {
+            default: "classic".into(),
+            enabled: vec!["classic".into()],
+        }
+    }
 }
 
 /// What the overlay says about one analysis mode (`Overlay::analysis_modes`).
@@ -2082,6 +2101,24 @@ mod tests {
 
     fn manifests() -> Vec<Manifest> {
         vec![LINE_COUNTER, RESOLVER]
+    }
+
+    #[test]
+    fn gui_workspaces_accept_a_default_and_enabled_ids() {
+        let configured =
+            Overlay::from_yaml("gui:\n  workspaces: {default: trial, enabled: [trial]}\n");
+        let configured = configured.expect("accepts workspace IDs").gui.workspaces;
+        assert_eq!(configured.default, "trial");
+        assert_eq!(configured.enabled, ["trial"]);
+        for yaml in ["modules: {}", "gui: {}", "gui: {workspaces: {}}"] {
+            let settings = Overlay::from_yaml(yaml)
+                .expect("optional keys")
+                .gui
+                .workspaces;
+            assert_eq!(settings.default, "classic");
+            assert_eq!(settings.enabled, ["classic"]);
+        }
+        assert!(Overlay::from_yaml("gui: {workspaces: {enable: [trial]}}").is_err());
     }
 
     /// ace3's `gui.commonalities_priority_types`: left out, none is given and the service takes

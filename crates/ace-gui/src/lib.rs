@@ -149,6 +149,7 @@ pub mod svs_samples;
 pub mod svs_validations;
 pub mod templates;
 pub mod verdicts;
+pub mod workspace;
 
 pub use actions::{ObservableAction, ObservableActions};
 pub use alert::LiveLimits;
@@ -171,6 +172,7 @@ const MAX_FORM_BYTES: usize = 16 << 10;
 /// cookie follows.
 #[derive(Clone)]
 pub struct Gui {
+    workspace: &'static workspace::Workspace,
     service: Service,
     transport: Transport,
     live: std::sync::Arc<alert::Live>,
@@ -195,6 +197,7 @@ impl Gui {
     /// A GUI whose alert streams have these limits, rather than the defaults.
     pub fn with_limits(service: Service, transport: Transport, limits: LiveLimits) -> Self {
         Gui {
+            workspace: &workspace::CLASSIC,
             service,
             transport,
             live: std::sync::Arc::new(alert::Live::new(limits)),
@@ -221,6 +224,12 @@ impl Gui {
             limits: analyze::SubmissionLimits::default(),
             shutdown: tokio_util::sync::CancellationToken::new(),
         }
+    }
+
+    /// Use the workspace the overlay selected at startup.
+    pub fn with_workspace(mut self, workspace: &'static workspace::Workspace) -> Self {
+        self.workspace = workspace;
+        self
     }
 
     /// The GUI closing open live streams when `shutdown` is cancelled, so graceful server
