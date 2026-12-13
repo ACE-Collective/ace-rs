@@ -888,6 +888,12 @@ async fn a_site_module_adds_an_observable_of_the_sites_type() {
         .expect("the token")
         .to_owned();
 
+    let overlay = dir.path().join("overlay.yaml");
+    std::fs::write(
+        &overlay,
+        "gui:\n  workspaces:\n    default: missing-default\n    enabled: [missing-extra, missing-extra]\n",
+    )
+    .expect("writes the overlay");
     let mut serve = Command::new(env!("CARGO_BIN_EXE_example-ace"));
     serve
         .arg("serve")
@@ -899,7 +905,7 @@ async fn a_site_module_adds_an_observable_of_the_sites_type() {
         .env("ACE_RS_LOG", "info")
         // the site's own pool list, and nothing else of the dev container's
         .env_remove("ACE_RS_POOLS")
-        .env_remove("ACE_RS_OVERLAY")
+        .env("ACE_RS_OVERLAY", overlay)
         .env_remove("ACE_RS_SIGNATURES_REPO")
         .env_remove("ACE_RS_OTLP_ENDPOINT");
     let mut core = Process::start(serve, &dir.path().join("ace.log"));
@@ -1007,6 +1013,13 @@ async fn a_site_module_adds_an_observable_of_the_sites_type() {
     .await;
     let pool_log = pool.stop();
     let core_log = core.stop();
+    for id in ["missing-default", "missing-extra"] {
+        let warnings = core_log
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains(id))
+            .count();
+        assert_eq!(warnings, 1, "expected one workspace warning for {id}");
+    }
 
     let tasks: Vec<(String, String, String, String)> = sqlx::query_as(
         "SELECT t.module, o.type, o.value, t.state::text FROM queue.tasks t
