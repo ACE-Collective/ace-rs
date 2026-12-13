@@ -123,6 +123,7 @@
     const investigation = path => path.match(/^\/alerts\/([0-9a-f-]{36})(?:\/(?:observables|results)\/\d+)?$/i)?.[1];
     const alert = investigation(location.pathname);
     const preview = document.getElementById("alert-preview");
+    const inline = preview?.tagName === "SECTION";
     const dialog = document.getElementById("disposition-dialog");
     const form = document.getElementById("disposition-review");
     const result = document.querySelector(".bulk-result");
@@ -202,7 +203,7 @@
     window.addEventListener("blur", () => review.focus(false));
     for (const type of ["keydown", "pointerdown", "wheel", "touchmove", "input"]) {
         document.addEventListener(type, event => {
-            if (event.isTrusted && (alert || preview?.open || dialog?.open || (form && !dialog))) review.interact();
+            if (event.isTrusted && (alert || preview?.open || inline && preview.dataset.alert || dialog?.open || (form && !dialog))) review.interact();
         }, {capture: true, passive: true});
     }
 
@@ -256,7 +257,8 @@
         review.record("cancellation");
         // A new bulk selection can name a different set of alerts.
         if (review.current?.alert === null) review.abandon();
-        else if (!alert) review.pause();
+        else if (!alert && !inline) review.pause();
+        if (inline && preview.dataset.alert) review.show(preview.dataset.alert, "preview", null);
     }
     dialog?.addEventListener("cancel", cancel);
     dialog?.querySelector("a").addEventListener("click", cancel);
@@ -287,6 +289,15 @@
         form.addEventListener("formdata", event => event.formData.set("review_id", id), {once: true});
         navigation = {path: action.pathname, submitted: review.submit()};
         flush();
+    });
+
+    form?.addEventListener("ace-submitted", event => {
+        // An inline result has no pagehide to consume the handoff.
+        const transfer = navigation?.submitted;
+        navigation = null;
+        if (event.detail && transfer?.alert === preview.dataset.alert) {
+            review.show(transfer.alert, "preview", null, transfer);
+        }
     });
 
     document.addEventListener("click", event => {

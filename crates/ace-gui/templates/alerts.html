@@ -7,7 +7,8 @@
 {% block title %}Alerts · ACE{% endblock %}
 {% block content %}
 <section class="manage">
-  <h1>Alerts</h1>
+  {% block heading %}<h1>Alerts</h1>{% endblock %}
+  {% block search %}
   {#- ace3's search box (PLAN.md 7.11, src/search.rs): a search within this list's filters -#}
   <form method="get" action="/search" class="search-box" role="search">
     {%- for f in view.f %}
@@ -19,6 +20,7 @@
     <a href="/help/search/query-language">How to search</a>
   </form>
 
+  {% endblock %}
   <div id="alert-filter-bar" class="filter-bar">
     {%- if let Some(error) = view.error %}
     <p class="error">That filter couldn't be used: {{ error }}</p>
@@ -134,6 +136,7 @@
   <span class="exports">Export: <a href="{{ view.export_csv }}">CSV</a> <a href="{{ view.export_ndjson }}">NDJSON</a></span>
   </div>
 
+  {% block bulk %}
   <div class="actions-bar">
     <form id="bulk" method="post" action="/alerts/disposition/review" class="bulk-form">
     <input type="hidden" name="workspace" value="{{ layout.workspace.id }}">
@@ -205,14 +208,19 @@
     </form>
   </div>
 
+  {% endblock %}
+  {% block queue %}
   {#- $_sel is the ticked rows' ids. ace-select is static/select.js's event, a range of rows to tick
       (detail.on) and to untick (detail.off), each an id read off a row's box -#}
   <div id="alert-page" data-signals:_sel="[]" data-refresh="{{ view.refresh }}"
        data-on:ace-select="$_sel = $_sel.filter(id => !evt.detail.on.includes(id) && !evt.detail.off.includes(id)).concat(evt.detail.on)"
+       data-on:ace-refresh="@get(el.dataset.refresh)"
        data-on-interval__duration.{{ view.refresh_seconds }}s="!document.hidden && @get(el.dataset.refresh)">
-    {% include "alert_list.html" %}
+    {% block rows %}{% include "alert_list.html" %}{% endblock %}
   </div>
+  {% endblock %}
 </section>
+{% block preview %}
 <dialog id="alert-preview" aria-labelledby="preview-heading">
   <header>
     <strong id="preview-heading">Alert preview</strong>
@@ -221,6 +229,7 @@
   <div id="preview-content" aria-live="polite"></div>
   <button type="button" id="preview-retry" hidden>Retry</button>
 </dialog>
+{% endblock %}
 {% if !view.dispositions.is_empty() %}
 {% include "review_dialog.html" %}
 {% endif %}

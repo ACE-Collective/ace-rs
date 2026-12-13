@@ -177,6 +177,33 @@ Blocking storage can split one review across pages. No handoff adds anything to 
    and window length. Keep mixed reviews separate. The query reports the workspace that
    committed the decision. A shorter active time alone says nothing about correctness.
 
+## Try Workbench
+
+1. Record the [Classic baseline](#collect-a-classic-baseline-before-enabling-a-trial)
+   first. Create a group for the trial in Administration and add the analysts who
+   will take part. Keep their existing alert permissions.
+2. Add the following under the existing `gui` section of your overlay and restart
+   the web processes. Replace `Testers` with the group name. Workbench is off by
+   default. Classic remains the site default.
+
+   ```yaml
+   gui:
+     workspaces:
+       enabled: [workbench]
+       trials:
+         workbench: {stage: experimental, groups: [Testers]}
+   ```
+
+3. Open a filtered queue and choose Workspace > Workbench. Select a title to
+   preview the alert or press `j` and `k` to move. Press `Enter` to investigate in
+   Classic. Press `f` to review a false positive for the previewed alert alone.
+   To review the checked rows, open Actions on ticked alerts. Check the targets
+   and comment before confirming. If the alert changes or leaves the queue, copy
+   your draft and select a row to start a fresh review.
+4. Compare the same case mix and time window in Workspace Analytics. To end the
+   trial, remove the Workbench entries from `enabled` and `trials`, then restart
+   the web processes. A saved Workbench choice falls back to Classic.
+
 ## Workspace Analytics
 
 Open Administration > Workspace Analytics with both `admin:read` and `monitoring:read`.

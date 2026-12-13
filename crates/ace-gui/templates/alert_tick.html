@@ -1,0 +1,4 @@
+<input type="checkbox" form="bulk" name="alert" value="{{ row.id }}" aria-label="Tick this alert"
+                   data-title="{{ row.title }}" data-version="{{ row.decision_version }}"
+                   data-on:change="$_sel = $_sel.filter(id => id !== el.value).concat(el.checked ? [el.value] : [])"
+                   data-effect="el.checked = $_sel.includes(el.value)">

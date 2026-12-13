@@ -1,10 +1,11 @@
-// The modal lives outside the refreshed rows. Each request owns a controller,
+// The preview lives outside the refreshed rows. Each request owns a controller,
 // even when the analyst closes and reopens the same alert.
 (() => {
   const dialog = document.getElementById("alert-preview");
   const content = document.getElementById("preview-content");
   const retry = document.getElementById("preview-retry");
-  if (!dialog?.showModal || !content || !retry ||
+  const inline = dialog?.tagName === "SECTION";
+  if (!(inline || dialog?.showModal) || !content || !retry ||
       !window.AbortSignal?.any || !AbortSignal.timeout) return;
   let current;
   const report = detail => dialog.dispatchEvent(new CustomEvent("ace-preview", {detail}));
@@ -13,11 +14,11 @@
     current?.abort();
     const request = current = new AbortController();
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
-    const selected = () => current === request && dialog.open && dialog.dataset.alert === id;
+    const selected = () => current === request && (inline || dialog.open) && dialog.dataset.alert === id;
     dialog.dataset.alert = id;
     retry.hidden = true;
     content.textContent = "Loading preview…";
-    if (!dialog.open) dialog.showModal();
+    if (!inline && !dialog.open) dialog.showModal();
     report("request");
     try {
       const response = await fetch("/alerts/" + id + "/preview?workspace=" + encodeURIComponent(document.body.dataset.workspace), {
@@ -45,7 +46,8 @@
     }
   }
 
-  document.body.addEventListener("click", event => {
+  if (inline) dialog.addEventListener("ace-preview-load", event => preview(event.detail));
+  else document.body.addEventListener("click", event => {
     const link = event.target.closest("a[data-preview]");
     if (!link || event.defaultPrevented || event.button !== 0 ||
         event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;

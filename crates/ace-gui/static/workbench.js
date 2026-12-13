@@ -1,0 +1,178 @@
+// A row can have keyboard focus or a tick without being the alert under review.
+(() => {
+    const queue = document.getElementById("alert-page");
+    const preview = document.getElementById("alert-preview");
+    const cursor = document.getElementById("cursor");
+    const actions = cursor.querySelector("fieldset");
+    const alert = cursor.elements.alert;
+    const draft = cursor.elements.comment;
+    const investigate = document.getElementById("investigate");
+    const status = document.getElementById("bench-status");
+    const warning = document.getElementById("bench-warning");
+    const dialog = document.getElementById("disposition-dialog");
+    const boxes = () => Array.from(queue.querySelectorAll("input[name=alert]"));
+    const row = id => document.getElementById("alert-row-" + id);
+    const link = id => row(id)?.querySelector("[data-preview]");
+    const review = document.getElementById("disposition-review");
+    let source;
+    review?.addEventListener("ace-review", event => { source = event.detail; });
+    dialog?.addEventListener("close", () => {
+        if (source && !review.querySelector("[role=alert]").hidden) {
+            source.elements.comment.value = review.elements.comment.value;
+        }
+    });
+    dialog?.addEventListener("cancel", event => {
+        if (busy) event.preventDefault();
+    });
+    let stale = false;
+    let busy = false;
+
+    function select(box) {
+        if (!box || busy || dialog?.open) return;
+        if (draft.value && box.value !== alert.value &&
+            !window.confirm("Discard the draft for " + alert.dataset.title + "?")) return;
+        link(alert.value)?.removeAttribute("aria-current");
+        if (box.value !== alert.value) draft.value = "";
+        alert.value = box.value;
+        alert.disabled = false;
+        alert.dataset.title = box.dataset.title;
+        alert.dataset.version = box.dataset.version;
+        stale = false;
+        cursor.hidden = false;
+        warning.textContent = "";
+        status.replaceChildren();
+        investigate.href = "/alerts/" + alert.value;
+        const selected = link(alert.value);
+        selected.setAttribute("aria-current", "true");
+        selected.focus({preventScroll: true});
+        selected.scrollIntoView({block: "nearest"});
+        preview.dispatchEvent(new CustomEvent("ace-preview-load", {detail: alert.value}));
+    }
+
+    preview.addEventListener("ace-preview", event => {
+        actions.disabled = event.detail !== "ready" || stale || busy;
+    });
+    queue.addEventListener("click", event => {
+        const target = event.target.closest("[data-preview]");
+        if (!target || event.defaultPrevented || event.button !== 0 ||
+            event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        select(target.closest("tr").querySelector("input[name=alert]"));
+    });
+    document.addEventListener("keydown", event => {
+        if (event.defaultPrevented || dialog?.open || busy || event.isComposing || event.metaKey ||
+            event.ctrlKey || event.altKey || event.shiftKey || event.target.isContentEditable ||
+            event.target.closest("textarea, select, input:not([type=checkbox])")) return;
+        if (event.key === "Enter" && alert.value &&
+            (event.target === document.body || event.target.matches("[data-preview], input[name=alert]"))) {
+            event.preventDefault();
+            if (!event.repeat) investigate.click();
+        }
+        if (event.key !== "j" && event.key !== "k") return;
+        event.preventDefault();
+        const rows = boxes();
+        const at = rows.findIndex(box => box.value === alert.value);
+        select(rows[event.key === "j" ? at + 1 : (at < 0 ? rows.length : at) - 1]);
+    });
+
+    // Capture the row's position immediately before Datastar morphs the list.
+    document.addEventListener("datastar-fetch", event => {
+        if (event.detail.el !== queue || event.detail.type !== "datastar-patch-elements") return;
+        const selected = link(alert.value);
+        const top = selected?.getBoundingClientRect().top;
+        const focused = document.activeElement;
+        const focusRow = focused.closest("tr")?.id;
+        queueMicrotask(() => {
+            const current = link(alert.value);
+            if (current) {
+                current.setAttribute("aria-current", "true");
+                if (top != null) queue.scrollTop += current.getBoundingClientRect().top - top;
+            }
+            if (focusRow && document.activeElement === document.body) {
+                const target = document.getElementById(focusRow);
+                target?.querySelector(focused.tagName)?.focus({preventScroll: true});
+            }
+            if (!stale && alert.value) checkCursor();
+            review?.dispatchEvent(new Event("ace-refresh"));
+        });
+    }, true);
+
+    function checkCursor() {
+        const box = row(alert.value)?.querySelector("input[name=alert]");
+        if (box?.dataset.version === alert.dataset.version) return;
+        stale = true;
+        alert.disabled = actions.disabled = true;
+        warning.textContent = (box ? "This alert changed." : "This alert left the queue.") +
+            " Your draft is still here. Select a row to review it before deciding.";
+    }
+
+    // The shared confirmation checks the versions first. Its submit listener
+    // and the review timer add the submitter and review ID to this FormData.
+    window.addEventListener("submit", async event => {
+        if (event.defaultPrevented || ![cursor, review].includes(event.target)) return;
+        event.preventDefault();
+        if (busy || !event.submitter) return;
+        const decision = event.target === review;
+        const single = !decision || source === cursor;
+        const button = event.submitter;
+        const url = button.getAttribute("formaction") || event.target.getAttribute("action");
+        const body = new URLSearchParams(new FormData(event.target, button));
+        const commenting = !decision && !body.has("owner");
+        const targets = body.getAll("alert");
+        const next = row(alert.value)?.nextElementSibling?.querySelector("input[name=alert]")?.value;
+        const disabled = actions.disabled;
+        busy = actions.disabled = draft.readOnly = true;
+        if (decision) dialog.inert = true;
+        status.textContent = "Saving…";
+        let success = false;
+        try {
+            const response = await fetch(url, {
+                method: "POST", body, redirect: "error", signal: AbortSignal.timeout(30000),
+                headers: {"Datastar-Request": "true"}
+            });
+            if (response.status === 204 && !decision) {
+                success = true;
+                status.textContent = commenting ? "Comment saved." : "Ownership updated.";
+            } else {
+                const html = new DOMParser().parseFromString(await response.text(), "text/html");
+                const result = html.querySelector(".bulk-result");
+                if (result) {
+                    const done = Array.from(result.querySelectorAll(".done a"), a => a.textContent);
+                    success = decision && response.ok && done.length === targets.length &&
+                        targets.every(id => done.includes(id));
+                    result.querySelector("[data-workspace-return]")?.remove();
+                    status.replaceChildren(result);
+                    if (!single) queue.dispatchEvent(new CustomEvent("ace-select", {detail: {off: done, on: []}}));
+                } else {
+                    status.textContent = html.querySelector("section.failure")?.textContent ||
+                        "Could not save this change (HTTP " + response.status + ").";
+                }
+            }
+        } catch {
+            status.textContent = "Could not verify the result. Check the alert before trying again.";
+        } finally {
+            busy = draft.readOnly = false;
+            actions.disabled = disabled || stale;
+            if (decision) {
+                source.elements.comment.value = success ? "" : body.get("comment");
+                review.dispatchEvent(new CustomEvent("ace-submitted", {detail: !success}));
+                dialog.inert = false;
+                dialog.close();
+            }
+        }
+        if (success && !decision) {
+            if (commenting) draft.value = "";
+            if (!stale) preview.dispatchEvent(new CustomEvent("ace-preview-load", {detail: alert.value}));
+        }
+        if (success && decision && single) {
+            const box = row(next)?.querySelector("input[name=alert]");
+            if (box) select(box);
+            else {
+                stale = true;
+                alert.disabled = actions.disabled = true;
+                status.prepend("Saved. No next alert on this page.");
+            }
+        }
+        queue.dispatchEvent(new Event("ace-refresh"));
+    });
+})();

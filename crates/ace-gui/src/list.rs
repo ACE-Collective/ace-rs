@@ -1836,6 +1836,14 @@ pub(crate) async fn bulk_owner(
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
     let Some(left_alone) = LeftAlone::of(&changed.skipped) else {
+        if alerts.len() == 1 && parts.headers.contains_key("datastar-request") {
+            return if changed.applied == alerts {
+                StatusCode::NO_CONTENT
+            } else {
+                StatusCode::NOT_FOUND
+            }
+            .into_response();
+        }
         // nothing was left alone: back where it came from, as ace3 refreshes its list
         return see_other(&next, None);
     };
