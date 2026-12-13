@@ -418,6 +418,15 @@ pub(crate) fn observable_display_label(kind: &str, display_type: Option<&str>) -
     }
 }
 
+/// Files use the analyzed path when available. A modifier labels the underlying value.
+pub fn observable_display_value(value: &str, path: Option<&str>, display: Option<&str>) -> String {
+    let value = path.unwrap_or(value);
+    match display {
+        Some(shown) => format!("{shown} ({value})"),
+        None => value.to_owned(),
+    }
+}
+
 impl AlertObservable {
     /// What the alert view calls its type, as ace3's `Observable.display_type`: the label a module gave
     /// it, else its type's default label, either followed by the type's name in parentheses, else the

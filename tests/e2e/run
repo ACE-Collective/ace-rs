@@ -1700,6 +1700,25 @@ def check_disposition_review(page, expect):
         sql(f"DELETE FROM analysis.roots WHERE id IN ('{current}', '{other}')")
 
 
+def check_preview_fallback(page, expect, url):
+    """A queue opened before deployment has no preview handler."""
+    page.call("Network.enable")
+    page.call("Network.setBlockedURLs", urls=["*/static/preview.*.js"])
+    try:
+        page.evaluate("window.previousQueue = true")
+        page.call("Page.navigate", url=url)
+        page.wait("the queue without the preview script", "!window.previousQueue && "
+                  "document.readyState === 'complete' && !!document.querySelector('[data-preview]')", within=30)
+        selected = page.evaluate("document.querySelector('[data-preview]').dataset.preview")
+        page.evaluate("document.querySelector('[data-preview]').click()")
+        page.wait("the linked investigation", "location.pathname.startsWith('/alerts/') && "
+                  "!!document.getElementById('analysis')", within=30)
+        expect(page.evaluate("location.pathname") == "/alerts/" + selected,
+               "the preview link opens the selected investigation without its script")
+    finally:
+        page.call("Network.setBlockedURLs", urls=[])
+
+
 def check_alert_preview(page, expect):
     """Delay responses across selections, including a second request for the same alert."""
     page.evaluate("""
@@ -1717,7 +1736,7 @@ def check_alert_preview(page, expect):
         window.fetch = (url, options) => {
             if (!String(url).endsWith('/preview')) return previewTest.realFetch(url, options);
             return new Promise(resolve => previewTest.requests.push({
-                reply: html => resolve(new Response(html)),
+                reply: (html, status = 200) => resolve(new Response(html, {status})),
                 signal: options.signal
             }));
         };
@@ -1733,7 +1752,7 @@ def check_alert_preview(page, expect):
         """)
         page.wait("the current preview", "previewTest.dialog.innerText.includes('Current evidence')", within=10)
         page.evaluate("""
-            previewTest.requests[1].reply('Wrong alert');
+            previewTest.requests[1].reply('Late error', 503);
             previewTest.requests[0].reply('Stale evidence');
             previewTest.buttons[0].dispatchEvent(
                 new CustomEvent('ace-disposition', {bubbles:true, detail:'FALSE_POSITIVE'}));
@@ -1742,6 +1761,18 @@ def check_alert_preview(page, expect):
                              "previewTest.dialog.innerText.includes('Current evidence') && "
                              "!document.getElementById('disposition-dialog').open"),
                "late previews cannot replace current evidence or open a decision")
+        for status, message, retry in [(401, "Session expired. Reload the queue to sign in.", False),
+                                       (503, "Preview unavailable.", True)]:
+            page.evaluate(f"""
+                previewTest.dialog.close();
+                previewTest.buttons[1].click();
+                previewTest.requests.at(-1).reply('Private error body', {status});
+            """)
+            page.wait(f"the HTTP {status} response", "document.getElementById('preview-content').textContent "
+                      "!== 'Loading preview…'", within=10)
+            expect(page.evaluate("document.getElementById('preview-content').textContent") == message and
+                   page.evaluate("!document.getElementById('preview-retry').hidden") == retry,
+                   f"HTTP {status} replaces previous evidence with the right message and hides the error body")
         page.evaluate("""
             previewTest.dialog.close();
             window.fetch = previewTest.realFetch;
@@ -1856,7 +1887,10 @@ def check_range_selection(page, expect):
         # tall enough that every row is on the screen, so a drag never scrolls the page under it
         page.call("Emulation.setDeviceMetricsOverride", width=1280, height=1600,
                   deviceScaleFactor=1, mobile=False)
-        page.call("Page.navigate", url=f"{GUI_IN_STACK}/?f=description:e2e-range-")
+        queue_url = f"{GUI_IN_STACK}/?f=description:e2e-range-"
+        check_preview_fallback(page, expect, queue_url)
+        page.events.clear()
+        page.call("Page.navigate", url=queue_url)
         page.wait("the alert list of the range's alerts", "document.readyState === 'complete' && "
                   "document.getElementById('alert-list') !== null", within=30)
         page.evaluate("window.aceRsE2eMarker = 'the list as it was loaded'")
@@ -1911,6 +1945,10 @@ def check_range_selection(page, expect):
         log("changed the list underneath; waiting for its refresh")
         if not refreshed([8, 0, 1, 2, 4, 5, 6, 7], "the refresh brought the new alert and dropped one"):
             return
+        page.evaluate("document.querySelector('[data-preview]').click()")
+        page.wait("the preview of the new alert", "document.querySelector('#alert-preview[open] h2 a')?.pathname "
+                  f"=== '/alerts/{made[8]}'", within=10)
+        page.evaluate("document.getElementById('alert-preview').close()")
         is_ticked([0, 1, 5, 6], "the refresh kept the ticked rows and ticked nothing else")
         click(box(2), shift=True)
         is_ticked([0, 1, 2, 5, 6], "the anchor, the row the drag ended on, outlived the refresh")

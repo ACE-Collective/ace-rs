@@ -269,6 +269,39 @@ impl Service {
             .await
     }
 
+    /// One observable and its results for links that can fall beyond the tree's page limit.
+    pub async fn alert_branch(
+        &self,
+        actor: &crate::Actor,
+        id: Uuid,
+        observable: i64,
+    ) -> Result<AlertTree, ServiceError> {
+        self.gate
+            .read(actor, "alert_branch", &ALERT_READ, &|tx| {
+                Box::pin(async move {
+                    let alert = alert_in(tx, id, false).await?;
+                    // A keyset read can return the next observable if this one isn't in the alert.
+                    let after = observable.saturating_sub(1);
+                    let (observables, _) = observables_in(tx, id, Some(after), 1, true).await?;
+                    if observables.first().is_none_or(|o| o.id != observable) {
+                        return Err(ServiceError::NotFound(format!(
+                            "no observable {observable} in alert {id}"
+                        )));
+                    }
+                    Ok(AlertTree {
+                        alert,
+                        observables,
+                        top: vec![observable],
+                        additions: Vec::new(),
+                        root_detections: Vec::new(),
+                        truncated: false,
+                        origin: serde_json::Value::Null,
+                    })
+                })
+            })
+            .await
+    }
+
     /// Watches an alert for results landing. It needs `alert:read`, and the alert has to exist. When this
     /// returns, the listener is listening, so a result that lands after it wakes the watch: a caller reads
     /// the tree after this, not before, to miss nothing.

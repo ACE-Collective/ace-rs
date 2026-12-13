@@ -3,7 +3,7 @@
 
 use uuid::Uuid;
 
-use crate::alerts::{AnalysisState, no_alert, observable_display_label};
+use crate::alerts::{AnalysisState, no_alert, observable_display_label, observable_display_value};
 use crate::permission::{ALERT_READ, REMEDIATION_READ};
 use crate::{Actor, Service, ServiceError};
 
@@ -27,7 +27,7 @@ pub struct AlertPreview {
     /// The AI database role cannot read tasks or comments.
     pub work: Option<Vec<PreviewWork>>,
     pub latest_comment: Option<String>,
-    /// None without permission. "none" means there is no recorded attempt.
+    /// None without permission. "none" means coverage is unavailable even if the timeline has attempts.
     pub remediation: Option<String>,
     pub truncated: bool,
 }
@@ -114,10 +114,14 @@ impl Service {
         let disposition = row.disposition.map(|s| clip(s, &mut truncated));
         let owner = row.owner.map(|s| clip(s, &mut truncated));
         let analysis = AnalysisState::of(row.pass, row.completed_pass, row.cancelled);
-        let rows = sqlx::query_as!(
-            PreviewDetection,
+        let rows = sqlx::query!(
             r#"SELECT d.id, left(d.description,$2) AS "description!",
-                              left(o.value,$2) AS "on"
+                              left(o.value,$2) AS value, left(o.display_value,$2) AS display,
+                              left(CASE WHEN o.type = 'file' THEN
+                                  (SELECT path FROM analysis.files f
+                                   WHERE f.root_id = $1 AND f.observable_id = o.id
+                                   ORDER BY analyzed DESC, depth, path COLLATE "C" LIMIT 1)
+                              END, $2) AS path
                        FROM analysis.detections d LEFT JOIN analysis.observables o
                          ON o.root_id = d.root_id AND o.id = d.observable_id
                        WHERE d.root_id = $1 AND o.ignored IS NOT TRUE
@@ -132,8 +136,13 @@ impl Service {
             .into_iter()
             .map(|d| PreviewDetection {
                 description: clip(d.description, &mut truncated),
-                on: d.on.map(|s| clip(s, &mut truncated)),
-                ..d
+                id: d.id,
+                on: d.value.map(|value| {
+                    clip(
+                        observable_display_value(&value, d.path.as_deref(), d.display.as_deref()),
+                        &mut truncated,
+                    )
+                }),
             })
             .collect();
 
@@ -142,27 +151,27 @@ impl Service {
         let keys = sqlx::query!(
                     r#"SELECT o.id, left(o.type::text,$2) AS "kind!",
                               left(o.display_type,$2) AS label, left(o.display_value,$2) AS display,
-                              left(coalesce(CASE WHEN o.type = 'file' THEN
+                              left(o.value,$2) AS "value!", left(CASE WHEN o.type = 'file' THEN
                                   (SELECT path FROM analysis.files f
                                    WHERE f.root_id = $1 AND f.observable_id = o.id
                                    ORDER BY analyzed DESC, depth, path COLLATE "C" LIMIT 1)
-                              END, o.value), $2) AS "value!"
+                              END, $2) AS path
                        FROM analysis.observables o JOIN analysis.roots r ON r.id = o.root_id
                        LEFT JOIN (SELECT DISTINCT observable_id FROM analysis.detections
                                   WHERE root_id = $1) d ON d.observable_id = o.id
                        WHERE o.root_id = $1 AND NOT o.ignored AND
                              (d.observable_id IS NOT NULL OR o.created_at = r.created_at OR o.added_by IS NOT NULL)
-                       ORDER BY d.observable_id IS NULL, o.id LIMIT $3"#, id, TEXT, FETCH,
+                       ORDER BY d.observable_id IS NULL,
+                                (o.created_at = r.created_at OR o.added_by IS NOT NULL) DESC, o.id
+                       LIMIT $3"#, id, TEXT, FETCH,
                 )
                     .fetch_all(tx.conn()).await?;
         let observables = limit(keys, &mut truncated)
             .into_iter()
             .map(|o| {
                 let label = observable_display_label(&o.kind, o.label.as_deref());
-                let value = match o.display {
-                    Some(display) => format!("{display} ({})", o.value),
-                    None => o.value,
-                };
+                let value =
+                    observable_display_value(&o.value, o.path.as_deref(), o.display.as_deref());
                 PreviewObservable {
                     id: o.id,
                     label: clip(label, &mut truncated),
@@ -207,13 +216,20 @@ impl Service {
                         r#"SELECT observable_id AS "observable!", left(module,$2) AS "module!",
                                   state AS "state!", result AS "result?", left(error,$2) AS error
                            FROM (
-                               SELECT observable_id, module, state::text, NULL::bigint AS result, error
+                               SELECT observable_id, module, state::text, NULL::bigint AS result, error, updated_at, id
                                FROM queue.tasks
                                WHERE root_id = $1 AND state IN ('queued','delayed','running','failed')
                                UNION ALL
-                               SELECT observable_id, module, 'failed', id, error FROM analysis.results
-                               WHERE root_id = $1 AND error IS NOT NULL
-                           ) work ORDER BY state <> 'failed', observable_id, module, result LIMIT $3"#,
+                               SELECT r.observable_id, r.module,
+                                      CASE WHEN t.incomplete THEN 'incomplete' ELSE 'failed' END,
+                                      r.id, r.error, NULL, NULL
+                               FROM analysis.results r LEFT JOIN queue.tasks t
+                                 ON t.root_id = r.root_id AND t.observable_id = r.observable_id
+                                AND t.module = r.module AND t.state = 'done'
+                               WHERE r.root_id = $1 AND (r.error IS NOT NULL OR t.incomplete)
+                           ) work ORDER BY state NOT IN ('failed','incomplete'),
+                                           state = 'running' DESC, updated_at, id,
+                                           observable_id, module, result LIMIT $3"#,
                            id, TEXT, FETCH,
                     )
                         .fetch_all(tx.conn()).await?;

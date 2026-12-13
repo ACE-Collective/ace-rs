@@ -4,7 +4,7 @@
   <div><dt>Owner</dt><dd>{{ alert.owner.as_deref().unwrap_or("nobody") }}</dd></div>
   <div><dt>Analysis</dt><dd><a href="/alerts/{{ alert.id }}#alert-work">{{ self.status() }}</a></dd></div>
   {% if let Some(state) = alert.remediation %}
-  <div><dt>Remediation</dt><dd>{% if state == "none" %}No attempt recorded{% else %}<a href="/alerts/{{ alert.id }}#remediation">{{ state.replace("_", " ") }}</a>{% endif %}</dd></div>
+  <div><dt>Remediation</dt><dd>{% if state == "none" %}No coverage status available{% else %}<a href="/alerts/{{ alert.id }}#remediation">{{ state.replace("_", " ") }}</a>{% endif %}</dd></div>
   {% endif %}
 </dl>
 <h3>What fired</h3>
@@ -23,16 +23,16 @@
 {% else %}
 <ul>
   {% for o in alert.observables %}
-  <li>{{ o.label }} <a href="/alerts/{{ alert.id }}?tree=full#o{{ o.id }}">{{ o.value }}</a></li>
+  <li>{{ o.label }} <a href="/alerts/{{ alert.id }}/observables/{{ o.id }}#o{{ o.id }}">{{ o.value }}</a></li>
   {% endfor %}
 </ul>
 {% endif %}
 {% if let Some(work) = alert.work %}
 {% if !work.is_empty() %}
-<h3>Unfinished and failed analysis</h3>
+<h3>Unfinished, incomplete and failed analysis</h3>
 <ul>
   {% for task in work %}
-  <li><a href="/alerts/{{ alert.id }}{% if let Some(result) = task.result %}/results/{{ result }}{% else if task.state == "failed" %}?tree=full#o{{ task.observable }}{% else %}#alert-work{% endif %}">{{ task.module }}</a> {{ task.state }}{% if let Some(reason) = task.error %} ({{ reason }}){% endif %}</li>
+  <li><a href="/alerts/{{ alert.id }}{% if let Some(result) = task.result %}/results/{{ result }}?observable={{ task.observable }}{% else if task.state == "failed" %}/observables/{{ task.observable }}#o{{ task.observable }}{% else %}#alert-work{% endif %}">{{ task.module }}</a> {{ task.state }}{% if let Some(reason) = task.error %} ({{ reason }}){% endif %}</li>
   {% endfor %}
 </ul>
 {% endif %}

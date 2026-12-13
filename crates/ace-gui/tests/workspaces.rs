@@ -105,7 +105,7 @@ async fn get(stack: &Stack, session: &str, path: &str) -> String {
         .expect("policy")
         .to_owned();
     let html = response.text().await.expect("HTML");
-    if path != "/alerts/list" {
+    if path != "/alerts/list" && !path.ends_with("/preview") {
         let nonce = attribute(&html, "data-nonce").expect("nonce");
         assert_eq!(policy, ace_gui::content_security_policy(&nonce));
         contains_all(
@@ -800,7 +800,7 @@ async fn classic_preview_links_to_the_same_evidence_as_the_investigation() {
         &preview,
         &[
             &format!("/alerts/{id}#d{detection}"),
-            &format!("/alerts/{id}?tree=full#o{observable}"),
+            &format!("/alerts/{id}/observables/{observable}#o{observable}"),
             "Analyzing",
             "OPEN",
         ],
@@ -847,7 +847,7 @@ async fn the_queue_offers_previews_without_reading_each_alert() {
     let (stack, _, session) = signed_in(&ace_gui::workspace::CLASSIC).await;
     let mut reads = Vec::new();
     for rows in 1..=12 {
-        list_alert(&stack, "A report", "2026-01-12T10:35:00Z", None).await;
+        let id = list_alert(&stack, "A report", "2026-01-12T10:35:00Z", None).await;
         if rows == 1 || rows == 12 {
             let logs = ace_testkit::LogCapture::this_thread();
             let fragment = get(&stack, &session, "/alerts/list").await;
@@ -858,6 +858,21 @@ async fn the_queue_offers_previews_without_reading_each_alert() {
                     .count(),
             );
             assert!(!log.contains("FROM analysis.results"));
+            let row = fragment
+                .split_once(&format!(r#"id="alert-row-{id}""#))
+                .expect("refreshed row")
+                .1
+                .split_once("</tr>")
+                .expect("row")
+                .0;
+            let link = row
+                .split("<a ")
+                .find(|tag| tag.contains(&format!(r#"data-preview="{id}""#)))
+                .expect("preview fallback");
+            assert_eq!(
+                attribute(&format!(" {link}"), "href"),
+                Some(format!("/alerts/{id}"))
+            );
             assert_eq!(fragment.matches("data-preview=").count(), rows);
         }
     }
@@ -1032,5 +1047,194 @@ async fn a_preview_timeout_leaves_the_queue_available_and_can_be_retried() {
     contains_all(
         &page,
         &["No detection is recorded", "complete", "alice", "IGNORE"],
+    );
+}
+
+#[tokio::test]
+async fn missing_preview_coverage_can_have_a_removal_in_the_timeline() {
+    let (stack, alice, session) = signed_in(&TRIAL).await;
+    grant_to(&stack, &alice, "remediation", "read").await;
+    let id = list_alert(&stack, "Removal", "2026-01-12T10:35:00Z", None).await;
+    let db = stack.test_db.db();
+    let mut tx = db.begin().await.expect("begins");
+    let value = "<m1@example.net>|ghost@example.com";
+    let mut delivery =
+        ace_results::NewObservable::new(ace_results::ObservableKind::EmailDelivery, value);
+    delivery.tags.push("delivery_not_journaled".into());
+    ace_core::tree::upsert_observable(&mut tx, id, &delivery)
+        .await
+        .expect("delivery");
+    sqlx::query(
+        "WITH removal AS (
+             INSERT INTO queue.actions(kind,handler,observable_type,observable_value,action,status,result)
+             VALUES ('remediation','test','email_delivery',$1,'remove','COMPLETED','NOT_FOUND')
+             RETURNING id)
+         INSERT INTO queue.action_attempts(action_id,status,result,message)
+         SELECT id,'COMPLETED','NOT_FOUND','missing' FROM removal",
+    ).bind(value).execute(tx.conn()).await.expect("a removal");
+    ace_core::remediation_coverage::refresh_roots_in(&mut tx, &[id])
+        .await
+        .expect("refresh");
+    tx.commit().await.expect("commits");
+    let page = get(&stack, &session, &format!("/alerts/{id}")).await;
+    assert!(page.contains(r#"id="remediation""#));
+    let preview = get(&stack, &session, &format!("/alerts/{id}/preview")).await;
+    contains_all(
+        &preview,
+        &[
+            "No coverage status available",
+            &format!(r#"href="/alerts/{id}""#),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn preview_detections_and_keys_show_the_same_file_as_classic() {
+    let (stack, _, session) = signed_in(&TRIAL).await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    sqlx::query(
+        "WITH o AS (
+             INSERT INTO analysis.observables(root_id,type,value,display_value)
+             VALUES ($1,'file',repeat('a',64),'Invoice') RETURNING id),
+         f AS (
+             INSERT INTO analysis.files(root_id,observable_id,path,analyzed)
+             SELECT $1,id,path,analyzed FROM o CROSS JOIN
+             (VALUES ('alias.pdf',false), ('invoice.pdf',true)) p(path,analyzed))
+         INSERT INTO analysis.detections(root_id,observable_id,description)
+         SELECT $1,id,'Matched file' FROM o",
+    )
+    .bind(id)
+    .execute(stack.test_db.db().pool())
+    .await
+    .expect("file and alias");
+    let page = get(&stack, &session, &format!("/alerts/{id}")).await;
+    let preview = get(&stack, &session, &format!("/alerts/{id}/preview")).await;
+    for html in [&page, &preview] {
+        for heading in ["What fired", "Key observables"] {
+            let section = html
+                .split_once(heading)
+                .expect("heading")
+                .1
+                .split_once("</ul>")
+                .expect("items")
+                .0;
+            assert_eq!(
+                section.matches("Invoice (invoice.pdf)").count(),
+                1,
+                "{section}"
+            );
+        }
+    }
+    assert_eq!(preview.matches("Matched file").count(), 1);
+}
+
+#[tokio::test]
+async fn preview_keys_keep_classics_first_manual_detection_at_the_cutoff() {
+    let (stack, _, session) = signed_in(&TRIAL).await;
+    let id = list_alert(&stack, "Domains", "2026-01-12T10:35:00Z", None).await;
+    sqlx::query(
+        r#"WITH o AS (
+            INSERT INTO analysis.observables(root_id,type,value,added_by,created_at)
+            SELECT $1,'fqdn',i::text || '.example.com',
+                   CASE WHEN i=9 THEN '{"kind":"user","id":"alice"}'::jsonb END,
+                   r.created_at + interval '1 second'
+            FROM analysis.roots r, generate_series(1,9) i WHERE r.id=$1 ORDER BY i RETURNING id)
+        INSERT INTO analysis.detections(root_id,observable_id,description)
+        SELECT $1,id,'Domain' FROM o"#,
+    )
+    .bind(id)
+    .execute(stack.test_db.db().pool())
+    .await
+    .expect("manual detection after eight derived ones");
+    let page = get(&stack, &session, &format!("/alerts/{id}")).await;
+    let preview = get(&stack, &session, &format!("/alerts/{id}/preview")).await;
+    let ids = |html: &str| {
+        html.split_once("Key observables")
+            .expect("keys")
+            .1
+            .split_once("</ul>")
+            .expect("list")
+            .0
+            .split("#o")
+            .skip(1)
+            .map(|link| {
+                link.split_once('"')
+                    .expect("anchor")
+                    .0
+                    .parse::<i64>()
+                    .expect("id")
+            })
+            .collect::<Vec<_>>()
+    };
+    let classic = ids(&page);
+    assert_eq!(classic.len(), 8);
+    assert_eq!(ids(&preview), classic);
+}
+
+#[tokio::test]
+async fn a_preview_refuses_non_alerts_missing_roots_and_malformed_ids() {
+    let (stack, _, session) = signed_in(&TRIAL).await;
+    let id = list_alert(&stack, "Private title", "2026-01-12T10:35:00Z", None).await;
+    sqlx::query("WITH cleared AS (UPDATE analysis.roots SET alerted_at=NULL WHERE id=$1 RETURNING id)
+                 INSERT INTO analysis.detections(root_id,description) SELECT id,'Private finding' FROM cleared")
+        .bind(id).execute(stack.test_db.db().pool()).await.expect("non-alert evidence");
+    for raw in [
+        id.to_string(),
+        uuid::Uuid::nil().to_string(),
+        "malformed".to_owned(),
+    ] {
+        let response = stack
+            .get(&format!("/alerts/{raw}/preview"))
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .expect("answers");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{raw}");
+        let html = response.text().await.expect("HTML");
+        assert!(!html.contains("Private title") && !html.contains("Private finding"));
+    }
+}
+
+#[tokio::test]
+async fn the_preview_warns_when_a_short_finding_would_be_omitted() {
+    let (stack, _, session) = signed_in(&TRIAL).await;
+    let id = list_alert(&stack, "Findings", "2026-01-12T10:35:00Z", None).await;
+    let db = stack.test_db.db();
+    let path = format!("/alerts/{id}/preview");
+    sqlx::query(
+        "INSERT INTO analysis.detections(root_id,description)
+                 SELECT $1, 'Finding ' || i FROM generate_series(1,8) i ORDER BY i",
+    )
+    .bind(id)
+    .execute(db.pool())
+    .await
+    .expect("eight findings");
+    let exact = get(&stack, &session, &path).await;
+    assert!(exact.contains("Finding 8") && !exact.contains("Preview truncated"));
+    sqlx::query("INSERT INTO analysis.detections(root_id,description) VALUES ($1,'Finding 9')")
+        .bind(id)
+        .execute(db.pool())
+        .await
+        .expect("one more");
+    let clipped = get(&stack, &session, &path).await;
+    contains_all(
+        &clipped,
+        &[
+            "Finding 8",
+            "Preview truncated",
+            &format!(r#"href="/alerts/{id}?tree=full#analysis""#),
+        ],
+    );
+    assert!(!clipped.contains("Finding 9"));
+}
+
+#[tokio::test]
+async fn the_preview_warns_when_only_the_text_is_clipped() {
+    let (stack, _, session) = signed_in(&TRIAL).await;
+    let id = list_alert(&stack, &"à".repeat(321), "2026-01-12T10:35:00Z", None).await;
+    let html = get(&stack, &session, &format!("/alerts/{id}/preview")).await;
+    contains_all(
+        &html,
+        &["Preview truncated", &format!("{}…", "à".repeat(320))],
     );
 }

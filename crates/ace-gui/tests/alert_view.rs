@@ -2392,6 +2392,76 @@ async fn comment_and_directive_pages_read_one_observable_past_tree_limit() {
     .await
     .expect("inserts tail observable");
 
+    let id = alert_root.id;
+    let detection: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.detections(root_id,observable_id,description)
+         VALUES ($1,$2,'Tail finding') RETURNING id",
+    )
+    .bind(id)
+    .bind(tail_id)
+    .fetch_one(db.pool())
+    .await
+    .expect("detection");
+    land(
+        &stack,
+        id,
+        ace_core::tree::ObservableId(tail_id),
+        "rdap_analyzer",
+        &stub_result("rdap_analysis", "Tail analysis"),
+    )
+    .await;
+    let result: i64 = sqlx::query_scalar(
+        "UPDATE analysis.results SET error='missing reply' WHERE root_id=$1 RETURNING id",
+    )
+    .bind(id)
+    .fetch_one(db.pool())
+    .await
+    .expect("result");
+    let read = |session: &str, path: &str| stack.get(path).header("cookie", cookie(session)).send();
+    let preview = read(&alice_session, &format!("/alerts/{id}/preview"))
+        .await
+        .expect("preview")
+        .text()
+        .await
+        .expect("HTML");
+    let other = list_alert(&stack, "Other", "2026-01-12T10:35:00Z", None).await;
+    for (label, target) in [
+        ("Tail finding", format!(r#"id="d{detection}""#)),
+        ("198.51.100.7", format!(r#"id="o{tail_id}""#)),
+        ("rdap_analyzer", "missing reply".to_owned()),
+    ] {
+        let link = preview
+            .split("<a ")
+            .find(|link| link.contains(&format!(">{label}</a>")))
+            .expect("preview link");
+        let href = attribute(&format!(" {link}"), "href").expect("destination");
+        let page = read(&alice_session, &href).await.expect("linked page");
+        assert_eq!(page.status(), StatusCode::OK, "{href}");
+        let html = page.text().await.expect("HTML");
+        assert!(html.contains(&target), "missing {target} at {href}");
+        if label == "Tail finding" {
+            continue;
+        }
+        let mismatch = href.replace(&id.to_string(), &other.to_string());
+        assert_eq!(
+            read(&alice_session, &mismatch)
+                .await
+                .expect("different alert")
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            read(&bob_session, &href)
+                .await
+                .expect("without alert:read")
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        if label == "rdap_analyzer" {
+            assert!(href.contains(&format!("/results/{result}")));
+        }
+    }
+
     let comment_path = format!("/alerts/{}/observables/{tail_id}/comment", alert_root.id);
     let directive_path = format!("/alerts/{}/observables/{tail_id}/directives", alert_root.id);
 

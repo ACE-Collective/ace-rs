@@ -248,7 +248,7 @@ async fn the_list_is_bounded_and_read_under_alert_read() {
     tx.commit().await.expect("commits");
     sqlx::query(
         "INSERT INTO queue.tasks (root_id, observable_id, module, state, input_hashes, updated_at)
-         SELECT root_id, id, 'file_type', 'queued', '{}', now() - make_interval(secs => id)
+         SELECT root_id, id, value, 'queued', '{}', now() - make_interval(secs => id)
          FROM analysis.observables WHERE root_id = $1",
     )
     .bind(root)
@@ -266,6 +266,12 @@ async fn the_list_is_bounded_and_read_under_alert_read() {
             .all(|pair| pair[0].for_seconds >= pair[1].for_seconds),
         "the oldest first"
     );
+    let preview = service.alert_preview(&actor, root).await.expect("preview");
+    let rows = preview.work.expect("active tasks");
+    assert_eq!(rows.len(), 8);
+    for (row, task) in rows.iter().zip(&work.tasks) {
+        assert_eq!(row.module, task.module);
+    }
     assert!(matches!(
         service.alert_work(&actor, Uuid::new_v4()).await,
         Err(ServiceError::NotFound(_))
@@ -342,4 +348,44 @@ async fn a_large_preview_prioritizes_detections_and_limits_each_section_and_its_
         format!("{}…", "à".repeat(320))
     );
     assert!(preview.truncated);
+}
+
+#[tokio::test]
+async fn a_preview_shows_each_incomplete_result_once_after_the_pass_finishes() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (id, observable) = quiet_alert(db).await;
+    let service = service(db);
+    let actor = admin(db).await;
+    detection_on(db, id, observable, "Match").await;
+    sqlx::query("UPDATE analysis.roots SET pass=1, completed_pass=1 WHERE id=$1")
+        .bind(id)
+        .execute(db.pool())
+        .await
+        .expect("finish pass");
+    sqlx::query(
+        "INSERT INTO queue.tasks(root_id,observable_id,module,state,incomplete)
+        SELECT root_id,observable_id,module,'done',true FROM analysis.results WHERE root_id=$1",
+    )
+    .bind(id)
+    .execute(db.pool())
+    .await
+    .expect("partial answer");
+    for error in [None, Some("partial response")] {
+        let result: i64 = sqlx::query_scalar(
+            "UPDATE analysis.results SET error=$2 WHERE root_id=$1 RETURNING id",
+        )
+        .bind(id)
+        .bind(error)
+        .fetch_one(db.pool())
+        .await
+        .expect("result");
+        let preview = service.alert_preview(&actor, id).await.expect("preview");
+        assert_eq!(preview.analysis, ace_service::AnalysisState::Complete);
+        let rows = preview.work.expect("task status");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].result, Some(result));
+        assert_eq!(rows[0].state, "incomplete");
+        assert_eq!(rows[0].error.as_deref(), error);
+    }
 }

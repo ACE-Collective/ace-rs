@@ -2634,7 +2634,7 @@ table.alerts td:first-child {
   white-space: nowrap;
 }
 
-table.alerts button[data-preview] {
+table.alerts a[data-preview] {
   font-size: 0.85em;
   padding: 0.12rem var(--space-2);
 }

@@ -2,9 +2,10 @@
 // even when the analyst closes and reopens the same alert.
 (() => {
   const dialog = document.getElementById("alert-preview");
-  if (!dialog) return;
   const content = document.getElementById("preview-content");
   const retry = document.getElementById("preview-retry");
+  if (!dialog?.showModal || !content || !retry ||
+      !window.AbortSignal?.any || !AbortSignal.timeout) return;
   let current;
 
   async function preview(id) {
@@ -40,8 +41,11 @@
   }
 
   document.addEventListener("click", event => {
-    const button = event.target.closest("[data-preview]");
-    if (button) preview(button.dataset.preview);
+    const link = event.target.closest("a[data-preview]");
+    if (!link || event.defaultPrevented || event.button !== 0 ||
+        event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    preview(link.dataset.preview);
   });
   retry.addEventListener("click", () => preview(dialog.dataset.alert));
   dialog.addEventListener("close", () => {

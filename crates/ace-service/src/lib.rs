@@ -240,7 +240,7 @@ pub use alerts::{
     Alert, AlertDetection, AlertFile, AlertObservable, AlertObservableSummary, AlertPage,
     AlertQuery, AlertSort, AlertSummary, AnalysisState, FailedModule, FileDownload, FileHead,
     LIST_TIMEOUT, MAX_ALERT_COUNTS, MAX_ALERTS_PAGE, MAX_OBSERVABLES_PAGE, ModuleResult,
-    ObservablePage, RecordedActor, Relationship, ReviewAlert,
+    ObservablePage, RecordedActor, Relationship, ReviewAlert, observable_display_value,
 };
 pub use auth::{
     InvalidUsername, IssuedToken, MAX_PASSWORD_BYTES, MIN_PASSWORD_CHARS, NewApiKey, NewSession,

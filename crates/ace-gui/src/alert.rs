@@ -127,7 +127,7 @@ use std::time::Duration;
 
 use ace_service::{
     Actor, AlertObservable, AlertTree, AlertWatch, CACHE_WRITE, CacheInvalidation, ModuleResult,
-    ObservableComment, RequestParts, ServiceError, Transport,
+    ObservableComment, RequestParts, ServiceError, Transport, observable_display_value,
 };
 use askama::Template;
 use axum::body::Bytes;
@@ -818,17 +818,14 @@ fn observable_node(
     }
 }
 
-/// The observable's value as ace3's `display_value` reads: a file's path in place of its sha256, and a
-/// value an observable modifier rule set before either, with it in parentheses.
+/// The tree holds every alias, with the analyzed path first.
 fn display_value(observable: &AlertObservable) -> String {
-    let value = match observable.files.first() {
-        Some(file) if observable.kind == "file" => file.path.clone(),
-        _ => observable.value.clone(),
-    };
-    match &observable.display_value {
-        Some(shown) => format!("{shown} ({value})"),
-        None => value,
-    }
+    let path = observable
+        .files
+        .first()
+        .filter(|_| observable.kind == "file")
+        .map(|file| file.path.as_str());
+    observable_display_value(&observable.value, path, observable.display_value.as_deref())
 }
 
 /// An observable modifier rule that matched in the alert, as ace3's Observable Modifier Rules card
@@ -2306,6 +2303,50 @@ impl ResultPage {
     }
 }
 
+#[derive(Template)]
+#[template(path = "alert_branch.html")]
+struct BranchPage {
+    layout: Layout,
+    id: Uuid,
+    title: String,
+    tree: TreeView,
+}
+
+/// The selected observable and its modules, including those beyond the full tree's limit.
+pub(crate) async fn branch(
+    State(gui): State<Gui>,
+    viewer: SignedIn,
+    parts: Parts,
+    Path((raw, observable)): Path<(String, i64)>,
+) -> Response {
+    let id = match alert_id(&raw, &parts) {
+        Ok(id) => id,
+        Err(failure) => return failure.into_response(),
+    };
+    let branch = match gui
+        .service
+        .alert_branch(&viewer.actor, id, observable)
+        .await
+    {
+        Ok(branch) => branch,
+        Err(error) => return Failure::from_service(error, &parts).into_response(),
+    };
+    let mut tree = tree_view(&branch, &[], &ObservableActions::empty());
+    // There are no other branches to hide. Keep result links scoped to this observable too.
+    tree.prunable = false;
+    for line in &mut tree.lines {
+        if let TreeLine::Result(node) = line {
+            node.href.push_str(&format!("?observable={observable}"));
+        }
+    }
+    render(&BranchPage {
+        layout: viewer.layout,
+        id,
+        title: branch.alert.summary.title,
+        tree,
+    })
+}
+
 /// `GET /alerts/{id}/results/{result}`. It reads the alert's tree under `alert:read`, as the alert's page
 /// does, so a result is found only in an alert the viewer may read.
 pub(crate) async fn result_page(
@@ -2322,7 +2363,19 @@ pub(crate) async fn result_page(
     let Ok(result) = result.parse::<i64>() else {
         return missing().into_response();
     };
-    let tree = match gui.service.alert_tree(&viewer.actor, id).await {
+    let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
+    let read = match one(&query, "observable") {
+        Some(raw) => {
+            let Ok(observable) = raw.parse() else {
+                return missing().into_response();
+            };
+            gui.service
+                .alert_branch(&viewer.actor, id, observable)
+                .await
+        }
+        None => gui.service.alert_tree(&viewer.actor, id).await,
+    };
+    let tree = match read {
         Ok(tree) => tree,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };

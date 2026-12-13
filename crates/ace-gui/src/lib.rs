@@ -615,6 +615,7 @@ impl Gui {
             .route("/alerts/{id}/preview", get(alert::preview))
             .route("/alerts/{id}/live", get(alert::live))
             .route("/alerts/{id}/graph", get(alert::graph_page))
+            .route("/alerts/{id}/observables/{observable}", get(alert::branch))
             .route("/alerts/{id}/results/{result}", get(alert::result_page))
             .route(
                 "/alerts/{id}/results/{result}/invalidate-cache",

@@ -286,6 +286,18 @@ async fn fragment_load_shedding_returns_503_before_layout_or_permission_queries(
             .expect("answered");
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
         let logs = captured.text();
+        if path.ends_with("/preview") {
+            let warning = logs
+                .lines()
+                .find(|line| {
+                    line.contains("WARN") && line.contains("too many concurrent alert previews")
+                })
+                .expect("preview refusal warning");
+            contains_all(
+                warning,
+                &[&format!("actor={alice}"), &format!("alert={root}")],
+            );
+        }
         assert!(
             !logs.contains("reading the theme failed") && !logs.contains("checking "),
             "{path} queried layout before shedding load: {logs}"

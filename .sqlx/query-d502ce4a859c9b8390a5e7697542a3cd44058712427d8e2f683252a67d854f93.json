@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT observable_id AS \"observable!\", left(module,$2) AS \"module!\",\n                                  state AS \"state!\", result AS \"result?\", left(error,$2) AS error\n                           FROM (\n                               SELECT observable_id, module, state::text, NULL::bigint AS result, error, updated_at, id\n                               FROM queue.tasks\n                               WHERE root_id = $1 AND state IN ('queued','delayed','running','failed')\n                               UNION ALL\n                               SELECT r.observable_id, r.module,\n                                      CASE WHEN t.incomplete THEN 'incomplete' ELSE 'failed' END,\n                                      r.id, r.error, NULL, NULL\n                               FROM analysis.results r LEFT JOIN queue.tasks t\n                                 ON t.root_id = r.root_id AND t.observable_id = r.observable_id\n                                AND t.module = r.module AND t.state = 'done'\n                               WHERE r.root_id = $1 AND (r.error IS NOT NULL OR t.incomplete)\n                           ) work ORDER BY state NOT IN ('failed','incomplete'),\n                                           state = 'running' DESC, updated_at, id,\n                                           observable_id, module, result LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "observable!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "module!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "state!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "result?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "error",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d502ce4a859c9b8390a5e7697542a3cd44058712427d8e2f683252a67d854f93"
+}
