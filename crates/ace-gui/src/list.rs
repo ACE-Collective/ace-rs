@@ -1638,22 +1638,35 @@ pub(crate) async fn bulk_disposition(
     let mut failed = Vec::new();
     let mut skipped = Vec::new();
     let mut failure_status = StatusCode::CONFLICT;
+    let bulk_count = ids.len();
+    let mut metrics = Vec::new();
     for (raw, version) in ids.into_iter().zip(versions) {
         let Ok(id) = raw.parse::<Uuid>() else {
             failed.push((Uuid::nil(), format!("{raw:?} isn't an alert's id")));
             continue;
         };
-        match gui
+        let target = ace_service::DispositionTarget::reviewed(id, &version);
+        let result = gui
             .service
             .disposition(
                 &viewer.actor,
-                ace_service::DispositionTarget::reviewed(id, &version),
+                target,
                 &disposition,
                 takes.get(&id).copied(),
                 comment,
             )
-            .await
-        {
+            .await;
+        if gui.service.workspace_metrics_enabled() {
+            metrics.push(ace_service::workspace_metrics::Event::decision(
+                target,
+                gui.service.dispositions(),
+                &disposition,
+                comment,
+                bulk_count,
+                result.as_ref().err(),
+            ));
+        }
+        match result {
             Ok(_) => done.push(id),
             Err(ServiceError::AlertOwned { alert, owner, name }) => skipped.push(SkippedAlert {
                 alert,
@@ -1677,6 +1690,29 @@ pub(crate) async fn bulk_disposition(
                 failed.push((id, "it couldn't be dispositioned".to_owned()));
             }
         }
+    }
+    // One bounded wait for the entire selection, after every audit transaction.
+    if !metrics.is_empty() {
+        use crate::workspace_metrics::Screen;
+        let screen = if next.starts_with("/alerts/") {
+            Screen::Investigation
+        } else if next.starts_with("/events/") {
+            Screen::Shell
+        } else {
+            Screen::Queue
+        };
+        let review = one(&form, "review_id")
+            .and_then(|id| id.parse().ok())
+            .filter(|id| crate::workspace_metrics::random_id(*id))
+            .unwrap_or_else(Uuid::new_v4);
+        gui.record_metrics(
+            &viewer.actor,
+            viewer.layout.workspace,
+            screen,
+            review,
+            &metrics,
+        )
+        .await;
     }
     // ace3's Request signature tuning, for the alerts dispositioned (PLAN.md 5.17)
     let tuning =

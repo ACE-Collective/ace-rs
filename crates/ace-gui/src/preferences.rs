@@ -665,9 +665,28 @@ pub(crate) async fn set_workspace(
         )
         .into_response();
     };
-    let value = PreferenceValue::Workspace(ace_service::WorkspacePreference { id: Some(form.id) });
-    match gui.service.set_preference(&viewer.actor, &value).await {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+    let workspace = gui.workspaces.find(&form.id);
+    match gui
+        .service
+        .set_workspace_preference(&viewer.actor, form.id)
+        .await
+    {
+        Ok(changed) => {
+            if changed
+                && gui.service.workspace_metrics_enabled()
+                && let Some(workspace) = workspace
+            {
+                gui.record_metrics(
+                    &viewer.actor,
+                    workspace,
+                    crate::workspace_metrics::Screen::Shell,
+                    uuid::Uuid::new_v4(),
+                    &[ace_service::workspace_metrics::Event::preference_change()],
+                )
+                .await;
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(error) => Failure::from_service(error, &parts).into_response(),
     }
 }

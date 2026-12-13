@@ -242,6 +242,9 @@ gui:
 3. Before rolling back, remove `gui.workspaces` from the shared overlay and verify the queue
    and its refresh use Classic. Then deploy the older binaries.
 
+[Workspace usage](docs/workspace-metrics.md) describes optional interaction batches, committed
+decisions and expiry. Collection defaults to off and uses separate tables from the audit log.
+
 ### Site integrations
 
 ace3 loads integrations at run time as Python packages cloned into [`ace3/integrations/`](../ace3/integrations/), and each one runs registration hooks when it is imported ([#1031](https://github.com/ACE-Collective/ace3/issues/1031)). A site's integration is one of them. It is its own repository, ignored by ace3's git, and holds the site's email collector and its vendor integrations.

@@ -29,7 +29,7 @@
 //! action: `read` and `write` call it, and so does a function that needs a second permission in their
 //! transaction, or work in the core's own transactions through `Gate::require`. An adapter refusing
 //! before it reads uses `Service::require`. `Gate::allowed` is for deciding what to offer, and logs
-//! nothing.
+//! nothing. Workspace metrics omit the actor from a refusal and skip optional writes quietly.
 //!
 //! Six writes are a person's own and ask for no permission, because a user with no grants still has
 //! to be able to do them: `login`, `logout`, `change_own_password`, `update_own_profile`,
@@ -309,7 +309,7 @@ pub(crate) async fn require(
 /// The refusal `require` returns, logged: for a check that refuses on more than the grant, such as an
 /// export's component naming another export's record.
 pub(crate) fn denied(
-    actor: &Actor,
+    actor: impl std::fmt::Display,
     permission: &PermissionName,
     action: &'static str,
 ) -> ServiceError {

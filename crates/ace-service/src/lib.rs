@@ -178,6 +178,7 @@ mod svs_test_state;
 mod svs_validations;
 mod svs_worklist;
 mod users;
+pub mod workspace_metrics;
 mod yara_qa;
 
 use ace_core::bucket::BucketError;
@@ -339,7 +340,7 @@ pub use permission::{
     REMEDIATION_WRITE, SEARCH_INDEX, SIGNATURE_DOWNLOAD, SIGNATURE_QA_PURGE, SIGNATURE_READ,
     SIGNATURE_TUNE, SVS_ADMIN, SVS_COVERAGE_REFRESH, SVS_COVERAGE_SNAPSHOT, SVS_RUN_MANAGE,
     SVS_RUN_READ, SVS_RUN_REGISTER, SVS_RUN_TIMERS, SVS_VALIDATE, SVS_VALIDATION_PRUNE, USER_READ,
-    USER_SELF, USER_WRITE,
+    USER_SELF, USER_WRITE, WORKSPACE_METRICS_PRUNE,
 };
 pub use preferences::{
     AlertSectionsPreference, CommonalitiesPreference, MANAGE_COLUMNS, MAX_ALERT_SECTIONS,
@@ -686,6 +687,7 @@ pub struct Service {
     gate: Gate,
     orchestrator: Orchestrator,
     passwords: auth::Passwords,
+    workspace_metrics: ace_sdk::overlay::WorkspaceMetrics,
     workspace_ids: std::sync::Arc<[&'static str]>,
     /// The result listener, which the alert view's watches share.
     feed: std::sync::Arc<alert_view::Feed>,
@@ -748,6 +750,7 @@ impl Service {
             activity_definitions: std::sync::Arc::default(),
             orchestrator,
             passwords: auth::Passwords::new(),
+            workspace_metrics: Default::default(),
             workspace_ids: ["classic"].into(),
             feed: std::sync::Arc::default(),
             actions: ace_core::actions::ActionCatalog::default(),

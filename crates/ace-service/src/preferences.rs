@@ -653,10 +653,30 @@ impl Service {
         actor: &Actor,
         value: &PreferenceValue,
     ) -> Result<Preference, ServiceError> {
+        Ok(Preference::set_preference(self, actor, value).await?.0)
+    }
+
+    /// Count a workspace change only when the save changed the stored value.
+    pub async fn set_workspace_preference(
+        &self,
+        actor: &Actor,
+        id: String,
+    ) -> Result<bool, ServiceError> {
+        let value = PreferenceValue::Workspace(WorkspacePreference { id: Some(id) });
+        Ok(Preference::set_preference(self, actor, &value).await?.1)
+    }
+}
+
+impl Preference {
+    async fn set_preference(
+        service: &Service,
+        actor: &Actor,
+        value: &PreferenceValue,
+    ) -> Result<(Preference, bool), ServiceError> {
         let (user, _) = as_user(actor, "set_preference")?;
         if let PreferenceValue::Workspace(pref) = value
             && let Some(id) = pref.id.as_deref()
-            && !self.workspace_ids.contains(&id)
+            && !service.workspace_ids.contains(&id)
         {
             return Err(ServiceError::InvalidRequest(
                 "That workspace is unavailable.".into(),
@@ -665,7 +685,8 @@ impl Service {
         let (user, key) = (user.0, value.key());
         let json = value.to_json();
         let json = &json;
-        self.gate
+        service
+            .gate
             .write_own(actor, "set_preference", &|tx| {
                 Box::pin(async move {
                     let stored = sqlx::query!(
@@ -676,55 +697,78 @@ impl Service {
                     )
                     .fetch_optional(tx.conn())
                     .await?;
-                    let before = stored
-                        .as_ref()
-                        .map(|row| (read_row(user, key, row.value.clone()), row.updated_at));
-                    if let Some((Some(before), updated_at)) = &before
-                        && before == value
-                    {
-                        return Ok(Audited::unchanged(Preference {
-                            value: value.clone(),
-                            updated_at: Some(*updated_at),
-                            is_default: false,
-                        }));
+                    // FOR UPDATE cannot lock a missing row. If another first save
+                    // won, keep its value and compare it under the same lock.
+                    let (prior, mut updated_at) = match stored {
+                        Some(row) => (Some(row.value), row.updated_at),
+                        None => {
+                            let row = sqlx::query!(
+                                r#"INSERT INTO service.user_preferences AS p (user_id, key, value)
+                                   VALUES ($1, $2, $3)
+                                   ON CONFLICT (user_id, key) DO UPDATE SET value = p.value
+                                   RETURNING old.value AS "prior?", updated_at"#,
+                                user,
+                                key.name(),
+                                json,
+                            )
+                            .fetch_one(tx.conn())
+                            .await?;
+                            (row.prior, row.updated_at)
+                        }
+                    };
+                    let before = prior.map(|stored| read_row(user, key, stored));
+                    if let Some(previous) = &before {
+                        if previous.as_ref() == Some(value) {
+                            return Ok(Audited::unchanged((
+                                Preference {
+                                    value: value.clone(),
+                                    updated_at: Some(updated_at),
+                                    is_default: false,
+                                },
+                                false,
+                            )));
+                        }
+                        updated_at = sqlx::query_scalar!(
+                            "UPDATE service.user_preferences SET value = $3, updated_at = now()
+                             WHERE user_id = $1 AND key = $2 RETURNING updated_at",
+                            user,
+                            key.name(),
+                            json,
+                        )
+                        .fetch_one(tx.conn())
+                        .await?;
                     }
-                    let updated_at = sqlx::query_scalar!(
-                        "INSERT INTO service.user_preferences (user_id, key, value)
-                         VALUES ($1, $2, $3)
-                         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = now()
-                         RETURNING updated_at",
-                        user,
-                        key.name(),
-                        json,
-                    )
-                    .fetch_one(tx.conn())
-                    .await?;
                     let target = Target::user_preference(user, key.name());
                     let after = Stored::Value { value };
                     let change = match &before {
                         None => Change::added(target, &after)?,
-                        Some((Some(before), _)) => {
+                        Some(Some(before)) => {
                             Change::updated(target, &Stored::Value { value: before }, &after)?
                         }
-                        Some((None, _)) => Change::updated(
+                        Some(None) => Change::updated(
                             target,
                             &Stored::Unreadable { unreadable: true },
                             &after,
                         )?,
                     };
                     Ok(Audited::changed(
-                        Preference {
-                            value: value.clone(),
-                            updated_at: Some(updated_at),
-                            is_default: false,
-                        },
+                        (
+                            Preference {
+                                value: value.clone(),
+                                updated_at: Some(updated_at),
+                                is_default: false,
+                            },
+                            true,
+                        ),
                         change,
                     ))
                 })
             })
             .await
     }
+}
 
+impl Service {
     /// Forgets the caller's value for a key, so its default applies again, and returns the default. It
     /// needs no grant. A key with nothing stored changes nothing and has no row.
     pub async fn reset_preference(

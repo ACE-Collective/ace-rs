@@ -22,6 +22,7 @@ mod search_pages;
 mod signatures;
 mod svs;
 mod work_panel;
+mod workspace_metrics;
 mod workspaces;
 
 #[test]

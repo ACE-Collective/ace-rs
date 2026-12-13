@@ -239,6 +239,24 @@ pub struct GuiSection {
     pub commonalities_priority_types: Option<Vec<String>>,
     /// Which of the binary's layouts the GUI may use.
     pub workspaces: Workspaces,
+    pub workspace_metrics: WorkspaceMetrics,
+}
+
+/// Collection is opt-in. Each event keeps the retention set when it arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct WorkspaceMetrics {
+    pub enabled: bool,
+    pub retention_days: std::num::NonZeroU16,
+}
+
+impl Default for WorkspaceMetrics {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            retention_days: std::num::NonZeroU16::new(30).expect("positive default"),
+        }
+    }
 }
 
 /// The GUI always allows Classic, even when `enabled` omits it.
@@ -2101,6 +2119,34 @@ mod tests {
 
     fn manifests() -> Vec<Manifest> {
         vec![LINE_COUNTER, RESOLVER]
+    }
+
+    #[test]
+    fn workspace_metrics_require_a_positive_retention() {
+        let configure = |settings: &str| {
+            Overlay::from_yaml(&format!("gui: {{workspace_metrics: {{{settings}}}}}"))
+        };
+        assert!(configure("enabled: true, retention_days: 7").is_ok());
+        let old = Overlay::from_yaml("gui: {}")
+            .expect("old overlay")
+            .gui
+            .workspace_metrics;
+        assert!(!old.enabled);
+        assert_eq!(old.retention_days.get(), 30);
+        let configured = configure("enabled: true, retention_days: 7")
+            .unwrap()
+            .gui
+            .workspace_metrics;
+        assert!(configured.enabled);
+        assert_eq!(configured.retention_days.get(), 7);
+        for settings in [
+            "retention_days: 0",
+            "retention_days: -1",
+            "enabled: yesplease",
+            "duration: 4",
+        ] {
+            assert!(configure(settings).is_err(), "{settings}");
+        }
     }
 
     #[test]

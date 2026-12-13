@@ -598,6 +598,7 @@ async fn serve_with(
             ace_gui::workspace::REGISTERED,
         );
         let web_service = service.clone().with_workspace_ids(workspaces.ids());
+        let service = service.with_workspace_metrics(overlay.gui.workspace_metrics);
         let gui = ace_gui::Gui::new(service, web_config.transport)
             .with_workspace(workspaces)
             .with_sse_keepalive(sse_keepalive())
