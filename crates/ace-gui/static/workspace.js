@@ -86,9 +86,11 @@
         });
     }
 
-    function pendingEdits() {
+    function pendingEdits(redrawn) {
         return Array.from(document.querySelectorAll("main textarea, main input, main select")).some(field => {
             if (field.type === "hidden" || field.closest("dialog:not([open])")) return false;
+            // A POST can redraw an unsaved draft as the new field defaults.
+            if (redrawn && field.form) return true;
             if (field.type === "checkbox" || field.type === "radio") {
                 if (field.name === "alert" && queue || field.id === "tick-all") return false;
                 return field.checked !== field.defaultChecked;
@@ -110,19 +112,20 @@
             const posted = menu.hasAttribute("data-posted");
             const cancel = document.querySelector("[data-workspace-cancel] a");
             const result = document.querySelector("[data-workspace-return]");
-            const back = result?.querySelector("a");
-            // A POST can redraw an unsaved draft as the new field defaults.
-            const draft = posted && !back && !cancel && !review && document.querySelector("main form");
+            const redrawn = posted && !cancel && !review;
+            const pending = document.querySelector("main form[data-workspace-pending]");
             const loss = [];
             if (result?.dataset.workspaceReturn === "secret") loss.push("this one-time view of the secret");
+            if (pending) loss.push("the pending action and any unsaved text");
             if (cancel) loss.push("the pending confirmation");
             if ((posted && review) || dialog?.open) loss.push("the current review");
-            if (draft || pendingEdits() || (posted && review?.elements.comment.value)) loss.push("unsaved edits");
+            if (pendingEdits(redrawn) || (posted && review?.elements.comment.value)) loss.push("unsaved edits");
             if (!supports && selection.length) loss.push("the selected alerts");
             if (loss.length && !window.confirm("Switch workspaces and discard " + loss.join(" and ") + "?")) return;
 
             // Back must neither replay a POST nor reopen a confirmation.
             if (posted || cancel) {
+                const back = result?.querySelector("a");
                 const target = cancel?.href || review?.elements.next.value || back?.href || "/";
                 const url = new URL(target, location.origin);
                 url.searchParams.set("workspace", button.dataset.switch);

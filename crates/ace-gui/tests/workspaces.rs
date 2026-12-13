@@ -782,7 +782,20 @@ async fn workspace_browser() {
     for minor in ["admin", "run_register", "run_read", "run_manage"] {
         grant_to(&stack, &alice, "svs", minor).await;
     }
-    gui_run(&stack, &alice).await;
+    let run = gui_run(&stack, &alice).await;
+    let bob = user(&stack, "bob").await;
+    grant_to(&stack, &bob, "svs", "run_manage").await;
+    stack
+        .service
+        .take_svs_runs(&bob, &[run], &Default::default(), chrono::Utc::now())
+        .await
+        .expect("Bob owns the run");
+    let owned = list_alert(&stack, "Assigned", "2026-01-12T10:00:00Z", None).await;
+    take_alert(&stack, &bob, owned).await;
+    sqlx::query("ALTER TABLE analysis.alert_comments ADD CHECK (comment <> 'Retry this comment')")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("reject one disposition comment");
     grant_to(&stack, &alice, "user", "self").await;
     for (i, title) in [
         "Invoice from reports.example.com",
@@ -815,7 +828,7 @@ async fn workspace_browser() {
     .expect("runs Chromium check");
     assert!(result.success());
     assert_eq!(workspace_writes(&stack).await, 1);
-    // The only confirmed disposition is the last alert on the second page.
+    // Only the last alert on the second page should have a saved disposition.
     assert_eq!(
         sqlx_count(
             &stack.test_db,

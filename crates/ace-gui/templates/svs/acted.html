@@ -18,7 +18,7 @@
   {%- endif %}
   {%- if !view.left_alone.is_empty() %}
   <h3>Left alone: someone else owns them ({{ view.left_alone.len() }})</h3>
-  <form method="post" action="/svs/runs/bulk" class="bulk">
+  <form data-workspace-pending method="post" action="/svs/runs/bulk" class="bulk">
     <input type="hidden" name="action" value="{{ view.action }}">
     <input type="hidden" name="reason" value="{{ view.reason }}">
     <input type="hidden" name="back" value="{{ view.back }}">

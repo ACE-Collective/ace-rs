@@ -143,10 +143,12 @@ read('document.querySelector("a[rel=next]").click()')
 wait("page two", 'location.search.includes("after=") && document.readyState === "complete"')
 position = read("location.search")
 assert read('document.querySelector("input[name=alert]").value') != alert
+read('document.querySelector("#bulk-disposition").value = "REVIEWED"')
 read('document.querySelector("input[name=alert]").click(); document.querySelector("form#bulk button.primary").click()')
 wait("review dialog", 'document.querySelector("#disposition-dialog").open')
 read('document.querySelector("#disposition-review [name=confirm]").click()')
 wait("result", 'document.querySelector(".bulk-result .done") && document.readyState === "complete"')
+assert read('document.querySelector(".save-to-event") !== null')
 switch("trial")
 assert read("location.search") == position.replace("workspace=classic", "workspace=trial")
 read("history.back()")
@@ -189,11 +191,47 @@ assert read('document.querySelector("#status").selectedOptions.length') == 2
 switch("trial", True)
 assert read('document.querySelector("#status").selectedOptions.length') == 1
 
+
+def leave_pending(selector, value, path, query):
+    switch("trial", False)
+    assert read(f'document.querySelector("{selector}").value') == value
+    switch("trial", True)
+    assert read("location.pathname") == path
+    assert read("location.search") == query, read("location.href")
+
+
+# Back and a pending action can appear together on the same result.
+for title, form, comment in [
+    ("Invoice", "retry", "Retry this comment"),
+    ("Assigned", "take-owned", "Keep this comment"),
+]:
+    page.open(f"/?f=description:{title}&workspace=classic")
+    read('document.querySelector("input[name=alert]").click(); document.querySelector("form#bulk button.primary").click()')
+    wait("review dialog", 'document.querySelector("#disposition-dialog").open')
+    read(f"""document.querySelector("#review-comment").value = "{comment}";
+        document.querySelector("#disposition-review [name=confirm]").click()""")
+    wait(form, f'document.querySelector(".bulk-result .{form}") && document.readyState === "complete"')
+    leave_pending(f".{form} [name=comment]", comment, "/", f"?f=description%3A{title}&common=1&workspace=trial")
+
+page.open("/?f=description:Assigned&workspace=classic")
+owned = read('document.querySelector("input[name=alert]").value')
+submit("""document.querySelector("input[name=alert]").click();
+    document.querySelector("button[name=owner][value=me]").click()""", "/alerts/owner")
+leave_pending(".take-owned [name=alert]", owned, "/", "?f=description%3AAssigned&common=1&workspace=trial")
+
+page.open("/svs/runs?f=state%3Aended&workspace=classic")
+submit("""document.querySelector("input[name=run]").click();
+    document.querySelector("#bulk-reason").value = "Already investigated";
+    document.querySelector("#bulk button[value=close]").click()""", "/svs/runs/bulk")
+leave_pending(".svs-acted [name=reason]", "Already investigated", "/svs/runs", "?f=state%3Aended&workspace=trial")
+
 # Cancel cannot apply to an ended run. Back leads to the filtered list.
 page.open("/svs/runs?f=state%3Aended&workspace=classic")
 submit("""document.querySelector("input[name=run]").click();
     document.querySelector("#bulk button[value=cancel]").click()""", "/svs/runs/bulk")
+submit('document.querySelector(".svs-acted button").click()', "/svs/runs/bulk")
 assert read('document.querySelector(".svs-acted") !== null')
+assert read('document.querySelector(".svs-acted form") === null')
 switch("trial")
 assert read("location.pathname") == "/svs/runs", read("location.href")
 assert read("location.search") == "?f=state%3Aended&workspace=trial"

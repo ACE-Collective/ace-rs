@@ -35,7 +35,7 @@
     <li>{{ failure.0 }}: {{ failure.1 }}</li>
     {%- endfor %}
   </ul>
-  <form method="post" action="/alerts/disposition/review" class="retry">
+  <form data-workspace-pending method="post" action="/alerts/disposition/review" class="retry">
     {%- for failure in failed %}
     <input type="hidden" name="alert" value="{{ failure.0 }}">
     {%- endfor %}
@@ -50,7 +50,7 @@
     <li><a href="/alerts/{{ alert.0 }}">{{ alert.0 }}</a>: owned by {{ alert.1 }}</li>
     {%- endfor %}
   </ul>
-  <form method="post" action="/alerts/disposition/review" class="take-owned">
+  <form data-workspace-pending method="post" action="/alerts/disposition/review" class="take-owned">
     {%- for alert in left.alerts %}
     <input type="hidden" name="alert" value="{{ alert.0 }}">
     {%- endfor %}
