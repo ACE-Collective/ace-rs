@@ -112,3 +112,125 @@ test("a failed submit can resume the same alert without giving a different alert
     assert.equal(records[2].timing.seq, 3);
     assert.notEqual(records[3].review_id, records[0].review_id);
 });
+
+const alertPath = "/alerts/aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
+const script = require("node:fs").readFileSync(require.resolve("../../crates/ace-gui/static/review.js"), "utf8");
+
+// Run the browser listeners against a fixed clock, including the gap between documents.
+function tab(overrides = {}) {
+    const events = [];
+    const storage = new Map();
+    let now = 0;
+    function load(pathname = alertPath, focused = true) {
+        const window = new EventTarget();
+        const form = Object.assign(new EventTarget(), {action: "https://example.org/alerts/disposition"});
+        const preview = new EventTarget();
+        const dialog = Object.assign(new EventTarget(), {querySelector: () => new EventTarget()});
+        const document = Object.assign(new EventTarget(), {
+            body: {dataset: {workspace: "classic"}},
+            visibilityState: focused ? "visible" : "hidden",
+            hasFocus: () => document.visibilityState === "visible",
+            querySelector: () => null,
+            getElementById: id => ({"disposition-review": form, "alert-preview": preview,
+                "disposition-dialog": dialog})[id],
+        });
+        const start = now;
+        require("node:vm").runInNewContext(script, {
+            window, document, crypto, AbortSignal, URL, setTimeout, clearTimeout,
+            location: {pathname, origin: "https://example.org"},
+            performance: {timeOrigin: start, now: () => now - start},
+            sessionStorage: {
+                getItem: key => storage.get(key) ?? null,
+                setItem: (key, value) => storage.set(key, value),
+                removeItem: key => storage.delete(key),
+            },
+            requestAnimationFrame: frame => focused && frame(),
+            fetch: async (_, options) => {
+                const batch = JSON.parse(options.body);
+                events.push(...batch.events.map(e => ({id: batch.review_id, ...e.timing})));
+                return {ok: true};
+            },
+            ...overrides,
+        });
+        return {
+            document, preview,
+            submit(target = form) {
+                window.dispatchEvent(Object.defineProperty(new Event("submit"), "target", {value: target}));
+            },
+            leave: () => window.dispatchEvent(new Event("pagehide")),
+        };
+    }
+    return {events, load, advance: ms => now += ms};
+}
+
+test("saving a comment keeps the reading on both sides of the redirect through submission", () => {
+    const {load, events, advance} = tab();
+    const before = load();
+    advance(2000);
+    before.submit({method: "post", action: "https://example.org" + alertPath + "/comments"});
+    advance(20);
+    before.leave();
+    const after = load();
+    advance(100);
+    after.submit();
+    assert.equal(events.at(-1).phase, "submit");
+    assert.equal(events.at(-1).id, events[0].id);
+    assert.equal(events.reduce((sum, event) => sum + event.active_ms, 0), 2100);
+    assert.equal(events.reduce((sum, event) => sum + event.wait_ms, 0), 20);
+});
+
+test("a comment redirect to another alert starts a new review", () => {
+    const {load, events} = tab();
+    const before = load();
+    before.submit({method: "post", action: "https://example.org" + alertPath + "/comments"});
+    before.leave();
+    const after = load(alertPath.replace("aaaa", "bbbb"));
+    after.submit();
+    assert.notEqual(events.at(-1).id, events[0].id);
+});
+
+test("a hidden destination counts only the focused part of a handoff as waiting", () => {
+    const {load, advance, events} = tab();
+    const before = load();
+    before.document.dispatchEvent(new CustomEvent("ace-switch", {detail: "classic"}));
+    before.leave();
+    advance(20);
+    const after = load(alertPath, false);
+    advance(240000);
+    after.document.visibilityState = "visible";
+    after.document.dispatchEvent(new Event("visibilitychange"));
+    after.submit();
+    assert.equal(events.at(-1).id, events[0].id);
+    assert.equal(events.reduce((sum, event) => sum + event.wait_ms, 0), 20);
+    assert.equal(events.reduce((sum, event) => sum + event.hidden_ms, 0), 240000);
+});
+
+test("a failed first preview separates background time from waiting", () => {
+    const {load, advance, events} = tab();
+    const {preview, document, leave} = load("/");
+    preview.dataset = {alert: "selected"};
+    preview.dispatchEvent(new CustomEvent("ace-preview", {detail: "request"}));
+    advance(30);
+    document.visibilityState = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    advance(7970);
+    preview.dispatchEvent(new CustomEvent("ace-preview", {detail: "error"}));
+    leave();
+    assert.equal(events.length, 1);
+    assert.equal(events[0].wait_ms, 30);
+    assert.equal(events[0].hidden_ms, 7970);
+    assert.equal(events[0].first_ms, null);
+});
+
+test("a lost batch reports its size and cause without the request or exception message", async () => {
+    for (const name of ["TimeoutError", "TypeError"]) {
+        const warnings = [];
+        const {load} = tab({
+            console: {warn: (...args) => warnings.push(args)},
+            fetch: async () => { throw new DOMException("private", name); },
+        });
+        load().leave();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(warnings, [["Workspace measurements lost", name, 3]]);
+    }
+});

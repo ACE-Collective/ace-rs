@@ -19,7 +19,7 @@
         }
 
         tick() {
-            if (!this.current) return;
+            if (!this.current && !this.waiting) return;
             const now = this.now();
             const elapsed = now - this.last;
             if (!this.focused) this.time.hidden_ms += elapsed;
@@ -45,7 +45,12 @@
         }
 
         wait() {
-            this.tick();
+            // A first preview or incoming transfer has no visible evidence yet.
+            if (this.current) this.tick();
+            else {
+                this.last = this.now();
+                this.time = {active_ms: 0, wait_ms: 0, hidden_ms: 0, idle_ms: 0};
+            }
             this.waiting = true;
             this.until = 0;
         }
@@ -78,9 +83,10 @@
             const resume = transfer?.alert === alert;
             this.current = resume ? {...transfer, screen} : {alert, screen, review_id: randomId(), seq: 0};
             this.last = this.now();
-            this.waiting = false;
             const gap = resume ? Math.max(0, this.last - transfer.left) : 0;
-            this.time = {active_ms: 0, wait_ms: gap, hidden_ms: 0, idle_ms: 0};
+            const hidden = this.waiting ? Math.min(this.time.hidden_ms, gap) : 0;
+            this.waiting = false;
+            this.time = {active_ms: 0, wait_ms: gap - hidden, hidden_ms: hidden, idle_ms: 0};
             this.until = this.last + 60000;
             this.record("exposure", switched ? "switch" : resume ? "checkpoint" : "start",
                 resume || requested == null ? null : this.last - requested);
@@ -126,14 +132,15 @@
     function flush() {
         if (!batch) return;
         clearTimeout(timer);
+        const count = batch.events.length;
         const body = JSON.stringify(batch);
         batch = null;
         fetch(endpoint, {
             body, method: "POST", keepalive: true, redirect: "error",
             headers: {"Content-Type": "application/json"}, signal: AbortSignal.timeout(3000),
         }).then(response => {
-            if (!response.ok) console.warn("Workspace measurements refused", response.status);
-        }).catch(() => console.warn("Workspace measurements lost"));
+            if (!response.ok) console.warn("Workspace measurements refused", response.status, count);
+        }).catch(error => console.warn("Workspace measurements lost", error.name, count));
     }
 
     const review = new Review(now, ({alert, screen, review_id, kind, timing}) => {
@@ -181,6 +188,9 @@
         } else if (transfer?.switchTo) {
             pending = {id: transfer.alert, screen: "queue", transfer};
         }
+        // A hidden tab may not get an animation frame until it regains focus.
+        review.focus(focused());
+        if (transfer) review.wait();
         requestAnimationFrame(visible);
     }
 
@@ -201,9 +211,9 @@
         if (review.current) review.record(kind, phase);
         else if (requested != null) {
             // A request that never showed evidence isn't a timed review.
+            review.tick();
             review.send({alert: id, screen: "preview", review_id: randomId(), kind,
-                timing: {seq: 1, phase, first_ms: null, active_ms: 0,
-                    wait_ms: now() - requested, idle_ms: 0, hidden_ms: 0}});
+                timing: {seq: 1, phase, first_ms: null, ...review.time}});
         }
         review.pause();
         requested = null;
@@ -257,7 +267,21 @@
             review.wait();
             return;
         }
-        if (event.target !== form) return;
+        if (event.target !== form) {
+            if (!alert || review.current.alert !== alert || event.target.method !== "post") return;
+            // Withdraw overrides the disposition form's action. Only follow posts
+            // that redirect back to this alert or the current result.
+            const action = new URL(event.submitter?.getAttribute("formaction") || event.target.action, location.href);
+            if (action.origin !== location.origin) return;
+            const path = "/alerts/" + alert;
+            if (action.pathname.startsWith(path + "/") || action.pathname === "/alerts/owner" ||
+                action.pathname === "/preferences/alert-section" ||
+                /^\/signatures\/tuning\/requests\/\d+\/withdraw$/.test(action.pathname)) {
+                navigation = {path: event.target.elements?.return_to?.value === "result" ? location.pathname : path};
+                review.wait();
+            }
+            return;
+        }
         const id = review.current.review_id;
         form.addEventListener("formdata", event => event.formData.set("review_id", id), {once: true});
         navigation = {path: new URL(form.action).pathname, submitted: review.submit()};
@@ -266,7 +290,10 @@
 
     document.addEventListener("click", event => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        if (event.target.closest("main details:not([open]) > summary")) review.record("evidence_expansion");
+        if (alert && review.current?.alert === alert &&
+            event.target.closest("main details.section:not([open]) > summary, main .analysis-view details:not([open]) > summary")) {
+            review.record("evidence_expansion");
+        }
         const link = event.target.closest("a[href]");
         if (!link || dialog?.contains(link) || link.target || link.hasAttribute("download") || link.hasAttribute("data-preview") ||
             link.origin !== location.origin || (link.pathname === location.pathname && link.search === location.search)) return;

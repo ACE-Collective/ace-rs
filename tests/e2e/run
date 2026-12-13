@@ -1225,6 +1225,8 @@ def check_live_alert(email, failures):
         check_alert_list(page, root, expect)
         check_range_selection(page, expect)
         check_disposition_review(page, expect)
+        if not SITE_RUN:
+            check_review_metrics(page, expect)
     finally:
         page.close()
 
@@ -1698,6 +1700,118 @@ def check_disposition_review(page, expect):
     finally:
         page.call("Emulation.setScriptExecutionDisabled", value=False)
         sql(f"DELETE FROM analysis.roots WHERE id IN ('{current}', '{other}')")
+
+
+def check_review_metrics(page, expect):
+    """Follow the review ID through a preview, a comment, a stale decision and a retry."""
+    current, other, third = (str(uuid.uuid4()) for _ in range(3))
+    sql(f"""INSERT INTO analysis.roots (id, analysis_mode, description, event_time_source, alerted_at)
+           VALUES ('{current}', 'correlation', 'e2e-timing-current', 'unset', now()),
+                  ('{other}', 'correlation', 'e2e-timing-other', 'unset', now()),
+                  ('{third}', 'correlation', 'e2e-timing-third', 'unset', now());
+           INSERT INTO analysis.alert_comments (root_id, created_by, comment)
+           SELECT '{other}', '{{"kind":"internal","id":"test"}}', 'example' FROM generate_series(1,4)""")
+
+    def click(selector):
+        page.evaluate(f"document.querySelector({json.dumps(selector)}).click()")
+
+    def batches():
+        page.call("Browser.getVersion")
+        return [json.loads(r["postData"]) for e in page.events if e["method"] == "Network.requestWillBeSent"
+                for r in [e["params"]["request"]] if "/workspace/metrics?" in r["url"]]
+
+    def received(kind, count):
+        wait_for(f"{count} recorded {kind} events", lambda: sum(
+            e["kind"] == kind for b in batches() for e in b["events"]) >= count, within=30)
+
+    def decide():
+        page.evaluate("document.querySelector('#alert-disposition').value = 'FALSE_POSITIVE';"
+                      "document.querySelector('form.disposition button.primary').click()")
+        page.wait("the confirmation dialog", "document.querySelector('#disposition-dialog').open", within=30)
+
+    def confirmations():
+        forms = [urllib.parse.parse_qs(e["params"]["request"]["postData"]) for e in page.events
+                 if e["method"] == "Network.requestWillBeSent"
+                 and e["params"]["request"]["url"].endswith("/alerts/disposition/review")]
+        return [fields.get("review_id", [None])[0] for fields in forms if "confirm" in fields]
+
+    def audited(alert):
+        rows = sql(f"""SELECT r.disposition, count(*) FROM analysis.roots r JOIN service.audit a
+                       ON a.target_id = r.id::text AND a.action = 'disposition'
+                       WHERE r.id = '{alert}' GROUP BY r.disposition""")
+        expect(rows == [["FALSE_POSITIVE", "1"]], "the confirmed alert has exactly one disposition audit")
+
+    try:
+        page.call("Network.enable")
+        page.call("Page.navigate", url=f"{GUI_IN_STACK}/?f=description:e2e-timing-")
+        link = f"#alert-row-{current} [data-preview]"
+        page.wait("the timing fixtures", f"!!document.querySelector('{link}')", within=30)
+        page.events.clear()
+        click(link)
+        received("exposure", 1)
+        page.evaluate("document.querySelector('#alert-preview').close()")
+        page.wait("the closed preview", "!document.querySelector('#preview-content').childElementCount", within=30)
+        click(".more-filters summary")
+        click(f"#alert-row-{other} details.row-comments summary")
+        click(link)
+        page.wait("the reopened preview", "!!document.querySelector('#preview-content h2 a')", within=30)
+        received("exposure", 2)
+        click("#preview-content h2 a")
+        page.wait("the investigation", "!!document.querySelector('#detections')", within=30)
+        received("investigation", 1)
+        page.evaluate("document.querySelector('#detections').open = false")
+        click(".signature-tuning summary")
+        click("#detections summary")
+        wait_for("the investigation expansion", lambda: any(
+            b["screen"] == "investigation" and any(e["kind"] == "evidence_expansion" for e in b["events"])
+            for b in batches()), within=30)
+        expanded = [b["screen"] for b in batches() for e in b["events"] if e["kind"] == "evidence_expansion"]
+        expect(expanded == ["investigation"], f"only the detection verdicts counted as evidence, got {expanded}")
+
+        # A comment redirects to the same investigation. Wait for its new exposure
+        # before changing the reviewed version under the open confirmation dialog.
+        page.evaluate("document.querySelector('#new-comment').value = 'review note'")
+        click(".add-comment button")
+        page.wait("the saved comment", "!!document.querySelector('#comments .comment-edit')", within=30)
+        received("investigation", 2)
+        decide()
+        sql(f"""UPDATE analysis.roots SET disposition = 'OPEN', dispositioned_at = now(),
+                dispositioned_by = '{{"kind":"internal","id":"test"}}' WHERE id = '{current}'""")
+        click("#disposition-review button.primary")
+        page.wait("the stale decision", "!!document.querySelector('form.retry')", within=30)
+        received("exposure", 5)
+        click("form.retry button")
+        page.wait("the new review form", "!!document.querySelector('#disposition-review')", within=30)
+        received("exposure", 6)
+        click("#disposition-review button.primary")
+        page.wait("the confirmed retry", "!!document.querySelector('.bulk-result .done')", within=30)
+        sent = batches()
+        review = sent[0]["review_id"]
+        expect(all(b["review_id"] == review and b["alert"] == current for b in sent)
+               and confirmations() == [review, review],
+               "both confirmations and all measurements use the preview's review ID")
+        audited(current)
+
+        for alert, unavailable, script in [
+            (other, "storage", "Object.defineProperty(window,'sessionStorage',{get(){throw new Error()}})"),
+            (third, "random IDs", "crypto.getRandomValues = () => {throw new Error()}"),
+        ]:
+            hook = page.call("Page.addScriptToEvaluateOnNewDocument", source=script)
+            try:
+                page.events.clear()
+                page.call("Page.navigate", url=f"{GUI_IN_STACK}/alerts/{alert}")
+                page.wait("the next alert", "!!document.querySelector('#alert-disposition')", within=30)
+                decide()
+                click("#disposition-review button.primary")
+                page.wait(f"a decision without {unavailable}", "!!document.querySelector('.bulk-result .done')",
+                          within=30)
+                audited(alert)
+                if unavailable == "random IDs":
+                    expect(confirmations() == [None], "the decision can omit the browser ID")
+            finally:
+                page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=hook["identifier"])
+    finally:
+        sql(f"DELETE FROM analysis.roots WHERE id IN ('{current}', '{other}', '{third}')")
 
 
 def check_preview_fallback(page, expect, url):

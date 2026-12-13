@@ -1274,3 +1274,88 @@ async fn only_complete_timelines_contribute_to_the_classic_baseline() {
     assert_eq!(rows[1].get::<f64, _>("median_first_ms"), 143.);
     assert_eq!(rows[3].get::<i64, _>("missing_events"), 1);
 }
+
+#[tokio::test]
+async fn only_clean_classic_false_positives_enter_the_timed_sample() {
+    use sqlx::Row;
+    let stack = trial().await;
+    let session = writer(&stack).await;
+    for case in ["clean", "switch", "correction", "retry", "missing submit"] {
+        let previous = (case == "correction").then_some("IGNORE");
+        let alert = list_alert(&stack, case, "2026-01-12T10:35:00Z", previous).await;
+        let form = [
+            ("alert", alert.to_string()),
+            ("disposition", "FALSE_POSITIVE".to_string()),
+            ("workspace", "classic".to_string()),
+        ];
+        let review = stack
+            .disposition_post(&session, &form)
+            .await
+            .text()
+            .await
+            .unwrap();
+        let id = Uuid::new_v4();
+        let mut confirm = confirmation(&review);
+        confirm.push(("review_id".into(), id.to_string()));
+        let mut phases = vec!["start"];
+        match case {
+            "switch" => phases.push("switch"),
+            "retry" => phases.push("submit"),
+            _ => {}
+        }
+        if case != "missing submit" {
+            phases.push("submit");
+        }
+        for (index, phase) in phases.into_iter().enumerate() {
+            let workspace = if case == "switch" && index == 0 {
+                "?workspace=trial"
+            } else {
+                "?workspace=classic"
+            };
+            let body = json!({
+                "version": 1, "screen": "investigation", "review_id": id, "alert": alert,
+                "events": [{"id": Uuid::new_v4(), "kind": "review", "timing": {
+                    "seq": index + 1, "phase": phase, "first_ms": (index == 0).then_some(100),
+                    "active_ms": if index == 0 {0} else {700}, "wait_ms": 0, "hidden_ms": 0, "idle_ms": 0
+                }}]
+            });
+            let sent = send_in(&stack, &session, &body, workspace)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(sent.status(), StatusCode::NO_CONTENT);
+            if case == "retry" && index == 1 {
+                let mut stale = confirm.clone();
+                stale.iter_mut().find(|(k, _)| k == "review").unwrap().1 =
+                    format!("{alert}:missing");
+                assert_eq!(
+                    stack.disposition_post(&session, &stale).await.status(),
+                    StatusCode::CONFLICT
+                );
+            }
+        }
+        assert_eq!(
+            stack.disposition_post(&session, &confirm).await.status(),
+            StatusCode::OK
+        );
+    }
+    let rows = baseline(&stack).await;
+    let cohorts: Vec<_> = rows.iter().map(|r| r.get::<String, _>("cohort")).collect();
+    assert_eq!(
+        cohorts,
+        [
+            "classic false positive",
+            "correction",
+            "mixed or trial",
+            "unmeasured",
+            "with errors"
+        ]
+    );
+    for row in &rows {
+        assert_eq!(row.get::<i64, _>("reviews"), 1);
+        assert_eq!(row.get::<i64, _>("affected"), 1);
+        assert_eq!(row.get::<String, _>("committed_in"), "classic");
+    }
+    assert_eq!(rows[0].get::<f64, _>("median_active_ms"), 700.);
+    assert_eq!(rows[3].get::<i64, _>("missing_submit"), 1);
+}

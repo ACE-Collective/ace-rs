@@ -8,6 +8,9 @@
 # two-run check turns it on, for its own samples, to check that a hit is a run.
 analysis_cache:
   enabled: false
+gui:
+  workspace_metrics:
+    enabled: true
 # The Splunk instance (PLAN.md decision 41), named as ace3 names its instance, with ace3's secret
 # name for its password.
 connections:
