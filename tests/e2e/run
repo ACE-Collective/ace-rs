@@ -1224,6 +1224,7 @@ def check_live_alert(email, failures):
         check_owner_notice(page, root, expect)
         check_alert_list(page, root, expect)
         check_range_selection(page, expect)
+        check_disposition_review(page, expect)
     finally:
         page.close()
 
@@ -1583,6 +1584,122 @@ def check_root_metrics(roots, failures):
                f"with their run times, adding up to the root's: {json.dumps(modules)}")
 
 
+def check_disposition_review(page, expect):
+    """A shortcut or command reviews the focused row alone, even with another row checked."""
+    current, other = str(uuid.uuid4()), str(uuid.uuid4())
+    sql(f"""INSERT INTO analysis.roots (id, analysis_mode, description, event_time_source, alerted_at)
+           VALUES ('{current}', 'correlation', 'e2e-review-current', 'unset', now()),
+                  ('{other}', 'correlation', 'e2e-review-other', 'unset', now())""")
+
+    def key(name, code, modifiers=0, repeat=False):
+        for held in range(2 if repeat else 1):
+            page.call("Input.dispatchKeyEvent", type="keyDown", key=name, windowsVirtualKeyCode=code,
+                      modifiers=modifiers, autoRepeat=bool(held), text=name if len(name) == 1 else "")
+        page.call("Input.dispatchKeyEvent", type="keyUp", key=name, windowsVirtualKeyCode=code,
+                  modifiers=modifiers)
+
+    def posts():
+        return [e for e in page.events if e["method"] == "Network.requestWillBeSent"
+                and e["params"]["request"]["url"].endswith("/alerts/disposition/review")]
+
+    def stored():
+        return sql(f"""SELECT r.id::text, r.disposition, c.comment, a.details->>'comment',
+                               (c.author_id = r.owner_id)::text
+                        FROM analysis.roots r
+                        LEFT JOIN analysis.alert_comments c ON c.root_id = r.id
+                        LEFT JOIN service.audit a ON a.target_id = r.id::text AND a.action = 'disposition'
+                        WHERE r.id IN ('{current}', '{other}') AND
+                              (r.disposition IS NOT NULL OR c.id IS NOT NULL OR a.id IS NOT NULL)""")
+
+    try:
+        page.call("Network.enable")
+        page.call("Page.navigate", url=f"{GUI_IN_STACK}/?f=description:e2e-review-")
+        page.wait("two rows", "document.querySelectorAll('#alert-list [name=alert]').length === 2", within=30)
+        page.evaluate(f"document.querySelector('#alert-row-{other} input').click();"
+                      f"document.querySelector('#alert-row-{current} input').focus()")
+        page.events.clear()
+        key("f", 70, repeat=True)
+        if not expect(page.evaluate("document.activeElement.id === 'review-comment'"),
+                      "the shortcut focuses the review comment"):
+            return
+        expect(page.evaluate("document.querySelector('#disposition-review ul').innerText.includes('e2e-review-current')"
+                             " && document.querySelector('#disposition-review button.primary').innerText === "
+                             "'Confirm FALSE_POSITIVE for 1 alert'"), "the review names one alert")
+        expect(page.evaluate("document.activeElement.value === ''"), "holding the shortcut leaves no comment")
+        key("f", 70)
+        expect(page.evaluate("document.activeElement.value === 'f'"), "a fresh f types into the comment")
+        page.call("Input.insertText", text="draft")
+        for modifier in (0, 2, 4, 8):
+            key("Enter", 13, modifier)
+        key("Escape", 27)
+        expect(page.evaluate("!document.querySelector('dialog[open]')") and not posts() and not stored(),
+               "typing, Enter, repeated keys and Escape neither post nor write")
+        # Stop a navigation before it reaches the server, then review a different row.
+        page.evaluate(f"document.querySelector('#alert-row-{other} input').focus()")
+        key("f", 70)
+        page.call("Fetch.enable", patterns=[{"urlPattern": "*/alerts/disposition/review", "resourceType": "Document"}])
+        try:
+            page.evaluate("document.querySelector('#disposition-review button.primary').click()")
+
+            def paused():
+                # Only the browser can answer while the renderer waits for navigation.
+                page.call("Browser.getVersion")
+                return next((e["params"]["requestId"] for e in page.events
+                             if e["method"] == "Fetch.requestPaused"), None)
+
+            request = wait_for("a paused confirmation", paused, within=30)
+            page.call("Fetch.failRequest", requestId=request, errorReason="Aborted")
+        finally:
+            page.call("Fetch.disable")
+        page.evaluate("document.querySelector('#disposition-review a').click()")
+        expect(not stored(), "stopping and cancelling the other row leaves it alone")
+        page.events.clear()
+        page.evaluate(f"document.querySelector('#alert-row-{current} input').dispatchEvent("
+                      "new CustomEvent('ace-disposition', {bubbles:true, detail:'FALSE_POSITIVE'}))")
+        expect(page.evaluate("document.activeElement.id === 'review-comment'") and not posts(),
+               "a command opens the same review")
+        page.call("Input.insertText", text="reviewed")
+        expect(page.evaluate("const submit = document.querySelector('#disposition-review button.primary');"
+                             "submit.click(); submit.click(); submit.disabled"),
+               "a new review after a stopped confirmation submits")
+        page.wait("the disposition result", "!!document.querySelector('.bulk-result')", within=30)
+        expect(len(posts()) == 1 and [list(row) for row in stored()] ==
+               [[current, "FALSE_POSITIVE", "reviewed", "reviewed", "true"]],
+               "double activation sends one request and writes the reviewed alert, owner, comment and audit once")
+        page.call("Page.navigate", url=f"{GUI_IN_STACK}/alerts/{other}")
+        page.wait("the individual alert", "!!document.getElementById('alert-disposition')", within=30)
+        page.events.clear()
+        page.evaluate("document.getElementById('alert-disposition').value = 'IGNORE';"
+                      "document.querySelector('form.disposition button.primary').click()")
+        expect(page.evaluate("document.querySelector('#disposition-review button.primary').innerText === "
+                             "'Confirm IGNORE for 1 alert'") and not posts(), "the individual button asks for review")
+        key("Escape", 27)
+        expect(not posts() and len(stored()) == 1, "cancelling leaves the other alert alone")
+
+        # Without scripts the first POST reviews. Only the second may write.
+        page.call("Emulation.setScriptExecutionDisabled", value=True)
+        page.call("Page.navigate", url=f"{GUI_IN_STACK}/?f=description:e2e-review-other")
+        page.wait("the other row", f"!!document.getElementById('alert-row-{other}')", within=30)
+        page.evaluate(f"document.querySelector('#alert-row-{other} input').click();"
+                      "document.getElementById('bulk-disposition').value = 'IGNORE';"
+                      "document.querySelector('#bulk button.primary').click()")
+        page.wait("the review page", "location.pathname === '/alerts/disposition/review' && "
+                  "!!document.getElementById('review-comment')", within=30)
+        page.evaluate("document.getElementById('review-comment').focus()")
+        page.call("Input.insertText", text="handled")
+        key("Enter", 13, 2)
+        expect(len(posts()) == 1 and len(stored()) == 1 and
+               page.evaluate(f"document.querySelector('#disposition-review ul').innerText.includes('{other}')"),
+               "a form without scripts reviews the target and keeps the draft without writing")
+        page.evaluate("document.querySelector('#disposition-review button.primary').click()")
+        page.wait("the result page", "!!document.querySelector('.bulk-result')", within=30)
+        expect(len(posts()) == 2 and [other, "IGNORE", "handled", "handled", "true"] in stored(),
+               "only explicit confirmation writes without scripts")
+    finally:
+        page.call("Emulation.setScriptExecutionDisabled", value=False)
+        sql(f"DELETE FROM analysis.roots WHERE id IN ('{current}', '{other}')")
+
+
 def check_range_selection(page, expect):
     """Ticking a range of alerts on the list (ace3 5fb36276, static/select.js), with a real pointer and
     keyboard: the browser's own mouse and key events, sent over the DevTools protocol, on a list of
@@ -1683,8 +1800,9 @@ def check_range_selection(page, expect):
         loaded = page.evaluate(
             "[...document.querySelectorAll('script[src]')].map(s => s.getAttribute('src'))"
         )
-        expect(len(loaded) == 2 and re.fullmatch(r"/static/select\.[0-9a-f]{16}\.js", loaded[1]),
-               f"the list loads Datastar and its own script, from this origin: {loaded}")
+        expect(len(loaded) == 3 and re.fullmatch(r"/static/select\.[0-9a-f]{16}\.js", loaded[1])
+               and re.fullmatch(r"/static/disposition\.[0-9a-f]{16}\.js", loaded[2]),
+               f"the list loads Datastar, selection and disposition review, from this origin: {loaded}")
         if not expect(rows() == list(range(8)) and ticked() == [],
                       f"the list has the eight alerts, newest first, none ticked: {rows()}"):
             return
@@ -1730,11 +1848,21 @@ def check_range_selection(page, expect):
         is_ticked([0, 1, 5, 6], "the refresh kept the ticked rows and ticked nothing else")
         click(box(2), shift=True)
         is_ticked([0, 1, 2, 5, 6], "the anchor, the row the drag ended on, outlived the refresh")
-        # the anchor is row 2 now; the next refresh drops it
+        # The next refresh drops the anchor while its review is open.
+        page.call("Network.enable")
+        click("#bulk button.primary")
+        page.call("Input.insertText", text="Keep this draft")
         remove(2)
         log("removed the anchor's alert; waiting for the list's refresh")
         if not refreshed([8, 0, 1, 4, 5, 6, 7], "the refresh dropped the anchor's row"):
             return
+        click("#disposition-review button.primary")
+        expect(page.evaluate("document.querySelector('#disposition-review button.primary').disabled && "
+                             "document.getElementById('review-comment').value === 'Keep this draft'") and
+               not any(e["method"] == "Network.requestWillBeSent" and
+                       e["params"]["request"]["url"].endswith("/alerts/disposition/review") for e in page.events),
+               "a refresh that changes scope keeps the draft and blocks the old confirmation")
+        click("#disposition-review a")
         click(box(7), shift=True)
         is_ticked([0, 1, 5, 6, 7], "with its anchor gone, a shift+click ticks its own row alone")
 
@@ -1771,9 +1899,12 @@ def check_range_selection(page, expect):
         # the bulk action reads the ticked boxes: Set Disposition dispositions those six alone
         page.evaluate("document.getElementById('bulk-disposition').value = 'FALSE_POSITIVE'")
         click("#bulk button.primary")
+        expect(page.evaluate("document.querySelector('#disposition-review button.primary').innerText === "
+                             "'Confirm FALSE_POSITIVE for 6 alerts'"), "the review counts the six checked alerts")
+        click("#disposition-review button.primary")
         try:
             page.wait("the bulk disposition's answer", "document.readyState === 'complete' && "
-                      "location.pathname === '/alerts/disposition'", within=30)
+                      "location.pathname === '/alerts/disposition/review'", within=30)
         except SystemExit as error:
             log(str(error))
         dispositioned = sorted(

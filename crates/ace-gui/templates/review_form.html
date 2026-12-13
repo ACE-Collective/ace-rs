@@ -1,0 +1,25 @@
+<form id="disposition-review" method="post" action="/alerts/disposition/review">
+  <h2 id="review-heading">Review disposition</h2>
+  <ul>
+    {%- for target in review.targets %}
+    <li>{{ target.title }} <code>{{ target.id }}</code>{% if let Some(current) = target.current %}Current disposition: {{ current }}{% endif %}<input type="hidden" name="alert" value="{{ target.id }}"><input type="hidden" name="review" value="{{ target.version }}"></li>
+    {%- endfor %}
+  </ul>
+  <input type="hidden" name="next" value="{{ review.next }}">
+  <input type="hidden" name="disposition" value="{{ review.disposition }}">
+  {%- if !review.take_owned.is_empty() %}
+  <p class="warning">Confirming also takes ownership of these alerts.</p>
+  <input type="hidden" name="take_owned" value="{{ review.take_owned }}">
+  {%- endif %}
+  {%- for field in review.tuning_fields %}
+  <input type="hidden" name="{{ field.0 }}" value="{{ field.1 }}">
+  {%- endfor %}
+  <p class="warning" role="alert" hidden>The selection changed. Copy your draft, cancel and review the alerts again.</p>
+  <label for="review-comment">Comment (optional)</label>
+  <textarea id="review-comment" name="comment" rows="3" maxlength="16384">{{ review.comment }}</textarea>
+  <div>
+    <button type="submit" disabled hidden aria-hidden="true"></button>
+    <a href="{{ review.next }}">Cancel</a>
+    <button type="submit" class="primary" name="confirm" value="{{ review.disposition }}">Confirm {{ review.disposition }} for {{ review.targets.len() }} alert{% if review.targets.len() != 1 %}s{% endif %}</button>
+  </div>
+</form>

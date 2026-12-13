@@ -85,6 +85,15 @@ pub(crate) static SELECT_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
     )
 });
 
+pub(crate) static DISPOSITION_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
+    Asset::new(
+        "disposition",
+        "js",
+        include_bytes!("../static/disposition.js"),
+        "text/javascript; charset=utf-8",
+    )
+});
+
 /// The stylesheet, with ace3's five themes.
 pub(crate) static STYLESHEET: LazyLock<Asset> =
     LazyLock::new(|| Asset::stylesheet("ace", include_bytes!("../static/ace.css")));
@@ -97,6 +106,7 @@ pub fn asset_named(name: &str) -> Option<&'static Asset> {
         &*VIS,
         &*GRAPH_SCRIPT,
         &*SELECT_SCRIPT,
+        &*DISPOSITION_SCRIPT,
     ]
     .into_iter()
     .find(|asset| asset.name == name)

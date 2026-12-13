@@ -1,0 +1,144 @@
+// A command names one alert by firing ace-disposition on its row, with a selectable
+// disposition in detail. Only the bulk button reads the checked boxes.
+(() => {
+    const dialog = document.getElementById("disposition-dialog");
+    const review = document.getElementById("disposition-review");
+    if (!review) return;
+    const comment = review.elements.comment;
+    const confirm = review.elements.confirm;
+    const list = review.querySelector("ul");
+    const warning = review.querySelector("[role=alert]");
+    let current, submitting = false;
+
+    function resetSubmission() {
+        submitting = false;
+        confirm.disabled = false;
+    }
+    window.addEventListener("pageshow", event => {
+        if (event.persisted && submitting) resetSubmission();
+    });
+
+    function hidden(name, value) {
+        const field = document.createElement("input");
+        field.type = "hidden";
+        field.name = name;
+        field.value = value;
+        list.append(field);
+    }
+
+    function open(source, decision, single) {
+        if (dialog.open || !source || !Array.from(source.elements.disposition.options)
+            .some(option => option.value === decision)) return;
+        const selection = () => Array.from(source.elements).filter(field =>
+            field.name === "alert" && (single ? field.value === single : field.checked));
+        const targets = selection();
+        if (!targets.length) {
+            source.elements.disposition.setCustomValidity("Select at least one alert to review.");
+            source.elements.disposition.reportValidity();
+            source.elements.disposition.setCustomValidity("");
+            return;
+        }
+        const versions = new Set(targets.map(field => field.dataset.version));
+        current = () => {
+            const rows = selection();
+            return (single || source.elements.disposition.value === decision) &&
+                rows.length === versions.size && rows.every(row => versions.has(row.dataset.version));
+        };
+        list.replaceChildren();
+        for (const field of targets) {
+            const item = document.createElement("li");
+            const id = document.createElement("code");
+            id.textContent = field.value;
+            item.append(field.dataset.title, id);
+            list.append(item);
+            hidden("alert", field.value);
+            hidden("review", field.dataset.version);
+        }
+        // A shortcut on a row never inherits the bulk form's draft or tuning request.
+        const rowShortcut = single && targets[0].type === "checkbox";
+        if (!rowShortcut) {
+            for (const [name, value] of new FormData(source)) {
+                if (["request_signature_tuning", "tune_listed", "tune_signature"].includes(name))
+                    hidden(name, value);
+            }
+        }
+        review.elements.next.value = source.elements.next.value;
+        review.elements.disposition.value = decision;
+        comment.value = rowShortcut ? "" : source.elements.comment?.value ?? "";
+        confirm.value = decision;
+        confirm.textContent = "Confirm " + decision + " for " + targets.length +
+            (targets.length === 1 ? " alert" : " alerts");
+        warning.hidden = true;
+        resetSubmission();
+        dialog.showModal();
+        comment.focus();
+    }
+
+    document.addEventListener("submit", event => {
+        const source = event.target;
+        const button = event.submitter;
+        if (source === review) {
+            if (button !== confirm || submitting) {
+                event.preventDefault();
+            } else if (dialog && !current()) {
+                event.preventDefault();
+                warning.hidden = false;
+                confirm.disabled = true;
+                comment.focus();
+            } else {
+                submitting = true;
+                // The submitter's name must reach the server before we disable it.
+                review.addEventListener("formdata", () => { confirm.disabled = true; }, {once: true});
+            }
+            return;
+        }
+        if (!dialog) return;
+        if ((button?.getAttribute("formaction") || source.getAttribute("action")) !== "/alerts/disposition/review") return;
+        event.preventDefault();
+        if (!button) return;
+        open(source, source.elements.disposition.value, source.querySelector('input[type=hidden][name=alert]')?.value);
+    });
+
+    if (!dialog) {
+        comment.focus();
+        document.addEventListener("keydown", event => {
+            if (event.key === "Escape") review.querySelector("a").click();
+        });
+        return;
+    }
+
+    review.querySelector("a").addEventListener("click", event => {
+        event.preventDefault();
+        dialog.close();
+    });
+
+    function command(target, decision) {
+        const field = target.closest("tr")?.querySelector("input[name=alert][data-version]") ||
+            document.querySelector("form.disposition input[name=alert]");
+        if (field) open(field.form, decision, field.value);
+    }
+    document.addEventListener("ace-disposition", event => command(event.target, event.detail));
+    let openingShortcut = false;
+    document.addEventListener("keyup", event => {
+        if (event.key.toLowerCase() === "f") openingShortcut = false;
+    });
+    document.addEventListener("keydown", event => {
+        // Focus moves to the comment before the browser inserts the printable key.
+        if (event.repeat && openingShortcut && event.key.toLowerCase() === "f") {
+            event.preventDefault();
+            return;
+        }
+        if (dialog.open) {
+            if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+            return;
+        }
+        if (event.key !== "f" || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+            event.repeat || event.isComposing || event.target.isContentEditable ||
+            event.target.closest("textarea, select, input:not([type=checkbox])")) return;
+        command(event.target, "FALSE_POSITIVE");
+        if (dialog.open) {
+            openingShortcut = true;
+            event.preventDefault();
+        }
+    });
+})();

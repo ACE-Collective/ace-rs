@@ -977,3 +977,100 @@ pub(crate) fn icons() -> ace_gui::PivotIcons {
     ace_gui::PivotIcons::builtin()
         .with(ace_gui::PivotIcon::new("example_portal", ICON_PNG).expect("an icon"))
 }
+
+impl Stack {
+    pub(crate) async fn disposition_post(
+        &self,
+        session: &str,
+        form: &[(impl serde::Serialize, String)],
+    ) -> reqwest::Response {
+        self.http
+            .post(format!("{}/alerts/disposition/review", self.url))
+            .header("origin", &self.url)
+            .header("cookie", cookie(session))
+            .form(form)
+            .send()
+            .await
+            .expect("answered")
+    }
+
+    /// Submit the review form as a browser without scripts would. Keep the submitted comment and tuning choices.
+    pub(crate) async fn confirm_disposition(
+        &self,
+        session: &str,
+        form: Vec<(&str, String)>,
+    ) -> reqwest::Response {
+        let review = self.disposition_post(session, &form).await;
+        if !review.status().is_success() {
+            return review;
+        }
+        let html = review.text().await.expect("review page");
+        let form = confirmation(&html);
+        self.disposition_post(session, &form).await
+    }
+}
+
+/// Read the rendered controls, including the named submitter when the test activates one.
+pub(crate) fn drawn_form(
+    page: &str,
+    marker: &str,
+    submitter: Option<&str>,
+) -> Vec<(String, String)> {
+    let unescape = |text: &str| {
+        text.replace("&#34;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#60;", "<")
+            .replace("&#62;", ">")
+            .replace("&#38;", "&")
+    };
+    let attr = |tag: &str, name: &str| {
+        let key = format!(" {name}=\"");
+        tag.find(&key).map(|at| {
+            let rest = &tag[at + key.len()..];
+            unescape(&rest[..rest.find('"').expect("closes")])
+        })
+    };
+    let form = page
+        .split(marker)
+        .nth(1)
+        .and_then(|rest| rest.split("</form>").next())
+        .expect("form");
+    let mut fields = Vec::new();
+    let mut select: Option<String> = None;
+    for piece in form.split('<').skip(1) {
+        let tag = piece.split('>').next().unwrap_or("");
+        if tag.starts_with("select ") {
+            select = attr(tag, "name");
+        } else if tag.starts_with("/select") {
+            select = None;
+        } else if tag.starts_with("option ") && tag.ends_with(" selected") {
+            if let (Some(name), Some(value)) = (&select, attr(tag, "value")) {
+                fields.push((name.clone(), value));
+            }
+        } else if tag.starts_with("input ")
+            || (tag.starts_with("button ") && attr(tag, "name").as_deref() == submitter)
+        {
+            let checkbox = tag.contains(r#"type="checkbox""#);
+            if tag.contains(" disabled") || (checkbox && !tag.ends_with(" checked")) {
+                continue;
+            }
+            if let (Some(name), Some(value)) = (attr(tag, "name"), attr(tag, "value")) {
+                fields.push((name, value));
+            }
+        } else if tag.starts_with("textarea ") {
+            let text = piece.split_once('>').map_or("", |(_, text)| text);
+            if let Some(name) = attr(tag, "name") {
+                fields.push((name, unescape(text)));
+            }
+        }
+    }
+    fields
+}
+
+pub(crate) fn confirmation(page: &str) -> Vec<(String, String)> {
+    drawn_form(
+        page,
+        r#"id="disposition-review" method="post" action="/alerts/disposition/review">"#,
+        Some("confirm"),
+    )
+}

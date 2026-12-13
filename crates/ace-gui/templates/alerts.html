@@ -135,12 +135,12 @@
   </div>
 
   <div class="actions-bar">
-    <form id="bulk" method="post" action="/alerts/disposition" class="bulk-form">
+    <form id="bulk" method="post" action="/alerts/disposition/review" class="bulk-form">
       <input type="hidden" name="next" value="{{ view.here }}">
       {#- First submit button in tree order is disabled so pressing Enter in a bulk input never
           implicitly submits Set Disposition, even without JavaScript (issue #61). -#}
       <button type="submit" disabled hidden aria-hidden="true"></button>
-      <span class="bulk-title" title="Shift+click a box, or drag over the boxes, to tick a range of alerts">Ticked alerts</span>
+      <span class="bulk-title" title="Shift+click or drag to tick a range. Press f on a row to review that alert alone as a false positive.">Ticked alerts</span>
       <span class="bulk-group">
       <label for="bulk-disposition" title="Set the disposition of the ticked alerts">Disposition</label>
       <select id="bulk-disposition" name="disposition">
@@ -212,4 +212,7 @@
     {% include "alert_list.html" %}
   </div>
 </section>
+{% if !view.dispositions.is_empty() %}
+{% include "review_dialog.html" %}
+{% endif %}
 {% endblock %}

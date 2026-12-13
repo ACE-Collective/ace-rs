@@ -83,7 +83,7 @@
 //!   `Service::add_event_tags`, whose answer lists the events tagged and those that weren't, where ace3
 //!   flashes that some failed. The text is split on whitespace, as ace3 splits it.
 //! - `events.bulk_set_disposition`, the event page's Set Disposition of the ticked alerts, is the alert
-//!   list's bulk form's own route, `POST /alerts/disposition` (5.10), each alert through
+//!   list's bulk form's own route, `POST /alerts/disposition/review` (5.10), each alert through
 //!   `Service::disposition` under `alert:write`, with the event's page as where it goes back to. It's
 //!   offered to a viewer with `alert:write`, as ace3 offers it, with ace3's comment, which goes on each
 //!   alert it dispositions (PLAN.md 5.15). Its menu offers the site's dispositions
@@ -876,6 +876,7 @@ pub struct EventListPageHtml {
 /// One of an event's alerts, ace3's `event_alerts.html` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventAlertRow {
+    pub decision_version: String,
     pub id: Uuid,
     pub href: String,
     pub date: String,
@@ -1007,6 +1008,11 @@ pub fn event_view(event: &Event, may: EventMay, dispositions: &Dispositions) -> 
             .alerts
             .iter()
             .map(|alert| EventAlertRow {
+                decision_version: ace_service::disposition_version(
+                    alert.id,
+                    alert.disposition.as_deref(),
+                    alert.dispositioned_at,
+                ),
                 id: alert.id,
                 href: format!("/alerts/{}", alert.id),
                 date: utc(alert.alerted_at),
@@ -1309,10 +1315,11 @@ pub(crate) async fn event_page(
             }
         }
     }
-    render(&EventPageHtml {
-        layout: viewer.layout,
-        view,
-    })
+    let mut layout = viewer.layout;
+    if !view.dispositions.is_empty() {
+        layout.scripts.push(crate::assets::DISPOSITION_SCRIPT.url());
+    }
+    render(&EventPageHtml { layout, view })
 }
 
 /// `GET /events/{event}/close`: the confirm, for a viewer with `event:write`.

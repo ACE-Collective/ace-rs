@@ -5,6 +5,14 @@
     those too and takes them: ace3's selection guard, with the Request signature tuning the first post
     asked for. What that did is ace3's flash (PLAN.md 5.17). -#}
 {% extends "base.html" %}
+{% macro draft() %}
+    <input type="hidden" name="disposition" value="{{ disposition }}">
+    <input type="hidden" name="comment" value="{{ comment }}">
+    {%- for field in tuning_fields %}
+    <input type="hidden" name="{{ field.0 }}" value="{{ field.1 }}">
+    {%- endfor %}
+    <input type="hidden" name="next" value="{{ next }}">
+{% endmacro %}
 {% block title %}Set Disposition · ACE{% endblock %}
 {% block content %}
 <section class="bulk-result">
@@ -27,6 +35,13 @@
     <li>{{ failure.0 }}: {{ failure.1 }}</li>
     {%- endfor %}
   </ul>
+  <form method="post" action="/alerts/disposition/review" class="retry">
+    {%- for failure in failed %}
+    <input type="hidden" name="alert" value="{{ failure.0 }}">
+    {%- endfor %}
+    {% call draft() %}{% endcall %}
+    <button type="submit">Review failed alerts</button>
+  </form>
   {%- endif %}
   {%- if let Some(left) = left_alone %}
   <h2>Left with their owners</h2>
@@ -35,20 +50,13 @@
     <li><a href="/alerts/{{ alert.0 }}">{{ alert.0 }}</a>: owned by {{ alert.1 }}</li>
     {%- endfor %}
   </ul>
-  <form method="post" action="/alerts/disposition" class="take-owned">
+  <form method="post" action="/alerts/disposition/review" class="take-owned">
     {%- for alert in left.alerts %}
     <input type="hidden" name="alert" value="{{ alert.0 }}">
     {%- endfor %}
-    <input type="hidden" name="disposition" value="{{ disposition }}">
-    {%- if !comment.is_empty() %}
-    <input type="hidden" name="comment" value="{{ comment }}">
-    {%- endif %}
-    {%- for field in tuning_fields %}
-    <input type="hidden" name="{{ field.0 }}" value="{{ field.1 }}">
-    {%- endfor %}
+    {% call draft() %}{% endcall %}
     <input type="hidden" name="take_owned" value="{{ left.take_owned }}">
-    <input type="hidden" name="next" value="{{ next }}">
-    <button type="submit" title="Each becomes yours. One that changed hands since this page was drawn is left alone again.">Take them and set {{ disposition }}</button>
+    <button type="submit" title="Each becomes yours. One that changed hands since this page was drawn is left alone again.">Review takeover for {{ disposition }}</button>
   </form>
   {%- endif %}
   {%- if save_to_event %}
