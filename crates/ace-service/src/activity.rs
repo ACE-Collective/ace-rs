@@ -92,7 +92,7 @@ pub enum Reason {
     UnknownDefinition,
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Attribute {
     Text(String),
     InWindow(bool),
@@ -298,3 +298,7 @@ impl Definitions {
         })
     }
 }
+
+pub mod history;
+mod index;
+pub use index::run_worker;

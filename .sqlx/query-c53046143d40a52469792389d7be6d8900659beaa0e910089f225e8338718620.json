@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id,\n                   (r.pass > r.completed_pass AND r.cancelled_at IS NULL) AS \"incomplete!\",\n                   (EXISTS (SELECT FROM analysis.results x WHERE x.root_id = r.id AND x.error IS NOT NULL)\n                   OR EXISTS (SELECT FROM queue.tasks t WHERE t.root_id = r.id AND t.state = 'failed')) AS \"failed!\"\n               FROM analysis.roots r WHERE r.id = ANY($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "incomplete!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "failed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "c53046143d40a52469792389d7be6d8900659beaa0e910089f225e8338718620"
+}

@@ -187,7 +187,7 @@ pub const MONITORING_REPORT: PermissionName = PermissionName::known("monitoring"
 pub const MONITORING_READ: PermissionName = PermissionName::known("monitoring", "read");
 /// Trigger scheduled tasks to run on the next scheduler tick (issue #77).
 pub const MONITORING_WRITE: PermissionName = PermissionName::known("monitoring", "write");
-/// Index an alert's text for search (PLAN.md 7.11): read the alert and replace its chunks. ace3's
+/// Index an alert's text for search (PLAN.md 7.11) and its activity for comparison. ace3's
 /// indexer service runs with the database's and Qdrant's credentials, under no permission. Only ACE's
 /// indexer, the component `search_indexer`, holds it.
 pub const SEARCH_INDEX: PermissionName = PermissionName::known("search", "index");
@@ -541,8 +541,7 @@ pub static CATALOG: &[CatalogEntry] = &[
     },
     CatalogEntry {
         name: SEARCH_INDEX,
-        description: "Index an alert's text for search: read the alert and replace its chunks. ACE's search \
-                      indexer holds it.",
+        description: "Index alert text for search and activity for comparison. ACE's search indexer holds it.",
     },
     CatalogEntry {
         name: SIGNATURE_DOWNLOAD,

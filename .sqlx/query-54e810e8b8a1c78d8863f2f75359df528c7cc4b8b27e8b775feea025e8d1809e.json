@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.root_id, a.generation, a.version,\n                      CASE WHEN octet_length((r.origin -> 'details')::text) > $2 THEN NULL\n                           ELSE COALESCE((r.origin -> 'details')::text, 'null') END AS details\n               FROM analysis.activity a JOIN analysis.roots r ON r.id = a.root_id\n               WHERE a.pending\n               ORDER BY a.alerted_at DESC, a.root_id LIMIT $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "root_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "analysis.activity",
+            "name": "root_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "generation",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.activity",
+            "name": "generation"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "analysis.activity",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "details",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "54e810e8b8a1c78d8863f2f75359df528c7cc4b8b27e8b775feea025e8d1809e"
+}
