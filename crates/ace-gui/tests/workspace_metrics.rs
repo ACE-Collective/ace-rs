@@ -391,7 +391,7 @@ async fn workspace_metrics_default_off() {
     assert_eq!(event_count(&stack).await, 0);
 }
 
-async fn wait_for_writers(stack: &Stack, count: i64) {
+async fn wait_for_blocked_requests(stack: &Stack, count: i64) {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let blocked = sqlx_count(
@@ -406,7 +406,7 @@ async fn wait_for_writers(stack: &Stack, count: i64) {
         }
     })
     .await
-    .expect("writers reached the locked table");
+    .expect("requests reached the locked table");
 }
 
 #[tokio::test]
@@ -424,11 +424,11 @@ async fn overlapping_retries_do_not_extend_aliases() {
     let (first, retry, _) = tokio::join!(
         submit(),
         async {
-            wait_for_writers(&stack, 1).await;
+            wait_for_blocked_requests(&stack, 1).await;
             submit().await
         },
         async {
-            wait_for_writers(&stack, 2).await;
+            wait_for_blocked_requests(&stack, 2).await;
             lock.rollback().await.unwrap();
         }
     );
@@ -469,7 +469,7 @@ async fn concurrent_first_saves_count_only_distinct_choices() {
             .await
             .unwrap();
         let (first, second, _) = tokio::join!(save("classic"), save(choice), async {
-            wait_for_writers(&stack, 2).await;
+            wait_for_blocked_requests(&stack, 2).await;
             lock.rollback().await.unwrap();
         });
         for result in [first, second] {
@@ -800,7 +800,7 @@ async fn busy_batches_observe_both_admission_limits() {
             .await
             .unwrap();
         let busy = async {
-            wait_for_writers(&stack, writers).await;
+            wait_for_blocked_requests(&stack, writers).await;
             let logs = ace_testkit::LogCapture::this_thread();
             assert_eq!(
                 submit(refused).await.unwrap().status(),
@@ -1077,7 +1077,7 @@ async fn classic_updates_saves_and_metrics_do_not_wait_for_unrelated_experiments
     };
     tokio::select! {
         () = classic => {}
-        () = wait_for_writers(&stack, 1) => panic!("a Classic request waited for the group lock"),
+        () = wait_for_blocked_requests(&stack, 1) => panic!("a Classic request waited for the group lock"),
     }
     lock.rollback().await.unwrap();
 }
@@ -1392,6 +1392,23 @@ async fn workspace_analytics_requires_both_grants_even_when_disabled() {
         } else {
             assert_eq!(response.status(), StatusCode::FORBIDDEN);
         }
+        if !admin {
+            let logs = ace_testkit::LogCapture::this_thread();
+            assert_eq!(
+                get(&format!("{REPORT}?week=invalid"))
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+            assert!(
+                logs.text()
+                    .lines()
+                    .any(|line| line.contains("permission denied")
+                        && line.contains("admin:read")
+                        && line.contains("gui:admin"))
+            );
+        }
         if admin {
             assert_eq!(
                 get("/admin")
@@ -1434,10 +1451,7 @@ async fn sample_week(stack: &Stack) {
 #[tokio::test]
 async fn workspace_analytics_filters_only_released_rows() {
     let stack = stack_from(metrics).await;
-    let actor = user(&stack, "alice").await;
-    grant_to(&stack, &actor, "admin", "read").await;
-    grant_to(&stack, &actor, "monitoring", "read").await;
-    let session = session_of(&stack, "alice").await;
+    let session = report_reader(&stack, "alice").await;
     let get = |query: &str| {
         stack
             .get(&format!("{REPORT}{query}"))
@@ -1472,4 +1486,202 @@ async fn workspace_analytics_filters_only_released_rows() {
         get("?week=invalid").await.unwrap().status(),
         StatusCode::BAD_REQUEST
     );
+}
+
+async fn report_reader(stack: &Stack, name: &str) -> String {
+    let actor = user(stack, name).await;
+    grant_to(stack, &actor, "admin", "read").await;
+    grant_to(stack, &actor, "monitoring", "read").await;
+    session_of(stack, name).await
+}
+
+async fn earlier_week(stack: &Stack) -> String {
+    sqlx::query_scalar("SELECT (date_trunc('week', now() AT TIME ZONE 'UTC')::date - 14)::text")
+        .fetch_one(stack.test_db.db().pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_oversized_week_keeps_other_weeks_reachable_without_partial_results() {
+    let stack = stack_from(metrics).await;
+    let session = report_reader(&stack, "alice").await;
+    let db = stack.test_db.db();
+    let get = |url: &str| stack.get(url).header("cookie", cookie(&session)).send();
+    sample_week(&stack).await;
+    sqlx::query(
+        "UPDATE workspace_metrics.events SET recorded_at=recorded_at - interval '168 hours'",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO workspace_metrics.events (
+            dedupe,version,recorded_at,expires_at,analyst,review_id,
+            workspace,workspace_version,is_default,screen,renderer,renderer_version,kind)
+        SELECT uuid_send(gen_random_uuid()),1,
+               date_trunc('week', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - interval '1 hour',
+               now()+interval '30 days',gen_random_uuid(),gen_random_uuid(),
+               'classic',1,true,'shell','classic',1,'preference_change'
+        FROM generate_series(1,50001)",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let response = get(REPORT).await.unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let page = response.text().await.unwrap();
+    assert!(page.contains("50,000 event limit"));
+    assert!(!page.contains("<table"));
+    assert!(!page.contains("Insufficient data"));
+    assert!(page.contains("<select name=\"week\""));
+    let earlier = earlier_week(&stack).await;
+    assert!(page.contains(&format!("<option>{earlier}</option>")));
+    let previous = get(&format!("{REPORT}?week={earlier}")).await.unwrap();
+    assert_eq!(previous.status(), StatusCode::OK);
+    assert!(previous.text().await.unwrap().contains("50 / 125 (40.0%)"));
+}
+
+#[tokio::test]
+async fn changing_weeks_marks_an_unavailable_filter_without_revealing_hidden_choices() {
+    let stack = stack_from(metrics).await;
+    let session = report_reader(&stack, "alice").await;
+    let get = |query: &str| {
+        stack
+            .get(&format!("{REPORT}{query}"))
+            .header("cookie", cookie(&session))
+            .send()
+    };
+    sample_week(&stack).await;
+    let main = get("").await.unwrap().text().await.unwrap();
+    assert!(main.contains("<option>compact</option>"));
+    sqlx::query(
+        "UPDATE workspace_metrics.events SET recorded_at=recorded_at - interval '168 hours'
+                 WHERE workspace <> 'compact'",
+    )
+    .execute(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let earlier = earlier_week(&stack).await;
+    let page = get(&format!("?week={earlier}&layout=compact"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!page.contains("sparse"));
+    assert!(!page.contains("compact"));
+    assert!(!page.contains("<table"));
+    let picker = page
+        .split_once("id=\"layout\"")
+        .unwrap()
+        .1
+        .split_once("</select>")
+        .unwrap()
+        .0;
+    assert!(picker.contains("<option disabled selected>Unavailable this week</option>"));
+    assert!(picker.contains("<option value=\"\">All</option>"));
+    let cleared = get(&format!("?week={earlier}&layout="))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(cleared.contains("50 / 50 (100.0%)"));
+    assert!(!cleared.contains("Unavailable this week"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blocked_reports_refuse_excess_readers_and_release_slots_on_timeout() {
+    let stack = stack_from(metrics).await;
+    let mut sessions = Vec::new();
+    for name in ["alice", "bob", "carol"] {
+        sessions.push(report_reader(&stack, name).await);
+    }
+    let read = |i: usize| {
+        stack
+            .get(REPORT)
+            .header("cookie", cookie(&sessions[i]))
+            .send()
+    };
+    let mut lock = stack.test_db.db().begin().await.unwrap();
+    sqlx::query("LOCK TABLE workspace_metrics.events IN ACCESS EXCLUSIVE MODE")
+        .execute(lock.conn())
+        .await
+        .unwrap();
+    // HTTP runs on another worker. Only this test blocks the report path until timeout.
+    let logs = ace_testkit::LogCapture::all_threads();
+    let refused =
+        async |i| {
+            // The HTTP worker logs this warning only when this test fills the report slots.
+            let warning = ace_testkit::LogCapture::all_threads();
+            assert_eq!(
+                read(i).await.unwrap().status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            assert!(warning.text().lines().any(|line| line.contains("WARN")
+                && line.contains("too many concurrent workspace reports")));
+        };
+    let blocked = async {
+        let second = async {
+            wait_for_blocked_requests(&stack, 1).await;
+            refused(0).await;
+            read(1).await.unwrap()
+        };
+        let third = async {
+            wait_for_blocked_requests(&stack, 2).await;
+            refused(2).await;
+        };
+        let (alice, bob, ()) = tokio::join!(read(0), second, third);
+        for response in [alice.unwrap(), bob] {
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(response.text().await.unwrap().contains("internal error"));
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), blocked)
+        .await
+        .expect("the event query timeout releases both readers");
+    assert!(logs.text().lines().any(|line| line.contains("ERROR")
+        && line.contains(REPORT)
+        && line.contains("statement timeout")));
+    lock.rollback().await.unwrap();
+    for i in 0..3 {
+        assert_eq!(read(i).await.unwrap().status(), StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn workload_shares_keep_alert_types_and_queues_separate_across_filters() {
+    let stack = stack_from(metrics).await;
+    let session = report_reader(&stack, "alice").await;
+    sample_week(&stack).await;
+    sqlx::query(
+        "INSERT INTO workspace_metrics.events (
+            dedupe,version,recorded_at,expires_at,analyst,review_id,alert,alert_type,queue_class,
+            workspace,workspace_version,is_default,screen,renderer,renderer_version,kind)
+         SELECT uuid_send(gen_random_uuid()),1,
+                date_trunc('week', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - interval '1 hour',
+                now()+interval '30 days',md5(i::text)::uuid,gen_random_uuid(),gen_random_uuid(),t,q,
+                'classic',2,true,'preview','classic',2,'confirmation'
+         FROM (VALUES ('manual','default',5),('email','routed',10)) AS work(t,q,n)
+         CROSS JOIN LATERAL generate_series(1,n) i",
+    )
+    .execute(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    for query in ["", "?layout=classic&alert=email&queue=default"] {
+        let page = stack
+            .get(&format!("{REPORT}{query}"))
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(page.contains("50 / 125 (40.0%)"));
+        for share in ["5 / 5 (100.0%)", "10 / 10 (100.0%)", "75 / 125 (60.0%)"] {
+            assert_eq!(page.contains(share), query.is_empty(), "{share}");
+        }
+    }
 }

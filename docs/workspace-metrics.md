@@ -20,7 +20,7 @@ No GET, background refresh, API decision or automated action counts as an intera
    GRANT INSERT, SELECT (dedupe) ON workspace_metrics.events TO ace_web;
    -- Workspace Analytics also needs the following columns.
    GRANT SELECT (analyst, review_id, recorded_at, expires_at, alert, alert_type,
-       queue_class, workspace, workspace_version, is_default, renderer,
+       queue_class, workspace, workspace_version, is_default, screen, renderer,
        renderer_version, kind, outcome, bulk_count, has_comment, timing)
        ON workspace_metrics.events TO ace_web;
    GRANT SELECT, INSERT (token, expires_at), UPDATE (alias, expires_at)
@@ -189,7 +189,8 @@ web process, one per reader. The event query has a three-second statement timeou
 A row groups a workspace ID and version, site default status at the time, alert type,
 queue class and kind of work. A bulk action counts as one review even if some targets
 fail. Different types or classes in one review show as mixed. Unknown means the events
-do not say. Preference changes form separate rows because they have no alert.
+do not say. Shared pages such as events do not count as workspace use. The report
+keeps saved preferences from the shared navigation in separate rows.
 
 ### Reading the numbers
 
@@ -232,7 +233,10 @@ The report publishes only groups of at least five distinct analysts. A dash mean
 protected or unavailable value. A breakdown needs five analysts in each nonempty part,
 including the remainder. For instance, if just one analyst abandoned a review, that
 row withholds the complete, abandoned and incomplete counts together. Shares omit
-withheld completions. Changing the filters selects from the same published rows and
+withheld completions. Daily counts and returns require at least five analysts for
+each combination of active days that occurred. The report checks errors, mixed
+reviews and sequence gaps together within each status and timing group.
+Changing the filters selects from the same published rows and
 cannot change any count, percentile or denominator.
 
 The report excludes expired records even before cleanup. It also excludes records set

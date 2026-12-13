@@ -7,7 +7,7 @@ use crate::{
 use ace_service::workspace_metrics::analytics::{Group, MIN_ANALYSTS, Report};
 use askama::Template;
 use axum::{
-    extract::{Query, State},
+    extract::{Query, State, rejection::QueryRejection},
     http::{StatusCode, request::Parts},
     response::{IntoResponse, Response},
 };
@@ -243,8 +243,15 @@ pub(crate) async fn page(
     State(gui): State<Gui>,
     viewer: SignedIn,
     parts: Parts,
-    Query(query): Query<BTreeMap<String, String>>,
+    query: Result<Query<BTreeMap<String, String>>, QueryRejection>,
 ) -> Response {
+    if let Err(failure) = crate::admin::enter(&gui, &viewer.actor, &parts).await {
+        return failure.into_response();
+    }
+    let Query(query) = match query {
+        Ok(query) => query,
+        Err(error) => return error.into_response(),
+    };
     let week = match query.get("week").map(|day| day.parse()).transpose() {
         Ok(value) => value,
         Err(_) => {
@@ -262,17 +269,23 @@ pub(crate) async fn page(
     };
     match gui.service.workspace_analytics(&viewer.actor, week).await {
         Ok(mut report) => {
+            let over_limit = report.as_ref().is_some_and(|r| r.over_limit);
             let fields = report
                 .as_mut()
+                .filter(|r| !r.over_limit)
                 .map(|r| filter(r, &query))
                 .unwrap_or_default();
             let tables = report.as_ref().map(tables).unwrap_or_default();
-            render(&Page {
+            let mut response = render(&Page {
                 layout: viewer.layout,
                 report,
                 fields,
                 tables,
-            })
+            });
+            if over_limit && response.status().is_success() {
+                *response.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+            }
+            response
         }
         Err(error) => Failure::from_service(error, &parts).into_response(),
     }

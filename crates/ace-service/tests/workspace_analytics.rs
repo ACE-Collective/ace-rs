@@ -307,53 +307,46 @@ async fn hidden_cohorts_and_sparse_outcomes_cannot_be_subtracted_from_totals() {
     .await;
     sqlx::raw_sql(
         "
-        DELETE FROM workspace_metrics.events WHERE (workspace='trial' OR kind='correction')
-            AND analyst<>md5('1')::uuid;
+        DELETE FROM workspace_metrics.events WHERE workspace='trial' AND analyst<>md5('1')::uuid;
         UPDATE workspace_metrics.events SET expires_at=now() WHERE workspace='expired';
         UPDATE workspace_metrics.events SET recorded_at=now() WHERE workspace='recent';",
     )
     .execute(db.pool())
     .await
     .unwrap();
-    let report = enabled(db, 28)
-        .workspace_analytics(&admin(db).await, None)
+    let service = enabled(db, 28);
+    let actor = admin(db).await;
+    let control = service
+        .workspace_analytics(&actor, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let row = &control.rows[0];
+    assert_eq!(row.corrections, Some(5));
+    assert_eq!(row.reopens, Some(5));
+    assert_eq!(row.timing.as_ref().unwrap().singles, 5);
+
+    // Keep the ten reviews and assign all five corrections to one analyst.
+    sqlx::query(
+        "UPDATE workspace_metrics.events SET analyst=md5('1')::uuid WHERE kind='correction'",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let report = service
+        .workspace_analytics(&actor, None)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(report.rows.len(), 1);
     let row = &report.rows[0];
-    assert_eq!(row.completed, Some(6));
-    assert_eq!(row.share_total, Some(6));
+    assert_eq!(row.completed, Some(10));
+    assert_eq!(row.share_total, Some(10));
     assert_eq!(row.corrections, None);
     assert_eq!(row.reopens, None);
     assert_eq!(row.comments, None);
     assert_eq!(row.missing, None);
     assert!(row.timing.is_none());
-}
-
-#[tokio::test]
-async fn excessive_event_volume_never_returns_a_partial_week() {
-    let test = TestDb::new().await;
-    let db = test.db();
-    sqlx::query(
-        "INSERT INTO workspace_metrics.events (
-            dedupe,version,recorded_at,expires_at,analyst,review_id,
-            workspace,workspace_version,is_default,screen,renderer,renderer_version,kind)
-        SELECT uuid_send(gen_random_uuid()),1,
-               date_trunc('week', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - interval '1 hour',
-               now()+interval '30 days',gen_random_uuid(),gen_random_uuid(),
-               'classic',1,true,'shell','classic',1,'preference_change'
-        FROM generate_series(1,50001)",
-    )
-    .execute(db.pool())
-    .await
-    .unwrap();
-    assert!(matches!(
-        enabled(db, 28)
-            .workspace_analytics(&admin(db).await, None)
-            .await,
-        Err(ServiceError::TooLarge(_))
-    ));
 }
 
 #[tokio::test]
@@ -401,4 +394,171 @@ async fn a_rare_third_outcome_hides_its_siblings_and_their_derived_values() {
     assert_eq!(trial.corrections, None);
     assert_eq!(trial.reopens, None);
     assert_eq!(trial.share_total, Some(11));
+}
+
+#[tokio::test]
+async fn rare_schedules_hide_all_days_and_returns_together() {
+    let test = TestDb::new().await;
+    let db = test.db();
+    // One return among eleven, one Wednesday analyst, and one Tuesday
+    // session by a returning analyst. Weekly totals alone are safe.
+    sqlx::query(
+        "INSERT INTO workspace_metrics.events (
+            dedupe,version,recorded_at,expires_at,analyst,review_id,
+            workspace,workspace_version,is_default,screen,renderer,renderer_version,kind)
+         SELECT uuid_send(gen_random_uuid()),1,
+                date_trunc('week', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+                    - interval '168 hours' + day_number * interval '24 hours',
+                now()+interval '30 days',md5(i::text)::uuid,gen_random_uuid(),
+                workspace,1,true,'preview','classic',1,'exposure'
+         FROM (VALUES ('overlap',0,1,6), ('overlap',1,6,11),
+                      ('separate',0,1,5), ('separate',1,6,10), ('separate',2,11,11),
+                      ('short',0,1,6), ('short',1,1,1))
+              AS schedule(workspace,day_number,first_id,last_id)
+         CROSS JOIN LATERAL generate_series(first_id,last_id) i",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let report = enabled(db, 28)
+        .workspace_analytics(&admin(db).await, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.rows.len(), 3);
+    for (row, totals) in report.rows.iter().zip([(11, 12), (11, 11), (6, 7)]) {
+        assert_eq!((row.weekly, row.sessions), totals);
+        assert_eq!(row.daily, [None; 7]);
+        assert_eq!(row.returning, None);
+    }
+}
+
+#[tokio::test]
+async fn timing_exclusions_hide_a_single_incomplete_review_without_an_error() {
+    let test = TestDb::new().await;
+    let db = test.db();
+    seed(db, CONFIRMED).await;
+    seed(
+        db,
+        &[
+            (2, 2, "switch", "trial", "review", "", None),
+            (
+                2,
+                3,
+                "switch",
+                "classic",
+                "technical_outcome",
+                "failed",
+                None,
+            ),
+            (3, 1, "start", "classic", "exposure", "", None),
+        ],
+    )
+    .await;
+    // The five failed switches also have sequence gaps. One other analyst
+    // started a review. None of these six reviews reached a decision.
+    sqlx::raw_sql(
+        "DELETE FROM workspace_metrics.events WHERE review_id IN
+             (SELECT md5('3:'||i)::uuid FROM generate_series(2,5) i);
+         UPDATE workspace_metrics.events SET analyst = review_id
+             WHERE review_id IN (SELECT md5('2:'||i)::uuid FROM generate_series(1,5) i)
+                OR review_id = md5('3:1')::uuid;",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let report = enabled(db, 28)
+        .workspace_analytics(&admin(db).await, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let row = &report.rows[0];
+    assert_eq!((row.weekly, row.sessions), (11, 11));
+    assert_eq!(row.timing.as_ref().unwrap().singles, 5);
+    assert_eq!(row.incomplete, Some(6));
+    assert_eq!(row.errors, None);
+    assert_eq!(row.mixed, None);
+    assert_eq!(row.gaps, None);
+    assert!(row.directions.is_empty());
+}
+
+#[tokio::test]
+async fn shared_pages_count_only_saved_preferences() {
+    let test = TestDb::new().await;
+    let db = test.db();
+    seed(
+        db,
+        &[
+            (
+                1,
+                1,
+                "",
+                "classic",
+                "confirmation",
+                "false_positive",
+                Some(1),
+            ),
+            (2, 1, "", "classic", "preference_change", "saved", None),
+        ],
+    )
+    .await;
+    sqlx::query("UPDATE workspace_metrics.events SET screen='shell'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let report = enabled(db, 28)
+        .workspace_analytics(&admin(db).await, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.rows.len(), 1);
+    assert_eq!(report.rows[0].group.work, "preference");
+    assert_eq!(report.rows[0].sessions, 5);
+}
+
+#[tokio::test]
+async fn an_older_week_keeps_events_expiring_at_its_cutoff() {
+    let test = TestDb::new().await;
+    let db = test.db();
+    let older = monday(db).await - Span::weeks(1);
+    seed(db, CONFIRMED).await;
+    seed(
+        db,
+        &[
+            (2, 1, "", "early", "confirmation", "false_positive", Some(1)),
+            (
+                3,
+                1,
+                "",
+                "boundary",
+                "confirmation",
+                "false_positive",
+                Some(1),
+            ),
+        ],
+    )
+    .await;
+    sqlx::query(
+        "UPDATE workspace_metrics.events SET recorded_at=recorded_at - interval '168 hours',
+             expires_at=$1::timestamptz - CASE WHEN workspace='early'
+                THEN interval '1 microsecond' ELSE interval '0 seconds' END
+         WHERE workspace IN ('early', 'boundary')",
+    )
+    .bind(
+        (older + Span::days(28))
+            .and_time(chrono::NaiveTime::MIN)
+            .and_utc(),
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let report = enabled(db, 28)
+        .workspace_analytics(&admin(db).await, Some(older))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.selected, Some(older));
+    assert_eq!(report.rows.len(), 1);
+    assert_eq!(report.rows[0].group.workspace, "boundary");
+    assert_eq!(report.rows[0].completed, Some(5));
 }

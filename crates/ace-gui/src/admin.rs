@@ -661,7 +661,7 @@ pub fn group_view(group: &Group, users: &[User], can_write: bool) -> GroupView {
 // ---- the gate, the reads and the answers every handler shares ----
 
 /// Whether the viewer may enter the area, or the answer saying they may not.
-async fn enter(gui: &Gui, actor: &Actor, parts: &Parts) -> Result<(), Failure> {
+pub(crate) async fn enter(gui: &Gui, actor: &Actor, parts: &Parts) -> Result<(), Failure> {
     crate::session::require(
         gui,
         actor,

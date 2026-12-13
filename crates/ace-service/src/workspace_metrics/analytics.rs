@@ -35,6 +35,7 @@ pub struct Report {
     pub weeks: Vec<NaiveDate>,
     pub selected: Option<NaiveDate>,
     pub rows: Vec<Cohort>,
+    pub over_limit: bool,
 }
 
 /// A missing count is suppressed. Zero is a released count.
@@ -131,6 +132,7 @@ impl Service {
                     FROM workspace_metrics.events
                     WHERE recorded_at >= $1 AND recorded_at < $2
                       AND expires_at > now() AND expires_at >= $3
+                      AND (screen <> 'shell' OR kind = 'preference_change')
                     LIMIT $4"#,
                             start,
                             start + Duration::weeks(1),
@@ -139,12 +141,6 @@ impl Service {
                         )
                         .fetch_all(tx.conn())
                         .await?;
-                        if events.len() > MAX_EVENTS as usize {
-                            return Err(ServiceError::TooLarge(
-                                "This week exceeds the 50,000 event limit. Choose another week."
-                                    .into(),
-                            ));
-                        }
                         return Ok(Some((report, events)));
                     }
                     Ok(Some((report, Vec::new())))
@@ -154,7 +150,11 @@ impl Service {
         let Some((mut report, events)) = result else {
             return Ok(None);
         };
-        report.summarize(events);
+        if events.len() > MAX_EVENTS as usize {
+            report.over_limit = true;
+        } else {
+            report.summarize(events);
+        }
         Ok(Some(report))
     }
 }
@@ -370,10 +370,14 @@ impl Cohort {
         if weekly < MIN_ANALYSTS {
             return None;
         }
+        // With weekly totals, even large daily counts can reveal one return.
+        let mut schedules = [0usize; 128];
+        for &mask in days.values() {
+            schedules[usize::from(mask)] += 1;
+        }
+        let safe = schedules.iter().all(|&n| n == 0 || n >= MIN_ANALYSTS);
         let users = |select: &dyn Fn(u8) -> bool| {
-            let n = days.values().filter(|&&mask| select(mask)).count();
-            ((n == 0 || n >= MIN_ANALYSTS) && (n == weekly || weekly - n >= MIN_ANALYSTS))
-                .then_some(n)
+            safe.then(|| days.values().filter(|&&mask| select(mask)).count())
         };
         let daily = std::array::from_fn(|i| users(&|mask| mask & (1 << i) != 0));
         let returning = users(&|mask| mask.count_ones() > 1);
@@ -385,7 +389,18 @@ impl Cohort {
             .collect::<Vec<_>>();
         let status = partition(&all, |r| (r.completed, r.abandoned));
         let completed = status.then_some(done.len());
-        let mixed = visible_count(&all, |r| r.mixed);
+        // Timed reviews cannot contribute to these counts. Check the
+        // remainder within each status before releasing the exclusions.
+        let exclusions = partition(&all, |r| {
+            (
+                r.completed,
+                r.abandoned,
+                r.first.is_some(),
+                r.mixed,
+                r.gaps,
+                r.error,
+            )
+        });
         let classified = status && partition(&done, |r| (r.correction, r.reopen));
         let timing_safe = status
             && partition(&done, |r| {
@@ -410,24 +425,20 @@ impl Cohort {
             daily,
             returning,
             sessions: reviews.len(),
-            directions: if mixed.is_some() {
-                directions(&all)
-            } else {
-                vec![]
-            },
+            directions: if exclusions { directions(&all) } else { vec![] },
             timing: if timing_safe {
                 ReviewTime::measure(&done)
             } else {
                 None
             },
-            mixed,
+            mixed: exclusions.then(|| count(&all, |r| r.mixed)),
             missing_submit: timing_safe.then(|| count(&done, |r| r.missing_submit)),
             excluded: timing_safe.then(|| count(&done, |r| r.first.is_none())),
             missing: timing_safe.then(|| count(&done, |r| r.missing)),
-            gaps: visible_count(&all, |r| r.gaps),
+            gaps: exclusions.then(|| count(&all, |r| r.gaps)),
             abandoned: status.then(|| count(&all, |r| r.abandoned)),
             incomplete: status.then(|| count(&all, |r| !r.completed && !r.abandoned)),
-            errors: visible_count(&all, |r| r.error),
+            errors: exclusions.then(|| count(&all, |r| r.error)),
             comments: completed.and_then(|_| visible_count(&done, |r| r.comment)),
             corrections: classified.then(|| count(&done, |r| r.correction)),
             reopens: classified.then(|| count(&done, |r| r.reopen)),

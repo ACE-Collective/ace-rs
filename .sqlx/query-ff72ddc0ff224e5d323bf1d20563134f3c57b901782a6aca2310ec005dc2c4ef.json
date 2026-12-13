@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                    SELECT analyst,review_id,recorded_at,alert,alert_type,queue_class,\n                           workspace,workspace_version,is_default,renderer,renderer_version,\n                           kind,outcome,bulk_count,has_comment,timing AS \"timing: Json<Timing>\"\n                    FROM workspace_metrics.events\n                    WHERE recorded_at >= $1 AND recorded_at < $2\n                      AND expires_at > now() AND expires_at >= $3\n                    LIMIT $4",
+  "query": "\n                    SELECT analyst,review_id,recorded_at,alert,alert_type,queue_class,\n                           workspace,workspace_version,is_default,renderer,renderer_version,\n                           kind,outcome,bulk_count,has_comment,timing AS \"timing: Json<Timing>\"\n                    FROM workspace_metrics.events\n                    WHERE recorded_at >= $1 AND recorded_at < $2\n                      AND expires_at > now() AND expires_at >= $3\n                      AND (screen <> 'shell' OR kind = 'preference_change')\n                    LIMIT $4",
   "describe": {
     "columns": [
       {
@@ -207,5 +207,5 @@
       true
     ]
   },
-  "hash": "24927186878d3313e24fbe766f8c70306d77515ff3c15fce045f862f83f4b7fe"
+  "hash": "ff72ddc0ff224e5d323bf1d20563134f3c57b901782a6aca2310ec005dc2c4ef"
 }
