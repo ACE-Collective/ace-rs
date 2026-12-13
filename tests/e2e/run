@@ -2027,10 +2027,14 @@ def check_range_selection(page, expect):
         loaded = page.evaluate(
             "[...document.querySelectorAll('script[src]')].map(s => s.getAttribute('src'))"
         )
-        expect(len(loaded) == 4 and re.fullmatch(r"/static/select\.[0-9a-f]{16}\.js", loaded[1])
-               and re.fullmatch(r"/static/disposition\.[0-9a-f]{16}\.js", loaded[2])
-               and re.fullmatch(r"/static/preview\.[0-9a-f]{16}\.js", loaded[3]),
-               f"the list loads Datastar, selection, disposition review and preview from this origin: {loaded}")
+        scripts = ["select", "disposition", "preview"]
+        # A site supplies its own overlay and can leave collection off.
+        if not SITE_RUN or len(loaded) > len(scripts) + 1:
+            scripts.append("review")
+        expect(len(loaded) == len(scripts) + 1 and all(
+            re.fullmatch(rf"/static/{name}\.[0-9a-f]{{16}}\.js", src)
+            for name, src in zip(scripts, loaded[1:])
+        ), f"the list loads Datastar and {scripts} from this origin: {loaded}")
         if not expect(rows() == list(range(8)) and ticked() == [],
                       f"the list has the eight alerts, newest first, none ticked: {rows()}"):
             return
