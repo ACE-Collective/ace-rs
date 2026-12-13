@@ -12,6 +12,7 @@ import json
 import runpy
 import sys
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 shots = runpy.run_path(str(Path(__file__).resolve().parents[3] / "tools/help-screenshots/run"))
 
@@ -86,12 +87,34 @@ link = "/alerts/" + alert
 assert read('document.querySelector("#alert-list a").getAttribute("href")') == link
 switch("classic")
 assert read('document.querySelector("#alert-list a[href^=\'/alerts/\']").getAttribute("href")') == link
-read('document.querySelector("[data-preview]").click()')
-wait("classic preview", 'document.querySelector("#alert-preview[open] h2 a") !== null')
-assert read('document.querySelector("#preview-content h2 a").getAttribute("href")') == link
-read('document.querySelector("#preview-content h2 a").click()')
-wait("same alert", f'location.pathname === "{link}" && document.readyState === "complete"')
-assert read("document.body.dataset.workspace") == "classic"
+
+
+def follow_preview(selector, href):
+    read('document.querySelector("[data-preview]").click()')
+    wait("classic preview", 'document.querySelector("#alert-preview[open] h2 a") !== null')
+    target = json.dumps("#preview-content " + selector)
+    assert read(f'document.querySelector({target}).getAttribute("href")') == href
+    read(f'document.querySelector({target}).click()')
+    expected = urlsplit(href)
+    wait("same alert", f'location.pathname === "{expected.path}" && document.readyState === "complete"')
+    actual = urlsplit(read("location.href"))
+    workspace = read("document.body.dataset.workspace")
+    assert workspace == "classic", (workspace, actual)
+    assert parse_qs(actual.query) == {**parse_qs(expected.query), "workspace": ["classic"]}, actual
+    assert actual.fragment == expected.fragment, actual
+
+
+# Trial is the saved default. Only a click in this tab should carry Classic.
+queue = "/" + read("location.search")
+observable, result = sys.argv[4:6]
+follow_preview('a[href*="/observables/"]', f"{link}/observables/{observable}#o{observable}")
+assert read('document.querySelector(":target .value").textContent') == "billing.example.com"
+page.open(queue)
+follow_preview('a[href*="/results/"]', f"{link}/results/{result}?observable={observable}")
+assert read('document.querySelector(".result-page .value").textContent') == "billing.example.com"
+assert read('document.querySelector(".failure-text").textContent') == "Domain lookup failed"
+page.open(queue)
+follow_preview("h2 a", link)
 read('document.querySelector("#new-comment").value = "keep this"')
 switch("trial", False)
 assert read('document.querySelector("#new-comment").value') == "keep this"

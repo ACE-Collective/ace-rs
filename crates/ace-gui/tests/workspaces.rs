@@ -957,16 +957,23 @@ async fn workspace_browser() {
         .await
         .expect("reject one disposition comment");
     grant_to(&stack, &alice, "user", "self").await;
-    for (i, title) in [
-        "Invoice from reports.example.com",
-        "Invoice from billing.example.com",
-        "Invoice from alice@example.com",
-    ]
-    .iter()
-    .enumerate()
-    {
-        list_alert(&stack, title, &format!("2026-01-12T10:3{i}:00Z"), None).await;
-    }
+    let invoice = |title, time| list_alert(&stack, title, time, None);
+    invoice("Invoice from reports.example.com", "2026-01-12T10:30:00Z").await;
+    let billing = invoice("Invoice from billing.example.com", "2026-01-12T10:31:00Z").await;
+    invoice("Invoice from alice@example.com", "2026-01-12T10:32:00Z").await;
+    let (observable, result): (i64, i64) = sqlx::query_as(
+        "WITH domain AS (
+            INSERT INTO analysis.observables(root_id,type,value,created_at)
+            SELECT id,'fqdn','billing.example.com',created_at FROM analysis.roots WHERE id=$1
+            RETURNING id)
+         INSERT INTO analysis.results(root_id,observable_id,module,analysis_type,schema_version,details,error)
+         SELECT $1,id,'lookup','lookup_analysis',1,'{}','Domain lookup failed' FROM domain
+         RETURNING observable_id,id",
+    )
+    .bind(billing)
+    .fetch_one(stack.test_db.db().pool())
+    .await
+    .expect("invoice with a failed lookup");
     // Fail a real preference write for Compact only.
     sqlx::query("ALTER TABLE service.user_preferences ADD CHECK (key <> 'workspace' OR value->>'id' <> 'compact')")
         .execute(stack.test_db.db().pool()).await.expect("reject Compact");
@@ -980,6 +987,8 @@ async fn workspace_browser() {
                 &url,
                 PASSWORD,
                 &event.to_string(),
+                &observable.to_string(),
+                &result.to_string(),
             ])
             .status()
     })
