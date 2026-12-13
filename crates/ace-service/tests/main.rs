@@ -44,6 +44,7 @@ mod svs_samples;
 mod svs_validations;
 mod verdicts;
 mod work_tests;
+mod workspace_analytics;
 mod yara_qa;
 
 #[test]

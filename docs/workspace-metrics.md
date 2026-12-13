@@ -18,6 +18,11 @@ No GET, background refresh, API decision or automated action counts as an intera
    ```sql
    GRANT USAGE ON SCHEMA workspace_metrics TO ace_web, ace_scheduler;
    GRANT INSERT, SELECT (dedupe) ON workspace_metrics.events TO ace_web;
+   -- Workspace Analytics also needs the following columns.
+   GRANT SELECT (analyst, review_id, recorded_at, expires_at, alert, alert_type,
+       queue_class, workspace, workspace_version, is_default, renderer,
+       renderer_version, kind, outcome, bulk_count, has_comment, timing)
+       ON workspace_metrics.events TO ace_web;
    GRANT SELECT, INSERT (token, expires_at), UPDATE (alias, expires_at)
        ON workspace_metrics.linkage TO ace_web;
    GRANT SELECT (id, expires_at), DELETE, UPDATE (expires_at)
@@ -171,6 +176,70 @@ Blocking storage can split one review across pages. No handoff adds anything to 
 6. Check for unexplained loss before enabling an alternative. Repeat with the same case mix
    and window length. Keep mixed reviews separate. The query reports the workspace that
    committed the decision. A shorter active time alone says nothing about correctness.
+
+## Workspace Analytics
+
+Open Administration > Workspace Analytics with both `admin:read` and `monitoring:read`.
+The page shows no results when collection is off. A short retention period can leave
+no complete week available. The report offers up to twelve complete UTC weeks,
+Monday through Sunday, newest first. A request reads one week. ACE refuses a week above
+50,000 events instead of publishing a partial sample. Two reports can run at once per
+web process, one per reader. The event query has a three-second statement timeout.
+
+A row groups a workspace ID and version, site default status at the time, alert type,
+queue class and kind of work. A bulk action counts as one review even if some targets
+fail. Different types or classes in one review show as mixed. Unknown means the events
+do not say. Preference changes form separate rows because they have no alert.
+
+### Reading the numbers
+
+- A review groups one analyst's events with the same review ID inside the week. Its
+  first confirmation or correction determines the workspace and day. Without a commit
+  the last observed interaction determines them. A retry with the same ID adds no
+  completion. The week boundary can split a session.
+- Daily and weekly active analysts are distinct within each row. A return means activity
+  on at least two days in that row. Choices count changed, saved defaults. Analysts can
+  appear in several rows. Do not add their counts.
+- Completed share divides a row's completions by published completions with the same
+  alert type, queue class and kind of work. Compare versions within that case mix.
+  Analysts choose their workspaces, so a difference can reflect selection bias.
+- Investigation and error rates divide by all reviews in the row. Each review counts
+  once if it has an investigation event or, for errors, a browser error or failed
+  server attempt. Comments, corrections and reopens divide by completed reviews.
+  A bulk review qualifies if any committed target qualifies. A correction or reopen
+  warrants review. It does not establish that the first decision was wrong.
+- Mixed reviews span workspace or renderer IDs or versions. The page shows the five
+  most common workspace changes between consecutive sequence numbers. A review counts
+  once per direction. A switch away and back still makes the review mixed.
+- Timed reviews require one committed single target, one workspace and renderer
+  version, a start with first evidence, consecutive intervals and a final submit.
+  Corrections, errors, abandonment, repeated starts or submits, and mismatched targets
+  exclude the review. The median and 90th percentile interpolate between sorted sums
+  of active milliseconds for confirmed false positives. Median first evidence,
+  median additional wait and reviews per active hour use all timed reviews.
+  The hourly rate divides their count by their total active hours. Zero hours give
+  no rate. Idle, hidden and waiting time never count as work.
+- An abandoned review has an explicit abandonment and no commit. Other uncommitted
+  reviews are incomplete. Missing sessions and missing submits count commits without
+  any interval or without a submit, respectively. Sequence gaps count reviews whose
+  intervals skip or repeat a sequence number. Exclusions count completions outside
+  the timed sample. These measures overlap. The report cannot see an event that never
+  arrived. Check the web logs for `dropped` and the browser console for delivery errors.
+
+### Privacy
+
+The report publishes only groups of at least five distinct analysts. A dash means a
+protected or unavailable value. A breakdown needs five analysts in each nonempty part,
+including the remainder. For instance, if just one analyst abandoned a review, that
+row withholds the complete, abandoned and incomplete counts together. Shares omit
+withheld completions. Changing the filters selects from the same published rows and
+cannot change any count, percentile or denominator.
+
+The report excludes expired records even before cleanup. It also excludes records set
+to expire before the start of the selected week plus the configured retention period,
+so a week does not shrink as it ages. Changing retention can change what qualifies.
+The threshold reduces disclosure by subtraction. It cannot prevent identification by
+someone who already knows the team's assignments.
 
 ## Access and deletion
 

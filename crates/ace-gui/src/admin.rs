@@ -76,7 +76,7 @@ pub struct Module {
     pub description: &'static str,
 }
 
-/// ace3's `ADMIN_MODULES`, of which this area has three so far, and one of its own (`MONITORING`).
+/// The Users & Roles tile.
 const USERS_AND_ROLES: Module = Module {
     href: "/admin/users",
     title: "Users & Roles",
@@ -102,6 +102,12 @@ const MONITORING: Module = Module {
     href: crate::monitoring::PAGE,
     title: "Monitoring",
     description: "See the scheduled tasks, their runs, and what the monitoring checks last found.",
+};
+
+const WORKSPACE_ANALYTICS: Module = Module {
+    href: crate::workspace_analytics::PAGE,
+    title: "Workspace Analytics",
+    description: "Compare workspace adoption, review time and outcomes by week.",
 };
 
 /// The Analysis Cache tile (issue #79, `crate::cache`).
@@ -877,6 +883,7 @@ pub(crate) async fn hub(State(gui): State<Gui>, viewer: SignedIn, parts: Parts) 
         (&USER_READ, USERS_AND_ROLES),
         (&CLI_EXECUTE, CLI),
         (&MONITORING_READ, MONITORING),
+        (&MONITORING_READ, WORKSPACE_ANALYTICS),
         (&CACHE_READ, CACHE),
     ] {
         match gui.service.allowed(&viewer.actor, permission).await {

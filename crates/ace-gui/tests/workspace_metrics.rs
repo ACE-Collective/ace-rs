@@ -1359,3 +1359,117 @@ async fn only_clean_classic_false_positives_enter_the_timed_sample() {
     assert_eq!(rows[0].get::<f64, _>("median_active_ms"), 700.);
     assert_eq!(rows[3].get::<i64, _>("missing_submit"), 1);
 }
+
+const REPORT: &str = "/admin/workspace-analytics";
+
+#[tokio::test]
+async fn workspace_analytics_requires_both_grants_even_when_disabled() {
+    let stack = detection_stack().await;
+    for (name, admin, monitor) in [
+        ("admin-only", true, false),
+        ("monitor-only", false, true),
+        ("both", true, true),
+    ] {
+        let actor = user(&stack, name).await;
+        if admin {
+            grant_to(&stack, &actor, "admin", "read").await;
+        }
+        if monitor {
+            grant_to(&stack, &actor, "monitoring", "read").await;
+        }
+        let session = session_of(&stack, name).await;
+        let get = |url: &str| stack.get(url).header("cookie", cookie(&session)).send();
+        let response = get(REPORT).await.unwrap();
+        if admin && monitor {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(
+                response
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("Collection is disabled")
+            );
+        } else {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+        if admin {
+            assert_eq!(
+                get("/admin")
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains(REPORT),
+                monitor
+            );
+        }
+    }
+}
+
+async fn sample_week(stack: &Stack) {
+    sqlx::query(r#"
+        INSERT INTO workspace_metrics.events (
+            dedupe,version,recorded_at,expires_at,analyst,review_id,alert,alert_type,queue_class,
+            workspace,workspace_version,is_default,screen,renderer,renderer_version,kind,outcome,
+            bulk_count,has_comment,timing)
+        SELECT uuid_send(gen_random_uuid()),1,
+               date_trunc('week', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+                   - interval '168 hours' + d * interval '24 hours'+seq*interval '1 second',
+               now()+interval '30 days', md5(i::text)::uuid, md5(concat_ws(':',w,d,i))::uuid,
+               md5(i::text)::uuid,'email','default',w,2,w='classic','preview',w,2,
+               CASE seq WHEN 1 THEN 'exposure' WHEN 2 THEN 'investigation' ELSE 'confirmation' END,
+               CASE WHEN seq=3 THEN 'false_positive' END, CASE WHEN seq=3 THEN 1 END,i<=5,
+               CASE WHEN seq<3 THEN jsonb_build_object('seq',seq,
+                   'phase',CASE WHEN seq=1 THEN 'start' ELSE 'submit' END,
+                   'first_ms',CASE WHEN seq=1 THEN 250 END,
+                   'active_ms',CASE WHEN seq=1 THEN 0 WHEN w='classic' THEN 20000+i*1000 ELSE 14000+i*1200 END,
+                   'wait_ms',i*10,'hidden_ms',90000,'idle_ms',120000) END
+        FROM (VALUES ('classic',10),('compact',15),('sparse',1)) AS layout(w,n)
+        CROSS JOIN generate_series(1,n) i CROSS JOIN generate_series(0,4) d
+        CROSS JOIN generate_series(1,3) seq"#)
+        .execute(stack.test_db.db().pool()).await.unwrap();
+}
+
+#[tokio::test]
+async fn workspace_analytics_filters_only_released_rows() {
+    let stack = stack_from(metrics).await;
+    let actor = user(&stack, "alice").await;
+    grant_to(&stack, &actor, "admin", "read").await;
+    grant_to(&stack, &actor, "monitoring", "read").await;
+    let session = session_of(&stack, "alice").await;
+    let get = |query: &str| {
+        stack
+            .get(&format!("{REPORT}{query}"))
+            .header("cookie", cookie(&session))
+            .send()
+    };
+    let empty = get("").await.unwrap().text().await.unwrap();
+    assert!(empty.contains("Insufficient data"));
+    sample_week(&stack).await;
+    for query in [
+        "",
+        "?version=2&default=yes&alert=email&queue=default&work=single",
+    ] {
+        let page = get(query).await.unwrap().text().await.unwrap();
+        assert!(page.contains("50 / 125 (40.0%)"), "{page}");
+        assert_eq!(page.contains("75 / 125 (60.0%)"), query.is_empty());
+        assert!(page.contains("25.50 s"));
+        assert!(!page.contains("sparse"));
+    }
+    for query in [
+        "?version=1",
+        "?work=bulk",
+        "?alert=manual",
+        "?queue=routed",
+        "?layout=sparse",
+    ] {
+        let page = get(query).await.unwrap().text().await.unwrap();
+        assert!(page.contains("Insufficient data"), "{query}");
+        assert!(!page.contains(" / 125"));
+    }
+    assert_eq!(
+        get("?week=invalid").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+}
