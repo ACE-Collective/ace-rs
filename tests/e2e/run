@@ -1703,8 +1703,8 @@ def check_disposition_review(page, expect):
 
 
 def check_review_metrics(page, expect):
-    """Follow the review ID through a preview, a comment, a stale decision and a retry."""
-    current, other, third = (str(uuid.uuid4()) for _ in range(3))
+    """Track the preview's review ID through a comment, an SVS release and a retry."""
+    current, other, third, run = (str(uuid.uuid4()) for _ in range(4))
     sql(f"""INSERT INTO analysis.roots (id, analysis_mode, description, event_time_source, alerted_at)
            VALUES ('{current}', 'correlation', 'e2e-timing-current', 'unset', now()),
                   ('{other}', 'correlation', 'e2e-timing-other', 'unset', now()),
@@ -1768,21 +1768,35 @@ def check_review_metrics(page, expect):
         expanded = [b["screen"] for b in batches() for e in b["events"] if e["kind"] == "evidence_expansion"]
         expect(expanded == ["investigation"], f"only the detection verdicts counted as evidence, got {expanded}")
 
-        # A comment redirects to the same investigation. Wait for its new exposure
-        # before changing the reviewed version under the open confirmation dialog.
+        # A comment and an SVS release both redirect to the same investigation.
+        # The SVS buttons named "action" hide the URL when a listener reads form.action.
+        sql(f"""INSERT INTO svs.runs (uuid, test_guid, platform, test_content_hash, catalog_commit,
+                    state, marker, launcher, observation_seconds, attribution_seconds)
+                VALUES ('{run}', gen_random_uuid(), 'windows', repeat('0', 64), repeat('a', 40),
+                    'ended', 'svs-' || translate(left(md5('{run}'), 26), '0189', 'ghij'), 'test', 60, 60);
+                INSERT INTO analysis.detections (root_id, description) VALUES ('{current}', 'a detection');
+                INSERT INTO svs.attributions (run_id, root_id, detection_id, confidence, source, actor)
+                SELECT r.id, d.root_id, d.id, 'context', 'router', '{{"kind":"internal","id":"svs"}}'
+                FROM svs.runs r, analysis.detections d WHERE r.uuid = '{run}' AND d.root_id = '{current}'""")
         page.evaluate("document.querySelector('#new-comment').value = 'review note'")
         click(".add-comment button")
         page.wait("the saved comment", "!!document.querySelector('#comments .comment-edit')", within=30)
         received("investigation", 2)
+        click("#svs button[name=action][value=not_a_test]")
+        page.wait("the released alert", "location.hash === '#svs' && !!document.querySelector('#alert-disposition')",
+                  within=30)
+        received("investigation", 3)
+        sent = batches()
+        expect(sent[-1]["review_id"] == sent[0]["review_id"], "SVS release keeps the preview's review ID")
         decide()
         sql(f"""UPDATE analysis.roots SET disposition = 'OPEN', dispositioned_at = now(),
                 dispositioned_by = '{{"kind":"internal","id":"test"}}' WHERE id = '{current}'""")
         click("#disposition-review button.primary")
         page.wait("the stale decision", "!!document.querySelector('form.retry')", within=30)
-        received("exposure", 5)
+        received("exposure", 6)
         click("form.retry button")
         page.wait("the new review form", "!!document.querySelector('#disposition-review')", within=30)
-        received("exposure", 6)
+        received("exposure", 7)
         click("#disposition-review button.primary")
         page.wait("the confirmed retry", "!!document.querySelector('.bulk-result .done')", within=30)
         sent = batches()
@@ -1811,7 +1825,8 @@ def check_review_metrics(page, expect):
             finally:
                 page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=hook["identifier"])
     finally:
-        sql(f"DELETE FROM analysis.roots WHERE id IN ('{current}', '{other}', '{third}')")
+        sql(f"DELETE FROM analysis.roots WHERE id IN ('{current}', '{other}', '{third}');"
+            f"DELETE FROM svs.runs WHERE uuid = '{run}'")
 
 
 def check_preview_fallback(page, expect, url):

@@ -116,6 +116,10 @@ test("a failed submit can resume the same alert without giving a different alert
 const alertPath = "/alerts/aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
 const script = require("node:fs").readFileSync(require.resolve("../../crates/ace-gui/static/review.js"), "utf8");
 
+function postForm(action) {
+    return Object.assign(new EventTarget(), {method: "post", getAttribute: name => name === "action" ? action : null});
+}
+
 // Run the browser listeners against a fixed clock, including the gap between documents.
 function tab(overrides = {}) {
     const events = [];
@@ -123,7 +127,7 @@ function tab(overrides = {}) {
     let now = 0;
     function load(pathname = alertPath, focused = true) {
         const window = new EventTarget();
-        const form = Object.assign(new EventTarget(), {action: "https://example.org/alerts/disposition"});
+        const form = postForm("/alerts/disposition/review");
         const preview = new EventTarget();
         const dialog = Object.assign(new EventTarget(), {querySelector: () => new EventTarget()});
         const document = Object.assign(new EventTarget(), {
@@ -137,7 +141,7 @@ function tab(overrides = {}) {
         const start = now;
         require("node:vm").runInNewContext(script, {
             window, document, crypto, AbortSignal, URL, setTimeout, clearTimeout,
-            location: {pathname, origin: "https://example.org"},
+            location: new URL(pathname, "https://example.org"),
             performance: {timeOrigin: start, now: () => now - start},
             sessionStorage: {
                 getItem: key => storage.get(key) ?? null,
@@ -167,7 +171,7 @@ test("saving a comment keeps the reading on both sides of the redirect through s
     const {load, events, advance} = tab();
     const before = load();
     advance(2000);
-    before.submit({method: "post", action: "https://example.org" + alertPath + "/comments"});
+    before.submit(postForm(alertPath + "/comments"));
     advance(20);
     before.leave();
     const after = load();
@@ -182,7 +186,7 @@ test("saving a comment keeps the reading on both sides of the redirect through s
 test("a comment redirect to another alert starts a new review", () => {
     const {load, events} = tab();
     const before = load();
-    before.submit({method: "post", action: "https://example.org" + alertPath + "/comments"});
+    before.submit(postForm(alertPath + "/comments"));
     before.leave();
     const after = load(alertPath.replace("aaaa", "bbbb"));
     after.submit();

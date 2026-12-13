@@ -267,11 +267,12 @@
             review.wait();
             return;
         }
-        if (event.target !== form) {
-            if (!alert || review.current.alert !== alert || event.target.method !== "post") return;
-            // Withdraw overrides the disposition form's action. Only follow posts
-            // that redirect back to this alert or the current result.
-            const action = new URL(event.submitter?.getAttribute("formaction") || event.target.action, location.href);
+        const confirmation = event.target === form;
+        if (!confirmation && (!alert || review.current.alert !== alert || event.target.method !== "post")) return;
+        // Withdraw overrides the destination. SVS buttons named "action" hide the form.action property.
+        const destination = event.submitter?.getAttribute("formaction") || event.target.getAttribute("action");
+        const action = new URL(destination || location.href, location.href);
+        if (!confirmation) {
             if (action.origin !== location.origin) return;
             const path = "/alerts/" + alert;
             if (action.pathname.startsWith(path + "/") || action.pathname === "/alerts/owner" ||
@@ -284,7 +285,7 @@
         }
         const id = review.current.review_id;
         form.addEventListener("formdata", event => event.formData.set("review_id", id), {once: true});
-        navigation = {path: new URL(form.action).pathname, submitted: review.submit()};
+        navigation = {path: action.pathname, submitted: review.submit()};
         flush();
     });
 
