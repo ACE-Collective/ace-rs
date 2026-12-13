@@ -173,7 +173,7 @@ pub const TREE_SECTION: &str = "analysis_tree";
 /// The most detections the page's top lists before the rest fold into the verdicts panel.
 pub const MAX_FIRED: usize = 6;
 /// The most key observables the default summary lists.
-pub const MAX_KEY_OBSERVABLES: usize = 8;
+pub const MAX_KEY_OBSERVABLES: usize = ace_service::alert_preview::PREVIEW_ROWS;
 
 /// How much of the tree a page draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1908,6 +1908,28 @@ impl AlertPage {
 fn alert_id(raw: &str, parts: &Parts) -> Result<Uuid, Failure> {
     raw.parse()
         .map_err(|_| Failure::new(StatusCode::NOT_FOUND, "There's no such alert.", parts))
+}
+
+pub(crate) async fn preview(
+    State(gui): State<Gui>,
+    viewer: SignedInActor,
+    parts: Parts,
+    Path(raw): Path<String>,
+) -> Response {
+    let id = match alert_id(&raw, &parts) {
+        Ok(id) => id,
+        Err(failure) => return failure.into_response(),
+    };
+    let Some(_place) = gui.previews.admit(&viewer.actor) else {
+        tracing::warn!(actor = %viewer.actor, alert = %id, "too many concurrent alert previews");
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let alert = match gui.service.alert_preview(&viewer.actor, id).await {
+        Ok(alert) => alert,
+        Err(error) => return Failure::from_service(error, &parts).into_response(),
+    };
+    let (_, draw) = gui.workspace.preview();
+    crate::session::rendered(draw(&crate::workspace::Preview { alert: &alert }))
 }
 
 /// `GET /alerts/{id}`.

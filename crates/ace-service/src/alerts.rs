@@ -407,7 +407,7 @@ pub struct AlertObservable {
 /// What the alert view calls an observable's type, as ace3's `Observable.display_type`: the label a
 /// module gave it, else its type's default label, either followed by the type's name in parentheses,
 /// else the type's name alone. So the Splunk module's `src_ip` reads `Source IP (ip)`.
-fn observable_display_label(kind: &str, display_type: Option<&str>) -> String {
+pub(crate) fn observable_display_label(kind: &str, display_type: Option<&str>) -> String {
     let default = kind
         .parse::<ace_results::ObservableKind>()
         .ok()

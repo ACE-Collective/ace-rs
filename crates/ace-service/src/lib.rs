@@ -126,6 +126,7 @@ mod alert_automation;
 mod alert_automation_report;
 mod alert_comments;
 mod alert_graph;
+pub mod alert_preview;
 mod alert_view;
 mod alert_work;
 mod alerts;

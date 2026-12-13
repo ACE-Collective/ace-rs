@@ -203,8 +203,8 @@ fn the_list_view_draws_a_page_of_alerts() {
     let scripts = script_tags(&html);
     assert_eq!(
         scripts.len(),
-        3,
-        "Datastar, selection and disposition review: {scripts:?}"
+        4,
+        "Datastar, selection, disposition review and preview: {scripts:?}"
     );
     let select = asset_named(
         scripts[1]
@@ -374,7 +374,15 @@ async fn the_list_filters_and_pages_through_fixture_alerts() {
     assert!(!policy.contains("unsafe"), "{policy}");
     assert!(inline_free(&page), "{page}");
     let scripts = script_tags(&page);
-    assert_eq!(scripts.len(), 3, "{scripts:?}");
+    assert_eq!(scripts.len(), 4, "{scripts:?}");
+    let preview_hash = hex::encode(Sha256::digest(include_bytes!("../static/preview.js")));
+    assert_eq!(
+        scripts[3],
+        format!(
+            r#"<script nonce="{nonce}" src="/static/preview.{}.js" defer>"#,
+            &preview_hash[..16]
+        )
+    );
     let url = scripts[1]
         .split("src=\"")
         .nth(1)
@@ -4005,7 +4013,13 @@ async fn the_list_shows_which_alerts_potentially_relate() {
 
     let shown = get("/?common=1").await;
     assert!(inline_free(&shown), "{shown}");
-    assert_eq!(script_tags(&shown).len(), 3, "no script of its own");
+    let sources = |html: &str| {
+        script_tags(html)
+            .into_iter()
+            .map(|tag| attribute(tag, "src"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sources(&shown), sources(&plain), "no script of its own");
     contains_all(
         &shown,
         &[

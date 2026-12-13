@@ -1,0 +1,69 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT left(r.description,$2) AS \"title!\", r.pass, r.completed_pass,\n                              r.cancelled_at IS NOT NULL AS \"cancelled!\",\n                              left(r.disposition,$2) AS disposition,\n                              left(coalesce(u.display_name,u.username::text),$2) AS owner\n                       FROM analysis.roots r LEFT JOIN service.users u ON u.id = r.owner_id\n                       WHERE r.id = $1 AND r.alerted_at IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "title!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "pass",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "pass"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "completed_pass",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "completed_pass"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "cancelled!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "disposition",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "owner",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "47d74e388d73c22accdd6d547ca751fb6979acb2243af17d5a64a743fc915b04"
+}

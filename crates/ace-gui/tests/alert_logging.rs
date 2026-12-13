@@ -274,6 +274,7 @@ async fn fragment_load_shedding_returns_503_before_layout_or_permission_queries(
     for path in [
         "/alerts/list".to_owned(),
         format!("/alerts/{root}/live?v=&w=&o="),
+        format!("/alerts/{root}/preview"),
     ] {
         captured.clear();
         let response = stack

@@ -32,12 +32,11 @@ pub struct Investigation {
     pub owner: Render<OwnerNoticeFragment>,
 }
 
-/// The preview endpoint belongs to #184. It can pass the selected alert to this renderer
-/// without making the queue read an analysis tree for every row.
+/// A bounded snapshot of the selected alert, independent of the queue refresh.
 #[derive(Template)]
 #[template(path = "preview.html")]
 pub struct Preview<'a> {
-    pub alert: &'a ace_service::AlertSummary,
+    pub alert: &'a ace_service::alert_preview::AlertPreview,
 }
 
 pub type PreviewRenderer = fn(&Preview<'_>) -> askama::Result<String>;
@@ -244,5 +243,11 @@ impl Workspace {
 
     pub fn investigation(&'static self) -> (&'static Self, Investigation) {
         self.screen("investigation", self.investigation, Investigation::CLASSIC)
+    }
+}
+
+impl Preview<'_> {
+    fn status(&self) -> &'static str {
+        crate::list::status(self.alert.analysis)
     }
 }

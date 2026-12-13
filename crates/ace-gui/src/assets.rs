@@ -94,6 +94,15 @@ pub(crate) static WORKSPACE_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
     )
 });
 
+pub(crate) static PREVIEW_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
+    Asset::new(
+        "preview",
+        "js",
+        include_bytes!("../static/preview.js"),
+        "text/javascript; charset=utf-8",
+    )
+});
+
 pub(crate) static DISPOSITION_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
     Asset::new(
         "disposition",
@@ -115,6 +124,7 @@ pub fn asset_named(name: &str) -> Option<&'static Asset> {
         &*VIS,
         &*GRAPH_SCRIPT,
         &*SELECT_SCRIPT,
+        &*PREVIEW_SCRIPT,
         &*DISPOSITION_SCRIPT,
         &*WORKSPACE_SCRIPT,
     ]

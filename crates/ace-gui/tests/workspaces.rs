@@ -1,5 +1,5 @@
 use ace_gui::list::AlertList;
-use ace_gui::workspace::{Investigation, Preview, Queue, Workspace, Workspaces};
+use ace_gui::workspace::{Investigation, Queue, Workspace, Workspaces};
 use std::sync::LazyLock;
 
 use crate::common::*;
@@ -217,11 +217,7 @@ fn only_registered_enabled_defaults_are_available() {
     let selected = Workspace::select("trial", &["trial".into()], &[TRIAL]);
     assert_eq!(selected.default.id, "trial");
     assert_eq!(selected.default.queue().0.id, "trial");
-    let (renderer, preview) = selected.default.preview();
-    assert_eq!(renderer.id, "classic");
-    let alert = fixture_summary(uuid::Uuid::from_u128(1), "<trial>", None);
-    let html = preview(&Preview { alert: &alert }).expect("preview");
-    assert!(html.contains("&#60;trial&#62;"));
+    assert_eq!(selected.default.preview().0.id, "classic");
     assert_eq!(selected.default.investigation().0.id, "classic");
     assert_eq!(
         Workspace::select("classic", &[], REGISTERED).default.name,
@@ -277,17 +273,6 @@ const CUSTOM: Workspace = Workspace {
     }),
     ..TRIAL
 };
-
-#[test]
-fn a_custom_preview_renders_the_selected_alert() {
-    let alert = fixture_summary(uuid::Uuid::from_u128(1), "Trial", None);
-    let (renderer, preview) = CUSTOM.preview();
-    assert_eq!(renderer.id, "trial");
-    assert_eq!(
-        preview(&Preview { alert: &alert }).expect("preview"),
-        format!("<aside>{}</aside>", alert.id)
-    );
-}
 
 #[tokio::test]
 async fn a_workspace_without_a_queue_loads_and_refreshes_classic() {
@@ -391,6 +376,7 @@ async fn renderer_errors_stay_in_the_log() {
             page: |_| Err(askama::Error::custom("failed queue page")),
             refresh: |_| Err(askama::Error::custom("failed queue refresh")),
         }),
+        preview: Some(|_| Err(askama::Error::custom("failed preview"))),
         investigation: Some(Investigation {
             page: |_| Err(askama::Error::custom("failed alert page")),
             ..Investigation::CLASSIC
@@ -403,6 +389,7 @@ async fn renderer_errors_stay_in_the_log() {
     for (path, message) in [
         ("/", "failed queue page"),
         ("/alerts/list", "failed queue refresh"),
+        (&format!("/alerts/{id}/preview"), "failed preview"),
         (&format!("/alerts/{id}"), "failed alert page"),
     ] {
         check_render_failure(&stack, &session, path, message).await;
@@ -728,6 +715,162 @@ async fn the_shared_header_offers_enabled_choices_and_save_refuses_disabled_ones
 }
 
 #[tokio::test]
+async fn the_preview_uses_the_selected_workspace_and_requires_alert_read() {
+    assert_eq!(CUSTOM.preview().0.id, "trial");
+    let (stack, _, session) = signed_in(&CUSTOM).await;
+    let id = list_alert(&stack, "Selected", "2026-01-12T10:35:00Z", None).await;
+    let path = format!("/alerts/{id}/preview");
+    let read = |session: &str| stack.get(&path).header("cookie", cookie(session)).send();
+    let allowed = read(&session).await.expect("answers");
+    assert_eq!(allowed.status(), StatusCode::OK);
+    assert_eq!(allowed.headers()["cache-control"], "no-store");
+    assert_eq!(
+        allowed.text().await.expect("fragment"),
+        format!("<aside>{id}</aside>")
+    );
+    user(&stack, "bob").await;
+    let denied = read(&session_of(&stack, "bob").await)
+        .await
+        .expect("answers");
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(!denied.text().await.expect("HTML").contains(&id.to_string()));
+}
+
+#[tokio::test]
+async fn classic_preview_links_to_the_same_evidence_as_the_investigation() {
+    let (stack, alice, session) = signed_in(&TRIAL).await;
+    let id = list_alert(&stack, "Reported <link>", "2026-01-12T10:35:00Z", None).await;
+    let path = format!("/alerts/{id}/preview");
+    let read = || stack.get(&path).header("cookie", cookie(&session)).send();
+    let db = stack.test_db.db();
+    let (observable, detection): (i64, i64) = sqlx::query_as(
+        "WITH o AS (INSERT INTO analysis.observables(root_id,type,value)
+                    VALUES ($1,'fqdn','mail.example.com') RETURNING id)
+         INSERT INTO analysis.detections(root_id,observable_id,description)
+         SELECT $1,id,'Matched <rule>' FROM o RETURNING observable_id,id",
+    )
+    .bind(id)
+    .fetch_one(db.pool())
+    .await
+    .expect("evidence");
+    grant_to(&stack, &alice, "alert", "write").await;
+    for text in ["older comment", "Checked <headers>"] {
+        stack
+            .service
+            .add_alert_comment(&alice, &[id], text)
+            .await
+            .expect("comment");
+    }
+    let bob = user(&stack, "bob").await;
+    grant_to(&stack, &bob, "remediation", "read").await;
+    let denied = stack
+        .get(&path)
+        .header("cookie", cookie(&session_of(&stack, "bob").await))
+        .send()
+        .await
+        .expect("answers");
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(!denied.text().await.expect("body").contains("Checked"));
+    let page = get(&stack, &session, &format!("/alerts/{id}")).await;
+    let preview = read()
+        .await
+        .expect("answers")
+        .text()
+        .await
+        .expect("preview");
+    for html in [&page, &preview] {
+        contains_all(
+            html,
+            &[
+                "Reported &#60;link&#62;",
+                "Matched &#60;rule&#62;",
+                "mail.example.com",
+                "Checked &#60;headers&#62;",
+            ],
+        );
+    }
+    contains_all(
+        &page,
+        &[
+            &format!(r#"id="d{detection}""#),
+            &format!(r#"id="o{observable}""#),
+        ],
+    );
+    contains_all(
+        &preview,
+        &[
+            &format!("/alerts/{id}#d{detection}"),
+            &format!("/alerts/{id}?tree=full#o{observable}"),
+            "Analyzing",
+            "OPEN",
+        ],
+    );
+    assert!(!preview.contains("older comment"));
+    assert!(!preview.contains("Remediation"));
+    sqlx::query("INSERT INTO queue.remediation_coverage_states(root_id,source,state) VALUES ($1,'Any','watching')")
+        .bind(id).execute(db.pool()).await.expect("coverage");
+    let restricted = read()
+        .await
+        .expect("answers")
+        .text()
+        .await
+        .expect("preview");
+    assert!(!restricted.contains("watching"));
+    grant_to(&stack, &alice, "remediation", "read").await;
+    let allowed = read()
+        .await
+        .expect("answers")
+        .text()
+        .await
+        .expect("preview");
+    contains_all(
+        &allowed,
+        &["watching", &format!("/alerts/{id}#remediation")],
+    );
+    sqlx::query("UPDATE service.sessions SET expires_at = now() - interval '1 second'")
+        .execute(db.pool())
+        .await
+        .expect("expire session");
+    let expired = stack
+        .get(&path)
+        .header("cookie", cookie(&session))
+        .header("datastar-request", "true")
+        .send()
+        .await
+        .expect("answers");
+    assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
+    assert!(!expired.text().await.expect("body").contains("Checked"));
+}
+
+#[tokio::test]
+async fn the_queue_offers_previews_without_reading_each_alert() {
+    let (stack, _, session) = signed_in(&ace_gui::workspace::CLASSIC).await;
+    let mut reads = Vec::new();
+    for rows in 1..=12 {
+        list_alert(&stack, "A report", "2026-01-12T10:35:00Z", None).await;
+        if rows == 1 || rows == 12 {
+            let logs = ace_testkit::LogCapture::this_thread();
+            let fragment = get(&stack, &session, "/alerts/list").await;
+            let log = logs.text();
+            reads.push(
+                log.lines()
+                    .filter(|line| line.contains("sqlx::query:") && line.contains("FROM analysis."))
+                    .count(),
+            );
+            assert!(!log.contains("FROM analysis.results"));
+            assert_eq!(fragment.matches("data-preview=").count(), rows);
+        }
+    }
+    assert!(reads[0] > 0);
+    assert_eq!(reads[0], reads[1]);
+    assert!(
+        get(&stack, &session, "/")
+            .await
+            .contains(r#"<dialog id="alert-preview""#)
+    );
+}
+
+#[tokio::test]
 async fn a_failed_workspace_read_warns_and_uses_the_configured_queue() {
     let (stack, alice, session) =
         signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
@@ -836,5 +979,58 @@ async fn workspace_browser() {
         )
         .await,
         1
+    );
+}
+
+#[tokio::test]
+async fn a_preview_timeout_leaves_the_queue_available_and_can_be_retried() {
+    let (stack, actor, session) = signed_in(&ace_gui::workspace::CLASSIC).await;
+    let id = list_alert(
+        &stack,
+        "Empty alert",
+        "2026-01-12T10:35:00Z",
+        Some("IGNORE"),
+    )
+    .await;
+    let Actor::User { id: owner, .. } = actor else {
+        panic!("signed-in user")
+    };
+    let db = stack.test_db.db();
+    sqlx::query("UPDATE analysis.roots SET pass=1, completed_pass=1, owner_id=$2, owned_at=now() WHERE id=$1")
+        .bind(id).bind(owner.0).execute(db.pool()).await.expect("completed alert");
+    let path = format!("/alerts/{id}/preview");
+    let read = || stack.get(&path).header("cookie", cookie(&session)).send();
+    let mut lock = db.begin().await.expect("begin");
+    sqlx::query("LOCK TABLE queue.tasks IN ACCESS EXCLUSIVE MODE")
+        .execute(lock.conn())
+        .await
+        .expect("lock the tasks");
+    let logs = ace_testkit::LogCapture::this_thread();
+    let failed = read().await.expect("answers");
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_logged(&logs, "statement timeout");
+    assert!(
+        get(&stack, &session, "/alerts/list")
+            .await
+            .contains("Empty alert")
+    );
+    lock.commit().await.expect("unlock");
+    let retry = read().await.expect("answers");
+    assert_eq!(retry.status(), StatusCode::OK);
+    let html = retry.text().await.expect("HTML");
+    contains_all(
+        &html,
+        &[
+            "No detection recorded",
+            "No key observables recorded",
+            "Complete",
+            "alice",
+            "IGNORE",
+        ],
+    );
+    let page = get(&stack, &session, &format!("/alerts/{id}")).await;
+    contains_all(
+        &page,
+        &["No detection is recorded", "complete", "alice", "IGNORE"],
     );
 }

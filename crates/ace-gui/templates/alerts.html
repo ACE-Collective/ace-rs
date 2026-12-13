@@ -213,6 +213,14 @@
     {% include "alert_list.html" %}
   </div>
 </section>
+<dialog id="alert-preview" aria-labelledby="preview-heading">
+  <header>
+    <strong id="preview-heading">Alert preview</strong>
+    <form method="dialog"><button autofocus>Close</button></form>
+  </header>
+  <div id="preview-content" aria-live="polite"></div>
+  <button type="button" id="preview-retry" hidden>Retry</button>
+</dialog>
 {% if !view.dispositions.is_empty() %}
 {% include "review_dialog.html" %}
 {% endif %}

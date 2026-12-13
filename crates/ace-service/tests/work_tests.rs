@@ -277,3 +277,69 @@ async fn the_list_is_bounded_and_read_under_alert_read() {
         Err(ServiceError::PermissionDenied { .. })
     ));
 }
+
+#[tokio::test]
+async fn a_preview_distinguishes_unfinished_tasks_and_both_kinds_of_failure() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (id, observable) = quiet_alert(db).await;
+    let service = service(db);
+    let actor = admin(db).await;
+    task(db, id, observable, "waiting", "delayed", 10).await;
+    task(db, id, observable, "crasher", "failed", 10).await;
+    detection_on(db, id, observable, "Match").await;
+    let result: i64 = sqlx::query_scalar(
+        "UPDATE analysis.results SET error = 'incomplete reply' WHERE root_id = $1 RETURNING id",
+    )
+    .bind(id)
+    .fetch_one(db.pool())
+    .await
+    .expect("module failure");
+    let work = service.alert_work(&actor, id).await.expect("Classic work");
+    let tree = service.alert_tree(&actor, id).await.expect("Classic tree");
+    let preview = service.alert_preview(&actor, id).await.expect("preview");
+    assert_eq!(preview.analysis, tree.alert.summary.analysis);
+    assert_eq!(preview.observables[0].value, tree.observables[0].value);
+    assert_eq!(work.failed, 1);
+    let rows = preview.work.expect("task status");
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows.iter()
+            .any(|t| t.module == "waiting" && t.state == work.tasks[0].state)
+    );
+    assert!(
+        rows.iter()
+            .any(|t| t.module == "crasher" && t.state == "failed" && t.result.is_none())
+    );
+    assert!(rows.iter().any(|t| t.module == "rdap_analyzer"
+        && t.result == Some(result)
+        && t.error.as_deref() == Some("incomplete reply")));
+    assert!(!preview.truncated);
+}
+
+#[tokio::test]
+async fn a_large_preview_prioritizes_detections_and_limits_each_section_and_its_text() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let (id, _) = quiet_alert(db).await;
+    let service = service(db);
+    let actor = admin(db).await;
+    sqlx::query(
+        "WITH o AS (INSERT INTO analysis.observables(root_id,type,value)
+             SELECT $1,'fqdn','host-' || i || '.example.com' FROM generate_series(1,100) i ORDER BY i
+             RETURNING id),
+         d AS (INSERT INTO analysis.detections(root_id,observable_id,description)
+             SELECT $1,id,repeat('à',5000) FROM o)
+         INSERT INTO queue.tasks(root_id,observable_id,module) SELECT $1,id,'waiting' FROM o"
+    ).bind(id).execute(db.pool()).await.expect("large alert");
+    let preview = service.alert_preview(&actor, id).await.expect("preview");
+    assert_eq!(preview.observables.len(), 8);
+    assert_eq!(preview.observables[0].value, "host-1.example.com");
+    assert_eq!(preview.detections.len(), 8);
+    assert_eq!(preview.work.expect("task status").len(), 8);
+    assert_eq!(
+        preview.detections[0].description,
+        format!("{}…", "à".repeat(320))
+    );
+    assert!(preview.truncated);
+}

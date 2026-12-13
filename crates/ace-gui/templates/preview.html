@@ -1,1 +1,49 @@
-<a href="/alerts/{{ alert.id }}">{{ alert.title }}</a>
+<h2><a href="/alerts/{{ alert.id }}">{{ alert.title }}</a></h2>
+<dl class="meta">
+  <div><dt>Disposition</dt><dd>{{ alert.disposition.as_deref().unwrap_or("OPEN") }}</dd></div>
+  <div><dt>Owner</dt><dd>{{ alert.owner.as_deref().unwrap_or("nobody") }}</dd></div>
+  <div><dt>Analysis</dt><dd><a href="/alerts/{{ alert.id }}#alert-work">{{ self.status() }}</a></dd></div>
+  {% if let Some(state) = alert.remediation %}
+  <div><dt>Remediation</dt><dd>{% if state == "none" %}No attempt recorded{% else %}<a href="/alerts/{{ alert.id }}#remediation">{{ state.replace("_", " ") }}</a>{% endif %}</dd></div>
+  {% endif %}
+</dl>
+<h3>What fired</h3>
+{% if alert.detections.is_empty() %}
+<p class="muted">No detection recorded.</p>
+{% else %}
+<ul>
+  {% for detection in alert.detections %}
+  <li><a href="/alerts/{{ alert.id }}#d{{ detection.id }}">{{ detection.description }}</a> on {% if let Some(value) = detection.on %}{{ value }}{% else %}the alert{% endif %}</li>
+  {% endfor %}
+</ul>
+{% endif %}
+<h3>Key observables</h3>
+{% if alert.observables.is_empty() %}
+<p class="muted">No key observables recorded.</p>
+{% else %}
+<ul>
+  {% for o in alert.observables %}
+  <li>{{ o.label }} <a href="/alerts/{{ alert.id }}?tree=full#o{{ o.id }}">{{ o.value }}</a></li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if let Some(work) = alert.work %}
+{% if !work.is_empty() %}
+<h3>Unfinished and failed analysis</h3>
+<ul>
+  {% for task in work %}
+  <li><a href="/alerts/{{ alert.id }}{% if let Some(result) = task.result %}/results/{{ result }}{% else if task.state == "failed" %}?tree=full#o{{ task.observable }}{% else %}#alert-work{% endif %}">{{ task.module }}</a> {{ task.state }}{% if let Some(reason) = task.error %} ({{ reason }}){% endif %}</li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% else %}
+<p class="muted">Task status unavailable.</p>
+{% endif %}
+{% if let Some(comment) = alert.latest_comment %}
+<h3><a href="/alerts/{{ alert.id }}#comments">Latest comment</a></h3>
+<p>{{ comment }}</p>
+{% endif %}
+{% if alert.truncated %}
+<p class="notice">Preview truncated. Open the investigation for more.</p>
+{% endif %}
+<a href="/alerts/{{ alert.id }}?tree=full#analysis">Full analysis tree</a>
