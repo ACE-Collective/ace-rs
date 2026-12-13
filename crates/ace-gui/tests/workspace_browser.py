@@ -57,6 +57,9 @@ read('document.querySelector("input[name=alert]").click(); document.querySelecto
 switch("compact", False)
 assert read('document.querySelector("#bulk-comment").value') == "draft"
 switch("compact", True)
+read('document.querySelector("[data-preview]").click()')
+wait("compact preview", f'document.querySelector("#alert-preview")?.open && document.querySelector("#preview-content aside")?.textContent === "{alert}"')
+read('document.querySelector("#alert-preview").close()')
 wait("selection", f'{checked} === "{alert}"')
 assert read('document.querySelector("#bulk-comment").value') == ""
 read('document.querySelector("#workspace-default").click()')
@@ -83,7 +86,10 @@ link = "/alerts/" + alert
 assert read('document.querySelector("#alert-list a").getAttribute("href")') == link
 switch("classic")
 assert read('document.querySelector("#alert-list a[href^=\'/alerts/\']").getAttribute("href")') == link
-read('document.querySelector("#alert-list a[href^=\'/alerts/\']").click()')
+read('document.querySelector("[data-preview]").click()')
+wait("classic preview", 'document.querySelector("#alert-preview[open] h2 a") !== null')
+assert read('document.querySelector("#preview-content h2 a").getAttribute("href")') == link
+read('document.querySelector("#preview-content h2 a").click()')
 wait("same alert", f'location.pathname === "{link}" && document.readyState === "complete"')
 assert read("document.body.dataset.workspace") == "classic"
 read('document.querySelector("#new-comment").value = "keep this"')

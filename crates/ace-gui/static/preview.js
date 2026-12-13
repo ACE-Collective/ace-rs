@@ -18,7 +18,7 @@
     content.textContent = "Loading preview…";
     if (!dialog.open) dialog.showModal();
     try {
-      const response = await fetch("/alerts/" + id + "/preview", {
+      const response = await fetch("/alerts/" + id + "/preview?workspace=" + encodeURIComponent(document.body.dataset.workspace), {
         signal, redirect: "error", headers: {"Datastar-Request": "true"}
       });
       if (!selected()) return;
@@ -40,7 +40,7 @@
     }
   }
 
-  document.addEventListener("click", event => {
+  document.body.addEventListener("click", event => {
     const link = event.target.closest("a[data-preview]");
     if (!link || event.defaultPrevented || event.button !== 0 ||
         event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;

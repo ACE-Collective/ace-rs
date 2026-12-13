@@ -717,9 +717,10 @@ async fn the_shared_header_offers_enabled_choices_and_save_refuses_disabled_ones
 #[tokio::test]
 async fn the_preview_uses_the_selected_workspace_and_requires_alert_read() {
     assert_eq!(CUSTOM.preview().0.id, "trial");
-    let (stack, _, session) = signed_in(&CUSTOM).await;
+    let (stack, _, session) =
+        signed_in(Workspace::select("classic", &["trial".into()], &[CUSTOM])).await;
     let id = list_alert(&stack, "Selected", "2026-01-12T10:35:00Z", None).await;
-    let path = format!("/alerts/{id}/preview");
+    let path = format!("/alerts/{id}/preview?workspace=trial");
     let read = |session: &str| stack.get(&path).header("cookie", cookie(session)).send();
     let allowed = read(&session).await.expect("answers");
     assert_eq!(allowed.status(), StatusCode::OK);
@@ -738,7 +739,8 @@ async fn the_preview_uses_the_selected_workspace_and_requires_alert_read() {
 
 #[tokio::test]
 async fn classic_preview_links_to_the_same_evidence_as_the_investigation() {
-    let (stack, alice, session) = signed_in(&TRIAL).await;
+    let (stack, alice, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
     let id = list_alert(&stack, "Reported <link>", "2026-01-12T10:35:00Z", None).await;
     let path = format!("/alerts/{id}/preview");
     let read = || stack.get(&path).header("cookie", cookie(&session)).send();
@@ -844,7 +846,7 @@ async fn classic_preview_links_to_the_same_evidence_as_the_investigation() {
 
 #[tokio::test]
 async fn the_queue_offers_previews_without_reading_each_alert() {
-    let (stack, _, session) = signed_in(&ace_gui::workspace::CLASSIC).await;
+    let (stack, _, session) = signed_in(Workspace::select("classic", &[], &[])).await;
     let mut reads = Vec::new();
     for rows in 1..=12 {
         let id = list_alert(&stack, "A report", "2026-01-12T10:35:00Z", None).await;
@@ -999,7 +1001,7 @@ async fn workspace_browser() {
 
 #[tokio::test]
 async fn a_preview_timeout_leaves_the_queue_available_and_can_be_retried() {
-    let (stack, actor, session) = signed_in(&ace_gui::workspace::CLASSIC).await;
+    let (stack, actor, session) = signed_in(Workspace::select("classic", &[], &[])).await;
     let id = list_alert(
         &stack,
         "Empty alert",
@@ -1052,7 +1054,8 @@ async fn a_preview_timeout_leaves_the_queue_available_and_can_be_retried() {
 
 #[tokio::test]
 async fn missing_preview_coverage_can_have_a_removal_in_the_timeline() {
-    let (stack, alice, session) = signed_in(&TRIAL).await;
+    let (stack, alice, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
     grant_to(&stack, &alice, "remediation", "read").await;
     let id = list_alert(&stack, "Removal", "2026-01-12T10:35:00Z", None).await;
     let db = stack.test_db.db();
@@ -1090,7 +1093,8 @@ async fn missing_preview_coverage_can_have_a_removal_in_the_timeline() {
 
 #[tokio::test]
 async fn preview_detections_and_keys_show_the_same_file_as_classic() {
-    let (stack, _, session) = signed_in(&TRIAL).await;
+    let (stack, _, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
     let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
     sqlx::query(
         "WITH o AS (
@@ -1130,7 +1134,8 @@ async fn preview_detections_and_keys_show_the_same_file_as_classic() {
 
 #[tokio::test]
 async fn preview_keys_keep_classics_first_manual_detection_at_the_cutoff() {
-    let (stack, _, session) = signed_in(&TRIAL).await;
+    let (stack, _, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
     let id = list_alert(&stack, "Domains", "2026-01-12T10:35:00Z", None).await;
     sqlx::query(
         r#"WITH o AS (
@@ -1173,7 +1178,8 @@ async fn preview_keys_keep_classics_first_manual_detection_at_the_cutoff() {
 
 #[tokio::test]
 async fn a_preview_refuses_non_alerts_missing_roots_and_malformed_ids() {
-    let (stack, _, session) = signed_in(&TRIAL).await;
+    let (stack, _, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
     let id = list_alert(&stack, "Private title", "2026-01-12T10:35:00Z", None).await;
     sqlx::query("WITH cleared AS (UPDATE analysis.roots SET alerted_at=NULL WHERE id=$1 RETURNING id)
                  INSERT INTO analysis.detections(root_id,description) SELECT id,'Private finding' FROM cleared")
@@ -1197,7 +1203,8 @@ async fn a_preview_refuses_non_alerts_missing_roots_and_malformed_ids() {
 
 #[tokio::test]
 async fn the_preview_warns_when_a_short_finding_would_be_omitted() {
-    let (stack, _, session) = signed_in(&TRIAL).await;
+    let (stack, _, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
     let id = list_alert(&stack, "Findings", "2026-01-12T10:35:00Z", None).await;
     let db = stack.test_db.db();
     let path = format!("/alerts/{id}/preview");
@@ -1230,7 +1237,8 @@ async fn the_preview_warns_when_a_short_finding_would_be_omitted() {
 
 #[tokio::test]
 async fn the_preview_warns_when_only_the_text_is_clipped() {
-    let (stack, _, session) = signed_in(&TRIAL).await;
+    let (stack, _, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
     let id = list_alert(&stack, &"à".repeat(321), "2026-01-12T10:35:00Z", None).await;
     let html = get(&stack, &session, &format!("/alerts/{id}/preview")).await;
     contains_all(

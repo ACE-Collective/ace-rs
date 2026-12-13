@@ -1734,7 +1734,7 @@ def check_alert_preview(page, expect):
             return previewTest.timer.signal;
         };
         window.fetch = (url, options) => {
-            if (!String(url).endsWith('/preview')) return previewTest.realFetch(url, options);
+            if (!new URL(url, location.href).pathname.endsWith('/preview')) return previewTest.realFetch(url, options);
             return new Promise(resolve => previewTest.requests.push({
                 reply: (html, status = 200) => resolve(new Response(html, {status})),
                 signal: options.signal

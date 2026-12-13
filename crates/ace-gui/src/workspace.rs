@@ -123,13 +123,16 @@ pub(crate) async fn keep_preview(
 fn preview_return(target: &str, id: &str) -> Option<axum::http::HeaderValue> {
     let (url, fragment) = target.split_at(target.find('#').unwrap_or(target.len()));
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
-    if path != "/"
-        && path
-            .strip_prefix("/alerts/")?
-            .parse::<uuid::Uuid>()
-            .is_err()
-    {
-        return None;
+    if path != "/" {
+        let alert = path.strip_prefix("/alerts/")?;
+        let id = match alert.split_once('/') {
+            Some((id, suffix)) => {
+                suffix.strip_prefix("results/")?.parse::<i64>().ok()?;
+                id
+            }
+            None => alert,
+        };
+        id.parse::<uuid::Uuid>().ok()?;
     }
     if crate::list::one(&crate::list::pairs(query.as_bytes()), "workspace").is_some() {
         return None;

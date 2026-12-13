@@ -3277,7 +3277,7 @@ async fn alert_and_result_pages_expose_inline_cache_invalidation_for_cache_write
     assert_eq!(value, tail.to_string());
     let response = post(
         &op_sess,
-        &action,
+        &format!("{action}?workspace=classic"),
         &[("return_to", "result"), ("observable", &value)],
     )
     .await
@@ -3285,6 +3285,7 @@ async fn alert_and_result_pages_expose_inline_cache_invalidation_for_cache_write
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let next = location(&response);
     assert!(next.contains("cache_invalidated=1"));
+    assert!(next.contains("&workspace=classic"));
     let after = get(&op_sess, next).await.expect("redirect");
     assert_eq!(after.status(), StatusCode::OK, "redirect to {next}");
     let notice = text(after).await;

@@ -1925,7 +1925,8 @@ pub(crate) async fn preview(
         Ok(alert) => alert,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
-    let (_, draw) = gui.workspace.preview();
+    let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
+    let (_, draw) = gui.workspace_for(&viewer.actor, &query).await.preview();
     crate::session::rendered(draw(&crate::workspace::Preview { alert: &alert }))
 }
 
