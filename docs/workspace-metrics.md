@@ -182,16 +182,17 @@ Blocking storage can split one review across pages. No handoff adds anything to 
 1. Record the [Classic baseline](#collect-a-classic-baseline-before-enabling-a-trial)
    first. Create a group for the trial in Administration and add the analysts who
    will take part. Keep their existing alert permissions.
-2. Add the following under the existing `gui` section of your overlay and restart
-   the web processes. Replace `Testers` with the group name. Workbench is off by
-   default. Classic remains the site default.
+2. Under `gui` in your overlay, add `workspaces` alongside `workspace_metrics`.
+   If `workspaces` already exists, append `workbench` to `enabled` and add its
+   entry under `trials`. Keep the other entries. Replace `Testers` with the group
+   name and restart the web processes. Workbench is off by default. Enabling it
+   leaves your default workspace unchanged.
 
    ```yaml
-   gui:
-     workspaces:
-       enabled: [workbench]
-       trials:
-         workbench: {stage: experimental, groups: [Testers]}
+   workspaces:
+     enabled: [workbench]
+     trials:
+       workbench: {stage: experimental, groups: [Testers]}
    ```
 
 3. Open a filtered queue and choose Workspace > Workbench. Select a title to

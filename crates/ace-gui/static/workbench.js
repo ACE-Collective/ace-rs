@@ -4,6 +4,7 @@
     const preview = document.getElementById("alert-preview");
     const cursor = document.getElementById("cursor");
     const actions = cursor.querySelector("fieldset");
+    const bulkReview = document.querySelector("#bulk button.primary");
     const alert = cursor.elements.alert;
     const draft = cursor.elements.comment;
     const investigate = document.getElementById("investigate");
@@ -26,6 +27,13 @@
     });
     let stale = false;
     let busy = false;
+    let ready = false;
+
+    function updateActions() {
+        actions.disabled = !ready || stale || busy;
+        bulkReview.disabled = busy;
+        draft.readOnly = busy;
+    }
 
     function select(box) {
         if (!box || busy || dialog?.open) return;
@@ -50,7 +58,8 @@
     }
 
     preview.addEventListener("ace-preview", event => {
-        actions.disabled = event.detail !== "ready" || stale || busy;
+        ready = event.detail === "ready";
+        updateActions();
     });
     queue.addEventListener("click", event => {
         const target = event.target.closest("[data-preview]");
@@ -97,11 +106,12 @@
         });
     }, true);
 
-    function checkCursor() {
+    function checkCursor(completed = []) {
         const box = row(alert.value)?.querySelector("input[name=alert]");
-        if (box?.dataset.version === alert.dataset.version) return;
+        if (box?.dataset.version === alert.dataset.version && !completed.includes(alert.value)) return;
         stale = true;
-        alert.disabled = actions.disabled = true;
+        alert.disabled = true;
+        updateActions();
         warning.textContent = (box ? "This alert changed." : "This alert left the queue.") +
             " Your draft is still here. Select a row to review it before deciding.";
     }
@@ -120,8 +130,8 @@
         const commenting = !decision && !body.has("owner");
         const targets = body.getAll("alert");
         const next = row(alert.value)?.nextElementSibling?.querySelector("input[name=alert]")?.value;
-        const disabled = actions.disabled;
-        busy = actions.disabled = draft.readOnly = true;
+        busy = true;
+        updateActions();
         if (decision) dialog.inert = true;
         status.textContent = "Saving…";
         let success = false;
@@ -142,7 +152,10 @@
                         targets.every(id => done.includes(id));
                     result.querySelector("[data-workspace-return]")?.remove();
                     status.replaceChildren(result);
-                    if (!single) queue.dispatchEvent(new CustomEvent("ace-select", {detail: {off: done, on: []}}));
+                    if (!single) {
+                        if (alert.value && !stale) checkCursor(done);
+                        queue.dispatchEvent(new CustomEvent("ace-select", {detail: {off: done, on: []}}));
+                    }
                 } else {
                     status.textContent = html.querySelector("section.failure")?.textContent ||
                         "Could not save this change (HTTP " + response.status + ").";
@@ -151,8 +164,8 @@
         } catch {
             status.textContent = "Could not verify the result. Check the alert before trying again.";
         } finally {
-            busy = draft.readOnly = false;
-            actions.disabled = disabled || stale;
+            busy = false;
+            updateActions();
             if (decision) {
                 source.elements.comment.value = success ? "" : body.get("comment");
                 review.dispatchEvent(new CustomEvent("ace-submitted", {detail: !success}));
@@ -166,10 +179,15 @@
         }
         if (success && decision && single) {
             const box = row(next)?.querySelector("input[name=alert]");
-            if (box) select(box);
-            else {
+            if (box) {
+                const save = status.querySelector(".save-to-event");
+                const completed = status.querySelector(".done a");
+                select(box);
+                if (save) status.append("Previous alert ", completed, save);
+            } else {
                 stale = true;
-                alert.disabled = actions.disabled = true;
+                alert.disabled = true;
+                updateActions();
                 status.prepend("Saved. No next alert on this page.");
             }
         }

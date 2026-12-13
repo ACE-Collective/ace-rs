@@ -40,14 +40,120 @@ def tick(i):
     click(f'input[form=bulk][value="{ids[i]}"]')
 
 
+def hold(path, name, *, drop=False):
+    # Delay only delivery. The real server has already handled the request.
+    read(f'''{{const send = window.fetch;
+        window.fetch = async (...args) => {{
+            if (!String(args[0]).includes("{path}")) return send(...args);
+            window.fetch = send;
+            const response = await send(...args);
+            await new Promise((resolve, reject) => window.{name} = {"reject" if drop else "resolve"});
+            return response;
+        }};
+    }}''')
+
+
+def save_comment():
+    tick(0)
+    hold("/alerts/comment", "releaseComment")
+    click('#cursor button[formaction^="/alerts/comment"]')
+    wait("comment held", 'typeof window.releaseComment === "function"')
+    click("#bulk button.primary")
+    assert not read('document.querySelector("#disposition-dialog").open')
+    read("releaseComment()")
+    wait("bulk available", '!document.querySelector("#bulk button.primary").disabled')
+    tick(0)
+
+
 ready(0)
 if sys.argv[3] == "denied":
+    read('document.querySelector("#cursor textarea").value = "Denied"')
+    save_comment()
+    assert read('document.querySelector("#cursor textarea").value') == "Denied"
     key("f")
     read('document.querySelector("#review-comment").value = "Denied"')
     confirm()
     assert read('document.querySelector("#cursor textarea").value') == "Denied"
     assert ids[0] in read('document.querySelector("#bench-status").innerText')
     ready(0)
+    sys.exit()
+
+if sys.argv[3] == "lost":
+    key("f")
+    read('document.querySelector("#review-comment").value = "Check first"')
+    hold("/alerts/disposition/", "dropDecision", drop=True)
+    click('#disposition-review button[name=confirm]')
+    wait("committed response", 'typeof window.dropDecision === "function"')
+    read("dropDecision(new TypeError('lost response'))")
+    wait("dialog closed", '!document.querySelector("#disposition-dialog").open')
+    wait("refreshed decision", 'document.querySelector("#bench-warning").textContent.includes("changed")')
+    assert "Could not verify" in read('document.querySelector("#bench-status").innerText')
+    assert read('document.querySelector("#cursor textarea").value') == "Check first"
+    assert read('document.querySelector("[data-preview][aria-current]").dataset.preview') == ids[0]
+    sys.exit()
+
+if sys.argv[3] == "event":
+    click(f'[data-preview="{ids[5]}"]')
+    ready(5)
+    read('document.querySelector(".bench-bulk").open = true; document.querySelector("#bulk-disposition").value = "REVIEWED"')
+    tick(3)
+    tick(7)
+    click("#bulk button.primary")
+    click("#disposition-review a")
+    click("#bulk button.primary")
+    confirm()
+    assert ids[3] in read('document.querySelector("#bench-status .left-alone").innerText')
+    tick(3)
+    tick(8)
+    tick(9)
+    click("#bulk button.primary")
+    confirm()
+    assert read('document.querySelectorAll("#bench-status .done a").length') == 2
+    ready(5)
+    read('document.querySelector("#cursor select").value = "REVIEWED"')
+    click("#cursor button.primary")
+    confirm()
+    ready(6)
+    assert read('document.querySelector("#bench-status .save-to-event [name=alert]")?.value') == ids[5]
+    assert ids[5] in read('document.querySelector("#bench-status").innerText')
+    tick(4)
+    tick(6)
+    click("#bulk button.primary")
+    confirm()
+    wait("completed preview", 'document.querySelector("#bench-warning").textContent.includes("changed")')
+    assert read('document.querySelector("#cursor fieldset").disabled')
+
+    hold("/preview?", "dropPreview", drop=True)
+    click(f'[data-preview="{ids[2]}"]')
+    wait("held preview", 'typeof window.dropPreview === "function"')
+    read("dropPreview(new TypeError('lost preview'))")
+    wait("retry offered", '!document.querySelector("#preview-retry").hidden')
+    assert read('document.querySelector("#cursor fieldset").disabled')
+    click("#preview-retry")
+    ready(2)
+
+    # A second decision changes the version without removing the visible row.
+    key("f")
+    read('''const form = document.querySelector("#disposition-review");
+        const body = new URLSearchParams(new FormData(form, form.elements.confirm));
+        form.elements.comment.value = "Updated draft";
+        fetch(form.action, {method: "POST", body}).then(response => {
+            if (!response.ok) throw new Error(response.status);
+            document.querySelector("#alert-page").dispatchEvent(new Event("ace-refresh"));
+        })''')
+    wait("changed row", f'''(() => {{
+        const row = document.querySelector('input[form=bulk][value="{ids[2]}"]');
+        return row && row.dataset.version !== document.querySelector("#cursor [name=alert]").dataset.version;
+    }})()''')
+    assert "changed" in read('document.querySelector("#bench-warning").textContent')
+    assert read('document.querySelector("#disposition-review [name=confirm]").disabled')
+    click("#disposition-review a")
+    wait("preserved draft", 'document.querySelector("#cursor textarea").value === "Updated draft"')
+    click(f'[data-preview="{ids[2]}"]')
+    ready(2)
+    key("f")
+    assert read('document.querySelector("#review-comment").value') == "Updated draft"
+    assert not read('document.querySelector("#disposition-review [name=confirm]").disabled')
     sys.exit()
 
 key("j")
@@ -66,7 +172,7 @@ for name in ["f", "k", "j", "Enter"]:
     key(name)
 assert not read('document.querySelector("#disposition-dialog").open')
 ready(1)
-click('#cursor button[formaction^="/alerts/comment"]')
+save_comment()
 wait("saved comment", 'document.querySelector("#preview-content")?.textContent.includes("Mine")')
 click('#cursor button[name=owner]')
 wait("saved owner", 'document.querySelector("#preview-content .meta")?.textContent.includes("alice")')
@@ -83,13 +189,31 @@ key("f")
 read('document.querySelector("#review-comment").value = "Shortcut"')
 confirm()
 ready(2)
+hold("/preview?", "releasePreview")
+click(f'[data-preview="{ids[2]}"]')
+wait("held preview", 'typeof window.releasePreview === "function"')
 read('document.querySelector(".bench-bulk").open = true; document.querySelector("#bulk-disposition").value = "REVIEWED"')
 click("#bulk button.primary")
 assert read('Array.from(document.querySelectorAll("#disposition-review [name=alert]"), e => e.value)') == [ids[0], ids[3]]
 assert read('document.querySelector("#review-comment").value') == "Checked"
-confirm()
+read('window.previousVersion = document.querySelector("input[form=bulk]:checked").dataset.version')
+hold("/alerts/disposition/", "releaseBulk")
+click('#disposition-review button[name=confirm]')
+wait("held decision", 'typeof window.releaseBulk === "function"')
+read("releasePreview()")
+wait("preview during save", f'document.querySelector("#preview-content h2 a")?.pathname === "/alerts/{ids[2]}"')
+assert read('document.querySelector("#cursor fieldset").disabled')
+read("releaseBulk()")
+wait("bulk result", '!document.querySelector("#disposition-dialog").open')
+assert not read('document.querySelector("#cursor fieldset").disabled')
 assert ids[0] in read('document.querySelector("#bench-status .done").innerText')
 assert ids[3] in read('document.querySelector("#bench-status .left-alone").innerText')
+assert not read('document.querySelector(".save-to-event")')
+wait("completed row refreshed", f'''document.querySelector('input[form=bulk][value="{ids[0]}"]').dataset.version !== previousVersion''')
+click("#bulk button.primary")
+assert read('Array.from(document.querySelectorAll("#disposition-review [name=alert]"), e => e.value)') == [ids[3]]
+assert read('document.querySelector("#review-comment").value') == "Checked"
+click("#disposition-review a")
 ready(2)
 
 # Only hold back delivery of a real preview. Resolve it after a different alert has rendered.
@@ -158,6 +282,7 @@ assert read('document.querySelector("#review-comment").value') == "Edited"
 assert not read('document.querySelector("#disposition-review [role=alert]").hidden')
 click("#disposition-review a")
 assert "left the queue" in read('document.querySelector("#bench-warning").textContent')
+assert read('document.querySelector("#cursor fieldset").disabled')
 wait("edited draft", 'document.querySelector("#cursor textarea").value === "Edited"')
 tick(2)
 read('document.querySelector("input[form=bulk]:checked").focus()')

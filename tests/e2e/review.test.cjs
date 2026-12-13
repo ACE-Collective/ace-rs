@@ -125,10 +125,12 @@ function tab(overrides = {}) {
     const events = [];
     const storage = new Map();
     let now = 0;
-    function load(pathname = alertPath, focused = true) {
+    function load(pathname = alertPath, focused = true, inline = false) {
         const window = new EventTarget();
         const form = postForm("/alerts/disposition/review");
         const preview = new EventTarget();
+        const cursor = {elements: {alert: {disabled: false}}};
+        if (inline) preview.tagName = "SECTION";
         const dialog = Object.assign(new EventTarget(), {querySelector: () => new EventTarget()});
         const document = Object.assign(new EventTarget(), {
             body: {dataset: {workspace: "classic"}},
@@ -136,7 +138,7 @@ function tab(overrides = {}) {
             hasFocus: () => document.visibilityState === "visible",
             querySelector: () => null,
             getElementById: id => ({"disposition-review": form, "alert-preview": preview,
-                "disposition-dialog": dialog})[id],
+                "disposition-dialog": dialog, cursor})[id],
         });
         const start = now;
         require("node:vm").runInNewContext(script, {
@@ -157,7 +159,7 @@ function tab(overrides = {}) {
             ...overrides,
         });
         return {
-            document, preview,
+            document, preview, form, cursor,
             submit(target = form) {
                 window.dispatchEvent(Object.defineProperty(new Event("submit"), "target", {value: target}));
             },
@@ -166,6 +168,30 @@ function tab(overrides = {}) {
     }
     return {events, load, advance: ms => now += ms};
 }
+
+test("a bulk decision pauses the preview and resumes only a valid alert", () => {
+    for (const changed of [false, true]) {
+        const {load, events, advance} = tab();
+        const {preview, cursor, form, submit, leave} = load("/", true, true);
+        preview.dataset = {alert: "reading"};
+        preview.dispatchEvent(new CustomEvent("ace-preview", {detail: "request"}));
+        advance(30);
+        preview.dispatchEvent(new CustomEvent("ace-preview", {detail: "ready"}));
+        advance(100);
+        form.querySelectorAll = () => [{value: "a"}, {value: changed ? "reading" : "b"}];
+        form.dispatchEvent(new Event("ace-review"));
+        advance(600);
+        submit();
+        cursor.elements.alert.disabled = changed;
+        form.dispatchEvent(new CustomEvent("ace-submitted", {detail: false}));
+        advance(200);
+        leave();
+        const reading = events.filter(e => e.id === events[0].id);
+        assert.equal(reading.at(-1).phase, changed ? "abandon" : "checkpoint");
+        assert.equal(reading.reduce((sum, e) => sum + e.active_ms, 0), changed ? 100 : 300);
+        assert.equal(events.find(e => e.phase === "submit").active_ms, 600);
+    }
+});
 
 test("saving a comment keeps the reading on both sides of the redirect through submission", () => {
     const {load, events, advance} = tab();

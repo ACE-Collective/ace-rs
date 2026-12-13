@@ -106,7 +106,7 @@ pub const REGISTERED: &[Workspace] = &[Workspace {
             .render()
         },
     }),
-    preview: None,
+    preview: Some(CLASSIC_PREVIEW),
     investigation: None,
 }];
 
