@@ -7,6 +7,7 @@
   if (!dialog?.showModal || !content || !retry ||
       !window.AbortSignal?.any || !AbortSignal.timeout) return;
   let current;
+  const report = detail => dialog.dispatchEvent(new CustomEvent("ace-preview", {detail}));
 
   async function preview(id) {
     current?.abort();
@@ -17,12 +18,14 @@
     retry.hidden = true;
     content.textContent = "Loading preview…";
     if (!dialog.open) dialog.showModal();
+    report("request");
     try {
       const response = await fetch("/alerts/" + id + "/preview?workspace=" + encodeURIComponent(document.body.dataset.workspace), {
         signal, redirect: "error", headers: {"Datastar-Request": "true"}
       });
       if (!selected()) return;
       if (response.status === 401) {
+        report("error");
         content.textContent = "Session expired. Reload the queue to sign in.";
         return;
       }
@@ -31,12 +34,14 @@
       if (selected()) {
         const fragment = new DOMParser().parseFromString(html, "text/html");
         content.replaceChildren(...fragment.body.childNodes);
+        report("ready");
       }
     } catch (error) {
       if (!selected()) return;
       content.textContent = error.name === "TimeoutError" ?
         "Preview timed out." : "Preview unavailable.";
       retry.hidden = false;
+      report("error");
     }
   }
 
@@ -53,6 +58,7 @@
     if (dialog.open) return;
     current?.abort();
     current = null;
+    report("close");
     content.replaceChildren();
   });
 })();

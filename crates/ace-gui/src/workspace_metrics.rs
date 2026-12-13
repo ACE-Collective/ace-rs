@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ace_service::{
     Actor, ServiceError,
-    workspace_metrics::{Event, Interaction, Presentation},
+    workspace_metrics::{Event, Interaction, Presentation, Timing},
 };
 use axum::{
     Json,
@@ -31,6 +31,7 @@ pub(crate) enum Screen {
 struct Input {
     id: Uuid,
     kind: Interaction,
+    timing: Option<Timing>,
 }
 
 #[derive(Deserialize)]
@@ -80,7 +81,7 @@ pub(crate) async fn interactions(
     let events = batch
         .events
         .into_iter()
-        .map(|e| Event::interaction(e.id, batch.alert, e.kind))
+        .map(|e| Event::timed(e.id, batch.alert, e.kind, e.timing))
         .collect::<Vec<_>>();
     gui.record_metrics(
         &viewer.actor,
@@ -97,6 +98,12 @@ pub(crate) fn random_id(id: Uuid) -> bool {
 }
 
 impl Gui {
+    pub(crate) fn measure_reviews(&self, layout: &mut crate::templates::Layout) {
+        if self.service.workspace_metrics_enabled() {
+            layout.scripts.push(crate::assets::REVIEW_SCRIPT.url());
+        }
+    }
+
     pub(crate) async fn record_metrics(
         &self,
         actor: &Actor,

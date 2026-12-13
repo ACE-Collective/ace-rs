@@ -71,6 +71,7 @@
         warning.hidden = true;
         resetSubmission();
         dialog.showModal();
+        review.dispatchEvent(new Event("ace-review"));
         comment.focus();
     }
 
