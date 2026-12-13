@@ -307,6 +307,10 @@ impl Gui {
     /// The GUI's routes, to merge with the JSON API's. Each response has `headers`' security headers,
     /// and each request records its peer as its audit rows' `src_ip`, as the API's do.
     pub fn router(&self) -> Router {
+        let disposition = post(list::bulk_disposition).layer(DefaultBodyLimit::max(
+            // Each review also posts the previous decision and timestamp with its id.
+            alert_comments::MAX_COMMENT_FORM_BYTES + list::MAX_BULK * 160,
+        ));
         Router::new()
             .route("/", get(list::page))
             .route("/alerts/list", get(list::refresh))
@@ -318,13 +322,8 @@ impl Gui {
                     .layer(DefaultBodyLimit::max(self.limits.max_bytes)),
             )
             .route("/analyze/row", get(analyze::row))
-            .route(
-                "/alerts/disposition",
-                post(list::bulk_disposition).layer(DefaultBodyLimit::max(
-                    // Each review also posts the previous decision and timestamp with its id.
-                    alert_comments::MAX_COMMENT_FORM_BYTES + list::MAX_BULK * 160,
-                )),
-            )
+            .route("/alerts/disposition", disposition.clone())
+            .route("/alerts/disposition/review", disposition)
             .route(
                 "/alerts/comment",
                 post(alert_comments::bulk).layer(DefaultBodyLimit::max(

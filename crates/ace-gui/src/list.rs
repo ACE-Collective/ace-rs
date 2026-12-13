@@ -1552,8 +1552,8 @@ fn next_of(form: &[(String, String)]) -> String {
         .to_owned()
 }
 
-/// `POST /alerts/disposition`: ace3's bulk "Set Disposition", each alert through the service, with the
-/// comment the form sent, if any.
+/// A server from before the review step writes immediately at the old URL. New forms use a
+/// separate URL so that server rejects them. An old form here can only open a review.
 pub(crate) async fn bulk_disposition(
     State(gui): State<Gui>,
     viewer: SignedIn,
@@ -1599,7 +1599,7 @@ pub(crate) async fn bulk_disposition(
         .collect();
     let versions = all(&form, "review");
     let confirm = all(&form, "confirm");
-    if confirm.is_empty() {
+    if parts.uri.path() != "/alerts/disposition/review" || confirm.is_empty() {
         return crate::disposition::review(&gui, viewer, &form, &parts, disposition, ids, next)
             .await;
     }

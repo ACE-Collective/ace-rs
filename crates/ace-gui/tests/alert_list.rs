@@ -696,7 +696,7 @@ async fn a_bulk_disposition_is_each_alert_s_own_write() {
     // and another site can't post it
     let cross = stack
         .http
-        .post(format!("{}/alerts/disposition", stack.url))
+        .post(format!("{}/alerts/disposition/review", stack.url))
         .header("origin", "https://evil.example")
         .header("cookie", cookie(&session))
         .form(&[("disposition", "IGNORE"), ("alert", &one.to_string())])
@@ -1373,7 +1373,7 @@ fn the_ownership_views_draw_owners_as_text() {
             "1 alert dispositioned; left 2 alerts owned by other analysts alone ({HOSTILE_ESCAPED} 1, plain 1)."
         )) && bulk.contains(&format!(
             r#"<li><a href="/alerts/{one}">{one}</a>: owned by {HOSTILE_ESCAPED}</li>"#
-        )) && bulk.contains(r#"<form method="post" action="/alerts/disposition" class="take-owned">"#)
+        )) && bulk.contains(r#"<form method="post" action="/alerts/disposition/review" class="take-owned">"#)
             && bulk.contains(&format!(
                 r#"<input type="hidden" name="take_owned" value="{}">"#,
                 left.take_owned
@@ -1695,8 +1695,9 @@ async fn ownership_is_taken_and_assigned_through_the_server() {
             "<p>1 alert dispositioned; left 1 alert owned by {escaped} alone.</p>"
         )) && page.contains(&format!(
             r#"<input type="hidden" name="take_owned" value="{three}:{jane_id}">"#
-        )) && page
-            .contains(r#"<form method="post" action="/alerts/disposition" class="take-owned">"#),
+        )) && page.contains(
+            r#"<form method="post" action="/alerts/disposition/review" class="take-owned">"#
+        ),
         "{page}"
     );
     assert!(inline_free(&page.replace(escaped, "")), "{page}");
@@ -4733,6 +4734,29 @@ async fn disposition_review_shows_the_targets_without_writing() {
         .expect("answered");
     assert_eq!(answer.status(), StatusCode::OK);
     let review = answer.text().await.expect("review");
+    assert!(
+        review.contains(
+            r#"id="disposition-review" method="post" action="/alerts/disposition/review""#
+        )
+    );
+    // Even confirmation fields on the old URL can only open a fresh review.
+    let form = confirmation(&review);
+    let legacy = stack
+        .http
+        .post(format!("{}/alerts/disposition", stack.url))
+        .header("origin", &stack.url)
+        .header("cookie", cookie(&session))
+        .form(&form)
+        .send()
+        .await
+        .expect("answered");
+    assert!(
+        legacy
+            .text()
+            .await
+            .expect("review")
+            .contains("Confirm FALSE_POSITIVE for 1 alert")
+    );
     assert_eq!(stack.audit_count().await, audit, "review must not write");
     assert!(alert_comments_of(&stack, id).await.is_empty());
     assert!(
@@ -4746,15 +4770,21 @@ async fn disposition_review_shows_the_targets_without_writing() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn confirming_the_same_review_twice_writes_one_comment() {
     let stack = stack().await;
     let alice = user(&stack, "alice").await;
     grant_alert_read(&stack, &alice).await;
     grant_to(&stack, &alice, "alert", "write").await;
     let session = session_of(&stack, "alice").await;
-    let id = list_alert(&stack, "known maintenance", "2026-01-01T10:00:00Z", None).await;
-    let mut form = vec![
+    let id = list_alert(
+        &stack,
+        "known maintenance",
+        "2026-01-01T10:00:00Z",
+        Some("FALSE_POSITIVE"),
+    )
+    .await;
+    let form = vec![
         ("alert", id.to_string()),
         ("disposition", "FALSE_POSITIVE".to_owned()),
         ("comment", "scheduled".to_owned()),
@@ -4765,11 +4795,42 @@ async fn confirming_the_same_review_twice_writes_one_comment() {
         .text()
         .await
         .expect("review");
-    add_confirmation(&mut form, &review);
+    let form = confirmation(&review);
     let audit = stack.audit_count().await;
-    let (a, b) = tokio::join!(
+    let pool = stack.test_db.db().pool();
+    let mut lock = pool.begin().await.expect("lock transaction");
+    let holder: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM analysis.roots WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *lock)
+            .await
+            .expect("lock alert");
+    let release = async {
+        loop {
+            // The second waiter can be blocked by the first, which is blocked by our transaction.
+            let waiting: i64 = sqlx::query_scalar(
+                "WITH RECURSIVE blocked(pid) AS (
+                    SELECT $1::int
+                    UNION
+                    SELECT a.pid FROM pg_stat_activity a JOIN blocked b ON b.pid = ANY(pg_blocking_pids(a.pid))
+                    WHERE a.datname = current_database() AND a.wait_event_type = 'Lock'
+                ) SELECT count(*) FROM blocked WHERE pid <> $1")
+                .bind(holder).fetch_one(pool).await.expect("read waiters");
+            if waiting == 2 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        lock.rollback().await.expect("release alert");
+    };
+    let (a, b, ()) = tokio::join!(
         stack.disposition_post(&session, &form),
-        stack.disposition_post(&session, &form)
+        stack.disposition_post(&session, &form),
+        async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), release)
+                .await
+                .expect("both confirmations must reach the lock")
+        }
     );
     assert_eq!(
         stack.audit_count().await,
@@ -4801,7 +4862,7 @@ async fn a_changed_selection_or_bad_comment_needs_another_review() {
     let session = session_of(&stack, "alice").await;
     let id = list_alert(&stack, "original", "2026-01-01T10:00:00Z", None).await;
     let other = list_alert(&stack, "other", "2026-01-01T10:00:00Z", None).await;
-    let mut form = vec![
+    let form = vec![
         ("alert", id.to_string()),
         ("disposition", "FALSE_POSITIVE".to_owned()),
     ];
@@ -4811,22 +4872,23 @@ async fn a_changed_selection_or_bad_comment_needs_another_review() {
         .text()
         .await
         .expect("review");
-    add_confirmation(&mut form, &review);
+    let form = confirmation(&review);
     let audit = stack.audit_count().await;
     let mut changed = form.clone();
-    changed[0].1 = other.to_string();
+    set(&mut changed, "alert", &other.to_string());
     assert_eq!(
         stack.disposition_post(&session, &changed).await.status(),
         StatusCode::BAD_REQUEST
     );
     let mut changed = form.clone();
-    changed[1].1 = "IGNORE".to_owned();
+    set(&mut changed, "disposition", "IGNORE");
     assert_eq!(
         stack.disposition_post(&session, &changed).await.status(),
         StatusCode::BAD_REQUEST
     );
     let draft = "x".repeat(ace_service::MAX_COMMENT_CHARS + 1);
-    form.push(("comment", draft.clone()));
+    let mut form = form;
+    set(&mut form, "comment", &draft);
     let bad = stack.disposition_post(&session, &form).await;
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
     let html = bad.text().await.expect("a page");
@@ -4835,4 +4897,238 @@ async fn a_changed_selection_or_bad_comment_needs_another_review() {
         "a failed review keeps the draft"
     );
     assert_eq!(stack.audit_count().await, audit);
+}
+
+#[tokio::test]
+async fn a_disposition_review_shows_changes_before_review_and_rejects_later_changes() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let session = session_of(&stack, "alice").await;
+    let id = list_alert(&stack, "maintenance", "2026-01-01T10:00:00Z", None).await;
+    let page = stack
+        .get(&format!("/alerts/{id}"))
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("alert")
+        .text()
+        .await
+        .expect("page");
+    assert!(page.contains(&format!(r#"data-version="{id}::""#)));
+    let form = vec![
+        ("alert", id.to_string()),
+        ("disposition", "FALSE_POSITIVE".to_owned()),
+    ];
+    stack
+        .service
+        .disposition(&alice, id, "DAMAGE", None, None)
+        .await
+        .expect("first change");
+    let review = stack
+        .disposition_post(&session, &form)
+        .await
+        .text()
+        .await
+        .expect("review");
+    assert!(
+        review.contains(&format!("<code>{id}</code>Current disposition: DAMAGE")),
+        "{review}"
+    );
+    let form = confirmation(&review);
+    stack
+        .service
+        .disposition(&alice, id, "IGNORE", None, None)
+        .await
+        .expect("second change");
+    let audit = stack.audit_count().await;
+    assert_eq!(
+        stack.disposition_post(&session, &form).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(stack.audit_count().await, audit);
+    let alert = stack.service.alert(&alice, id).await.expect("alert");
+    assert_eq!(alert.summary.disposition.as_deref(), Some("IGNORE"));
+}
+
+#[tokio::test]
+async fn a_failed_disposition_review_logs_the_actor_and_selection_without_the_draft() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_to(&stack, &alice, "event", "read").await;
+    let session = session_of(&stack, "alice").await;
+    let event = gui_event(&stack, "review", "2026-05-01", "OPEN").await;
+    let id = list_alert(&stack, "maintenance", "2026-01-01T10:00:00Z", None).await;
+    sqlx::query("ALTER TABLE events.event_alerts RENAME TO unavailable")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("break event lookup");
+    let capture = ace_testkit::LogCapture::this_thread();
+    let response = stack
+        .disposition_post(
+            &session,
+            &[
+                ("alert", id.to_string()),
+                ("alert", "raw-alert-field".to_owned()),
+                ("disposition", "FALSE_POSITIVE".to_owned()),
+                ("next", format!("/events/{event}")),
+                ("comment", "private draft".to_owned()),
+            ],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let logs = capture.text();
+    assert!(
+        logs.lines().any(|line| line.contains("ERROR")
+            && line.contains("events.event_alerts")
+            && line.contains(&alice.to_string())
+            && line.contains(&id.to_string())
+            && line.contains(&format!("Id({event})"))
+            && !line.contains("private draft")
+            && !line.contains("raw-alert-field")),
+        "{logs}"
+    );
+}
+
+#[tokio::test]
+async fn an_event_disposition_review_reads_only_linked_alerts_without_analysis_tags() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    let session = session_of(&stack, "alice").await;
+    let event = gui_event(&stack, "review", "2026-05-01", "OPEN").await;
+    let linked = list_alert(&stack, "in this event", "2026-01-01T10:00:00Z", None).await;
+    let unrelated = list_alert(&stack, "private title", "2026-01-01T10:00:00Z", None).await;
+    let pool = stack.test_db.db().pool();
+    sqlx::query("INSERT INTO events.event_alerts (event_id, root_id) VALUES ($1, $2)")
+        .bind(event)
+        .bind(linked)
+        .execute(pool)
+        .await
+        .expect("link");
+    let mut form = vec![
+        ("alert", linked.to_string()),
+        ("alert", unrelated.to_string()),
+        ("disposition", "FALSE_POSITIVE".to_owned()),
+        ("next", format!("/events/{event}")),
+    ];
+    assert_eq!(
+        stack.disposition_post(&session, &form).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    grant_to(&stack, &alice, "event", "read").await;
+    // A review must not read the tags of the event's observables.
+    sqlx::query("ALTER TABLE analysis.observables RENAME COLUMN tags TO unavailable")
+        .execute(pool)
+        .await
+        .expect("hide tags");
+    let response = stack.disposition_post(&session, &form).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = response.text().await.expect("review");
+    assert!(page.contains("in this event") && page.contains(&format!("{linked}::")));
+    assert!(!page.contains("private title") && page.contains(&format!("{unrelated}:missing")));
+    form.pop();
+    assert_eq!(
+        stack.disposition_post(&session, &form).await.status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn a_reviewed_root_that_stopped_being_an_alert_is_unchanged() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let session = session_of(&stack, "alice").await;
+    let id = list_alert(&stack, "maintenance", "2026-01-01T10:00:00Z", None).await;
+    let form = vec![
+        ("alert", id.to_string()),
+        ("disposition", "FALSE_POSITIVE".to_owned()),
+        ("comment", "draft".to_owned()),
+    ];
+    let review = stack
+        .disposition_post(&session, &form)
+        .await
+        .text()
+        .await
+        .expect("review");
+    let form = confirmation(&review);
+    let pool = stack.test_db.db().pool();
+    sqlx::query("UPDATE analysis.roots SET alerted_at = NULL WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("clear alert");
+    let audit = stack.audit_count().await;
+    let refusal = stack.disposition_post(&session, &form).await;
+    assert_eq!(refusal.status(), StatusCode::CONFLICT);
+    assert!(
+        refusal
+            .text()
+            .await
+            .expect("refusal")
+            .contains(&format!("no alert {id}"))
+    );
+    let unchanged: bool = sqlx::query_scalar(
+        "SELECT owner_id IS NULL AND disposition IS NULL AND
+             NOT EXISTS (SELECT 1 FROM analysis.alert_comments WHERE root_id = $1)
+         FROM analysis.roots WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .expect("root still exists");
+    assert!(unchanged);
+    assert_eq!(stack.audit_count().await, audit);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_disposition_comment_rolls_back_the_confirmation_and_keeps_the_draft() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let session = session_of(&stack, "alice").await;
+    let id = list_alert(&stack, "maintenance", "2026-01-01T10:00:00Z", None).await;
+    sqlx::query(
+        "ALTER TABLE analysis.alert_comments ADD CONSTRAINT reject_draft CHECK (false) NOT VALID",
+    )
+    .execute(stack.test_db.db().pool())
+    .await
+    .expect("break comment insert");
+    let audit = stack.audit_count().await;
+    // The HTTP handler logs on a worker thread. Match this alert UUID on the error line.
+    let captured = ace_testkit::LogCapture::all_threads();
+    let answer = stack
+        .confirm_disposition(
+            &session,
+            vec![
+                ("alert", id.to_string()),
+                ("disposition", "FALSE_POSITIVE".to_owned()),
+                ("comment", "retain this draft".to_owned()),
+            ],
+        )
+        .await;
+    assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let page = answer.text().await.expect("failure");
+    let retry = drawn_form(&page, r#"class="retry">"#, None);
+    assert!(retry.contains(&("comment".to_owned(), "retain this draft".to_owned())));
+    let summary = stack
+        .service
+        .alert(&alice, id)
+        .await
+        .expect("alert")
+        .summary;
+    assert!(summary.owner.is_none() && summary.disposition.is_none());
+    assert!(summary.comments.expect("comments").is_empty());
+    assert_eq!(stack.audit_count().await, audit);
+    let logs = captured.text();
+    assert!(
+        logs.lines().any(|line| line.contains("ERROR")
+            && line.contains("a bulk disposition failed")
+            && line.contains(&id.to_string())
+            && line.contains("reject_draft")),
+        "{logs}"
+    );
 }

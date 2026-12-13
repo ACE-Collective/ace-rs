@@ -83,7 +83,7 @@
 //!   `Service::add_event_tags`, whose answer lists the events tagged and those that weren't, where ace3
 //!   flashes that some failed. The text is split on whitespace, as ace3 splits it.
 //! - `events.bulk_set_disposition`, the event page's Set Disposition of the ticked alerts, is the alert
-//!   list's bulk form's own route, `POST /alerts/disposition` (5.10), each alert through
+//!   list's bulk form's own route, `POST /alerts/disposition/review` (5.10), each alert through
 //!   `Service::disposition` under `alert:write`, with the event's page as where it goes back to. It's
 //!   offered to a viewer with `alert:write`, as ace3 offers it, with ace3's comment, which goes on each
 //!   alert it dispositions (PLAN.md 5.15). Its menu offers the site's dispositions

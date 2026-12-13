@@ -40,7 +40,7 @@
   {%- if let Some(own) = ownership %}
   {%- if !dispositions.is_empty() %}
   {#- the list's bulk disposition (src/list.rs), with this one alert -#}
-  <form method="post" action="/alerts/disposition" class="inline disposition">
+  <form method="post" action="/alerts/disposition/review" class="inline disposition">
     <input type="hidden" name="alert" value="{{ id }}" data-title="{{ title }}" data-version="{{ decision_version }}">
     <input type="hidden" name="next" value="/alerts/{{ id }}">
     <label for="alert-disposition" title="Press f to review this alert as a false positive">Disposition</label>

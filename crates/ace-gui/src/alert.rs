@@ -52,7 +52,7 @@
 //! everything else reachable but out of the way):
 //! - The top: the title; the disposition, owner, queue, when it alerted, its analysis state, its type
 //!   and what SVS makes of it, as one line of facts; the forms that change them, for a viewer with
-//!   `alert:write` (the disposition form posts to the list's `/alerts/disposition` with this one
+//!   `alert:write` (the disposition form posts to the list's `/alerts/disposition/review` with this one
 //!   alert); what fired and on what, each detection once with its verdict, at most `MAX_FIRED`; and
 //!   the summary the alert's type chose (`crate::analysis::summary`): a mailbox alert's email, a hunt
 //!   alert's hunt, a site's own, or the default, the key observables: those the submission added and
@@ -1362,7 +1362,7 @@ pub struct AlertPage {
     /// Take Ownership and Assign Ownership, for a viewer with `alert:write` (PLAN.md 7.17).
     pub ownership: Option<OwnershipForms>,
     /// The dispositions the page's form offers a viewer with `alert:write`: the site's an analyst may
-    /// choose, in order. The form posts to the list's `/alerts/disposition` with this one alert.
+    /// choose, in order. The form posts to the list's `/alerts/disposition/review` with this one alert.
     pub dispositions: Vec<String>,
     /// The alert's signatures under the disposition form's Request signature tuning box (PLAN.md 5.17,
     /// `crate::signature_tuning`); none on an alert with no signature, whose box asks for every one.

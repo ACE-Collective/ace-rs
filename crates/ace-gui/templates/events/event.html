@@ -54,7 +54,7 @@
   <p><a href="{{ remediate }}">Remediate</a> the alerts' targets</p>
   {%- endif %}
   {%- if view.ticks() %}
-  <form id="event-alerts" method="post" action="{% if let Some(remove) = view.remove_alerts %}{{ remove }}{% else %}/alerts/disposition{% endif %}" class="bulk">
+  <form id="event-alerts" method="post" action="{% if let Some(remove) = view.remove_alerts %}{{ remove }}{% else %}/alerts/disposition/review{% endif %}" class="bulk">
     <input type="hidden" name="next" value="{{ view.here }}">
     {%- if let Some(remove) = view.remove_alerts %}
     <button type="submit" formaction="{{ remove }}">Remove Alert(s)</button>
@@ -66,7 +66,7 @@
       <option value="{{ disposition }}">{{ disposition }}</option>
       {%- endfor %}
     </select>
-    <button type="submit" formaction="/alerts/disposition">Set Disposition</button>
+    <button type="submit" formaction="/alerts/disposition/review">Set Disposition</button>
     {#- ace3's bulk Add Comment, and the comment its Set Disposition sends (PLAN.md 5.15) -#}
     <label for="event-comment">Comment on the ticked alerts</label>
     <textarea id="event-comment" name="comment" rows="2" maxlength="16384"></textarea>

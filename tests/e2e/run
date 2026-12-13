@@ -1592,13 +1592,15 @@ def check_disposition_review(page, expect):
                   ('{other}', 'correlation', 'e2e-review-other', 'unset', now())""")
 
     def key(name, code, modifiers=0, repeat=False):
-        for kind in ("keyDown", "keyUp"):
-            page.call("Input.dispatchKeyEvent", type=kind, key=name, windowsVirtualKeyCode=code,
-                      modifiers=modifiers, autoRepeat=repeat)
+        for held in range(2 if repeat else 1):
+            page.call("Input.dispatchKeyEvent", type="keyDown", key=name, windowsVirtualKeyCode=code,
+                      modifiers=modifiers, autoRepeat=bool(held), text=name if len(name) == 1 else "")
+        page.call("Input.dispatchKeyEvent", type="keyUp", key=name, windowsVirtualKeyCode=code,
+                  modifiers=modifiers)
 
     def posts():
         return [e for e in page.events if e["method"] == "Network.requestWillBeSent"
-                and e["params"]["request"]["url"].endswith("/alerts/disposition")]
+                and e["params"]["request"]["url"].endswith("/alerts/disposition/review")]
 
     def stored():
         return sql(f"""SELECT r.id::text, r.disposition, c.comment, a.details->>'comment',
@@ -1616,27 +1618,50 @@ def check_disposition_review(page, expect):
         page.evaluate(f"document.querySelector('#alert-row-{other} input').click();"
                       f"document.querySelector('#alert-row-{current} input').focus()")
         page.events.clear()
-        key("f", 70)
+        key("f", 70, repeat=True)
         if not expect(page.evaluate("document.activeElement.id === 'review-comment'"),
                       "the shortcut focuses the review comment"):
             return
         expect(page.evaluate("document.querySelector('#disposition-review ul').innerText.includes('e2e-review-current')"
                              " && document.querySelector('#disposition-review button.primary').innerText === "
                              "'Confirm FALSE_POSITIVE for 1 alert'"), "the review names one alert")
+        expect(page.evaluate("document.activeElement.value === ''"), "holding the shortcut leaves no comment")
+        key("f", 70)
+        expect(page.evaluate("document.activeElement.value === 'f'"), "a fresh f types into the comment")
         page.call("Input.insertText", text="draft")
         for modifier in (0, 2, 4, 8):
             key("Enter", 13, modifier)
-        key("f", 70, repeat=True)
         key("Escape", 27)
         expect(page.evaluate("!document.querySelector('dialog[open]')") and not posts() and not stored(),
                "typing, Enter, repeated keys and Escape neither post nor write")
+        # Stop a navigation before it reaches the server, then review a different row.
+        page.evaluate(f"document.querySelector('#alert-row-{other} input').focus()")
+        key("f", 70)
+        page.call("Fetch.enable", patterns=[{"urlPattern": "*/alerts/disposition/review", "resourceType": "Document"}])
+        try:
+            page.evaluate("document.querySelector('#disposition-review button.primary').click()")
+
+            def paused():
+                # Only the browser can answer while the renderer waits for navigation.
+                page.call("Browser.getVersion")
+                return next((e["params"]["requestId"] for e in page.events
+                             if e["method"] == "Fetch.requestPaused"), None)
+
+            request = wait_for("a paused confirmation", paused, within=30)
+            page.call("Fetch.failRequest", requestId=request, errorReason="Aborted")
+        finally:
+            page.call("Fetch.disable")
+        page.evaluate("document.querySelector('#disposition-review a').click()")
+        expect(not stored(), "stopping and cancelling the other row leaves it alone")
+        page.events.clear()
         page.evaluate(f"document.querySelector('#alert-row-{current} input').dispatchEvent("
                       "new CustomEvent('ace-disposition', {bubbles:true, detail:'FALSE_POSITIVE'}))")
         expect(page.evaluate("document.activeElement.id === 'review-comment'") and not posts(),
                "a command opens the same review")
         page.call("Input.insertText", text="reviewed")
-        page.evaluate("const submit = document.querySelector('#disposition-review button.primary');"
-                      "submit.click(); submit.click()")
+        expect(page.evaluate("const submit = document.querySelector('#disposition-review button.primary');"
+                             "submit.click(); submit.click(); submit.disabled"),
+               "a new review after a stopped confirmation submits")
         page.wait("the disposition result", "!!document.querySelector('.bulk-result')", within=30)
         expect(len(posts()) == 1 and [list(row) for row in stored()] ==
                [[current, "FALSE_POSITIVE", "reviewed", "reviewed", "true"]],
@@ -1658,7 +1683,7 @@ def check_disposition_review(page, expect):
         page.evaluate(f"document.querySelector('#alert-row-{other} input').click();"
                       "document.getElementById('bulk-disposition').value = 'IGNORE';"
                       "document.querySelector('#bulk button.primary').click()")
-        page.wait("the review page", "location.pathname === '/alerts/disposition' && "
+        page.wait("the review page", "location.pathname === '/alerts/disposition/review' && "
                   "!!document.getElementById('review-comment')", within=30)
         page.evaluate("document.getElementById('review-comment').focus()")
         page.call("Input.insertText", text="handled")
@@ -1835,7 +1860,7 @@ def check_range_selection(page, expect):
         expect(page.evaluate("document.querySelector('#disposition-review button.primary').disabled && "
                              "document.getElementById('review-comment').value === 'Keep this draft'") and
                not any(e["method"] == "Network.requestWillBeSent" and
-                       e["params"]["request"]["url"].endswith("/alerts/disposition") for e in page.events),
+                       e["params"]["request"]["url"].endswith("/alerts/disposition/review") for e in page.events),
                "a refresh that changes scope keeps the draft and blocks the old confirmation")
         click("#disposition-review a")
         click(box(7), shift=True)
@@ -1879,7 +1904,7 @@ def check_range_selection(page, expect):
         click("#disposition-review button.primary")
         try:
             page.wait("the bulk disposition's answer", "document.readyState === 'complete' && "
-                      "location.pathname === '/alerts/disposition'", within=30)
+                      "location.pathname === '/alerts/disposition/review'", within=30)
         except SystemExit as error:
             log(str(error))
         dispositioned = sorted(

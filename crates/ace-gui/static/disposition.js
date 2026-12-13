@@ -10,6 +10,14 @@
     const warning = review.querySelector("[role=alert]");
     let current, submitting = false;
 
+    function resetSubmission() {
+        submitting = false;
+        confirm.disabled = false;
+    }
+    window.addEventListener("pageshow", event => {
+        if (event.persisted && submitting) resetSubmission();
+    });
+
     function hidden(name, value) {
         const field = document.createElement("input");
         field.type = "hidden";
@@ -61,7 +69,7 @@
         confirm.textContent = "Confirm " + decision + " for " + targets.length +
             (targets.length === 1 ? " alert" : " alerts");
         warning.hidden = true;
-        confirm.disabled = false;
+        resetSubmission();
         dialog.showModal();
         comment.focus();
     }
@@ -85,7 +93,7 @@
             return;
         }
         if (!dialog) return;
-        if ((button?.getAttribute("formaction") || source.getAttribute("action")) !== "/alerts/disposition") return;
+        if ((button?.getAttribute("formaction") || source.getAttribute("action")) !== "/alerts/disposition/review") return;
         event.preventDefault();
         if (!button) return;
         open(source, source.elements.disposition.value, source.querySelector('input[type=hidden][name=alert]')?.value);
@@ -110,7 +118,16 @@
         if (field) open(field.form, decision, field.value);
     }
     document.addEventListener("ace-disposition", event => command(event.target, event.detail));
+    let openingShortcut = false;
+    document.addEventListener("keyup", event => {
+        if (event.key.toLowerCase() === "f") openingShortcut = false;
+    });
     document.addEventListener("keydown", event => {
+        // Focus moves to the comment before the browser inserts the printable key.
+        if (event.repeat && openingShortcut && event.key.toLowerCase() === "f") {
+            event.preventDefault();
+            return;
+        }
         if (dialog.open) {
             if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
             return;
@@ -119,5 +136,9 @@
             event.repeat || event.isComposing || event.target.isContentEditable ||
             event.target.closest("textarea, select, input:not([type=checkbox])")) return;
         command(event.target, "FALSE_POSITIVE");
+        if (dialog.open) {
+            openingShortcut = true;
+            event.preventDefault();
+        }
     });
 })();

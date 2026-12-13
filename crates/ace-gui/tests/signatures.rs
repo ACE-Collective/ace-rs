@@ -2850,3 +2850,106 @@ async fn me_tuner(stack: &Stack) -> Actor {
     grant_to(stack, &tuner, "signature", "tune").await;
     tuner
 }
+
+#[tokio::test]
+async fn retry_and_takeover_keep_the_draft_and_tuning_without_repeating_successes() {
+    use tuning_fixtures::*;
+    let stack = stack().await;
+    let (alice, session) = analyst(&stack, "alice", &[]).await;
+    let (bob, _) = analyst(&stack, "bob", &[]).await;
+    let detections = [(SIG_A, "a", None), (SIG_B, "b", None)];
+    let done = alert_with(&stack, None, &detections).await;
+    let stale = alert_with(&stack, None, &detections).await;
+    let owned = alert_with(&stack, None, &detections).await;
+    let draft = "Reviewed <maintenance> & backups";
+    let review = stack
+        .disposition_post(
+            &session,
+            &[
+                ("alert", done.to_string()),
+                ("alert", stale.to_string()),
+                ("alert", owned.to_string()),
+                ("disposition", "FALSE_POSITIVE".to_owned()),
+                ("comment", draft.to_owned()),
+                ("request_signature_tuning", "1".to_owned()),
+                ("tune_listed", "1".to_owned()),
+                ("tune_signature", SIG_B.to_owned()),
+            ],
+        )
+        .await
+        .text()
+        .await
+        .expect("review");
+    stack
+        .service
+        .disposition(&alice, stale, "IGNORE", None, None)
+        .await
+        .expect("change");
+    let Actor::User { id: owner, .. } = bob else {
+        panic!("a user")
+    };
+    sqlx::query("UPDATE analysis.roots SET owner_id = $2, owned_at = now() WHERE id = $1")
+        .bind(owned)
+        .bind(owner.0)
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("give to bob");
+    let result = stack
+        .disposition_post(&session, &confirmation(&review))
+        .await;
+    assert_eq!(result.status(), StatusCode::OK);
+    let page = result.text().await.expect("mixed results");
+    let mut expected = vec![(done, SIG_B.to_owned(), Some(draft.to_owned()))];
+    assert_eq!(requests(&stack).await, expected);
+    for (kind, target) in [("retry", stale), ("take-owned", owned)] {
+        let marker = format!(r#"action="/alerts/disposition/review" class="{kind}">"#);
+        let form = drawn_form(&page, &marker, None);
+        let review = stack
+            .disposition_post(&session, &form)
+            .await
+            .text()
+            .await
+            .expect("new review");
+        let form = confirmation(&review);
+        let ids: Vec<_> = form
+            .iter()
+            .filter(|(k, _)| k == "alert")
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(ids, [&target.to_string()]);
+        assert!(form.contains(&("comment".to_owned(), draft.to_owned())));
+        if target == owned {
+            assert!(form.contains(&("take_owned".to_owned(), format!("{owned}:{}", owner.0))));
+        } else {
+            assert!(!form.iter().any(|(k, _)| k == "take_owned"));
+        }
+        let result = stack.disposition_post(&session, &form).await;
+        assert_eq!(result.status(), StatusCode::OK);
+        expected.push((target, SIG_B.to_owned(), Some(draft.to_owned())));
+        expected.sort();
+        assert_eq!(requests(&stack).await, expected);
+        let summary = stack
+            .service
+            .alert(&alice, target)
+            .await
+            .expect("alert")
+            .summary;
+        assert_eq!(summary.owner.expect("owner").username, "alice");
+        assert_eq!(summary.comments.expect("comments")[0].comment, draft);
+    }
+    let summary = stack
+        .service
+        .alert(&alice, done)
+        .await
+        .expect("alert")
+        .summary;
+    assert_eq!(summary.comments.expect("comments").len(), 1);
+    let audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM service.audit WHERE action = 'disposition' AND target_id = $1",
+    )
+    .bind(done.to_string())
+    .fetch_one(stack.test_db.db().pool())
+    .await
+    .expect("audit");
+    assert_eq!(audits, 1);
+}

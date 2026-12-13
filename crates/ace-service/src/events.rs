@@ -853,7 +853,10 @@ async fn load_events(
 }
 
 /// The id of the event a reference names.
-async fn event_id(conn: &mut PgConnection, event: EventRef) -> Result<i64, ServiceError> {
+pub(crate) async fn event_id(
+    conn: &mut PgConnection,
+    event: EventRef,
+) -> Result<i64, ServiceError> {
     let found = match event {
         EventRef::Id(id) => {
             sqlx::query_scalar!("SELECT id FROM events.events WHERE id = $1", id)

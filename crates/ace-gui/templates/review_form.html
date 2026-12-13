@@ -1,8 +1,8 @@
-<form id="disposition-review" method="post" action="/alerts/disposition">
+<form id="disposition-review" method="post" action="/alerts/disposition/review">
   <h2 id="review-heading">Review disposition</h2>
   <ul>
     {%- for target in review.targets %}
-    <li>{{ target.1 }} <code>{{ target.0 }}</code><input type="hidden" name="alert" value="{{ target.0 }}"><input type="hidden" name="review" value="{{ target.2 }}"></li>
+    <li>{{ target.title }} <code>{{ target.id }}</code>{% if let Some(current) = target.current %}Current disposition: {{ current }}{% endif %}<input type="hidden" name="alert" value="{{ target.id }}"><input type="hidden" name="review" value="{{ target.version }}"></li>
     {%- endfor %}
   </ul>
   <input type="hidden" name="next" value="{{ review.next }}">

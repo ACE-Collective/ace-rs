@@ -1210,7 +1210,7 @@ fn the_edit_views_draw_ace3_s_form() {
         r#"<button type="submit" formaction="/events/7/alerts/remove">Remove Alert(s)</button>"#
     ));
     assert!(html.contains(
-        r#"<button type="submit" formaction="/alerts/disposition">Set Disposition</button>"#
+        r#"<button type="submit" formaction="/alerts/disposition/review">Set Disposition</button>"#
     ));
     assert!(html.contains(r#"<input type="hidden" name="next" value="/events/7">"#));
     assert!(html.contains(&format!(
@@ -1312,58 +1312,6 @@ async fn event_uuid(stack: &Stack, id: i64) -> uuid::Uuid {
         .expect("reads")
 }
 
-/// The edit form's fields that the page drew, as a browser would send them back: each input's and
-/// textarea's value, each select's chosen option, and each ticked box.
-fn drawn_form(page: &str) -> Vec<(String, String)> {
-    let unescape = |text: &str| {
-        text.replace("&#34;", "\"")
-            .replace("&#39;", "'")
-            .replace("&#60;", "<")
-            .replace("&#62;", ">")
-            .replace("&#38;", "&")
-    };
-    let attr = |tag: &str, name: &str| {
-        let key = format!(" {name}=\"");
-        tag.find(&key).map(|at| {
-            let rest = &tag[at + key.len()..];
-            unescape(&rest[..rest.find('"').expect("closes")])
-        })
-    };
-    let form = page
-        .split(r#"class="edit-event">"#)
-        .nth(1)
-        .and_then(|rest| rest.split("</form>").next())
-        .expect("the edit form");
-    let mut fields = Vec::new();
-    let mut select: Option<String> = None;
-    for piece in form.split('<').skip(1) {
-        let tag = piece.split('>').next().unwrap_or("");
-        if tag.starts_with("select ") {
-            select = attr(tag, "name");
-        } else if tag.starts_with("/select") {
-            select = None;
-        } else if tag.starts_with("option ") && tag.ends_with(" selected") {
-            if let (Some(name), Some(value)) = (&select, attr(tag, "value")) {
-                fields.push((name.clone(), value));
-            }
-        } else if tag.starts_with("input ") {
-            let checkbox = tag.contains(r#"type="checkbox""#);
-            if checkbox && !tag.ends_with(" checked") {
-                continue;
-            }
-            if let (Some(name), Some(value)) = (attr(tag, "name"), attr(tag, "value")) {
-                fields.push((name, value));
-            }
-        } else if tag.starts_with("textarea ") {
-            let text = piece.split_once('>').map_or("", |(_, text)| text);
-            if let Some(name) = attr(tag, "name") {
-                fields.push((name, unescape(text)));
-            }
-        }
-    }
-    fields
-}
-
 /// Through the server: signed out goes to the login; the edit, Remove Alert(s) and Add Tag(s) need
 /// `event:write`, and Set Disposition `alert:write`; the edit page is the event as it is, Add a threat
 /// draws it again with one more row and writes nothing, and Save edits it in one audited write and goes
@@ -1429,7 +1377,7 @@ async fn an_event_is_edited_through_the_server() {
             pairs(&[("tag", "x"), ("id", &open.to_string())]),
         ),
         (
-            "/alerts/disposition".to_owned(),
+            "/alerts/disposition/review".to_owned(),
             pairs(&[("alert", &one.to_string()), ("disposition", "DAMAGE")]),
         ),
     ] {
@@ -1476,7 +1424,7 @@ async fn an_event_is_edited_through_the_server() {
         !page.contains(r#"value="CLOSED""#),
         "an open event isn't offered CLOSED"
     );
-    let mut form = drawn_form(&page);
+    let mut form = drawn_form(&page, r#"class="edit-event">"#, None);
     assert!(
         form.iter().any(|(k, v)| k == "event_name" && v == HOSTILE),
         "{form:?}"
@@ -1698,7 +1646,7 @@ async fn an_event_is_edited_through_the_server() {
         .await
         .expect("a page");
     assert!(page.contains(
-        r#"<button type="submit" formaction="/alerts/disposition">Set Disposition</button>"#
+        r#"<button type="submit" formaction="/alerts/disposition/review">Set Disposition</button>"#
     ));
     let response = stack
         .confirm_disposition(

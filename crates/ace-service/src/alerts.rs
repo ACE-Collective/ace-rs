@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 use crate::filters::{FilterEntry, FilterScreen, Resolved};
 use crate::gate::{Audited, Change, Recorded, Target};
-use crate::permission::{ALERT_READ, REMEDIATION_READ};
+use crate::permission::{ALERT_READ, EVENT_READ, REMEDIATION_READ};
 use crate::{Service, ServiceError};
 
 /// The most alerts one page holds, as ace3's listing.
@@ -834,21 +834,54 @@ pub(crate) fn no_alert(id: Uuid) -> ServiceError {
     ServiceError::NotFound(format!("no alert {id}"))
 }
 
+/// The title and decision shown for one alert in a disposition review.
+#[derive(Debug)]
+pub struct ReviewAlert {
+    pub id: Uuid,
+    pub title: String,
+    pub disposition: Option<String>,
+    pub dispositioned_at: Option<DateTime<Utc>>,
+}
+
 impl Service {
-    /// The alerts in a disposition review. A root that has stopped being an alert drops out.
+    /// An event reader can see only alerts on that event. Other reviews need alert read access.
     pub async fn disposition_targets(
         &self,
         actor: &crate::Actor,
         ids: &[Uuid],
-    ) -> Result<std::collections::BTreeMap<Uuid, AlertSummary>, ServiceError> {
+        event: Option<crate::EventRef>,
+    ) -> Result<Vec<ReviewAlert>, ServiceError> {
         if ids.len() > MAX_ALERTS_PAGE as usize {
             return Err(ServiceError::InvalidRequest(
                 "Too many alerts to review.".to_owned(),
             ));
         }
+        let permission = if event.is_some() {
+            &EVENT_READ
+        } else {
+            &ALERT_READ
+        };
         self.gate
-            .read(actor, "disposition_targets", &ALERT_READ, &|tx| {
-                Box::pin(async move { summaries_in(tx.conn(), ids).await })
+            .read(actor, "disposition_targets", permission, &|tx| {
+                Box::pin(async move {
+                    let event_id = match event {
+                        Some(event) => Some(crate::events::event_id(tx.conn(), event).await?),
+                        None => None,
+                    };
+                    Ok(sqlx::query_as!(
+                        ReviewAlert,
+                        "SELECT r.id, r.description AS title, r.disposition, r.dispositioned_at
+                         FROM analysis.roots r
+                         WHERE r.id = ANY($1) AND r.alerted_at IS NOT NULL
+                           AND ($2::bigint IS NULL OR EXISTS (
+                               SELECT 1 FROM events.event_alerts ea
+                               WHERE ea.root_id = r.id AND ea.event_id = $2))",
+                        ids,
+                        event_id
+                    )
+                    .fetch_all(tx.conn())
+                    .await?)
+                })
             })
             .await
     }
