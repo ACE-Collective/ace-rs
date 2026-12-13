@@ -118,6 +118,7 @@
 //!   its token, and a task's row names its `lease_owner`. So do a GUI command's claim, reports and end
 //!   (5.12), which its pool makes; its start and cancel are here.
 
+pub mod activity;
 mod actor;
 mod add_observable;
 pub mod ai;
