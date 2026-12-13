@@ -1,0 +1,49 @@
+{% extends "alerts.html" %}
+{% block heading %}
+<div class="bench-heading">
+  <h1>Alerts</h1>
+  <span><kbd>j</kbd> next &nbsp; <kbd>k</kbd> previous &nbsp; <kbd>Enter</kbd> investigate &nbsp; <kbd>f</kbd> review false positive</span>
+</div>
+{% endblock %}
+{% block search %}
+<details class="bench-search"><summary>Search alerts</summary>{{ super() }}</details>
+{% endblock %}
+{% block bulk %}
+<details class="bench-bulk"><summary>Actions on ticked alerts</summary>
+  {{ super() }}
+</details>
+{% endblock %}
+{% block queue %}
+<div class="bench">
+  {{ super() }}
+  <section id="alert-preview" aria-label="Alert preview">
+    <div id="preview-content" aria-live="polite">Select an alert to preview it.</div>
+    <button type="button" id="preview-retry" hidden>Retry</button>
+    <div id="bench-warning" role="alert"></div>
+    <div id="bench-status" role="status"></div>
+    <form id="cursor" method="post" action="/alerts/disposition/review" hidden>
+      <input type="hidden" name="workspace" value="{{ layout.workspace.id }}">
+      <input type="hidden" name="next" value="{{ view.here }}">
+      <input type="hidden" name="alert">
+      <button type="submit" disabled hidden aria-hidden="true"></button>
+      <textarea name="comment" rows="2" maxlength="16384" aria-label="Comment on this alert" placeholder="Comment on this alert"></textarea>
+      <fieldset disabled>
+        <legend>Current alert</legend>
+        <a id="investigate">Investigate</a>
+        <button type="submit" formaction="/alerts/comment">Add comment</button>
+        {% if view.can_own %}<button type="submit" formaction="/alerts/owner" name="owner" value="me">Take ownership</button>{% endif %}
+        {% if !view.dispositions.is_empty() %}
+        <span class="bench-review">
+        <select aria-label="Disposition for this alert" name="disposition">
+          {% for disposition in view.dispositions %}<option value="{{ disposition }}">{{ disposition }}</option>{% endfor %}
+        </select>
+        <button type="submit" class="primary">Review disposition</button>
+        </span>
+        {% endif %}
+      </fieldset>
+    </form>
+  </section>
+</div>
+{% endblock %}
+{% block rows %}{% include "workbench_list.html" %}{% endblock %}
+{% block preview %}{% endblock %}

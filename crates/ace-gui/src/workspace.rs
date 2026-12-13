@@ -82,7 +82,50 @@ pub static CLASSIC: Workspace = Workspace {
 };
 
 /// Register additional workspaces here. Classic is always available.
-pub const REGISTERED: &[Workspace] = &[];
+pub const REGISTERED: &[Workspace] = &[Workspace {
+    id: "workbench",
+    name: "Workbench",
+    version: 1,
+    stylesheet: Some(&WORKBENCH_STYLE),
+    queue: Some(Queue {
+        selection: true,
+        page: |page| {
+            let mut layout = page.layout.clone();
+            layout.scripts.push(crate::assets::WORKBENCH_SCRIPT.url());
+            Workbench {
+                layout,
+                view: &page.view,
+                list: &page.list,
+            }
+            .render()
+        },
+        refresh: |fragment| {
+            WorkbenchList {
+                list: &fragment.list,
+            }
+            .render()
+        },
+    }),
+    preview: Some(CLASSIC_PREVIEW),
+    investigation: None,
+}];
+
+static WORKBENCH_STYLE: LazyLock<Asset> =
+    LazyLock::new(|| Asset::stylesheet("workbench", include_bytes!("../static/workbench.css")));
+
+#[derive(Template)]
+#[template(path = "workbench.html")]
+struct Workbench<'a> {
+    layout: crate::templates::Layout,
+    view: &'a crate::list::ListView,
+    list: &'a crate::list::AlertList,
+}
+
+#[derive(Template)]
+#[template(path = "workbench_list.html")]
+struct WorkbenchList<'a> {
+    list: &'a crate::list::AlertList,
+}
 
 /// The overlay can enable a trial without making it everyone's default.
 #[derive(Debug, Clone)]

@@ -1,0 +1,31 @@
+{% extends "alert_list.html" %}
+{% block table %}
+<table>
+  <thead><tr>
+    <th><input type="checkbox" id="tick-all" aria-label="Tick every alert on this page" data-ids="{{ list.ids }}"
+               data-on:change="$_sel = el.checked ? JSON.parse(el.dataset.ids) : []"></th>
+    <th>Sort by
+      {% for header in list.headers %}
+      {% if let Some(href) = header.href %}<a href="{{ href }}">{{ header.label }}{{ header.arrow }}</a>{% endif %}
+      {% endfor %}
+    </th>
+  </tr></thead>
+  <tbody>
+  {% for row in list.rows %}
+    <tr id="alert-row-{{ row.id }}">
+      <td>{% include "alert_tick.html" %}</td>
+      <td>
+        <a href="/alerts/{{ row.id }}" data-preview="{{ row.id }}" aria-controls="alert-preview">{{ row.title }}</a>
+        <div class="muted">
+          {% for cell in row.cells %}
+          {% if cell.id != "description" && !cell.text.is_empty() %}
+          <span{% if let Some(badge) = cell.badge %} class="badge disposition-{{ badge }}"{% endif %}>{{ cell.text }}</span>
+          {% endif %}
+          {% endfor %}
+        </div>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

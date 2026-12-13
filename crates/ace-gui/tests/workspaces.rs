@@ -1655,3 +1655,269 @@ async fn disabling_a_registered_stable_default_overrides_its_trial_policy() {
     );
     assert_eq!(workspace_writes(&stack).await, 0);
 }
+
+fn workbench() -> Workspaces {
+    let overlay = ace_sdk::Overlay::from_yaml(
+        "gui:
+  workspaces:
+    enabled: [workbench]
+    trials:
+      workbench: {stage: experimental, groups: [Testers]}",
+    )
+    .expect("trial settings");
+    Workspace::configured(&overlay.gui.workspaces, ace_gui::workspace::REGISTERED)
+}
+
+#[tokio::test]
+async fn workbench_draws_the_filtered_queue_for_trial_members_only() {
+    let (stack, alice, session) = signed_in(workbench()).await;
+    let id = list_alert(&stack, "Invoice <a>", "2026-01-12T10:35:00Z", None).await;
+    list_alert(&stack, "Other", "2026-01-12T10:34:00Z", None).await;
+    let query = "?workspace=workbench&f=description:Invoice";
+    let path = format!("/{query}");
+    let denied = get(&stack, &session, &path).await;
+    assert_eq!(
+        attribute(&denied, "data-renderer").as_deref(),
+        Some("classic")
+    );
+    assert!(!denied.contains("workbench."));
+    join_group(&stack, &alice, "Testers").await;
+    let page = get(&stack, &session, &path).await;
+    assert_eq!(
+        attribute(&page, "data-renderer").as_deref(),
+        Some("workbench")
+    );
+    let list = get(&stack, &session, &format!("/alerts/list{query}")).await;
+    contains_all(
+        &page,
+        &[
+            &list,
+            "Invoice &#60;a&#62;",
+            "id=\"preview-content\"",
+            "/static/workbench.",
+        ],
+    );
+    assert!(!list.contains("Other"));
+    assert!(!list.contains("preview-content"));
+    let investigation = get(&stack, &session, &format!("/alerts/{id}{query}")).await;
+    assert_eq!(
+        attribute(&investigation, "data-renderer").as_deref(),
+        Some("classic")
+    );
+    assert!(!investigation.contains("workbench."));
+}
+
+#[tokio::test]
+async fn inline_ownership_requires_an_existing_alert() {
+    let (stack, alice, session) = signed_in(workbench()).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    let take = async |alert: uuid::Uuid| {
+        stack
+            .post(
+                "/alerts/owner",
+                &[("owner", "me"), ("alert", &alert.to_string())],
+            )
+            .header("cookie", cookie(&session))
+            .header("Datastar-Request", "true")
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    let before = stack.audit_count().await;
+    assert_eq!(take(uuid::Uuid::new_v4()).await, StatusCode::NOT_FOUND);
+    assert_eq!(stack.audit_count().await, before);
+    assert_eq!(take(id).await, StatusCode::NO_CONTENT);
+    assert_eq!(stack.audit_count().await, before + 1);
+}
+
+/// Use the Chromium command in workspace_browser.py with the workbench_browser filter.
+#[tokio::test]
+#[ignore = "requires pinned Chromium on the dev container's loopback"]
+async fn workbench_browser() {
+    let metrics = ace_sdk::overlay::WorkspaceMetrics {
+        enabled: true,
+        ..Default::default()
+    };
+    let stack = stack_from(|service| {
+        Gui::new(service.with_workspace_metrics(metrics), Transport::Plain)
+            .with_workspace(workbench())
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let (_, analyst) = join_group(&stack, &alice, "Testers").await;
+    let mut ids = vec![];
+    for name in [
+        "Mailbox rule changed",
+        "New sender domain",
+        "Unusual delivery time",
+        "Payment link",
+        "Unexpected attachment",
+        "New login",
+        "Shared file",
+        "Auto-forwarding rule",
+        "Delivery failure",
+        "Reset request",
+    ] {
+        let time = format!("2026-01-12T10:{:02}:00Z", 45 - ids.len());
+        ids.push(list_alert(&stack, &format!("Mail review / {name}"), &time, None).await);
+    }
+    let db = stack.test_db.db().pool();
+    sqlx::query(
+        "WITH o AS (INSERT INTO analysis.observables(root_id,type,value)
+                    VALUES ($1,'fqdn','billing.example.com') RETURNING id)
+         INSERT INTO analysis.detections(root_id,observable_id,description)
+         SELECT $1,id,'First message from this domain' FROM o",
+    )
+    .bind(ids[1])
+    .execute(db)
+    .await
+    .expect("evidence");
+    let bob = user(&stack, "bob").await;
+    take_alert(&stack, &bob, ids[3]).await;
+    let check = |phase: &'static str| {
+        let url = stack.url.clone();
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new("timeout")
+                .args([
+                    "90",
+                    "python3",
+                    "tests/workbench_browser.py",
+                    &url,
+                    PASSWORD,
+                    phase,
+                ])
+                .status()
+        })
+    };
+    assert!(check("denied").await.unwrap().unwrap().success());
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM analysis.alert_comments"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM analysis.roots WHERE disposition IS NOT NULL"
+        )
+        .await,
+        0
+    );
+    grant_to(&stack, &alice, "alert", "write").await;
+    assert!(check("allowed").await.unwrap().unwrap().success());
+    let comments: Vec<(uuid::Uuid, String)> =
+        sqlx::query_as("SELECT root_id, comment FROM analysis.alert_comments ORDER BY id")
+            .fetch_all(db)
+            .await
+            .unwrap();
+    assert_eq!(
+        comments,
+        vec![
+            (ids[1], "Mine".into()),
+            (ids[1], "Shortcut".into()),
+            (ids[0], "Checked".into())
+        ]
+    );
+    let decisions: Vec<(uuid::Uuid, String, Option<uuid::Uuid>)> = sqlx::query_as(
+        "SELECT id, disposition, owner_id FROM analysis.roots WHERE disposition IS NOT NULL ORDER BY alerted_at DESC"
+    ).fetch_all(db).await.unwrap();
+    assert_eq!(
+        decisions,
+        vec![
+            (ids[0], "REVIEWED".into(), Some(analyst.0)),
+            (ids[1], "FALSE_POSITIVE".into(), Some(analyst.0))
+        ]
+    );
+    let events: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT kind FROM workspace_metrics.events
+         WHERE workspace='workbench' AND renderer='workbench' AND review_id IN
+         (SELECT review_id FROM workspace_metrics.events WHERE outcome='false_positive')
+         ORDER BY kind",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        [
+            "cancellation",
+            "confirmation",
+            "exposure",
+            "review",
+            "selection"
+        ]
+    );
+    // Analytics publishes only closed weeks with at least five analysts.
+    // Replay this browser's review for each analyst without changing its timing or renderer.
+    sqlx::query(
+        "INSERT INTO workspace_metrics.events (
+            dedupe, version, recorded_at, expires_at, analyst, review_id, alert, alert_type,
+            queue_class, workspace, workspace_version, is_default, screen, renderer,
+            renderer_version, kind, outcome, bulk_count, has_comment, timing)
+         SELECT uuid_send(gen_random_uuid()), version,
+            date_trunc('week', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - interval '1 hour',
+            expires_at, md5(i::text)::uuid, review_id, alert, alert_type, queue_class,
+            workspace, workspace_version, is_default, screen, renderer, renderer_version,
+            kind, outcome, bulk_count, has_comment, timing
+         FROM workspace_metrics.events CROSS JOIN generate_series(1,5) i
+         WHERE review_id IN
+         (SELECT review_id FROM workspace_metrics.events WHERE outcome='false_positive')",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    grant_to(&stack, &alice, "admin", "read").await;
+    grant_to(&stack, &alice, "monitoring", "read").await;
+    let report = stack
+        .service
+        .clone()
+        .with_workspace_metrics(metrics)
+        .workspace_analytics(&alice, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.rows.len(), 1);
+    assert_eq!(report.rows[0].mixed, Some(0));
+    assert_eq!(report.rows[0].timing.as_ref().unwrap().singles, 5);
+    grant_to(&stack, &alice, "event", "write").await;
+    assert!(check("event").await.unwrap().unwrap().success());
+    // The individual REVIEWED confirmation follows both a partial and a complete
+    // bulk decision. Its first evidence must still belong to this review.
+    let phases: Vec<String> = sqlx::query_scalar(
+        "SELECT timing->>'phase' FROM workspace_metrics.events
+         WHERE review_id IN (SELECT review_id FROM workspace_metrics.events
+            WHERE outcome='other_decision' AND bulk_count=1)
+           AND ((screen='preview' AND timing->>'phase'='start' AND timing->>'first_ms' IS NOT NULL)
+                OR timing->>'phase' IN ('submit','abandon'))
+         ORDER BY (timing->>'seq')::int",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(phases, ["start", "submit"]);
+
+    let lost = list_alert(
+        &stack,
+        "Mail review / Delivery delay",
+        "2026-01-12T10:50:00Z",
+        None,
+    )
+    .await;
+    assert!(check("lost").await.unwrap().unwrap().success());
+    let saved: (String, Vec<String>, i64) = sqlx::query_as(
+        "SELECT disposition,
+            ARRAY(SELECT comment FROM analysis.alert_comments WHERE root_id = $1),
+            (SELECT count(*) FROM service.audit WHERE action = 'disposition' AND target_id = $1::uuid::text)
+         FROM analysis.roots WHERE id = $1",
+    ).bind(lost).fetch_one(db).await.unwrap();
+    assert_eq!(
+        saved,
+        ("FALSE_POSITIVE".into(), vec!["Check first".into()], 1)
+    );
+}

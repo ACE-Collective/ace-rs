@@ -150,6 +150,13 @@ pub(crate) async fn bulk(
         .add_alert_comment(&viewer.actor, &ids, one(&form, "comment").unwrap_or(""))
         .await
     {
+        Ok(added)
+            if ids.len() == 1
+                && added.not_alerts.is_empty()
+                && parts.headers.contains_key("datastar-request") =>
+        {
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(added) if added.not_alerts.is_empty() => see_other(&next, None),
         Ok(added) => {
             let layout = viewer.layout(&gui, &parts).await;

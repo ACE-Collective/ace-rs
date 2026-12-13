@@ -123,6 +123,7 @@
     const investigation = path => path.match(/^\/alerts\/([0-9a-f-]{36})(?:\/(?:observables|results)\/\d+)?$/i)?.[1];
     const alert = investigation(location.pathname);
     const preview = document.getElementById("alert-preview");
+    const inline = preview?.tagName === "SECTION";
     const dialog = document.getElementById("disposition-dialog");
     const form = document.getElementById("disposition-review");
     const result = document.querySelector(".bulk-result");
@@ -143,7 +144,8 @@
         }).catch(error => console.warn("Workspace measurements lost", error.name, count));
     }
 
-    const review = new Review(now, ({alert, screen, review_id, kind, timing}) => {
+    let paused;
+    let review = new Review(now, ({alert, screen, review_id, kind, timing}) => {
         if (batch && (batch.review_id !== review_id || batch.screen !== screen || batch.events.length >= 16)) flush();
         if (!batch) {
             batch = {version: 1, screen, alert, review_id, events: []};
@@ -154,7 +156,7 @@
 
     function visible() {
         review.focus(focused());
-        if (!review.focused || !pending) return;
+        if (!review.focused || !pending || paused) return;
         const {id, screen, requested, transfer} = pending;
         pending = null;
         review.show(id, screen, requested, transfer, transfer?.switchTo === workspace);
@@ -202,20 +204,21 @@
     window.addEventListener("blur", () => review.focus(false));
     for (const type of ["keydown", "pointerdown", "wheel", "touchmove", "input"]) {
         document.addEventListener(type, event => {
-            if (event.isTrusted && (alert || preview?.open || dialog?.open || (form && !dialog))) review.interact();
+            if (event.isTrusted && (alert || preview?.open || inline && preview.dataset.alert || dialog?.open || (form && !dialog))) review.interact();
         }, {capture: true, passive: true});
     }
 
     let requested;
     function unsuccessfulPreview(id, kind, phase) {
-        if (review.current) review.record(kind, phase);
+        const clock = paused || review;
+        if (clock.current) clock.record(kind, phase);
         else if (requested != null) {
             // A request that never showed evidence isn't a timed review.
-            review.tick();
-            review.send({alert: id, screen: "preview", review_id: randomId(), kind,
-                timing: {seq: 1, phase, first_ms: null, ...review.time}});
+            clock.tick();
+            clock.send({alert: id, screen: "preview", review_id: randomId(), kind,
+                timing: {seq: 1, phase, first_ms: null, ...clock.time}});
         }
-        review.pause();
+        clock.pause();
         requested = null;
     }
     preview?.addEventListener("ace-preview", event => {
@@ -246,17 +249,40 @@
     }
     function openDialog() {
         visible();
-        review.show(target(), alert ? "investigation" : "queue", null);
+        const id = target();
+        if (inline && preview.dataset.alert && id !== preview.dataset.alert) {
+            // The bulk dialog covers the preview. Charge its time only to the checked rows.
+            paused = review;
+            paused.tick();
+            review = new Review(now, paused.send);
+        }
+        review.show(id, alert ? "investigation" : "queue", null);
         review.interact();
         review.record("selection");
     }
     form?.addEventListener("ace-review", openDialog);
+    function resumePreview() {
+        review = paused;
+        paused = null;
+        review.last = now();
+        if (document.getElementById("cursor").elements.alert.disabled) {
+            pending = null;
+            review.abandon();
+            return;
+        }
+        visible();
+        review.interact();
+    }
     // close fires asynchronously, sometimes after the next review has opened.
     function cancel() {
+        // Workbench blocks Escape during a save. Only ace-submitted can resume the preview.
+        if (inline && dialog.inert) return;
         review.record("cancellation");
         // A new bulk selection can name a different set of alerts.
-        if (review.current?.alert === null) review.abandon();
-        else if (!alert) review.pause();
+        if (paused || review.current?.alert === null) review.abandon();
+        else if (!alert && !inline) review.pause();
+        if (paused) resumePreview();
+        else if (inline && preview.dataset.alert) review.show(preview.dataset.alert, "preview", null);
     }
     dialog?.addEventListener("cancel", cancel);
     dialog?.querySelector("a").addEventListener("click", cancel);
@@ -287,6 +313,16 @@
         form.addEventListener("formdata", event => event.formData.set("review_id", id), {once: true});
         navigation = {path: action.pathname, submitted: review.submit()};
         flush();
+    });
+
+    form?.addEventListener("ace-submitted", event => {
+        // An inline result has no pagehide to consume the handoff.
+        const transfer = navigation?.submitted;
+        navigation = null;
+        if (paused) resumePreview();
+        else if (event.detail && transfer?.alert === preview.dataset.alert) {
+            review.show(transfer.alert, "preview", null, transfer);
+        }
     });
 
     document.addEventListener("click", event => {

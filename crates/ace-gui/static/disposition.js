@@ -4,6 +4,7 @@
     const dialog = document.getElementById("disposition-dialog");
     const review = document.getElementById("disposition-review");
     if (!review) return;
+    const cursor = document.getElementById("cursor");
     const comment = review.elements.comment;
     const confirm = review.elements.confirm;
     const list = review.querySelector("ul");
@@ -27,10 +28,11 @@
     }
 
     function open(source, decision, single) {
-        if (dialog.open || document.getElementById("alert-preview")?.open || !source || !Array.from(source.elements.disposition.options)
-            .some(option => option.value === decision)) return;
+        const options = source?.elements.disposition?.options;
+        if (dialog.open || document.getElementById("alert-preview")?.open || !options ||
+            !Array.from(options).some(option => option.value === decision)) return;
         const selection = () => Array.from(source.elements).filter(field =>
-            field.name === "alert" && (single ? field.value === single : field.checked));
+            field.name === "alert" && !field.matches(":disabled") && (single ? field.value === single : field.checked));
         const targets = selection();
         if (!targets.length) {
             source.elements.disposition.setCustomValidity("Select at least one alert to review.");
@@ -71,9 +73,17 @@
         warning.hidden = true;
         resetSubmission();
         dialog.showModal();
-        review.dispatchEvent(new Event("ace-review"));
+        review.dispatchEvent(new CustomEvent("ace-review", {detail: source}));
         comment.focus();
     }
+
+    function changed() {
+        if (!dialog?.open || submitting || current()) return false;
+        warning.hidden = false;
+        confirm.disabled = true;
+        return true;
+    }
+    review.addEventListener("ace-refresh", changed);
 
     document.addEventListener("submit", event => {
         const source = event.target;
@@ -81,10 +91,8 @@
         if (source === review) {
             if (button !== confirm || submitting) {
                 event.preventDefault();
-            } else if (dialog && !current()) {
+            } else if (changed()) {
                 event.preventDefault();
-                warning.hidden = false;
-                confirm.disabled = true;
                 comment.focus();
             } else {
                 submitting = true;
@@ -93,7 +101,7 @@
             }
             return;
         }
-        if (!dialog) return;
+        if (!dialog || source.closest(".bulk-result")) return;
         if ((button?.getAttribute("formaction") || source.getAttribute("action")) !== "/alerts/disposition/review") return;
         event.preventDefault();
         if (!button) return;
@@ -114,6 +122,11 @@
     });
 
     function command(target, decision) {
+        if (cursor) {
+            if (!cursor.hidden && !cursor.querySelector("fieldset").disabled)
+                open(cursor, decision, cursor.elements.alert.value);
+            return;
+        }
         const field = target.closest("tr")?.querySelector("input[name=alert][data-version]") ||
             document.querySelector("form.disposition input[name=alert]");
         if (field) open(field.form, decision, field.value);
