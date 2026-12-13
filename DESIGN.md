@@ -216,31 +216,65 @@ When an override is absent, the page records Classic as its renderer and omits t
 workspace's stylesheet. All workspaces share the navigation, actions and remaining pages.
 
 When more than one workspace is available, the header offers a switch for the current tab.
-An enabled `?workspace=` ID takes precedence over the analyst's saved choice, then the configured
-default, then Classic. Only **Make default** saves the ID. Ordinary alert links omit it. A poll or
-stream includes the page's active ID so a save in another tab cannot change its renderer.
+The GUI checks the requested `?workspace=` ID, or the analyst's saved choice when the URL
+omits it. An unavailable choice opens the same page in the site's stable default, with a
+notice. Classic is always stable and supplies the default if the configured one is
+unavailable or not stable. Only **Make default** or an explicit preference write saves an ID.
+A fallback never overwrites it. Ordinary alert links omit the ID.
 
 A switch keeps the URL's filters, cursor and alert. Queues that support selection restore ticked
 IDs from the tab's history, limited to the rows still visible. The header warns before discarding
 drafts or unsupported selections. A switch leaves any disposition review without confirming it.
 
-An existing overlay needs no change. These are the defaults, and Classic remains available even
-if the list omits it.
+Polls and streams use the page's active ID so a save in another tab cannot change its renderer.
+The service checks group membership on each request for an experimental layout. Alert streams
+check again when they refresh the session. When access ends, the stream sends a link to the
+same alert in the stable layout and stops sending trial updates. Layout access grants no
+permissions on alert data.
+
+##### Running a trial
+
+Only Classic ships today. This example assumes a build with a registered `compact` renderer
+and an existing group named `Testers`. The defaults are `default: classic`, `enabled: [classic]`
+and an empty `trials` map. Classic stays stable even if omitted or given a different stage.
 
 ```yaml
 gui:
   workspaces:
     default: classic
-    enabled: [classic]
+    enabled: [classic, compact]
+    trials:
+      compact:
+        stage: experimental
+        groups: [Testers]
 ```
 
-1. Deploy readers of `gui.workspaces` to **every** process that loads the shared overlay before
-   adding the section. Older builds reject unknown keys at startup.
-2. Once every web server has the same registered renderers, add the desired ID to `enabled`
-   and set `default` to that ID. Restart the web servers. Each warns once per unknown ID or
-   disabled default at startup. An unavailable default selects Classic. Only Classic ships today.
-3. Before rolling back, remove `gui.workspaces` from the shared overlay and verify the queue
-   and its refresh use Classic. Then deploy the older binaries.
+| Stage | Who can open it | Can save as a personal default | Can be the site default |
+| --- | --- | --- | --- |
+| `experimental` | Members of any listed group | Yes, if eligible | No |
+| `preview` | Everyone signed in | Yes | No |
+| `stable` | Everyone signed in | Yes | Yes |
+| `deprecated` | Everyone signed in, with a retirement notice | No | No |
+| `retired` | Nobody | No | No |
+
+1. Before upgrading, disable any non-Classic workspaces on older servers. They do not check
+   groups. Upgrade every process that reads the shared overlay before adding `trials`. Older
+   builds reject the key. Keep the same renderer set on every web server.
+2. Add the example to the overlay and restart the web servers. Group names must match exactly.
+   An enabled ID without an entry is experimental with no testers. A missing group grants
+   nobody access. Check the menu and a direct alert link as a member and a nonmember.
+3. To expand access, add groups or switch to `preview`. Only `experimental` checks groups.
+   Set `stage: stable` before making the layout the site default. Restart web servers after
+   each overlay change.
+4. To withdraw a public layout, change the site default first, then mark the layout
+   `deprecated`. To withdraw a restricted experiment, go straight to `retired` to avoid
+   opening it to everyone. Mark the layout `retired` or remove it from `enabled`, restart
+   all web servers and verify old links open the stable layout. Only then remove the renderer.
+5. To restore the layout, deploy its renderer first, then restore its entry, stage and enabled
+   ID. Restart web servers. Eligible users who kept the old preference get it back.
+   Before rolling back to binaries without trial support, disable every restricted layout and
+   remove `trials` from the shared overlay. Remove `gui.workspaces` too if the older binaries
+   predate workspace support.
 
 [Workspace usage](docs/workspace-metrics.md) describes optional interaction batches, committed
 decisions and expiry. Collection defaults to off and uses separate tables from the audit log.

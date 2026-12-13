@@ -61,8 +61,10 @@
         <button type="button" data-switch="{{ choice.id }}" data-selection="{{ choice.supports_selection() }}">{{ choice.name }}</button>
         {%- endif %}
         {%- endfor %}
+        {%- if !layout.workspace_deprecated %}
         <button type="button" id="workspace-default" class="primary">Make default</button>
         <span role="status"></span>
+        {%- endif %}
       </div>
     </details>
     {%- endif %}
@@ -92,6 +94,13 @@
   {%- endif %}
 </header>
 <main id="content">
+<div id="workspace-notice" role="status">
+{%- if layout.workspace_fallback %}
+<p class="notice">That workspace is unavailable. Showing {{ layout.workspace.name }}. Your saved choice has not changed.</p>
+{%- else if layout.workspace_deprecated %}
+<p class="notice">{{ layout.workspace.name }} is being retired. Choose another workspace to save a new default.</p>
+{%- endif %}
+</div>
 {% block content %}{% endblock %}
 </main>
 </body>

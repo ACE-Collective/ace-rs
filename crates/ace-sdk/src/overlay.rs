@@ -265,6 +265,25 @@ impl Default for WorkspaceMetrics {
 pub struct Workspaces {
     pub default: String,
     pub enabled: Vec<String>,
+    pub trials: BTreeMap<String, WorkspaceTrial>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceTrial {
+    pub stage: WorkspaceStage,
+    #[serde(default)]
+    pub groups: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceStage {
+    Experimental,
+    Preview,
+    Stable,
+    Deprecated,
+    Retired,
 }
 
 impl Default for Workspaces {
@@ -272,6 +291,7 @@ impl Default for Workspaces {
         Self {
             default: "classic".into(),
             enabled: vec!["classic".into()],
+            trials: BTreeMap::new(),
         }
     }
 }
@@ -2165,6 +2185,27 @@ mod tests {
             assert_eq!(settings.enabled, ["classic"]);
         }
         assert!(Overlay::from_yaml("gui: {workspaces: {enable: [trial]}}").is_err());
+    }
+
+    #[test]
+    fn workspace_trials_require_a_known_stage_and_accept_optional_groups() {
+        let parse = |entry: &str| {
+            Overlay::from_yaml(&format!(
+                "gui: {{workspaces: {{enabled: [compact], trials: {{compact: {{{entry}}}}}}}}}"
+            ))
+        };
+        let settings = parse("stage: experimental")
+            .expect("optional groups")
+            .gui
+            .workspaces;
+        assert!(settings.trials["compact"].groups.is_empty());
+        for invalid in [
+            "groups: [Testers]",
+            "stage: beta",
+            "stage: retired, group: users",
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
     }
 
     /// ace3's `gui.commonalities_priority_types`: left out, none is given and the service takes

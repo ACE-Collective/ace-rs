@@ -1,6 +1,6 @@
 use crate::common::*;
 use crate::workspaces::TRIAL;
-use ace_gui::workspace::Workspace;
+use crate::workspaces::stable;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -71,10 +71,7 @@ fn metrics(service: Service) -> Gui {
 }
 
 async fn trial() -> Stack {
-    stack_from(|service| {
-        metrics(service).with_workspace(Workspace::select("trial", &["trial".into()], &[TRIAL]))
-    })
-    .await
+    stack_from(|service| metrics(service).with_workspace(stable("trial", &[TRIAL]))).await
 }
 
 #[tokio::test]
@@ -890,4 +887,43 @@ async fn interactions_require_random_ids_and_an_eligible_alert_outside_the_queue
         .await,
         1
     );
+}
+
+#[tokio::test]
+async fn a_forged_trial_id_cannot_select_the_review_or_record_an_interaction() {
+    let stack = stack_from(|service| {
+        metrics(service).with_workspace(crate::workspaces::configured("experimental", &[TRIAL]))
+    })
+    .await;
+    let session = writer(&stack).await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    let review = stack
+        .post(
+            "/alerts/disposition",
+            &[
+                ("alert", &id.to_string()),
+                ("disposition", "FALSE_POSITIVE"),
+                ("workspace", "trial"),
+            ],
+        )
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(review.status(), StatusCode::OK);
+    let page = review.text().await.expect("review");
+    contains_all(
+        &page,
+        &[
+            "Invoice",
+            "workspace is unavailable",
+            r#"data-workspace="classic""#,
+        ],
+    );
+    let sent = send_in(&stack, &session, &batch(id), "?workspace=trial")
+        .send()
+        .await
+        .expect("metrics");
+    assert_eq!(sent.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(event_count(&stack).await, 0);
 }

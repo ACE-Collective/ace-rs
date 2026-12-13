@@ -1551,8 +1551,15 @@ pub(crate) async fn refresh(
     if query.commonalities {
         crate::commonalities::compare(&gui, actor, &page, &query, &mut list).await;
     }
-    let (_, queue) = gui.workspace_for(actor, &pairs).await.queue();
-    crate::session::rendered((queue.refresh)(&AlertListFragment { list }))
+    let choice = gui.workspace_update(actor, &pairs).await;
+    let (_, queue) = choice.workspace.queue();
+    let fragment = (queue.refresh)(&AlertListFragment { list });
+    crate::session::rendered(fragment.map(|mut html| {
+        if choice.fallback {
+            html.insert_str(0, r#"<div id="workspace-notice" role="status"><p class="notice">That workspace is unavailable. <a href="">Reload this page to switch layouts.</a></p></div>"#);
+        }
+        html
+    }))
 }
 
 fn next_of(form: &[(String, String)]) -> String {
@@ -1572,8 +1579,10 @@ pub(crate) async fn bulk_disposition(
 ) -> Response {
     let form = pairs(&body);
     let next = next_of(&form);
-    if let Some(entry) = one(&form, "workspace").and_then(|id| gui.workspaces.find(id)) {
-        viewer.layout.workspace = entry;
+    if let Some(id) = one(&form, "workspace") {
+        gui.workspace_for(&viewer.actor, Some(id))
+            .await
+            .apply(&mut viewer.layout);
     }
     let Ok([disposition]) = <[String; 1]>::try_from(all(&form, "disposition")) else {
         return Failure::new(StatusCode::BAD_REQUEST, "Choose a disposition.", &parts)

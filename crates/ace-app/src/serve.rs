@@ -592,12 +592,11 @@ async fn serve_with(
                 "a module's results have no analysis view, so they draw as JSON"
             );
         }
-        let workspaces = ace_gui::workspace::Workspace::select(
-            &overlay.gui.workspaces.default,
-            &overlay.gui.workspaces.enabled,
+        let workspaces = ace_gui::workspace::Workspace::configured(
+            &overlay.gui.workspaces,
             ace_gui::workspace::REGISTERED,
         );
-        let web_service = service.clone().with_workspace_ids(workspaces.ids());
+        let web_service = workspaces.configure(service.clone());
         let service = service.with_workspace_metrics(overlay.gui.workspace_metrics);
         let gui = ace_gui::Gui::new(service, web_config.transport)
             .with_workspace(workspaces)

@@ -237,7 +237,7 @@ impl Gui {
 
     /// Use the workspaces enabled at startup.
     pub fn with_workspace(mut self, workspaces: workspace::Workspaces) -> Self {
-        self.service = self.service.with_workspace_ids(workspaces.ids());
+        self.service = workspaces.configure(self.service);
         self.workspaces = workspaces;
         self
     }

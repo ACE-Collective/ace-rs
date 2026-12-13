@@ -20,6 +20,7 @@ name = "gui"
 path = "tests/main.rs"
 
 [dependencies]
+ace-sdk = { path = "../ace-sdk" }
 ace-results = { path = "../ace-results" }
 ace-service = { path = "../ace-service" }
 # Templates compile into the binary, are checked against their structs, and escape HTML by default.
@@ -53,8 +54,6 @@ uuid = "1.29.0"
 ace-core = { path = "../ace-core", features = ["testing"] }
 # The bucket a sample's deletion purges from (PLAN.md 7.10 batch 2).
 ace-store = { path = "../ace-store" }
-# A module declaring the observable_detection list, for the Observables page's tests.
-ace-sdk = { path = "../ace-sdk" }
 # The log capture of the test that no credential reaches the log.
 ace-testkit = { path = "../ace-testkit" }
 # Bytes in a hostile result, written as ace-results writes them.

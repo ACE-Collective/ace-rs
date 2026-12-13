@@ -69,10 +69,13 @@ pub(crate) async fn interactions(
     // must not silently count as use of a different workspace.
     let workspace = match pairs.as_slice() {
         [] if gui.workspaces.enabled.len() == 1 => gui.workspaces.default,
-        [(key, id)] if key == "workspace" => match gui.workspaces.find(id) {
-            Some(workspace) => workspace,
-            None => return StatusCode::BAD_REQUEST,
-        },
+        [(key, _)] if key == "workspace" => {
+            let selection = gui.workspace_update(&viewer.actor, &pairs).await;
+            if selection.fallback {
+                return StatusCode::BAD_REQUEST;
+            }
+            selection.workspace
+        }
         _ => return StatusCode::BAD_REQUEST,
     };
     let events = batch
