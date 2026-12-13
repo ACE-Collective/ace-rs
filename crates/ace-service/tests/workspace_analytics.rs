@@ -433,30 +433,16 @@ async fn rare_schedules_hide_all_days_and_returns_together() {
     }
 }
 
-#[tokio::test]
-async fn timing_exclusions_hide_a_single_incomplete_review_without_an_error() {
+// Five of six incomplete reviews share a condition. Publishing that count
+// alongside the total would reveal that exactly one review lacks it.
+async fn six_incomplete_reviews(
+    events: &[Event],
+) -> ace_service::workspace_metrics::analytics::Cohort {
     let test = TestDb::new().await;
     let db = test.db();
     seed(db, CONFIRMED).await;
-    seed(
-        db,
-        &[
-            (2, 2, "switch", "trial", "review", "", None),
-            (
-                2,
-                3,
-                "switch",
-                "classic",
-                "technical_outcome",
-                "failed",
-                None,
-            ),
-            (3, 1, "start", "classic", "exposure", "", None),
-        ],
-    )
-    .await;
-    // The five failed switches also have sequence gaps. One other analyst
-    // started a review. None of these six reviews reached a decision.
+    seed(db, events).await;
+    seed(db, &[(3, 1, "start", "classic", "exposure", "", None)]).await;
     sqlx::raw_sql(
         "DELETE FROM workspace_metrics.events WHERE review_id IN
              (SELECT md5('3:'||i)::uuid FROM generate_series(2,5) i);
@@ -472,13 +458,42 @@ async fn timing_exclusions_hide_a_single_incomplete_review_without_an_error() {
         .await
         .unwrap()
         .unwrap();
-    let row = &report.rows[0];
+    assert_eq!(report.rows.len(), 1);
+    let row = report.rows.into_iter().next().unwrap();
     assert_eq!((row.weekly, row.sessions), (11, 11));
     assert_eq!(row.timing.as_ref().unwrap().singles, 5);
     assert_eq!(row.incomplete, Some(6));
+    row
+}
+
+#[tokio::test]
+async fn incomplete_reviews_hide_errors() {
+    let row = six_incomplete_reviews(&[
+        (2, 1, "start", "classic", "exposure", "", None),
+        (2, 2, "error", "classic", "review", "", None),
+    ])
+    .await;
     assert_eq!(row.errors, None);
-    assert_eq!(row.mixed, None);
+}
+
+#[tokio::test]
+async fn incomplete_reviews_hide_gaps() {
+    let row = six_incomplete_reviews(&[
+        (2, 1, "start", "classic", "exposure", "", None),
+        (2, 3, "checkpoint", "classic", "review", "", None),
+    ])
+    .await;
     assert_eq!(row.gaps, None);
+}
+
+#[tokio::test]
+async fn incomplete_reviews_hide_switches() {
+    let row = six_incomplete_reviews(&[
+        (2, 1, "start", "trial", "exposure", "", None),
+        (2, 2, "switch", "classic", "exposure", "", None),
+    ])
+    .await;
+    assert_eq!(row.mixed, None);
     assert!(row.directions.is_empty());
 }
 
