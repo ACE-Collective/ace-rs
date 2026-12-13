@@ -167,6 +167,15 @@ read("history.back()")
 switched("classic")
 assert read("location.search") == position
 
+# Add a threat redraws the draft without saving it.
+page.open(event + "/edit?workspace=classic")
+submit("""document.querySelector("#event_comment").value = "Pending draft";
+    document.querySelector("button[value=more]").click()""", event + "/edit")
+assert read('document.querySelector("#malware_selection_1") !== null')
+assert read('document.querySelector("#event_comment").value') == "Pending draft"
+switch("trial", False)
+assert read('document.querySelector("#event_comment").value') == "Pending draft"
+
 # Empty multiple selects are clean. Adding an option can leave selectedIndex unchanged.
 page.open("/events?filtered=1&workspace=classic")
 assert read('document.querySelector("#status").selectedIndex') == -1
@@ -179,3 +188,23 @@ switch("trial", False)
 assert read('document.querySelector("#status").selectedOptions.length') == 2
 switch("trial", True)
 assert read('document.querySelector("#status").selectedOptions.length') == 1
+
+# Cancel cannot apply to an ended run. Back leads to the filtered list.
+page.open("/svs/runs?f=state%3Aended&workspace=classic")
+submit("""document.querySelector("input[name=run]").click();
+    document.querySelector("#bulk button[value=cancel]").click()""", "/svs/runs/bulk")
+assert read('document.querySelector(".svs-acted") !== null')
+switch("trial")
+assert read("location.pathname") == "/svs/runs", read("location.href")
+assert read("location.search") == "?f=state%3Aended&workspace=trial"
+
+# Done goes to Preferences. The key cannot be shown again after leaving.
+page.open("/preferences?workspace=classic")
+submit("""document.querySelector("#key-name").value = "Test key";
+    document.querySelector('input[name=scope][value="alert:read"]').click();
+    document.querySelector("#key-name").form.requestSubmit()""", "/preferences/keys")
+assert read('document.querySelector("#new-key") !== null')
+switch("trial", False)
+assert read('document.querySelector("#new-key") !== null')
+switch("trial", True)
+assert read("location.pathname") == "/preferences"

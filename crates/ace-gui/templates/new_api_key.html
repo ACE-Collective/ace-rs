@@ -10,7 +10,7 @@
     <label for="new-key">Key</label>
     <input id="new-key" class="token" type="text" value="{{ token }}" readonly autocomplete="off">
     <p class="muted">Send it as <code>Authorization: Bearer</code> followed by the key.</p>
-    <p><a href="/preferences">Done</a></p>
+    <p data-workspace-return="secret"><a href="/preferences">Done</a></p>
   </div>
 </section>
 {% endblock %}

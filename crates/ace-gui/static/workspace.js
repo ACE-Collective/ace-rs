@@ -109,16 +109,20 @@
             const supports = button.dataset.selection === "true";
             const posted = menu.hasAttribute("data-posted");
             const cancel = document.querySelector("[data-workspace-cancel] a");
+            const result = document.querySelector("[data-workspace-return]");
+            const back = result?.querySelector("a");
+            // A POST can redraw an unsaved draft as the new field defaults.
+            const draft = posted && !back && !cancel && !review && document.querySelector("main form");
             const loss = [];
+            if (result?.dataset.workspaceReturn === "secret") loss.push("this one-time view of the secret");
             if (cancel) loss.push("the pending confirmation");
             if ((posted && review) || dialog?.open) loss.push("the current review");
-            if (pendingEdits() || (posted && review?.elements.comment.value)) loss.push("unsaved edits");
+            if (draft || pendingEdits() || (posted && review?.elements.comment.value)) loss.push("unsaved edits");
             if (!supports && selection.length) loss.push("the selected alerts");
             if (loss.length && !window.confirm("Switch workspaces and discard " + loss.join(" and ") + "?")) return;
 
             // Back must neither replay a POST nor reopen a confirmation.
             if (posted || cancel) {
-                const back = document.querySelector("[data-workspace-return] a");
                 const target = cancel?.href || review?.elements.next.value || back?.href || "/";
                 const url = new URL(target, location.origin);
                 url.searchParams.set("workspace", button.dataset.switch);

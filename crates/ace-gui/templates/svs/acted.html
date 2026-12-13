@@ -6,7 +6,7 @@
 {% block content %}
 <section class="signatures detection svs-acted">
   {%- include "svs/tabs.html" %}
-  <p><a href="{{ view.back }}">Back</a></p>
+  <p data-workspace-return><a href="{{ view.back }}">Back</a></p>
   <h2>{{ view.label }}</h2>
   {%- if !view.done.is_empty() %}
   <h3>Done ({{ view.done.len() }})</h3>

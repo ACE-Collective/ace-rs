@@ -779,6 +779,11 @@ async fn workspace_browser() {
     grant_to(&stack, &alice, "event", "read").await;
     grant_to(&stack, &alice, "event", "write").await;
     let event = gui_event(&stack, "Invoices", "2026-01-12", "OPEN").await;
+    for minor in ["admin", "run_register", "run_read", "run_manage"] {
+        grant_to(&stack, &alice, "svs", minor).await;
+    }
+    gui_run(&stack, &alice).await;
+    grant_to(&stack, &alice, "user", "self").await;
     for (i, title) in [
         "Invoice from reports.example.com",
         "Invoice from billing.example.com",

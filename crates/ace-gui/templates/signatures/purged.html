@@ -9,6 +9,6 @@
   {%- if let Some(again) = again %}
   <p><a href="{{ again }}">Purge again…</a></p>
   {%- endif %}
-  <p><a href="{{ rule_href }}">Back to the rule</a></p>
+  <p data-workspace-return><a href="{{ rule_href }}">Back to the rule</a></p>
 </section>
 {% endblock %}
