@@ -1,6 +1,8 @@
 //! Optional workspace measurements. Only the GUI supplies a presentation and
 //! authenticated user. No metrics write participates in an audit transaction.
 
+pub mod analytics;
+
 use ace_sdk::overlay::WorkspaceMetrics;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

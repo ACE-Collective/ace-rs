@@ -151,6 +151,7 @@ pub mod svs_validations;
 pub mod templates;
 pub mod verdicts;
 pub mod workspace;
+mod workspace_analytics;
 mod workspace_metrics;
 
 pub use actions::{ObservableAction, ObservableActions};
@@ -174,6 +175,7 @@ const MAX_FORM_BYTES: usize = 16 << 10;
 /// cookie follows.
 #[derive(Clone)]
 pub struct Gui {
+    analytics_reads: std::sync::Arc<places::Places>,
     metric_writes: std::sync::Arc<places::Places>,
     workspaces: workspace::Workspaces,
     service: Service,
@@ -201,6 +203,7 @@ impl Gui {
     /// A GUI whose alert streams have these limits, rather than the defaults.
     pub fn with_limits(service: Service, transport: Transport, limits: LiveLimits) -> Self {
         Gui {
+            analytics_reads: std::sync::Arc::new(places::Places::new(2, 1)),
             metric_writes: std::sync::Arc::new(places::Places::new(4, 2)),
             workspaces: workspace::Workspace::select("classic", &[], &[]),
             service,
@@ -465,6 +468,7 @@ impl Gui {
             )
             .route("/admin/detection/{id}/delete", post(detection::delete))
             .route("/admin/monitoring", get(monitoring::page))
+            .route(workspace_analytics::PAGE, get(workspace_analytics::page))
             .route("/admin/monitoring/live", get(monitoring::live))
             .route(
                 "/admin/monitoring/tasks/{task}/run",

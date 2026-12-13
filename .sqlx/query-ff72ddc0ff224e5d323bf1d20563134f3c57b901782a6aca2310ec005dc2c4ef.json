@@ -1,0 +1,211 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    SELECT analyst,review_id,recorded_at,alert,alert_type,queue_class,\n                           workspace,workspace_version,is_default,renderer,renderer_version,\n                           kind,outcome,bulk_count,has_comment,timing AS \"timing: Json<Timing>\"\n                    FROM workspace_metrics.events\n                    WHERE recorded_at >= $1 AND recorded_at < $2\n                      AND expires_at > now() AND expires_at >= $3\n                      AND (screen <> 'shell' OR kind = 'preference_change')\n                    LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "analyst",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "analyst"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "review_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "review_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "recorded_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "recorded_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "alert",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "alert"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "alert_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "alert_type"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "queue_class",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "queue_class"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "workspace",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "workspace"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "workspace_version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "workspace_version"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "is_default",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "is_default"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "renderer",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "renderer"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "renderer_version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "renderer_version"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "outcome",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "bulk_count",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "bulk_count"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "has_comment",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "has_comment"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "timing: Json<Timing>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "workspace_metrics.events",
+            "name": "timing"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "ff72ddc0ff224e5d323bf1d20563134f3c57b901782a6aca2310ec005dc2c4ef"
+}
