@@ -1501,6 +1501,7 @@ pub(crate) async fn page(
     view.refresh.push_str(workspace.id);
     let mut page = ListPage::new(viewer.layout, view);
     page.layout.renderer = Some(renderer);
+    gui.measure_reviews(&mut page.layout);
     crate::session::rendered((queue.page)(&page))
 }
 
@@ -1712,6 +1713,9 @@ pub(crate) async fn bulk_disposition(
         } else {
             Screen::Queue
         };
+        if !matches!(screen, Screen::Shell) {
+            gui.measure_reviews(&mut viewer.layout);
+        }
         let review = one(&form, "review_id")
             .and_then(|id| id.parse().ok())
             .filter(|id| crate::workspace_metrics::random_id(*id))

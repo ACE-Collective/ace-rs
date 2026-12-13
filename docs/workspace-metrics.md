@@ -11,8 +11,9 @@ No GET, background refresh, API decision or automated action counts as an intera
    Web startup checks the exact migration number, so use a web build with the same migrations
    as the core when restarting it.
 2. If the web and scheduler roles lack inherited access, apply these grants as the owner
-   after migration 0118. Replace the role names with yours. The scheduler needs the grants
-   even with collection off. Its `FOR UPDATE` locks require update access to one column.
+   after migration 0118. Migration 0119 adds a nullable timing column. Replace the role names
+   with yours. The scheduler needs the grants even with collection off. Its `FOR UPDATE` locks
+   require update access to one column.
 
    ```sql
    GRANT USAGE ON SCHEMA workspace_metrics TO ace_web, ace_scheduler;
@@ -48,7 +49,7 @@ No GET, background refresh, API decision or automated action counts as an intera
    WHERE expires_at > now() GROUP BY kind;
    ```
 
-5. To stop, remove the section and restart the web processes. Keep migration 0118 in a
+5. To stop, remove the section and restart the web processes. Keep both migrations in a
    rollback build. A binary built for an older schema cannot pass the web startup check.
    Keep the prune task until the tables are empty, or clear both tables as described below.
 
@@ -78,8 +79,9 @@ decision out of the fallback workspace's counts.
 
 A disposition records the number selected and whether the request included a nonblank comment.
 All targets of a bulk submission share a review ID. The server accepts an optional random
-`review_id` on the confirmation form and otherwise generates one. Browser timing and the
-Classic client that sends interactions are separate work in [#183](https://github.com/ACE-Collective/ace-rs/issues/183).
+`review_id` on the confirmation form and otherwise generates one. With collection enabled,
+Classic sends that ID with the decision. ACE attributes the outcome to the workspace on the
+form even if another tab changed the saved default. Without JavaScript the decision still counts, but has no reading time.
 
 ### Interaction requests
 
@@ -106,6 +108,69 @@ user. It waits up to 300 ms for one batch, including any trial membership check,
 200 ms database statement timeout. The log
 reports `dropped` for the affected batch. A timeout during commit can leave a row, so use the
 event ID when retrying. A failed measurement leaves the analyst's result unchanged.
+
+## How Classic measures a review
+
+The browser starts the clock on the first visible, focused frame with the selected evidence.
+The queue's refresh and the investigation's live updates start nothing. A decision directly
+from the queue starts at the review dialog. It has no time to first evidence and stays out of
+the timed sample. A bulk decision has one review ID for all targets.
+
+An interaction can include a `timing` object. Its sequence number (`seq`) starts at one.
+The phase is `start`, `checkpoint`, `switch`, `error`, `abandon` or `submit`. Only a server
+confirmation or correction proves that a submission succeeded. Durations use the browser's
+monotonic performance clock. Each interval covers the time since the previous event in
+that review. Sum the intervals by renderer and version to attribute time across a switch.
+
+| Field | What the browser counts in milliseconds |
+| --- | --- |
+| `first_ms` | Preview request or investigation navigation until first visible evidence, once per review. It can include a delay before the tab first gets focus. |
+| `hidden_ms` | The tab was hidden or lacked focus. This takes precedence over waiting. |
+| `wait_ms` | The analyst requested more evidence or switched screens and the next view had yet to arrive. Passive updates never pause the clock. |
+| `active_ms` | Focused reading within 60 seconds of opening evidence or interacting by keyboard, pointer, wheel, touch or input. |
+| `idle_ms` | Remaining time, including time after the preview closes. Returning to a tab alone does not restart active reading. |
+
+Reading for longer than 60 seconds without input undercounts effort. Typing a comment counts.
+The browser stops timing at submission, before server processing. A failed request remains
+incomplete unless the analyst retries the same individual alert. Reviewing a new set of
+targets after a partial bulk submission starts a fresh review. Cancelling
+the dialog leaves an individual review open. Selecting another alert or following a link away
+abandons it. Reloading or closing the tab can leave an incomplete review.
+
+For a same-tab link to the same alert, a submission or a switch, the departing page
+passes the review ID, sequence, alert ID, destination path, switch target and departure time
+through session storage. The next instrumented page removes the entry and accepts it for
+up to one minute. The entry can remain until tab close if the destination never loads.
+Blocking storage can split one review across pages. No handoff adds anything to the URL.
+
+## Collect a Classic baseline before enabling a trial
+
+1. Keep Classic as the only enabled workspace. Complete the rollout above, then record the
+   build, renderer version, retention period and a UTC start and stop within retention.
+2. Walk a synthetic alert through preview, investigation, cancel and confirm with a comment.
+   Verify a single review ID, one cancellation and one confirmed outcome. Check a partial
+   bulk failure and a background tab. Run `node --test tests/e2e/review.test.cjs` to check
+   exact intervals against a fake clock.
+3. Before expiry, run the query as an authorized operator with the window you recorded.
+   It includes the start and excludes the stop. Keep its output with the rollout record.
+
+   ```sh
+   psql -X -v ON_ERROR_STOP=1 -v start=2026-12-01T00:00:00Z \
+     -v stop=2026-12-08T00:00:00Z -f tools/classic-review.sql
+   ```
+
+4. Record the sample size, median and range of active time for `classic false positive`
+   by alert type and queue class. Keep the other cohorts as exclusions. Record the affected
+   and failed target counts separately from reviews. A replay can add technical errors
+   without another successful target. API and automated decisions never enter the table.
+5. Record incomplete and abandoned reviews, missing sequence numbers, decisions missing a
+   submit event and the server's logged `dropped` counts. These overlap. Do not add them
+   together. The window can cut through a review. On exit, a browser can lose everything
+   since the last delivered batch, including a final submission, or an entire session.
+   A sequence gap cannot detect a missing tail or a session that never arrived.
+6. Check for unexplained loss before enabling an alternative. Repeat with the same case mix
+   and window length. Keep mixed reviews separate. The query reports the workspace that
+   committed the decision. A shorter active time alone says nothing about correctness.
 
 ## Access and deletion
 

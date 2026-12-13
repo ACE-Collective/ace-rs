@@ -1081,3 +1081,281 @@ async fn classic_updates_saves_and_metrics_do_not_wait_for_unrelated_experiments
     }
     lock.rollback().await.unwrap();
 }
+
+#[tokio::test]
+async fn classic_records_bounded_review_intervals_once() {
+    let stack = enabled().await;
+    let session = reader(&stack, "alice").await;
+    let alert = list_alert(&stack, "sample", "2026-01-12T10:35:00Z", None).await;
+    let mut body = batch(alert);
+    let timing = json!({
+        "seq": 2, "phase": "submit", "first_ms": 100, "active_ms": 60000,
+        "wait_ms": 50, "hidden_ms": 200, "idle_ms": 700
+    });
+    body["events"][0]["timing"] = timing.clone();
+    for _ in 0..2 {
+        assert_eq!(
+            post_status(&stack, &session, &body).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let recorded: serde_json::Value =
+        sqlx::query_scalar("SELECT timing FROM workspace_metrics.events WHERE kind='review'")
+            .fetch_one(stack.test_db.db().pool())
+            .await
+            .unwrap();
+    assert_eq!(recorded, timing);
+    for (field, value) in [
+        ("phase", json!("confirmation")),
+        ("seq", json!(-1)),
+        ("active_ms", json!(4_294_967_296_u64)),
+        ("note", json!("private")),
+    ] {
+        let mut forged = body.clone();
+        forged["events"][0]["timing"][field] = value;
+        assert!(
+            post_status(&stack, &session, &forged)
+                .await
+                .is_client_error()
+        );
+    }
+    assert_eq!(event_count(&stack).await, 2);
+}
+
+#[tokio::test]
+async fn only_instrumented_review_pages_load_the_clock() {
+    for (stack, enabled) in [(stack().await, false), (enabled().await, true)] {
+        let session = reader(&stack, "alice").await;
+        let alert = list_alert(&stack, "sample", "2026-01-12T10:35:00Z", None).await;
+        for (path, page) in [
+            ("/".to_string(), true),
+            (format!("/alerts/{alert}"), true),
+            (format!("/alerts/{alert}/preview"), false),
+            ("/alerts/list".to_string(), false),
+        ] {
+            let response = stack
+                .get(&path)
+                .header("cookie", cookie(&session))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let html = response.text().await.unwrap();
+            assert_eq!(html.contains("/static/review."), enabled && page, "{path}");
+        }
+        assert_eq!(event_count(&stack).await, 0);
+    }
+}
+
+async fn baseline(stack: &Stack) -> Vec<sqlx::postgres::PgRow> {
+    let sql = include_str!("../../../tools/classic-review.sql")
+        .replace(":'start'", "'-infinity'")
+        .replace(":'stop'", "'infinity'");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_all(stack.test_db.db().pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn replay_cannot_count_a_partial_bulk_success_twice() {
+    use sqlx::Row;
+    let stack = trial().await;
+    let session = writer(&stack).await;
+    let valid = list_alert(&stack, "sample", "2026-01-12T10:35:00Z", None).await;
+    let stale = list_alert(&stack, "other", "2026-01-12T10:35:00Z", None).await;
+    let form = [
+        ("alert", valid.to_string()),
+        ("alert", stale.to_string()),
+        ("disposition", "FALSE_POSITIVE".to_string()),
+    ];
+    let review = stack
+        .disposition_post(&session, &form)
+        .await
+        .text()
+        .await
+        .unwrap();
+    let mut form = confirmation(&review);
+    form.push(("review_id".into(), Uuid::new_v4().to_string()));
+    // The analyst saves a new default in another tab before confirming.
+    let saved = stack
+        .post("/preferences/workspace", &[("id", "classic")])
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), StatusCode::NO_CONTENT);
+    sqlx::query(
+        "UPDATE analysis.roots SET disposition = 'OPEN', dispositioned_at = now(),
+        dispositioned_by = '{\"kind\":\"internal\",\"id\":\"test\"}'::jsonb WHERE id = $1",
+    )
+    .bind(stale)
+    .execute(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let audit = stack.audit_count().await;
+    for expected in [StatusCode::OK, StatusCode::CONFLICT] {
+        assert_eq!(
+            stack.disposition_post(&session, &form).await.status(),
+            expected
+        );
+    }
+    assert_eq!(stack.audit_count().await, audit + 1);
+    let rows = baseline(&stack).await;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.get::<String, _>("cohort"), "bulk");
+    assert_eq!(row.get::<String, _>("committed_in"), "trial");
+    assert_eq!(row.get::<i64, _>("reviews"), 1);
+    assert_eq!(row.get::<i64, _>("affected"), 1);
+    assert_eq!(row.get::<i64, _>("failed"), 1);
+}
+
+#[tokio::test]
+async fn only_complete_timelines_contribute_to_the_classic_baseline() {
+    use sqlx::Row;
+    let stack = enabled().await;
+    let session = writer(&stack).await;
+    for (seq, phase) in [
+        (2, "submit"),
+        (3, "submit"),
+        (2, "abandon"),
+        (2, "checkpoint"),
+    ] {
+        let alert = list_alert(&stack, "sample", "2026-01-12T10:35:00Z", None).await;
+        let mut body = batch(alert);
+        body["events"][0]["timing"] = json!({
+            "seq": 1, "phase": "start", "first_ms": 143, "active_ms": 0,
+            "wait_ms": 0, "hidden_ms": 0, "idle_ms": 0
+        });
+        body["events"][1]["timing"] = json!({
+            "seq": seq, "phase": phase, "active_ms": 42000,
+            "wait_ms": 55, "hidden_ms": 12345, "idle_ms": 7600
+        });
+        assert_eq!(
+            post_status(&stack, &session, &body).await,
+            StatusCode::NO_CONTENT
+        );
+        if phase == "submit" {
+            let form = [
+                ("alert", alert.to_string()),
+                ("disposition", "FALSE_POSITIVE".to_string()),
+            ];
+            let review = stack
+                .disposition_post(&session, &form)
+                .await
+                .text()
+                .await
+                .unwrap();
+            let mut form = confirmation(&review);
+            form.push((
+                "review_id".into(),
+                body["review_id"].as_str().unwrap().into(),
+            ));
+            assert_eq!(
+                stack.disposition_post(&session, &form).await.status(),
+                StatusCode::OK
+            );
+        }
+    }
+    let rows = baseline(&stack).await;
+    let cohorts: Vec<_> = rows.iter().map(|r| r.get::<String, _>("cohort")).collect();
+    assert_eq!(
+        cohorts,
+        [
+            "abandoned",
+            "classic false positive",
+            "incomplete",
+            "unmeasured"
+        ]
+    );
+    assert_eq!(rows[1].get::<i64, _>("reviews"), 1);
+    assert_eq!(rows[1].get::<f64, _>("median_active_ms"), 42000.);
+    assert_eq!(rows[1].get::<f64, _>("median_first_ms"), 143.);
+    assert_eq!(rows[3].get::<i64, _>("missing_events"), 1);
+}
+
+#[tokio::test]
+async fn only_clean_classic_false_positives_enter_the_timed_sample() {
+    use sqlx::Row;
+    let stack = trial().await;
+    let session = writer(&stack).await;
+    for case in ["clean", "switch", "correction", "retry", "missing submit"] {
+        let previous = (case == "correction").then_some("IGNORE");
+        let alert = list_alert(&stack, case, "2026-01-12T10:35:00Z", previous).await;
+        let form = [
+            ("alert", alert.to_string()),
+            ("disposition", "FALSE_POSITIVE".to_string()),
+            ("workspace", "classic".to_string()),
+        ];
+        let review = stack
+            .disposition_post(&session, &form)
+            .await
+            .text()
+            .await
+            .unwrap();
+        let id = Uuid::new_v4();
+        let mut confirm = confirmation(&review);
+        confirm.push(("review_id".into(), id.to_string()));
+        let mut phases = vec!["start"];
+        match case {
+            "switch" => phases.push("switch"),
+            "retry" => phases.push("submit"),
+            _ => {}
+        }
+        if case != "missing submit" {
+            phases.push("submit");
+        }
+        for (index, phase) in phases.into_iter().enumerate() {
+            let workspace = if case == "switch" && index == 0 {
+                "?workspace=trial"
+            } else {
+                "?workspace=classic"
+            };
+            let body = json!({
+                "version": 1, "screen": "investigation", "review_id": id, "alert": alert,
+                "events": [{"id": Uuid::new_v4(), "kind": "review", "timing": {
+                    "seq": index + 1, "phase": phase, "first_ms": (index == 0).then_some(100),
+                    "active_ms": if index == 0 {0} else {700}, "wait_ms": 0, "hidden_ms": 0, "idle_ms": 0
+                }}]
+            });
+            let sent = send_in(&stack, &session, &body, workspace)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(sent.status(), StatusCode::NO_CONTENT);
+            if case == "retry" && index == 1 {
+                let mut stale = confirm.clone();
+                stale.iter_mut().find(|(k, _)| k == "review").unwrap().1 =
+                    format!("{alert}:missing");
+                assert_eq!(
+                    stack.disposition_post(&session, &stale).await.status(),
+                    StatusCode::CONFLICT
+                );
+            }
+        }
+        assert_eq!(
+            stack.disposition_post(&session, &confirm).await.status(),
+            StatusCode::OK
+        );
+    }
+    let rows = baseline(&stack).await;
+    let cohorts: Vec<_> = rows.iter().map(|r| r.get::<String, _>("cohort")).collect();
+    assert_eq!(
+        cohorts,
+        [
+            "classic false positive",
+            "correction",
+            "mixed or trial",
+            "unmeasured",
+            "with errors"
+        ]
+    );
+    for row in &rows {
+        assert_eq!(row.get::<i64, _>("reviews"), 1);
+        assert_eq!(row.get::<i64, _>("affected"), 1);
+        assert_eq!(row.get::<String, _>("committed_in"), "classic");
+    }
+    assert_eq!(rows[0].get::<f64, _>("median_active_ms"), 700.);
+    assert_eq!(rows[3].get::<i64, _>("missing_submit"), 1);
+}

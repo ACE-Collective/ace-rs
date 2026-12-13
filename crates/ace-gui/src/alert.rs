@@ -2086,6 +2086,7 @@ pub(crate) async fn page(
     let (renderer, investigation) = viewer.layout.workspace.investigation();
     let mut layout = viewer.layout;
     layout.renderer = Some(renderer);
+    gui.measure_reviews(&mut layout);
     match AlertPage::with(layout, &tree, &comments, &gui.actions, &sections, options) {
         Ok(page) => crate::session::rendered((investigation.page)(
             &page
@@ -2352,8 +2353,10 @@ pub(crate) async fn branch(
             node.href.push_str(&format!("?observable={observable}"));
         }
     }
+    let mut layout = viewer.layout;
+    gui.measure_reviews(&mut layout);
     render(&BranchPage {
-        layout: viewer.layout,
+        layout,
         id,
         title: branch.alert.summary.title,
         tree,
@@ -2415,9 +2418,10 @@ pub(crate) async fn result_page(
             ResultPage::new(viewer.layout, &tree, result, &gui.views)
         }
     };
-    let Some(page) = page else {
+    let Some(mut page) = page else {
         return missing().into_response();
     };
+    gui.measure_reviews(&mut page.layout);
     let can_invalidate_cache = crate::session::holds(&gui, &viewer.actor, &CACHE_WRITE).await;
     let cache_notice = cache_invalidated_notice(parts.uri.query());
     render(

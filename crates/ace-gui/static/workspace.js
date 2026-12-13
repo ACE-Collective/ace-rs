@@ -139,6 +139,7 @@
             previous.searchParams.set("workspace", active);
             history.replaceState(state, "", previous);
             history.pushState(supports ? state : null, "", url);
+            document.dispatchEvent(new CustomEvent("ace-switch", {detail: button.dataset.switch}));
             location.reload();
         });
     }

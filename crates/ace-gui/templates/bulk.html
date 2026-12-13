@@ -6,6 +6,7 @@
     asked for. What that did is ace3's flash (PLAN.md 5.17). -#}
 {% extends "base.html" %}
 {% macro draft() %}
+    <input type="hidden" name="workspace" value="{{ layout.workspace.id }}">
     <input type="hidden" name="disposition" value="{{ disposition }}">
     <input type="hidden" name="comment" value="{{ comment }}">
     {%- for field in tuning_fields %}

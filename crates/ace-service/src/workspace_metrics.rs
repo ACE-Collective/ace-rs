@@ -18,12 +18,38 @@ pub enum Interaction {
     Cancellation,
 }
 
+/// One interval since the previous event. The browser supplies observations
+/// only. A submit can fail or never reach the server.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Timing {
+    seq: std::num::NonZeroU32,
+    phase: Phase,
+    first_ms: Option<u32>,
+    active_ms: u32,
+    wait_ms: u32,
+    hidden_ms: u32,
+    idle_ms: u32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    Start,
+    Switch,
+    Checkpoint,
+    Error,
+    Abandon,
+    Submit,
+}
+
 /// Only interactions can come from JSON. A server handler constructs a decision
 /// after the audited write returns.
 #[derive(Serialize)]
 pub struct Event {
     id: Uuid,
     alert: Option<Uuid>,
+    timing: Option<Timing>,
     kind: Kind,
     outcome: Option<&'static str>,
     bulk_count: Option<usize>,
@@ -39,8 +65,13 @@ enum Kind {
 
 impl Event {
     pub fn interaction(id: Uuid, alert: Option<Uuid>, kind: Interaction) -> Self {
+        Self::timed(id, alert, kind, None)
+    }
+
+    pub fn timed(id: Uuid, alert: Option<Uuid>, kind: Interaction, timing: Option<Timing>) -> Self {
         Self {
             id,
+            timing,
             alert,
             kind: Kind::Interaction(kind),
             outcome: None,
@@ -53,6 +84,7 @@ impl Event {
         Self {
             id: Uuid::new_v4(),
             alert: None,
+            timing: None,
             kind: Kind::Server("preference_change"),
             outcome: Some("saved"),
             bulk_count: None,
@@ -103,6 +135,7 @@ impl Event {
         Self {
             id: Uuid::new_v4(),
             alert: Some(target.id),
+            timing: None,
             kind: Kind::Server(kind),
             outcome: Some(outcome),
             bulk_count: Some(bulk_count),
@@ -278,7 +311,7 @@ impl Service {
                     CASE WHEN r.id IS NULL THEN NULL
                          WHEN r.queue = 'default' THEN 'default' ELSE 'routed' END AS queue_class
                 FROM jsonb_to_recordset($3::jsonb)
-                    AS e(id uuid, alert uuid, kind text, outcome text, bulk_count int, has_comment bool)
+                    AS e(id uuid, alert uuid, kind text, outcome text, bulk_count int, has_comment bool, timing jsonb)
                 LEFT JOIN analysis.roots r ON r.id = e.alert AND r.alerted_at IS NOT NULL
                 WHERE (e.alert IS NULL OR r.id IS NOT NULL)
                     AND NOT EXISTS (SELECT FROM workspace_metrics.events old
@@ -297,12 +330,12 @@ impl Service {
             INSERT INTO workspace_metrics.events (
                 dedupe, version, expires_at, analyst, review_id, alert, alert_type, queue_class,
                 workspace, workspace_version, is_default, screen, renderer, renderer_version, kind,
-                outcome, bulk_count, has_comment
+                outcome, bulk_count, has_comment, timing
             )
             SELECT i.dedupe, 1, i.expiry, a.alias,
                    encode(substr(sha256(uuid_send($1) || uuid_send($2) || 'review'::bytea), 1, 16), 'hex')::uuid,
                    t.alias, i.alert_type, i.queue_class, $5, $6, $7, $8, $9, $10, i.kind,
-                   i.outcome, i.bulk_count, i.has_comment
+                   i.outcome, i.bulk_count, i.has_comment, i.timing
             FROM incoming i JOIN links a ON i.analyst_token = a.token
             LEFT JOIN links t ON i.alert_token = t.token
             ON CONFLICT (dedupe) DO NOTHING"#,

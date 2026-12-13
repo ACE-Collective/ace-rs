@@ -92,6 +92,9 @@ pub(crate) async fn review(
         .collect();
     let mut layout = viewer.layout;
     layout.scripts.push(crate::assets::DISPOSITION_SCRIPT.url());
+    if !next.starts_with("/events/") {
+        gui.measure_reviews(&mut layout);
+    }
     render(&ReviewPage {
         layout,
         review: Review {

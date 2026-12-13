@@ -1,0 +1,330 @@
+// A review belongs to one tab. Every event consumes its interval so adding
+// the events for one renderer gives just the time spent in that renderer.
+(() => {
+    function randomId() {
+        // crypto.randomUUID requires HTTPS, but getRandomValues works on the dev stack too.
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        bytes[6] = (bytes[6] & 15) | 64;
+        bytes[8] = (bytes[8] & 63) | 128;
+        return Array.from(bytes, (v, i) =>
+            ([4, 6, 8, 10].includes(i) ? "-" : "") + v.toString(16).padStart(2, "0")).join("");
+    }
+
+    class Review {
+        constructor(now, send) {
+            this.now = now;
+            this.send = send;
+            this.focused = true;
+            this.until = 0;
+        }
+
+        tick() {
+            if (!this.current && !this.waiting) return;
+            const now = this.now();
+            const elapsed = now - this.last;
+            if (!this.focused) this.time.hidden_ms += elapsed;
+            else if (this.waiting) this.time.wait_ms += elapsed;
+            else {
+                // A delayed timer must not give a sleeping tab extra active time.
+                const active = Math.max(0, Math.min(now, this.until) - this.last);
+                this.time.active_ms += active;
+                this.time.idle_ms += elapsed - active;
+            }
+            this.last = now;
+        }
+
+        focus(focused) {
+            this.tick();
+            this.focused = focused;
+            if (!focused) this.until = 0;
+        }
+
+        interact() {
+            this.tick();
+            if (this.focused && !this.waiting) this.until = this.now() + 60000;
+        }
+
+        wait() {
+            // A first preview or incoming transfer has no visible evidence yet.
+            if (this.current) this.tick();
+            else {
+                this.last = this.now();
+                this.time = {active_ms: 0, wait_ms: 0, hidden_ms: 0, idle_ms: 0};
+            }
+            this.waiting = true;
+            this.until = 0;
+        }
+
+        pause() {
+            this.tick();
+            this.waiting = false;
+            this.until = 0;
+        }
+
+        abandon() {
+            this.record("review", "abandon");
+            this.current = null;
+        }
+
+        leave(phase = "checkpoint") {
+            if (!this.current) return;
+            this.record("review", phase);
+            const transfer = {...this.current, left: this.last};
+            this.current = null;
+            return transfer;
+        }
+
+        show(alert, screen, requested, transfer, switched = false) {
+            if (!this.focused) return;
+            if (this.current?.alert === alert) {
+                if (this.current.screen === screen && !this.waiting) return;
+                transfer = this.leave();
+            } else this.abandon();
+            const resume = transfer?.alert === alert;
+            this.current = resume ? {...transfer, screen} : {alert, screen, review_id: randomId(), seq: 0};
+            this.last = this.now();
+            const gap = resume ? Math.max(0, this.last - transfer.left) : 0;
+            const hidden = this.waiting ? Math.min(this.time.hidden_ms, gap) : 0;
+            this.waiting = false;
+            this.time = {active_ms: 0, wait_ms: gap - hidden, hidden_ms: hidden, idle_ms: 0};
+            this.until = this.last + 60000;
+            this.record("exposure", switched ? "switch" : resume ? "checkpoint" : "start",
+                resume || requested == null ? null : this.last - requested);
+        }
+
+        record(kind, phase = "checkpoint", first_ms = null) {
+            if (!this.current) return;
+            this.tick();
+            const {alert, screen, review_id} = this.current;
+            const timing = {seq: ++this.current.seq, phase, first_ms, ...this.time};
+            this.send({alert, screen, review_id, kind, timing});
+            this.time = {active_ms: 0, wait_ms: 0, hidden_ms: 0, idle_ms: 0};
+        }
+
+        submit() {
+            return this.leave("submit");
+        }
+    }
+    if (typeof document === "undefined") {
+        module.exports = {Review};
+        return;
+    }
+
+    // Failure to generate IDs must leave all the form handlers alone.
+    try {
+        randomId();
+    } catch {
+        return;
+    }
+    const workspace = document.body.dataset.workspace;
+    const endpoint = "/workspace/metrics?workspace=" + encodeURIComponent(workspace);
+    const now = () => Math.floor(performance.timeOrigin + performance.now());
+    const focused = () => document.visibilityState === "visible" && document.hasFocus();
+    const investigation = path => path.match(/^\/alerts\/([0-9a-f-]{36})(?:\/(?:observables|results)\/\d+)?$/i)?.[1];
+    const alert = investigation(location.pathname);
+    const preview = document.getElementById("alert-preview");
+    const dialog = document.getElementById("disposition-dialog");
+    const form = document.getElementById("disposition-review");
+    const result = document.querySelector(".bulk-result");
+    const storageKey = "ace-review";
+    let pending, navigation, batch, timer;
+
+    function flush() {
+        if (!batch) return;
+        clearTimeout(timer);
+        const count = batch.events.length;
+        const body = JSON.stringify(batch);
+        batch = null;
+        fetch(endpoint, {
+            body, method: "POST", keepalive: true, redirect: "error",
+            headers: {"Content-Type": "application/json"}, signal: AbortSignal.timeout(3000),
+        }).then(response => {
+            if (!response.ok) console.warn("Workspace measurements refused", response.status, count);
+        }).catch(error => console.warn("Workspace measurements lost", error.name, count));
+    }
+
+    const review = new Review(now, ({alert, screen, review_id, kind, timing}) => {
+        if (batch && (batch.review_id !== review_id || batch.screen !== screen || batch.events.length >= 16)) flush();
+        if (!batch) {
+            batch = {version: 1, screen, alert, review_id, events: []};
+            timer = setTimeout(flush, 100);
+        }
+        batch.events.push({id: randomId(), kind, timing});
+    });
+
+    function visible() {
+        review.focus(focused());
+        if (!review.focused || !pending) return;
+        const {id, screen, requested, transfer} = pending;
+        pending = null;
+        review.show(id, screen, requested, transfer, transfer?.switchTo === workspace);
+        if (result) review.pause();
+        else if (form && !dialog) review.record("selection");
+        else if (screen === "investigation") review.record("investigation");
+        else if (screen === "queue") review.pause();
+    }
+
+    function enter() {
+        navigation = null;
+        let transfer;
+        try {
+            const value = sessionStorage.getItem(storageKey);
+            sessionStorage.removeItem(storageKey);
+            const saved = JSON.parse(value);
+            if (saved && saved.path === location.pathname && now() - saved.left < 60000) transfer = saved;
+        } catch {
+            // Storage can be disabled. Start an independent review on this page.
+        }
+        if (result) {
+            // Only a retry of the same failed target continues an individual review.
+            if (!transfer?.alert || result.querySelector(".done") ||
+                result.querySelector("input[name=alert]")?.value !== transfer.alert) return;
+            pending = {id: transfer.alert, screen: transfer.screen, transfer};
+        } else if (alert) {
+            pending = {id: alert, screen: "investigation", requested: Math.floor(performance.timeOrigin), transfer};
+        } else if (form && !dialog) {
+            const screen = form.elements.next.value.startsWith("/alerts/") ? "investigation" : "queue";
+            pending = {id: target(), screen, transfer};
+        } else if (transfer?.switchTo) {
+            pending = {id: transfer.alert, screen: "queue", transfer};
+        }
+        // A hidden tab may not get an animation frame until it regains focus.
+        review.focus(focused());
+        if (transfer) review.wait();
+        requestAnimationFrame(visible);
+    }
+
+    document.addEventListener("visibilitychange", () => {
+        visible();
+        if (document.hidden) flush();
+    });
+    window.addEventListener("focus", visible);
+    window.addEventListener("blur", () => review.focus(false));
+    for (const type of ["keydown", "pointerdown", "wheel", "touchmove", "input"]) {
+        document.addEventListener(type, event => {
+            if (event.isTrusted && (alert || preview?.open || dialog?.open || (form && !dialog))) review.interact();
+        }, {capture: true, passive: true});
+    }
+
+    let requested;
+    function unsuccessfulPreview(id, kind, phase) {
+        if (review.current) review.record(kind, phase);
+        else if (requested != null) {
+            // A request that never showed evidence isn't a timed review.
+            review.tick();
+            review.send({alert: id, screen: "preview", review_id: randomId(), kind,
+                timing: {seq: 1, phase, first_ms: null, ...review.time}});
+        }
+        review.pause();
+        requested = null;
+    }
+    preview?.addEventListener("ace-preview", event => {
+        const id = preview.dataset.alert;
+        switch (event.detail) {
+            case "request":
+                pending = null;
+                if (review.current?.alert !== id) review.abandon();
+                review.wait();
+                requested = now();
+                break;
+            case "ready":
+                pending = {id, screen: "preview", requested};
+                requestAnimationFrame(visible);
+                break;
+            case "error":
+                unsuccessfulPreview(id, "review", "error");
+                break;
+            case "close":
+                pending = null;
+                unsuccessfulPreview(id, "cancellation", "checkpoint");
+        }
+    });
+
+    function target() {
+        const ids = form.querySelectorAll("[name=alert]");
+        return ids.length === 1 ? ids[0].value : null;
+    }
+    function openDialog() {
+        visible();
+        review.show(target(), alert ? "investigation" : "queue", null);
+        review.interact();
+        review.record("selection");
+    }
+    form?.addEventListener("ace-review", openDialog);
+    // close fires asynchronously, sometimes after the next review has opened.
+    function cancel() {
+        review.record("cancellation");
+        // A new bulk selection can name a different set of alerts.
+        if (review.current?.alert === null) review.abandon();
+        else if (!alert) review.pause();
+    }
+    dialog?.addEventListener("cancel", cancel);
+    dialog?.querySelector("a").addEventListener("click", cancel);
+    window.addEventListener("submit", event => {
+        if (event.defaultPrevented || !review.current) return;
+        if (result?.contains(event.target)) {
+            navigation = {path: location.pathname};
+            review.wait();
+            return;
+        }
+        const confirmation = event.target === form;
+        if (!confirmation && (!alert || review.current.alert !== alert || event.target.method !== "post")) return;
+        // Withdraw overrides the destination. SVS buttons named "action" hide the form.action property.
+        const destination = event.submitter?.getAttribute("formaction") || event.target.getAttribute("action");
+        const action = new URL(destination || location.href, location.href);
+        if (!confirmation) {
+            if (action.origin !== location.origin) return;
+            const path = "/alerts/" + alert;
+            if (action.pathname.startsWith(path + "/") || action.pathname === "/alerts/owner" ||
+                action.pathname === "/preferences/alert-section" ||
+                /^\/signatures\/tuning\/requests\/\d+\/withdraw$/.test(action.pathname)) {
+                navigation = {path: event.target.elements?.return_to?.value === "result" ? location.pathname : path};
+                review.wait();
+            }
+            return;
+        }
+        const id = review.current.review_id;
+        form.addEventListener("formdata", event => event.formData.set("review_id", id), {once: true});
+        navigation = {path: action.pathname, submitted: review.submit()};
+        flush();
+    });
+
+    document.addEventListener("click", event => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        if (alert && review.current?.alert === alert &&
+            event.target.closest("main details.section:not([open]) > summary, main .analysis-view details:not([open]) > summary")) {
+            review.record("evidence_expansion");
+        }
+        const link = event.target.closest("a[href]");
+        if (!link || dialog?.contains(link) || link.target || link.hasAttribute("download") || link.hasAttribute("data-preview") ||
+            link.origin !== location.origin || (link.pathname === location.pathname && link.search === location.search)) return;
+        const id = investigation(link.pathname);
+        if (id && id === review.current?.alert && !form?.contains(link)) {
+            navigation = {path: link.pathname};
+            review.wait();
+        } else if (review.current) {
+            if (form?.contains(link)) review.record("cancellation");
+            review.abandon();
+        }
+    }, true);
+    document.addEventListener("ace-switch", event => {
+        navigation = {path: location.pathname, switchTo: event.detail};
+        review.wait();
+    });
+    window.addEventListener("pagehide", () => {
+        const transfer = navigation?.submitted ?? review.leave();
+        flush();
+        if (transfer && navigation) {
+            try {
+                const {path, switchTo} = navigation;
+                sessionStorage.setItem(storageKey, JSON.stringify({...transfer, path, switchTo}));
+            } catch {
+                // The previous interval stays incomplete if the next page cannot resume it.
+            }
+        }
+    });
+    window.addEventListener("pageshow", event => {
+        if (event.persisted) enter();
+    });
+    enter();
+})();
