@@ -85,6 +85,7 @@ use ace_sdk::{Lookup, Manifest, Parser};
 /// the groups and modes its modules join.
 #[derive(Default)]
 pub struct App {
+    activity_definitions: Arc<ace_service::activity::Definitions>,
     observable_types: Vec<ObservableKind>,
     file_roles: Vec<ace_results::FileRole>,
     directives: Vec<ace_sdk::directives::Directive>,
@@ -241,6 +242,12 @@ struct Rulesets {
 impl App {
     pub fn new() -> App {
         App::default()
+    }
+
+    /// Set the hunt definitions used by the core before it starts backfill.
+    pub fn activity_definitions(mut self, definitions: ace_service::activity::Definitions) -> App {
+        self.activity_definitions = Arc::new(definitions);
+        self
     }
 
     /// Adds a site's observable types to the binary's list, beside the open-source ones

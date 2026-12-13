@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE analysis.activity a SET pending = false, rule = b.rule, anchors = b.anchors,\n                 attributes = b.attributes, reason = b.reason\n             FROM jsonb_to_recordset($1) AS b(id uuid, generation bigint, rule text,\n                 anchors jsonb, attributes jsonb, reason text)\n             WHERE a.root_id = b.id AND a.generation = b.generation AND a.pending",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bdd5ca336334f6ba9b32145e1862eb580c12c04aa6e8e720d43f8492cd23c0e4"
+}

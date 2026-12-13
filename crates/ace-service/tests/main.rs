@@ -7,6 +7,7 @@
 //! `every_test_file_is_declared` checks.
 
 mod activity;
+mod activity_history;
 mod add_observable_tests;
 mod ai_tests;
 mod alert_automation_tests;

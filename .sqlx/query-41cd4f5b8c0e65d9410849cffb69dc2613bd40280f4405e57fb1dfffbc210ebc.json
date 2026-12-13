@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH cursor AS (\n                   SELECT until_time, until_id FROM analysis.activity_backfill FOR UPDATE SKIP LOCKED\n               ), batch AS MATERIALIZED (\n                   SELECT r.id, r.alerted_at FROM analysis.roots r\n                   WHERE r.alerted_at IS NOT NULL AND (r.alerted_at, r.id) <\n                       (SELECT until_time, until_id FROM cursor)\n                   ORDER BY r.alerted_at DESC, r.id DESC LIMIT $1\n               ), queued AS (\n                   INSERT INTO analysis.activity(root_id, alerted_at)\n                   SELECT id, alerted_at FROM batch ON CONFLICT DO NOTHING\n               ), advance AS (\n                   UPDATE analysis.activity_backfill\n                   SET (until_time, until_id) = (SELECT alerted_at, id FROM batch\n                       ORDER BY alerted_at, id LIMIT 1)\n                   WHERE (SELECT count(*) FROM batch) = $1\n               ), finish AS (\n                   DELETE FROM analysis.activity_backfill\n                   WHERE EXISTS (SELECT FROM cursor) AND (SELECT count(*) FROM batch) < $1\n               )\n               SELECT count(*) AS \"count!\" FROM batch",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "41cd4f5b8c0e65d9410849cffb69dc2613bd40280f4405e57fb1dfffbc210ebc"
+}

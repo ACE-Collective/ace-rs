@@ -484,6 +484,7 @@ async fn serve_with(
         .with_alert_automation(automation)
         .with_commonality_ranking(ranking)
         .with_actions(actions)
+        .with_activity_definitions(app.activity_definitions.clone())
         .with_dispositions(dispositions)
         .with_log_search(log_search)
         // the GUI's deletion of an SVS sample purges its bytes (PLAN.md 7.10)
@@ -578,6 +579,7 @@ async fn serve_with(
     };
     let routing_service = service.clone();
     let indexing_service = service.clone();
+    let activity_service = service.clone();
     let hooks_orchestrator = orchestrator.clone();
 
     let web_router = if mode.runs_web() {
@@ -782,6 +784,12 @@ async fn serve_with(
                 Duration::from_secs(5),
                 stop.clone(),
             ),
+        );
+        supervisor.spawn_worker(
+            "activity indexer",
+            FailurePolicy::LogOnly,
+            Duration::from_secs(5),
+            ace_service::activity::run_worker(activity_service, stop.clone()),
         );
         supervisor.spawn_worker(
             "routing worker",
@@ -2113,6 +2121,11 @@ mod tests {
                 Duration::from_secs(5),
             ),
             (
+                "activity indexer",
+                FailurePolicy::LogOnly,
+                Duration::from_secs(5),
+            ),
+            (
                 "search indexer",
                 FailurePolicy::Shutdown,
                 Duration::from_secs(5),
@@ -2142,8 +2155,7 @@ mod tests {
         stop.cancel();
         let started = tokio::time::Instant::now();
         let longest = crate::scheduler::STOP_WAIT + Duration::from_secs(5);
-        // Under paused Tokio time, sequential joins sum to 80s while concurrent drain finishes at
-        // max(timeouts) (15s).
+        // With Tokio time paused, concurrent joins finish at the longest timeout.
         let completed = tokio::time::timeout(
             longest + Duration::from_secs(1),
             supervisor.run(stop, || {}),

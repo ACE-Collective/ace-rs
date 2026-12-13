@@ -1,0 +1,73 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Merge overlapping lookbacks before reading the live decisions for each key.\nWITH targets AS MATERIALIZED (\n    SELECT c.root_id, c.alerted_at, c.rule, c.version, c.anchors, c.attributes,\n           dense_rank() OVER (ORDER BY c.rule, c.version, c.anchors) AS key\n    FROM analysis.activity c JOIN analysis.roots r ON r.id = c.root_id AND r.alerted_at = c.alerted_at\n    WHERE c.root_id = ANY($1) AND NOT c.pending AND c.reason IS NULL\n), windows AS (\n    SELECT key, rule, version, anchors,\n           unnest(range_agg(tstzrange(alerted_at - interval '720 hours', alerted_at))) AS span\n    FROM targets GROUP BY key, rule, version, anchors\n), timeline AS (\n    SELECT key, root_id, alerted_at, attributes, true AS target,\n           NULL::text AS disposition, NULL::boolean AS analyst, NULL::timestamptz AS decided_at\n    FROM targets\n    UNION ALL\n    SELECT w.key, p.root_id, p.alerted_at, p.attributes, false, r.disposition,\n           r.dispositioned_by ->> 'kind' <> 'internal', r.dispositioned_at\n    FROM windows w JOIN analysis.activity p\n      ON p.rule = w.rule AND p.version = w.version\n      AND analysis.value_hash(p.anchors::text) = analysis.value_hash(w.anchors::text)\n      AND p.anchors = w.anchors\n      AND p.alerted_at >= lower(w.span) AND p.alerted_at < upper(w.span)\n    JOIN analysis.roots r ON r.id = p.root_id AND r.alerted_at = p.alerted_at\n    WHERE NOT p.pending AND p.reason IS NULL\n)\n-- A target comes before decisions at the same instant. The worker stores bounded\n-- fields, but only the displayed examples need to send them to the service.\nSELECT key AS \"key!\", root_id AS \"id!\", alerted_at AS \"at!\", target AS \"target!\",\n       dense_rank() OVER (PARTITION BY key ORDER BY attributes) AS \"pattern!\",\n       row_number() OVER (PARTITION BY key ORDER BY analyst DESC NULLS LAST,\n           decided_at DESC NULLS LAST, alerted_at DESC, root_id) AS \"rank!\",\n       disposition AS \"disposition?\", analyst AS \"analyst?\"\nFROM timeline\nORDER BY key, alerted_at, target DESC\nLIMIT $2\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "key!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "target!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "pattern!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "rank!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "disposition?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "analyst?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ccced3d5c399dbcfefb351ae569d8be2f9d3810d8770a6894371042959a8de32"
+}
