@@ -64,6 +64,7 @@ impl Event {
     /// lock. Only then can its final field tell us what the decision replaced.
     pub fn decision(
         target: crate::DispositionTarget<'_>,
+        dispositions: &crate::Dispositions,
         decision: &str,
         comment: Option<&str>,
         bulk_count: usize,
@@ -83,10 +84,12 @@ impl Event {
                 .and_then(|s| s.rsplit(':').next())
                 .unwrap_or("");
             let correction = !matches!(previous, "" | "OPEN") && previous != decision;
-            let outcome = match decision {
-                "FALSE_POSITIVE" => "false_positive",
-                "OPEN" => "reopened",
-                _ => "other_decision",
+            let outcome = if decision == "OPEN" && correction {
+                "reopened"
+            } else if dispositions.class(decision) == Some(crate::DispositionClass::Fp) {
+                "false_positive"
+            } else {
+                "other_decision"
             };
             (
                 if correction {
@@ -111,15 +114,44 @@ impl Event {
     }
 }
 
-/// PostgreSQL error details can include the rejected row. Keep the SQLSTATE
-/// for diagnosis without copying that row to a less restricted log.
-pub fn storage_code(error: &ServiceError) -> Option<std::borrow::Cow<'_, str>> {
-    match error {
+/// SQLx error text can contain the rejected row. Keep only diagnostic codes
+/// and the step that failed, including when there was no server response.
+pub fn log_storage_failure(operation: &'static str, dropped: usize, error: &ServiceError) {
+    let mut sqlstate = None;
+    let mut io_kind = None;
+    let mut os_error = None;
+    let class = match error {
         ServiceError::Orchestrator(crate::OrchestratorError::Db(crate::DbError::Sqlx(error))) => {
-            error.as_database_error().and_then(|db| db.code())
+            match error {
+                sqlx::Error::Database(db) => {
+                    sqlstate = db.code();
+                    "database"
+                }
+                sqlx::Error::Io(io) => {
+                    io_kind = Some(io.kind());
+                    os_error = io.raw_os_error();
+                    "io"
+                }
+                sqlx::Error::Decode(_) | sqlx::Error::ColumnDecode { .. } => "decode",
+                sqlx::Error::Encode(_) => "encode",
+                sqlx::Error::PoolClosed => "pool_closed",
+                sqlx::Error::PoolTimedOut => "pool_timeout",
+                sqlx::Error::Tls(_) => "tls",
+                sqlx::Error::Protocol(_) => "protocol",
+                _ => "sqlx",
+            }
         }
-        _ => None,
-    }
+        _ => "service",
+    };
+    tracing::error!(
+        dropped,
+        operation,
+        class,
+        sqlstate = sqlstate.as_deref(),
+        ?io_kind,
+        os_error,
+        "workspace metrics storage failed"
+    );
 }
 
 pub struct Presentation {
@@ -183,17 +215,40 @@ impl Service {
         let Actor::User { id, .. } = actor else {
             return Err(ServiceError::NotAuthenticated);
         };
-        let mut tx = self.gate.db().begin().await?;
+        let failed = |operation, error: ServiceError| {
+            log_storage_failure(operation, events.len(), &error);
+            error
+        };
+        let mut tx = self
+            .gate
+            .db()
+            .begin()
+            .await
+            .map_err(|e| failed("begin", e.into()))?;
         // Dropping a future alone would leave a blocked statement on a pooled connection.
         sqlx::query!("SET LOCAL statement_timeout = '200ms'")
             .execute(tx.conn())
-            .await?;
-        if !crate::gate::holds(tx.conn(), actor, &ALERT_READ).await? {
-            return Err(ServiceError::Forbidden(
-                "workspace measurement requires alert:read".into(),
-            ));
+            .await
+            .map_err(|e| failed("set_timeout", e.into()))?;
+        if !crate::gate::holds(tx.conn(), actor, &ALERT_READ)
+            .await
+            .map_err(|e| failed("permission", e))?
+        {
+            // A server action already succeeded or failed on its own terms.
+            // Only an explicit interaction request needs a refusal.
+            if events
+                .iter()
+                .any(|event| matches!(event.kind, Kind::Interaction(_)))
+            {
+                return Err(crate::gate::denied(
+                    "redacted",
+                    &ALERT_READ,
+                    "record_workspace_events",
+                ));
+            }
+            return Ok(());
         }
-        sqlx::query!(
+        let inserted = sqlx::query!(
             r#"WITH incoming AS (
                 SELECT e.*, sha256(uuid_send($1) || uuid_send(e.id)) AS dedupe,
                     sha256('workspace:analyst:'::bytea || uuid_send($1)) AS analyst_token,
@@ -236,8 +291,16 @@ impl Service {
             id.0, review, sqlx::types::Json(events) as _, i32::from(self.workspace_metrics.retention_days.get()),
             page.workspace, i64::from(page.workspace_version), page.is_default, page.screen,
             page.renderer, i64::from(page.renderer_version),
-        ).execute(tx.conn()).await?;
-        tx.commit().await?;
+        ).execute(tx.conn()).await.map_err(|e| failed("insert", e.into()))?;
+        // A concurrent retry can lose the dedupe race after updating linkage.
+        // Only a batch with a new event may extend its aliases.
+        if inserted.rows_affected() == 0 {
+            tx.rollback()
+                .await
+                .map_err(|e| failed("rollback", e.into()))?;
+        } else {
+            tx.commit().await.map_err(|e| failed("commit", e.into()))?;
+        }
         Ok(())
     }
 }

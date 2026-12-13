@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO service.user_preferences AS p (user_id, key, value)\n                                   VALUES ($1, $2, $3)\n                                   ON CONFLICT (user_id, key) DO UPDATE SET value = p.value\n                                   RETURNING old.value AS \"prior?\", updated_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "prior?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "service.user_preferences",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "service.user_preferences",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "975e5650422ab30ab1546cfad6c19b9df5b7fdb9b5a55f9221bdb561b7ca154f"
+}

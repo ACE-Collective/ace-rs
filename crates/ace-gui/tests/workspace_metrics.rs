@@ -20,6 +20,31 @@ fn send(stack: &Stack, session: &str, payload: &serde_json::Value) -> reqwest::R
     send_in(stack, session, payload, "")
 }
 
+async fn post_status(stack: &Stack, session: &str, payload: &serde_json::Value) -> StatusCode {
+    send(stack, session, payload).send().await.unwrap().status()
+}
+
+async fn event_count(stack: &Stack) -> i64 {
+    sqlx_count(
+        &stack.test_db,
+        "SELECT count(*) FROM workspace_metrics.events",
+    )
+    .await
+}
+
+async fn reader(stack: &Stack, name: &str) -> String {
+    let actor = user(stack, name).await;
+    grant_alert_read(stack, &actor).await;
+    session_of(stack, name).await
+}
+
+async fn writer(stack: &Stack) -> String {
+    let alice = user(stack, "alice").await;
+    grant_alert_read(stack, &alice).await;
+    grant_to(stack, &alice, "alert", "write").await;
+    session_of(stack, "alice").await
+}
+
 fn send_in(
     stack: &Stack,
     session: &str,
@@ -35,19 +60,26 @@ fn send_in(
         .body(payload.to_string())
 }
 
+fn metrics(service: Service) -> Gui {
+    Gui::new(
+        service.with_workspace_metrics(ace_sdk::overlay::WorkspaceMetrics {
+            enabled: true,
+            ..Default::default()
+        }),
+        Transport::Plain,
+    )
+}
+
+async fn trial() -> Stack {
+    stack_from(|service| {
+        metrics(service).with_workspace(Workspace::select("trial", &["trial".into()], &[TRIAL]))
+    })
+    .await
+}
+
 #[tokio::test]
 async fn workspace_metrics_are_opt_in_and_ignore_retries() {
-    let stack = stack_from(|service| {
-        Gui::new(
-            service.with_workspace_metrics(ace_sdk::overlay::WorkspaceMetrics {
-                enabled: true,
-                ..Default::default()
-            }),
-            Transport::Plain,
-        )
-        .with_workspace(Workspace::select("trial", &["trial".into()], &[TRIAL]))
-    })
-    .await;
+    let stack = trial().await;
     let alice = user(&stack, "alice").await;
     let session = session_of(&stack, "alice").await;
     grant_alert_read(&stack, &alice).await;
@@ -74,14 +106,7 @@ async fn workspace_metrics_are_opt_in_and_ignore_retries() {
         );
     }
     assert_eq!(before, stack.audit_count().await);
-    assert_eq!(
-        sqlx_count(
-            &stack.test_db,
-            "SELECT count(*) FROM workspace_metrics.events"
-        )
-        .await,
-        2
-    );
+    assert_eq!(event_count(&stack).await, 2);
     assert_eq!(
         sqlx_count(
             &stack.test_db,
@@ -126,16 +151,7 @@ async fn workspace_metrics_are_opt_in_and_ignore_retries() {
 }
 
 async fn enabled() -> Stack {
-    stack_from(|service| {
-        Gui::new(
-            service.with_workspace_metrics(ace_sdk::overlay::WorkspaceMetrics {
-                enabled: true,
-                ..Default::default()
-            }),
-            Transport::Plain,
-        )
-    })
-    .await
+    stack_from(metrics).await
 }
 
 #[tokio::test]
@@ -156,15 +172,15 @@ async fn workspace_metrics_record_only_committed_decisions_and_preferences() {
     };
     let denied = stack.confirm_disposition(&session, form()).await;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-    assert_eq!(
-        sqlx_count(
-            &stack.test_db,
-            "SELECT count(*) FROM workspace_metrics.events
-         WHERE kind IN ('confirmation', 'correction')"
-        )
-        .await,
-        0
-    );
+    let denied: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(DISTINCT review_id),
+           count(*) FILTER (WHERE kind='technical_outcome' AND outcome='denied')
+         FROM workspace_metrics.events",
+    )
+    .fetch_one(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    assert_eq!(denied, (2, 1, 2));
     grant_to(&stack, &alice, "alert", "write").await;
     let audit = stack.audit_count().await;
     let done = stack.confirm_disposition(&session, form()).await;
@@ -221,11 +237,44 @@ async fn workspace_metrics_refuse_forged_or_unbounded_requests() {
     let session = session_of(&stack, "alice").await;
     let id = list_alert(&stack, "fixture-secret", "2026-01-12T10:35:00Z", None).await;
     let body = batch(id);
+    let logs = ace_testkit::LogCapture::this_thread();
     let request = send(&stack, &session, &body);
     assert_eq!(
         request.send().await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
+    let text = logs.text();
+    let denial = text
+        .lines()
+        .find(|line| {
+            line.contains("WARN")
+                && line.contains("permission denied")
+                && line.contains("record_workspace_events")
+                && line.contains("alert:read")
+        })
+        .expect("redacted refusal");
+    let Actor::User { id: user_id, .. } = &alice else {
+        panic!("user")
+    };
+    for secret in [
+        &user_id.0.to_string(),
+        &id.to_string(),
+        &session,
+        "alice",
+        body["review_id"].as_str().unwrap(),
+        body["events"][0]["id"].as_str().unwrap(),
+    ] {
+        assert!(!denial.contains(secret));
+    }
+    let saved = stack
+        .post("/preferences/workspace", &[("id", "classic")])
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), StatusCode::NO_CONTENT);
+    assert_eq!(logs.text().matches("record_workspace_events").count(), 1);
+    drop(logs);
     grant_alert_read(&stack, &alice).await;
     let anonymous = send(&stack, "", &body).header("datastar-request", "true");
     assert_eq!(
@@ -253,11 +302,8 @@ async fn workspace_metrics_refuse_forged_or_unbounded_requests() {
         let mut forged = body.clone();
         forged["events"][1]["kind"] = json!(kind);
         assert!(
-            send(&stack, &session, &forged)
-                .send()
+            post_status(&stack, &session, &forged)
                 .await
-                .unwrap()
-                .status()
                 .is_client_error()
         );
     }
@@ -265,18 +311,15 @@ async fn workspace_metrics_refuse_forged_or_unbounded_requests() {
         let mut forged = body.clone();
         forged[field] = json!("fixture-secret");
         assert!(
-            send(&stack, &session, &forged)
-                .send()
+            post_status(&stack, &session, &forged)
                 .await
-                .unwrap()
-                .status()
                 .is_client_error()
         );
     }
     let mut many = body.clone();
     many["events"] = json!(vec![body["events"][0].clone(); 33]);
     assert_eq!(
-        send(&stack, &session, &many).send().await.unwrap().status(),
+        post_status(&stack, &session, &many).await,
         StatusCode::BAD_REQUEST
     );
     let huge = send(&stack, &session, &body).body(" ".repeat(8193));
@@ -285,14 +328,7 @@ async fn workspace_metrics_refuse_forged_or_unbounded_requests() {
         StatusCode::PAYLOAD_TOO_LARGE
     );
     assert!(!logs.text().contains("fixture-secret"));
-    assert_eq!(
-        sqlx_count(
-            &stack.test_db,
-            "SELECT count(*) FROM workspace_metrics.events"
-        )
-        .await,
-        0
-    );
+    assert_eq!(event_count(&stack).await, 0);
     assert_eq!(
         sqlx_count(
             &stack.test_db,
@@ -306,10 +342,7 @@ async fn workspace_metrics_refuse_forged_or_unbounded_requests() {
 #[tokio::test]
 async fn workspace_metrics_failure_cannot_undo_disposition() {
     let stack = enabled().await;
-    let alice = user(&stack, "alice").await;
-    grant_alert_read(&stack, &alice).await;
-    grant_to(&stack, &alice, "alert", "write").await;
-    let session = session_of(&stack, "alice").await;
+    let session = writer(&stack).await;
     let id = list_alert(&stack, "fixture-secret", "2026-01-12T10:35:00Z", None).await;
     let audit = stack.audit_count().await;
     let mut lock = stack.test_db.db().begin().await.unwrap();
@@ -346,37 +379,515 @@ async fn workspace_metrics_failure_cannot_undo_disposition() {
     );
     assert!(!text.contains("fixture-secret"));
     drop(lock);
-    assert_eq!(
-        sqlx_count(
-            &stack.test_db,
-            "SELECT count(*) FROM workspace_metrics.events"
-        )
-        .await,
-        0
-    );
+    assert_eq!(event_count(&stack).await, 0);
 }
 
 #[tokio::test]
 async fn workspace_metrics_default_off() {
     let stack = stack().await;
-    let alice = user(&stack, "alice").await;
-    grant_alert_read(&stack, &alice).await;
-    let session = session_of(&stack, "alice").await;
+    let session = reader(&stack, "alice").await;
     let id = list_alert(&stack, "example", "2026-01-12T10:35:00Z", None).await;
     assert_eq!(
-        send(&stack, &session, &batch(id))
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        post_status(&stack, &session, &batch(id)).await,
         StatusCode::NOT_FOUND
+    );
+    assert_eq!(event_count(&stack).await, 0);
+}
+
+async fn wait_for_writers(stack: &Stack, count: i64) {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let blocked = sqlx_count(
+                &stack.test_db,
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+                    AND wait_event_type = 'Lock'",
+            )
+            .await;
+            if blocked >= count {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("writers reached the locked table");
+}
+
+#[tokio::test]
+async fn overlapping_retries_do_not_extend_aliases() {
+    let stack = enabled().await;
+    let session = reader(&stack, "alice").await;
+    let id = list_alert(&stack, "retry", "2026-01-12T10:35:00Z", None).await;
+    let mut body = batch(id);
+    let mut lock = stack.test_db.db().begin().await.unwrap();
+    sqlx::query("LOCK TABLE workspace_metrics.linkage IN SHARE MODE")
+        .execute(lock.conn())
+        .await
+        .unwrap();
+    let submit = || send(&stack, &session, &body).send();
+    let (first, retry, _) = tokio::join!(
+        submit(),
+        async {
+            wait_for_writers(&stack, 1).await;
+            submit().await
+        },
+        async {
+            wait_for_writers(&stack, 2).await;
+            lock.rollback().await.unwrap();
+        }
+    );
+    for result in [first, retry] {
+        assert_eq!(result.unwrap().status(), StatusCode::NO_CONTENT);
+    }
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM workspace_metrics.linkage
+         WHERE expires_at = (SELECT max(expires_at) FROM workspace_metrics.events)"
+        )
+        .await,
+        2
+    );
+    body["events"][1]["id"] = json!(Uuid::new_v4());
+    assert_eq!(
+        post_status(&stack, &session, &body).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(event_count(&stack).await, 3);
+}
+
+#[tokio::test]
+async fn concurrent_first_saves_count_only_distinct_choices() {
+    for (choice, changes) in [("classic", 1), ("trial", 2)] {
+        let stack = trial().await;
+        let session = reader(&stack, "alice").await;
+        let save = |id| {
+            stack
+                .post("/preferences/workspace", &[("id", id)])
+                .header("cookie", cookie(&session))
+                .send()
+        };
+        let mut lock = stack.test_db.db().begin().await.unwrap();
+        sqlx::query("LOCK TABLE service.user_preferences IN SHARE MODE")
+            .execute(lock.conn())
+            .await
+            .unwrap();
+        let (first, second, _) = tokio::join!(save("classic"), save(choice), async {
+            wait_for_writers(&stack, 2).await;
+            lock.rollback().await.unwrap();
+        });
+        for result in [first, second] {
+            assert_eq!(result.unwrap().status(), StatusCode::NO_CONTENT);
+        }
+        assert_eq!(
+            sqlx_count(
+                &stack.test_db,
+                "SELECT count(*) FROM workspace_metrics.events WHERE kind = 'preference_change'"
+            )
+            .await,
+            changes
+        );
+        assert_eq!(
+            sqlx_count(
+                &stack.test_db,
+                "SELECT count(*) FROM service.audit WHERE action = 'set_preference'"
+            )
+            .await,
+            changes
+        );
+    }
+}
+
+async fn decisions(stack: &Stack) -> Vec<(String, String)> {
+    sqlx::query_as("SELECT kind, outcome FROM workspace_metrics.events ORDER BY kind")
+        .fetch_all(stack.test_db.db().pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn only_a_closed_alert_can_reopen() {
+    let stack = enabled().await;
+    let session = writer(&stack).await;
+    let mut form = vec![("disposition", "OPEN".to_string())];
+    for previous in [None, Some("OPEN"), Some("DAMAGE")] {
+        let id = list_alert(&stack, "sample", "2026-01-12T10:35:00Z", previous).await;
+        form.push(("alert", id.to_string()));
+    }
+    assert_eq!(
+        stack.confirm_disposition(&session, form).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        decisions(&stack).await,
+        [
+            ("confirmation".into(), "other_decision".into()),
+            ("confirmation".into(), "other_decision".into()),
+            ("correction".into(), "reopened".into()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn decisions_use_the_configured_false_positive_class() {
+    let stack = stack_from(|service| {
+        let overlay = ace_sdk::Overlay::from_yaml(
+            "disposition_classification: {REVIEWED: fp, FALSE_POSITIVE: tp}",
+        )
+        .unwrap();
+        metrics(service.with_dispositions(ace_service::Dispositions::configured(&overlay).unwrap()))
+    })
+    .await;
+    let session = writer(&stack).await;
+    let id = list_alert(&stack, "sample", "2026-01-12T10:35:00Z", None).await;
+    for decision in ["REVIEWED", "FALSE_POSITIVE"] {
+        let form = vec![
+            ("disposition", decision.to_string()),
+            ("alert", id.to_string()),
+        ];
+        assert_eq!(
+            stack.confirm_disposition(&session, form).await.status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        decisions(&stack).await,
+        [
+            ("confirmation".into(), "false_positive".into()),
+            ("correction".into(), "other_decision".into()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn storage_errors_identify_the_operation_without_the_rejected_row() {
+    let stack = enabled().await;
+    let session = reader(&stack, "alice").await;
+    let id = list_alert(&stack, "sample", "2026-01-12T10:35:00Z", None).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION reject_metric() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'fixture-secret %', NEW USING ERRCODE = '57014'; END $$;
+        CREATE TRIGGER reject_metric BEFORE INSERT ON workspace_metrics.events
+        FOR EACH ROW EXECUTE FUNCTION reject_metric()",
+    )
+    .execute(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let logs = ace_testkit::LogCapture::this_thread();
+    assert_eq!(
+        post_status(&stack, &session, &batch(id)).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let text = logs.text();
+    assert!(!text.contains("fixture-secret"));
+    let error = text
+        .lines()
+        .find(|line| line.contains("workspace metrics storage failed"))
+        .unwrap();
+    assert!(
+        error.contains("57014")
+            && error.contains("insert")
+            && error.contains("database")
+            && error.contains("dropped=2"),
+        "{error}"
+    );
+}
+
+#[test]
+fn storage_errors_distinguish_a_connection_reset() {
+    let reset = sqlx::Error::Io(std::io::Error::new(
+        std::io::ErrorKind::ConnectionReset,
+        "fixture-secret",
+    ));
+    let error: ace_service::ServiceError = reset.into();
+    let (_, text) = ace_testkit::capture_logs(|| {
+        ace_service::workspace_metrics::log_storage_failure("commit", 1, &error)
+    });
+    assert!(!text.contains("fixture-secret"));
+    assert!(
+        text.contains("ConnectionReset") && text.contains("commit"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn retries_are_scoped_to_the_user_and_expired_aliases_rotate_before_cleanup() {
+    let stack = enabled().await;
+    let id = list_alert(&stack, "sample", "2026-01-12T10:35:00Z", None).await;
+    let mut payload = batch(id);
+    let pool = stack.test_db.db().pool();
+    let mut aliases = Vec::new();
+    for name in ["alice", "bob"] {
+        let session = reader(&stack, name).await;
+        assert_eq!(
+            post_status(&stack, &session, &payload).await,
+            StatusCode::NO_CONTENT
+        );
+        let rows: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+            "SELECT DISTINCT analyst, alert, review_id FROM workspace_metrics.events",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), aliases.len() + 1);
+        aliases.push(*rows.iter().find(|r| !aliases.contains(*r)).unwrap());
+    }
+    let (alice, alert, review) = aliases[0];
+    assert_ne!(alice, aliases[1].0);
+    assert_eq!(alert, aliases[1].1);
+    assert_ne!(review, aliases[1].2);
+    let session = session_of(&stack, "alice").await;
+    for expired in [false, true] {
+        if expired {
+            sqlx::raw_sql(
+                "UPDATE workspace_metrics.events SET expires_at=now()-interval '1 day';
+                 UPDATE workspace_metrics.linkage SET expires_at=now()-interval '1 day'",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        payload["events"] = json!([{"id":Uuid::new_v4(), "kind":"investigation"}]);
+        assert_eq!(
+            post_status(&stack, &session, &payload).await,
+            StatusCode::NO_CONTENT
+        );
+        let (analyst_alias, alert_alias): (Uuid, Uuid) = sqlx::query_as(
+            "SELECT analyst, alert FROM workspace_metrics.events
+             WHERE kind = 'investigation' AND expires_at > now()",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(analyst_alias != alice, expired);
+        assert_eq!(alert_alias != alert, expired);
+    }
+}
+
+#[tokio::test]
+async fn failed_decisions_keep_their_reason_and_share_the_review() {
+    let stack = enabled().await;
+    let session = writer(&stack).await;
+    let valid = list_alert(&stack, "valid", "2026-01-12T10:35:00Z", None).await;
+    let stale = list_alert(&stack, "stale", "2026-01-12T10:35:00Z", None).await;
+    let owned = list_alert(&stack, "owned", "2026-01-12T10:35:00Z", None).await;
+    let Actor::User { id: bob, .. } = user(&stack, "bob").await else {
+        panic!("user")
+    };
+    let pool = stack.test_db.db().pool();
+    sqlx::query("UPDATE analysis.roots SET owner_id = $2, owned_at = now() WHERE id = $1")
+        .bind(owned)
+        .bind(bob.0)
+        .execute(pool)
+        .await
+        .unwrap();
+    let form = [
+        ("alert", stale.to_string()),
+        ("alert", valid.to_string()),
+        ("alert", owned.to_string()),
+        ("disposition", "FALSE_POSITIVE".to_string()),
+    ];
+    let review = stack
+        .disposition_post(&session, &form)
+        .await
+        .text()
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE analysis.roots SET disposition = 'OPEN', dispositioned_at = now(),
+        dispositioned_by = '{\"kind\":\"internal\",\"id\":\"test\"}'::jsonb WHERE id = $1",
+    )
+    .bind(stale)
+    .execute(pool)
+    .await
+    .unwrap();
+    let audit = stack.audit_count().await;
+    assert_eq!(
+        stack
+            .disposition_post(&session, &confirmation(&review))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind, outcome FROM workspace_metrics.events WHERE bulk_count = 3 ORDER BY outcome",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("technical_outcome".into(), "conflict".into()),
+            ("confirmation".into(), "false_positive".into()),
+            ("technical_outcome".into(), "owned".into()),
+        ]
     );
     assert_eq!(
         sqlx_count(
             &stack.test_db,
-            "SELECT count(*) FROM workspace_metrics.events"
+            "SELECT count(DISTINCT review_id) FROM workspace_metrics.events"
+        )
+        .await,
+        1
+    );
+    let invalid = vec![
+        ("alert", valid.to_string()),
+        ("disposition", "OPEN".into()),
+        ("comment", "bad\0comment".into()),
+    ];
+    assert_eq!(
+        stack.confirm_disposition(&session, invalid).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM workspace_metrics.events
+        WHERE kind = 'technical_outcome' AND outcome = 'failed'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(stack.audit_count().await, audit + 1);
+}
+
+#[tokio::test]
+async fn a_blocked_batch_signals_retry_and_keeps_no_rows() {
+    let stack = enabled().await;
+    let session = reader(&stack, "alice").await;
+    let id = list_alert(&stack, "sample", "2026-01-12T10:35:00Z", None).await;
+    let body = batch(id);
+    let mut lock = stack.test_db.db().begin().await.unwrap();
+    sqlx::query("LOCK TABLE workspace_metrics.events IN ACCESS EXCLUSIVE MODE")
+        .execute(lock.conn())
+        .await
+        .unwrap();
+    let logs = ace_testkit::LogCapture::this_thread();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        send(&stack, &session, &body).send(),
+    )
+    .await
+    .expect("a blocked write returns")
+    .unwrap();
+    assert_eq!(result.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        logs.text()
+            .lines()
+            .any(|line| line.contains("workspace metrics storage") && line.contains("dropped=2"))
+    );
+    lock.rollback().await.unwrap();
+    assert_eq!(event_count(&stack).await, 0);
+    assert_eq!(
+        post_status(&stack, &session, &body).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(event_count(&stack).await, 2);
+}
+
+#[tokio::test]
+async fn busy_batches_observe_both_admission_limits() {
+    let stack = enabled().await;
+    let mut sessions = Vec::new();
+    for name in ["alice", "bob", "carol"] {
+        sessions.push(reader(&stack, name).await);
+    }
+    let id = list_alert(&stack, "sample", "2026-01-12T10:35:00Z", None).await;
+    let submit = |i: usize| send(&stack, &sessions[i], &batch(id)).send();
+    // Alice fills her two places. Alice and Bob together fill the process,
+    // so the server refuses even Carol's first request.
+    for (writers, refused) in [(2, 0), (4, 2)] {
+        let mut lock = stack.test_db.db().begin().await.unwrap();
+        sqlx::query("LOCK TABLE workspace_metrics.events IN ACCESS EXCLUSIVE MODE")
+            .execute(lock.conn())
+            .await
+            .unwrap();
+        let busy = async {
+            wait_for_writers(&stack, writers).await;
+            let logs = ace_testkit::LogCapture::this_thread();
+            assert_eq!(
+                submit(refused).await.unwrap().status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            assert!(
+                logs.text()
+                    .lines()
+                    .any(|line| line.contains("workspace metrics busy")
+                        && line.contains("dropped=2"))
+            );
+            lock.rollback().await.unwrap();
+        };
+        let held = futures_util::future::join_all((0..writers).map(|n| submit((n / 2) as usize)));
+        let (requests, _) = tokio::join!(held, busy);
+        for response in requests {
+            assert_eq!(response.unwrap().status(), StatusCode::NO_CONTENT);
+        }
+        assert_eq!(
+            submit(refused).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+}
+
+#[tokio::test]
+async fn interactions_require_random_ids_and_an_eligible_alert_outside_the_queue() {
+    let stack = enabled().await;
+    let session = reader(&stack, "alice").await;
+    let alert = list_alert(&stack, "sample", "2026-01-12T10:35:00Z", None).await;
+    let mut body = batch(alert);
+    for (field, invalid) in [
+        ("/review_id", Uuid::nil()),
+        ("/events/1/id", Uuid::nil()),
+        (
+            "/events/0/id",
+            Uuid::parse_str("45823f46-a56c-4a41-09f3-81877bbc4fdf").unwrap(),
+        ),
+    ] {
+        let mut request = body.clone();
+        *request.pointer_mut(field).unwrap() = json!(invalid);
+        assert_eq!(
+            post_status(&stack, &session, &request).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    body.as_object_mut().unwrap().remove("alert");
+    assert_eq!(
+        post_status(&stack, &session, &body).await,
+        StatusCode::BAD_REQUEST
+    );
+    sqlx::query("UPDATE analysis.roots SET alerted_at = NULL WHERE id = $1")
+        .bind(alert)
+        .execute(stack.test_db.db().pool())
+        .await
+        .unwrap();
+    for id in [Uuid::new_v4(), alert] {
+        assert_eq!(
+            post_status(&stack, &session, &batch(id)).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(event_count(&stack).await, 0);
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM workspace_metrics.linkage"
         )
         .await,
         0
+    );
+    body["screen"] = json!("queue");
+    body["events"] = json!([{"id":Uuid::new_v4(),"kind":"exposure"}]);
+    assert_eq!(
+        post_status(&stack, &session, &body).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM workspace_metrics.events
+        WHERE screen = 'queue' AND alert IS NULL AND kind = 'exposure'"
+        )
+        .await,
+        1
     );
 }

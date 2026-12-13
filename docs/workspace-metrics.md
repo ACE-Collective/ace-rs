@@ -10,7 +10,26 @@ No GET, background refresh, API decision or automated action counts as an intera
    prune permission. An already running older web process can still read and write alerts.
    Web startup checks the exact migration number, so use a web build with the same migrations
    as the core when restarting it.
-2. Upgrade every overlay reader before adding the section. Old readers reject unknown keys.
+2. If the web and scheduler roles lack inherited access, apply these grants as the owner
+   after migration 0118. Replace the role names with yours. The scheduler needs the grants
+   even with collection off. Its `FOR UPDATE` locks require update access to one column.
+
+   ```sql
+   GRANT USAGE ON SCHEMA workspace_metrics TO ace_web, ace_scheduler;
+   GRANT INSERT, SELECT (dedupe) ON workspace_metrics.events TO ace_web;
+   GRANT SELECT, INSERT (token, expires_at), UPDATE (alias, expires_at)
+       ON workspace_metrics.linkage TO ace_web;
+   GRANT SELECT (id, expires_at), DELETE, UPDATE (expires_at)
+       ON workspace_metrics.events TO ace_scheduler;
+   GRANT SELECT (token, expires_at), DELETE, UPDATE (expires_at)
+       ON workspace_metrics.linkage TO ace_scheduler;
+   ```
+
+   Before enabling collection in production, verify a batch in staging under the web role
+   and a successful `workspace_metrics_prune` run under the scheduler role. Check that a
+   report reader cannot select from `workspace_metrics.linkage`. Missing grants can drop
+   batches or leave expired records in place.
+3. Upgrade every overlay reader before adding the section. Old readers reject unknown keys.
    Try this first on a test system. Collection defaults to off. Retention defaults to 30 days
    and accepts 1 through 65535 whole days.
 
@@ -21,7 +40,7 @@ No GET, background refresh, API decision or automated action counts as an intera
        retention_days: 30
    ```
 
-3. Restart the web processes. Save a changed workspace preference or confirm a disposition.
+4. Restart the web processes. Save a changed workspace preference or confirm a disposition.
    As the database owner, check the counts without displaying individual records.
 
    ```sql
@@ -29,7 +48,7 @@ No GET, background refresh, API decision or automated action counts as an intera
    WHERE expires_at > now() GROUP BY kind;
    ```
 
-4. To stop, remove the section and restart the web processes. Keep migration 0118 in a
+5. To stop, remove the section and restart the web processes. Keep migration 0118 in a
    rollback build. A binary built for an older schema cannot pass the web startup check.
    Keep the prune task until the tables are empty, or clear both tables as described below.
 
@@ -48,6 +67,10 @@ into the events.
 | GUI preference save | `preference_change` | A different value committed. Repeating the save has no effect. |
 | GUI disposition | `confirmation`, `correction` | One committed decision per alert. A correction replaces a different non-open decision. Outcomes distinguish false positives, reopens and other decisions. |
 | GUI disposition | `technical_outcome` | A failed attempt on an alert, classified as denied, owned, conflict or failed. |
+
+Only changing a closed decision to `OPEN` counts as a reopen. Confirming `OPEN` on a new or
+already open alert counts as `other_decision`. False positives follow the site's
+`disposition_classification` at the time of the decision. Changing it leaves past counts intact.
 
 A disposition records the number selected and whether the request included a nonblank comment.
 All targets of a bulk submission share a review ID. The server accepts an optional random
@@ -81,9 +104,9 @@ event ID when retrying. A failed measurement leaves the analyst's result unchang
 
 ## Access and deletion
 
-Treat the data as sensitive. Only the database owner needs the tables. The migration grants
-no public access, and the GUI exposes no row reader. Do not grant report readers access to
-`workspace_metrics.linkage`. It maps purpose-specific hashes of user and alert UUIDs to random
+Treat the data as sensitive. Restrict the tables to the owner and the service roles above.
+The migration grants no public access. The GUI exposes no row reader.
+Do not grant report readers access to `workspace_metrics.linkage`. It maps purpose-specific hashes of user and alert UUIDs to random
 aliases. Someone with the original IDs and database access can reconstruct the links. Aliases
 last until the last related event expires. The server hashes browser IDs with the user UUID to
 group a review and ignore repeated event IDs within that user's retained events. Each stored

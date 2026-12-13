@@ -127,11 +127,9 @@ impl Gui {
             .record_workspace_events(actor, page, review, events);
         match tokio::time::timeout(Duration::from_millis(300), write).await {
             Ok(Ok(())) => return StatusCode::NO_CONTENT,
-            Ok(Err(ServiceError::Forbidden(_))) => return StatusCode::FORBIDDEN,
-            Ok(Err(error)) => tracing::error!(
-                dropped, sqlstate = ?ace_service::workspace_metrics::storage_code(&error),
-                "workspace metrics storage failed"
-            ),
+            Ok(Err(ServiceError::PermissionDenied { .. })) => return StatusCode::FORBIDDEN,
+            // The service logged the failing operation without the rejected row.
+            Ok(Err(_)) => return StatusCode::SERVICE_UNAVAILABLE,
             Err(_) => tracing::error!(dropped, "workspace metrics storage timed out"),
         }
         StatusCode::SERVICE_UNAVAILABLE

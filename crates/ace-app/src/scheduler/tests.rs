@@ -3710,18 +3710,36 @@ async fn workspace_metrics_expire_in_batches_even_after_collection_stops() {
     sqlx::raw_sql(
         "INSERT INTO workspace_metrics.linkage (token, expires_at)
          SELECT sha256(int4send(i)), now() - interval '1 day' FROM generate_series(1, 5001) i;
+         INSERT INTO workspace_metrics.linkage (token, expires_at)
+         VALUES ('fresh', now() + interval '1 day');
          INSERT INTO workspace_metrics.events (
              dedupe, version, expires_at, analyst, review_id, workspace, workspace_version,
              is_default, screen, renderer, renderer_version, kind
          ) SELECT token, 1, expires_at, alias, gen_random_uuid(), 'classic', 1,
                   true, 'queue', 'classic', 1, 'exposure'
-           FROM workspace_metrics.linkage;
-         INSERT INTO workspace_metrics.linkage (token, expires_at)
-         VALUES ('fresh', now() + interval '1 day');",
+           FROM workspace_metrics.linkage;",
     )
     .execute(db.pool())
     .await
     .unwrap();
+    let counts = || async {
+        sqlx::query_as::<_, (i64, i64, i64, i64)>(
+            "SELECT (SELECT count(*) FROM workspace_metrics.events),
+               (SELECT count(*) FROM workspace_metrics.events WHERE dedupe = 'fresh'),
+               count(*), count(*) FILTER (WHERE token = 'fresh') FROM workspace_metrics.linkage",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
+    };
+    assert!(matches!(
+        fixture
+            .service
+            .prune_workspace_metrics(&builtin("bucket_gc").actor)
+            .await,
+        Err(ace_service::ServiceError::PermissionDenied { .. })
+    ));
+    assert_eq!(counts().await, (5002, 1, 5002, 1));
     let name = "workspace_metrics_prune";
     assert!(Task::builtin().iter().any(|t| t.name == name));
     let task = builtin(name);
@@ -3729,12 +3747,12 @@ async fn workspace_metrics_expire_in_batches_even_after_collection_stops() {
     let run = run_once(&fixture, vec![task], name).await;
     assert_eq!(run.outcome.as_deref(), Some("succeeded"), "{run:?}");
     assert_eq!(run.summary.unwrap(), json!({"events":5000, "links":5000}));
-    let counts: (i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM workspace_metrics.events),
-            count(*), count(*) FILTER (WHERE token = 'fresh') FROM workspace_metrics.linkage",
-    )
-    .fetch_one(db.pool())
-    .await
-    .unwrap();
-    assert_eq!(counts, (1, 2, 1));
+    assert_eq!(counts().await, (2, 1, 2, 1));
+    let last = fixture
+        .service
+        .prune_workspace_metrics(&builtin(name).actor)
+        .await
+        .unwrap();
+    assert_eq!(last, (1, 1));
+    assert_eq!(counts().await, (1, 1, 1, 1));
 }

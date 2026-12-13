@@ -1659,6 +1659,7 @@ pub(crate) async fn bulk_disposition(
         if gui.service.workspace_metrics_enabled() {
             metrics.push(ace_service::workspace_metrics::Event::decision(
                 target,
+                gui.service.dispositions(),
                 &disposition,
                 comment,
                 bulk_count,
