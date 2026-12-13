@@ -6,6 +6,7 @@
 //! (or `tests/<name>/mod.rs` directory) runs only once declared below, which
 //! `every_test_file_is_declared` checks.
 
+mod activity;
 mod add_observable_tests;
 mod ai_tests;
 mod alert_automation_tests;
