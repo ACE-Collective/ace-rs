@@ -484,6 +484,7 @@ async fn serve_with(
         .with_alert_automation(automation)
         .with_commonality_ranking(ranking)
         .with_actions(actions)
+        .with_activity_definitions(app.activity_definitions.clone())
         .with_dispositions(dispositions)
         .with_log_search(log_search)
         // the GUI's deletion of an SVS sample purges its bytes (PLAN.md 7.10)

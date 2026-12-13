@@ -15,11 +15,15 @@ const LIMITS: &str = "SET LOCAL lock_timeout = '250ms'; SET LOCAL statement_time
 
 fn fingerprint(
     definitions: &Definitions,
+    root_id: uuid::Uuid,
     details: Option<&str>,
     version: i32,
 ) -> Result<super::Fingerprint, String> {
     let text = details.ok_or("activity details exceed the size limit")?;
-    let details: Value = serde_json::from_str(text).map_err(|_| "unreadable activity details")?;
+    let details: Value = serde_json::from_str(text).map_err(|error| {
+        tracing::error!(%root_id, %error, "unreadable activity details");
+        "unreadable activity details"
+    })?;
     let fingerprint = definitions
         .fingerprint(&details, version as u32)
         .map_err(|reason| reason.to_string())?;
@@ -42,6 +46,12 @@ fn fingerprint(
 }
 
 impl Service {
+    /// Use the binary's rules for both backfill and refresh.
+    pub fn with_activity_definitions(mut self, definitions: std::sync::Arc<Definitions>) -> Self {
+        self.activity_definitions = definitions;
+        self
+    }
+
     /// Index one batch under the search indexer's grant. The count includes
     /// alerts with insufficient evidence. Zero means no more work was visible.
     pub async fn index_activity(&self, actor: &Actor) -> Result<usize, ServiceError> {
@@ -90,11 +100,15 @@ impl Service {
             return Ok(advanced as usize);
         }
 
-        let definitions = Definitions::default();
         let mut batch = Vec::with_capacity(entries.len());
         for entry in entries {
             let mut row = json!({"id":entry.root_id, "generation":entry.generation});
-            match fingerprint(&definitions, entry.details.as_deref(), entry.version) {
+            match fingerprint(
+                &self.activity_definitions,
+                entry.root_id,
+                entry.details.as_deref(),
+                entry.version,
+            ) {
                 Ok(fingerprint) => {
                     row["rule"] = json!(fingerprint.key.rule);
                     row["anchors"] = json!(fingerprint.key.anchors);

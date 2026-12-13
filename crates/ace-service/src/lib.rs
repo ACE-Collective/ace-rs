@@ -678,6 +678,7 @@ impl Recorded for PermissionRecord<'_> {}
 /// The service layer over one database. The adapters hold one of these.
 #[derive(Debug, Clone)]
 pub struct Service {
+    activity_definitions: std::sync::Arc<activity::Definitions>,
     gate: Gate,
     orchestrator: Orchestrator,
     passwords: auth::Passwords,
@@ -739,6 +740,7 @@ impl Service {
     pub fn new(db: Db, orchestrator: Orchestrator) -> Self {
         Service {
             gate: Gate::new(db),
+            activity_definitions: std::sync::Arc::default(),
             orchestrator,
             passwords: auth::Passwords::new(),
             feed: std::sync::Arc::default(),

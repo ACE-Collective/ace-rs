@@ -34,6 +34,7 @@ use chrono_tz::Tz;
 use serde_json::Value;
 
 /// Rules are local to the caller. A newer version can coexist with its predecessor.
+#[derive(Debug)]
 pub struct Definitions(Vec<Definition>);
 
 impl Default for Definitions {
@@ -92,7 +93,7 @@ pub enum Reason {
     UnknownDefinition,
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Attribute {
     Text(String),
     InWindow(bool),
@@ -159,7 +160,7 @@ impl Fingerprint {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub enum Field {
     Exact(&'static str),
     AsciiLowercase(&'static str),
@@ -171,7 +172,7 @@ pub enum Field {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct Definition {
     pub rule: &'static str,
     pub version: u32,
