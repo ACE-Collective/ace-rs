@@ -222,7 +222,7 @@ fn the_view_function_draws_a_fixture_tree() {
     );
     let page = open.render().expect("renders");
     assert!(page.contains(&format!(
-        r#"<section class="alert" data-init="@get('/alerts/{}/live?v={version}&amp;w=&amp;o=')">"#,
+        r#"<section class="alert" data-init="@get('/alerts/{}/live?v={version}&amp;w=&amp;workspace=classic&amp;o=')">"#,
         tree.alert.summary.id
     )));
     // the ownership notice's place, empty and hidden until the stream fills it
@@ -1320,7 +1320,7 @@ async fn an_open_alert_page_is_told_when_its_owner_changes() {
     let drawn = page(session.clone()).await;
     let version = stack.page_version(root, &session).await;
     let work = stack.page_work(root, &session).await;
-    let live = format!("/alerts/{root}/live?v={version}&w={work}&o=");
+    let live = format!("/alerts/{root}/live?v={version}&w={work}&workspace=classic&o=");
     assert!(
         drawn.contains(&format!("@get('{}')", live.replace('&', "&amp;")))
             && drawn.contains(r#"<p id="owner-notice" hidden></p>"#),
@@ -1373,7 +1373,7 @@ async fn an_open_alert_page_is_told_when_its_owner_changes() {
 
     // a reload draws her as the owner, and a stream from that page is quiet
     let reloaded = page(session.clone()).await;
-    let hers = format!("/alerts/{root}/live?v={version}&w={work}&o={}", jane_id.0);
+    let hers = format!("{live}{}", jane_id.0);
     assert!(
         reloaded.contains(&format!("@get('{}')", hers.replace('&', "&amp;"))),
         "{reloaded}"

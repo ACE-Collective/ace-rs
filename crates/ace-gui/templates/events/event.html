@@ -55,6 +55,7 @@
   {%- endif %}
   {%- if view.ticks() %}
   <form id="event-alerts" method="post" action="{% if let Some(remove) = view.remove_alerts %}{{ remove }}{% else %}/alerts/disposition/review{% endif %}" class="bulk">
+    <input type="hidden" name="workspace" value="{{ layout.workspace.id }}">
     <input type="hidden" name="next" value="{{ view.here }}">
     {%- if let Some(remove) = view.remove_alerts %}
     <button type="submit" formaction="{{ remove }}">Remove Alert(s)</button>

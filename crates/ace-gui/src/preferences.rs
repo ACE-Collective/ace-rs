@@ -645,6 +645,39 @@ pub(crate) async fn revoke_key(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkspaceForm {
+    id: String,
+}
+
+/// Save in place so a draft or a selection stays on the page.
+pub(crate) async fn set_workspace(
+    State(gui): State<Gui>,
+    viewer: SignedInActor,
+    parts: Parts,
+    form: Result<Form<WorkspaceForm>, FormRejection>,
+) -> Response {
+    let Some(entry) = form
+        .ok()
+        .and_then(|Form(form)| gui.workspaces.find(&form.id))
+    else {
+        return Failure::new(
+            StatusCode::BAD_REQUEST,
+            "That workspace is unavailable.",
+            &parts,
+        )
+        .into_response();
+    };
+    let value = PreferenceValue::Workspace(ace_service::WorkspacePreference {
+        id: Some(entry.id.to_owned()),
+    });
+    match gui.service.set_preference(&viewer.actor, &value).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => Failure::from_service(error, &parts).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
 pub(crate) struct ThemeForm {
     mode: String,
     next: Option<String>,

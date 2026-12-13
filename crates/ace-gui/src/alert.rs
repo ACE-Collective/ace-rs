@@ -2056,7 +2056,7 @@ pub(crate) async fn page(
             }
         }
     };
-    let (renderer, investigation) = gui.workspace.investigation();
+    let (renderer, investigation) = viewer.layout.workspace.investigation();
     let mut layout = viewer.layout;
     layout.renderer = Some(renderer);
     match AlertPage::with(layout, &tree, &comments, &gui.actions, &sections, options) {
@@ -2769,7 +2769,10 @@ pub(crate) async fn live(
     heartbeat.reset();
     let keepalive = gui.live.keepalive;
     let shutdown = gui.shutdown.clone();
-    let (_, investigation) = gui.workspace.investigation();
+    let (_, investigation) = gui
+        .workspace_for(&viewer.actor, &query)
+        .await
+        .investigation();
     let state = Streaming {
         investigation,
         credentials: Credentials::from(&parts.headers, gui.transport),

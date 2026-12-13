@@ -96,6 +96,10 @@ pub struct Layout {
     /// areas (PLAN.md 7.9).
     pub remediations: bool,
     pub file_collections: bool,
+    /// A partial workspace stays selected when Classic supplies this screen.
+    pub workspace: &'static crate::workspace::Workspace,
+    pub choices: std::sync::Arc<[&'static crate::workspace::Workspace]>,
+    pub posted: bool,
     /// The renderer that supplied this page. Shared screens have no workspace styles.
     pub renderer: Option<&'static crate::workspace::Workspace>,
     pub stylesheet: String,
@@ -120,11 +124,18 @@ impl Layout {
             events: false,
             remediations: false,
             file_collections: false,
+            workspace: &crate::workspace::CLASSIC,
+            choices: Default::default(),
+            posted: false,
             renderer: None,
             stylesheet: STYLESHEET.url(),
             datastar: DATASTAR.url(),
             scripts: Vec::new(),
         }
+    }
+
+    pub fn workspace_script(&self) -> String {
+        crate::assets::WORKSPACE_SCRIPT.url()
     }
 
     /// A page for a visitor who isn't signed in, in the default theme.

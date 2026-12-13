@@ -136,6 +136,7 @@
 
   <div class="actions-bar">
     <form id="bulk" method="post" action="/alerts/disposition/review" class="bulk-form">
+    <input type="hidden" name="workspace" value="{{ layout.workspace.id }}">
       <input type="hidden" name="next" value="{{ view.here }}">
       {#- First submit button in tree order is disabled so pressing Enter in a bulk input never
           implicitly submits Set Disposition, even without JavaScript (issue #61). -#}

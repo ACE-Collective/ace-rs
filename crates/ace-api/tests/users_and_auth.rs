@@ -1257,6 +1257,7 @@ pub(crate) async fn preferences(client: &mut Client<'_>) {
                 "updated_at": null,
                 "is_default": true,
             },
+            {"key": "workspace", "value": {"id": null}, "updated_at": null, "is_default": true},
         ]})
     );
     let one = client

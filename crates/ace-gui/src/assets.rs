@@ -85,6 +85,15 @@ pub(crate) static SELECT_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
     )
 });
 
+pub(crate) static WORKSPACE_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
+    Asset::new(
+        "workspace",
+        "js",
+        include_bytes!("../static/workspace.js"),
+        "text/javascript; charset=utf-8",
+    )
+});
+
 pub(crate) static DISPOSITION_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
     Asset::new(
         "disposition",
@@ -107,6 +116,7 @@ pub fn asset_named(name: &str) -> Option<&'static Asset> {
         &*GRAPH_SCRIPT,
         &*SELECT_SCRIPT,
         &*DISPOSITION_SCRIPT,
+        &*WORKSPACE_SCRIPT,
     ]
     .into_iter()
     .find(|asset| asset.name == name)
@@ -115,10 +125,11 @@ pub fn asset_named(name: &str) -> Option<&'static Asset> {
 /// `GET /static/{name}`.
 pub(crate) async fn serve(State(gui): State<crate::Gui>, Path(name): Path<String>) -> Response {
     let Some(asset) = asset_named(&name).or_else(|| {
-        gui.workspace
-            .stylesheet
-            .map(|css| &**css)
-            .filter(|css| css.name == name)
+        gui.workspaces
+            .enabled
+            .iter()
+            .filter_map(|entry| entry.stylesheet.map(|css| &**css))
+            .find(|css| css.name == name)
     }) else {
         return StatusCode::NOT_FOUND.into_response();
     };

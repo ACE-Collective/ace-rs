@@ -340,7 +340,7 @@ pub use permission::{
 pub use preferences::{
     AlertSectionsPreference, CommonalitiesPreference, MANAGE_COLUMNS, MAX_ALERT_SECTIONS,
     MAX_IGNORE_SPEC_CHARS, ManageColumn, ManageColumnsPreference, Preference, PreferenceKey,
-    PreferenceValue, Theme, ThemePreference, is_section_id,
+    PreferenceValue, Theme, ThemePreference, WorkspacePreference, is_section_id,
 };
 pub use remediation::{
     ACE_SOURCE, ActionAttempt, ActionQuery, ActionSummary, COVERAGE_TYPE, Coverage, CoverageCheck,

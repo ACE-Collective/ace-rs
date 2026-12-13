@@ -4017,7 +4017,7 @@ async fn the_list_shows_which_alerts_potentially_relate() {
             // the editor's form keeps the panel
             r#"<input type="hidden" name="common" value="1">"#,
             // the refresh asks for it too
-            r#"data-refresh="/alerts/list?common=1""#,
+            r#"data-refresh="/alerts/list?common=1&#38;workspace=classic""#,
             "Hide commonalities",
         ],
     );
