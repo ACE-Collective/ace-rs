@@ -234,7 +234,10 @@ pub use alert_graph::{
     AlertGraph, GraphEdge, GraphEdgeKind, GraphNode, GraphNodeKind, MAX_GRAPH_EDGES,
     MAX_GRAPH_NODES, MAX_LABEL_CHARS, graph_of,
 };
-pub use alert_view::{Addition, AlertTree, AlertWatch, MAX_TREE_OBSERVABLES, RESULTS_CHANNEL};
+pub use alert_view::{
+    Addition, AlertBranch, AlertTree, AlertWatch, MAX_TREE_OBSERVABLES, RESULTS_CHANNEL,
+    ResultAddition,
+};
 pub use alert_work::{AlertWork, MAX_SLOWEST, MAX_WORK_ROWS, ModuleTime, WorkTask};
 pub use alerts::{
     Alert, AlertDetection, AlertFile, AlertObservable, AlertObservableSummary, AlertPage,

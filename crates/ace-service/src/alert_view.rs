@@ -32,7 +32,10 @@ use ace_core::notify::{Notice, Subscription};
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::alerts::{Alert, AlertObservable, alert_in, observables_in};
+use crate::alerts::{
+    Alert, AlertObservable, alert_in, observable_display_label, observable_display_value,
+    observables_in,
+};
 use crate::permission::ALERT_READ;
 use crate::{Service, ServiceError};
 
@@ -49,6 +52,68 @@ pub const RESULTS_CHANNEL: &str = "ace_rs_results";
 pub struct Addition {
     pub result: i64,
     pub observable: i64,
+}
+
+/// The selected observable and, on a result page, the visible observables that result added.
+pub struct AlertBranch {
+    pub tree: AlertTree,
+    pub added: Vec<ResultAddition>,
+    pub more: bool,
+}
+
+/// Link text for an addition. Opening the link loads its own analysis.
+pub struct ResultAddition {
+    pub id: i64,
+    pub label: String,
+    pub value: String,
+    pub tags: Vec<String>,
+}
+
+async fn result_additions(
+    tx: &mut ace_core::db::Tx<'_>,
+    id: Uuid,
+    result: i64,
+) -> Result<(Vec<ResultAddition>, bool), ServiceError> {
+    // Several file paths can name one observable. Count it once, at its first visible addition.
+    let mut rows = sqlx::query!(
+        r#"WITH added AS (
+               SELECT a.observable_id, min(a.id) AS first_id
+               FROM analysis.result_additions a
+               JOIN analysis.observables o ON o.root_id = a.root_id AND o.id = a.observable_id
+               WHERE a.root_id = $1 AND a.result_id = $2 AND NOT a.ignored AND NOT o.ignored
+               GROUP BY a.observable_id ORDER BY first_id LIMIT $3
+           )
+           SELECT o.id, o.type, o.value, o.display_type, o.display_value, o.tags,
+                  CASE WHEN o.type = 'file' THEN
+                    (SELECT path FROM analysis.files f
+                     WHERE f.root_id = $1 AND f.observable_id = o.id
+                     ORDER BY analyzed DESC, depth, path COLLATE "C" LIMIT 1)
+                  END AS path
+           FROM added JOIN analysis.observables o ON o.root_id = $1 AND o.id = added.observable_id
+           ORDER BY added.first_id"#,
+        id,
+        result,
+        i64::from(crate::MAX_OBSERVABLES_PAGE) + 1,
+    )
+    .fetch_all(tx.conn())
+    .await?;
+    let limit = crate::MAX_OBSERVABLES_PAGE as usize;
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    let added = rows
+        .into_iter()
+        .map(|o| ResultAddition {
+            id: o.id,
+            label: observable_display_label(&o.r#type, o.display_type.as_deref()),
+            value: observable_display_value(
+                &o.value,
+                o.path.as_deref(),
+                o.display_value.as_deref(),
+            ),
+            tags: o.tags,
+        })
+        .collect();
+    Ok((added, more))
 }
 
 /// An alert's tree, as one snapshot.
@@ -275,7 +340,8 @@ impl Service {
         actor: &crate::Actor,
         id: Uuid,
         observable: i64,
-    ) -> Result<AlertTree, ServiceError> {
+        result: Option<i64>,
+    ) -> Result<AlertBranch, ServiceError> {
         self.gate
             .read(actor, "alert_branch", &ALERT_READ, &|tx| {
                 Box::pin(async move {
@@ -288,7 +354,18 @@ impl Service {
                             "no observable {observable} in alert {id}"
                         )));
                     }
-                    Ok(AlertTree {
+                    let (added, more) = match result {
+                        Some(result) => {
+                            if !observables[0].results.iter().any(|r| r.id == result) {
+                                return Err(ServiceError::NotFound(format!(
+                                    "no result {result} on observable {observable} in alert {id}"
+                                )));
+                            }
+                            result_additions(tx, id, result).await?
+                        }
+                        None => (Vec::new(), false),
+                    };
+                    let tree = AlertTree {
                         alert,
                         observables,
                         top: vec![observable],
@@ -296,7 +373,8 @@ impl Service {
                         root_detections: Vec::new(),
                         truncated: false,
                         origin: serde_json::Value::Null,
-                    })
+                    };
+                    Ok(AlertBranch { tree, added, more })
                 })
             })
             .await

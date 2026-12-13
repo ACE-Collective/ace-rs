@@ -145,7 +145,7 @@ use crate::Gui;
 use crate::actions::{ActionLink, ObservableActions};
 use crate::analysis::summary::{DrawnSummary, Summaries, SummaryInput};
 use crate::analysis::{DrawnView, Views};
-use crate::list::{one, pairs};
+use crate::list::{all, one, pairs};
 use crate::places::{Place, Places};
 use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::templates::Layout;
@@ -2191,7 +2191,7 @@ async fn alert_action_links(
 /// An observable a result added, as the result's page lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddedObservable {
-    /// Where the tree draws it in full.
+    pub path: String,
     pub anchor: String,
     pub label: String,
     pub value: String,
@@ -2224,6 +2224,8 @@ pub struct ResultPage {
     pub cache_notice: Option<String>,
     pub view: DrawnView,
     pub added: Vec<AddedObservable>,
+    pub more_added: bool,
+    pub focused_observable: Option<i64>,
 }
 
 impl ResultPage {
@@ -2248,6 +2250,7 @@ impl ResultPage {
             .map(|added| {
                 let node = observable_node(added, false, Vec::new());
                 AddedObservable {
+                    path: format!("/alerts/{}?tree=full", tree.alert.summary.id),
                     anchor: node.anchor,
                     label: node.label,
                     value: node.value,
@@ -2284,6 +2287,8 @@ impl ResultPage {
                 &result.details,
             ),
             added,
+            more_added: false,
+            focused_observable: None,
         })
     }
 
@@ -2325,10 +2330,10 @@ pub(crate) async fn branch(
     };
     let branch = match gui
         .service
-        .alert_branch(&viewer.actor, id, observable)
+        .alert_branch(&viewer.actor, id, observable, None)
         .await
     {
-        Ok(branch) => branch,
+        Ok(branch) => branch.tree,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
     let mut tree = tree_view(&branch, &[], &ObservableActions::empty());
@@ -2364,31 +2369,54 @@ pub(crate) async fn result_page(
         return missing().into_response();
     };
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
-    let read = match one(&query, "observable") {
+    let page = match one(&query, "observable") {
         Some(raw) => {
             let Ok(observable) = raw.parse() else {
                 return missing().into_response();
             };
-            gui.service
-                .alert_branch(&viewer.actor, id, observable)
+            let branch = match gui
+                .service
+                .alert_branch(&viewer.actor, id, observable, Some(result))
                 .await
+            {
+                Ok(branch) => branch,
+                Err(error) => return Failure::from_service(error, &parts).into_response(),
+            };
+            ResultPage::new(viewer.layout, &branch.tree, result, &gui.views).map(|mut page| {
+                page.added = branch
+                    .added
+                    .into_iter()
+                    .map(|o| AddedObservable {
+                        path: format!("/alerts/{id}/observables/{}", o.id),
+                        anchor: format!("o{}", o.id),
+                        label: o.label,
+                        value: o.value,
+                        tags: o.tags,
+                    })
+                    .collect();
+                page.more_added = branch.more;
+                page.focused_observable = Some(observable);
+                page
+            })
         }
-        None => gui.service.alert_tree(&viewer.actor, id).await,
+        None => {
+            let tree = match gui.service.alert_tree(&viewer.actor, id).await {
+                Ok(tree) => tree,
+                Err(error) => return Failure::from_service(error, &parts).into_response(),
+            };
+            ResultPage::new(viewer.layout, &tree, result, &gui.views)
+        }
     };
-    let tree = match read {
-        Ok(tree) => tree,
-        Err(error) => return Failure::from_service(error, &parts).into_response(),
+    let Some(page) = page else {
+        return missing().into_response();
     };
     let can_invalidate_cache = crate::session::holds(&gui, &viewer.actor, &CACHE_WRITE).await;
     let cache_notice = cache_invalidated_notice(parts.uri.query());
-    match ResultPage::new(viewer.layout, &tree, result, &gui.views) {
-        Some(page) => render(
-            &page
-                .with_cache_invalidation(result, can_invalidate_cache)
-                .with_cache_notice(cache_notice),
-        ),
-        None => missing().into_response(),
-    }
+    render(
+        &page
+            .with_cache_invalidation(result, can_invalidate_cache)
+            .with_cache_notice(cache_notice),
+    )
 }
 
 /// `POST /alerts/{id}/results/{result}/invalidate-cache`: expires active cache entries for the
@@ -2417,6 +2445,12 @@ pub(crate) async fn invalidate_result_cache(
         Ok(target) => target,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
+    let form = pairs(&body);
+    let observable = match all(&form, "observable").as_slice() {
+        [] => None,
+        [value] if value.parse::<i64>() == Ok(target.observable_id) => Some(target.observable_id),
+        _ => return missing().into_response(),
+    };
     let scope = CacheInvalidation::ModuleObservable {
         module: target.module,
         observable_type: target.observable_type,
@@ -2426,9 +2460,12 @@ pub(crate) async fn invalidate_result_cache(
         Ok(out) => out.invalidated,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
-    let form = pairs(&body);
     let redirect = if one(&form, "return_to") == Some("result") {
-        format!("/alerts/{id}/results/{result_id}?cache_invalidated={invalidated}")
+        let mut url = format!("/alerts/{id}/results/{result_id}?cache_invalidated={invalidated}");
+        if let Some(observable) = observable {
+            url.push_str(&format!("&observable={observable}"));
+        }
+        url
     } else if one(&form, "tree") == Some("full") {
         format!("/alerts/{id}?tree=full&cache_invalidated={invalidated}#r{result_id}")
     } else {

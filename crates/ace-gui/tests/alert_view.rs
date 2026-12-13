@@ -2417,6 +2417,23 @@ async fn comment_and_directive_pages_read_one_observable_past_tree_limit() {
     .fetch_one(db.pool())
     .await
     .expect("result");
+    // The result and its children are all past the full tree's limit. Neither an ignored
+    // addition nor an ignored observable should consume one of the visible places.
+    sqlx::query(
+        "WITH children AS (
+            INSERT INTO analysis.observables (root_id, type, value, ignored)
+            SELECT $1, 'fqdn', 'child-' || i || '.example', i = 1
+            FROM generate_series(1, $3) i ORDER BY i RETURNING id, value
+         )
+         INSERT INTO analysis.result_additions(root_id, result_id, observable_id, ignored)
+         SELECT $1, $2, id, value = 'child-2.example' FROM children ORDER BY id",
+    )
+    .bind(id)
+    .bind(result)
+    .bind(503)
+    .execute(db.pool())
+    .await
+    .expect("children");
     let read = |session: &str, path: &str| stack.get(path).header("cookie", cookie(session)).send();
     let preview = read(&alice_session, &format!("/alerts/{id}/preview"))
         .await
@@ -2459,6 +2476,24 @@ async fn comment_and_directive_pages_read_one_observable_past_tree_limit() {
         );
         if label == "rdap_analyzer" {
             assert!(href.contains(&format!("/results/{result}")));
+            let links: Vec<_> = html
+                .split("<a ")
+                .filter(|link| link.contains("child-"))
+                .collect();
+            assert_eq!(links.len(), 500);
+            assert!(links[0].contains("child-3.example"));
+            assert!(links[499].contains("child-502.example"));
+            assert!(html.contains("Showing the first 500 observables"));
+            let child = attribute(&format!(" {}", links[0]), "href").expect("child link");
+            let branch = read(&alice_session, &child).await.expect("child page");
+            assert_eq!(branch.status(), StatusCode::OK);
+            assert!(
+                branch
+                    .text()
+                    .await
+                    .expect("HTML")
+                    .contains("child-3.example")
+            );
         }
     }
 

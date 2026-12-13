@@ -119,6 +119,7 @@ pub struct CacheModuleActiveStats {
 /// (`Service::alert_result_cache_target`), without loading the rest of the alert tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlertResultCacheTarget {
+    pub observable_id: i64,
     pub module: String,
     pub observable_type: String,
     pub observable_value: String,
@@ -496,7 +497,7 @@ impl Service {
             .read(actor, "alert_result_cache_target", &ALERT_READ, &|tx| {
                 Box::pin(async move {
                     let row = sqlx::query!(
-                        r#"SELECT r.module,
+                        r#"SELECT r.observable_id, r.module,
                                   o.type AS "observable_type!",
                                   o.value AS "observable_value!"
                            FROM analysis.results r
@@ -516,6 +517,7 @@ impl Service {
                         )));
                     };
                     Ok(AlertResultCacheTarget {
+                        observable_id: row.observable_id,
                         module: row.module,
                         observable_type: row.observable_type,
                         observable_value: row.observable_value,

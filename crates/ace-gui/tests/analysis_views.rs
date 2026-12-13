@@ -880,7 +880,7 @@ async fn a_result_s_page_draws_it_with_its_view() {
     let alice = user(&stack, "alice").await;
     grant_alert_read(&stack, &alice).await;
     let _bob = user(&stack, "bob").await;
-    let (root, _) = splunk_alert(&stack).await;
+    let (root, selected) = splunk_alert(&stack).await;
     let alice_session = session_of(&stack, "alice").await;
     let alert = stack
         .get(&format!("/alerts/{root}"))
@@ -928,6 +928,43 @@ async fn a_result_s_page_draws_it_with_its_view() {
         ],
     );
     assert!(!page.contains("has no view"));
+
+    let read = |url: &str| {
+        stack
+            .get(url)
+            .header("cookie", cookie(&alice_session))
+            .send()
+    };
+    let branch_path = format!("/alerts/{root}/observables/{}", selected.0);
+    let preview = read(&format!("/alerts/{root}/preview"))
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("preview");
+    assert!(preview.contains(&branch_path));
+    let branch = read(&branch_path)
+        .await
+        .expect("answered")
+        .text()
+        .await
+        .expect("branch");
+    let selected_url = format!("{path}?observable={}", selected.0);
+    assert!(branch.contains(&selected_url));
+    let focused = read(&selected_url).await.expect("answered");
+    assert_eq!(focused.status(), StatusCode::OK);
+    let focused = focused.text().await.expect("result");
+    assert!(focused.contains("Proxy correlation: (3 results)"));
+    let source = r#"<b class="type">Source IP (ip)</b> : 192.0.2.10</a>"#;
+    let link = focused
+        .split("<a ")
+        .find(|link| link.contains(source))
+        .expect("source link on the focused result");
+    let href = attribute(&format!(" {link}"), "href").expect("link to the added IP");
+    assert!(href.starts_with(&format!("/alerts/{root}/observables/")));
+    let added = read(&href).await.expect("answered");
+    assert_eq!(added.status(), StatusCode::OK);
+    assert!(added.text().await.expect("branch").contains("192.0.2.10"));
 
     // No alert:read; no such result, in this alert or at all; and no session.
     let bob_session = session_of(&stack, "bob").await;
