@@ -127,7 +127,7 @@ use std::time::Duration;
 
 use ace_service::{
     Actor, AlertObservable, AlertTree, AlertWatch, CACHE_WRITE, CacheInvalidation, ModuleResult,
-    ObservableComment, RequestParts, ServiceError, Transport,
+    ObservableComment, RequestParts, ServiceError, Transport, observable_display_value,
 };
 use askama::Template;
 use axum::body::Bytes;
@@ -145,7 +145,7 @@ use crate::Gui;
 use crate::actions::{ActionLink, ObservableActions};
 use crate::analysis::summary::{DrawnSummary, Summaries, SummaryInput};
 use crate::analysis::{DrawnView, Views};
-use crate::list::{one, pairs};
+use crate::list::{all, one, pairs};
 use crate::places::{Place, Places};
 use crate::session::{Failure, SignedIn, SignedInActor, render, see_other};
 use crate::templates::Layout;
@@ -173,7 +173,7 @@ pub const TREE_SECTION: &str = "analysis_tree";
 /// The most detections the page's top lists before the rest fold into the verdicts panel.
 pub const MAX_FIRED: usize = 6;
 /// The most key observables the default summary lists.
-pub const MAX_KEY_OBSERVABLES: usize = 8;
+pub const MAX_KEY_OBSERVABLES: usize = ace_service::alert_preview::PREVIEW_ROWS;
 
 /// How much of the tree a page draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -818,17 +818,14 @@ fn observable_node(
     }
 }
 
-/// The observable's value as ace3's `display_value` reads: a file's path in place of its sha256, and a
-/// value an observable modifier rule set before either, with it in parentheses.
+/// The tree holds every alias, with the analyzed path first.
 fn display_value(observable: &AlertObservable) -> String {
-    let value = match observable.files.first() {
-        Some(file) if observable.kind == "file" => file.path.clone(),
-        _ => observable.value.clone(),
-    };
-    match &observable.display_value {
-        Some(shown) => format!("{shown} ({value})"),
-        None => value,
-    }
+    let path = observable
+        .files
+        .first()
+        .filter(|_| observable.kind == "file")
+        .map(|file| file.path.as_str());
+    observable_display_value(&observable.value, path, observable.display_value.as_deref())
 }
 
 /// An observable modifier rule that matched in the alert, as ace3's Observable Modifier Rules card
@@ -1910,6 +1907,29 @@ fn alert_id(raw: &str, parts: &Parts) -> Result<Uuid, Failure> {
         .map_err(|_| Failure::new(StatusCode::NOT_FOUND, "There's no such alert.", parts))
 }
 
+pub(crate) async fn preview(
+    State(gui): State<Gui>,
+    viewer: SignedInActor,
+    parts: Parts,
+    Path(raw): Path<String>,
+) -> Response {
+    let id = match alert_id(&raw, &parts) {
+        Ok(id) => id,
+        Err(failure) => return failure.into_response(),
+    };
+    let Some(_place) = gui.previews.admit(&viewer.actor) else {
+        tracing::warn!(actor = %viewer.actor, alert = %id, "too many concurrent alert previews");
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let alert = match gui.service.alert_preview(&viewer.actor, id).await {
+        Ok(alert) => alert,
+        Err(error) => return Failure::from_service(error, &parts).into_response(),
+    };
+    let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
+    let (_, draw) = gui.workspace_for(&viewer.actor, &query).await.preview();
+    crate::session::rendered(draw(&crate::workspace::Preview { alert: &alert }))
+}
+
 /// `GET /alerts/{id}`.
 pub(crate) async fn page(
     State(gui): State<Gui>,
@@ -2172,7 +2192,7 @@ async fn alert_action_links(
 /// An observable a result added, as the result's page lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddedObservable {
-    /// Where the tree draws it in full.
+    pub path: String,
     pub anchor: String,
     pub label: String,
     pub value: String,
@@ -2205,6 +2225,8 @@ pub struct ResultPage {
     pub cache_notice: Option<String>,
     pub view: DrawnView,
     pub added: Vec<AddedObservable>,
+    pub more_added: bool,
+    pub focused_observable: Option<i64>,
 }
 
 impl ResultPage {
@@ -2229,6 +2251,7 @@ impl ResultPage {
             .map(|added| {
                 let node = observable_node(added, false, Vec::new());
                 AddedObservable {
+                    path: format!("/alerts/{}?tree=full", tree.alert.summary.id),
                     anchor: node.anchor,
                     label: node.label,
                     value: node.value,
@@ -2265,6 +2288,8 @@ impl ResultPage {
                 &result.details,
             ),
             added,
+            more_added: false,
+            focused_observable: None,
         })
     }
 
@@ -2284,6 +2309,50 @@ impl ResultPage {
     }
 }
 
+#[derive(Template)]
+#[template(path = "alert_branch.html")]
+struct BranchPage {
+    layout: Layout,
+    id: Uuid,
+    title: String,
+    tree: TreeView,
+}
+
+/// The selected observable and its modules, including those beyond the full tree's limit.
+pub(crate) async fn branch(
+    State(gui): State<Gui>,
+    viewer: SignedIn,
+    parts: Parts,
+    Path((raw, observable)): Path<(String, i64)>,
+) -> Response {
+    let id = match alert_id(&raw, &parts) {
+        Ok(id) => id,
+        Err(failure) => return failure.into_response(),
+    };
+    let branch = match gui
+        .service
+        .alert_branch(&viewer.actor, id, observable, None)
+        .await
+    {
+        Ok(branch) => branch.tree,
+        Err(error) => return Failure::from_service(error, &parts).into_response(),
+    };
+    let mut tree = tree_view(&branch, &[], &ObservableActions::empty());
+    // There are no other branches to hide. Keep result links scoped to this observable too.
+    tree.prunable = false;
+    for line in &mut tree.lines {
+        if let TreeLine::Result(node) = line {
+            node.href.push_str(&format!("?observable={observable}"));
+        }
+    }
+    render(&BranchPage {
+        layout: viewer.layout,
+        id,
+        title: branch.alert.summary.title,
+        tree,
+    })
+}
+
 /// `GET /alerts/{id}/results/{result}`. It reads the alert's tree under `alert:read`, as the alert's page
 /// does, so a result is found only in an alert the viewer may read.
 pub(crate) async fn result_page(
@@ -2300,20 +2369,55 @@ pub(crate) async fn result_page(
     let Ok(result) = result.parse::<i64>() else {
         return missing().into_response();
     };
-    let tree = match gui.service.alert_tree(&viewer.actor, id).await {
-        Ok(tree) => tree,
-        Err(error) => return Failure::from_service(error, &parts).into_response(),
+    let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
+    let page = match one(&query, "observable") {
+        Some(raw) => {
+            let Ok(observable) = raw.parse() else {
+                return missing().into_response();
+            };
+            let branch = match gui
+                .service
+                .alert_branch(&viewer.actor, id, observable, Some(result))
+                .await
+            {
+                Ok(branch) => branch,
+                Err(error) => return Failure::from_service(error, &parts).into_response(),
+            };
+            ResultPage::new(viewer.layout, &branch.tree, result, &gui.views).map(|mut page| {
+                page.added = branch
+                    .added
+                    .into_iter()
+                    .map(|o| AddedObservable {
+                        path: format!("/alerts/{id}/observables/{}", o.id),
+                        anchor: format!("o{}", o.id),
+                        label: o.label,
+                        value: o.value,
+                        tags: o.tags,
+                    })
+                    .collect();
+                page.more_added = branch.more;
+                page.focused_observable = Some(observable);
+                page
+            })
+        }
+        None => {
+            let tree = match gui.service.alert_tree(&viewer.actor, id).await {
+                Ok(tree) => tree,
+                Err(error) => return Failure::from_service(error, &parts).into_response(),
+            };
+            ResultPage::new(viewer.layout, &tree, result, &gui.views)
+        }
+    };
+    let Some(page) = page else {
+        return missing().into_response();
     };
     let can_invalidate_cache = crate::session::holds(&gui, &viewer.actor, &CACHE_WRITE).await;
     let cache_notice = cache_invalidated_notice(parts.uri.query());
-    match ResultPage::new(viewer.layout, &tree, result, &gui.views) {
-        Some(page) => render(
-            &page
-                .with_cache_invalidation(result, can_invalidate_cache)
-                .with_cache_notice(cache_notice),
-        ),
-        None => missing().into_response(),
-    }
+    render(
+        &page
+            .with_cache_invalidation(result, can_invalidate_cache)
+            .with_cache_notice(cache_notice),
+    )
 }
 
 /// `POST /alerts/{id}/results/{result}/invalidate-cache`: expires active cache entries for the
@@ -2342,6 +2446,12 @@ pub(crate) async fn invalidate_result_cache(
         Ok(target) => target,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
+    let form = pairs(&body);
+    let observable = match all(&form, "observable").as_slice() {
+        [] => None,
+        [value] if value.parse::<i64>() == Ok(target.observable_id) => Some(target.observable_id),
+        _ => return missing().into_response(),
+    };
     let scope = CacheInvalidation::ModuleObservable {
         module: target.module,
         observable_type: target.observable_type,
@@ -2351,9 +2461,12 @@ pub(crate) async fn invalidate_result_cache(
         Ok(out) => out.invalidated,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
-    let form = pairs(&body);
     let redirect = if one(&form, "return_to") == Some("result") {
-        format!("/alerts/{id}/results/{result_id}?cache_invalidated={invalidated}")
+        let mut url = format!("/alerts/{id}/results/{result_id}?cache_invalidated={invalidated}");
+        if let Some(observable) = observable {
+            url.push_str(&format!("&observable={observable}"));
+        }
+        url
     } else if one(&form, "tree") == Some("full") {
         format!("/alerts/{id}?tree=full&cache_invalidated={invalidated}#r{result_id}")
     } else {

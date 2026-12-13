@@ -546,6 +546,10 @@ async fn the_ai_apis_reads_carry_no_comments() {
             .comments,
         None
     );
+    let preview = ai.alert_preview(&actor, root).await.expect("preview");
+    assert_eq!(preview.latest_comment, None);
+    assert!(preview.work.is_none());
+    assert_eq!(preview.remediation, None);
     let page = ai
         .alerts(&actor, &AlertQuery::default(), None, None)
         .await

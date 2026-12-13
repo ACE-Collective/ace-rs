@@ -2392,6 +2392,126 @@ async fn comment_and_directive_pages_read_one_observable_past_tree_limit() {
     .await
     .expect("inserts tail observable");
 
+    let id = alert_root.id;
+    let detection: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.detections(root_id,observable_id,description)
+         VALUES ($1,$2,'Tail finding') RETURNING id",
+    )
+    .bind(id)
+    .bind(tail_id)
+    .fetch_one(db.pool())
+    .await
+    .expect("detection");
+    land(
+        &stack,
+        id,
+        ace_core::tree::ObservableId(tail_id),
+        "rdap_analyzer",
+        &stub_result("rdap_analysis", "Tail analysis"),
+    )
+    .await;
+    let result: i64 = sqlx::query_scalar(
+        "UPDATE analysis.results SET error='missing reply' WHERE root_id=$1 RETURNING id",
+    )
+    .bind(id)
+    .fetch_one(db.pool())
+    .await
+    .expect("result");
+    // The result and its children are all past the full tree's limit. Neither an ignored
+    // addition nor an ignored observable should consume one of the visible places.
+    sqlx::query(
+        "WITH children AS (
+            INSERT INTO analysis.observables (root_id, type, value, ignored)
+            SELECT $1, 'fqdn', 'child-' || i || '.example', i = 1
+            FROM generate_series(1, $3) i ORDER BY i RETURNING id, value
+         )
+         INSERT INTO analysis.result_additions(root_id, result_id, observable_id, ignored)
+         SELECT $1, $2, id, value = 'child-2.example' FROM children ORDER BY id",
+    )
+    .bind(id)
+    .bind(result)
+    .bind(503)
+    .execute(db.pool())
+    .await
+    .expect("children");
+    // The GUI also checks result ownership, so a 404 alone would miss a service regression.
+    let child: i64 = sqlx::query_scalar(
+        "SELECT id FROM analysis.observables WHERE root_id = $1 AND value = 'child-3.example'",
+    )
+    .bind(id)
+    .fetch_one(db.pool())
+    .await
+    .expect("child");
+    assert!(matches!(
+        stack
+            .service
+            .alert_branch(&alice, id, child, Some(result))
+            .await,
+        Err(ace_service::ServiceError::NotFound(_))
+    ));
+    let read = |session: &str, path: &str| stack.get(path).header("cookie", cookie(session)).send();
+    let preview = read(&alice_session, &format!("/alerts/{id}/preview"))
+        .await
+        .expect("preview")
+        .text()
+        .await
+        .expect("HTML");
+    let other = list_alert(&stack, "Other", "2026-01-12T10:35:00Z", None).await;
+    for (label, target) in [
+        ("Tail finding", format!(r#"id="d{detection}""#)),
+        ("198.51.100.7", format!(r#"id="o{tail_id}""#)),
+        ("rdap_analyzer", "missing reply".to_owned()),
+    ] {
+        let link = preview
+            .split("<a ")
+            .find(|link| link.contains(&format!(">{label}</a>")))
+            .expect("preview link");
+        let href = attribute(&format!(" {link}"), "href").expect("destination");
+        let page = read(&alice_session, &href).await.expect("linked page");
+        assert_eq!(page.status(), StatusCode::OK, "{href}");
+        let html = page.text().await.expect("HTML");
+        assert!(html.contains(&target), "missing {target} at {href}");
+        if label == "Tail finding" {
+            continue;
+        }
+        let mismatch = href.replace(&id.to_string(), &other.to_string());
+        assert_eq!(
+            read(&alice_session, &mismatch)
+                .await
+                .expect("different alert")
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            read(&bob_session, &href)
+                .await
+                .expect("without alert:read")
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        if label == "rdap_analyzer" {
+            assert!(href.contains(&format!("/results/{result}")));
+            let links: Vec<_> = html
+                .split("<a ")
+                .filter(|link| link.contains("child-"))
+                .collect();
+            assert_eq!(links.len(), 500);
+            assert!(links[0].contains("child-3.example"));
+            assert!(links[499].contains("child-502.example"));
+            assert!(html.contains("Showing the first 500 observables"));
+            let child = attribute(&format!(" {}", links[0]), "href").expect("child link");
+            let branch = read(&alice_session, &child).await.expect("child page");
+            assert_eq!(branch.status(), StatusCode::OK);
+            assert!(
+                branch
+                    .text()
+                    .await
+                    .expect("HTML")
+                    .contains("child-3.example")
+            );
+        }
+    }
+
     let comment_path = format!("/alerts/{}/observables/{tail_id}/comment", alert_root.id);
     let directive_path = format!("/alerts/{}/observables/{tail_id}/directives", alert_root.id);
 

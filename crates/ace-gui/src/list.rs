@@ -48,7 +48,7 @@
 //! A range of rows is ticked as in ace3 since `5fb36276` (`manage_alerts.js`): shift+click on a row's box
 //! sets every row from the last one clicked to this one to this one's new state, ticked or not, and
 //! pressing on a box and dragging over other rows sets the rows between to the first box's new state,
-//! putting back the rows the pointer leaves again. The page loads `static/select.js` and
+//! putting back the rows the pointer leaves again. The page loads `static/select.js`, `static/preview.js` and
 //! `static/disposition.js` from this origin with the response's nonce. The selection handlers share
 //! the anchor and the drag state. They send `#alert-page` one `ace-select` event
 //! with the ids to tick and to untick, and the page's `data-on:ace-select` folds them into `$_sel`, so
@@ -720,7 +720,7 @@ pub(crate) fn time_in(time: DateTime<Utc>, tz: Tz) -> String {
         .to_string()
 }
 
-fn status(state: AnalysisState) -> &'static str {
+pub(crate) fn status(state: AnalysisState) -> &'static str {
     match state {
         AnalysisState::Running => "Analyzing",
         AnalysisState::Complete => "Complete",
@@ -1157,11 +1157,12 @@ pub struct ListPage {
 }
 
 impl ListPage {
-    /// Load range selection and disposition review outside the refreshed list.
+    /// Load range selection, preview and disposition review outside the refreshed list.
     pub fn new(mut layout: Layout, view: ListView) -> Self {
         layout.scripts = vec![
             crate::assets::SELECT_SCRIPT.url(),
             crate::assets::DISPOSITION_SCRIPT.url(),
+            crate::assets::PREVIEW_SCRIPT.url(),
         ];
         ListPage {
             layout,

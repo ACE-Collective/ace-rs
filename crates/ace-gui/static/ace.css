@@ -2590,8 +2590,8 @@ a.pivot img {
   margin: var(--space-1) 0;
 }
 
-/* Disposition review on an alert, the queue and an event. */
-#disposition-dialog {
+/* The queue preview and the disposition review both keep the queue inert. */
+#alert-preview, #disposition-dialog {
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--border);
@@ -2600,8 +2600,43 @@ a.pivot img {
   box-shadow: var(--shadow);
 }
 
-#disposition-dialog::backdrop {
+#alert-preview::backdrop, #disposition-dialog::backdrop {
   background: rgb(0 0 0 / 45%);
+}
+
+#alert-preview {
+  width: min(42rem, 90vw);
+  max-height: 85vh;
+  overflow-wrap: anywhere;
+}
+
+#alert-preview header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+}
+
+#alert-preview h2 {
+  margin-top: var(--space-2);
+}
+
+#alert-preview ul {
+  padding-left: var(--space-5);
+}
+
+#alert-preview .meta {
+  padding: var(--space-3);
+  background: var(--surface);
+}
+
+table.alerts td:first-child {
+  white-space: nowrap;
+}
+
+table.alerts a[data-preview] {
+  font-size: 0.85em;
+  padding: 0.12rem var(--space-2);
 }
 
 #disposition-review {

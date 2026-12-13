@@ -58,7 +58,7 @@
             if (!(link instanceof HTMLAnchorElement) || link.target || link.hasAttribute("download")) return;
             const url = new URL(link.href);
             if (url.origin !== location.origin || url.searchParams.has("workspace") ||
-                !/^\/(alerts\/[a-f0-9-]{36})?$/.test(url.pathname)) return;
+                !/^\/(alerts\/[a-f0-9-]{36}(?:\/(?:observables|results)\/\d+)?)?$/.test(url.pathname)) return;
             event.preventDefault();
             url.searchParams.set("workspace", active);
             location.assign(url);

@@ -126,6 +126,7 @@ mod alert_automation;
 mod alert_automation_report;
 mod alert_comments;
 mod alert_graph;
+pub mod alert_preview;
 mod alert_view;
 mod alert_work;
 mod alerts;
@@ -233,13 +234,16 @@ pub use alert_graph::{
     AlertGraph, GraphEdge, GraphEdgeKind, GraphNode, GraphNodeKind, MAX_GRAPH_EDGES,
     MAX_GRAPH_NODES, MAX_LABEL_CHARS, graph_of,
 };
-pub use alert_view::{Addition, AlertTree, AlertWatch, MAX_TREE_OBSERVABLES, RESULTS_CHANNEL};
+pub use alert_view::{
+    Addition, AlertBranch, AlertTree, AlertWatch, MAX_TREE_OBSERVABLES, RESULTS_CHANNEL,
+    ResultAddition,
+};
 pub use alert_work::{AlertWork, MAX_SLOWEST, MAX_WORK_ROWS, ModuleTime, WorkTask};
 pub use alerts::{
     Alert, AlertDetection, AlertFile, AlertObservable, AlertObservableSummary, AlertPage,
     AlertQuery, AlertSort, AlertSummary, AnalysisState, FailedModule, FileDownload, FileHead,
     LIST_TIMEOUT, MAX_ALERT_COUNTS, MAX_ALERTS_PAGE, MAX_OBSERVABLES_PAGE, ModuleResult,
-    ObservablePage, RecordedActor, Relationship, ReviewAlert,
+    ObservablePage, RecordedActor, Relationship, ReviewAlert, observable_display_value,
 };
 pub use auth::{
     InvalidUsername, IssuedToken, MAX_PASSWORD_BYTES, MIN_PASSWORD_CHARS, NewApiKey, NewSession,

@@ -27,7 +27,7 @@
     }
 
     function open(source, decision, single) {
-        if (dialog.open || !source || !Array.from(source.elements.disposition.options)
+        if (dialog.open || document.getElementById("alert-preview")?.open || !source || !Array.from(source.elements.disposition.options)
             .some(option => option.value === decision)) return;
         const selection = () => Array.from(source.elements).filter(field =>
             field.name === "alert" && (single ? field.value === single : field.checked));

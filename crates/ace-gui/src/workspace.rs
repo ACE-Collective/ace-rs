@@ -32,12 +32,11 @@ pub struct Investigation {
     pub owner: Render<OwnerNoticeFragment>,
 }
 
-/// The preview endpoint belongs to #184. It can pass the selected alert to this renderer
-/// without making the queue read an analysis tree for every row.
+/// A bounded snapshot of the selected alert, independent of the queue refresh.
 #[derive(Template)]
 #[template(path = "preview.html")]
 pub struct Preview<'a> {
-    pub alert: &'a ace_service::AlertSummary,
+    pub alert: &'a ace_service::alert_preview::AlertPreview,
 }
 
 pub type PreviewRenderer = fn(&Preview<'_>) -> askama::Result<String>;
@@ -124,13 +123,16 @@ pub(crate) async fn keep_preview(
 fn preview_return(target: &str, id: &str) -> Option<axum::http::HeaderValue> {
     let (url, fragment) = target.split_at(target.find('#').unwrap_or(target.len()));
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
-    if path != "/"
-        && path
-            .strip_prefix("/alerts/")?
-            .parse::<uuid::Uuid>()
-            .is_err()
-    {
-        return None;
+    if path != "/" {
+        let alert = path.strip_prefix("/alerts/")?;
+        let id = match alert.split_once('/') {
+            Some((id, suffix)) => {
+                suffix.strip_prefix("results/")?.parse::<i64>().ok()?;
+                id
+            }
+            None => alert,
+        };
+        id.parse::<uuid::Uuid>().ok()?;
     }
     if crate::list::one(&crate::list::pairs(query.as_bytes()), "workspace").is_some() {
         return None;
@@ -244,5 +246,11 @@ impl Workspace {
 
     pub fn investigation(&'static self) -> (&'static Self, Investigation) {
         self.screen("investigation", self.investigation, Investigation::CLASSIC)
+    }
+}
+
+impl Preview<'_> {
+    fn status(&self) -> &'static str {
+        crate::list::status(self.alert.analysis)
     }
 }

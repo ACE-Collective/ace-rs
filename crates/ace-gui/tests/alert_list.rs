@@ -203,8 +203,8 @@ fn the_list_view_draws_a_page_of_alerts() {
     let scripts = script_tags(&html);
     assert_eq!(
         scripts.len(),
-        3,
-        "Datastar, selection and disposition review: {scripts:?}"
+        4,
+        "Datastar, selection, disposition review and preview: {scripts:?}"
     );
     let select = asset_named(
         scripts[1]
@@ -374,7 +374,15 @@ async fn the_list_filters_and_pages_through_fixture_alerts() {
     assert!(!policy.contains("unsafe"), "{policy}");
     assert!(inline_free(&page), "{page}");
     let scripts = script_tags(&page);
-    assert_eq!(scripts.len(), 3, "{scripts:?}");
+    assert_eq!(scripts.len(), 4, "{scripts:?}");
+    let preview_hash = hex::encode(Sha256::digest(include_bytes!("../static/preview.js")));
+    assert_eq!(
+        scripts[3],
+        format!(
+            r#"<script nonce="{nonce}" src="/static/preview.{}.js" defer>"#,
+            &preview_hash[..16]
+        )
+    );
     let url = scripts[1]
         .split("src=\"")
         .nth(1)
@@ -1080,17 +1088,17 @@ async fn the_queue_is_on_the_list_and_the_alert_and_new_people_get_ace3_s_quick_
 
 /// The refresh is bounded as 5.8's stream is: past its places, in all or for one user, it answers 503 and
 /// the page stays as it was, and a refresh holds its place only while it runs.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn list_refreshes_are_bounded() {
     let stack =
         stack_from(|service| Gui::new(service, Transport::Plain).with_refresh_limits(4, 1)).await;
     let alice = user(&stack, "alice").await;
     grant_alert_read(&stack, &alice).await;
     let session = session_of(&stack, "alice").await;
-    list_alert(&stack, "one", "2026-01-01T10:00:00Z", None).await;
+    let id = list_alert(&stack, "one", "2026-01-01T10:00:00Z", None).await;
     // a lock holds the first refresh's read, so it keeps its place
     let mut locker = stack.test_db.db().pool().begin().await.expect("begins");
-    sqlx::query("LOCK TABLE analysis.roots IN ACCESS EXCLUSIVE MODE")
+    sqlx::query("LOCK TABLE service.user_preferences IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *locker)
         .await
         .expect("locks");
@@ -1102,11 +1110,45 @@ async fn list_refreshes_are_bounded() {
             .send()
     };
     let held = tokio::spawn(refresh());
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    let refused = refresh().await.expect("answered");
+    let guard = std::time::Duration::from_secs(30);
+    tokio::time::timeout(guard, async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+                 WHERE a.datname = current_database() AND NOT l.granted
+                   AND l.relation = 'service.user_preferences'::regclass)",
+            )
+            .fetch_one(stack.test_db.db().pool())
+            .await
+            .expect("read waiters");
+            if waiting {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the first refresh should reach the locked table");
+    let refused = tokio::time::timeout(guard, refresh())
+        .await
+        .expect("refresh refused")
+        .expect("answered");
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let read = stack
+        .get(&format!("/alerts/{id}/preview"))
+        .header("cookie", cookie(&session))
+        .send();
+    let preview = tokio::time::timeout(guard, read)
+        .await
+        .expect("preview independent of refresh")
+        .expect("answered");
+    assert_eq!(preview.status(), StatusCode::OK);
     locker.rollback().await.expect("unlocks");
-    let first = held.await.expect("joins").expect("answered");
+    let first = tokio::time::timeout(guard, held)
+        .await
+        .expect("refresh finishes")
+        .expect("joins")
+        .expect("answered");
     assert_eq!(first.status(), StatusCode::OK);
     // the place went back
     assert_eq!(refresh().await.expect("answered").status(), StatusCode::OK);
@@ -4005,7 +4047,13 @@ async fn the_list_shows_which_alerts_potentially_relate() {
 
     let shown = get("/?common=1").await;
     assert!(inline_free(&shown), "{shown}");
-    assert_eq!(script_tags(&shown).len(), 3, "no script of its own");
+    let sources = |html: &str| {
+        script_tags(html)
+            .into_iter()
+            .map(|tag| attribute(tag, "src"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sources(&shown), sources(&plain), "no script of its own");
     contains_all(
         &shown,
         &[

@@ -183,6 +183,7 @@ pub struct Gui {
     summaries: std::sync::Arc<AlertSummaries>,
     icons: std::sync::Arc<icons::PivotIcons>,
     refreshes: std::sync::Arc<places::Places>,
+    previews: std::sync::Arc<places::Places>,
     cli_refreshes: std::sync::Arc<places::Places>,
     monitoring_refreshes: std::sync::Arc<places::Places>,
     svs_attention: std::sync::Arc<session::NavCount>,
@@ -208,6 +209,10 @@ impl Gui {
             summaries: std::sync::Arc::new(AlertSummaries::builtin()),
             icons: std::sync::Arc::new(icons::PivotIcons::builtin()),
             refreshes: std::sync::Arc::new(places::Places::new(
+                list::REFRESH_LIMITS.0,
+                list::REFRESH_LIMITS.1,
+            )),
+            previews: std::sync::Arc::new(places::Places::new(
                 list::REFRESH_LIMITS.0,
                 list::REFRESH_LIMITS.1,
             )),
@@ -303,9 +308,10 @@ impl Gui {
         &self.icons
     }
 
-    /// The GUI with these bounds on list refreshes (`list::REFRESH_LIMITS`): in all, and for one user.
+    /// Separate bounds for list refreshes and previews (`list::REFRESH_LIMITS`): in all, and for one user.
     pub fn with_refresh_limits(mut self, total: usize, per_user: usize) -> Self {
         self.refreshes = std::sync::Arc::new(places::Places::new(total, per_user));
+        self.previews = std::sync::Arc::new(places::Places::new(total, per_user));
         self
     }
 
@@ -606,8 +612,10 @@ impl Gui {
                 post(svs_samples::unretire),
             )
             .route("/alerts/{id}", get(alert::page))
+            .route("/alerts/{id}/preview", get(alert::preview))
             .route("/alerts/{id}/live", get(alert::live))
             .route("/alerts/{id}/graph", get(alert::graph_page))
+            .route("/alerts/{id}/observables/{observable}", get(alert::branch))
             .route("/alerts/{id}/results/{result}", get(alert::result_page))
             .route(
                 "/alerts/{id}/results/{result}/invalidate-cache",

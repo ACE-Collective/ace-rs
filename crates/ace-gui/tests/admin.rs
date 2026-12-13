@@ -3010,26 +3010,53 @@ async fn alert_and_result_pages_expose_inline_cache_invalidation_for_cache_write
     .execute(pool)
     .await
     .expect("root");
-    let obs_id: i64 = sqlx::query_scalar(
-        "INSERT INTO analysis.observables (root_id, type, value)
-         VALUES ($1, 'fqdn', 'inline-cache.example')
-         RETURNING id",
-    )
-    .bind(alert_id)
-    .fetch_one(pool)
-    .await
-    .expect("obs");
-    let cached_result_id: i64 = sqlx::query_scalar(
-        "INSERT INTO analysis.results
-             (root_id, observable_id, module, analysis_type, schema_version, summary, details, cached_at)
-         VALUES ($1, $2, 'rdap_analyzer', 'rdap', 1, 'RDAP cached', '{}'::jsonb, now() - interval '5 minutes')
-         RETURNING id",
-    )
-    .bind(alert_id)
-    .bind(obs_id)
-    .fetch_one(pool)
-    .await
-    .expect("cached result");
+    let res = ace_results::ResultEnvelope::new(ace_results::types::rdap::RdapAnalysis::default())
+        .with_summary("RDAP cached")
+        .to_raw()
+        .expect("raw");
+    let cached = async |alert_id: uuid::Uuid, value: &str, summary: &str, key: u8| {
+        let obs_id: i64 = sqlx::query_scalar(
+            "INSERT INTO analysis.observables (root_id, type, value)
+             VALUES ($1, 'fqdn', $2)
+             RETURNING id",
+        )
+        .bind(alert_id)
+        .bind(value)
+        .fetch_one(pool)
+        .await
+        .expect("obs");
+        let cached_result_id: i64 = sqlx::query_scalar(
+            "INSERT INTO analysis.results
+                 (root_id, observable_id, module, analysis_type, schema_version, summary, details, cached_at)
+             VALUES ($1, $2, 'rdap_analyzer', 'rdap', 1, $3, '{}'::jsonb, now() - interval '5 minutes')
+             RETURNING id",
+        )
+        .bind(alert_id)
+        .bind(obs_id)
+        .bind(summary)
+        .fetch_one(pool)
+        .await
+        .expect("cached result");
+        let mut tx = db.begin().await.expect("begin");
+        ace_core::cache::keep(
+            &mut tx,
+            &ace_core::cache::Keep {
+                key: [key; 32],
+                module: "rdap_analyzer",
+                observable_type: "fqdn",
+                observable_value: value,
+                result: &res,
+                file_paths: Vec::new(),
+                ttl: std::time::Duration::from_secs(3600),
+            },
+        )
+        .await
+        .expect("keep");
+        tx.commit().await.expect("commit");
+        (obs_id, cached_result_id)
+    };
+    let (obs_id, cached_result_id) =
+        cached(alert_id, "inline-cache.example", "RDAP cached", 0x79).await;
     let live_result_id: i64 = sqlx::query_scalar(
         "INSERT INTO analysis.results
              (root_id, observable_id, module, analysis_type, schema_version, summary, details, cached_at)
@@ -3041,29 +3068,6 @@ async fn alert_and_result_pages_expose_inline_cache_invalidation_for_cache_write
     .fetch_one(pool)
     .await
     .expect("live result");
-
-    let res = ace_results::ResultEnvelope::new(ace_results::types::rdap::RdapAnalysis::default())
-        .with_summary("RDAP cached")
-        .to_raw()
-        .expect("raw");
-    {
-        let mut tx = db.begin().await.expect("begin");
-        ace_core::cache::keep(
-            &mut tx,
-            &ace_core::cache::Keep {
-                key: [0x79; 32],
-                module: "rdap_analyzer",
-                observable_type: "fqdn",
-                observable_value: "inline-cache.example",
-                result: &res,
-                file_paths: Vec::new(),
-                ttl: std::time::Duration::from_secs(3600),
-            },
-        )
-        .await
-        .expect("keep");
-        tx.commit().await.expect("commit");
-    }
 
     let alert_path = format!("/alerts/{alert_id}?tree=full");
     let result_path = format!("/alerts/{alert_id}/results/{cached_result_id}");
@@ -3208,6 +3212,86 @@ async fn alert_and_result_pages_expose_inline_cache_invalidation_for_cache_write
         "{res_notice}"
     );
 
+    // A result reached through the preview can lie past the full tree's limit.
+    sqlx::query(
+        "INSERT INTO analysis.observables (root_id, type, value)
+         SELECT $1, 'fqdn', 'filler' || i || '.example' FROM generate_series(1, $2) i",
+    )
+    .bind(alert_id)
+    .bind(ace_service::MAX_TREE_OBSERVABLES)
+    .execute(pool)
+    .await
+    .expect("oversized tree");
+    let (tail, result) = cached(alert_id, "tail.example", "Cached tail", 0x7b).await;
+    sqlx::query(
+        "INSERT INTO analysis.detections(root_id, observable_id, description)
+         VALUES ($1, $2, 'Tail finding')",
+    )
+    .bind(alert_id)
+    .bind(tail)
+    .execute(pool)
+    .await
+    .expect("detection");
+    let base = format!("/alerts/{alert_id}");
+    let branch = format!("{base}/observables/{tail}");
+    let selected = format!("{base}/results/{result}?observable={tail}");
+    let action = format!("{base}/results/{result}/invalidate-cache");
+    let preview = text(
+        get(&op_sess, &format!("{base}/preview"))
+            .await
+            .expect("preview"),
+    )
+    .await;
+    assert!(preview.contains(&branch));
+    assert!(
+        text(get(&op_sess, &branch).await.expect("branch"))
+            .await
+            .contains(&selected)
+    );
+    let page = text(get(&op_sess, &selected).await.expect("result")).await;
+    let form = page
+        .split(&action)
+        .nth(1)
+        .expect("invalidation form")
+        .split("</form>")
+        .next()
+        .expect("form");
+    let before = stack.audit_count().await;
+    for wrong in [obs_id.to_string(), format!("{tail}&other=1")] {
+        let refused = post(
+            &op_sess,
+            &action,
+            &[("return_to", "result"), ("observable", &wrong)],
+        )
+        .await
+        .expect("answered");
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{wrong}");
+    }
+    assert_eq!(stack.audit_count().await, before);
+    assert!(form.contains(r#"name="return_to" value="result""#));
+    let value = form
+        .split("<input")
+        .find(|input| input.contains(r#"name="observable""#))
+        .and_then(|input| attribute(input, "value"))
+        .expect("selected observable");
+    assert_eq!(value, tail.to_string());
+    let response = post(
+        &op_sess,
+        &format!("{action}?workspace=classic"),
+        &[("return_to", "result"), ("observable", &value)],
+    )
+    .await
+    .expect("invalidated");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let next = location(&response);
+    assert!(next.contains("cache_invalidated=1"));
+    assert!(next.contains("&workspace=classic"));
+    let after = get(&op_sess, next).await.expect("redirect");
+    assert_eq!(after.status(), StatusCode::OK, "redirect to {next}");
+    let notice = text(after).await;
+    assert!(notice.contains("Cached tail"));
+    assert!(notice.contains("Invalidated 1 cached entry;"));
+
     // R1-12: on a prunable alert viewed with ?tree=full, inline invalidation of a cached result
     // outside a detection branch preserves tree=full so #r{id} remains in the rendered tree.
     let prunable_id = uuid::Uuid::from_u128(0x7902);
@@ -3236,43 +3320,8 @@ async fn alert_and_result_pages_expose_inline_cache_invalidation_for_cache_write
     .execute(pool)
     .await
     .expect("detection");
-    let benign_obs: i64 = sqlx::query_scalar(
-        "INSERT INTO analysis.observables (root_id, type, value)
-         VALUES ($1, 'fqdn', 'benign-cached.example') RETURNING id",
-    )
-    .bind(prunable_id)
-    .fetch_one(pool)
-    .await
-    .expect("benign obs");
-    let benign_cached_id: i64 = sqlx::query_scalar(
-        "INSERT INTO analysis.results
-             (root_id, observable_id, module, analysis_type, schema_version, summary, details, cached_at)
-         VALUES ($1, $2, 'rdap_analyzer', 'rdap', 1, 'RDAP benign', '{}'::jsonb, now() - interval '5 minutes')
-         RETURNING id",
-    )
-    .bind(prunable_id)
-    .bind(benign_obs)
-    .fetch_one(pool)
-    .await
-    .expect("benign cached result");
-    {
-        let mut tx = db.begin().await.expect("begin");
-        ace_core::cache::keep(
-            &mut tx,
-            &ace_core::cache::Keep {
-                key: [0x7a; 32],
-                module: "rdap_analyzer",
-                observable_type: "fqdn",
-                observable_value: "benign-cached.example",
-                result: &res,
-                file_paths: Vec::new(),
-                ttl: std::time::Duration::from_secs(3600),
-            },
-        )
-        .await
-        .expect("keep prunable");
-        tx.commit().await.expect("commit");
-    }
+    let (_, benign_cached_id) =
+        cached(prunable_id, "benign-cached.example", "RDAP benign", 0x7a).await;
 
     let prunable_full_html = text(
         get(&op_sess, &format!("/alerts/{prunable_id}?tree=full"))

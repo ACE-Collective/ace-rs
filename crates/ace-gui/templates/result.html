@@ -19,6 +19,9 @@
     {%- if let Some(action) = invalidate_cache_href %}
     <form method="post" action="{{ action }}" class="inline">
       <input type="hidden" name="return_to" value="result">
+      {%- if let Some(id) = focused_observable %}
+      <input type="hidden" name="observable" value="{{ id }}">
+      {%- endif %}
       <button type="submit" class="quiet">Invalidate cache</button>
     </form>
     {%- endif %}
@@ -38,9 +41,10 @@
     <h2>Observables this result added</h2>
     <ul class="added">
       {%- for observable in added %}
-      <li><a href="/alerts/{{ alert_id }}?tree=full#{{ observable.anchor }}"><b class="type">{{ observable.label }}</b> : {{ observable.value }}</a>{% for tag in observable.tags %} <span class="tag">{{ tag }}</span>{% endfor %}</li>
+      <li><a href="{{ observable.path }}#{{ observable.anchor }}"><b class="type">{{ observable.label }}</b> : {{ observable.value }}</a>{% for tag in observable.tags %} <span class="tag">{{ tag }}</span>{% endfor %}</li>
       {%- endfor %}
     </ul>
+    {% if more_added %}<p class="notice">Showing the first {{ added.len() }} observables this result added.</p>{% endif %}
   </div>
   {%- endif %}
 </section>
