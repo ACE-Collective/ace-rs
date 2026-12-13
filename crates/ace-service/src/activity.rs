@@ -21,6 +21,7 @@
 //! whether the event falls in the daily window, 09:00 inclusive to 17:00 exclusive in
 //! America/New_York. The example falls at 09:00 local time. Use an RFC 3339 timestamp with
 //! an offset in each event. A query time or a root's fallback time cannot replace it.
+//! We cannot verify leap seconds, so even a genuine one counts as invalid evidence.
 //!
 //! All rows must supply each field and agree after normalization. Register a new version
 //! for any change to a rule's fields or their meaning. Keep the version with each occurrence
@@ -209,6 +210,10 @@ impl Field {
             } => {
                 let instant =
                     DateTime::parse_from_rfc3339(text).map_err(|_| Reason::Invalid(column))?;
+                // Chrono encodes second 60 as extra nanoseconds in second 59.
+                if instant.timestamp_subsec_nanos() >= 1_000_000_000 {
+                    return Err(Reason::Invalid(column));
+                }
                 let local = instant.with_timezone(&timezone).time();
                 Ok(Attribute::InWindow((start..end).contains(&local)))
             }

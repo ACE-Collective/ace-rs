@@ -31,7 +31,10 @@ fn exact_repeat_keeps_failed_checks_separate() {
     let prior = hunt();
     let current = hunt();
     let result = Definitions::default().compare(
-        input(&prior),
+        Input {
+            warnings: &["account lookup failed"],
+            ..input(&prior)
+        },
         Input {
             warnings: &["signature check failed"],
             ..input(&current)
@@ -39,7 +42,7 @@ fn exact_repeat_keeps_failed_checks_separate() {
     );
     assert_eq!(result.outcome, Outcome::Exact);
     assert_eq!(result.current_warnings, ["signature check failed"]);
-    assert!(result.prior_warnings.is_empty());
+    assert_eq!(result.prior_warnings, ["account lookup failed"]);
 }
 
 fn changed(field: &'static str, prior: &str, current: &str) -> Change {
@@ -74,6 +77,23 @@ fn changes_keep_field_boundaries_and_values_in_field_order() {
     assert_eq!(
         definitions.compare(input(&prior), input(&current)).outcome,
         Outcome::Changed(vec![changed("process", "upload --batch", "Upload --batch")])
+    );
+}
+
+#[test]
+fn version_one_preserves_account_and_destination_case() {
+    let prior = hunt();
+    let mut current = prior.clone();
+    current["events"][0]["account"] = json!("uploader");
+    current["events"][0]["destination"] = json!("Store.example.org");
+    assert_eq!(
+        Definitions::default()
+            .compare(input(&prior), input(&current))
+            .outcome,
+        Outcome::Changed(vec![
+            changed("account", "Uploader", "uploader"),
+            changed("destination", "store.example.org", "Store.example.org"),
+        ])
     );
 }
 
@@ -141,6 +161,18 @@ fn only_registered_rules_versions_and_matching_anchors_are_comparable() {
     );
     assert_eq!(definitions.register(next), Err(DefinitionError::Duplicate));
     assert_eq!(
+        definitions.register(Definition { rule: " ", ..next }),
+        Err(DefinitionError::Incomplete)
+    );
+    assert_eq!(
+        definitions.register(Definition {
+            version: 3,
+            attributes: &[],
+            ..next
+        }),
+        Err(DefinitionError::Incomplete)
+    );
+    assert_eq!(
         definitions.register(Definition {
             version: 3,
             anchors: &[],
@@ -151,7 +183,7 @@ fn only_registered_rules_versions_and_matching_anchors_are_comparable() {
     assert_eq!(
         definitions.register(Definition {
             version: 3,
-            attributes: &[Field::Exact("host")],
+            attributes: &[Field::Exact(" ")],
             ..next
         }),
         Err(DefinitionError::InvalidColumn)
@@ -159,16 +191,36 @@ fn only_registered_rules_versions_and_matching_anchors_are_comparable() {
     assert_eq!(
         definitions.register(Definition {
             version: 3,
-            attributes: &[Field::Window {
-                column: "time",
-                timezone: chrono_tz::UTC,
-                start: chrono::NaiveTime::MIN,
-                end: chrono::NaiveTime::MIN,
-            }],
+            attributes: &[Field::Exact("host")],
             ..next
         }),
-        Err(DefinitionError::InvalidWindow)
+        Err(DefinitionError::InvalidColumn)
     );
+    const MIDNIGHT: chrono::NaiveTime = chrono::NaiveTime::MIN;
+    const NOON: chrono::NaiveTime = chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+    for attributes in [
+        &[Field::Window {
+            column: "time",
+            timezone: chrono_tz::UTC,
+            start: MIDNIGHT,
+            end: MIDNIGHT,
+        }],
+        &[Field::Window {
+            column: "time",
+            timezone: chrono_tz::UTC,
+            start: NOON,
+            end: MIDNIGHT,
+        }],
+    ] {
+        assert_eq!(
+            definitions.register(Definition {
+                version: 3,
+                attributes,
+                ..next
+            }),
+            Err(DefinitionError::InvalidWindow)
+        );
+    }
 }
 
 #[test]
@@ -231,6 +283,16 @@ fn every_event_must_supply_one_unambiguous_value_per_field() {
             .outcome,
         Outcome::Insufficient(Reason::Missing("events"))
     );
+    repeated.as_object_mut().unwrap().remove("events");
+    assert_eq!(
+        definitions.compare(input(&prior), input(&repeated)).outcome,
+        Outcome::Insufficient(Reason::Missing("events"))
+    );
+    repeated["events"] = json!({});
+    assert_eq!(
+        definitions.compare(input(&prior), input(&repeated)).outcome,
+        Outcome::Insufficient(Reason::Invalid("events"))
+    );
     assert_eq!(
         definitions.fingerprint(&json!({}), 1),
         Err(Reason::Missing("hunt_metadata.uuid"))
@@ -263,4 +325,9 @@ fn schedule_uses_the_event_in_the_rules_timezone_and_excludes_the_end() {
     }
     assert_eq!(check("2026-07-06T16:59:59-04:00"), Outcome::Exact);
     assert_eq!(check("2026-01-06T14:00:00Z"), Outcome::Exact);
+    assert_eq!(check("2026-07-06T13:00:59.999999999Z"), Outcome::Exact);
+    assert_eq!(
+        check("2026-07-06T13:00:60Z"),
+        Outcome::Insufficient(Reason::Invalid("event_time"))
+    );
 }
