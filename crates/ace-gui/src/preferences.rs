@@ -657,10 +657,7 @@ pub(crate) async fn set_workspace(
     parts: Parts,
     form: Result<Form<WorkspaceForm>, FormRejection>,
 ) -> Response {
-    let Some(entry) = form
-        .ok()
-        .and_then(|Form(form)| gui.workspaces.find(&form.id))
-    else {
+    let Ok(Form(form)) = form else {
         return Failure::new(
             StatusCode::BAD_REQUEST,
             "That workspace is unavailable.",
@@ -668,9 +665,7 @@ pub(crate) async fn set_workspace(
         )
         .into_response();
     };
-    let value = PreferenceValue::Workspace(ace_service::WorkspacePreference {
-        id: Some(entry.id.to_owned()),
-    });
+    let value = PreferenceValue::Workspace(ace_service::WorkspacePreference { id: Some(form.id) });
     match gui.service.set_preference(&viewer.actor, &value).await {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => Failure::from_service(error, &parts).into_response(),

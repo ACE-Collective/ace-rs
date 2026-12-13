@@ -6,6 +6,9 @@ use std::sync::{Arc, LazyLock};
 
 use ace_service::{Actor, PreferenceKey, PreferenceValue};
 use askama::Template;
+use axum::extract::{OriginalUri, State};
+use axum::http::{StatusCode, header};
+use axum::response::Response;
 
 use crate::Asset;
 use crate::alert::{AlertPage, AlertTreeFragment, AlertWorkFragment, OwnerNoticeFragment};
@@ -89,9 +92,51 @@ pub struct Workspaces {
 }
 
 impl Workspaces {
+    pub fn ids(&self) -> impl Iterator<Item = &'static str> {
+        self.enabled.iter().map(|entry| entry.id)
+    }
+
     pub(crate) fn find(&self, id: &str) -> Option<&'static Workspace> {
         self.enabled.iter().copied().find(|entry| entry.id == id)
     }
+}
+
+/// Handlers return to a neutral queue or alert URL. Keep an explicit preview
+/// on the redirect alone so links on the resulting page stay shareable.
+pub(crate) async fn keep_preview(
+    State(choices): State<Workspaces>,
+    OriginalUri(uri): OriginalUri,
+    mut response: Response,
+) -> Response {
+    if response.status() == StatusCode::SEE_OTHER
+        && let Some(query) = uri.query()
+        && let Some(entry) = crate::list::one(&crate::list::pairs(query.as_bytes()), "workspace")
+            .and_then(|id| choices.find(id))
+        && let Some(location) = response.headers_mut().get_mut(header::LOCATION)
+        && let Ok(target) = location.to_str()
+        && let Some(updated) = preview_return(target, entry.id)
+    {
+        *location = updated;
+    }
+    response
+}
+
+fn preview_return(target: &str, id: &str) -> Option<axum::http::HeaderValue> {
+    let (url, fragment) = target.split_at(target.find('#').unwrap_or(target.len()));
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    if path != "/"
+        && path
+            .strip_prefix("/alerts/")?
+            .parse::<uuid::Uuid>()
+            .is_err()
+    {
+        return None;
+    }
+    if crate::list::one(&crate::list::pairs(query.as_bytes()), "workspace").is_some() {
+        return None;
+    }
+    let join = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{join}workspace={id}{fragment}").parse().ok()
 }
 
 impl crate::Gui {

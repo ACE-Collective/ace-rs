@@ -681,6 +681,7 @@ pub struct Service {
     gate: Gate,
     orchestrator: Orchestrator,
     passwords: auth::Passwords,
+    workspace_ids: std::sync::Arc<[&'static str]>,
     /// The result listener, which the alert view's watches share.
     feed: std::sync::Arc<alert_view::Feed>,
     /// The action handlers the binary has (PLAN.md 7.9): what remediates and collects, and what it
@@ -741,6 +742,7 @@ impl Service {
             gate: Gate::new(db),
             orchestrator,
             passwords: auth::Passwords::new(),
+            workspace_ids: ["classic"].into(),
             feed: std::sync::Arc::default(),
             actions: ace_core::actions::ActionCatalog::default(),
             dispositions: std::sync::Arc::default(),

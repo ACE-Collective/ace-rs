@@ -63,10 +63,24 @@
             url.searchParams.set("workspace", active);
             location.assign(url);
         });
+        // Run after the disposition dialog has intercepted its own submit.
+        // A POST button can override both the form's method and its action.
+        window.addEventListener("submit", event => {
+            const form = event.target;
+            const button = event.submitter;
+            if (event.defaultPrevented || (button?.getAttribute("formmethod") || form.method) !== "post") return;
+            const target = button?.hasAttribute("formaction") ? button : form;
+            const attr = target === form ? "action" : "formaction";
+            const url = new URL(target.getAttribute(attr) || location.href, location.href);
+            if (url.origin !== location.origin) return;
+            url.searchParams.set("workspace", active);
+            target.setAttribute(attr, url.href);
+        });
         document.addEventListener("formdata", event => {
             const form = event.target;
-            const url = new URL(form.action);
-            if (form.method === "get" && url.origin === location.origin && url.pathname === "/") {
+            if (form.method !== "get") return;
+            const url = new URL(form.getAttribute("action") || location.href, location.href);
+            if (url.origin === location.origin && url.pathname === "/") {
                 event.formData.set("workspace", active);
             }
         });
@@ -80,7 +94,9 @@
                 return field.checked !== field.defaultChecked;
             }
             if (field.tagName === "SELECT") {
-                const original = Array.from(field.options).findIndex(option => option.defaultSelected);
+                const options = Array.from(field.options);
+                if (field.multiple) return options.some(option => option.selected !== option.defaultSelected);
+                const original = options.findIndex(option => option.defaultSelected);
                 return field.selectedIndex !== Math.max(0, original);
             }
             return field.value !== field.defaultValue;
@@ -92,20 +108,25 @@
             const selection = selected();
             const supports = button.dataset.selection === "true";
             const posted = menu.hasAttribute("data-posted");
+            const cancel = document.querySelector("[data-workspace-cancel] a");
             const loss = [];
-            if (posted || dialog?.open) loss.push("the current review");
+            if (cancel) loss.push("the pending confirmation");
+            if ((posted && review) || dialog?.open) loss.push("the current review");
             if (pendingEdits() || (posted && review?.elements.comment.value)) loss.push("unsaved edits");
             if (!supports && selection.length) loss.push("the selected alerts");
             if (loss.length && !window.confirm("Switch workspaces and discard " + loss.join(" and ") + "?")) return;
 
-            // A POST result isn't a reusable page. Leave the review via its
-            // checked Cancel URL and remove it from Back history.
-            const url = new URL(posted ? review?.elements.next.value || "/" : location.href, location.origin);
-            url.searchParams.set("workspace", button.dataset.switch);
-            if (posted) {
+            // Back must neither replay a POST nor reopen a confirmation.
+            if (posted || cancel) {
+                const back = document.querySelector("[data-workspace-return] a");
+                const target = cancel?.href || review?.elements.next.value || back?.href || "/";
+                const url = new URL(target, location.origin);
+                url.searchParams.set("workspace", button.dataset.switch);
                 location.replace(url);
                 return;
             }
+            const url = new URL(location.href);
+            url.searchParams.set("workspace", button.dataset.switch);
             const state = { user, selection };
             const previous = new URL(location.href);
             previous.searchParams.set("workspace", active);

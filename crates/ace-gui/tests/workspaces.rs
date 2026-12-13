@@ -532,7 +532,7 @@ async fn preview_uses_an_enabled_workspace_without_changing_the_default() {
     let alice = user(&stack, "alice").await;
     grant_alert_read(&stack, &alice).await;
     let session = session_of(&stack, "alice").await;
-    let before = preference_writes(&stack).await;
+    let before = workspace_writes(&stack).await;
     let preview = get(&stack, &session, "/?workspace=trial").await;
     assert_eq!(
         attribute(&preview, "data-renderer").as_deref(),
@@ -551,14 +551,14 @@ async fn preview_uses_an_enabled_workspace_without_changing_the_default() {
         attribute(&get(&stack, &session, "/").await, "data-renderer").as_deref(),
         Some("classic")
     );
-    assert_eq!(preference_writes(&stack).await, before);
+    assert_eq!(workspace_writes(&stack).await, before);
 }
 
-async fn preference_writes(stack: &Stack) -> i64 {
-    // The first visit also seeds the quick filters.
+async fn workspace_writes(stack: &Stack) -> i64 {
+    // Toggling Commonalities also writes a preference.
     sqlx_count(
         &stack.test_db,
-        "SELECT count(*) FROM service.audit WHERE action IN ('set_preference', 'reset_preference')",
+        "SELECT count(*) FROM service.audit WHERE action IN ('set_preference', 'reset_preference') AND target_id LIKE '%/workspace'",
     )
     .await
 }
@@ -579,18 +579,18 @@ async fn only_an_explicit_save_changes_future_logins_and_only_for_that_user() {
         signed_in(Workspace::select("classic", &["trial".into()], &[TRIAL])).await;
     let bob = user(&stack, "bob").await;
     grant_alert_read(&stack, &bob).await;
-    let before = preference_writes(&stack).await;
+    let before = workspace_writes(&stack).await;
     assert_eq!(
         save(&stack, &session, "trial").await,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(preference_writes(&stack).await, before + 1);
+    assert_eq!(workspace_writes(&stack).await, before + 1);
     assert_eq!(last_action(&stack).await, "set_preference");
     let id = list_alert(&stack, "Quarterly report", "2026-12-01T10:00:00Z", None).await;
     let link = format!("/alerts/{id}");
     let fresh = session_of(&stack, "alice").await;
     let other = session_of(&stack, "bob").await;
-    let before = preference_writes(&stack).await;
+    let before = workspace_writes(&stack).await;
     let cases = [
         (&fresh, "/?workspace=classic", "classic", "classic"),
         (&fresh, "/?workspace=gone", "trial", "trial"),
@@ -612,7 +612,7 @@ async fn only_an_explicit_save_changes_future_logins_and_only_for_that_user() {
         );
     }
     assert_eq!(save(&stack, &fresh, "gone").await, StatusCode::BAD_REQUEST);
-    assert_eq!(preference_writes(&stack).await, before);
+    assert_eq!(workspace_writes(&stack).await, before);
     let saved = stack
         .service
         .preference(&alice, ace_service::PreferenceKey::Workspace)
@@ -630,6 +630,26 @@ async fn a_save_in_another_tab_cannot_replace_the_open_queue_or_stream() {
     let (stack, _, session) =
         signed_in(Workspace::select("classic", &["trial".into()], &[BOTH])).await;
     let id = list_alert(&stack, "Invoice", "2026-12-01T10:00:00Z", None).await;
+    let trial = get(&stack, &session, &format!("/alerts/{id}?workspace=trial")).await;
+    let tree = r#"<div id="alert-tree" class="custom">0 observables</div>"#;
+    assert!(trial.contains(tree), "the preview needs the Trial tree");
+    let live = attribute(&trial, "data-init").expect("trial stream");
+    assert!(live.contains("&workspace=trial"), "{live}");
+    let mut stream = stack
+        .open_stream(&format!("/alerts/{id}/live?workspace=trial"), &session)
+        .await;
+    let (event, _) = read_event(
+        &mut stream,
+        std::time::Duration::from_secs(10),
+        "alert-tree",
+    )
+    .await;
+    assert!(
+        event.contains(tree),
+        "the live preview needs the Trial tree"
+    );
+    drop(stream);
+
     let queue = get(&stack, &session, "/?size=1").await;
     let investigation = get(&stack, &session, &format!("/alerts/{id}")).await;
     assert_eq!(
@@ -672,6 +692,8 @@ async fn the_shared_header_offers_enabled_choices_and_save_refuses_disabled_ones
         .expect("a formerly available ID");
     stack
         .service
+        .clone()
+        .with_workspace_ids(["classic", "retired"])
         .set_preference(&alice, &unavailable)
         .await
         .expect("stores the ID");
@@ -705,6 +727,39 @@ async fn the_shared_header_offers_enabled_choices_and_save_refuses_disabled_ones
     );
 }
 
+#[tokio::test]
+async fn a_failed_workspace_read_warns_and_uses_the_configured_queue() {
+    let (stack, alice, session) =
+        signed_in(Workspace::select("trial", &["trial".into()], &[TRIAL])).await;
+    assert_eq!(
+        save(&stack, &session, "classic").await,
+        StatusCode::NO_CONTENT
+    );
+    let page = get(&stack, &session, "/").await;
+    assert_eq!(
+        attribute(&page, "data-renderer").as_deref(),
+        Some("classic")
+    );
+
+    sqlx::query("ALTER TABLE service.user_preferences RENAME TO user_preferences_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("break preference reads");
+    let captured = ace_testkit::LogCapture::this_thread();
+    let page = get(&stack, &session, "/").await;
+    assert_eq!(attribute(&page, "data-renderer").as_deref(), Some("trial"));
+    let logs = captured.text();
+    assert!(
+        logs.lines().any(|line| {
+            line.contains(" WARN ")
+                && line.contains(&format!("actor={alice}"))
+                && line.contains("could not read the workspace preference")
+                && line.contains(r#"relation "service.user_preferences" does not exist"#)
+        }),
+        "missing workspace warning for {alice}: {logs}"
+    );
+}
+
 /// See workspace_browser.py for the pinned Chromium command.
 #[tokio::test]
 #[ignore = "run by the workspace browser check with Chromium on the dev container's loopback"]
@@ -721,6 +776,9 @@ async fn workspace_browser() {
     ))
     .await;
     grant_to(&stack, &alice, "alert", "write").await;
+    grant_to(&stack, &alice, "event", "read").await;
+    grant_to(&stack, &alice, "event", "write").await;
+    let event = gui_event(&stack, "Invoices", "2026-01-12", "OPEN").await;
     for (i, title) in [
         "Invoice from reports.example.com",
         "Invoice from billing.example.com",
@@ -743,6 +801,7 @@ async fn workspace_browser() {
                 "tests/workspace_browser.py",
                 &url,
                 PASSWORD,
+                &event.to_string(),
             ])
             .status()
     })
@@ -750,13 +809,14 @@ async fn workspace_browser() {
     .expect("joins")
     .expect("runs Chromium check");
     assert!(result.success());
-    assert_eq!(preference_writes(&stack).await, 1);
+    assert_eq!(workspace_writes(&stack).await, 1);
+    // The only confirmed disposition is the last alert on the second page.
     assert_eq!(
         sqlx_count(
             &stack.test_db,
             "SELECT count(*) FROM analysis.roots WHERE disposition IS NOT NULL"
         )
         .await,
-        0
+        1
     );
 }

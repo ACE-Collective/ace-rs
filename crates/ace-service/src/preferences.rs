@@ -149,7 +149,7 @@ impl PreferenceValue {
     }
 }
 
-/// Only the GUI knows which IDs this deployment enables. An unset choice follows its default.
+/// An unset choice follows the configured default. An ID can outlive its workspace.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspacePreference {
@@ -502,6 +502,12 @@ fn from_row(user: Uuid, key: PreferenceKey, value: Value, updated_at: DateTime<U
 }
 
 impl Service {
+    /// The web adapters share the same enabled IDs. Only new writes require a live workspace.
+    pub fn with_workspace_ids(mut self, ids: impl IntoIterator<Item = &'static str>) -> Self {
+        self.workspace_ids = ids.into_iter().collect();
+        self
+    }
+
     /// Every key's preference for the caller, defaults filled in, in `PreferenceKey::ALL`'s order. Only a
     /// user has preferences; it needs no grant.
     pub async fn preferences(&self, actor: &Actor) -> Result<Vec<Preference>, ServiceError> {
@@ -648,6 +654,14 @@ impl Service {
         value: &PreferenceValue,
     ) -> Result<Preference, ServiceError> {
         let (user, _) = as_user(actor, "set_preference")?;
+        if let PreferenceValue::Workspace(pref) = value
+            && let Some(id) = pref.id.as_deref()
+            && !self.workspace_ids.contains(&id)
+        {
+            return Err(ServiceError::InvalidRequest(
+                "That workspace is unavailable.".into(),
+            ));
+        }
         let (user, key) = (user.0, value.key());
         let json = value.to_json();
         let json = &json;

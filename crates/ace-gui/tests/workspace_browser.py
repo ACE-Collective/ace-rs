@@ -32,11 +32,13 @@ def switched(name):
 
 def switch(name, discard=None):
     # The prompt itself is synchronous. Record whether the page asked before navigating.
-    read(f"""window.confirm = message => {{ window.warning = message; return {json.dumps(discard)} }};
+    warning = read(f"""window.confirm = message => {{ window.warning = message; return {json.dumps(discard)} }};
         document.querySelector("#workspace-menu").open = true;
-        document.querySelector('[data-switch="{name}"]').click()""")
+        document.querySelector('[data-switch="{name}"]').click(); window.warning""")
+    if discard is None:
+        assert not warning, warning
     if discard is False:
-        assert read("window.warning")
+        assert warning
     else:
         switched(name)
 
@@ -101,3 +103,79 @@ assert read("location.pathname") == link
 read("history.back()")
 switched("classic")
 assert read('document.querySelector("#disposition-dialog")?.open') is False
+
+
+# Trial is saved. Follow each redirect and check the page that actually loaded.
+def submit(action, path):
+    read("window.oldDocument = true; " + action)
+    wait("form return", '!window.oldDocument && document.readyState === "complete"')
+    assert read("location.pathname") == path, read("location.href")
+    assert read("document.body.dataset.workspace") == "classic", read("location.href")
+
+
+page.open("/?workspace=classic")
+submit("""const editor = document.querySelector("form.filter-editor");
+    editor.elements.add.value = "description";
+    editor.elements.value.value = "Invoice";
+    editor.requestSubmit()""", "/")
+assert read('new URL(location.href).searchParams.get("f")') == "description:Invoice"
+submit("""const save = document.querySelector("form.save-filter");
+    save.elements.name.value = "Invoices";
+    save.requestSubmit()""", "/")
+submit('document.querySelector("button.commonalities-toggle").click()', "/")
+submit("""document.querySelector("input[name=alert]").click();
+    document.querySelector("#bulk-comment").value = "Comment from queue";
+    document.querySelector('button[formaction="/alerts/comment"]').click()""", "/")
+page.open(link + "?workspace=classic")
+submit("""document.querySelector("#new-comment").value = "Comment on alert";
+    document.querySelector("form.add-comment").requestSubmit()""", link)
+submit('document.querySelector("button[name=owner][value=me]").click()', link)
+submit("""const observable = document.querySelector('form[action$="/observables"]');
+    observable.elements.type.value = "ipv4";
+    observable.elements.value.value = "192.0.2.1";
+    observable.requestSubmit()""", link)
+assert read('location.hash.startsWith("#o") && location.search.includes("tree=full")')
+
+# Confirm a different alert. Switching from the result should use the same
+# return URL as Back to the list, without warning about a pending review.
+page.open("/?f=description:Invoice&sort=description&dir=asc&size=2&workspace=classic")
+read('document.querySelector("a[rel=next]").click()')
+wait("page two", 'location.search.includes("after=") && document.readyState === "complete"')
+position = read("location.search")
+assert read('document.querySelector("input[name=alert]").value') != alert
+read('document.querySelector("input[name=alert]").click(); document.querySelector("form#bulk button.primary").click()')
+wait("review dialog", 'document.querySelector("#disposition-dialog").open')
+read('document.querySelector("#disposition-review [name=confirm]").click()')
+wait("result", 'document.querySelector(".bulk-result .done") && document.readyState === "complete"')
+switch("trial")
+assert read("location.search") == position.replace("workspace=classic", "workspace=trial")
+read("history.back()")
+switched("classic")
+assert read("location.search") == position
+assert read('document.querySelector("#disposition-dialog")?.open') is False
+
+# Close Event serves a confirmation at a GET address. Keep the event open
+# and remove the confirmation from history after accepting the switch.
+event = "/events/" + sys.argv[3]
+page.open(event + "/close?workspace=classic")
+switch("trial", False)
+assert read("location.pathname") == event + "/close"
+switch("trial", True)
+assert read("location.pathname") == event
+assert read('document.querySelector(\'a[href$="/close"]\') !== null')
+read("history.back()")
+switched("classic")
+assert read("location.search") == position
+
+# Empty multiple selects are clean. Adding an option can leave selectedIndex unchanged.
+page.open("/events?filtered=1&workspace=classic")
+assert read('document.querySelector("#status").selectedIndex') == -1
+switch("trial")
+first = read('document.querySelector("#status").options[0].value')
+page.open("/events?filtered=1&workspace=classic&status=" + first)
+assert read('document.querySelector("#status").selectedIndex') == 0
+read('document.querySelector("#status").options[1].selected = true')
+switch("trial", False)
+assert read('document.querySelector("#status").selectedOptions.length') == 2
+switch("trial", True)
+assert read('document.querySelector("#status").selectedOptions.length') == 1

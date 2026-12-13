@@ -229,6 +229,7 @@ impl Gui {
 
     /// Use the workspaces enabled at startup.
     pub fn with_workspace(mut self, workspaces: workspace::Workspaces) -> Self {
+        self.service = self.service.with_workspace_ids(workspaces.ids());
         self.workspaces = workspaces;
         self
     }
@@ -658,6 +659,10 @@ impl Gui {
             .route("/static/{name}", get(assets::serve))
             .route("/icons/{file}", get(icons::serve))
             .layer(DefaultBodyLimit::max(MAX_FORM_BYTES))
+            .layer(axum::middleware::map_response_with_state(
+                self.workspaces.clone(),
+                workspace::keep_preview,
+            ))
             .layer(axum::middleware::from_fn(headers::secure))
             .layer(axum::middleware::from_fn(session::with_source))
             .with_state(self.clone())

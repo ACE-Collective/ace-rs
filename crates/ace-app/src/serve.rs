@@ -590,12 +590,14 @@ async fn serve_with(
                 "a module's results have no analysis view, so they draw as JSON"
             );
         }
-        let gui = ace_gui::Gui::new(service.clone(), web_config.transport)
-            .with_workspace(ace_gui::workspace::Workspace::select(
-                &overlay.gui.workspaces.default,
-                &overlay.gui.workspaces.enabled,
-                ace_gui::workspace::REGISTERED,
-            ))
+        let workspaces = ace_gui::workspace::Workspace::select(
+            &overlay.gui.workspaces.default,
+            &overlay.gui.workspaces.enabled,
+            ace_gui::workspace::REGISTERED,
+        );
+        let web_service = service.clone().with_workspace_ids(workspaces.ids());
+        let gui = ace_gui::Gui::new(service, web_config.transport)
+            .with_workspace(workspaces)
             .with_sse_keepalive(sse_keepalive())
             .with_shutdown(stop.clone())
             .with_views(app.views().clone())
@@ -607,7 +609,7 @@ async fn serve_with(
                 max_bytes: web_config.max_submission_bytes,
                 max_files: web_config.max_submitted_files,
             });
-        let web = ace_api::Web::new(service, bucket.clone(), web_config)
+        let web = ace_api::Web::new(web_service, bucket.clone(), web_config)
             .with_email_archive(archive)
             .with_hunts(ace_api::HuntSupport {
                 types: app.hunt_types().to_vec(),
