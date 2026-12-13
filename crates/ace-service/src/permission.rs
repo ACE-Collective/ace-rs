@@ -234,6 +234,9 @@ pub const EMAIL_ARCHIVE_MAINTAIN: PermissionName =
 /// `scheduler:analysis_cache_partitions` holds it.
 pub const ANALYSIS_CACHE_MAINTAIN: PermissionName =
     PermissionName::known("analysis_cache", "maintain");
+/// Delete expired workspace measurements and their pseudonyms.
+pub const WORKSPACE_METRICS_PRUNE: PermissionName =
+    PermissionName::known("workspace_metrics", "prune");
 /// Inspect analysis cache statistics, probe versions, and active entries (issue #79).
 pub const CACHE_READ: PermissionName = PermissionName::known("cache", "read");
 /// Invalidate active entries in the analysis cache (issue #79).
@@ -433,6 +436,10 @@ pub static CATALOG: &[CatalogEntry] = &[
         description: "Add and remove the observables ACE detects, and set when each expires. A detection \
                       applies to the next task that checks an observable: every alert holding it gets a \
                       detection point.",
+    },
+    CatalogEntry {
+        name: WORKSPACE_METRICS_PRUNE,
+        description: "Delete expired workspace measurements and their pseudonyms. The scheduler holds it.",
     },
     CatalogEntry {
         name: ANALYSIS_CACHE_MAINTAIN,

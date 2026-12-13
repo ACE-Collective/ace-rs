@@ -1567,6 +1567,7 @@ async fn each_task_acts_as_its_own_component_with_only_its_grant() {
         ace_service::NRD_REFRESH,
         ace_service::EMAIL_ARCHIVE_MAINTAIN,
         ace_service::ANALYSIS_CACHE_MAINTAIN,
+        ace_service::WORKSPACE_METRICS_PRUNE,
         ace_service::FILE_COLLECTION_PRUNE,
         ace_service::ANALYSIS_CLEANUP,
         ace_service::ALERT_AUTOMATION_RUN,
@@ -1585,6 +1586,10 @@ async fn each_task_acts_as_its_own_component_with_only_its_grant() {
         (
             "analysis_cache_partitions",
             ace_service::ANALYSIS_CACHE_MAINTAIN,
+        ),
+        (
+            "workspace_metrics_prune",
+            ace_service::WORKSPACE_METRICS_PRUNE,
         ),
         ("file_collection_prune", ace_service::FILE_COLLECTION_PRUNE),
         ("root_cleanup", ace_service::ANALYSIS_CLEANUP),
@@ -2017,6 +2022,7 @@ fn the_overlay_s_scheduler_section_sets_each_task_over_its_defaults() {
             ("bucket_verify", "0 5 * * 1", 14400, true),
             ("email_archive_partitions", "0 5 * * *", 3600, true),
             ("analysis_cache_partitions", "0 5 * * *", 3600, true),
+            ("workspace_metrics_prune", "*/5 * * * *", 60, true),
             ("file_collection_prune", "0 5 * * *", 3600, true),
             ("svs_validations_prune", "0 5 * * *", 3600, true),
             ("svs_catalog_refresh", "*/5 * * * *", 1500, true),
@@ -2049,6 +2055,7 @@ fn the_overlay_s_scheduler_section_sets_each_task_over_its_defaults() {
             "internal:scheduler:bucket_verify",
             "internal:scheduler:email_archive_partitions",
             "internal:scheduler:analysis_cache_partitions",
+            "internal:scheduler:workspace_metrics_prune",
             "internal:scheduler:file_collection_prune",
             "internal:scheduler:svs_validations_prune",
             "internal:scheduler:svs_catalog_refresh",
@@ -2085,7 +2092,7 @@ fn the_overlay_s_scheduler_section_sets_each_task_over_its_defaults() {
         "scheduler:\n  bucket_gc:\n    schedule: '*/15 * * * *'\n    timeout_seconds: 600\n  \
          bucket_verify:\n    enabled: false\n  cas_node_stats:\n    enabled: true\n",
     );
-    assert_eq!(set.len(), 22, "the removed task is skipped");
+    assert_eq!(set.len(), defaults.len(), "the removed task is skipped");
     assert_eq!(
         (
             set[0].schedule.as_str(),
@@ -3694,4 +3701,40 @@ async fn root_cleanup_is_bounded_and_batched() {
             .await,
         Err(ace_service::ServiceError::PermissionDenied { .. })
     ));
+}
+
+#[tokio::test]
+async fn workspace_metrics_expire_in_batches_even_after_collection_stops() {
+    let fixture = Fixture::new().await;
+    let db = fixture.db();
+    sqlx::raw_sql(
+        "INSERT INTO workspace_metrics.linkage (token, expires_at)
+         SELECT sha256(int4send(i)), now() - interval '1 day' FROM generate_series(1, 5001) i;
+         INSERT INTO workspace_metrics.events (
+             dedupe, version, expires_at, analyst, review_id, workspace, workspace_version,
+             is_default, screen, renderer, renderer_version, kind
+         ) SELECT token, 1, expires_at, alias, gen_random_uuid(), 'classic', 1,
+                  true, 'queue', 'classic', 1, 'exposure'
+           FROM workspace_metrics.linkage;
+         INSERT INTO workspace_metrics.linkage (token, expires_at)
+         VALUES ('fresh', now() + interval '1 day');",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let name = "workspace_metrics_prune";
+    assert!(Task::builtin().iter().any(|t| t.name == name));
+    let task = builtin(name);
+    make_due(db, &task).await;
+    let run = run_once(&fixture, vec![task], name).await;
+    assert_eq!(run.outcome.as_deref(), Some("succeeded"), "{run:?}");
+    assert_eq!(run.summary.unwrap(), json!({"events":5000, "links":5000}));
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM workspace_metrics.events),
+            count(*), count(*) FILTER (WHERE token = 'fresh') FROM workspace_metrics.linkage",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, 2, 1));
 }

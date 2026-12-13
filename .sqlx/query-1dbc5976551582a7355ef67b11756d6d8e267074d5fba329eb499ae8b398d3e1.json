@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH incoming AS (\n                SELECT e.*, sha256(uuid_send($1) || uuid_send(e.id)) AS dedupe,\n                    sha256('workspace:analyst:'::bytea || uuid_send($1)) AS analyst_token,\n                    sha256('workspace:alert:'::bytea || uuid_send(e.alert)) AS alert_token,\n                    now() + $4::int * interval '24 hours' AS expiry,\n                    CASE WHEN r.id IS NULL THEN NULL\n                         WHEN r.origin->>'alert_type' IN ('manual','mailbox','email','hunt','file')\n                             THEN r.origin->>'alert_type' ELSE 'other' END AS alert_type,\n                    CASE WHEN r.id IS NULL THEN NULL\n                         WHEN r.queue = 'default' THEN 'default' ELSE 'routed' END AS queue_class\n                FROM jsonb_to_recordset($3::jsonb)\n                    AS e(id uuid, alert uuid, kind text, outcome text, bulk_count int, has_comment bool)\n                LEFT JOIN analysis.roots r ON r.id = e.alert AND r.alerted_at IS NOT NULL\n                WHERE (e.alert IS NULL OR r.id IS NOT NULL)\n                    AND NOT EXISTS (SELECT FROM workspace_metrics.events old\n                                    WHERE old.dedupe = sha256(uuid_send($1) || uuid_send(e.id)))\n            ), tokens AS (\n                SELECT analyst_token AS token, expiry FROM incoming\n                UNION SELECT alert_token, expiry FROM incoming WHERE alert_token IS NOT NULL\n            ), links AS (\n                INSERT INTO workspace_metrics.linkage AS l (token, expires_at)\n                SELECT token, expiry FROM tokens ORDER BY token\n                ON CONFLICT (token) DO UPDATE SET\n                    alias = CASE WHEN l.expires_at <= now() THEN excluded.alias ELSE l.alias END,\n                    expires_at = greatest(l.expires_at, excluded.expires_at)\n                RETURNING token, alias\n            )\n            INSERT INTO workspace_metrics.events (\n                dedupe, version, expires_at, analyst, review_id, alert, alert_type, queue_class,\n                workspace, workspace_version, is_default, screen, renderer, renderer_version, kind,\n                outcome, bulk_count, has_comment\n            )\n            SELECT i.dedupe, 1, i.expiry, a.alias,\n                   encode(substr(sha256(uuid_send($1) || uuid_send($2) || 'review'::bytea), 1, 16), 'hex')::uuid,\n                   t.alias, i.alert_type, i.queue_class, $5, $6, $7, $8, $9, $10, i.kind,\n                   i.outcome, i.bulk_count, i.has_comment\n            FROM incoming i JOIN links a ON i.analyst_token = a.token\n            LEFT JOIN links t ON i.alert_token = t.token\n            ON CONFLICT (dedupe) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb",
+        "Int4",
+        "Text",
+        "Int8",
+        "Bool",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1dbc5976551582a7355ef67b11756d6d8e267074d5fba329eb499ae8b398d3e1"
+}

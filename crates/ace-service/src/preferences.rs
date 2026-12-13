@@ -653,10 +653,30 @@ impl Service {
         actor: &Actor,
         value: &PreferenceValue,
     ) -> Result<Preference, ServiceError> {
+        Ok(Preference::set_preference(self, actor, value).await?.0)
+    }
+
+    /// Count a workspace change only when the save changed the stored value.
+    pub async fn set_workspace_preference(
+        &self,
+        actor: &Actor,
+        id: String,
+    ) -> Result<bool, ServiceError> {
+        let value = PreferenceValue::Workspace(WorkspacePreference { id: Some(id) });
+        Ok(Preference::set_preference(self, actor, &value).await?.1)
+    }
+}
+
+impl Preference {
+    async fn set_preference(
+        service: &Service,
+        actor: &Actor,
+        value: &PreferenceValue,
+    ) -> Result<(Preference, bool), ServiceError> {
         let (user, _) = as_user(actor, "set_preference")?;
         if let PreferenceValue::Workspace(pref) = value
             && let Some(id) = pref.id.as_deref()
-            && !self.workspace_ids.contains(&id)
+            && !service.workspace_ids.contains(&id)
         {
             return Err(ServiceError::InvalidRequest(
                 "That workspace is unavailable.".into(),
@@ -665,7 +685,8 @@ impl Service {
         let (user, key) = (user.0, value.key());
         let json = value.to_json();
         let json = &json;
-        self.gate
+        service
+            .gate
             .write_own(actor, "set_preference", &|tx| {
                 Box::pin(async move {
                     let stored = sqlx::query!(
@@ -682,11 +703,14 @@ impl Service {
                     if let Some((Some(before), updated_at)) = &before
                         && before == value
                     {
-                        return Ok(Audited::unchanged(Preference {
-                            value: value.clone(),
-                            updated_at: Some(*updated_at),
-                            is_default: false,
-                        }));
+                        return Ok(Audited::unchanged((
+                            Preference {
+                                value: value.clone(),
+                                updated_at: Some(*updated_at),
+                                is_default: false,
+                            },
+                            false,
+                        )));
                     }
                     let updated_at = sqlx::query_scalar!(
                         "INSERT INTO service.user_preferences (user_id, key, value)
@@ -713,18 +737,23 @@ impl Service {
                         )?,
                     };
                     Ok(Audited::changed(
-                        Preference {
-                            value: value.clone(),
-                            updated_at: Some(updated_at),
-                            is_default: false,
-                        },
+                        (
+                            Preference {
+                                value: value.clone(),
+                                updated_at: Some(updated_at),
+                                is_default: false,
+                            },
+                            true,
+                        ),
                         change,
                     ))
                 })
             })
             .await
     }
+}
 
+impl Service {
     /// Forgets the caller's value for a key, so its default applies again, and returns the default. It
     /// needs no grant. A key with nothing stored changes nothing and has no row.
     pub async fn reset_preference(
