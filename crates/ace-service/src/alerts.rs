@@ -831,7 +831,7 @@ impl AlertFilterParams {
     }
 }
 
-/// Whether a query was cancelled by its statement timeout.
+/// PostgreSQL reports both manual cancellations and statement timeouts as `query_canceled`.
 pub(crate) fn cancelled(error: &sqlx::Error) -> bool {
     error
         .as_database_error()

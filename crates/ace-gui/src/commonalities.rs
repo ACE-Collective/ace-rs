@@ -636,10 +636,7 @@ pub(crate) async fn related(
     {
         Ok(found) => found,
         Err(error) => {
-            if matches!(
-                error,
-                ServiceError::InvalidRequest(_) | ServiceError::PermissionDenied { .. }
-            ) {
+            if matches!(error, ServiceError::PermissionDenied { .. }) {
                 tracing::info!(actor = %viewer.actor, alert = %id, requested = ids.len(),
                     "couldn't compare related evidence: {error}");
             }

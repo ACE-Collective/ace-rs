@@ -93,9 +93,13 @@ form even if another tab changed the saved default. Without JavaScript the decis
 
 `POST /workspace/metrics` accepts JSON from a signed-in browser under the same origin checks as
 the GUI's forms. Collection requires `alert:read`. When several workspaces are enabled, append the page's
-`?workspace=` ID. Send the page's `workspace_version` separately from the protocol `version`.
-The server returns 400 if the workspace version differs from the registered version or
-a Workbench batch omits it. The server validates the ID and resolves the renderer. A batch has
+`?workspace=` ID. Classic omits `workspace_version` so older servers can still read its batches.
+Workbench adds `"workspace_version": 2` to the Classic example below. This identifies the
+page that drew the investigation. The protocol `version` stays at 1 for both workspaces.
+The server returns 400 if a Workbench batch omits its workspace version or a supplied
+version differs from the registered version.
+
+The server validates the ID and resolves the renderer. A batch has
 one review and screen (`queue`, `preview` or `investigation`), and one alert UUID for lookup
 (optional on the queue). Only existing alerts qualify. Generate fresh version 4 UUIDs for reviews
 and events. Retry with unchanged event IDs. The limit is 8192 bytes and 32 events.
@@ -103,7 +107,6 @@ and events. Retry with unchanged event IDs. The limit is 8192 bytes and 32 event
 ```json
 {
   "version": 1,
-  "workspace_version": 1,
   "screen": "queue",
   "review_id": "f6ae78f9-0862-4480-836b-819b3bac66df",
   "events": [{"id": "e3237067-c10c-40ca-9bc3-b48af057bc8d", "kind": "exposure"}]

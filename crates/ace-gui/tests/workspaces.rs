@@ -2185,15 +2185,24 @@ async fn related_evidence_logs_a_cancelled_comparison() {
     })
     .await
     .unwrap();
-    assert_eq!(response.unwrap().status(), StatusCode::BAD_REQUEST);
+    let response = response.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = response.text().await.unwrap();
     let text = logs.text();
+    let cause = "canceling statement due to user request";
     assert!(
         text.lines().any(|line| line.contains("INFO")
             && line.contains(&format!("actor={alice}"))
             && line.contains(&format!("alert={id}"))
             && line.contains("requested=2")
-            && line.contains("compare fewer")),
+            && line.contains(cause)),
         "{text}"
+    );
+    assert!(!text.contains("took longer than"), "{text}");
+    assert!(body.contains("compare fewer"), "{body}");
+    assert!(
+        !body.contains(cause) && !body.contains("took longer than"),
+        "{body}"
     );
 }
 

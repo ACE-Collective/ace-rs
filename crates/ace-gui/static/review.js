@@ -117,7 +117,6 @@
         return;
     }
     const workspace = document.body.dataset.workspace;
-    const workspace_version = Number(document.body.dataset.workspaceVersion);
     const endpoint = "/workspace/metrics?workspace=" + encodeURIComponent(workspace);
     const now = () => Math.floor(performance.timeOrigin + performance.now());
     const focused = () => document.visibilityState === "visible" && document.hasFocus();
@@ -149,7 +148,9 @@
     let review = new Review(now, ({alert, screen, review_id, kind, timing}) => {
         if (batch && (batch.review_id !== review_id || batch.screen !== screen || batch.events.length >= 16)) flush();
         if (!batch) {
-            batch = {version: 1, workspace_version, screen, alert, review_id, events: []};
+            batch = {version: 1, screen, alert, review_id, events: []};
+            // Older servers reject extra fields. Only Workbench changed its investigation renderer.
+            if (workspace === "workbench") batch.workspace_version = Number(document.body.dataset.workspaceVersion);
             timer = setTimeout(flush, 100);
         }
         const history = kind === "exposure" && screen === "preview" && !dialog?.open &&
