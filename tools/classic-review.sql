@@ -13,6 +13,12 @@ WITH events AS (
            max(alert_type) AS alert_type, max(queue_class) AS queue_class,
            bool_and(is_default) AS site_default,
            bool_and(workspace = 'classic' AND renderer = 'classic') AS classic,
+           bool_and(workspace = 'triage' AND renderer = 'triage'
+                    AND workspace_version = renderer_version) AS triage,
+           bool_or(kind = 'exposure' AND screen = 'preview' AND phase = 'start') AS read_preview,
+           bool_or(screen = 'investigation') AS investigated,
+           bool_or(success AND screen = 'queue') AS finished_in_queue,
+           count(DISTINCT alert) AS alerts,
            max(renderer_version) AS version,
            count(DISTINCT renderer_version) AS versions,
            count(*) FILTER (WHERE success) AS affected,
@@ -33,7 +39,7 @@ WITH events AS (
            sum((timing->>'wait_ms')::bigint) AS wait_ms,
            sum((timing->>'hidden_ms')::bigint) AS hidden_ms,
            sum((timing->>'idle_ms')::bigint) AS idle_ms
-    FROM events GROUP BY review_id
+    FROM events GROUP BY analyst, review_id
 ), classified AS (
     SELECT *, CASE
         WHEN targets > 1 THEN 'bulk'
@@ -41,6 +47,11 @@ WITH events AS (
         WHEN affected = 0 THEN 'incomplete'
         WHEN affected <> 1 OR starts <> 1 OR gaps > 0 OR last_seq <> observed
             OR submitted IS DISTINCT FROM last_seq OR abandoned OR first_ms IS NULL THEN 'unmeasured'
+        WHEN triage AND versions = 1 AND alerts = 1 AND targets = 1 AND read_preview
+            AND errors = 0 AND NOT corrected THEN
+            CASE WHEN investigated THEN 'triage investigation'
+                 WHEN finished_in_queue THEN 'triage reading pane'
+                 ELSE 'unmeasured' END
         WHEN NOT classic OR versions <> 1 THEN 'mixed or trial'
         WHEN corrected THEN 'correction'
         WHEN errors > 0 THEN 'with errors'

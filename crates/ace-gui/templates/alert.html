@@ -11,19 +11,19 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} · ACE{% endblock %}
 {% block content %}
-{% if layout.workbench() %}
+{% if layout.queue_navigation() %}
 <nav class="bench-evidence" aria-label="Evidence">
   <a href="#overview">Overview</a>
   <a href="{% if verdicts.is_some() %}#detections{% else %}#fired-title{% endif %}">Detections</a>
   <a href="?tree=full#alert-tree">Observables</a>
   <a href="#analysis">Analysis tree</a>
-  <a href="#related">Related evidence</a>
+  {% if layout.workbench() %}<a href="#related">Related evidence</a>{% endif %}
   <a href="#source">Source details</a>
 </nav>
 <p id="bench-live" class="warning" role="alert" hidden></p>
 {% endif %}
-<section class="alert" data-init="@get('/alerts/{{ id }}/live?v={{ version }}&amp;w={{ work_version }}&amp;workspace={{ layout.workspace.id }}&amp;o={{ owner }}{{ self.stream_tree() }}'{% if layout.workbench() %}, {requestCancellation: 'cleanup'}{% endif %})">
-  <header class="alert-header"{% if layout.workbench() %} id="overview"{% endif %}>
+<section class="alert" data-init="@get('/alerts/{{ id }}/live?v={{ version }}&amp;w={{ work_version }}&amp;workspace={{ layout.workspace.id }}&amp;o={{ owner }}{{ self.stream_tree() }}'{% if layout.queue_navigation() %}, {requestCancellation: 'cleanup'}{% endif %})">
+  <header class="alert-header"{% if layout.queue_navigation() %} id="overview"{% endif %}>
   <h1>{{ title }}</h1>
   <p id="owner-notice" hidden></p>
   {%- if let Some(notice) = cache_notice %}
@@ -111,6 +111,7 @@
     {%- for action in alert_actions %} <a class="alert-action" href="{{ action.href }}" target="_blank" rel="noopener noreferrer"{% if let Some(title) = action.title %} title="{{ title }}"{% endif %}>{{ action.label }}</a>{% endfor %}</p>
   </div>
   </header>
+  {% if layout.triage() %}<div class="triage-evidence">{% endif %}
   {%- include "alert_work.html" %}
   <div class="alert-summary">
     <section class="fired" aria-labelledby="fired-title">
@@ -247,7 +248,7 @@
     <div role="status"></div>
   </details>
   {% endif %}
-  <details class="section"{% if layout.workbench() %} id="source"{% endif %} data-section-id="{{ details_section.id }}"{% if details_section.open %} open{% endif %}>
+  <details class="section"{% if layout.queue_navigation() %} id="source"{% endif %} data-section-id="{{ details_section.id }}"{% if details_section.open %} open{% endif %}>
     <summary>{{ details_section.title }} <span class="hint">{{ self.details_hint() }}</span></summary>
     <table class="details">
       {%- for detail in details %}
@@ -304,6 +305,7 @@
     </form>
   </details>
   {%- endif %}
+  {% if layout.triage() %}</div>{% endif %}
   <section class="overview" id="analysis">
     <h2>Analysis Overview</h2>
     {%- if let Some(form) = add_observable %}

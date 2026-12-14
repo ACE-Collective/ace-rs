@@ -16,7 +16,7 @@
 {%- for script in layout.scripts %}
 <script nonce="{{ layout.nonce }}" src="{{ script }}" defer></script>
 {%- endfor %}
-{%- if layout.workbench() || layout.recognition() %}
+{%- if layout.queue_navigation() || layout.recognition() %}
 <script nonce="{{ layout.nonce }}" src="{{ layout.workbench_script() }}" defer></script>
 {%- endif %}
 </head>
@@ -24,11 +24,12 @@
 <a class="skip" href="#content">Skip to the page</a>
 <header class="bar">
   <a class="brand" href="/">
-    {%- if layout.workbench() || layout.recognition() %}
+    {%- if layout.queue_navigation() || layout.recognition() %}
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 1 18 4V10Q18 16 10 19Q2 16 2 10V4Z"/></svg>
     {%- endif -%}
     ACE</a>
   {%- if let Some(username) = layout.username %}
+  {% block sidebar %}{% endblock %}
   <nav class="menu sections" aria-label="Sections">
     <a href="/"{% if layout.section() == "alerts" %} aria-current="page"{% endif %}>Alerts</a>
     {%- if layout.analyze %}
@@ -104,8 +105,8 @@
 <p class="notice">{{ layout.workspace.name }} is being retired. Choose another workspace to save a new default.</p>
 {%- endif %}
 </div>
-{%- if layout.workbench() %}
-<nav id="bench-tabs" aria-label="Open investigations"><a href="/?workspace=workbench">Queue</a></nav>
+{%- if layout.queue_navigation() %}
+<nav id="bench-tabs" aria-label="Open investigations"><a href="/?workspace={{ layout.workspace.id }}">Queue</a></nav>
 {%- endif %}
 {% block content %}{% endblock %}
 </main>

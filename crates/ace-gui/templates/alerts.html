@@ -17,7 +17,7 @@
     <input type="hidden" name="f" value="{{ f }}">
     {%- endfor %}
     <label for="search-query">Search</label>
-    <input type="search" id="search-query" name="q" maxlength="2000" placeholder="{% if layout.workbench() || layout.recognition() %}Search alerts{% else %}docusign invoice, ipv4:10.20.30.40, tag:phish{% endif %}">
+    <input type="search" id="search-query" name="q" maxlength="2000" placeholder="{% if layout.queue_navigation() || layout.recognition() %}Search alerts{% else %}docusign invoice, ipv4:10.20.30.40, tag:phish{% endif %}">
     <button type="submit">Search</button>
     <a href="/help/search/query-language">How to search</a>
   </form>

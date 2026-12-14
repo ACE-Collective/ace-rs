@@ -108,11 +108,19 @@ const WORKBENCH: Workspace = Workspace {
     investigation: Some(Investigation::CLASSIC),
 };
 
+pub(crate) const TRIAGE: &str = "triage";
 pub(crate) const RECOGNITION: &str = "recognition";
 
 /// Register additional workspaces here. Classic is always available.
 pub const REGISTERED: &[Workspace] = &[
     WORKBENCH,
+    Workspace {
+        id: TRIAGE,
+        name: "Triage",
+        version: 1,
+        stylesheet: Some(&TRIAGE_STYLE),
+        ..WORKBENCH
+    },
     Workspace {
         id: RECOGNITION,
         name: "Recognition",
@@ -126,6 +134,17 @@ pub const REGISTERED: &[Workspace] = &[
         ..WORKBENCH
     },
 ];
+
+static TRIAGE_STYLE: LazyLock<Asset> = LazyLock::new(|| {
+    Asset::stylesheet(
+        "triage",
+        concat!(
+            include_str!("../static/trial.css"),
+            include_str!("../static/triage.css")
+        )
+        .as_bytes(),
+    )
+});
 
 static WORKBENCH_STYLE: LazyLock<Asset> = LazyLock::new(|| {
     Asset::stylesheet(

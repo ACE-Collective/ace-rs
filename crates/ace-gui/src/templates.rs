@@ -154,6 +154,15 @@ impl Layout {
             .is_some_and(|renderer| renderer.id == "workbench")
     }
 
+    pub fn triage(&self) -> bool {
+        self.renderer
+            .is_some_and(|renderer| renderer.id == crate::workspace::TRIAGE)
+    }
+
+    pub fn queue_navigation(&self) -> bool {
+        self.workbench() || self.triage()
+    }
+
     pub fn recognition(&self) -> bool {
         self.renderer
             .is_some_and(|renderer| renderer.id == crate::workspace::RECOGNITION)

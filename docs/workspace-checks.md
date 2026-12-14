@@ -46,8 +46,9 @@ one Chromium instance, so run them in sequence.
 | --- | --- |
 | `contract_browser` | In every workspace the shortcut leaves a draft alone. Review, cancel and confirm the routine upload. With [measurements](workspace-metrics.md) on, the investigation and decision share a review and name the renderer. With them off, the same decision and comment persist without measurements. |
 | `workspace_browser` | Switch during review, decline and accept the warning, then return to Classic. Switching never confirms a decision. |
-| `commonalities_browser` | In both trials, expand a group and hover over filled, missing and linked squares. They remain distinct after the queue refreshes in a narrow window. |
+| `commonalities_browser` | In every trial, expand a group and hover over filled, missing and linked squares. They remain distinct after the queue refreshes in a narrow window. |
 | `workbench_browser` | Saved views open from the sidebar. Ticking the current alert keeps its marker visible while typing. Live changes preserve the draft, a stale decision cannot submit, and a partial bulk failure leaves only the unresolved selection. |
+| `triage_browser` | Open a saved queue by keyboard. A late preview must leave the new selection in place. Check the exact confirmed ID and comment, advancement, the result inspector and return to the queue. |
 | `recognition_browser` | Cancelling a category change preserves the draft. Open alerts do not count as analyst decisions. Contradictory evidence blocks confirmation until the analyst reviews the change. |
 
 Record the commit, per-screen renderers, test results and any omissions with the

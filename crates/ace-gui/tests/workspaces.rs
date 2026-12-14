@@ -1667,15 +1667,44 @@ async fn disabling_a_registered_stable_default_overrides_its_trial_policy() {
 }
 
 fn workbench() -> Workspaces {
-    let overlay = ace_sdk::Overlay::from_yaml(
+    trial("workbench")
+}
+
+fn trial(name: &str) -> Workspaces {
+    let overlay = ace_sdk::Overlay::from_yaml(&format!(
         "gui:
   workspaces:
-    enabled: [workbench]
+    enabled: [{name}]
     trials:
-      workbench: {stage: experimental, groups: [Testers]}",
-    )
+      {name}: {{stage: experimental, groups: [Testers]}}",
+    ))
     .expect("trial settings");
     Workspace::configured(&overlay.gui.workspaces, ace_gui::workspace::REGISTERED)
+}
+
+#[tokio::test]
+async fn triage_requires_trial_access_and_keeps_the_queue_on_return() {
+    let (stack, alice, session) = signed_in(trial("triage")).await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    let path = "/?workspace=triage";
+    let denied = get(&stack, &session, path).await;
+    assert_eq!(
+        attribute(&denied, "data-renderer").as_deref(),
+        Some("classic")
+    );
+    assert!(!denied.contains("/static/triage."));
+    join_group(&stack, &alice, "Testers").await;
+    for url in [path.to_string(), format!("/alerts/{id}?workspace=triage")] {
+        let page = get(&stack, &session, &url).await;
+        assert_eq!(attribute(&page, "data-renderer").as_deref(), Some("triage"));
+        contains_all(&page, &["/static/triage.", "href=\"/?workspace=triage\""]);
+        assert!(!page.contains("/static/ace."));
+    }
+    let default = get(&stack, &session, "/").await;
+    assert_eq!(
+        attribute(&default, "data-renderer").as_deref(),
+        Some("classic")
+    );
 }
 
 #[tokio::test]
@@ -1784,9 +1813,9 @@ async fn commonalities_browser() {
     assert!(result.await.unwrap().unwrap().success());
 }
 
-#[tokio::test]
-#[ignore = "requires pinned Chromium on the dev container's loopback"]
-async fn workbench_browser() {
+async fn mail_queue(
+    workspace: Workspaces,
+) -> (Stack, Actor, ace_service::UserId, Vec<uuid::Uuid>, i64) {
     let metrics = ace_sdk::overlay::WorkspaceMetrics {
         enabled: true,
         ..Default::default()
@@ -1801,7 +1830,7 @@ async fn workbench_browser() {
                 ..Default::default()
             },
         )
-        .with_workspace(workbench())
+        .with_workspace(workspace)
     })
     .await;
     let alice = user(&stack, "alice").await;
@@ -1858,6 +1887,53 @@ async fn workbench_browser() {
     .unwrap();
     let bob = user(&stack, "bob").await;
     take_alert(&stack, &bob, ids[3]).await;
+    (stack, alice, analyst, ids, domain)
+}
+
+#[tokio::test]
+#[ignore = "requires pinned Chromium on the dev container's loopback"]
+async fn triage_browser() {
+    let (stack, alice, _, ids, _) = mail_queue(trial("triage")).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let check = browser_check(&stack, "tests/triage_browser.py", &[]);
+    assert!(check.await.unwrap().unwrap().success());
+    let db = stack.test_db.db().pool();
+    let decisions: Vec<(uuid::Uuid, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT r.id, r.disposition, c.comment FROM analysis.roots r
+         LEFT JOIN analysis.alert_comments c ON c.root_id=r.id
+         WHERE r.disposition IS NOT NULL OR c.id IS NOT NULL",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        decisions,
+        [(
+            ids[1],
+            Some("FALSE_POSITIVE".into()),
+            Some("Shortcut".into())
+        )]
+    );
+    use sqlx::Row;
+    let report = crate::workspace_metrics::baseline(&stack).await;
+    let pane = report
+        .iter()
+        .find(|row| row.get::<&str, _>("cohort") == "triage reading pane")
+        .expect("report counts the confirmed preview");
+    assert_eq!(pane.get::<i64, _>("reviews"), 1);
+    assert_eq!(pane.get::<i64, _>("with_comment"), 1);
+    assert_eq!(pane.get::<i64, _>("version"), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires pinned Chromium on the dev container's loopback"]
+async fn workbench_browser() {
+    let (stack, alice, analyst, ids, domain) = mail_queue(workbench()).await;
+    let db = stack.test_db.db().pool();
+    let metrics = ace_sdk::overlay::WorkspaceMetrics {
+        enabled: true,
+        ..Default::default()
+    };
     let check = |phase: &str| browser_check(&stack, "tests/workbench_browser.py", &[phase]);
     let occupied = stack
         .open_stream(

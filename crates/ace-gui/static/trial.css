@@ -1,4 +1,4 @@
-/* Workbench and Recognition share the queue controls. Each supplies its own
+/* Trial workspaces share the queue controls. Each supplies its own
    header, accent, columns and evidence styles. */
 :root {
   --canvas: light-dark(#f2f4f7, #0d1014);

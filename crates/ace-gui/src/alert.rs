@@ -2247,6 +2247,8 @@ pub struct ResultPage {
     pub added: Vec<AddedObservable>,
     pub more_added: bool,
     pub focused_observable: Option<i64>,
+    /// Triage keeps the same bounded snapshot next to the selected result.
+    pub inspector_tree: Option<TreeView>,
 }
 
 impl ResultPage {
@@ -2281,6 +2283,7 @@ impl ResultPage {
             .collect();
         let node = observable_node(observable, false, Vec::new());
         Some(ResultPage {
+            inspector_tree: layout.triage().then(|| inspection_tree(tree, None)),
             layout,
             alert_id: tree.alert.summary.id,
             alert_title: tree.alert.summary.title.clone(),
@@ -2338,6 +2341,25 @@ struct BranchPage {
     tree: TreeView,
 }
 
+// Only the live alert page accepts the detection toggle. Keep scoped result
+// links on the same branch, even beyond the full tree's limit.
+fn inspection_tree(snapshot: &AlertTree, observable: Option<i64>) -> TreeView {
+    let mut tree = tree_view(snapshot, &[], &ObservableActions::empty());
+    tree.prunable = false;
+    if let Some(observable) = observable {
+        scope_results(&mut tree, observable);
+    }
+    tree
+}
+
+fn scope_results(tree: &mut TreeView, observable: i64) {
+    for line in &mut tree.lines {
+        if let TreeLine::Result(node) = line {
+            node.href.push_str(&format!("?observable={observable}"));
+        }
+    }
+}
+
 /// The selected observable and its modules, including those beyond the full tree's limit.
 pub(crate) async fn branch(
     State(gui): State<Gui>,
@@ -2357,14 +2379,7 @@ pub(crate) async fn branch(
         Ok(branch) => branch.tree,
         Err(error) => return Failure::from_service(error, &parts).into_response(),
     };
-    let mut tree = tree_view(&branch, &[], &ObservableActions::empty());
-    // There are no other branches to hide. Keep result links scoped to this observable too.
-    tree.prunable = false;
-    for line in &mut tree.lines {
-        if let TreeLine::Result(node) = line {
-            node.href.push_str(&format!("?observable={observable}"));
-        }
-    }
+    let tree = inspection_tree(&branch, Some(observable));
     let mut layout = viewer.layout;
     layout.renderer = Some(layout.workspace.investigation().0);
     gui.measure_reviews(&mut layout);
@@ -2398,7 +2413,7 @@ pub(crate) async fn result_page(
     let mut layout = viewer.layout;
     layout.renderer = Some(layout.workspace.investigation().0);
     let missing = |layout: Layout| {
-        if layout.workbench() {
+        if layout.queue_navigation() {
             (StatusCode::NOT_FOUND, render(&MissingResult { layout, id })).into_response()
         } else {
             Failure::new(StatusCode::NOT_FOUND, "There's no such result.", &parts).into_response()
@@ -2419,7 +2434,9 @@ pub(crate) async fn result_page(
                 .await
             {
                 Ok(branch) => branch,
-                Err(ServiceError::NotFound(_)) if layout.workbench() => return missing(layout),
+                Err(ServiceError::NotFound(_)) if layout.queue_navigation() => {
+                    return missing(layout);
+                }
                 Err(error) => return Failure::from_service(error, &parts).into_response(),
             };
             ResultPage::new(layout.clone(), &branch.tree, result, &gui.views).map(|mut page| {
@@ -2436,13 +2453,18 @@ pub(crate) async fn result_page(
                     .collect();
                 page.more_added = branch.more;
                 page.focused_observable = Some(observable);
+                if let Some(tree) = &mut page.inspector_tree {
+                    scope_results(tree, observable);
+                }
                 page
             })
         }
         None => {
             let tree = match gui.service.alert_tree(&viewer.actor, id).await {
                 Ok(tree) => tree,
-                Err(ServiceError::NotFound(_)) if layout.workbench() => return missing(layout),
+                Err(ServiceError::NotFound(_)) if layout.queue_navigation() => {
+                    return missing(layout);
+                }
                 Err(error) => return Failure::from_service(error, &parts).into_response(),
             };
             ResultPage::new(layout.clone(), &tree, result, &gui.views)

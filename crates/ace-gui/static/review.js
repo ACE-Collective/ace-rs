@@ -150,7 +150,7 @@
         if (!batch) {
             batch = {version: 1, screen, alert, review_id, events: []};
             // Keep the original Classic payload for older servers.
-            if (workspace === "workbench" || workspace === "recognition") {
+            if (workspace !== "classic") {
                 batch.workspace_version = Number(document.body.dataset.workspaceVersion);
             }
             timer = setTimeout(flush, 100);
