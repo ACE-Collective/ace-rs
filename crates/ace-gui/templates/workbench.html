@@ -1,7 +1,7 @@
 {% extends "alerts.html" %}
 {% block heading %}
 <div class="bench-heading">
-  <h1>Alerts</h1>
+  <h1>{% if layout.workspace.id == "recognition" %}Recognition{% else %}Alerts{% endif %}</h1>
   <span><kbd>j</kbd> next &nbsp; <kbd>k</kbd> previous &nbsp; <kbd>Enter</kbd> investigate &nbsp; <kbd>f</kbd> review false positive</span>
 </div>
 {% endblock %}
@@ -9,9 +9,22 @@
 <details class="bench-search"><summary>Search alerts</summary>{{ super() }}</details>
 {% endblock %}
 {% block bulk %}
+{% if layout.workspace.id == "recognition" %}
+<label>Show on this page
+  <select id="activity-view">
+    <option value="">All alerts</option>
+    <option value="matches">Matches</option>
+    <option value="changes">Changes</option>
+    <option value="warnings">Warnings</option>
+    <option value="missing">Missing history</option>
+  </select>
+</label>
+<output id="activity-count" for="activity-view"></output>
+{% else %}
 <details class="bench-bulk"><summary>Actions on ticked alerts</summary>
   {{ super() }}
 </details>
+{% endif %}
 {% endblock %}
 {% block queue %}
 <div class="bench">

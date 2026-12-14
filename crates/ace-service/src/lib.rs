@@ -628,12 +628,20 @@ pub fn disposition_version(
     format!("{id}:{stamp}:{}", disposition.unwrap_or_default())
 }
 
+type PreviewCheck<'a> = dyn Fn(
+        &alert_preview::AlertPreview,
+        Option<activity::history::History>,
+    ) -> Result<bool, ServiceError>
+    + Sync
+    + 'a;
+
 /// A GUI decision must still match the version the analyst reviewed. API and automated callers
 /// continue to pass the alert id alone.
 #[derive(Clone, Copy)]
 pub struct DispositionTarget<'a> {
     id: Uuid,
     version: Option<&'a str>,
+    check: Option<&'a PreviewCheck<'a>>,
 }
 
 impl<'a> DispositionTarget<'a> {
@@ -641,13 +649,25 @@ impl<'a> DispositionTarget<'a> {
         Self {
             id,
             version: Some(version),
+            check: None,
         }
+    }
+
+    /// Compare the displayed evidence after locking the alert. The renderer
+    /// owns the comparison, including what to show when history is unavailable.
+    pub fn with_preview_check(mut self, check: &'a PreviewCheck<'a>) -> Self {
+        self.check = Some(check);
+        self
     }
 }
 
 impl From<Uuid> for DispositionTarget<'_> {
     fn from(id: Uuid) -> Self {
-        Self { id, version: None }
+        Self {
+            id,
+            version: None,
+            check: None,
+        }
     }
 }
 
@@ -961,7 +981,11 @@ impl Service {
             Some(_) if dispositions::is_analyst(by) => Some(observable_comments::author_of(by)?),
             _ => None,
         };
-        let DispositionTarget { id: root, version } = target.into();
+        let DispositionTarget {
+            id: root,
+            version,
+            check,
+        } = target.into();
         // Locks first, so `before` is what this write replaces. The title is capped here,
         // not by the column: it's whatever the alert's sender wrote.
         let found = sqlx::query!(
@@ -990,6 +1014,20 @@ impl Service {
             {
                 return Err(ServiceError::Conflict(
                     "The disposition changed. Review the alert again.".to_owned(),
+                ));
+            }
+        }
+        if let Some(check) = check {
+            gate::require(tx.conn(), by, &ALERT_READ, "alert_preview").await?;
+            // Undo the preview's local statement timeout before writing. Keep
+            // the root lock in the outer transaction throughout both reads.
+            let mut read = tx.savepoint().await?;
+            let preview = self.preview_in(&mut read, by, root).await?;
+            let history = self.locked_comparison(&mut read, by, root).await;
+            read.rollback().await?;
+            if !check(&preview, history)? {
+                return Err(ServiceError::Conflict(
+                    "Evidence changed. Review the alert again before deciding.".into(),
                 ));
             }
         }

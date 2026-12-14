@@ -168,3 +168,39 @@
     min-width: min(13rem, 90vw);
   }
 }
+
+.activity-warning {
+  padding: var(--space-1) var(--space-2);
+  margin-block: var(--space-1);
+  color: var(--warn-fg);
+  background: var(--warn-bg);
+  border-inline-start: 3px solid currentColor;
+  font-weight: 600;
+}
+
+.activity {
+  overflow-wrap: anywhere;
+}
+
+.activity table {
+  table-layout: fixed;
+  margin-block: var(--space-2);
+}
+
+.activity summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: var(--space-1);
+}
+
+.activity-change > * {
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.activity blockquote {
+  margin: var(--space-2) 0;
+  padding: var(--space-2);
+  border-inline-start: 3px solid var(--border);
+  white-space: pre-wrap;
+}

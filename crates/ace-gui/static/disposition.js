@@ -41,12 +41,16 @@
             return;
         }
         const versions = new Set(targets.map(field => field.dataset.version));
+        const evidence = () => document.querySelector("#preview-content [data-evidence]")?.dataset.evidence;
+        const reviewed = source === cursor ? evidence() : null;
         current = () => {
+            if (reviewed && reviewed !== evidence()) return false;
             const rows = selection();
             return (single || source.elements.disposition.value === decision) &&
                 rows.length === versions.size && rows.every(row => versions.has(row.dataset.version));
         };
         list.replaceChildren();
+        if (reviewed) hidden("evidence", reviewed);
         for (const field of targets) {
             const item = document.createElement("li");
             const id = document.createElement("code");
@@ -70,6 +74,9 @@
         confirm.value = decision;
         confirm.textContent = "Confirm " + decision + " for " + targets.length +
             (targets.length === 1 ? " alert" : " alerts");
+        warning.textContent = reviewed ?
+            "The alert or its evidence changed. Cancel and review it again before deciding." :
+            "The selection changed. Copy your draft, cancel and review the alerts again.";
         warning.hidden = true;
         resetSubmission();
         dialog.showModal();

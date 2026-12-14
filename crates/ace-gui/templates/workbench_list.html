@@ -2,8 +2,8 @@
 {% block table %}
 <table>
   <thead><tr>
-    <th><input type="checkbox" id="tick-all" aria-label="Tick every alert on this page" data-ids="{{ list.ids }}"
-               data-on:change="$_sel = el.checked ? JSON.parse(el.dataset.ids) : []"></th>
+    {% if list.rows[0].recognition.is_none() %}<th><input type="checkbox" id="tick-all" aria-label="Tick every alert on this page" data-ids="{{ list.ids }}"
+               data-on:change="$_sel = el.checked ? JSON.parse(el.dataset.ids) : []"></th>{% endif %}
     <th>Sort by
       {% for header in list.headers %}
       {% if let Some(href) = header.href %}<a href="{{ href }}">{{ header.label }}{{ header.arrow }}</a>{% endif %}
@@ -12,10 +12,18 @@
   </tr></thead>
   <tbody>
   {% for row in list.rows %}
-    <tr id="alert-row-{{ row.id }}">
-      <td>{% include "alert_tick.html" %}</td>
+    <tr id="alert-row-{{ row.id }}"{% if let Some(summary) = row.recognition %}
+        data-views="{% if summary.matches %}matches {% endif %}{% if summary.change.is_some() %}changes {% endif %}{% if !summary.warnings.is_empty() %}warnings {% endif %}{% if summary.missing %}missing{% endif %}"{% endif %}>
+      {% if row.recognition.is_none() %}<td>{% include "alert_tick.html" %}</td>{% endif %}
       <td>
         <a href="/alerts/{{ row.id }}" data-preview="{{ row.id }}" aria-controls="alert-preview">{{ row.title }}</a>
+        {% if let Some(summary) = row.recognition %}
+        <input type="hidden" name="alert" value="{{ row.id }}" data-title="{{ row.title }}" data-version="{{ row.decision_version }}">
+        <div>{{ summary.rule }}</div>
+        {% for warning in summary.warnings %}<div class="activity-warning">{{ warning }}</div>{% endfor %}
+        {% if let Some(change) = summary.change %}<div><strong>{{ change }}</strong></div>{% endif %}
+        {% for count in summary.counts %}<div>{{ count }}</div>{% endfor %}
+        {% endif %}
         <div class="muted">
           {% for cell in row.cells %}
           {% if cell.id != "description" && !cell.text.is_empty() %}

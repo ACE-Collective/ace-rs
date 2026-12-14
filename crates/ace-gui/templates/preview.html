@@ -7,6 +7,10 @@
   <div><dt>Remediation</dt><dd>{% if state == "none" %}No coverage status available{% else %}<a href="/alerts/{{ alert.id }}#remediation">{{ state.replace("_", " ") }}</a>{% endif %}</dd></div>
   {% endif %}
 </dl>
+{% if let Some(comparison) = comparison %}
+{% include "preview_work.html" %}
+{% include "recognition.html" %}
+{% else %}
 <h3>What fired</h3>
 {% if alert.detections.is_empty() %}
 <p class="muted">No detection recorded.</p>
@@ -16,6 +20,7 @@
   <li><a href="/alerts/{{ alert.id }}#d{{ detection.id }}">{{ detection.description }}</a> on {% if let Some(value) = detection.on %}{{ value }}{% else %}the alert{% endif %}</li>
   {% endfor %}
 </ul>
+{% endif %}
 {% endif %}
 <h3>Key observables</h3>
 {% if alert.observables.is_empty() %}
@@ -27,18 +32,7 @@
   {% endfor %}
 </ul>
 {% endif %}
-{% if let Some(work) = alert.work %}
-{% if !work.is_empty() %}
-<h3>Unfinished, incomplete and failed analysis</h3>
-<ul>
-  {% for task in work %}
-  <li><a href="/alerts/{{ alert.id }}{% if let Some(result) = task.result %}/results/{{ result }}?observable={{ task.observable }}{% else if task.state == "failed" %}/observables/{{ task.observable }}#o{{ task.observable }}{% else %}#alert-work{% endif %}">{{ task.module }}</a> {{ task.state }}{% if let Some(reason) = task.error %} ({{ reason }}){% endif %}</li>
-  {% endfor %}
-</ul>
-{% endif %}
-{% else %}
-<p class="muted">Task status unavailable.</p>
-{% endif %}
+{% if comparison.is_none() %}{% include "preview_work.html" %}{% endif %}
 {% if let Some(comment) = alert.latest_comment %}
 <h3><a href="/alerts/{{ alert.id }}#comments">Latest comment</a></h3>
 <p>{{ comment }}</p>

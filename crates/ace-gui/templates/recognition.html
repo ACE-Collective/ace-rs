@@ -1,0 +1,51 @@
+<div class="activity">
+{% for warning in comparison.summary.warnings %}
+<p class="activity-warning">{{ warning }}</p>
+{% endfor %}
+{% if !alert.detections.is_empty() %}
+<div class="activity-warning">
+  <strong>Check current detections independently</strong>
+  {% for detection in alert.detections %}
+  <div><a href="/alerts/{{ alert.id }}#d{{ detection.id }}">{{ detection.description }}</a>{% if let Some(value) = detection.on %} on {{ value }}{% endif %}</div>
+  {% endfor %}
+</div>
+{% endif %}
+{% if let Some(history) = comparison.history %}
+{% if alert.truncated %}{% if let Some(latest) = history.latest_detection %}<p class="activity-warning">Latest detection · {{ latest }}</p>{% endif %}{% endif %}
+<section data-history="{{ comparison.coverage() }}">
+<h3>Recurring activity</h3>
+{% if let Some(rule) = history.rule %}
+<div><strong>{{ rule }}</strong> (version {{ history.version.unwrap_or_default() }}){% for (name,field) in history.anchors %} · {{ name }} {{ crate::recognition::value(field) }}{% endfor %}</div>
+{% endif %}
+<div>30 days before this alert · {{ history.start }} to {{ history.end }}</div>
+{% if history.exact.total + history.different.total == 0 %}
+  {% if comparison.coverage() == "complete" %}<p>No prior activity in 30 days.</p>{% endif %}
+{% else %}
+<p class="muted">FP means false positive. TP means true positive. Counts include all indexed alerts in each group. Up to ten examples follow.</p>
+{% for (pattern,counts) in crate::recognition::patterns(history) %}
+<h4>{{ counts }}</h4>
+{% for prior in pattern.examples %}
+<details{% if loop.first %} open{% endif %}>
+  <summary>{{ prior.disposition.as_deref().unwrap_or("OPEN") }}{% if let Some(actor) = prior.reviewer %} by {{ actor.name.as_deref().unwrap_or(&actor.id) }}{% endif %}{% if let Some(at) = prior.decided_at %} · {{ at }}{% endif %}</summary>
+  {% if prior.warnings.analysis_incomplete %}<p class="activity-warning">Prior analysis incomplete</p>{% endif %}
+  {% if prior.warnings.failed_check %}<p class="activity-warning">Prior check failed</p>{% endif %}
+  <table>
+    <thead><tr><th>Field</th><th>Current</th><th><a href="/alerts/{{ prior.id }}">Prior alert · {{ prior.alerted_at }}</a></th></tr></thead>
+    <tbody>
+    {% for (field,current,old,changed) in crate::recognition::fields(history,prior) %}
+    <tr{% if changed %} class="activity-change"{% endif %}><th scope="row">{{ field }}{% if changed %} (changed){% endif %}</th><td>{{ current }}</td><td>{{ old }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if let Some(comment) = prior.comment %}
+  <blockquote><a href="/alerts/{{ prior.id }}#comments">Decision comment{% if comment.edited_at.is_some() %} (edited){% endif %}</a> · {{ comment.comment }}</blockquote>
+  {% endif %}
+</details>
+{% endfor %}
+{% endfor %}
+{% endif %}
+</section>
+{% else %}
+<p class="activity-warning" data-history="unavailable">History unavailable</p>
+{% endif %}
+</div>

@@ -1,0 +1,12 @@
+{% if let Some(work) = alert.work %}
+{% if !work.is_empty() %}
+<h3>Unfinished, incomplete and failed analysis</h3>
+<ul>
+  {% for task in work %}
+  <li><a href="/alerts/{{ alert.id }}{% if let Some(result) = task.result %}/results/{{ result }}?observable={{ task.observable }}{% else if task.state == "failed" %}/observables/{{ task.observable }}#o{{ task.observable }}{% else %}#alert-work{% endif %}">{{ task.module }}</a> {{ task.state }}{% if let Some(reason) = task.error %} ({{ reason }}){% endif %}</li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% else %}
+<p class="muted">Task status unavailable.</p>
+{% endif %}

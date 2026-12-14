@@ -151,8 +151,32 @@
             batch = {version: 1, screen, alert, review_id, events: []};
             timer = setTimeout(flush, 100);
         }
-        batch.events.push({id: randomId(), kind, timing});
+        const history = kind === "exposure" && screen === "preview" && !dialog?.open &&
+            preview?.dataset.alert === alert ? visibleHistory?.dataset.history : undefined;
+        batch.events.push({id: randomId(), kind, timing, history});
     });
+
+    // A narrow viewport or long warning can put history below the fold.
+    // Record it once it actually enters the focused preview.
+    let visibleHistory;
+    if (workspace === "recognition" && inline && window.IntersectionObserver) {
+        const observer = new IntersectionObserver(entries => {
+            for (const entry of entries) {
+                if (!entry.target.isConnected) continue;
+                visibleHistory = entry.isIntersecting ? entry.target : undefined;
+                if (visibleHistory && focused() && !dialog?.open &&
+                    review.current?.screen === "preview" && review.current.alert === preview.dataset.alert) {
+                    review.record("exposure");
+                }
+            }
+        });
+        preview.addEventListener("ace-preview", () => {
+            observer.disconnect();
+            visibleHistory = undefined;
+            const history = preview.querySelector("[data-history]");
+            if (history) observer.observe(history);
+        });
+    }
 
     function visible() {
         review.focus(focused());

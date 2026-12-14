@@ -10,32 +10,36 @@
   let current;
   const report = detail => dialog.dispatchEvent(new CustomEvent("ace-preview", {detail}));
 
-  async function preview(id) {
+  async function preview(id, refresh = false) {
     current?.abort();
     const request = current = new AbortController();
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
     const selected = () => current === request && (inline || dialog.open) && dialog.dataset.alert === id;
     dialog.dataset.alert = id;
     retry.hidden = true;
-    content.textContent = "Loading preview…";
+    if (!refresh) content.textContent = "Loading preview…";
     if (!inline && !dialog.open) dialog.showModal();
-    report("request");
+    if (!refresh) report("request");
     try {
       const response = await fetch("/alerts/" + id + "/preview?workspace=" + encodeURIComponent(document.body.dataset.workspace), {
         signal, redirect: "error", headers: {"Datastar-Request": "true"}
       });
       if (!selected()) return;
       if (response.status === 401) {
-        report("error");
         content.textContent = "Session expired. Reload the queue to sign in.";
+        report("error");
         return;
       }
       if (!response.ok) throw new Error("Preview unavailable");
       const html = await response.text();
       if (selected()) {
         const fragment = new DOMParser().parseFromString(html, "text/html");
+        const evidence = fragment.querySelector("[data-evidence]")?.dataset.evidence;
+        if (document.getElementById("activity-view") && !evidence) throw new Error("Trial unavailable");
+        if (refresh && evidence === content.querySelector("[data-evidence]")?.dataset.evidence) return;
         content.replaceChildren(...fragment.body.childNodes);
-        report("ready");
+        if (refresh) content.scrollTop = 0;
+        report(refresh ? "updated" : "ready");
       }
     } catch (error) {
       if (!selected()) return;
@@ -46,7 +50,10 @@
     }
   }
 
-  if (inline) dialog.addEventListener("ace-preview-load", event => preview(event.detail));
+  if (inline) {
+    dialog.addEventListener("ace-preview-load", event => preview(event.detail));
+    dialog.addEventListener("ace-preview-refresh", () => preview(dialog.dataset.alert, true));
+  }
   else document.body.addEventListener("click", event => {
     const link = event.target.closest("a[data-preview]");
     if (!link || event.defaultPrevented || event.button !== 0 ||

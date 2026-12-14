@@ -1927,9 +1927,21 @@ pub(crate) async fn preview(
     };
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
     let choice = gui.workspace_update(&viewer.actor, &query).await;
-    let (_, draw) = choice.workspace.preview();
-    let preview = draw(&crate::workspace::Preview { alert: &alert });
+    let (renderer, draw) = choice.workspace.preview();
+    let comparison = if renderer.id == crate::workspace::RECOGNITION {
+        Some(crate::recognition::Comparison::read(&gui.service, &viewer.actor, &alert).await)
+    } else {
+        None
+    };
+    let preview = draw(&crate::workspace::Preview {
+        alert: &alert,
+        comparison,
+    });
     crate::session::rendered(preview.map(|mut html| {
+        if renderer.id == crate::workspace::RECOGNITION {
+            let token = crate::recognition::evidence(&html);
+            html.insert_str(0, &format!(r#"<span hidden data-evidence="{token}"></span>"#));
+        }
         if choice.fallback {
             html.insert_str(0, r#"<p class="notice">That workspace is unavailable. Close this preview and reload the queue to switch layouts.</p>"#);
         }

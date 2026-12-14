@@ -989,8 +989,18 @@ impl Stack {
         session: &str,
         form: &[(impl serde::Serialize, String)],
     ) -> reqwest::Response {
+        self.post_review(session, form, "/alerts/disposition/review")
+            .await
+    }
+
+    pub(crate) async fn post_review(
+        &self,
+        session: &str,
+        form: &[(impl serde::Serialize, String)],
+        path: &str,
+    ) -> reqwest::Response {
         self.http
-            .post(format!("{}/alerts/disposition/review", self.url))
+            .post(format!("{}{path}", self.url))
             .header("origin", &self.url)
             .header("cookie", cookie(session))
             .form(form)

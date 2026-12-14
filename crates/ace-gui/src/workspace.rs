@@ -38,6 +38,7 @@ pub struct Investigation {
 #[template(path = "preview.html")]
 pub struct Preview<'a> {
     pub alert: &'a ace_service::alert_preview::AlertPreview,
+    pub(crate) comparison: Option<crate::recognition::Comparison>,
 }
 
 pub type PreviewRenderer = fn(&Preview<'_>) -> askama::Result<String>;
@@ -81,8 +82,7 @@ pub static CLASSIC: Workspace = Workspace {
     investigation: Some(Investigation::CLASSIC),
 };
 
-/// Register additional workspaces here. Classic is always available.
-pub const REGISTERED: &[Workspace] = &[Workspace {
+const WORKBENCH: Workspace = Workspace {
     id: "workbench",
     name: "Workbench",
     version: 1,
@@ -108,7 +108,23 @@ pub const REGISTERED: &[Workspace] = &[Workspace {
     }),
     preview: Some(CLASSIC_PREVIEW),
     investigation: None,
-}];
+};
+
+pub(crate) const RECOGNITION: &str = "recognition";
+
+/// Register additional workspaces here. Classic is always available.
+pub const REGISTERED: &[Workspace] = &[
+    WORKBENCH,
+    Workspace {
+        id: RECOGNITION,
+        name: "Recognition",
+        queue: Some(Queue {
+            selection: false,
+            ..WORKBENCH.queue.unwrap()
+        }),
+        ..WORKBENCH
+    },
+];
 
 static WORKBENCH_STYLE: LazyLock<Asset> =
     LazyLock::new(|| Asset::stylesheet("workbench", include_bytes!("../static/workbench.css")));

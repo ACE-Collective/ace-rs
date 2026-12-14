@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ace_service::{
     Actor, ServiceError,
-    workspace_metrics::{Event, Interaction, Presentation, Timing},
+    workspace_metrics::{Event, HistoryVisibility, Interaction, Presentation, Timing},
 };
 use axum::{
     Json,
@@ -32,6 +32,7 @@ struct Input {
     id: Uuid,
     kind: Interaction,
     timing: Option<Timing>,
+    history: Option<HistoryVisibility>,
 }
 
 #[derive(Deserialize)]
@@ -78,11 +79,24 @@ pub(crate) async fn interactions(
         }
         _ => return StatusCode::BAD_REQUEST,
     };
-    let events = batch
-        .events
-        .into_iter()
-        .map(|e| Event::timed(e.id, batch.alert, e.kind, e.timing))
-        .collect::<Vec<_>>();
+    let mut events = Vec::with_capacity(batch.events.len());
+    for event in batch.events {
+        events.push(match event.history {
+            Some(history) => {
+                let (
+                    Screen::Preview,
+                    Some(alert),
+                    Interaction::Exposure,
+                    crate::workspace::RECOGNITION,
+                ) = (batch.screen, batch.alert, event.kind, workspace.id)
+                else {
+                    return StatusCode::BAD_REQUEST;
+                };
+                Event::history_exposure(event.id, alert, event.timing, history)
+            }
+            None => Event::timed(event.id, batch.alert, event.kind, event.timing),
+        });
+    }
     gui.record_metrics(
         &viewer.actor,
         workspace,
