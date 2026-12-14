@@ -26,6 +26,13 @@ def ready(i):
     assert read('document.querySelector("[data-preview][aria-current]").dataset.preview') == ids[i]
 
 
+def measured(i, kind, phase):
+    event = wait(f"{kind} {phase} for row {i}", f"""window.measurements?.find(e =>
+        e.alert === "{ids[i]}" && e.kind === "{kind}" && e.phase === "{phase}")""")
+    assert event["status"] == 204, event
+    return event
+
+
 def layout_matches():
     return read('''(() => {
         const find = selector => document.querySelector(selector);
@@ -50,6 +57,22 @@ wait("trial", 'document.body?.dataset.renderer === "triage" && document.readySta
 read('document.querySelector(".save-filter input[name=name]").value = "Mail"; document.querySelector(".save-filter").requestSubmit()')
 wait("saved view", 'document.querySelector(".bench-views a:last-child")?.textContent.trim() === "Mail"')
 tab_to(".bench-views a:last-child")
+# The server admits two concurrent writes per analyst. Check each measurement
+# before driving another screen change that could flush the next batch.
+page.call("Page.addScriptToEvaluateOnNewDocument", source="""
+window.measurements = [];
+const fetchPage = window.fetch;
+window.fetch = async (...args) => {
+    const response = await fetchPage(...args);
+    if (String(args[0]).includes("/workspace/metrics?")) {
+        const {alert, review_id, events} = JSON.parse(args[1].body);
+        for (const {kind, timing} of events) {
+            window.measurements.push({alert, review_id, kind, ...timing, status: response.status});
+        }
+    }
+    return response;
+};
+""")
 read("window.before = true")
 key("Enter")
 wait("reopened saved view", '!window.before && document.readyState === "complete" && location.search.includes("Mail")')
@@ -79,6 +102,9 @@ ready(2)
 read("window.release()")
 wait("late response", "window.released")
 ready(2)
+# The next confirmation will advance to this row again.
+measured(2, "exposure", "start")
+read("window.measurements.length = 0")
 key("k")
 ready(1)
 assert read("document.activeElement.dataset.preview") == ids[1]
@@ -110,15 +136,19 @@ tab_to("#preview-content h2 a")
 key("f")
 assert read("document.activeElement.id") == "review-comment"
 assert read('document.querySelector("#disposition-review [name=alert]").value') == ids[1]
+measured(1, "selection", "checkpoint")
 key("Escape")
 assert not read('document.querySelector("#disposition-dialog").open')
 ready(1)
+measured(1, "cancellation", "checkpoint")
 key("f")
 page.call("Input.insertText", text="Shortcut")
 visual.capture(page, "triage-draft")
 tab_to("#disposition-review [name=confirm]")
 key(" ")
 ready(2)
+measured(1, "review", "submit")
+clean = measured(2, "exposure", "start")
 assert read("document.activeElement.dataset.preview") == ids[2]
 # Leave room to move the list without scrolling the selected alert out of view.
 page.call("Emulation.setDeviceMetricsOverride", width=1440, height=620, deviceScaleFactor=1, mobile=False)
@@ -128,12 +158,14 @@ queue = read("location.href")
 key("Enter")
 wait("investigation", 'document.querySelector("#alert-tree .result[data-module=lookup]") && document.readyState === "complete"')
 visual.viewport(page)
+assert measured(2, "investigation", "checkpoint")["review_id"] == clean["review_id"]
 visual.capture(page, "triage-investigation")
 tab_to("#alert-tree .result a.summary")
 key("Enter")
 wait("result", 'document.querySelector(".failure-message")?.innerText.includes("Domain lookup failed")')
 assert read('document.body.dataset.renderer') == "triage"
 assert read('document.querySelector("#alert-tree .result a[aria-current]")?.pathname === location.pathname')
+assert measured(2, "investigation", "checkpoint")["review_id"] == clean["review_id"]
 visual.capture(page, "triage-result")
 result = read("location.pathname + location.search")
 page.call("Emulation.setDeviceMetricsOverride", width=1440, height=620, deviceScaleFactor=1, mobile=False)
@@ -141,22 +173,54 @@ tab_to("#bench-tabs > a")
 key("Enter")
 wait("original queue", f'location.href === "{queue}" && document.readyState === "complete"')
 ready(2)
+assert measured(2, "exposure", "checkpoint")["review_id"] == clean["review_id"]
 wait("queue scroll position", f'document.querySelector("#alert-page").scrollTop === {top}')
 key("f")
 tab_to("#disposition-review [name=confirm]")
 key(" ")
 ready(3)
+assert measured(2, "review", "submit")["review_id"] == clean["review_id"]
 visual.viewport(page, 1050)
 wait("collapsed sidebar", '!document.querySelector("#triage-views").open')
 assert read('document.querySelector("#alert-page").getBoundingClientRect().right <= document.querySelector("#alert-preview").getBoundingClientRect().left')
-for _ in range(3):
-    key("j")
+# Return to a second investigation, this time with one failed preview.
+key("j")
+ready(4)
+start = measured(4, "exposure", "start")
+key("Enter")
+wait("open investigation", '!!document.querySelector("#alert-tree") && document.readyState === "complete"')
+assert measured(4, "investigation", "checkpoint")["review_id"] == start["review_id"]
+intercept = page.call("Page.addScriptToEvaluateOnNewDocument", source="""
+const original = window.fetch;
+window.fetch = (...args) => {
+    if (!String(args[0]).includes("/preview?")) return original(...args);
+    window.fetch = original;
+    return Promise.resolve(new Response("", {status: 503}));
+};
+""")
+tab_to("#bench-tabs > a")
+key("Enter")
+wait("retry visible", 'document.querySelector("#preview-retry")?.hidden === false')
+page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=intercept["identifier"])
+assert read('document.querySelector("#preview-content").innerText') == "Preview unavailable."
+failed = measured(4, "review", "error")
+read('document.querySelector("#preview-retry").click()')
+ready(4)
+resumed = measured(4, "exposure", "checkpoint")
+assert start["review_id"] == failed["review_id"] == resumed["review_id"], (start, failed, resumed)
+assert resumed["seq"] == failed["seq"] + 1
+key("f")
+tab_to("#disposition-review [name=confirm]")
+key(" ")
+ready(5)
+assert measured(4, "review", "submit")["review_id"] == start["review_id"]
+key("j")
 ready(6)
 visual.narrow(page, "triage")
 
 # Remove the restored row before the queue scripts run, as if the alert left the view.
 key("Enter")
-wait("second investigation", '!!document.querySelector("#alert-tree") && document.readyState === "complete"')
+wait("investigation before row removal", '!!document.querySelector("#alert-tree") && document.readyState === "complete"')
 page.call("Page.addScriptToEvaluateOnNewDocument", source=f"""
 document.addEventListener("readystatechange", () => {{
     if (document.readyState === "interactive") document.getElementById("alert-row-{ids[6]}")?.remove();
@@ -167,10 +231,12 @@ key("Enter")
 wait("missing row", 'document.querySelector("#bench-warning")?.textContent.includes("left the queue")')
 key("j")
 ready(0)
+measured(0, "exposure", "start")
 key("f")
 tab_to("#disposition-review [name=confirm]")
 key(" ")
 wait("next preview", 'document.querySelector("#preview-content h2 a") && !document.querySelector("#cursor fieldset").disabled && !document.querySelector("#disposition-dialog").open')
+measured(0, "review", "submit")
 
 # Add preceding rows before the deferred scripts select the result.
 page.call("Page.addScriptToEvaluateOnNewDocument", source="""

@@ -74,6 +74,15 @@
             return transfer;
         }
 
+        begin(alert, screen, transfer) {
+            this.current = transfer ? {...transfer, screen} : {alert, screen, review_id: randomId(), seq: 0};
+            this.last = this.now();
+            const gap = transfer ? Math.max(0, this.last - transfer.left) : 0;
+            const hidden = this.waiting ? Math.min(this.time.hidden_ms, gap) : 0;
+            this.waiting = false;
+            this.time = {active_ms: 0, wait_ms: gap - hidden, hidden_ms: hidden, idle_ms: 0};
+        }
+
         show(alert, screen, requested, transfer, switched = false) {
             if (!this.focused) return;
             if (this.current?.alert === alert) {
@@ -81,12 +90,7 @@
                 transfer = this.leave();
             } else this.abandon();
             const resume = transfer?.alert === alert;
-            this.current = resume ? {...transfer, screen} : {alert, screen, review_id: randomId(), seq: 0};
-            this.last = this.now();
-            const gap = resume ? Math.max(0, this.last - transfer.left) : 0;
-            const hidden = this.waiting ? Math.min(this.time.hidden_ms, gap) : 0;
-            this.waiting = false;
-            this.time = {active_ms: 0, wait_ms: gap - hidden, hidden_ms: hidden, idle_ms: 0};
+            this.begin(alert, screen, resume ? transfer : null);
             this.until = this.last + 60000;
             this.record("exposure", switched ? "switch" : resume ? "checkpoint" : "start",
                 resume || requested == null ? null : this.last - requested);
@@ -244,7 +248,12 @@
     function unsuccessfulPreview(id, kind, phase) {
         const clock = paused || review;
         if (clock.current) clock.record(kind, phase);
-        else if (requested != null) {
+        else if (returning && phase === "error") {
+            // Retry continues this investigation from the error, without an exposure yet.
+            clock.tick();
+            clock.begin(id, "preview", returning);
+            returning = clock.leave(phase);
+        } else if (requested != null) {
             // A request that never showed evidence isn't a timed review.
             clock.tick();
             clock.send({alert: id, screen: "preview", review_id: randomId(), kind,

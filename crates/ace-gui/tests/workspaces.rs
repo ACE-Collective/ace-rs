@@ -1916,6 +1916,7 @@ async fn triage_browser() {
                 Some("Shortcut".into())
             ),
             (ids[2], Some("FALSE_POSITIVE".into()), None),
+            (ids[4], Some("FALSE_POSITIVE".into()), None),
         ]
     );
     use sqlx::Row;
@@ -1930,6 +1931,11 @@ async fn triage_browser() {
         .find(|row| row.get::<&str, _>("cohort") == "triage investigation")
         .expect("returning to the queue keeps the investigation");
     assert_eq!(investigated.get::<i64, _>("reviews"), 1);
+    let retried = report
+        .iter()
+        .find(|row| row.get::<&str, _>("cohort") == "mixed or trial")
+        .expect("a failed preview excludes the retried decision from both Triage groups");
+    assert_eq!(retried.get::<i64, _>("reviews"), 1);
     assert_eq!(pane.get::<i64, _>("with_comment"), 1);
     assert_eq!(pane.get::<i64, _>("version"), 1);
 }
