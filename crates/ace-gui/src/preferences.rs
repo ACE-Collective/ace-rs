@@ -679,6 +679,7 @@ pub(crate) async fn set_workspace(
                 gui.record_metrics(
                     &viewer.actor,
                     workspace,
+                    Some(workspace.version),
                     crate::workspace_metrics::Screen::Shell,
                     uuid::Uuid::new_v4(),
                     &[ace_service::workspace_metrics::Event::preference_change()],

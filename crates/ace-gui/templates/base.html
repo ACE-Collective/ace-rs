@@ -20,8 +20,11 @@
 {%- for script in layout.scripts %}
 <script nonce="{{ layout.nonce }}" src="{{ script }}" defer></script>
 {%- endfor %}
+{%- if layout.workbench() || layout.recognition() %}
+<script nonce="{{ layout.nonce }}" src="{{ layout.workbench_script() }}" defer></script>
+{%- endif %}
 </head>
-<body data-workspace="{{ layout.workspace.id }}"{% if let Some(renderer) = layout.renderer %} data-renderer="{{ renderer.id }}" data-version="{{ renderer.version }}"{% endif %}>
+<body data-workspace="{{ layout.workspace.id }}" data-workspace-version="{{ layout.workspace.version }}"{% if let Some(renderer) = layout.renderer %} data-renderer="{{ renderer.id }}" data-version="{{ renderer.version }}"{% endif %}>
 <a class="skip" href="#content">Skip to the page</a>
 <header class="bar">
   <a class="brand" href="/">ACE</a>
@@ -101,6 +104,9 @@
 <p class="notice">{{ layout.workspace.name }} is being retired. Choose another workspace to save a new default.</p>
 {%- endif %}
 </div>
+{%- if layout.workbench() %}
+<nav id="bench-tabs" aria-label="Open investigations"><a href="/?workspace=workbench">Queue</a></nav>
+{%- endif %}
 {% block content %}{% endblock %}
 </main>
 </body>

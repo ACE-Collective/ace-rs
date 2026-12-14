@@ -138,6 +138,20 @@ impl Layout {
         }
     }
 
+    pub fn workbench(&self) -> bool {
+        self.renderer
+            .is_some_and(|renderer| renderer.id == "workbench")
+    }
+
+    pub fn recognition(&self) -> bool {
+        self.renderer
+            .is_some_and(|renderer| renderer.id == crate::workspace::RECOGNITION)
+    }
+
+    pub fn workbench_script(&self) -> String {
+        crate::assets::WORKBENCH_SCRIPT.url()
+    }
+
     pub fn workspace_script(&self) -> String {
         crate::assets::WORKSPACE_SCRIPT.url()
     }

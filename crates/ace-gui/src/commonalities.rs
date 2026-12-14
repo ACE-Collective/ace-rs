@@ -45,7 +45,7 @@
 //! - "Filter out" is left out for a value longer than a filter's 256 characters, which the list's
 //!   filters can't hold.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ace_service::commonalities::{Commonalities, CommonalityObservable, MAX_IGNORED};
 use ace_service::filters::{FilterEntry, FilterValue, MAX_FILTER_VALUE_CHARS};
@@ -579,4 +579,93 @@ pub(crate) async fn compare(
             ));
         }
     }
+}
+
+/// Only values shared directly with the open alert qualify. A group can also
+/// contain pairs that have nothing in common with that alert.
+#[derive(askama::Template)]
+#[template(path = "related.html")]
+struct Related<'a> {
+    others: usize,
+    groups: Vec<SharedValues<'a>>,
+    more: bool,
+}
+
+struct SharedValues<'a> {
+    alerts: &'a [Uuid],
+    values: Vec<&'a CommonalityObservable>,
+}
+
+pub(crate) async fn related(
+    axum::extract::State(gui): axum::extract::State<crate::Gui>,
+    viewer: crate::session::SignedInActor,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+    parts: axum::http::request::Parts,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    let mut ids = vec![id];
+    for raw in crate::list::all(&crate::list::pairs(&body), "alert") {
+        let Ok(other) = raw.parse::<Uuid>() else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        if !ids.contains(&other) {
+            ids.push(other);
+            if ids.len() > crate::list::MAX_PAGE_SIZE as usize + 1 {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+        }
+    }
+    let Some(_place) = gui.previews.admit(&viewer.actor) else {
+        tracing::warn!(actor = %viewer.actor, alert = %id, "too many concurrent evidence requests");
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if gui
+        .service
+        .workspace_stage(&viewer.actor, "workbench")
+        .await
+        .is_none()
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut comparison = match gui
+        .service
+        .alert_commonalities(&viewer.actor, &ids, &[])
+        .await
+    {
+        Ok(found) => found,
+        Err(error) => {
+            if matches!(error, ServiceError::PermissionDenied { .. }) {
+                tracing::info!(actor = %viewer.actor, alert = %id, requested = ids.len(),
+                    "couldn't compare related evidence: {error}");
+            }
+            return crate::session::Failure::from_service(error, &parts).into_response();
+        }
+    };
+    // The service orders IDs by the request. Equal slices mean exactly the
+    // same destinations, even for matches far apart in the ranked list.
+    let mut values = comparison
+        .observables
+        .iter_mut()
+        .filter(|value| value.alerts.contains(&id));
+    let mut by_alerts = HashMap::new();
+    let mut groups = Vec::new();
+    for value in values.by_ref().take(MAX_SHOWN_COLUMNS) {
+        value.alerts.retain(|other| *other != id);
+        let alerts = value.alerts.as_slice();
+        let index = by_alerts.entry(alerts).or_insert_with(|| {
+            groups.push(SharedValues {
+                alerts,
+                values: Vec::new(),
+            });
+            groups.len() - 1
+        });
+        groups[*index].values.push(value);
+    }
+    crate::session::render(&Related {
+        others: ids.len() - 1,
+        groups,
+        more: values.next().is_some(),
+    })
 }

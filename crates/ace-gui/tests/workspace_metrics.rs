@@ -1724,3 +1724,58 @@ async fn recognition_exposure_records_only_history_status() {
         StatusCode::BAD_REQUEST
     );
 }
+
+#[tokio::test]
+async fn stale_workbench_pages_save_decisions_without_crediting_the_new_renderer() {
+    let stack = stack_from(|service| {
+        metrics(service).with_workspace(stable("workbench", ace_gui::workspace::REGISTERED))
+    })
+    .await;
+    let session = writer(&stack).await;
+    for version in [None, Some(1)] {
+        let id = list_alert(&stack, "Mail", "2026-01-12T10:35:00Z", None).await;
+        let form = [
+            ("alert", id.to_string()),
+            ("disposition", "FALSE_POSITIVE".into()),
+            ("workspace", "workbench".into()),
+            ("next", format!("/alerts/{id}")),
+        ];
+        let page = stack
+            .disposition_post(&session, &form)
+            .await
+            .text()
+            .await
+            .unwrap();
+        let mut posted = confirmation(&page);
+        posted.retain(|(name, _)| name != "workspace_version");
+        let mut payload = batch(id);
+        if let Some(old) = version {
+            posted.push(("workspace_version".into(), old.to_string()));
+            payload["workspace_version"] = json!(old);
+        }
+        let logs = ace_testkit::LogCapture::this_thread();
+        let done = stack.disposition_post(&session, &posted).await;
+        assert_eq!(done.status(), StatusCode::OK);
+        let saved: String =
+            sqlx::query_scalar("SELECT disposition FROM analysis.roots WHERE id=$1")
+                .bind(id)
+                .fetch_one(stack.test_db.db().pool())
+                .await
+                .unwrap();
+        assert_eq!(saved, "FALSE_POSITIVE");
+        let sent = send_in(&stack, &session, &payload, "?workspace=workbench")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(event_count(&stack).await, 0);
+        assert_eq!(sent.status(), StatusCode::BAD_REQUEST);
+        for count in [1, 2] {
+            assert!(
+                logs.text()
+                    .lines()
+                    .any(|line| line.contains("stale workspace")
+                        && line.contains(&format!("dropped={count}")))
+            );
+        }
+    }
+}

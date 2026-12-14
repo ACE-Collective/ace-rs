@@ -1702,9 +1702,24 @@ async fn workbench_draws_the_filtered_queue_for_trial_members_only() {
     let investigation = get(&stack, &session, &format!("/alerts/{id}{query}")).await;
     assert_eq!(
         attribute(&investigation, "data-renderer").as_deref(),
-        Some("classic")
+        Some("workbench")
     );
-    assert!(!investigation.contains("workbench."));
+    for screen in [&page, &investigation] {
+        contains_all(
+            screen,
+            &[
+                "id=\"bench-tabs\"",
+                "/static/workbench.",
+                "data-version=\"2\"",
+            ],
+        );
+    }
+    contains_all(
+        &investigation,
+        &["Related evidence", "Source details", "Analysis tree"],
+    );
+    let classic = get(&stack, &session, &format!("/alerts/{id}")).await;
+    assert!(!classic.contains("bench-tabs"));
 }
 
 #[tokio::test]
@@ -1741,8 +1756,16 @@ async fn workbench_browser() {
         ..Default::default()
     };
     let stack = stack_from(|service| {
-        Gui::new(service.with_workspace_metrics(metrics), Transport::Plain)
-            .with_workspace(workbench())
+        Gui::with_limits(
+            service.with_workspace_metrics(metrics),
+            Transport::Plain,
+            LiveLimits {
+                per_user: 1,
+                heartbeat: std::time::Duration::from_millis(250),
+                ..Default::default()
+            },
+        )
+        .with_workspace(workbench())
     })
     .await;
     let alice = user(&stack, "alice").await;
@@ -1775,6 +1798,20 @@ async fn workbench_browser() {
     .execute(db)
     .await
     .expect("evidence");
+    sqlx::query(
+        "WITH domain AS (
+            INSERT INTO analysis.observables(root_id,type,value,created_at)
+            SELECT id,'fqdn','billing.example.com',created_at FROM analysis.roots WHERE id=$1
+            RETURNING id)
+         INSERT INTO analysis.results(root_id,observable_id,module,analysis_type,schema_version,details,error)
+         SELECT $1,id,'lookup','rdap_analysis',1,
+                jsonb_build_object('rdap_raw_json', to_jsonb(ARRAY(SELECT generate_series(1,100)))::text),
+                'Domain lookup failed' FROM domain",
+    )
+    .bind(ids[2])
+    .execute(db)
+    .await
+    .expect("shared domain with a failed lookup");
     let bob = user(&stack, "bob").await;
     take_alert(&stack, &bob, ids[3]).await;
     let check = |phase: &'static str| {
@@ -1792,7 +1829,16 @@ async fn workbench_browser() {
                 .status()
         })
     };
+    let occupied = stack
+        .open_stream(
+            &format!("/alerts/{}/live", ids[0]),
+            &session_of(&stack, "alice").await,
+        )
+        .await;
+    assert_eq!(occupied.status(), StatusCode::OK);
     assert!(check("denied").await.unwrap().unwrap().success());
+    drop(occupied);
+    stack.wait_until_closed().await;
     assert_eq!(
         sqlx_count(
             &stack.test_db,
@@ -1811,6 +1857,7 @@ async fn workbench_browser() {
     );
     grant_to(&stack, &alice, "alert", "write").await;
     assert!(check("allowed").await.unwrap().unwrap().success());
+    stack.wait_until_closed().await;
     let comments: Vec<(uuid::Uuid, String)> =
         sqlx::query_as("SELECT root_id, comment FROM analysis.alert_comments ORDER BY id")
             .fetch_all(db)
@@ -1920,6 +1967,288 @@ async fn workbench_browser() {
         saved,
         ("FALSE_POSITIVE".into(), vec!["Check first".into()], 1)
     );
+
+    let first = list_alert(&stack, "Mail A", "2026-01-12T11:01:00Z", None).await;
+    let second = list_alert(&stack, "Mail B", "2026-01-12T11:00:00Z", None).await;
+    assert!(check("compare").await.unwrap().unwrap().success());
+    let targets: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT analysis.roots.id FROM analysis.roots JOIN analysis.alert_comments c ON c.root_id=analysis.roots.id
+         WHERE disposition='FALSE_POSITIVE' AND c.comment='Matched' ORDER BY alerted_at DESC"
+    ).fetch_all(db).await.unwrap();
+    assert_eq!(targets, [first, second]);
+    let reviews: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT renderer, renderer_version, outcome FROM workspace_metrics.events
+         WHERE screen='investigation' AND kind='confirmation' AND bulk_count=1 AND has_comment
+         ORDER BY renderer",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        reviews,
+        [
+            ("classic".into(), 1, "false_positive".into()),
+            ("workbench".into(), 2, "false_positive".into()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn related_evidence_only_links_values_shared_with_this_alert() {
+    let (stack, alice, session) = signed_in(workbench()).await;
+    let (group, _) = join_group(&stack, &alice, "Testers").await;
+    let mut ids = Vec::new();
+    for title in ["Invoice", "Delivery", "Reminder"] {
+        ids.push(list_alert(&stack, title, "2026-01-12T10:35:00Z", None).await);
+    }
+    sqlx::query(
+        "INSERT INTO analysis.observables(root_id,type,value)
+         VALUES ($1,'email_subject','<linked>'), ($2,'email_subject','<linked>'),
+                ($1,'file',repeat('a',64)), ($1,'sha256',repeat('a',64)), ($2,'sha256',repeat('a',64)),
+                ($2,'fqdn','unrelated.example.com'), ($3,'fqdn','unrelated.example.com')",
+    )
+    .bind(ids[0])
+    .bind(ids[1])
+    .bind(ids[2])
+    .execute(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let path = format!("/alerts/{}/related?workspace=workbench", ids[0]);
+    let read = |token: &str| {
+        stack
+            .post(
+                &path,
+                &[
+                    ("alert", &ids[1].to_string()),
+                    ("alert", &ids[2].to_string()),
+                ],
+            )
+            .header("cookie", cookie(token))
+            .send()
+    };
+    let response = read(&session).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = response.text().await.unwrap();
+    contains_all(
+        &html,
+        &[
+            "<b>email_subject</b> &#60;linked&#62;",
+            &"a".repeat(64),
+            &format!("/alerts/{}", ids[1]),
+            "2 other alerts",
+        ],
+    );
+    assert!(!html.contains("<b>file</b>"), "{html}");
+    assert!(!html.contains("unrelated.example.com") && !html.contains("checked"));
+
+    // A third value reaches both other alerts. The first two reach only Delivery.
+    sqlx::query(
+        "INSERT INTO analysis.observables(root_id,type,value)
+        SELECT id, 'fqdn', 'all.example.com' FROM analysis.roots WHERE id=ANY($1)",
+    )
+    .bind(&ids)
+    .execute(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let grouped = read(&session).await.unwrap().text().await.unwrap();
+    assert_eq!(grouped.matches("<a href=").count(), 3, "{grouped}");
+    let matching_group = |value: &str| {
+        grouped
+            .split("</li>")
+            .find(|row| row.contains(value))
+            .unwrap()
+    };
+    let delivery = matching_group("&#60;linked&#62;");
+    contains_all(delivery, &[&"a".repeat(64), &format!("/alerts/{}", ids[1])]);
+    assert!(!delivery.contains(&ids[2].to_string()));
+    contains_all(
+        matching_group("all.example.com"),
+        &[
+            &format!("/alerts/{}", ids[1]),
+            &format!("/alerts/{}", ids[2]),
+        ],
+    );
+
+    for invalid in [vec![("alert", "bad")], vec![("alert", "")]] {
+        let response = stack
+            .post(&path, &invalid)
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let bob = user(&stack, "bob").await;
+    let other_session = session_of(&stack, "bob").await;
+    grant_alert_read(&stack, &bob).await;
+    let denied = read(&other_session).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(!denied.text().await.unwrap().contains("linked"));
+    let Actor::User { id, .. } = user(&stack, "carol").await else {
+        panic!("user")
+    };
+    stack
+        .service
+        .add_group_member(&alice, group, id)
+        .await
+        .unwrap();
+    let denied = read(&session_of(&stack, "carol").await).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn workbench_reopens_the_queue_after_a_result_disappears() {
+    let (stack, alice, session) = signed_in(workbench()).await;
+    join_group(&stack, &alice, "Testers").await;
+    let id = list_alert(&stack, "Mail", "2026-01-12T10:35:00Z", None).await;
+    let observable: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables(root_id,type,value)
+         VALUES ($1, 'fqdn', 'example.com') RETURNING id",
+    )
+    .bind(id)
+    .fetch_one(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let branch = get(
+        &stack,
+        &session,
+        &format!("/alerts/{id}/observables/{observable}?workspace=workbench"),
+    )
+    .await;
+    let queue = r#"href="/?workspace=workbench">Queue</a>"#;
+    contains_all(&branch, &["bench-tabs", queue, "example.com"]);
+    for (alert, suffix) in [
+        (id, String::new()),
+        (id, format!("&observable={observable}")),
+        (uuid::Uuid::new_v4(), String::new()),
+    ] {
+        let response = stack
+            .get(&format!(
+                "/alerts/{alert}/results/42?workspace=workbench{suffix}"
+            ))
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        contains_all(
+            &response.text().await.unwrap(),
+            &[
+                "bench-tabs",
+                queue,
+                "result is no longer available",
+                &format!(r#"href="/alerts/{alert}">Reopen the alert</a>"#),
+            ],
+        );
+    }
+}
+
+#[tokio::test]
+async fn related_evidence_logs_a_cancelled_comparison() {
+    let (stack, alice, session) = signed_in(workbench()).await;
+    join_group(&stack, &alice, "Testers").await;
+    let id = list_alert(&stack, "Mail", "2026-01-12T10:35:00Z", None).await;
+    let db = stack.test_db.db();
+    let mut lock = db.begin().await.unwrap();
+    sqlx::query("LOCK TABLE analysis.observables IN ACCESS EXCLUSIVE MODE")
+        .execute(lock.conn())
+        .await
+        .unwrap();
+    let logs = ace_testkit::LogCapture::this_thread();
+    let response = stack
+        .post(
+            &format!("/alerts/{id}/related"),
+            &[("alert", &uuid::Uuid::new_v4().to_string())],
+        )
+        .header("cookie", cookie(&session))
+        .send();
+    let cancel = async {
+        loop {
+            let cancelled: Option<bool> = sqlx::query_scalar(
+                "SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'
+                 AND query LIKE '%JOIN analysis.observables%' LIMIT 1",
+            )
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+            if let Some(sent) = cancelled {
+                assert!(sent);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    // hang guard: a missing lock waiter would leave the cancellation loop running forever.
+    let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(response, cancel)
+    })
+    .await
+    .unwrap();
+    let response = response.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = response.text().await.unwrap();
+    let text = logs.text();
+    let cause = "canceling statement due to user request";
+    assert!(
+        text.lines().any(|line| line.contains("INFO")
+            && line.contains(&format!("actor={alice}"))
+            && line.contains(&format!("alert={id}"))
+            && line.contains("requested=2")
+            && line.contains(cause)),
+        "{text}"
+    );
+    assert!(!text.contains("took longer than"), "{text}");
+    assert!(body.contains("compare fewer"), "{body}");
+    assert!(
+        !body.contains(cause) && !body.contains("took longer than"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn related_evidence_limits_the_queue_to_one_page() {
+    let (stack, alice, session) = signed_in(workbench()).await;
+    join_group(&stack, &alice, "Testers").await;
+    let id = list_alert(&stack, "Mail", "2026-01-12T10:35:00Z", None).await;
+    let ids: Vec<_> = (0..201).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    let form: Vec<_> = ids.iter().map(|other| ("alert", other.as_str())).collect();
+    for (size, expected) in [(200, StatusCode::OK), (201, StatusCode::BAD_REQUEST)] {
+        let response = stack
+            .post(&format!("/alerts/{id}/related"), &form[..size])
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+}
+
+#[tokio::test]
+async fn related_evidence_warns_when_the_request_slots_are_full() {
+    let stack = stack_from(|service| {
+        Gui::new(service, Transport::Plain)
+            .with_workspace(workbench())
+            .with_refresh_limits(0, 0)
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    join_group(&stack, &alice, "Testers").await;
+    let session = session_of(&stack, "alice").await;
+    let id = list_alert(&stack, "Mail", "2026-01-12T10:35:00Z", None).await;
+    let logs = ace_testkit::LogCapture::this_thread();
+    let response = stack
+        .post(&format!("/alerts/{id}/related"), &[])
+        .header("cookie", cookie(&session))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(logs.text().lines().any(|line| line.contains("WARN")
+        && line.contains(&format!("actor={alice}"))
+        && line.contains(&format!("alert={id}"))
+        && line.contains("too many concurrent evidence requests")));
 }
 
 pub(crate) fn recognition() -> Workspaces {
@@ -2002,6 +2331,19 @@ async fn recognition_rows_keep_matches_and_changes_separate_for_trial_members() 
         attribute(&page, "data-renderer").as_deref(),
         Some("recognition")
     );
+    assert_eq!(attribute(&page, "data-version").as_deref(), Some("1"));
+    assert!(!page.contains("bench-tabs"));
+    let investigation = get(
+        &stack,
+        &session,
+        &format!("/alerts/{current}?workspace=recognition"),
+    )
+    .await;
+    assert_eq!(
+        attribute(&investigation, "data-renderer").as_deref(),
+        Some("classic")
+    );
+    assert!(!investigation.contains("bench-tabs"));
     let fragment = get(&stack, &session, "/alerts/list?workspace=recognition").await;
     assert!(page.contains(&fragment));
     let row = fragment

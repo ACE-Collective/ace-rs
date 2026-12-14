@@ -80,7 +80,8 @@ already open alert counts as `other_decision`. False positives follow the site's
 
 If access ends between review and confirmation, the GUI still submits the disposition
 and keeps its audit record. It logs the number of dropped measurements and leaves the
-decision out of the fallback workspace's counts.
+decision out of the fallback workspace's counts. The same applies to confirmations from
+an older Workbench page after a version change.
 
 A disposition records the number selected and whether the request included a nonblank comment.
 All targets of a bulk submission share a review ID. The server accepts an optional random
@@ -92,7 +93,13 @@ form even if another tab changed the saved default. Without JavaScript the decis
 
 `POST /workspace/metrics` accepts JSON from a signed-in browser under the same origin checks as
 the GUI's forms. Collection requires `alert:read`. When several workspaces are enabled, append the page's
-`?workspace=` ID. The server validates the ID and resolves the renderer. A batch has
+`?workspace=` ID. Classic omits `workspace_version` so older servers can still read its batches.
+Workbench adds `"workspace_version": 2` to the Classic example below. This identifies the
+page that drew the investigation. The protocol `version` stays at 1 for both workspaces.
+The server returns 400 if a Workbench batch omits its workspace version or a supplied
+version differs from the registered version.
+
+The server validates the ID and resolves the renderer. A batch has
 one review and screen (`queue`, `preview` or `investigation`), and one alert UUID for lookup
 (optional on the queue). Only existing alerts qualify. Generate fresh version 4 UUIDs for reviews
 and events. Retry with unchanged event IDs. The limit is 8192 bytes and 32 events.
@@ -196,12 +203,19 @@ Blocking storage can split one review across pages. No handoff adds anything to 
    ```
 
 3. Open a filtered queue and choose Workspace > Workbench. Select a title to
-   preview the alert or press `j` and `k` to move. Press `Enter` to investigate in
-   Classic. Press `f` to review a false positive for the previewed alert alone.
+   preview the alert or press `j` and `k` to move. Press `Enter` to open an
+   investigation. Press `f` to review a false positive for the previewed alert alone.
    To review the checked rows, open Actions on ticked alerts. Check the targets
    and comment before confirming. If the alert changes or leaves the queue, copy
    your draft and select a row to start a fresh review.
-4. Compare the same case mix and time window in Workspace Analytics. To end the
+4. In Workbench version 2, each alert has a tab. Open a result, then select
+   Queue to return to the filtered page and cursor. The browser tab keeps the
+   URLs, alert IDs and scroll positions in session storage under your username.
+   Switching tabs loads fresh evidence. Save edits before switching.
+5. Open Related evidence to compare the alert with the last queue page. A
+   shared value links to the other alert. It leaves the queue checkboxes and
+   analyst-created events alone. Only the active alert page receives live updates.
+6. Compare the same case mix and time window in Workspace Analytics. To end the
    trial, remove the Workbench entries from `enabled` and `trials`, then restart
    the web processes. A saved Workbench choice falls back to Classic.
 

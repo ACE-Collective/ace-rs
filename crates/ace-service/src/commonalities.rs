@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use ace_results::ObservableKind;
 use uuid::Uuid;
 
-use crate::alerts::{LIST_TIMEOUT, SET_LIST_TIMEOUT, cancelled};
+use crate::alerts::{SET_LIST_TIMEOUT, cancelled};
 use crate::permission::ALERT_READ;
 use crate::{Service, ServiceError};
 
@@ -526,7 +526,7 @@ impl Service {
 
     /// `alerts` (1 to `MAX_ALERTS`, in the page's order) grouped by the observable values they share,
     /// leaving out the observables `ignore` names (at most `MAX_IGNORED`, each `type:value`). A request
-    /// outside those bounds is `InvalidRequest`, and so is one whose queries run past `LIST_TIMEOUT`.
+    /// outside those bounds is `InvalidRequest`, and so is one whose query PostgreSQL cancels.
     pub async fn alert_commonalities(
         &self,
         actor: &crate::Actor,
@@ -550,6 +550,17 @@ impl Service {
             .filter(|id| seen.insert(*id))
             .collect();
         let ids = &order;
+        let comparison_error = |error| {
+            if !cancelled(&error) {
+                return ServiceError::from(error);
+            }
+            // PostgreSQL uses the same code for a statement timeout and a manual cancellation.
+            tracing::info!(%actor, alert = %ids[0], requested = ids.len(),
+                error = &error as &dyn std::error::Error, "alert comparison cancelled");
+            ServiceError::InvalidRequest(
+                "Comparison cancelled. Try again or compare fewer alerts.".into(),
+            )
+        };
         let observed = self
             .gate
             .read(actor, "alert_commonalities", &ALERT_READ, &|tx| {
@@ -570,7 +581,7 @@ impl Service {
                     )
                     .fetch_all(tx.conn())
                     .await
-                    .map_err(too_long)?;
+                    .map_err(comparison_error)?;
                     // how many values each alert has, and which of the ids are alerts
                     let totals = sqlx::query!(
                         r#"SELECT r.id AS "id!", count(DISTINCT o.value_hash) AS "values!"
@@ -582,7 +593,7 @@ impl Service {
                     )
                     .fetch_all(tx.conn())
                     .await
-                    .map_err(too_long)?;
+                    .map_err(comparison_error)?;
                     Ok(Observed {
                         rows: rows
                             .into_iter()
@@ -607,16 +618,5 @@ impl Service {
             "compared a page of alerts"
         );
         Ok(commonalities)
-    }
-}
-
-/// A query cancelled by its timeout as a request to make smaller; anything else as it is.
-fn too_long(error: sqlx::Error) -> ServiceError {
-    if cancelled(&error) {
-        ServiceError::InvalidRequest(format!(
-            "comparing these alerts took longer than {LIST_TIMEOUT}: compare fewer"
-        ))
-    } else {
-        error.into()
     }
 }
