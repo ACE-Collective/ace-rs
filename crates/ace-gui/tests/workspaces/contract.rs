@@ -2,6 +2,7 @@
 
 use super::*;
 use ace_gui::workspace::{CLASSIC, REGISTERED};
+use std::time::Duration;
 use uuid::Uuid;
 
 struct Case {
@@ -22,7 +23,7 @@ async fn fixture(metrics: bool) -> Case {
             }),
             Transport::Plain,
             LiveLimits {
-                heartbeat: std::time::Duration::from_millis(250),
+                heartbeat: Duration::from_millis(250),
                 ..Default::default()
             },
         )
@@ -227,7 +228,7 @@ async fn decisions_require_confirmation_and_update_only_the_reviewed_alert() {
             );
             let mut stream = stack.open_stream(&live, &reader).await;
             assert_eq!(stream.status(), StatusCode::OK);
-            let guard = std::time::Duration::from_secs(60);
+            let guard = Duration::from_secs(60);
             read_event(&mut stream, guard, "heartbeat").await;
             set(&mut confirm, "comment", "Scheduled backup");
             let saved = stack.disposition_post(&analyst, &confirm).await;
@@ -380,32 +381,40 @@ async fn contract_browser() {
                 "investigation",
                 workspace.investigation.is_some(),
             );
-            let trail: Vec<String> = sqlx::query_scalar(
-                "SELECT kind FROM workspace_metrics.events
-                 WHERE workspace=$1 AND screen='investigation' AND renderer=$2 AND renderer_version=$3
-                 AND (review_id,alert) IN (
-                     SELECT review_id,alert FROM workspace_metrics.events WHERE kind='confirmation'
-                     AND outcome='false_positive' AND bulk_count=1 AND has_comment
-                 ) ORDER BY (timing->>'seq')::int"
-            )
-            .bind(id)
-            .bind(investigation.id)
-            .bind(i64::from(investigation.version))
-            .fetch_all(db)
+            let expected = [
+                "exposure",
+                "investigation",
+                "selection",
+                "cancellation",
+                "selection",
+                "review",
+                "confirmation",
+            ];
+            // The form can finish before the browser's last metrics request commits.
+            let mut trail: Vec<String> = Vec::new();
+            tokio::time::timeout(Duration::from_secs(30), async {
+                let mut poll = tokio::time::interval(Duration::from_millis(50));
+                while trail.len() < expected.len() {
+                    poll.tick().await;
+                    trail = sqlx::query_scalar(
+                        "SELECT kind FROM workspace_metrics.events
+                         WHERE workspace=$1 AND screen='investigation' AND renderer=$2 AND renderer_version=$3
+                         AND (review_id,alert) IN (
+                             SELECT review_id,alert FROM workspace_metrics.events WHERE kind='confirmation'
+                             AND outcome='false_positive' AND bulk_count=1 AND has_comment
+                         ) ORDER BY (timing->>'seq')::int",
+                    )
+                    .bind(id)
+                    .bind(investigation.id)
+                    .bind(i64::from(investigation.version))
+                    .fetch_all(db)
+                    .await
+                    .unwrap();
+                }
+            })
             .await
-            .unwrap();
-            assert_eq!(
-                trail,
-                [
-                    "exposure",
-                    "investigation",
-                    "selection",
-                    "cancellation",
-                    "selection",
-                    "review",
-                    "confirmation"
-                ]
-            );
+            .unwrap_or_else(|_| panic!("{id} timed out waiting for review events, saw {trail:?}"));
+            assert_eq!(trail, expected, "{id}");
         }
     }
 }
