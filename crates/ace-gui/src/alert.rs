@@ -2099,6 +2099,9 @@ pub(crate) async fn page(
     let (renderer, investigation) = viewer.layout.workspace.investigation();
     let mut layout = viewer.layout;
     layout.renderer = Some(renderer);
+    if layout.casefile() {
+        layout.scripts.push(crate::assets::CASEFILE_SCRIPT.url());
+    }
     gui.measure_reviews(&mut layout);
     match AlertPage::with(layout, &tree, &comments, &gui.actions, &sections, options) {
         Ok(page) => crate::session::rendered((investigation.page)(

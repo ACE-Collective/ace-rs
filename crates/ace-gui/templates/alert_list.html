@@ -6,6 +6,18 @@
     (PLAN.md 7.23). A description has its marks beside it: what SVS makes of the alert, and its root's tags (PLAN.md
     7.10 batch 7b), and its comments under it (PLAN.md 5.15), the first few and the rest behind a fold. -#}
 <div id="alert-list">
+  {%- if let Some(facets) = list.facets %}
+  <aside class="facets" aria-label="Filter alerts">
+    {% for facet in facets %}
+    {% if facet.first %}<h2>{{ facet.group }}</h2>{% endif %}
+    <a class="facet" href="{{ facet.href }}"{% if facet.current %} aria-current="true"{% endif %}>
+      <span>{{ facet.name }}</span>
+      {% if let Some(count) = facet.count %}<b>{{ count }}</b>{% else %}<b>Unavailable</b>{% endif %}
+    </a>
+    {% endfor %}
+  </aside>
+  <div class="case-rows">
+  {%- endif %}
   {%- if let Some(panel) = list.panel %}
   {% include "commonalities.html" %}
   {%- endif %}
@@ -30,7 +42,9 @@
       {%- for row in list.rows %}
       <tr id="alert-row-{{ row.id }}">
         <td>{% include "alert_tick.html" %}
-          <a href="/alerts/{{ row.id }}" data-preview="{{ row.id }}" aria-haspopup="dialog">Preview</a></td>
+          {% if list.facets.is_some() %}
+          <a href="/alerts/{{ row.id }}" data-preview="{{ row.id }}" aria-controls="alert-preview" aria-expanded="false" aria-label="Preview {{ row.title }}"></a>
+          {% else %}<a href="/alerts/{{ row.id }}" data-preview="{{ row.id }}" aria-haspopup="dialog">Preview</a>{% endif %}</td>
         {%- for cell in row.cells %}
         <td data-col-id="{{ cell.id }}"{% if let Some(title) = cell.title %} title="{{ title }}"{% endif %}>{% if let Some(href) = cell.href %}<a href="{{ href }}"{% if let Some(badge) = cell.badge %} class="badge disposition-{{ badge }}"{% endif %}>{{ cell.text }}</a>{% else %}{{ cell.text }}{% endif %}{% for mark in cell.marks %} {% if let Some(href) = mark.href %}<a href="{{ href }}" class="badge {{ mark.class }}"{% if let Some(title) = mark.title %} title="{{ title }}"{% endif %}>{{ mark.text }}</a>{% else %}<span class="badge {{ mark.class }}"{% if let Some(title) = mark.title %} title="{{ title }}"{% endif %}>{{ mark.text }}</span>{% endif %}{% endfor %}
           {%- if !cell.comments.is_empty() %}<ul class="row-comments">{% for comment in cell.comments %}<li>{{ comment }}</li>{% endfor %}</ul>{% endif %}
@@ -46,4 +60,5 @@
     {%- if let Some(first) = list.first %}<a href="{{ first }}">First</a>{% endif %}
     {%- if let Some(next) = list.next %} <a href="{{ next }}" rel="next">Next</a>{% endif %}
   </nav>
+  {%- if list.facets.is_some() %}</div>{% endif %}
 </div>

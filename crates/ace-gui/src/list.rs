@@ -530,6 +530,7 @@ pub struct Row {
 /// The list's table and pager: what the page includes and what a refresh sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlertList {
+    pub facets: Option<Vec<crate::casefile::Facet>>,
     pub headers: Vec<Header>,
     pub rows: Vec<Row>,
     /// How many alerts the filters match.
@@ -731,7 +732,7 @@ pub(crate) fn status(state: AnalysisState) -> &'static str {
 }
 
 /// The filters with this one in place of any of its name, ace3's overlay when a row's value is clicked.
-fn overlaid(filters: &[FilterEntry], name: &str, value: &str) -> Vec<FilterEntry> {
+pub(crate) fn overlaid(filters: &[FilterEntry], name: &str, value: &str) -> Vec<FilterEntry> {
     let mut out: Vec<FilterEntry> = filters
         .iter()
         .filter(|entry| entry.name != name)
@@ -907,6 +908,7 @@ pub fn alert_list(
         .map(|alert| alert.id.to_string())
         .collect();
     AlertList {
+        facets: None,
         headers,
         rows,
         total: page.total,
@@ -1509,6 +1511,10 @@ pub(crate) async fn page(
     if renderer.id == crate::pulse::WORKSPACE.id {
         crate::pulse::populate(&page, &mut view.list);
     }
+    if renderer.id == crate::workspace::CASEFILE {
+        view.list.facets =
+            Some(crate::casefile::facets(&gui.service, actor, &query, &page, tz).await);
+    }
     view.refresh
         .push(if view.refresh.contains('?') { '&' } else { '?' });
     view.refresh.push_str("workspace=");
@@ -1581,6 +1587,9 @@ pub(crate) async fn refresh(
     }
     if renderer.id == crate::pulse::WORKSPACE.id {
         crate::pulse::populate(&page, &mut list);
+    }
+    if renderer.id == crate::workspace::CASEFILE {
+        list.facets = Some(crate::casefile::facets(&gui.service, actor, &query, &page, tz).await);
     }
     crate::session::rendered((queue.refresh)(&AlertListFragment { list }))
 }

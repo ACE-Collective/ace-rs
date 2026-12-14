@@ -81,7 +81,7 @@ already open alert counts as `other_decision`. False positives follow the site's
 If access ends between review and confirmation, the GUI still submits the disposition
 and keeps its audit record. It logs the number of dropped measurements and leaves the
 decision out of the fallback workspace's counts. The same applies to confirmations from
-an older Workbench, Triage, Recognition or Pulse page after a version change.
+an older Workbench, Triage, Casefile, Recognition or Pulse page after a version change.
 
 A disposition records the number selected and whether the request included a nonblank comment.
 All targets of a bulk submission share a review ID. The server accepts an optional random
@@ -94,7 +94,7 @@ form even if another tab changed the saved default. Without JavaScript the decis
 `POST /workspace/metrics` accepts JSON from a signed-in browser under the same origin checks as
 the GUI's forms. Collection requires `alert:read`. When several workspaces are enabled, append the page's
 `?workspace=` ID. Classic omits `workspace_version` so older servers can still read its batches.
-Workbench adds `"workspace_version": 3` to the Classic example below. Triage adds
+Workbench adds `"workspace_version": 3` to the Classic example below. Triage and Casefile add
 `"workspace_version": 1`. Recognition adds
 `"workspace_version": 2`, including on its Classic investigation. Pulse adds
 `"workspace_version": 1`, including on its Classic preview and investigation. The protocol `version`
@@ -254,6 +254,34 @@ Blocking storage can split one review across pages. No handoff adds anything to 
    A lost browser session or a decision outside the window can split a review.
 5. To end the trial, remove both entries and restart the web processes. The stable
    workspace takes over for analysts whose saved choice is no longer available.
+
+## Try Casefile
+
+1. Add `casefile` under `gui.workspaces` in the site overlay. Keep existing entries.
+   Replace `Testers` with the trial group and restart the web servers. Casefile is off by default.
+
+   ```yaml
+   workspaces:
+     enabled: [casefile]
+     trials:
+       casefile: {stage: experimental, groups: [Testers]}
+   ```
+
+2. Choose Workspace > Casefile. Each facet link replaces that filter and keeps
+   the others. The sidebar suggests up to eight values per filter. Queue names,
+   owners and tags come from the current page. Counts cover all matching pages.
+   One batch counts up to twelve links per refresh. You can still follow a link
+   marked Unavailable when the batch reaches its limit or a count fails.
+3. Use the arrow beside an alert to expand it. Select Investigate to read the report.
+   Select a module result to open it under the tree entry. Choose Decision to reach
+   the review controls below the report on a narrow screen. Check the target and
+   optional comment before confirming. Choose Queue to return to the expanded row.
+4. With measurements enabled, run the [baseline query](#collect-a-classic-baseline-before-enabling-a-trial).
+   The `casefile expansion` group counts single-alert decisions made in the queue
+   after a preview. The `casefile investigation` group counts reviews that opened
+   an investigation, even when the analyst returned via Queue to confirm.
+   Neither group includes corrections, errors or incomplete measurements.
+5. To end the trial, remove both Casefile entries and restart the web servers.
 
 ## Try Recognition
 

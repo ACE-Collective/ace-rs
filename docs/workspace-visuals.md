@@ -26,7 +26,7 @@ capturing it. Omit `ACE_RS_WORKSPACE_SHOTS` to run the checks without writing im
     docker compose exec -T -e ACE_RS_TEST_BROWSER_PORT="$port" \
         -e ACE_RS_WORKSPACE_SHOTS=/workspace/local/screens dev \
         cargo nextest run --locked -p ace-gui --test gui --run-ignored only -j1 \
-        workbench_browser triage_browser recognition_browser commonalities_browser pulse_browser
+        workbench_browser triage_browser casefile_browser recognition_browser commonalities_browser pulse_browser
 )
 ```
 
@@ -51,6 +51,7 @@ intentional differences in the PR.
 | Commonalities | In each trial, expand a group. Compare the filled, missing and outlined squares before and after refresh. The grid scrolls inside the queue. |
 | Workbench investigation | Open Unusual delivery time and its failed lookup. Check the evidence panels, tree, owner, disposition and result. Check a result added through the live stream. |
 | Triage | Compare prototype A with the Mail saved view. Check the pale sidebar, compact rows, indigo edge on New sender domain, checkmark on Payment link and the trigger in the reading pane. Open Unusual delivery time and compare the tree beside the failed lookup. At narrow widths, collapse Views first and keep the reading pane reachable below the queue. |
+| Casefile | In prototype B and the trial, expand New sender domain. Check the warm background, teal controls, facet counts and trigger beside the key observable. Open Unusual delivery time and expand the failed domain lookup. Check its position when the DNS result arrives. At narrow widths the decision panel follows the tree. |
 | Recognition | Compare the recurring upload, changed destination and late detection. Check the indigo header, category counts, prior decisions, analyst explanation and changed fields. The warning precedes the history. |
 | Pulse | Compare the 02:00 to 08:00 UTC scale and the 05:30 to 06:30 highlight. Check the late sender event before the upload, followed by the two arrivals in reverse order. Match both pins and source links in the handoff. |
 | Confirmation | Open the review with a draft. A contradictory detection must leave the target and draft visible, disable confirmation and explain why. Cancel, review the update and check the saved ID and comment after explicit confirmation. |

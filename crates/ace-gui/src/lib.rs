@@ -125,6 +125,7 @@ pub mod analyze;
 mod assets;
 mod auth;
 pub mod cache;
+mod casefile;
 pub mod cli;
 pub mod commonalities;
 pub mod detection;

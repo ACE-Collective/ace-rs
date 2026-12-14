@@ -108,6 +108,7 @@ const WORKBENCH: Workspace = Workspace {
     investigation: Some(Investigation::CLASSIC),
 };
 
+pub(crate) const CASEFILE: &str = "casefile";
 pub(crate) const TRIAGE: &str = "triage";
 pub(crate) const RECOGNITION: &str = "recognition";
 
@@ -115,6 +116,17 @@ pub(crate) const RECOGNITION: &str = "recognition";
 pub const REGISTERED: &[Workspace] = &[
     WORKBENCH,
     crate::pulse::WORKSPACE,
+    Workspace {
+        id: CASEFILE,
+        name: "Casefile",
+        version: 1,
+        stylesheet: Some(&CASEFILE_STYLE),
+        queue: Some(Queue {
+            refresh: Template::render,
+            ..WORKBENCH.queue.unwrap()
+        }),
+        ..WORKBENCH
+    },
     Workspace {
         id: TRIAGE,
         name: "Triage",
@@ -135,6 +147,17 @@ pub const REGISTERED: &[Workspace] = &[
         ..WORKBENCH
     },
 ];
+
+static CASEFILE_STYLE: LazyLock<Asset> = LazyLock::new(|| {
+    Asset::stylesheet(
+        "casefile",
+        concat!(
+            include_str!("../static/trial.css"),
+            include_str!("../static/casefile.css")
+        )
+        .as_bytes(),
+    )
+});
 
 static TRIAGE_STYLE: LazyLock<Asset> = LazyLock::new(|| {
     Asset::stylesheet(
