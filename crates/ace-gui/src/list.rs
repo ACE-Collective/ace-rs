@@ -1764,6 +1764,7 @@ pub(crate) async fn bulk_disposition(
         gui.record_metrics(
             &viewer.actor,
             viewer.layout.workspace,
+            one(&form, "workspace_version").and_then(|v| v.parse().ok()),
             screen,
             review,
             &metrics,

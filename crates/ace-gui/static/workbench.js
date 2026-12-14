@@ -340,8 +340,10 @@
             return url;
         }
         const previous = queue ? saved.queue : open.get(current);
-        if (queue) queueLink.setAttribute("aria-current", "page");
-        else {
+        if (queue) {
+            queueLink.href = location.href;
+            queueLink.setAttribute("aria-current", "page");
+        } else {
             queueLink.href = address("/", saved.queue);
             open.set(current, {id: current, path: location.pathname});
         }
@@ -367,6 +369,18 @@
         }
         tabs.querySelector("[aria-current]")?.scrollIntoView({block: "nearest", inline: "nearest"});
 
+        // The URL identifies the result. Match each position to its disclosure
+        // without saving summary text, which can include evidence.
+        const evidence = Array.from(document.querySelectorAll(
+            ".analysis-view details, .analysis-view pre, .analysis-view .scroll"
+        ), element => {
+            const summary = element.closest("details")?.querySelector("summary");
+            let key = 0;
+            for (const char of element.tagName + (summary?.textContent || "")) {
+                key = (31 * key + char.codePointAt(0)) | 0;
+            }
+            return {element, key};
+        });
         window.addEventListener("pagehide", () => {
             const state = {path: location.pathname, search: location.search, hash: location.hash, y: scrollY};
             if (queue) {
@@ -377,6 +391,9 @@
             } else if (open.has(current)) {
                 state.id = current;
                 state.panels = Array.from(document.querySelectorAll("details.section[open][id]"), d => d.id);
+                state.evidence = evidence.map(({element, key}) => ({
+                    key, open: element.open, x: element.scrollLeft, y: element.scrollTop
+                }));
                 open.set(current, state);
             }
             save();
@@ -393,6 +410,12 @@
             for (const panel of document.querySelectorAll("details.section[id]")) {
                 if (previous.panels?.includes(panel.id)) panel.open = true;
             }
+            evidence.forEach(({element, key}, i) => {
+                const position = previous.evidence?.[i];
+                if (position?.key !== key) return;
+                if (element.matches("details")) element.open = position.open;
+                element.scrollTo(position.x, position.y);
+            });
             window.addEventListener("load", () => requestAnimationFrame(() => {
                 if (queue) queue.scrollTop = previous.top;
                 window.scrollTo(0, previous.y);

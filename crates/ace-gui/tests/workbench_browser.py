@@ -86,6 +86,9 @@ if sys.argv[3] == "denied":
     assert read('document.querySelector("#cursor textarea").value') == "Denied"
     assert ids[0] in read('document.querySelector("#bench-status").innerText')
     ready(0)
+    click("#investigate")
+    wait("refused stream warning", 'document.querySelector("#bench-live")?.hidden === false')
+    assert "Live updates stopped" in read('document.querySelector("#bench-live").innerText')
     sys.exit()
 
 if sys.argv[3] == "lost":
@@ -259,6 +262,12 @@ def tab(i):
 queue_scroll = read('document.querySelector("#alert-page").scrollTop = 80; document.querySelector("#alert-page").scrollTop')
 assert queue_scroll > 0
 queue_url = read("location.href")
+read("window.beforeQueue = true")
+click("#bench-tabs > a")
+wait("current queue", '!window.beforeQueue && document.readyState === "complete"')
+assert read("location.href") == queue_url, read("location.href")
+ready(2)
+assert read('document.querySelector("#alert-page").scrollTop') == queue_scroll
 key("Enter")
 investigation(2)
 click("#alert-tree .result a.summary")
@@ -276,7 +285,14 @@ ready(1)
 click("#investigate")
 investigation(1)
 assert read('document.querySelectorAll("#bench-tabs button").length') == 2
+hold("/related", "dropComparison", drop=True)
 click('.bench-evidence a[href="#related"]')
+wait("held comparison", 'typeof window.dropComparison === "function"')
+read("dropComparison(new TypeError('lost comparison'))")
+wait("failed comparison", 'document.querySelector("#related").innerText.includes("Comparison unavailable")')
+assert "Reopen this panel to retry" in read('document.querySelector("#related").innerText')
+click("#related summary")
+click("#related summary")
 wait("linked domain", 'document.querySelector("#related[open]")?.innerText.includes("billing.example.com")')
 assert ids[2] in read('document.querySelector("#related").innerText')
 assert not read('document.querySelector("#related input:checked")')
@@ -295,11 +311,16 @@ wait("released ownership", "window.restored")
 assert read('document.querySelectorAll("#bench-tabs button").length') == 2
 click("#alert-tree .result a.summary")
 wait("same result", f'location.href === "{result}" && document.readyState === "complete"')
+click(".analysis-view details summary")
+raw = 'document.querySelector(".analysis-view details pre")'
+assert read(f"{raw}.scrollTop = 250; {raw}.scrollTop") == 250
 click(tab(1))
 investigation(1)
 wait("restored evidence", 'document.querySelector("#related[open]")?.innerText.includes("billing.example.com")')
 click(tab(2))
 wait("result tab", f'location.href === "{result}" && !!document.querySelector(".failure-message")')
+assert read('document.querySelector(".analysis-view details").open')
+wait("raw response position", f"{raw}.scrollTop === 250")
 read("history.back()")
 investigation(1)
 read("window.preReload = true")
@@ -367,5 +388,10 @@ assert not read('document.querySelector("#disposition-dialog").open')
 
 page.open("/alerts/" + ids[2] + "?workspace=workbench")
 investigation(2)
+read(f'''fetch("/alerts/owner", {{method:"POST", body:new URLSearchParams({{
+        alert:"{ids[2]}", owner:"me"
+    }})}})''')
+wait("live stream before logout", 'document.querySelector("#owner-notice")?.innerText.includes("alice")')
 read('fetch("/logout", {method:"POST"})')
-wait("session expiry", 'document.body.innerText.includes("Session expired")')
+wait("session expiry", 'document.querySelector("#workspace-notice")?.innerText.includes("Session expired")')
+assert read('document.querySelector("#workspace-notice a").href === location.href')

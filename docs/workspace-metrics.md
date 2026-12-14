@@ -80,7 +80,8 @@ already open alert counts as `other_decision`. False positives follow the site's
 
 If access ends between review and confirmation, the GUI still submits the disposition
 and keeps its audit record. It logs the number of dropped measurements and leaves the
-decision out of the fallback workspace's counts.
+decision out of the fallback workspace's counts. The same applies to confirmations from
+an older Workbench page after a version change.
 
 A disposition records the number selected and whether the request included a nonblank comment.
 All targets of a bulk submission share a review ID. The server accepts an optional random
@@ -92,7 +93,9 @@ form even if another tab changed the saved default. Without JavaScript the decis
 
 `POST /workspace/metrics` accepts JSON from a signed-in browser under the same origin checks as
 the GUI's forms. Collection requires `alert:read`. When several workspaces are enabled, append the page's
-`?workspace=` ID. The server validates the ID and resolves the renderer. A batch has
+`?workspace=` ID. Send the page's `workspace_version` separately from the protocol `version`.
+The server returns 400 if the workspace version differs from the registered version or
+a Workbench batch omits it. The server validates the ID and resolves the renderer. A batch has
 one review and screen (`queue`, `preview` or `investigation`), and one alert UUID for lookup
 (optional on the queue). Only existing alerts qualify. Generate fresh version 4 UUIDs for reviews
 and events. Retry with unchanged event IDs. The limit is 8192 bytes and 32 events.
@@ -100,6 +103,7 @@ and events. Retry with unchanged event IDs. The limit is 8192 bytes and 32 event
 ```json
 {
   "version": 1,
+  "workspace_version": 1,
   "screen": "queue",
   "review_id": "f6ae78f9-0862-4480-836b-819b3bac66df",
   "events": [{"id": "e3237067-c10c-40ca-9bc3-b48af057bc8d", "kind": "exposure"}]

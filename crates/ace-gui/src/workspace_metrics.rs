@@ -39,6 +39,7 @@ struct Input {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Batch {
     version: u8,
+    workspace_version: Option<u32>,
     review_id: Uuid,
     screen: Screen,
     alert: Option<Uuid>,
@@ -100,6 +101,7 @@ pub(crate) async fn interactions(
     gui.record_metrics(
         &viewer.actor,
         workspace,
+        batch.workspace_version,
         batch.screen,
         batch.review_id,
         &events,
@@ -122,11 +124,23 @@ impl Gui {
         &self,
         actor: &Actor,
         workspace: &'static Workspace,
+        page_version: Option<u32>,
         screen: Screen,
         review: Uuid,
         events: &[Event],
     ) -> StatusCode {
         let dropped = events.len();
+        // Before Workbench 2 the browser sent no version and Classic drew investigations.
+        if page_version.map_or(workspace.id == "workbench", |v| v != workspace.version) {
+            tracing::warn!(
+                dropped,
+                workspace = workspace.id,
+                ?page_version,
+                current = workspace.version,
+                "dropping measurements from a stale workspace page"
+            );
+            return StatusCode::BAD_REQUEST;
+        }
         let Some(_place) = self.metric_writes.admit(actor) else {
             tracing::error!(dropped, "workspace metrics busy");
             return StatusCode::SERVICE_UNAVAILABLE;

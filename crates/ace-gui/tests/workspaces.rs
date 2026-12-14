@@ -1804,7 +1804,9 @@ async fn workbench_browser() {
             SELECT id,'fqdn','billing.example.com',created_at FROM analysis.roots WHERE id=$1
             RETURNING id)
          INSERT INTO analysis.results(root_id,observable_id,module,analysis_type,schema_version,details,error)
-         SELECT $1,id,'lookup','lookup_analysis',1,'{}','Domain lookup failed' FROM domain",
+         SELECT $1,id,'lookup','rdap_analysis',1,
+                jsonb_build_object('rdap_raw_json', to_jsonb(ARRAY(SELECT generate_series(1,100)))::text),
+                'Domain lookup failed' FROM domain",
     )
     .bind(ids[2])
     .execute(db)
@@ -1827,7 +1829,16 @@ async fn workbench_browser() {
                 .status()
         })
     };
+    let occupied = stack
+        .open_stream(
+            &format!("/alerts/{}/live", ids[0]),
+            &session_of(&stack, "alice").await,
+        )
+        .await;
+    assert_eq!(occupied.status(), StatusCode::OK);
     assert!(check("denied").await.unwrap().unwrap().success());
+    drop(occupied);
+    stack.wait_until_closed().await;
     assert_eq!(
         sqlx_count(
             &stack.test_db,
@@ -1993,6 +2004,7 @@ async fn related_evidence_only_links_values_shared_with_this_alert() {
     sqlx::query(
         "INSERT INTO analysis.observables(root_id,type,value)
          VALUES ($1,'email_subject','<linked>'), ($2,'email_subject','<linked>'),
+                ($1,'file',repeat('a',64)), ($1,'sha256',repeat('a',64)), ($2,'sha256',repeat('a',64)),
                 ($2,'fqdn','unrelated.example.com'), ($3,'fqdn','unrelated.example.com')",
     )
     .bind(ids[0])
@@ -2020,12 +2032,43 @@ async fn related_evidence_only_links_values_shared_with_this_alert() {
     contains_all(
         &html,
         &[
-            "&#60;linked&#62;",
+            "<b>email_subject</b> &#60;linked&#62;",
+            &"a".repeat(64),
             &format!("/alerts/{}", ids[1]),
             "2 other alerts",
         ],
     );
+    assert!(!html.contains("<b>file</b>"), "{html}");
     assert!(!html.contains("unrelated.example.com") && !html.contains("checked"));
+
+    // A third value reaches both other alerts. The first two reach only Delivery.
+    sqlx::query(
+        "INSERT INTO analysis.observables(root_id,type,value)
+        SELECT id, 'fqdn', 'all.example.com' FROM analysis.roots WHERE id=ANY($1)",
+    )
+    .bind(&ids)
+    .execute(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let grouped = read(&session).await.unwrap().text().await.unwrap();
+    assert_eq!(grouped.matches("<a href=").count(), 3, "{grouped}");
+    let matching_group = |value: &str| {
+        grouped
+            .split("</li>")
+            .find(|row| row.contains(value))
+            .unwrap()
+    };
+    let delivery = matching_group("&#60;linked&#62;");
+    contains_all(delivery, &[&"a".repeat(64), &format!("/alerts/{}", ids[1])]);
+    assert!(!delivery.contains(&ids[2].to_string()));
+    contains_all(
+        matching_group("all.example.com"),
+        &[
+            &format!("/alerts/{}", ids[1]),
+            &format!("/alerts/{}", ids[2]),
+        ],
+    );
+
     for invalid in [vec![("alert", "bad")], vec![("alert", "")]] {
         let response = stack
             .post(&path, &invalid)
@@ -2058,21 +2101,145 @@ async fn workbench_reopens_the_queue_after_a_result_disappears() {
     let (stack, alice, session) = signed_in(workbench()).await;
     join_group(&stack, &alice, "Testers").await;
     let id = list_alert(&stack, "Mail", "2026-01-12T10:35:00Z", None).await;
+    let observable: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables(root_id,type,value)
+         VALUES ($1, 'fqdn', 'example.com') RETURNING id",
+    )
+    .bind(id)
+    .fetch_one(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let branch = get(
+        &stack,
+        &session,
+        &format!("/alerts/{id}/observables/{observable}?workspace=workbench"),
+    )
+    .await;
+    let queue = r#"href="/?workspace=workbench">Queue</a>"#;
+    contains_all(&branch, &["bench-tabs", queue, "example.com"]);
+    for (alert, suffix) in [
+        (id, String::new()),
+        (id, format!("&observable={observable}")),
+        (uuid::Uuid::new_v4(), String::new()),
+    ] {
+        let response = stack
+            .get(&format!(
+                "/alerts/{alert}/results/42?workspace=workbench{suffix}"
+            ))
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        contains_all(
+            &response.text().await.unwrap(),
+            &[
+                "bench-tabs",
+                queue,
+                "result is no longer available",
+                &format!(r#"href="/alerts/{alert}">Reopen the alert</a>"#),
+            ],
+        );
+    }
+}
+
+#[tokio::test]
+async fn related_evidence_logs_a_cancelled_comparison() {
+    let (stack, alice, session) = signed_in(workbench()).await;
+    join_group(&stack, &alice, "Testers").await;
+    let id = list_alert(&stack, "Mail", "2026-01-12T10:35:00Z", None).await;
+    let db = stack.test_db.db();
+    let mut lock = db.begin().await.unwrap();
+    sqlx::query("LOCK TABLE analysis.observables IN ACCESS EXCLUSIVE MODE")
+        .execute(lock.conn())
+        .await
+        .unwrap();
+    let logs = ace_testkit::LogCapture::this_thread();
     let response = stack
-        .get(&format!("/alerts/{id}/results/42?workspace=workbench"))
+        .post(
+            &format!("/alerts/{id}/related"),
+            &[("alert", &uuid::Uuid::new_v4().to_string())],
+        )
+        .header("cookie", cookie(&session))
+        .send();
+    let cancel = async {
+        loop {
+            let cancelled: Option<bool> = sqlx::query_scalar(
+                "SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'
+                 AND query LIKE '%JOIN analysis.observables%' LIMIT 1",
+            )
+            .fetch_optional(db.pool())
+            .await
+            .unwrap();
+            if let Some(sent) = cancelled {
+                assert!(sent);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    // hang guard: a missing lock waiter would leave the cancellation loop running forever.
+    let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(response, cancel)
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.unwrap().status(), StatusCode::BAD_REQUEST);
+    let text = logs.text();
+    assert!(
+        text.lines().any(|line| line.contains("INFO")
+            && line.contains(&format!("actor={alice}"))
+            && line.contains(&format!("alert={id}"))
+            && line.contains("requested=2")
+            && line.contains("compare fewer")),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn related_evidence_limits_the_queue_to_one_page() {
+    let (stack, alice, session) = signed_in(workbench()).await;
+    join_group(&stack, &alice, "Testers").await;
+    let id = list_alert(&stack, "Mail", "2026-01-12T10:35:00Z", None).await;
+    let ids: Vec<_> = (0..201).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    let form: Vec<_> = ids.iter().map(|other| ("alert", other.as_str())).collect();
+    for (size, expected) in [(200, StatusCode::OK), (201, StatusCode::BAD_REQUEST)] {
+        let response = stack
+            .post(&format!("/alerts/{id}/related"), &form[..size])
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+}
+
+#[tokio::test]
+async fn related_evidence_warns_when_the_request_slots_are_full() {
+    let stack = stack_from(|service| {
+        Gui::new(service, Transport::Plain)
+            .with_workspace(workbench())
+            .with_refresh_limits(0, 0)
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    join_group(&stack, &alice, "Testers").await;
+    let session = session_of(&stack, "alice").await;
+    let id = list_alert(&stack, "Mail", "2026-01-12T10:35:00Z", None).await;
+    let logs = ace_testkit::LogCapture::this_thread();
+    let response = stack
+        .post(&format!("/alerts/{id}/related"), &[])
         .header("cookie", cookie(&session))
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    contains_all(
-        &response.text().await.unwrap(),
-        &[
-            "bench-tabs",
-            "result is no longer available",
-            &format!(r#"href="/alerts/{id}""#),
-        ],
-    );
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(logs.text().lines().any(|line| line.contains("WARN")
+        && line.contains(&format!("actor={alice}"))
+        && line.contains(&format!("alert={id}"))
+        && line.contains("too many concurrent evidence requests")));
 }
 
 pub(crate) fn recognition() -> Workspaces {

@@ -45,7 +45,7 @@
 //! - "Filter out" is left out for a value longer than a filter's 256 characters, which the list's
 //!   filters can't hold.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ace_service::commonalities::{Commonalities, CommonalityObservable, MAX_IGNORED};
 use ace_service::filters::{FilterEntry, FilterValue, MAX_FILTER_VALUE_CHARS};
@@ -585,10 +585,15 @@ pub(crate) async fn compare(
 /// contain pairs that have nothing in common with that alert.
 #[derive(askama::Template)]
 #[template(path = "related.html")]
-struct Related {
+struct Related<'a> {
     others: usize,
-    values: Vec<CommonalityObservable>,
+    groups: Vec<SharedValues<'a>>,
     more: bool,
+}
+
+struct SharedValues<'a> {
+    alerts: &'a [Uuid],
+    values: Vec<&'a CommonalityObservable>,
 }
 
 pub(crate) async fn related(
@@ -624,24 +629,46 @@ pub(crate) async fn related(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let comparison = match gui
+    let mut comparison = match gui
         .service
         .alert_commonalities(&viewer.actor, &ids, &[])
         .await
     {
         Ok(found) => found,
-        Err(error) => return crate::session::Failure::from_service(error, &parts).into_response(),
-    };
-    let mut values = comparison.observables.into_iter().filter_map(|mut value| {
-        if !value.alerts.contains(&id) {
-            return None;
+        Err(error) => {
+            if matches!(
+                error,
+                ServiceError::InvalidRequest(_) | ServiceError::PermissionDenied { .. }
+            ) {
+                tracing::info!(actor = %viewer.actor, alert = %id, requested = ids.len(),
+                    "couldn't compare related evidence: {error}");
+            }
+            return crate::session::Failure::from_service(error, &parts).into_response();
         }
+    };
+    // The service orders IDs by the request. Equal slices mean exactly the
+    // same destinations, even for matches far apart in the ranked list.
+    let mut values = comparison
+        .observables
+        .iter_mut()
+        .filter(|value| value.alerts.contains(&id));
+    let mut by_alerts = HashMap::new();
+    let mut groups = Vec::new();
+    for value in values.by_ref().take(MAX_SHOWN_COLUMNS) {
         value.alerts.retain(|other| *other != id);
-        Some(value)
-    });
+        let alerts = value.alerts.as_slice();
+        let index = by_alerts.entry(alerts).or_insert_with(|| {
+            groups.push(SharedValues {
+                alerts,
+                values: Vec::new(),
+            });
+            groups.len() - 1
+        });
+        groups[*index].values.push(value);
+    }
     crate::session::render(&Related {
         others: ids.len() - 1,
-        values: values.by_ref().take(MAX_SHOWN_COLUMNS).collect(),
+        groups,
         more: values.next().is_some(),
     })
 }

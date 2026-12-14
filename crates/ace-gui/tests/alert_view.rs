@@ -1182,8 +1182,18 @@ async fn a_stream_ends_with_its_session_and_checks_its_reader() {
         .expect("answered");
     assert_eq!(logout.status(), StatusCode::SEE_OTHER);
     // hang guard: the next heartbeat, 200 ms away, finds the session gone and ends the stream
-    let (_, ended) = read_stream(&mut stream, std::time::Duration::from_secs(60), |_| false).await;
+    let (last, ended) =
+        read_stream(&mut stream, std::time::Duration::from_secs(60), |_| false).await;
     assert!(ended, "the stream ended with the session");
+    let notice = event_with(&last, "workspace-notice").expect("expiry patch");
+    contains_all(
+        notice,
+        &[
+            r#"data: elements <div id="workspace-notice""#,
+            "Session expired",
+            r#"<a href="">Reload to sign in.</a>"#,
+        ],
+    );
     stack.wait_until_closed().await;
     let logs = captured.text();
     let ended_logs: Vec<&str> = logs

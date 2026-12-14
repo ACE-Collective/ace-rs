@@ -1,12 +1,17 @@
 <p>Compared this alert with {{ others }} other alert{% if others != 1 %}s{% endif %} from your last queue page. Unavailable alerts are skipped.</p>
-{% if values.is_empty() %}
+{% if groups.is_empty() %}
 <p>No shared values found.</p>
 {% else %}
 <ul>
-{% for value in values %}
-  <li><b>{{ value.kind }}</b> {{ value.value }} <span class="muted">also appears in</span>
-  {% for other in value.alerts %}<a href="/alerts/{{ other }}">{{ other }}</a> {% endfor %}</li>
+{% for group in groups %}
+  <li>
+    {% for value in group.values %}
+    <div>{% if value.kinds.len() == 1 %}<b>{{ value.kind }}</b> {% endif %}{{ value.value }}</div>
+    {% endfor %}
+    <span class="muted">Also in</span>
+    {% for other in group.alerts %}<a href="/alerts/{{ other }}">{{ other }}</a> {% endfor %}
+  </li>
 {% endfor %}
 </ul>
-{% if more %}<p class="notice">Showing only the first {{ values.len() }} shared values.</p>{% endif %}
+{% if more %}<p class="notice">Showing only the first {{ MAX_SHOWN_COLUMNS }} shared values.</p>{% endif %}
 {% endif %}
