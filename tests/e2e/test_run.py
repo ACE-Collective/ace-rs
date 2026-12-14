@@ -601,6 +601,173 @@ class UseSiteDrainTests(unittest.TestCase):
             "up", "-d", "--wait", "--no-deps", "--force-recreate", "ace"
         )
 
+    def test_check_cache_finally_preserves_try_error_without_draining_busy_queues(self) -> None:
+        """If check_cache aborts in its try block while SQS queues are still busy, finally
+        restores the original overlay without waiting for SQS to drain and preserves the original
+        SystemExit."""
+        site = self._make_site_dir()
+        e2e.SITE = site
+        e2e.WORK = self.tmp_path / "work"
+        e2e.WORK.mkdir(parents=True, exist_ok=True)
+        e2e.ENV[e2e.PREFIX + "SITE"] = str(site)
+
+        env = FakeSqsEnvironment(["ace-rs-parsers"])
+        clock = FakeClock()
+        run_calls = 0
+        sqs_calls_after_abort = 0
+        aborted = False
+
+        def sqs_request(action: str, payload: dict) -> dict:
+            nonlocal sqs_calls_after_abort
+            if aborted:
+                sqs_calls_after_abort += 1
+            return env.sqs_request(action, payload)
+
+        def fake_run_samples(paths):
+            nonlocal run_calls, aborted
+            run_calls += 1
+            if run_calls == 2:
+                env.queues["ace-rs-parsers"]["visible"] = 2
+                aborted = True
+                raise SystemExit("e2e: sample root timed out")
+            return [(p, f"root-{run_calls}-{i}", '{"observables": {}}') for i, p in enumerate(paths)]
+
+        with (
+            mock.patch.object(e2e, "is_aws_stack", return_value=True),
+            mock.patch.object(e2e, "core_service", return_value="core"),
+            mock.patch.object(e2e, "aws_sqs_request", side_effect=sqs_request),
+            mock.patch.object(e2e, "compose", side_effect=env.compose),
+            mock.patch.object(e2e, "sql", return_value=[]),
+            mock.patch.object(e2e, "run_samples", side_effect=fake_run_samples),
+            mock.patch.object(e2e.time, "monotonic", side_effect=clock.now),
+            mock.patch.object(e2e.time, "sleep", side_effect=clock.sleep),
+            mock.patch.object(e2e, "log"),
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                e2e.check_cache([])
+
+        self.assertEqual(str(ctx.exception), "e2e: sample root timed out")
+        self.assertEqual(sqs_calls_after_abort, 0)
+        self.assertEqual(len(env.restarts), 2)
+        self.assertEqual(env.restarts[1][0], str(site))
+        self.assertEqual(e2e.ENV[e2e.PREFIX + "SITE"], str(site))
+
+    def test_check_cache_finally_logs_restore_error_and_preserves_try_error(self) -> None:
+        """If restoring the original site fails while unwinding an error from check_cache's try
+        block, the restore failure is logged and the original exception still propagates."""
+        site = self._make_site_dir()
+        e2e.SITE = site
+        e2e.WORK = self.tmp_path / "work"
+        e2e.WORK.mkdir(parents=True, exist_ok=True)
+        e2e.ENV[e2e.PREFIX + "SITE"] = str(site)
+
+        env = FakeSqsEnvironment(["ace-rs-parsers"])
+        clock = FakeClock()
+        run_calls = 0
+        compose_calls = 0
+        log_messages: list[str] = []
+
+        def fake_compose(*args, **kwargs):
+            nonlocal compose_calls
+            compose_calls += 1
+            if compose_calls == 2:
+                raise SystemExit("e2e: docker compose up failed (1)")
+            return env.compose(*args, **kwargs)
+
+        def fake_run_samples(paths):
+            nonlocal run_calls
+            run_calls += 1
+            if run_calls == 2:
+                raise SystemExit("e2e: sample root timed out")
+            return [(p, f"root-{run_calls}-{i}", '{"observables": {}}') for i, p in enumerate(paths)]
+
+        with (
+            mock.patch.object(e2e, "is_aws_stack", return_value=True),
+            mock.patch.object(e2e, "core_service", return_value="core"),
+            mock.patch.object(e2e, "aws_sqs_request", side_effect=env.sqs_request),
+            mock.patch.object(e2e, "compose", side_effect=fake_compose),
+            mock.patch.object(e2e, "sql", return_value=[]),
+            mock.patch.object(e2e, "run_samples", side_effect=fake_run_samples),
+            mock.patch.object(e2e.time, "monotonic", side_effect=clock.now),
+            mock.patch.object(e2e.time, "sleep", side_effect=clock.sleep),
+            mock.patch.object(e2e, "log", side_effect=log_messages.append),
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                e2e.check_cache([])
+
+        self.assertEqual(str(ctx.exception), "e2e: sample root timed out")
+        self.assertEqual(compose_calls, 2)
+        self.assertTrue(
+            any("docker compose up failed (1)" in msg for msg in log_messages),
+            f"expected restore error in logs, got {log_messages!r}",
+        )
+
+    def test_check_cache_normal_restore_drain_failure_raises_system_exit(self) -> None:
+        """When check_cache's try block succeeds, a drain failure during the finally restore still
+        raises SystemExit before restarting core."""
+        site = self._make_site_dir()
+        e2e.SITE = site
+        e2e.WORK = self.tmp_path / "work"
+        e2e.WORK.mkdir(parents=True, exist_ok=True)
+        e2e.ENV[e2e.PREFIX + "SITE"] = str(site)
+
+        env = FakeSqsEnvironment(["ace-rs-parsers"])
+        clock = FakeClock()
+        run_calls = 0
+
+        def fake_run_samples(paths):
+            nonlocal run_calls
+            run_calls += 1
+            return [(p, f"root-{run_calls}-{i}", '{"observables": {}}') for i, p in enumerate(paths)]
+
+        sample_work = {
+            (e2e.CACHE_SAMPLES[0], m, f"obs:{m}"): (False, False, f"val:{m}")
+            for m in e2e.CACHED_MODULES
+        }
+        warm_work = {
+            (e2e.CACHE_SAMPLES[0], m, f"obs:{m}"): (False, True, f"val:{m}")
+            for m in e2e.CACHED_MODULES
+        }
+        work_calls = 0
+
+        def fake_cacheable_work(_roots):
+            nonlocal work_calls
+            work_calls += 1
+            return sample_work if work_calls == 1 else warm_work
+
+        def fake_sql(query: str):
+            if "SELECT count(*) FROM cache.results" in query:
+                return [["5"]]
+            if "FROM queue.tasks t JOIN analysis.results r" in query:
+                return [["1"]]
+            return []
+
+        def fake_check_phishkit_cache(_expect):
+            # Queue stays busy forever so the normal-path restore drain times out.
+            env.queues["ace-rs-parsers"]["delayed"] = 1
+
+        with (
+            mock.patch.object(e2e, "is_aws_stack", return_value=True),
+            mock.patch.object(e2e, "core_service", return_value="core"),
+            mock.patch.object(e2e, "aws_sqs_request", side_effect=env.sqs_request),
+            mock.patch.object(e2e, "compose", side_effect=env.compose),
+            mock.patch.object(e2e, "sql", side_effect=fake_sql),
+            mock.patch.object(e2e, "run_samples", side_effect=fake_run_samples),
+            mock.patch.object(e2e, "cacheable_work", side_effect=fake_cacheable_work),
+            mock.patch.object(e2e, "check_phishkit_cache", side_effect=fake_check_phishkit_cache),
+            mock.patch.object(e2e.time, "monotonic", side_effect=clock.now),
+            mock.patch.object(e2e.time, "sleep", side_effect=clock.sleep),
+            mock.patch.object(e2e, "log"),
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                e2e.check_cache([])
+
+        message = str(ctx.exception)
+        self.assertIn("timed out", message)
+        self.assertIn("ace-rs-parsers", message)
+        self.assertEqual(len(env.restarts), 1)
+        self.assertEqual(e2e.ENV[e2e.PREFIX + "SITE"], str(e2e.WORK / "site-cache"))
+
 
 if __name__ == "__main__":
     unittest.main()

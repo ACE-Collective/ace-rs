@@ -2665,9 +2665,9 @@ CACHE_SAMPLES = [
 CACHED_MODULES = ["qrcode", "pdf_link_text", "rdap_analyzer", "nrd_analyzer", "site_tagger"]
 
 
-def use_site(site):
+def use_site(site, drain=True):
     """Starts the core (and web service when split) again on `site`, and waits for it."""
-    if is_aws_stack():
+    if drain and is_aws_stack():
         # Wait for in-flight, visible and delayed SQS work messages (such as resent duplicates of
         # completed tasks) to be acknowledged while core is still reachable, so recreating core
         # cannot make workers exhaust maxReceiveCount and push messages to dead-letter queues.
@@ -2790,6 +2790,7 @@ def check_cache(failures):
     # Ghostscript's rewrite of a PDF)
     control = run_samples(CACHE_SAMPLES)
     use_site(site)
+    caught = None
     try:
         first = run_samples(CACHE_SAMPLES)
         kept = int(sql("SELECT count(*) FROM cache.results")[0][0])
@@ -2847,8 +2848,20 @@ def check_cache(failures):
                    f"{len(unstable)} values two runs without the cache differ in and what names a file "
                    f"whose bytes change every run ({len(changing)}): {moved[:5]}")
         check_phishkit_cache(expect)
+    except BaseException as exc:
+        caught = exc
+        raise
     finally:
-        use_site(SITE)
+        if caught is not None:
+            try:
+                use_site(SITE, drain=False)
+            except BaseException as restore_err:
+                log(
+                    "failed to restore original site after check_cache error "
+                    f"({type(restore_err).__name__}: {restore_err})"
+                )
+        else:
+            use_site(SITE)
 
 
 def check_phishkit_cache(expect):
