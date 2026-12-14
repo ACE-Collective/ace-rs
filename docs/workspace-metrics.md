@@ -243,11 +243,19 @@ Blocking storage can split one review across pages. No handoff adds anything to 
 3. Press `j` or `k` to move, `Enter` to investigate or `f` to open a false-positive
    review. Recognition handles one alert at a time. If evidence changes, cancel
    the pending confirmation and review the update. Only confirmation saves a decision.
-4. With metrics enabled, a preview `exposure` can carry a `history` value of
+4. To leave an explanation for later matches, choose a false positive and check
+   **Pin this comment**. Confirm the listed fields, add a comment and choose 7 or
+   30 days. The option requires complete evidence without warnings. The most
+   recent eligible pin appears on exact matches within the comparison period.
+   Review each alert independently. A changed definition, field or decision,
+   mixed outcomes or a warning hides the pin. Editing or deleting the original
+   comment also hides it. Choose **Revoke pin** on your explanation to withdraw
+   it and keep the original comment in history.
+5. With metrics enabled, a preview `exposure` can carry a `history` value of
    `complete`, `incomplete` or `unavailable`. The server records it as
    `history_complete`, `history_incomplete` or `history_unavailable` in `outcome`.
    This records what the browser displayed, without any comparison values or comments.
-5. To end the trial, remove `recognition` from `enabled` and `trials`, restart
+6. To end the trial, remove `recognition` from `enabled` and `trials`, restart
    the web processes and check that saved links open in the stable workspace.
 
 ## Workspace Analytics

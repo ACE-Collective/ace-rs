@@ -162,6 +162,8 @@ impl Summary {
 pub(crate) struct Comparison {
     pub history: Option<History>,
     pub summary: Summary,
+    pub pin_choices: String,
+    pub can_revoke: bool,
 }
 
 impl Comparison {
@@ -171,12 +173,31 @@ impl Comparison {
         alert: &ace_service::alert_preview::AlertPreview,
     ) -> Self {
         let history = service.activity_comparison(actor, alert.id).await.ok();
-        Self::new(history, alert.analysis)
+        Self::new(service, actor, history, alert)
     }
 
-    fn new(history: Option<History>, analysis: AnalysisState) -> Self {
-        let summary = Summary::new(history.as_ref(), analysis, None);
-        Self { history, summary }
+    fn new(
+        service: &Service,
+        actor: &Actor,
+        history: Option<History>,
+        alert: &ace_service::alert_preview::AlertPreview,
+    ) -> Self {
+        let summary = Summary::new(history.as_ref(), alert.analysis, None);
+        let pin_choices = if history.as_ref().is_some_and(|h| h.can_pin(alert)) {
+            service.pin_dispositions().join(" ")
+        } else {
+            String::new()
+        };
+        let can_revoke = history
+            .as_ref()
+            .and_then(|h| h.pin.as_ref())
+            .is_some_and(|pin| matches!(actor, Actor::User {id, ..} if id.0 == pin.author_id));
+        Self {
+            history,
+            summary,
+            pin_choices,
+            can_revoke,
+        }
     }
 
     pub fn coverage(&self) -> &'static str {
@@ -221,6 +242,7 @@ pub(crate) fn evidence(html: &str) -> String {
 }
 
 pub(crate) fn recheck(
+    service: &Service,
     actor: &Actor,
     alert: &ace_service::alert_preview::AlertPreview,
     history: Option<History>,
@@ -230,11 +252,28 @@ pub(crate) fn recheck(
     let id = alert.id;
     let preview = crate::workspace::Preview {
         alert,
-        comparison: Some(Comparison::new(history, alert.analysis)),
+        comparison: Some(Comparison::new(service, actor, history, alert)),
     };
     let html = preview.render().map_err(|error| {
         tracing::error!(%actor, alert = %id, error = &error as &dyn std::error::Error, "could not recheck the alert preview");
         ace_service::ServiceError::Unavailable("Could not check the alert preview.".into())
     })?;
     Ok(evidence(&html) == expected)
+}
+
+pub(crate) async fn revoke(
+    axum::extract::State(gui): axum::extract::State<crate::Gui>,
+    viewer: crate::session::SignedInActor,
+    parts: axum::http::request::Parts,
+    axum::extract::Path(comment): axum::extract::Path<i64>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match gui
+        .service
+        .revoke_activity_pin(&viewer.actor, comment)
+        .await
+    {
+        Ok(()) => axum::http::StatusCode::NO_CONTENT.into_response(),
+        Err(error) => crate::session::Failure::from_service(error, &parts).into_response(),
+    }
 }

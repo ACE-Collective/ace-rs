@@ -51,6 +51,23 @@
   }
 
   if (inline) {
+    content.addEventListener("submit", async event => {
+      const form = event.target;
+      if (!form.matches(".explanation form")) return;
+      event.preventDefault();
+      const button = form.querySelector("button");
+      button.disabled = true;
+      try {
+        const response = await fetch(form.action, {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(8000)
+        });
+        if (response.status !== 204) throw new Error("Revoke failed");
+        if (form.isConnected) await preview(dialog.dataset.alert, true);
+      } catch {
+        form.querySelector("[role=status]").textContent = "Could not verify revocation. Reload before deciding.";
+        button.disabled = false;
+      }
+    });
     dialog.addEventListener("ace-preview-load", event => preview(event.detail));
     dialog.addEventListener("ace-preview-refresh", () => preview(dialog.dataset.alert, true));
   }

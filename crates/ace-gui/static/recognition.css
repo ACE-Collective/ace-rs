@@ -89,3 +89,20 @@
   .activity td:first-of-type::before { content: "Current"; }
   #preview-content { padding-inline: .5rem; }
 }
+
+.activity .explanation {
+  padding: .5rem .875rem;
+  margin-block: .5rem;
+  background: var(--selection);
+  border-inline-start: 3px solid var(--accent);
+}
+
+.explanation h4, .activity .explanation blockquote {
+  margin: 0;
+  padding-inline: 0;
+  border: 0;
+}
+
+.pin-options {
+  min-width: 0;
+}

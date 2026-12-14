@@ -1,0 +1,1 @@
+<p><strong>{{ history.rule.as_deref().unwrap_or_default() }}</strong> (version {{ history.version.unwrap_or_default() }}){% for (name,field) in history.anchors %} · {{ name }} {{ crate::recognition::value(field) }}{% endfor %}{% for (name,field) in history.attributes %} · {{ name }} {{ crate::recognition::value(field) }}{% endfor %}</p>

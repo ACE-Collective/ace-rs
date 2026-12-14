@@ -71,6 +71,20 @@ if sys.argv[3] == "unavailable":
     sys.exit()
 
 visual.viewport(page)
+# Pin the first decision and open the next occurrence independently.
+key("k")
+ready(3)
+key("f")
+assert read('document.querySelector("#disposition-review [name=pin]").checked') is False
+visual.capture(page, "pin-choice")
+click("#disposition-review [name=pin]")
+assert read('document.querySelector("#review-comment").required')
+read('''{const duration = document.querySelector(".pin-options select");
+        duration.value = "30"; duration.dispatchEvent(new Event("change", {bubbles: true}));}''')
+read('document.querySelector("#review-comment").value = "Approved daily backup"')
+click("#disposition-review button[name=confirm]")
+wait("first decision", '!!document.querySelector("#bench-status .done")')
+page.open("/?workspace=recognition&sort=alert_date&dir=desc")
 assert view("changes") == ids[:2]
 assert read('document.querySelector("#activity-count").textContent') == "2 shown on this page"
 key("j")
@@ -98,22 +112,31 @@ assert "No prior activity in 30 days" in ready(3)
 assert view("matches") == ids[2:3]
 key("j")
 assert "Approved daily backup" in ready(2)
+assert read('document.querySelector(".explanation blockquote").textContent') == "Approved daily backup"
 assert read('document.querySelector(".activity table a").pathname') == "/alerts/" + ids[3]
 assert read('document.querySelector("#investigate").pathname') == "/alerts/" + ids[2]
 assert view("") == ids
 visual.palette(page, "recognition")
+assert read('''(() => {
+    const pin = getComputedStyle(document.querySelector(".explanation"));
+    const history = getComputedStyle(document.querySelector("[data-history]"));
+    return pin.backgroundColor !== history.backgroundColor &&
+        pin.borderInlineStartColor === getComputedStyle(document.querySelector(".history-heading h3")).color;
+})()''')
 visual.capture(page, "match")
 position = 'document.querySelector("#cursor").getBoundingClientRect().top'
 top = read(position)
 key("f")
 assert read("document.activeElement.id") == "review-comment"
 assert read('document.querySelector("#disposition-review").getAttribute("action")') == "/alerts/disposition/recognition"
+assert read('document.querySelector("#disposition-review [name=pin]")?.checked') is False
 read('document.querySelector("#review-comment").value = "Checked the exception"')
 wait("late detection", '''(() => {
     if (document.querySelector("#preview-content").textContent.includes("Destination on block list")) return true;
     document.querySelector("#alert-page").dispatchEvent(new Event("ace-refresh"));
 })()''')
 assert read('document.querySelector("#disposition-review [name=confirm]").disabled')
+assert read('document.querySelector(".explanation") === null')
 assert read("document.activeElement.id") == "review-comment"
 assert read(position) == top
 visual.capture(page, "stale")
@@ -135,5 +158,9 @@ visual.capture(page, "conflict")
 key("f")
 visual.capture(page, "confirm")
 assert read('document.querySelector("#review-comment").value') == "Checked the exception"
+assert read('document.querySelector("#disposition-review [name=pin]") === null')
 click("#disposition-review button[name=confirm]")
 ready(3)
+
+click(".explanation button")
+wait("revoked pin", '!document.querySelector(".explanation") && document.querySelector("#preview-content").innerText.includes("Approved daily backup")')

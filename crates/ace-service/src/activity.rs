@@ -302,4 +302,5 @@ impl Definitions {
 
 pub mod history;
 mod index;
+pub mod pins;
 pub use index::run_worker;

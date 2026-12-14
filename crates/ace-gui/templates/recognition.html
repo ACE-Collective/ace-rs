@@ -20,6 +20,32 @@
 {% if let Some(rule) = history.rule %}
 <div><strong>{{ rule }}</strong> (version {{ history.version.unwrap_or_default() }}){% for (name,field) in history.anchors %} · {{ name }} {{ crate::recognition::value(field) }}{% endfor %}</div>
 {% endif %}
+{% if !comparison.pin_choices.is_empty() %}
+{% if let Some(pin) = history.pin %}
+<section class="explanation">
+  <h4>Pinned explanation</h4>
+  <a href="/alerts/{{ pin.source }}#comments">{{ pin.author }} · Source comment</a>
+  <blockquote>{{ pin.comment }}</blockquote>
+  {% include "pin_fields.html" %}
+  <p>Expires {{ pin.expires_at.format("%Y-%m-%d %H:%M:%S UTC") }}. Review this alert independently.</p>
+  {% if comparison.can_revoke %}
+  <form method="post" action="/alerts/pins/{{ pin.comment_id }}/revoke">
+    <button type="submit">Revoke pin</button>
+    <span role="status"></span>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+<template data-pin-choices="{{ comparison.pin_choices }}">
+  <fieldset class="pin-options">
+    <legend>Exact matches only</legend>
+    <label><input type="checkbox" name="pin" value="7"> Pin this comment for</label>
+    <select aria-label="Pin duration"><option value="7">7 days</option><option value="30">30 days</option></select>
+    {% include "pin_fields.html" %}
+    A change to these fields, the definition, your decision or your comment hides the pin. So do warnings, incomplete evidence and mixed decisions. You can revoke the pin. Each alert still needs review.
+  </fieldset>
+</template>
+{% endif %}
 {% if history.exact.total + history.different.total == 0 %}
   {% if comparison.coverage() == "complete" %}<p>No prior activity in 30 days.</p>{% endif %}
 {% else %}
