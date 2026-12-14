@@ -113,16 +113,24 @@ for theme, ink in [("light", "rgb(33, 33, 43)"), ("dark", "rgb(243, 242, 237)"),
     read(f'document.documentElement.dataset.theme = "{theme}"')
     assert read("getComputedStyle(document.body).color") == ink, theme
 read('document.documentElement.dataset.theme = "light"')
+
+
+def check_saved_range():
+    assert read(visible) == [upload, sender], read(visible)
+    assert read("document.querySelectorAll('#plot .point:enabled').length") == 2
+    assert read("document.querySelector('#band').checkVisibility()")
+
+
 # A later event can push the saved range outside the moving preset.
 read("""document.querySelector(".feed tr").dataset.at = Date.parse("2026-11-01T13:00:00Z");
     document.dispatchEvent(new CustomEvent("datastar-fetch", {detail: {
         el: document.querySelector("#alert-page"), type: "datastar-patch-elements"
     }}))""")
-assert read(visible) == [upload, sender], read(visible)
+check_saved_range()
 # Restore the same dates with a preset that now starts at 06:00.
 read("history.replaceState(null, '', location.hash.replace('pulse=6,', 'pulse=2,'))")
 reload_page()
-assert read(visible) == [upload, sender], read(visible)
+check_saved_range()
 click('[data-hours="0"]')
 read("""document.querySelector(".feed tr").dataset.at = Date.parse("2026-11-01T08:00:20Z");
     document.querySelector(".feed tr:last-child").dataset.at = Date.parse("2026-11-01T05:00:40Z");
