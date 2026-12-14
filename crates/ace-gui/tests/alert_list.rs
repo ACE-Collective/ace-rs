@@ -5473,3 +5473,81 @@ async fn bulk_disposition_logs_mid_batch_pool_interruption_once() {
         summary_errors[0]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bulk_disposition_logs_and_hides_request_level_database_errors() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let session = session_of(&stack, "alice").await;
+
+    let first = list_alert(&stack, "req-err-1", "2026-01-01T12:00:00Z", None).await;
+    let second = list_alert(&stack, "req-err-2", "2026-01-01T12:01:00Z", None).await;
+    let review_form = vec![
+        ("disposition", "FALSE_POSITIVE".to_owned()),
+        ("next", "/".to_owned()),
+        ("alert", first.to_string()),
+        ("alert", second.to_string()),
+    ];
+    let review = stack.disposition_post(&session, &review_form).await;
+    assert_eq!(review.status(), StatusCode::OK);
+    let confirm = confirmation(&review.text().await.expect("review page"));
+
+    let audit = stack.audit_count().await;
+    // Break `service.permissions` so `SignedIn`'s `layout_for` falls back and the handler reaches
+    // `Service::bulk_disposition`, where `Gate::authorize` fails with a database error.
+    sqlx::query("ALTER TABLE service.permissions RENAME TO permissions_gone")
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("renames permissions");
+
+    // The HTTP handler logs on a worker thread.
+    let captured = ace_testkit::LogCapture::all_threads();
+    let answer = stack.disposition_post(&session, &confirm).await;
+
+    assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let page = answer.text().await.expect("summary page");
+    assert!(page.contains("0 alerts dispositioned, 2 not."), "{page}");
+    for id in [first, second] {
+        assert!(
+            page.contains(&format!("{id}: it couldn&#39;t be dispositioned")),
+            "missing failure entry for {id}: {page}"
+        );
+    }
+    assert!(
+        !page.contains("service.permissions") && !page.contains("does not exist"),
+        "raw database error leaked to page: {page}"
+    );
+
+    for id in [first, second] {
+        let unchanged: bool = sqlx::query_scalar(
+            "SELECT owner_id IS NULL AND disposition IS NULL FROM analysis.roots WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(stack.test_db.db().pool())
+        .await
+        .expect("reads root");
+        assert!(unchanged, "alert {id} must stay unchanged");
+    }
+    assert_eq!(stack.audit_count().await, audit);
+
+    let logs = captured.text();
+    let error_lines: Vec<&str> = logs
+        .lines()
+        .filter(|line| line.contains("ERROR") && line.contains("a bulk disposition failed"))
+        .collect();
+    assert_eq!(
+        error_lines.len(),
+        1,
+        "expected 1 request-level ERROR record, saw {}: {logs}",
+        error_lines.len()
+    );
+    assert!(
+        error_lines[0].contains(&format!("actor={alice}"))
+            && error_lines[0].contains("count=2")
+            && error_lines[0].contains("service.permissions"),
+        "unexpected error log line: {}",
+        error_lines[0]
+    );
+}
