@@ -1,3 +1,4 @@
+mod casefile;
 mod contract;
 mod pulse;
 

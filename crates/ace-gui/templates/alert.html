@@ -11,7 +11,7 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} · ACE{% endblock %}
 {% block content %}
-{% if layout.queue_navigation() %}
+{% if layout.queue_navigation() && !layout.casefile() %}
 <nav class="bench-evidence" aria-label="Evidence">
   <a href="#overview">Overview</a>
   <a href="{% if verdicts.is_some() %}#detections{% else %}#fired-title{% endif %}">Detections</a>
@@ -25,13 +25,13 @@
 <section class="alert" data-init="@get('/alerts/{{ id }}/live?v={{ version }}&amp;w={{ work_version }}&amp;workspace={{ layout.workspace.id }}&amp;o={{ owner }}{{ self.stream_tree() }}'{% if layout.queue_navigation() %}, {requestCancellation: 'cleanup'}{% endif %})">
   <header class="alert-header"{% if layout.queue_navigation() %} id="overview"{% endif %}>
   <h1>{{ title }}</h1>
-  <p id="owner-notice" hidden></p>
+  {% if !layout.casefile() || ownership.is_none() %}<p id="owner-notice" hidden></p>{% endif %}
   {%- if let Some(notice) = cache_notice %}
   <p class="notice" role="status">{{ notice }}</p>
   {%- endif %}
   <dl class="meta">
     <div><dt>Disposition</dt><dd><span class="badge disposition-{{ disposition_css }}">{{ disposition }}</span></dd></div>
-    <div><dt>Owner</dt><dd>{% if let Some(name) = owner_name %}{{ name }}{% if let Some(since) = owned_since %} <span class="muted">since {{ since }}</span>{% endif %}{% else %}<span class="muted">nobody</span>{% endif %}</dd></div>
+    <div class="original-owner"><dt>Owner</dt><dd>{% if let Some(name) = owner_name %}{{ name }}{% if let Some(since) = owned_since %} <span class="muted">since {{ since }}</span>{% endif %}{% else %}<span class="muted">nobody</span>{% endif %}</dd></div>
     <div><dt>Queue</dt><dd>{{ queue }}</dd></div>
     <div><dt>Alerted</dt><dd>{{ alerted }}</dd></div>
     <div><dt>Analysis</dt><dd>{{ analysis }}</dd></div>
@@ -47,7 +47,23 @@
     <div><dt>Tags</dt><dd>{% for tag in tags %}<span class="badge tag">{{ tag }}</span> {% endfor %}</dd></div>
     {%- endif %}
   </dl>
-  <div class="alert-actions">
+  {% if layout.casefile() %}
+  </header>
+  <nav class="case-nav" aria-label="Report">
+    <a href="#fired-title">Overview</a>
+    <a href="#evidence">Evidence</a>
+    <a href="#comments">Comments</a>
+    <a href="#analysis">Analysis tree</a>
+    <a href="#decision">Decision</a>
+  </nav>
+  <p id="bench-live" class="warning" role="alert" hidden></p>
+  {% endif %}
+  <div class="alert-actions"{% if layout.casefile() %} id="decision"{% endif %}>
+  {% if layout.casefile() %}
+    <h2>Decision</h2>
+    <span class="badge disposition-{{ disposition_css }}">{{ disposition }}</span>
+    {% if ownership.is_none() %}<p class="muted">Read only</p>{% endif %}
+  {% endif %}
   {%- if let Some(own) = ownership %}
   {%- if !dispositions.is_empty() %}
   {#- the list's bulk disposition (src/list.rs), with this one alert -#}
@@ -87,10 +103,18 @@
       </table></div>
       {%- endif %}
     </details>
-    <button type="submit" class="primary">Set Disposition</button>
+    {% if layout.casefile() %}
+    <textarea name="comment" rows="2" maxlength="16384" aria-label="Comment on this disposition" placeholder="Comment (optional)"></textarea>
+    <button type="submit" class="primary">Review disposition</button>
+    {% else %}<button type="submit" class="primary">Set Disposition</button>{% endif %}
   </form>
   {%- endif %}
   {#- ace3's Take Ownership and Assign Ownership (PLAN.md 7.17, src/list.rs's bulk_owner) -#}
+  {% if layout.casefile() %}
+  <h2>Owner</h2>
+  <p id="owner-notice" hidden></p>
+  <p class="original-owner">{{ owner_name.as_deref().unwrap_or("Nobody") }}</p>
+  {% endif %}
   <form method="post" action="/alerts/owner" class="inline ownership">
     <input type="hidden" name="alert" value="{{ id }}">
     <input type="hidden" name="next" value="/alerts/{{ id }}">
@@ -110,9 +134,9 @@
   <p class="alert-links"><a href="/alerts/{{ id }}/graph">Graph</a> <a href="/search?similar={{ id }}" title="Other alerts whose text is like this one's">Similar alerts</a>
     {%- for action in alert_actions %} <a class="alert-action" href="{{ action.href }}" target="_blank" rel="noopener noreferrer"{% if let Some(title) = action.title %} title="{{ title }}"{% endif %}>{{ action.label }}</a>{% endfor %}</p>
   </div>
-  </header>
+  {% if layout.casefile() %}<div class="report">{% else %}</header>{% endif %}
   {% if layout.triage() %}<div class="triage-evidence">{% endif %}
-  {%- include "alert_work.html" %}
+  {% if !layout.casefile() %}{% include "alert_work.html" %}{% endif %}
   <div class="alert-summary">
     <section class="fired" aria-labelledby="fired-title">
       <h2 id="fired-title">What fired</h2>
@@ -131,6 +155,7 @@
       <p class="muted">{{ more_fired }} more under <a href="#detections">Detection Verdicts</a>.</p>
       {%- endif %}
     </section>
+    {% if layout.casefile() %}<div id="evidence">{% endif %}
     {%- if !external_links.is_empty() %}
     <section class="type-summary external-links" aria-labelledby="external-links-title">
       <h2 id="external-links-title">External links</h2>
@@ -162,6 +187,7 @@
       {%- endif %}
     </section>
     {%- endif %}
+    {% if layout.casefile() %}</div>{% endif %}
   </div>
   {#- the alert's comments (PLAN.md 5.15), ace3's Comment rows of its alert details: each by who wrote
       it and when, the viewer's own with their edit and delete, and Add Comment for alert:write -#}
@@ -307,7 +333,8 @@
   {%- endif %}
   {% if layout.triage() %}</div>{% endif %}
   <section class="overview" id="analysis">
-    <h2>Analysis Overview</h2>
+    {% if layout.casefile() %}<h2>Analysis tree</h2>{% include "alert_work.html" %}
+    {% else %}<h2>Analysis Overview</h2>{% endif %}
     {%- if let Some(form) = add_observable %}
     <details class="add-observable">
       <summary>Add Observable</summary>
@@ -352,6 +379,7 @@
     </form>
     {%- endif %}
   </section>
+  {% if layout.casefile() %}</div>{% endif %}
 </section>
 {% if !dispositions.is_empty() %}
 {% include "review_dialog.html" %}

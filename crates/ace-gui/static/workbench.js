@@ -95,11 +95,12 @@
     const alert = cursor.elements.alert;
     const draft = cursor.elements.comment;
     const investigate = document.getElementById("investigate");
-    const status = document.getElementById("bench-status");
+    const previewStatus = document.getElementById("bench-status");
     const warning = document.getElementById("bench-warning");
     const dialog = document.getElementById("disposition-dialog");
     const view = document.getElementById("activity-view");
-    const boxes = () => Array.from(queue.querySelectorAll("tr:not([hidden]) input[name=alert]"));
+    const expand = document.body.dataset.renderer === "casefile";
+    const boxes = () => Array.from(queue.querySelectorAll("tr[id^=alert-row-]:not([hidden]) input[name=alert]"));
     const row = id => document.getElementById("alert-row-" + id);
     const link = id => row(id)?.querySelector("[data-preview]");
     const review = document.getElementById("disposition-review");
@@ -143,16 +144,27 @@
         }
         if (draft.value && !window.confirm("Discard the draft for " + alert.dataset.title + "?")) return;
         category = button.value;
-        link(alert.value)?.removeAttribute("aria-current");
+        clearSelection();
+        filterRows();
+    });
+
+    function clearSelection() {
+        const selected = link(alert.value);
+        selected?.removeAttribute("aria-current");
+        if (expand) {
+            selected?.setAttribute("aria-expanded", "false");
+            preview.closest("tr")?.remove();
+            preview.hidden = true;
+            queue.after(preview);
+        }
         if (alert.value) preview.dispatchEvent(new Event("close"));
         alert.value = "";
         draft.value = "";
         cursor.hidden = true;
         warning.textContent = "";
-        status.replaceChildren();
+        previewStatus.replaceChildren();
         document.getElementById("preview-content").textContent = "Select an alert to preview it.";
-        filterRows();
-    });
+    }
     filterRows();
 
     function updateActions() {
@@ -161,10 +173,28 @@
         draft.readOnly = busy;
     }
 
+    function placePreview(selected) {
+        selected.setAttribute("aria-current", "true");
+        if (!expand) return;
+        selected.setAttribute("aria-expanded", "true");
+        const parent = selected.closest("tr");
+        const detail = document.createElement("tr");
+        detail.className = "expanded";
+        const cell = detail.insertCell();
+        cell.colSpan = parent.cells.length;
+        cell.append(preview);
+        parent.after(detail);
+        preview.hidden = false;
+    }
+
     function select(box) {
         if (!box || busy || dialog?.open) return;
         if (draft.value && box.value !== alert.value &&
             !window.confirm("Discard the draft for " + alert.dataset.title + "?")) return;
+        if (expand) {
+            link(alert.value)?.setAttribute("aria-expanded", "false");
+            preview.closest("tr")?.remove();
+        }
         link(alert.value)?.removeAttribute("aria-current");
         if (box.value !== alert.value) draft.value = "";
         filterRows();
@@ -175,10 +205,10 @@
         stale = false;
         cursor.hidden = false;
         warning.textContent = "";
-        status.replaceChildren();
+        previewStatus.replaceChildren();
         investigate.href = "/alerts/" + alert.value;
         const selected = link(alert.value);
-        selected.setAttribute("aria-current", "true");
+        placePreview(selected);
         selected.focus({preventScroll: true});
         selected.scrollIntoView({block: "nearest"});
         preview.dispatchEvent(new CustomEvent("ace-preview-load", {detail: alert.value}));
@@ -203,13 +233,17 @@
         if (!target || event.defaultPrevented || event.button !== 0 ||
             event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
+        if (expand && target.dataset.preview === alert.value && !stale) {
+            if (!busy && !dialog?.open && (!draft.value || window.confirm("Discard the draft for " + alert.dataset.title + "?"))) clearSelection();
+            return;
+        }
         select(target.closest("tr").querySelector("input[name=alert]"));
     });
     document.addEventListener("keydown", event => {
         if (event.defaultPrevented || dialog?.open || busy || event.isComposing || event.metaKey ||
             event.ctrlKey || event.altKey || event.shiftKey || event.target.isContentEditable ||
             event.target.closest("textarea, select, input:not([type=checkbox])")) return;
-        if (event.key === "Enter" && alert.value &&
+        if (event.key === "Enter" && alert.value && (!expand || event.target.dataset.preview === alert.value) &&
             (event.target === document.body || event.target.matches("[data-preview], input[name=alert]"))) {
             event.preventDefault();
             if (!event.repeat) investigate.click();
@@ -225,7 +259,7 @@
     document.addEventListener("datastar-fetch", event => {
         const {el, type, argsRaw} = event.detail;
         if (el !== queue) return;
-        if (view && alert.value && type === "error" && ["401", "403"].includes(argsRaw.status)) {
+        if ((view || expand) && alert.value && type === "error" && ["401", "403"].includes(argsRaw.status)) {
             invalidateSelection();
             warning.textContent = "Queue access lost. Your draft is still here. Reload to check access.";
         }
@@ -234,13 +268,22 @@
         const top = selected?.getBoundingClientRect().top;
         const focused = document.activeElement;
         const focusRow = focused.closest("tr")?.id;
+        // Keep the draft outside the table while Datastar replaces its rows.
+        if (expand) preview.closest("tr")?.remove();
         queueMicrotask(() => {
             // A late result can change categories while the analyst is reading.
             filterRows(row(alert.value));
             const current = link(alert.value);
             if (current) {
-                current.setAttribute("aria-current", "true");
-                if (top != null) queue.scrollTop += current.getBoundingClientRect().top - top;
+                placePreview(current);
+                if (expand && preview.contains(focused)) focused.focus({preventScroll: true});
+                if (top != null) {
+                    const shift = current.getBoundingClientRect().top - top;
+                    if (expand) window.scrollBy(0, shift);
+                    else queue.scrollTop += shift;
+                }
+            } else if (expand && alert.value) {
+                queue.before(preview);
             }
             if (focusRow && document.activeElement === document.body) {
                 const target = document.getElementById(focusRow);
@@ -270,6 +313,21 @@
             " Your draft is still here. Select a row to review it before deciding.";
     }
 
+    if (expand) document.addEventListener("submit", event => {
+        const form = event.target;
+        if (form !== cursor && !(form === review && source === cursor)) return;
+        const selected = link(alert.value);
+        if (selected?.getAttribute("aria-expanded") === "true" &&
+            preview.closest("tr")?.previousElementSibling === row(alert.value) &&
+            preview.dataset.alert === alert.value && form.elements.alert.value === alert.value &&
+            !actions.disabled) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        invalidateSelection();
+        warning.textContent = "The expanded alert changed. Select it again before saving.";
+        review?.dispatchEvent(new Event("ace-refresh"));
+    }, true);
+
     // The shared confirmation checks the versions first. Its submit listener
     // and the review timer add the submitter and review ID to this FormData.
     window.addEventListener("submit", async event => {
@@ -278,6 +336,7 @@
         if (busy || !event.submitter) return;
         const decision = event.target === review;
         const single = !decision || source === cursor;
+        const status = expand && !single ? document.getElementById("bulk-status") : previewStatus;
         const button = event.submitter;
         const url = button.getAttribute("formaction") || event.target.getAttribute("action");
         const body = new URLSearchParams(new FormData(event.target, button));

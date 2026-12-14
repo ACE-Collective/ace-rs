@@ -159,8 +159,13 @@ impl Layout {
             .is_some_and(|renderer| renderer.id == crate::workspace::TRIAGE)
     }
 
+    pub fn casefile(&self) -> bool {
+        self.renderer
+            .is_some_and(|renderer| renderer.id == crate::workspace::CASEFILE)
+    }
+
     pub fn queue_navigation(&self) -> bool {
-        self.workbench() || self.triage()
+        self.workbench() || self.triage() || self.casefile()
     }
 
     pub fn pulse(&self) -> bool {

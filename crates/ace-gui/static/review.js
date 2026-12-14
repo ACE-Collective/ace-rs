@@ -222,7 +222,7 @@
             pending = {id: target(), screen, transfer};
         } else if (transfer?.switchTo) {
             pending = {id: transfer.alert, screen: "queue", transfer};
-        } else if (workspace === "triage" && inline && transfer?.screen === "investigation") {
+        } else if ((workspace === "triage" || workspace === "casefile") && inline && transfer?.screen === "investigation") {
             // Queue restores the cursor after this script runs. Wait for its evidence.
             returning = transfer;
         }
@@ -370,15 +370,22 @@
 
     document.addEventListener("click", event => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        const link = event.target.closest("a[href]");
+        if (workspace === "casefile" && alert && link?.matches(".alert[data-init] #analysis #alert-tree .result > a.summary")) {
+            // Capture runs before the report toggles the link.
+            if (review.current?.alert === alert && link.getAttribute("aria-expanded") !== "true") {
+                review.record("evidence_expansion");
+            }
+            return;
+        }
         if (alert && review.current?.alert === alert &&
             event.target.closest("main details.section:not([open]) > summary, main .analysis-view details:not([open]) > summary")) {
             review.record("evidence_expansion");
         }
-        const link = event.target.closest("a[href]");
         if (!link || dialog?.contains(link) || link.target || link.hasAttribute("download") || link.hasAttribute("data-preview") ||
             link.origin !== location.origin || (link.pathname === location.pathname && link.search === location.search)) return;
         const id = investigation(link.pathname);
-        const queue = workspace === "triage" && alert && review.current?.alert === alert &&
+        const queue = (workspace === "triage" || workspace === "casefile") && alert && review.current?.alert === alert &&
             link.matches("#bench-tabs > a") && link.pathname === "/";
         if (queue || (id && id === review.current?.alert && !form?.contains(link))) {
             navigation = {path: link.pathname};

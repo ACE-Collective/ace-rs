@@ -25,7 +25,7 @@ def markers():
     })()''')
 
 
-for workspace in ["recognition", "workbench", "triage", "pulse"]:
+for workspace in ["recognition", "workbench", "triage", "pulse", "casefile"]:
     visual.viewport(page)
     page.open(f"/?workspace={workspace}&common=1")
     read('document.querySelector(".commonality-toggle").click()')

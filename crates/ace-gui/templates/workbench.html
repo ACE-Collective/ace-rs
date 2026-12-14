@@ -27,6 +27,7 @@
 <details class="bench-bulk"><summary>Actions on ticked alerts</summary>
   {{ super() }}
 </details>
+{% if layout.casefile() %}<div id="bulk-status" role="status"></div>{% endif %}
 {% endif %}
 {% endblock %}
 {% block layout %}
@@ -41,12 +42,12 @@
   <span class="muted">Categories can overlap</span>
 </div>
 {% endif %}
-<div class="bench">
-  {% if layout.workbench() %}
+<div class="{% if layout.casefile() %}casefile{% else %}bench{% endif %}">
+  {% if layout.workbench() || layout.casefile() %}
   {% include "saved_views.html" %}
   {% endif %}
   <div class="bench-queue">{{ super() }}</div>
-  <section id="alert-preview" aria-label="Alert preview">
+  <section{% if layout.casefile() %} hidden{% endif %} id="alert-preview" aria-label="Alert preview">
     <div id="preview-content" aria-live="polite">Select an alert to preview it.</div>
     <button type="button" id="preview-retry" hidden>Retry</button>
     <div id="bench-warning" role="alert"></div>
@@ -79,5 +80,7 @@
   {% if !view.dispositions.is_empty() %}&nbsp; <kbd>f</kbd> review false positive{% endif %}
 </footer>
 {% endblock %}
-{% block rows %}{% include "workbench_list.html" %}{% endblock %}
+{% block rows %}
+{% if layout.casefile() %}{{ super() }}{% else %}{% include "workbench_list.html" %}{% endif %}
+{% endblock %}
 {% block preview %}{% endblock %}
