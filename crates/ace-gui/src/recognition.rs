@@ -28,14 +28,14 @@ pub(crate) async fn populate(
         return;
     }
     // The service logs failed reads and bounds the history query independently.
-    let histories = service
-        .activity_history(actor, &ids)
-        .await
-        .unwrap_or_default();
-    let by_id: std::collections::HashMap<_, _> = histories.iter().map(|h| (h.id, h)).collect();
+    let histories = service.activity_page(actor, &ids).await.unwrap_or_default();
+    let by_id: std::collections::HashMap<_, _> = histories.rows.iter().map(|h| (h.id, h)).collect();
     for (row, alert) in list.rows.iter_mut().zip(&page.alerts) {
         let history = by_id.get(&row.id).copied();
-        let mut summary = Summary::new(history, alert.analysis);
+        let mut summary = Summary::new(history, alert.analysis, histories.read_at);
+        if history.is_none() {
+            summary.warnings.push("History unavailable".into());
+        }
         if let Some(detection) = history.and_then(|h| h.latest_detection.as_ref()) {
             summary
                 .warnings
@@ -53,7 +53,7 @@ pub(crate) fn value(field: &Attribute) -> &str {
     }
 }
 
-fn counts(pattern: &Pattern, label: &str, age: bool) -> String {
+fn counts(pattern: &Pattern, label: &str, read_at: Option<chrono::DateTime<Utc>>) -> String {
     let mut parts = vec![format!("{} {label}", pattern.total)];
     for (count, name) in [
         (pattern.analyst_fp, "FP"),
@@ -67,7 +67,7 @@ fn counts(pattern: &Pattern, label: &str, age: bool) -> String {
             parts.push(format!("{count} {name}"));
         }
     }
-    if age
+    if let Some(now) = read_at
         && let Some(prior) = pattern.examples.first()
         && let Some(at) = prior.decided_at
         && prior
@@ -75,7 +75,7 @@ fn counts(pattern: &Pattern, label: &str, age: bool) -> String {
             .as_ref()
             .is_some_and(|r| r.kind != "internal")
     {
-        let age = Utc::now().signed_duration_since(at);
+        let age = now.signed_duration_since(at);
         let elapsed = if age.num_days() > 0 {
             format!("{}d", age.num_days())
         } else if age.num_hours() > 0 {
@@ -91,7 +91,11 @@ fn counts(pattern: &Pattern, label: &str, age: bool) -> String {
 }
 
 impl Summary {
-    fn new(history: Option<&History>, analysis: AnalysisState) -> Self {
+    fn new(
+        history: Option<&History>,
+        analysis: AnalysisState,
+        read_at: Option<chrono::DateTime<Utc>>,
+    ) -> Self {
         let mut result = Self {
             rule: String::new(),
             warnings: vec![],
@@ -106,7 +110,6 @@ impl Summary {
             result.warnings.push("Analysis incomplete".into());
         }
         let Some(h) = history else {
-            result.warnings.push("History unavailable".into());
             return result;
         };
         if h.warnings.failed_check {
@@ -139,7 +142,7 @@ impl Summary {
         result.matches = h.exact.total > 0;
         for (pattern, label) in [(&h.exact, "exact"), (&h.different, "different")] {
             if pattern.total > 0 {
-                result.counts.push(counts(pattern, label, true));
+                result.counts.push(counts(pattern, label, read_at));
             }
         }
         if let Some(prior) = h.different.examples.first()
@@ -168,7 +171,11 @@ impl Comparison {
         alert: &ace_service::alert_preview::AlertPreview,
     ) -> Self {
         let history = service.activity_comparison(actor, alert.id).await.ok();
-        let summary = Summary::new(history.as_ref(), alert.analysis);
+        Self::new(history, alert.analysis)
+    }
+
+    fn new(history: Option<History>, analysis: AnalysisState) -> Self {
+        let summary = Summary::new(history.as_ref(), analysis, None);
         Self { history, summary }
     }
 
@@ -185,7 +192,7 @@ pub(crate) fn patterns(history: &History) -> Vec<(&Pattern, String)> {
     [(&history.different, "different"), (&history.exact, "exact")]
         .into_iter()
         .filter(|(p, _)| p.total > 0)
-        .map(|(p, label)| (p, counts(p, label, false)))
+        .map(|(p, label)| (p, counts(p, label, None)))
         .collect()
 }
 
@@ -213,23 +220,17 @@ pub(crate) fn evidence(html: &str) -> String {
     hex::encode(Sha256::digest(html.as_bytes()))
 }
 
-pub(crate) async fn recheck(
-    gui: &crate::Gui,
+pub(crate) fn recheck(
     actor: &Actor,
-    id: uuid::Uuid,
+    alert: &ace_service::alert_preview::AlertPreview,
+    history: Option<History>,
     expected: &str,
 ) -> Result<bool, ace_service::ServiceError> {
     use askama::Template;
-    let Some(_place) = gui.previews.admit(actor) else {
-        return Err(ace_service::ServiceError::Unavailable(
-            "Too many alert previews. Try again.".into(),
-        ));
-    };
-    let alert = gui.service.alert_preview(actor, id).await?;
-    let comparison = Some(Comparison::read(&gui.service, actor, &alert).await);
+    let id = alert.id;
     let preview = crate::workspace::Preview {
-        alert: &alert,
-        comparison,
+        alert,
+        comparison: Some(Comparison::new(history, alert.analysis)),
     };
     let html = preview.render().map_err(|error| {
         tracing::error!(%actor, alert = %id, error = &error as &dyn std::error::Error, "could not recheck the alert preview");

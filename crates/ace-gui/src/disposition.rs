@@ -20,12 +20,29 @@ pub(crate) struct Target {
 
 #[derive(Default)]
 pub(crate) struct Review {
+    pub(crate) evidence: Option<String>,
     pub(crate) disposition: String,
     pub(crate) targets: Vec<Target>,
     pub(crate) comment: String,
     pub(crate) take_owned: String,
     pub(crate) tuning_fields: Vec<(&'static str, String)>,
     pub(crate) next: String,
+}
+
+impl Review {
+    // Older writers ignore evidence fields. They must reject this POST even
+    // if an open tab submits the form after a rollback.
+    pub(crate) fn action(&self, layout: &Layout) -> &'static str {
+        if self.evidence.is_some()
+            || layout
+                .renderer
+                .is_some_and(|renderer| renderer.id == crate::workspace::RECOGNITION)
+        {
+            "/alerts/disposition/recognition"
+        } else {
+            "/alerts/disposition/review"
+        }
+    }
 }
 
 #[derive(Template)]
@@ -98,6 +115,7 @@ pub(crate) async fn review(
     render(&ReviewPage {
         layout,
         review: Review {
+            evidence: one(form, "evidence").map(str::to_owned),
             disposition,
             targets,
             next,

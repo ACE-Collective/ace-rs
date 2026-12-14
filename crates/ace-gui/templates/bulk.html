@@ -7,6 +7,7 @@
 {% extends "base.html" %}
 {% macro draft() %}
     <input type="hidden" name="workspace" value="{{ layout.workspace.id }}">
+    {% if let Some(token) = evidence %}<input type="hidden" name="evidence" value="{{ token }}">{% endif %}
     <input type="hidden" name="disposition" value="{{ disposition }}">
     <input type="hidden" name="comment" value="{{ comment }}">
     {%- for field in tuning_fields %}
@@ -36,7 +37,7 @@
     <li>{{ failure.0 }}: {{ failure.1 }}</li>
     {%- endfor %}
   </ul>
-  <form data-workspace-pending method="post" action="/alerts/disposition/review" class="retry">
+  <form data-workspace-pending method="post" action="/alerts/disposition/{% if evidence.is_some() %}recognition{% else %}review{% endif %}" class="retry">
     {%- for failure in failed %}
     <input type="hidden" name="alert" value="{{ failure.0 }}">
     {%- endfor %}
@@ -51,7 +52,7 @@
     <li><a href="/alerts/{{ alert.0 }}">{{ alert.0 }}</a>: owned by {{ alert.1 }}</li>
     {%- endfor %}
   </ul>
-  <form data-workspace-pending method="post" action="/alerts/disposition/review" class="take-owned">
+  <form data-workspace-pending method="post" action="/alerts/disposition/{% if evidence.is_some() %}recognition{% else %}review{% endif %}" class="take-owned">
     {%- for alert in left.alerts %}
     <input type="hidden" name="alert" value="{{ alert.0 }}">
     {%- endfor %}

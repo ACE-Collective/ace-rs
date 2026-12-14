@@ -1,4 +1,4 @@
-<div class="activity" data-history="{{ comparison.coverage() }}">
+<div class="activity">
 {% for warning in comparison.summary.warnings %}
 <p class="activity-warning">{{ warning }}</p>
 {% endfor %}
@@ -12,6 +12,7 @@
 {% endif %}
 {% if let Some(history) = comparison.history %}
 {% if alert.truncated %}{% if let Some(latest) = history.latest_detection %}<p class="activity-warning">Latest detection · {{ latest }}</p>{% endif %}{% endif %}
+<section data-history="{{ comparison.coverage() }}">
 <h3>Recurring activity</h3>
 {% if let Some(rule) = history.rule %}
 <div><strong>{{ rule }}</strong> (version {{ history.version.unwrap_or_default() }}){% for (name,field) in history.anchors %} · {{ name }} {{ crate::recognition::value(field) }}{% endfor %}</div>
@@ -43,5 +44,8 @@
 {% endfor %}
 {% endfor %}
 {% endif %}
+</section>
+{% else %}
+<p class="activity-warning" data-history="unavailable">History unavailable</p>
 {% endif %}
 </div>

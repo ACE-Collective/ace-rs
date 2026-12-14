@@ -85,7 +85,7 @@ impl Service {
             .await
     }
 
-    async fn preview_in(
+    pub(crate) async fn preview_in(
         &self,
         tx: &mut ace_core::db::Tx<'_>,
         actor: &Actor,

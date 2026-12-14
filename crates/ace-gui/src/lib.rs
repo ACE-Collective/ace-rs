@@ -350,7 +350,8 @@ impl Gui {
             )
             .route("/analyze/row", get(analyze::row))
             .route("/alerts/disposition", disposition.clone())
-            .route("/alerts/disposition/review", disposition)
+            .route("/alerts/disposition/review", disposition.clone())
+            .route("/alerts/disposition/recognition", disposition)
             .route(
                 "/alerts/comment",
                 post(alert_comments::bulk).layer(DefaultBodyLimit::max(

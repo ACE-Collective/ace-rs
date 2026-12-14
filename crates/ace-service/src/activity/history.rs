@@ -23,6 +23,14 @@ pub enum Coverage {
     Insufficient(String),
 }
 
+/// The queue uses one database timestamp for all ages. It is absent on an
+/// empty page and never becomes part of a comparison.
+#[derive(Debug, Default)]
+pub struct HistoryPage {
+    pub read_at: Option<DateTime<Utc>>,
+    pub rows: Vec<History>,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct History {
     pub id: Uuid,
@@ -254,6 +262,14 @@ impl Service {
         actor: &Actor,
         ids: &[Uuid],
     ) -> Result<Vec<History>, ServiceError> {
+        Ok(self.activity_page(actor, ids).await?.rows)
+    }
+
+    pub async fn activity_page(
+        &self,
+        actor: &Actor,
+        ids: &[Uuid],
+    ) -> Result<HistoryPage, ServiceError> {
         self.read_activity(actor, ids, false, MAX_EVENTS).await
     }
 
@@ -265,8 +281,10 @@ impl Service {
         ids: &[Uuid],
         max_events: u32,
     ) -> Result<Vec<History>, ServiceError> {
-        self.read_activity(actor, ids, false, max_events.min(MAX_EVENTS))
-            .await
+        Ok(self
+            .read_activity(actor, ids, false, max_events.min(MAX_EVENTS))
+            .await?
+            .rows)
     }
 
     /// Include the first ten examples per pattern, with the comment written
@@ -278,6 +296,7 @@ impl Service {
     ) -> Result<History, ServiceError> {
         self.read_activity(actor, &[id], true, MAX_EVENTS)
             .await?
+            .rows
             .pop()
             .ok_or_else(|| crate::alerts::no_alert(id))
     }
@@ -288,7 +307,7 @@ impl Service {
         ids: &[Uuid],
         detail: bool,
         max_events: u32,
-    ) -> Result<Vec<History>, ServiceError> {
+    ) -> Result<HistoryPage, ServiceError> {
         if ids.len() > crate::MAX_ALERTS_PAGE as usize {
             return Err(ServiceError::InvalidRequest(
                 "activity history exceeds one page".into(),
@@ -300,17 +319,34 @@ impl Service {
                 actor,
                 "activity_history",
                 &crate::permission::ALERT_READ,
-                &|tx| {
-                    Box::pin(async move {
-                        sqlx::raw_sql("SET LOCAL statement_timeout = '750ms'")
-                            .execute(tx.conn())
-                            .await?;
-                        self.history_in(tx.conn(), ids, detail, max_events).await
-                    })
-                },
+                &|tx| Box::pin(self.history_in(tx.conn(), ids, detail, max_events)),
             ),
         )
         .await;
+        Self::history_result(actor, ids, result)
+    }
+
+    /// The caller already checked alert:read. It rolls the read savepoint
+    /// back even on timeout, so an unavailable history can still be reviewed.
+    pub(crate) async fn locked_comparison(
+        &self,
+        tx: &mut ace_core::db::Tx<'_>,
+        actor: &Actor,
+        id: Uuid,
+    ) -> Option<History> {
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            self.history_in(tx.conn(), &[id], true, MAX_EVENTS),
+        )
+        .await;
+        Self::history_result(actor, &[id], result).ok()?.rows.pop()
+    }
+
+    fn history_result(
+        actor: &Actor,
+        ids: &[Uuid],
+        result: Result<Result<HistoryPage, ServiceError>, tokio::time::error::Elapsed>,
+    ) -> Result<HistoryPage, ServiceError> {
         match result {
             Ok(Ok(rows)) => return Ok(rows),
             Ok(Err(e @ ServiceError::PermissionDenied { .. })) => return Err(e),
@@ -332,7 +368,10 @@ impl Service {
         ids: &[Uuid],
         detail: bool,
         max_events: u32,
-    ) -> Result<Vec<History>, ServiceError> {
+    ) -> Result<HistoryPage, ServiceError> {
+        sqlx::raw_sql("SET LOCAL statement_timeout = '750ms'")
+            .execute(&mut *conn)
+            .await?;
         let mut selected = selections(
             conn,
             ids,
@@ -353,7 +392,7 @@ impl Service {
             .collect();
         // Load evidence and warnings only for the current page and its examples.
         let rows = sqlx::query!(
-            r#"SELECT r.id AS "id!", r.alerted_at AS "end!", r.alerted_at - interval '720 hours' AS "start!",
+            r#"SELECT now() AS "read_at!", r.id AS "id!", r.alerted_at AS "end!", r.alerted_at - interval '720 hours' AS "start!",
                    r.disposition, r.dispositioned_at, r.dispositioned_by,
                    c.rule, c.version AS "version?", c.reason,
                    c.anchors AS "anchors: Json<Fields>", c.attributes AS "attributes: Json<Fields>",
@@ -361,7 +400,9 @@ impl Service {
                        OR EXISTS (SELECT FROM analysis.activity due WHERE due.pending
                                   AND due.alerted_at >= r.alerted_at - interval '720 hours'
                                   AND due.alerted_at < r.alerted_at)) AS "incomplete!",
-                   (r.pass > r.completed_pass AND r.cancelled_at IS NULL) AS "running!",
+                   ((r.pass > r.completed_pass AND r.cancelled_at IS NULL)
+                    OR EXISTS (SELECT FROM queue.tasks t WHERE t.root_id = r.id
+                               AND t.state = 'done' AND t.incomplete)) AS "partial!",
                    (SELECT left(d.description, 180) FROM analysis.detections d
                     LEFT JOIN analysis.observables o ON o.root_id = d.root_id AND o.id = d.observable_id
                     WHERE d.root_id = r.id AND o.ignored IS NOT TRUE
@@ -375,6 +416,7 @@ impl Service {
         )
         .fetch_all(&mut *conn)
         .await?;
+        let read_at = rows.first().map(|row| row.read_at);
         let rows: BTreeMap<_, _> = rows.into_iter().map(|r| (r.id, r)).collect();
         let mut histories = Vec::new();
         let mut seen = BTreeSet::new();
@@ -406,7 +448,7 @@ impl Service {
                         decided_at: prior.dispositioned_at,
                         comment: None,
                         warnings: Warnings {
-                            analysis_incomplete: prior.running,
+                            analysis_incomplete: prior.partial,
                             failed_check: prior.failed,
                         },
                     });
@@ -427,7 +469,7 @@ impl Service {
                 different: examples(different)?,
                 attributes,
                 warnings: Warnings {
-                    analysis_incomplete: row.running,
+                    analysis_incomplete: row.partial,
                     failed_check: row.failed,
                 },
             });
@@ -461,6 +503,9 @@ impl Service {
                     });
             }
         }
-        Ok(histories)
+        Ok(HistoryPage {
+            read_at,
+            rows: histories,
+        })
     }
 }

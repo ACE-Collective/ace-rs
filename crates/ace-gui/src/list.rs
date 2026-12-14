@@ -1219,6 +1219,7 @@ impl LeftAlone {
 #[derive(Debug, Template)]
 #[template(path = "bulk.html")]
 pub struct BulkPage {
+    pub evidence: Option<String>,
     pub layout: Layout,
     pub disposition: String,
     /// The comment sent with it, which the form that takes the alerts left alone sends again.
@@ -1627,7 +1628,10 @@ pub(crate) async fn bulk_disposition(
         .collect();
     let versions = all(&form, "review");
     let confirm = all(&form, "confirm");
-    if parts.uri.path() != "/alerts/disposition/review" || confirm.is_empty() {
+    let recognition_route = parts.uri.path() == "/alerts/disposition/recognition";
+    if (!recognition_route && parts.uri.path() != "/alerts/disposition/review")
+        || confirm.is_empty()
+    {
         return crate::disposition::review(&gui, viewer, &form, &parts, disposition, ids, next)
             .await;
     }
@@ -1647,28 +1651,13 @@ pub(crate) async fn bulk_disposition(
     }
     let recognition_queue = one(&form, "workspace") == Some(crate::workspace::RECOGNITION)
         && (next == "/" || next.starts_with("/?"));
-    if recognition_queue || one(&form, "evidence").is_some() {
-        let expected = one(&form, "evidence").unwrap_or_default();
-        let unchanged = if let [id] = ids.as_slice()
-            && let Ok(id) = id.parse::<Uuid>()
-            && viewer.layout.workspace.id == crate::workspace::RECOGNITION
-        {
-            match crate::recognition::recheck(&gui, &viewer.actor, id, expected).await {
-                Ok(same) => same,
-                Err(error) => return Failure::from_service(error, &parts).into_response(),
-            }
-        } else {
-            false
-        };
-        if !unchanged {
-            return Failure::new(
-                StatusCode::CONFLICT,
-                "Evidence changed. Review the alert again before deciding.",
-                &parts,
-            )
+    let evidence =
+        one(&form, "evidence").or((recognition_queue || recognition_route).then_some(""));
+    if evidence.is_some() && ids.len() != 1 {
+        return Failure::new(StatusCode::CONFLICT, "Review one alert at a time.", &parts)
             .into_response();
-        }
     }
+    let mut refusal = None;
     // ace3's take_owned: the alerts the analyst agreed to take, each with who owned it then
     let takes = ace_service::confirmed_takes(one(&form, "take_owned").unwrap_or(""));
     // ace3's comment with the disposition, added to each alert it dispositions (PLAN.md 5.15)
@@ -1685,16 +1674,32 @@ pub(crate) async fn bulk_disposition(
             continue;
         };
         let target = ace_service::DispositionTarget::reviewed(id, &version);
-        let result = gui
-            .service
-            .disposition(
-                &viewer.actor,
-                target,
-                &disposition,
-                takes.get(&id).copied(),
-                comment,
-            )
-            .await;
+        let result = async {
+            let actor = &viewer.actor;
+            let check;
+            let _place;
+            let target = if let Some(expected) = evidence {
+                if viewer.layout.workspace.id != crate::workspace::RECOGNITION {
+                    return Err(ServiceError::Conflict(
+                        "Evidence changed. Review the alert again before deciding.".into(),
+                    ));
+                }
+                _place = gui.previews.admit(actor).ok_or_else(|| {
+                    tracing::warn!(%actor, alert = %id, "too many concurrent alert previews to confirm disposition");
+                    ServiceError::Unavailable("Too many alert previews. Try again.".into())
+                })?;
+                check = move |alert: &ace_service::alert_preview::AlertPreview, history| {
+                    crate::recognition::recheck(actor, alert, history, expected)
+                };
+                target.with_preview_check(&check)
+            } else {
+                target
+            };
+            gui.service
+                .disposition(actor, target, &disposition, takes.get(&id).copied(), comment)
+                .await
+        }
+        .await;
         if gui.service.workspace_metrics_enabled() {
             metrics.push(ace_service::workspace_metrics::Event::decision(
                 target,
@@ -1719,6 +1724,10 @@ pub(crate) async fn bulk_disposition(
             Err(error @ ServiceError::PermissionDenied { .. }) => {
                 failure_status = StatusCode::FORBIDDEN;
                 failed.push((id, error.to_string()));
+            }
+            Err(error) if evidence.is_some() => {
+                let span = tracing::error_span!("recognition_confirmation", actor = %viewer.actor, alert = %id);
+                refusal = Some(span.in_scope(|| Failure::from_service(error, &parts)));
             }
             Err(error @ (ServiceError::NotFound(_) | ServiceError::Conflict(_))) => {
                 failed.push((id, error.to_string()));
@@ -1761,6 +1770,9 @@ pub(crate) async fn bulk_disposition(
         )
         .await;
     }
+    if let Some(failure) = refusal {
+        return failure.into_response();
+    }
     // ace3's Request signature tuning, for the alerts dispositioned (PLAN.md 5.17)
     let tuning =
         crate::signature_tuning::request_tuning(&gui, &viewer, &disposition, &done, comment, &form)
@@ -1778,6 +1790,7 @@ pub(crate) async fn bulk_disposition(
         StatusCode::OK
     };
     let mut response = render(&BulkPage {
+        evidence: evidence.map(str::to_owned),
         layout: viewer.layout,
         disposition,
         comment: comment.unwrap_or("").to_owned(),

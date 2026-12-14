@@ -1,4 +1,5 @@
 """Review synthetic recurring activity in the pinned Chromium browser."""
+import json
 import runpy
 import sys
 from pathlib import Path
@@ -33,6 +34,28 @@ def ready(i):
 page.open("/?workspace=recognition&sort=alert_date&dir=desc")
 ids = view("")
 assert len(ids) == 4
+if sys.argv[3] == "visibility":
+    page.call("Network.enable")
+    key("j")
+    ready(0)
+    heading = 'Array.from(document.querySelectorAll("#preview-content h3")).find(h=>h.textContent==="Recurring activity")'
+    assert read(heading + '.getBoundingClientRect().top > document.querySelector("#preview-content").getBoundingClientRect().bottom')
+
+    def exposures():
+        # Drain the browser events before checking the requests it sent.
+        page.call("Runtime.evaluate", expression="0")
+        return [event.get("history") for message in page.events
+                if message["method"] == "Network.requestWillBeSent"
+                and "/workspace/metrics" in message["params"]["request"]["url"]
+                for event in json.loads(message["params"]["request"]["postData"])["events"]
+                if event["kind"] == "exposure"]
+
+    shots["wait_for"]("initial preview exposure", exposures, within=10)
+    assert not any(exposures()), exposures()
+    read(heading + '.scrollIntoView()')
+    shots["wait_for"]("visible comparison", lambda: "complete" in exposures(), within=10)
+    sys.exit()
+
 if sys.argv[3] == "unavailable":
     assert view("missing") == ids
     key("j")
@@ -68,6 +91,7 @@ position = 'document.querySelector("#cursor").getBoundingClientRect().top'
 top = read(position)
 key("f")
 assert read("document.activeElement.id") == "review-comment"
+assert read('document.querySelector("#disposition-review").getAttribute("action")') == "/alerts/disposition/recognition"
 read('document.querySelector("#review-comment").value = "Checked the exception"')
 wait("late detection", '''(() => {
     if (document.querySelector("#preview-content").textContent.includes("Destination on block list")) return true;

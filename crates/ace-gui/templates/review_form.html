@@ -1,5 +1,6 @@
-<form id="disposition-review" method="post" action="/alerts/disposition/review">
+<form id="disposition-review" method="post" action="{{ review.action(layout) }}">
   <input type="hidden" name="workspace" value="{{ layout.workspace.id }}">
+    {% if let Some(token) = review.evidence %}<input type="hidden" name="evidence" value="{{ token }}">{% endif %}
   <h2 id="review-heading">Review disposition</h2>
   <ul>
     {%- for target in review.targets %}
