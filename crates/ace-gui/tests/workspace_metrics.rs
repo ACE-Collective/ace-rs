@@ -1789,9 +1789,36 @@ async fn stale_workbench_pages_save_decisions_without_crediting_the_new_renderer
 
 #[tokio::test]
 async fn triage_counts_measured_decisions_by_where_the_analyst_finished() {
+    assert_eq!(
+        measured_decisions("triage").await,
+        [
+            ("incomplete".to_string(), 1),
+            ("mixed or trial".to_string(), 6),
+            ("triage investigation".to_string(), 1),
+            ("triage reading pane".to_string(), 1),
+            ("unmeasured".to_string(), 2)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn casefile_counts_direct_investigations_but_requires_a_preview_for_queue_decisions() {
+    assert_eq!(
+        measured_decisions("casefile").await,
+        [
+            ("casefile expansion".to_string(), 1),
+            ("casefile investigation".to_string(), 2),
+            ("incomplete".to_string(), 1),
+            ("mixed or trial".to_string(), 4),
+            ("unmeasured".to_string(), 3)
+        ]
+    );
+}
+
+async fn measured_decisions(workspace: &str) -> Vec<(String, i64)> {
     use sqlx::Row;
     let stack = stack_from(|service| {
-        metrics(service).with_workspace(stable("triage", ace_gui::workspace::REGISTERED))
+        metrics(service).with_workspace(stable(workspace, ace_gui::workspace::REGISTERED))
     })
     .await;
     let session = writer(&stack).await;
@@ -1801,6 +1828,10 @@ async fn triage_counts_measured_decisions_by_where_the_analyst_finished() {
         ("queue", "lost request"),
         ("investigation", "lost request"),
         ("investigation", "direct"),
+        ("queue", "direct"),
+        ("queue", "missing submit"),
+        ("queue", "missing event"),
+        ("queue", "incomplete"),
         ("queue", "correction"),
         ("queue", "server error"),
     ] {
@@ -1810,7 +1841,7 @@ async fn triage_counts_measured_decisions_by_where_the_analyst_finished() {
         let form = [
             ("alert", alert.to_string()),
             ("disposition", "FALSE_POSITIVE".to_string()),
-            ("workspace", "triage".to_string()),
+            ("workspace", workspace.to_string()),
             (
                 "next",
                 if screen == "queue" {
@@ -1843,9 +1874,11 @@ async fn triage_counts_measured_decisions_by_where_the_analyst_finished() {
                 StatusCode::CONFLICT
             );
         }
-        events.push((screen, "review", "submit"));
+        if case != "missing submit" {
+            events.push((screen, "review", "submit"));
+        }
         for (index, (view, kind, phase)) in events.into_iter().enumerate() {
-            let seq = index + 1;
+            let seq = index + 1 + usize::from(case == "missing event" && index > 0);
             let body = json!({
                 "version": 1, "workspace_version": 1, "screen": view, "review_id": id, "alert": alert,
                 "events": [{"id": Uuid::new_v4(), "kind": kind, "timing": {
@@ -1853,11 +1886,14 @@ async fn triage_counts_measured_decisions_by_where_the_analyst_finished() {
                     "active_ms": 100, "wait_ms": 0, "hidden_ms": 0, "idle_ms": 0
                 }}]
             });
-            let sent = send_in(&stack, &session, &body, "?workspace=triage")
+            let sent = send_in(&stack, &session, &body, &format!("?workspace={workspace}"))
                 .send()
                 .await
                 .unwrap();
             assert_eq!(sent.status(), StatusCode::NO_CONTENT);
+        }
+        if case == "incomplete" {
+            continue;
         }
         assert_eq!(
             stack.disposition_post(&session, &confirm).await.status(),
@@ -1865,16 +1901,7 @@ async fn triage_counts_measured_decisions_by_where_the_analyst_finished() {
         );
     }
     let rows = baseline(&stack).await;
-    let counts: Vec<_> = rows
-        .iter()
+    rows.iter()
         .map(|row| (row.get::<String, _>("cohort"), row.get::<i64, _>("reviews")))
-        .collect();
-    assert_eq!(
-        counts,
-        [
-            ("mixed or trial".to_string(), 5),
-            ("triage investigation".to_string(), 1),
-            ("triage reading pane".to_string(), 1)
-        ]
-    );
+        .collect()
 }

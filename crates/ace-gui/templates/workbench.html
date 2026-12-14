@@ -27,6 +27,7 @@
 <details class="bench-bulk"><summary>Actions on ticked alerts</summary>
   {{ super() }}
 </details>
+{% if layout.casefile() %}<div id="bulk-status" role="status"></div>{% endif %}
 {% endif %}
 {% endblock %}
 {% block layout %}

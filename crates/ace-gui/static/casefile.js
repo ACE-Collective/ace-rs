@@ -58,6 +58,7 @@
         try {
             const url = new URL(link.href);
             url.searchParams.set("workspace", "casefile");
+            url.searchParams.set("observable", link.closest("li.observable").id.slice(1));
             const response = await fetch(url, {
                 redirect: "error", signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]),
                 headers: {"Datastar-Request": "true"}

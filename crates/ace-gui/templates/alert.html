@@ -25,13 +25,13 @@
 <section class="alert" data-init="@get('/alerts/{{ id }}/live?v={{ version }}&amp;w={{ work_version }}&amp;workspace={{ layout.workspace.id }}&amp;o={{ owner }}{{ self.stream_tree() }}'{% if layout.queue_navigation() %}, {requestCancellation: 'cleanup'}{% endif %})">
   <header class="alert-header"{% if layout.queue_navigation() %} id="overview"{% endif %}>
   <h1>{{ title }}</h1>
-  <p id="owner-notice" hidden></p>
+  {% if !layout.casefile() || ownership.is_none() %}<p id="owner-notice" hidden></p>{% endif %}
   {%- if let Some(notice) = cache_notice %}
   <p class="notice" role="status">{{ notice }}</p>
   {%- endif %}
   <dl class="meta">
     <div><dt>Disposition</dt><dd><span class="badge disposition-{{ disposition_css }}">{{ disposition }}</span></dd></div>
-    <div><dt>Owner</dt><dd>{% if let Some(name) = owner_name %}{{ name }}{% if let Some(since) = owned_since %} <span class="muted">since {{ since }}</span>{% endif %}{% else %}<span class="muted">nobody</span>{% endif %}</dd></div>
+    <div class="original-owner"><dt>Owner</dt><dd>{% if let Some(name) = owner_name %}{{ name }}{% if let Some(since) = owned_since %} <span class="muted">since {{ since }}</span>{% endif %}{% else %}<span class="muted">nobody</span>{% endif %}</dd></div>
     <div><dt>Queue</dt><dd>{{ queue }}</dd></div>
     <div><dt>Alerted</dt><dd>{{ alerted }}</dd></div>
     <div><dt>Analysis</dt><dd>{{ analysis }}</dd></div>
@@ -110,7 +110,11 @@
   </form>
   {%- endif %}
   {#- ace3's Take Ownership and Assign Ownership (PLAN.md 7.17, src/list.rs's bulk_owner) -#}
-  {% if layout.casefile() %}<h2>Owner</h2><p>{{ owner_name.as_deref().unwrap_or("Nobody") }}</p>{% endif %}
+  {% if layout.casefile() %}
+  <h2>Owner</h2>
+  <p id="owner-notice" hidden></p>
+  <p class="original-owner">{{ owner_name.as_deref().unwrap_or("Nobody") }}</p>
+  {% endif %}
   <form method="post" action="/alerts/owner" class="inline ownership">
     <input type="hidden" name="alert" value="{{ id }}">
     <input type="hidden" name="next" value="/alerts/{{ id }}">

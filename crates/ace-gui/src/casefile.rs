@@ -1,6 +1,6 @@
 //! Suggest values from the visible page, but count each link over its whole queue.
 use ace_service::{
-    Actor, AlertPage, FilterEntry, Service,
+    Actor, AlertPage, FilterEntry, Service, ServiceError,
     filters::{self, FilterScreen},
 };
 use chrono_tz::Tz;
@@ -89,15 +89,28 @@ pub(crate) async fn facets(
     let batch: Vec<_> = counts.iter().map(Vec::as_slice).collect();
     match service.alert_counts(actor, &batch, tz).await {
         Ok(results) => {
+            // When the deadline expires the service repeats the same error for
+            // every remaining count. Keep distinct reasons separate.
+            let mut failures = std::collections::BTreeMap::new();
             for (link, result) in links.iter_mut().zip(results) {
                 match result {
                     Ok(total) => link.count = Some(total),
+                    // The queue explains refusals. The service logs permission denials.
+                    Err(ServiceError::FilterRefused(_) | ServiceError::PermissionDenied { .. }) => {
+                    }
+                    Err(ServiceError::InvalidRequest(reason)) => {
+                        *failures.entry(reason).or_insert(0usize) += 1;
+                    }
                     Err(error) => {
                         tracing::warn!(%actor, facet = link.group, error = &error as &dyn std::error::Error, "Casefile count unavailable")
                     }
                 }
             }
+            for (error, affected) in failures {
+                tracing::warn!(%actor, affected, %error, "Casefile counts unavailable");
+            }
         }
+        Err(ServiceError::PermissionDenied { .. }) => {}
         Err(error) => {
             tracing::error!(%actor, error = &error as &dyn std::error::Error, "Casefile counts unavailable")
         }

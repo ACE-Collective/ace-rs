@@ -49,12 +49,32 @@ async fn casefile_browser() {
         }
     }
     drop(updates);
+    let mut dns = stub_result("dns_analysis", "New DNS result");
+    dns.observables.push(ace_results::NewObservable::new(
+        ace_results::ObservableKind::Fqdn,
+        "alias.example.org",
+    ));
     land(
         &stack,
         ids[2],
         ace_core::tree::ObservableId(domain),
         "dns",
-        &stub_result("dns_analysis", "New DNS result"),
+        &dns,
+    )
+    .await;
+    let alias = sqlx::query_scalar(
+        "SELECT id FROM analysis.observables WHERE root_id=$1 AND value='alias.example.org'",
+    )
+    .bind(ids[2])
+    .fetch_one(db)
+    .await
+    .unwrap();
+    land(
+        &stack,
+        ids[2],
+        ace_core::tree::ObservableId(alias),
+        "alias",
+        &stub_result("dns_analysis", "Alias details"),
     )
     .await;
     assert!(browser.await.unwrap().unwrap().success());
@@ -74,7 +94,8 @@ async fn casefile_browser() {
                 "FALSE_POSITIVE".into(),
                 Some("Checked sender".into())
             ),
-            (ids[2], "FALSE_POSITIVE".into(), None)
+            (ids[2], "FALSE_POSITIVE".into(), None),
+            (ids[4], "REVIEWED".into(), None)
         ]
     );
     use sqlx::Row;
@@ -186,7 +207,141 @@ async fn casefile_report_preserves_deep_evidence_for_a_reader_without_write_acce
     assert!(tree.contains("node-23.example.org"));
     assert_eq!(tree.matches("data-module=\"dns\"").count(), 23);
     assert!(page.contains("Read only"));
+    assert_eq!(page.matches(r#"id="owner-notice""#).count(), 1);
+    let header = page
+        .split_once(r#"<header class="alert-header""#)
+        .unwrap()
+        .1;
+    assert!(
+        header
+            .split_once("</header>")
+            .unwrap()
+            .0
+            .contains("owner-notice")
+    );
     assert!(!page.contains("action=\"/alerts/owner\""));
     assert!(!page.contains("id=\"alert-disposition\""));
     assert!(!page.contains("Invalidate cache"));
+}
+
+#[tokio::test]
+async fn casefile_explains_refused_searches_without_logging_the_pattern_per_facet() {
+    let (stack, alice, session) = signed_in(trial("casefile")).await;
+    join_group(&stack, &alice, "Testers").await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    sqlx::query(
+        "INSERT INTO analysis.observables (root_id, type, value)
+         SELECT $1, 'fqdn', 'host' || n || '.many.example' FROM generate_series(1, 501) n",
+    )
+    .bind(id)
+    .execute(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let logs = ace_testkit::LogCapture::this_thread();
+    for path in ["/", "/alerts/list"] {
+        let url = format!("{path}?workspace=casefile&f=observable_pattern:fqdn:%2A.many.example");
+        let page = get(&stack, &session, &url).await;
+        assert!(page.contains("matches more than 500 observables"));
+        assert!(page.contains("<b>Unavailable</b>"));
+        assert!(
+            !logs
+                .text()
+                .lines()
+                .any(|line| line.contains(" WARN ") && line.contains("many.example"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn casefile_count_failures_keep_links_and_report_each_error_once() {
+    let (stack, alice, session) = signed_in(trial("casefile")).await;
+    join_group(&stack, &alice, "Testers").await;
+    list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", Some("REVIEWED")).await;
+    let db = stack.test_db.db().pool();
+    // The base list has no disposition filter. Fail only the facet queries.
+    sqlx::raw_sql(
+        "ALTER FUNCTION analysis.filtered_alerts(jsonb) RENAME TO real_alerts;
+         CREATE FUNCTION analysis.filtered_alerts(f jsonb) RETURNS SETOF analysis.roots
+         LANGUAGE plpgsql STABLE AS $$
+         BEGIN
+            IF f->'disposition' ? 'FALSE_POSITIVE' THEN
+                RAISE EXCEPTION 'facet failure' USING ERRCODE = current_setting('test.failure');
+            END IF;
+            IF f->'disposition' ? 'IGNORE' AND current_setting('test.multiple') = 'yes' THEN
+                RAISE EXCEPTION 'facet failure' USING ERRCODE = '57014';
+            END IF;
+            RETURN QUERY SELECT * FROM analysis.real_alerts(f);
+         END $$;
+         ALTER FUNCTION analysis.filtered_alerts(jsonb) SET test.failure = '57014';
+         ALTER FUNCTION analysis.filtered_alerts(jsonb) SET test.multiple = 'no';",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    let logs = ace_testkit::LogCapture::this_thread();
+    for (failures, setup) in [
+        (Some(1), None),
+        (
+            Some(2),
+            Some("ALTER FUNCTION analysis.filtered_alerts(jsonb) SET test.multiple = 'yes'"),
+        ),
+        (
+            None,
+            Some("ALTER FUNCTION analysis.filtered_alerts(jsonb) SET test.failure = '22023'"),
+        ),
+    ] {
+        if let Some(setup) = setup {
+            sqlx::raw_sql(setup).execute(db).await.unwrap();
+        }
+        logs.clear();
+        let page = get(
+            &stack,
+            &session,
+            "/?workspace=casefile&f=description:Invoice",
+        )
+        .await;
+        assert!(page.contains(">Invoice<"));
+        let facets: Vec<_> = page
+            .split("<a class=\"facet\"")
+            .skip(1)
+            .map(|link| link.split("</a>").next().unwrap())
+            .collect();
+        let failed = facets
+            .iter()
+            .find(|link| link.contains(">FALSE_POSITIVE<"))
+            .unwrap();
+        assert!(
+            attribute(failed, "href")
+                .unwrap()
+                .contains("FALSE_POSITIVE")
+        );
+        assert!(failed.contains("<b>Unavailable</b>"));
+        let text = logs.text();
+        let records: Vec<_> = text
+            .lines()
+            .filter(|line| line.contains("Casefile count"))
+            .collect();
+        assert_eq!(records.len(), 1, "{records:?}");
+        let record = records[0];
+        assert!(record.contains(&format!("actor={alice}")), "{record}");
+        let unavailable = facets
+            .iter()
+            .filter(|link| link.contains("Unavailable"))
+            .count();
+        if let Some(failures) = failures {
+            assert_eq!(unavailable, failures);
+            assert!(
+                facets
+                    .iter()
+                    .any(|link| link.contains(">REVIEWED<") && link.contains("<b>1</b>"))
+            );
+            contains_all(
+                record,
+                &[" WARN ", "took longer", &format!("affected={failures}")],
+            );
+        } else {
+            assert_eq!(unavailable, facets.len());
+            contains_all(record, &[" ERROR ", "facet failure", "error.sources="]);
+        }
+    }
 }

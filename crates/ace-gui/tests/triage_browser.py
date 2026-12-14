@@ -1,6 +1,6 @@
 """Review a saved queue in Triage with a delayed response and a live refresh."""
 import workspace_visual as visual
-from browser_fixture import open_fixture
+from browser_fixture import measured_event, open_fixture, track_measurements
 
 page = open_fixture(9222)
 read, wait = page.evaluate, page.wait
@@ -26,11 +26,8 @@ def ready(i):
     assert read('document.querySelector("[data-preview][aria-current]").dataset.preview') == ids[i]
 
 
-def measured(i, kind, phase):
-    event = wait(f"{kind} {phase} for row {i}", f"""window.measurements?.find(e =>
-        e.alert === "{ids[i]}" && e.kind === "{kind}" && e.phase === "{phase}")""")
-    assert event["status"] == 204, event
-    return event
+def measured(index, kind, phase):
+    return measured_event(page, ids[index], kind, phase)
 
 
 def layout_matches():
@@ -57,22 +54,7 @@ wait("trial", 'document.body?.dataset.renderer === "triage" && document.readySta
 read('document.querySelector(".save-filter input[name=name]").value = "Mail"; document.querySelector(".save-filter").requestSubmit()')
 wait("saved view", 'document.querySelector(".bench-views a:last-child")?.textContent.trim() === "Mail"')
 tab_to(".bench-views a:last-child")
-# The server admits two concurrent writes per analyst. Check each measurement
-# before driving another screen change that could flush the next batch.
-page.call("Page.addScriptToEvaluateOnNewDocument", source="""
-window.measurements = [];
-const fetchPage = window.fetch;
-window.fetch = async (...args) => {
-    const response = await fetchPage(...args);
-    if (String(args[0]).includes("/workspace/metrics?")) {
-        const {alert, review_id, events} = JSON.parse(args[1].body);
-        for (const {kind, timing} of events) {
-            window.measurements.push({alert, review_id, kind, ...timing, status: response.status});
-        }
-    }
-    return response;
-};
-""")
+track_measurements(page)
 read("window.before = true")
 key("Enter")
 wait("reopened saved view", '!window.before && document.readyState === "complete" && location.search.includes("Mail")')

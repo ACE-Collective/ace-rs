@@ -370,8 +370,10 @@
 
     document.addEventListener("click", event => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        if (workspace === "casefile" && alert && event.target.closest("#alert-tree .result > a.summary")) {
-            if (review.current?.alert === alert && event.target.closest("[aria-expanded=true]")) {
+        const link = event.target.closest("a[href]");
+        if (workspace === "casefile" && alert && link?.matches(".alert[data-init] #analysis #alert-tree .result > a.summary")) {
+            // Capture runs before the report toggles the link.
+            if (review.current?.alert === alert && link.getAttribute("aria-expanded") !== "true") {
                 review.record("evidence_expansion");
             }
             return;
@@ -380,7 +382,6 @@
             event.target.closest("main details.section:not([open]) > summary, main .analysis-view details:not([open]) > summary")) {
             review.record("evidence_expansion");
         }
-        const link = event.target.closest("a[href]");
         if (!link || dialog?.contains(link) || link.target || link.hasAttribute("download") || link.hasAttribute("data-preview") ||
             link.origin !== location.origin || (link.pathname === location.pathname && link.search === location.search)) return;
         const id = investigation(link.pathname);

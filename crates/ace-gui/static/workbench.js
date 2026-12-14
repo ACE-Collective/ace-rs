@@ -95,7 +95,7 @@
     const alert = cursor.elements.alert;
     const draft = cursor.elements.comment;
     const investigate = document.getElementById("investigate");
-    const status = document.getElementById("bench-status");
+    const previewStatus = document.getElementById("bench-status");
     const warning = document.getElementById("bench-warning");
     const dialog = document.getElementById("disposition-dialog");
     const view = document.getElementById("activity-view");
@@ -162,7 +162,7 @@
         draft.value = "";
         cursor.hidden = true;
         warning.textContent = "";
-        status.replaceChildren();
+        previewStatus.replaceChildren();
         document.getElementById("preview-content").textContent = "Select an alert to preview it.";
     }
     filterRows();
@@ -205,7 +205,7 @@
         stale = false;
         cursor.hidden = false;
         warning.textContent = "";
-        status.replaceChildren();
+        previewStatus.replaceChildren();
         investigate.href = "/alerts/" + alert.value;
         const selected = link(alert.value);
         placePreview(selected);
@@ -336,6 +336,7 @@
         if (busy || !event.submitter) return;
         const decision = event.target === review;
         const single = !decision || source === cursor;
+        const status = expand && !single ? document.getElementById("bulk-status") : previewStatus;
         const button = event.submitter;
         const url = button.getAttribute("formaction") || event.target.getAttribute("action");
         const body = new URLSearchParams(new FormData(event.target, button));
