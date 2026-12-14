@@ -8,11 +8,8 @@
     const checked = () => Array.from(queue.querySelectorAll('input[name=alert]:checked'));
     const collapsed = new Set();
     const count = document.getElementById("checked-count");
-    function updateCount() {
-        if (count) count.textContent = checked().length + " checked";
-    }
     for (const event of ["change", "ace-select"]) {
-        queue?.addEventListener(event, () => queueMicrotask(updateCount));
+        queue?.addEventListener(event, () => queueMicrotask(restoreGroups));
     }
 
     function expand(button, open) {
@@ -20,21 +17,22 @@
         for (const row of button.closest("tbody").querySelectorAll("tr[id]")) row.hidden = !open;
     }
     queue?.addEventListener("click", event => {
+        if (event.target.closest("#commonality-panel button[data-ids]")) queueMicrotask(restoreGroups);
         const button = event.target.closest("[data-rule]");
         if (!button) return;
         // Keep checked targets and the current preview in sight.
-        if (button.closest("tbody").querySelector(":checked, [aria-current]")) {
+        const open = collapsed.has(button.dataset.rule);
+        if (!open && button.closest("tbody").querySelector(":checked, [aria-current]")) {
             document.getElementById("group-notice").textContent = "Untick this rule's alerts and move the preview to another row before collapsing.";
             return;
         }
         document.getElementById("group-notice").textContent = "";
-        const open = collapsed.has(button.dataset.rule);
         if (open) collapsed.delete(button.dataset.rule);
         else collapsed.add(button.dataset.rule);
         expand(button, open);
     });
     function restoreGroups() {
-        updateCount();
+        if (count) count.textContent = checked().length + " checked";
         for (const button of queue.querySelectorAll("[data-rule]")) {
             if (button.closest("tbody").querySelector(":checked, [aria-current]")) collapsed.delete(button.dataset.rule);
             expand(button, !collapsed.has(button.dataset.rule));
@@ -45,28 +43,51 @@
     // fragment so that a live replacement cannot reset it or take keyboard focus.
     const filter = document.getElementById("observable-type");
     const table = document.querySelector("#observable-table tbody");
+    const rows = new Map();
     function filterRows() {
-        for (const row of table.rows) {
-            row.hidden = filter.value !== "" && row.cells[0].textContent !== filter.value;
+        const type = filter.value;
+        for (const row of rows.values()) {
+            const hide = type !== "" && row.cells[0].textContent !== type;
+            if (row.hidden !== hide) row.hidden = hide;
         }
     }
     function observables() {
-        const previous = filter.value;
-        const types = new Set();
-        table.replaceChildren();
-        for (const node of document.querySelectorAll("#alert-tree li.observable[id]")) {
-            const type = node.querySelector(".type").textContent;
-            types.add(type);
-            const row = table.insertRow();
-            row.insertCell().textContent = type;
-            const link = document.createElement("a");
-            link.href = "#" + node.id;
-            link.textContent = node.querySelector(".value").textContent;
-            row.insertCell().append(link);
+        const nodes = document.querySelectorAll("#alert-tree li.observable[id]");
+        const ids = new Set(Array.from(nodes, node => node.id));
+        for (const [id, row] of rows) {
+            if (!ids.has(id)) {
+                row.remove();
+                rows.delete(id);
+            }
         }
-        filter.replaceChildren(new Option("All types", ""));
-        for (const type of [...types].sort()) filter.add(new Option(type, type));
-        if (types.has(previous)) filter.value = previous;
+        const types = new Set();
+        let next = table.firstElementChild;
+        for (const node of nodes) {
+            const type = node.querySelector(".type").textContent;
+            const value = node.querySelector(".value").textContent;
+            types.add(type);
+            let row = rows.get(node.id);
+            if (!row) {
+                row = document.createElement("tr");
+                row.insertCell();
+                const link = document.createElement("a");
+                link.href = "#" + node.id;
+                row.insertCell().append(link);
+                rows.set(node.id, row);
+            }
+            if (row.cells[0].textContent !== type) row.cells[0].textContent = type;
+            const link = row.cells[1].firstElementChild;
+            if (link.textContent !== value) link.textContent = value;
+            if (row === next) next = next.nextElementSibling;
+            else if (row.isConnected && table.moveBefore) table.moveBefore(row, next);
+            else table.insertBefore(row, next);
+        }
+        const options = [...types].sort();
+        if (filter.length !== options.length + 1 || options.some((type, i) => filter.options[i + 1].value !== type)) {
+            const previous = filter.value;
+            filter.replaceChildren(new Option("All types", ""), ...options.map(type => new Option(type, type)));
+            if (types.has(previous)) filter.value = previous;
+        }
         filterRows();
     }
     if (filter) {

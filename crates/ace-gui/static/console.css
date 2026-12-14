@@ -161,5 +161,5 @@ body button, body input:not([type=checkbox]), body select, #investigate {
   #alert-list > table.console-list td { border: none; height: auto; }
   .console-list td[data-col-id] { grid-column: 2; font-size: var(--caption); }
   .console-list td:empty { display: none; }
-  .console-list td[data-col-id]::before { content: attr(data-col-id) " "; color: var(--muted); }
+  .console-list td[data-col-id]:not([data-col-id=description])::before { content: attr(data-col-id) " "; color: var(--muted); }
 }

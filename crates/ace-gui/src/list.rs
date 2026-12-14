@@ -1632,6 +1632,9 @@ pub(crate) async fn refresh(
     if renderer.id == crate::workspace::CONSOLE
         && let Err(error) = list.group_rules(&gui, actor).await
     {
+        if matches!(error, ServiceError::PermissionDenied { .. }) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
         tracing::error!(%actor, error = &error as &dyn std::error::Error, "could not refresh alert rules");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }

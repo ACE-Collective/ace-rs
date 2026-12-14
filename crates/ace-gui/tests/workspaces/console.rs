@@ -46,6 +46,7 @@ async fn set_rule(stack: &Stack, ids: &[uuid::Uuid], rule: &str) {
 async fn console_browser() {
     let (stack, alice, _, ids, domain) = mail_queue(trial("console")).await;
     set_rule(&stack, &ids[..4], "mail-delivery").await;
+    set_rule(&stack, &ids[5..7], "account-activity").await;
     let check = |phase: &str| browser_check(&stack, "tests/console_browser.py", &[phase]);
     assert!(check("reader").await.unwrap().unwrap().success());
     grant_to(&stack, &alice, "alert", "write").await;
@@ -165,4 +166,167 @@ async fn rule_lookup_checks_permissions_and_page_limits() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn console_refresh_refuses_access_revoked_before_the_rule_lookup() {
+    let (stack, alice, session) = signed_in(trial("console")).await;
+    join_group(&stack, &alice, "Testers").await;
+    list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    let url = "/alerts/list?workspace=console";
+    assert!(get(&stack, &session, url).await.contains("Invoice"));
+
+    // Hold the list query after the first read grant check.
+    let mut lock = stack.test_db.db().pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE analysis.roots IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let refresh = stack.get(url).header("cookie", cookie(&session)).send();
+    let revoke = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM pg_locks WHERE relation='analysis.roots'::regclass
+             AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+             AND NOT granted)",
+        )
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap()
+        {}
+        revoke_alert_grant(&stack, &alice, "read").await;
+        lock.commit().await.unwrap();
+    };
+    let log = ace_testkit::LogCapture::this_thread();
+    let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(refresh, revoke)
+    })
+    .await
+    .expect("refresh blocked");
+    assert_eq!(response.unwrap().status(), StatusCode::FORBIDDEN);
+    assert!(log.text().lines().any(|line| line.contains("WARN")
+        && line.contains("alert_rules")
+        && line.contains("permission denied")));
+    assert!(!log.text().contains("could not refresh alert rules"));
+}
+
+#[tokio::test]
+async fn console_logs_a_failed_rule_lookup_on_load_and_refresh() {
+    let (stack, alice, session) = signed_in(trial("console")).await;
+    join_group(&stack, &alice, "Testers").await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    sqlx::query("ALTER TABLE analysis.roots RENAME COLUMN origin TO missing_origin")
+        .execute(stack.test_db.db().pool())
+        .await
+        .unwrap();
+    let classic = get(&stack, &session, "/?workspace=classic").await;
+    contains_all(&classic, &["Invoice", &id.to_string()]);
+
+    for url in ["/?workspace=console", "/alerts/list?workspace=console"] {
+        let log = ace_testkit::LogCapture::this_thread();
+        let response = stack
+            .get(url)
+            .header("cookie", cookie(&session))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{url}"
+        );
+        let logs = log.text();
+        assert!(
+            logs.lines().any(|line| {
+                line.contains(" ERROR ")
+                    && line.contains(r#"column "origin" does not exist"#)
+                    && (url.starts_with("/?") || line.contains(&format!("actor={alice}")))
+            }),
+            "missing rule lookup failure for {url}: {logs}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn console_keeps_interleaved_rules_separate_on_load_and_refresh() {
+    let (stack, alice, session) = signed_in(trial("console")).await;
+    join_group(&stack, &alice, "Testers").await;
+    let first = list_alert(&stack, "Same title", "2026-01-12T10:35:00Z", None).await;
+    let other = list_alert(&stack, "Same title", "2026-01-12T10:34:00Z", None).await;
+    let last = list_alert(&stack, "Same title", "2026-01-12T10:33:00Z", None).await;
+    set_rule(&stack, &[first, last], "sender").await;
+    set_rule(&stack, &[other], "delivery").await;
+    let page = get(
+        &stack,
+        &session,
+        "/?workspace=console&sort=alert_date&dir=desc",
+    )
+    .await;
+    let refresh = attribute(&page, "data-refresh").unwrap();
+    for html in [page, get(&stack, &session, &refresh).await] {
+        let groups: Vec<_> = html
+            .split("<tbody>")
+            .skip(1)
+            .map(|body| {
+                (
+                    attribute(body, "data-rule").unwrap(),
+                    crate::alert_list::row_ids(body),
+                )
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                (
+                    "sender".to_owned(),
+                    vec![first.to_string(), last.to_string()]
+                ),
+                ("delivery".to_owned(), vec![other.to_string()]),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn console_sorts_alerts_in_the_saved_column_order() {
+    let (stack, alice, session) = signed_in(trial("console")).await;
+    join_group(&stack, &alice, "Testers").await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    set_rule(&stack, &[id], "delivery").await;
+    let columns = ace_service::PreferenceKey::ManageColumns
+        .parse(serde_json::json!({"order": ["owner", "description", "date"], "hidden": []}))
+        .unwrap();
+    stack
+        .service
+        .set_preference(&alice, &columns)
+        .await
+        .unwrap();
+
+    let page = get(
+        &stack,
+        &session,
+        "/?workspace=console&sort=description&dir=desc",
+    )
+    .await;
+    let refresh = attribute(&page, "data-refresh").unwrap();
+    for html in [page, get(&stack, &session, &refresh).await] {
+        let table = html
+            .split_once(r#"<table class="console-list">"#)
+            .unwrap()
+            .1;
+        let (header, rows) = table.split_once("</thead>").unwrap();
+        assert!(
+            header.contains(r#"sort=description&#38;dir=asc">Alert (1)↓</a>"#),
+            "{header}"
+        );
+        let (left, right) = header.split_once(">Alert (1)").unwrap();
+        assert!(left.contains(">Owner</a>"));
+        assert!(right.contains(">Date ("));
+        assert_eq!(
+            attribute(rows, "colspan").unwrap(),
+            header.matches("</th>").count().to_string()
+        );
+        let (before, after) = rows.split_once(&format!("data-preview=\"{id}\"")).unwrap();
+        assert!(before.contains(r#"data-col-id="owner""#));
+        assert!(after.contains(r#"data-col-id="date""#));
+    }
 }

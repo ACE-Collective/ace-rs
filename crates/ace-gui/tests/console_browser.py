@@ -7,7 +7,8 @@ from browser_fixture import open_fixture
 page = open_fixture(9222)
 read, wait = page.evaluate, page.wait
 visual.viewport(page)
-page.open("/?f=description:Mail&sort=alert_date&dir=desc&workspace=console")
+queue = "/?f=description:Mail&sort=alert_date&dir=desc&workspace=console"
+page.open(queue)
 ids = read('Array.from(document.querySelectorAll("[data-preview]"), a => a.dataset.preview)')
 assert len(ids) == 10
 
@@ -35,7 +36,7 @@ def search(text):
 
 
 def checked():
-    return read('Array.from(document.querySelectorAll("#alert-list input:checked"), b => b.value)')
+    return read('Array.from(document.querySelectorAll("#alert-list input[name=alert]:checked"), b => b.value)')
 
 
 def capture(scene, narrow_target=None):
@@ -85,6 +86,21 @@ def row_style():
             getComputedStyle(checked).backgroundColor !== getComputedStyle(current).backgroundColor &&
             current.getBoundingClientRect().right <= document.querySelector("#alert-preview").getBoundingClientRect().left;
     })()''')
+
+
+if sys.argv[3] == "analyst":
+    page.open(queue + "&common=1&expand=" + min(ids[1:3]))
+    for control in [".commonality-group-check", ".commonality-menu button[data-ids]"]:
+        click("[data-rule]")
+        assert read('document.querySelector("[data-rule]").ariaExpanded') == "false"
+        click(control)
+        assert checked() == ids[1:3]
+        assert read('new FormData(document.querySelector("#bulk")).getAll("alert")') == ids[1:3]
+        assert read('Array.from(document.querySelectorAll("tr:not([hidden]) input[name=alert]:checked"), b => b.value)') == ids[1:3]
+        assert read('document.querySelector("#checked-count").textContent') == "2 checked"
+        click(".commonality-group-check")
+        assert checked() == []
+    page.open(queue)
 
 
 assert checked() == []
@@ -170,11 +186,15 @@ investigation(2)
 read('''const kind = document.querySelector("#observable-type");
     kind.selectedIndex = 1;
     kind.dispatchEvent(new Event("change"))''')
+read('''const domainLink = document.querySelector("#observable-table tbody a");
+    domainLink.focus()''')
+assert read("document.activeElement === domainLink")
 read(f'''fetch("/alerts/owner", {{method:"POST", body:new URLSearchParams({{
     alert:"{ids[2]}", owner:"me"
 }})}})''')
 wait("ownership request", 'document.querySelector("#owner-notice")?.textContent.includes("alice")')
 wait("new observable in the same stream", 'document.querySelector("#observable-table")?.textContent.includes("192.0.2.10")')
+assert read("document.activeElement === domainLink")
 style('''(() => {
     const tree = document.querySelector("#alert-tree");
     const table = document.querySelector("#observable-table");
@@ -183,14 +203,25 @@ style('''(() => {
         tree.getBoundingClientRect().right <= table.getBoundingClientRect().left &&
         getComputedStyle(table.querySelector("a")).color === "rgb(20, 99, 216)";
 })()''')
+
+
+def visible_values():
+    return read('''Array.from(document.querySelectorAll("#observable-table tbody tr:not([hidden]) a"),
+        a => a.textContent)''')
+
+
 assert read('document.querySelector("#observable-type").value') == "fqdn"
-assert read('document.querySelector("#observable-table tbody tr:not([hidden]) a").textContent') == "billing.example.com"
+assert visible_values() == ["billing.example.com"]
 visual.capture(page, "live")
 read('''const type = document.querySelector("#observable-type");
     type.selectedIndex = 2;
     type.dispatchEvent(new Event("change"))''')
-assert read('document.querySelectorAll("#observable-table tbody tr:not([hidden])").length') == 1
-assert read('document.querySelector("#observable-table tbody tr:not([hidden]) a").textContent') == "192.0.2.10"
+assert visible_values() == ["192.0.2.10"]
+read('''const ip = document.querySelector("#observable-table tr:not([hidden]) td a");
+    document.querySelector(ip.hash).remove()''')
+wait("removed branch", 'document.querySelector("#observable-type").options.length === 2')
+assert read('document.querySelector("#observable-type").value') == ""
+assert visible_values() == ["billing.example.com"]
 back()
 wait("cursor ready", f'document.querySelector("#preview-content h2 a")?.pathname === "/alerts/{ids[2]}"')
 assert checked() == []
@@ -221,3 +252,20 @@ click("#bulk button.primary")
 assert read('Array.from(document.querySelectorAll("#disposition-review [name=alert]"), b => b.value)') == [ids[3]]
 click("#disposition-review a")
 assert not read('document.querySelector("#disposition-dialog").open')
+
+# Keep the preview outside both groups. Only the checked row can prevent collapse.
+tick(3)
+click(f'[data-preview="{ids[8]}"]')
+wait("another preview", f'document.querySelector("[data-preview][aria-current]")?.dataset.preview === "{ids[8]}"')
+tick(3)
+assert checked() == [ids[3]]
+click("[data-rule=mail-delivery]")
+assert read(f'document.getElementById("alert-row-{ids[3]}").offsetWidth') > 0
+click("[data-rule=account-activity]")
+assert read('document.querySelector("[data-rule=account-activity]").ariaExpanded') == "false"
+read(f'''document.querySelector('input[form=bulk][value="{ids[7]}"]')
+    .dispatchEvent(new MouseEvent("click", {{bubbles: true, shiftKey: true}}))''')
+assert checked() == [ids[3], ids[4], ids[7]], checked()
+click("#bulk button.primary")
+assert read('Array.from(document.querySelectorAll("#disposition-review [name=alert]"), b => b.value)') == checked()
+click("#disposition-review a")
