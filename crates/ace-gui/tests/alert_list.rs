@@ -5343,7 +5343,7 @@ async fn bulk_disposition_logs_mid_batch_pool_interruption_once() {
         .await
         .expect("locks first alert");
 
-    // The HTTP handler logs on a worker thread.
+    // The HTTP handler logs on a worker thread. Scope matches to this test's actor UUID.
     let captured = ace_testkit::LogCapture::all_threads();
     let http = stack.http.clone();
     let post_url = format!("{url}/alerts/disposition/review");
@@ -5434,10 +5434,15 @@ async fn bulk_disposition_logs_mid_batch_pool_interruption_once() {
         assert_eq!(disp, None);
     }
 
+    let actor = format!("actor={alice}");
     let logs = captured.text();
     let per_alert_errors: Vec<&str> = logs
         .lines()
-        .filter(|line| line.contains("ERROR") && line.contains("a bulk disposition failed"))
+        .filter(|line| {
+            line.contains("ERROR")
+                && line.contains("a bulk disposition failed")
+                && line.contains(&actor)
+        })
         .collect();
     assert_eq!(
         per_alert_errors.len(),
@@ -5456,6 +5461,7 @@ async fn bulk_disposition_logs_mid_batch_pool_interruption_once() {
         .filter(|line| {
             line.contains("ERROR")
                 && line.contains("a bulk disposition stopped before attempting remaining alerts")
+                && line.contains(&actor)
         })
         .collect();
     assert_eq!(
@@ -5465,7 +5471,7 @@ async fn bulk_disposition_logs_mid_batch_pool_interruption_once() {
         summary_errors.len()
     );
     assert!(
-        summary_errors[0].contains(&format!("actor={alice}"))
+        summary_errors[0].contains(&actor)
             && summary_errors[0].contains("unattempted=2")
             && summary_errors[0].contains("completed=1")
             && summary_errors[0].contains("total=4"),
@@ -5502,7 +5508,7 @@ async fn bulk_disposition_logs_and_hides_request_level_database_errors() {
         .await
         .expect("renames permissions");
 
-    // The HTTP handler logs on a worker thread.
+    // The HTTP handler logs on a worker thread. Scope matches to this test's actor UUID.
     let captured = ace_testkit::LogCapture::all_threads();
     let answer = stack.disposition_post(&session, &confirm).await;
 
@@ -5532,10 +5538,15 @@ async fn bulk_disposition_logs_and_hides_request_level_database_errors() {
     }
     assert_eq!(stack.audit_count().await, audit);
 
+    let actor = format!("actor={alice}");
     let logs = captured.text();
     let error_lines: Vec<&str> = logs
         .lines()
-        .filter(|line| line.contains("ERROR") && line.contains("a bulk disposition failed"))
+        .filter(|line| {
+            line.contains("ERROR")
+                && line.contains("a bulk disposition failed")
+                && line.contains(&actor)
+        })
         .collect();
     assert_eq!(
         error_lines.len(),
@@ -5544,7 +5555,7 @@ async fn bulk_disposition_logs_and_hides_request_level_database_errors() {
         error_lines.len()
     );
     assert!(
-        error_lines[0].contains(&format!("actor={alice}"))
+        error_lines[0].contains(&actor)
             && error_lines[0].contains("count=2")
             && error_lines[0].contains("service.permissions"),
         "unexpected error log line: {}",
