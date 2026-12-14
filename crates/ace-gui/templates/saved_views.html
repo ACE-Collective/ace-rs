@@ -1,0 +1,13 @@
+  <nav class="bench-views" aria-label="Saved views">
+    {% if !layout.triage() %}<h2>Views</h2>{% endif %}
+    <a href="{{ view.reset }}">Default filters</a>
+    <a href="{{ view.clear }}">All alerts</a>
+    {% for badge in view.badges %}
+    <a href="{{ badge.href }}"{% if badge.current %} aria-current="page"{% endif %}>{{ badge.label }}
+      {% if let Some(why) = badge.refused %}<span title="{{ why }}" aria-label="count unavailable">!</span>{% else if let Some(count) = badge.count %}<span>{{ count }}</span>{% endif %}
+    </a>
+    {% endfor %}
+    {% for saved in view.saved %}
+    {% if !saved.quick %}<a href="{{ saved.href }}"{% if layout.triage() && saved.href == list.first.as_ref().unwrap_or(&view.here).as_str() %} aria-current="page"{% endif %}>{{ saved.name }}</a>{% endif %}
+    {% endfor %}
+  </nav>

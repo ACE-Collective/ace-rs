@@ -1667,15 +1667,44 @@ async fn disabling_a_registered_stable_default_overrides_its_trial_policy() {
 }
 
 fn workbench() -> Workspaces {
-    let overlay = ace_sdk::Overlay::from_yaml(
+    trial("workbench")
+}
+
+fn trial(name: &str) -> Workspaces {
+    let overlay = ace_sdk::Overlay::from_yaml(&format!(
         "gui:
   workspaces:
-    enabled: [workbench]
+    enabled: [{name}]
     trials:
-      workbench: {stage: experimental, groups: [Testers]}",
-    )
+      {name}: {{stage: experimental, groups: [Testers]}}",
+    ))
     .expect("trial settings");
     Workspace::configured(&overlay.gui.workspaces, ace_gui::workspace::REGISTERED)
+}
+
+#[tokio::test]
+async fn triage_requires_trial_access_and_keeps_the_queue_on_return() {
+    let (stack, alice, session) = signed_in(trial("triage")).await;
+    let id = list_alert(&stack, "Invoice", "2026-01-12T10:35:00Z", None).await;
+    let path = "/?workspace=triage";
+    let denied = get(&stack, &session, path).await;
+    assert_eq!(
+        attribute(&denied, "data-renderer").as_deref(),
+        Some("classic")
+    );
+    assert!(!denied.contains("/static/triage."));
+    join_group(&stack, &alice, "Testers").await;
+    for url in [path.to_string(), format!("/alerts/{id}?workspace=triage")] {
+        let page = get(&stack, &session, &url).await;
+        assert_eq!(attribute(&page, "data-renderer").as_deref(), Some("triage"));
+        contains_all(&page, &["/static/triage.", "href=\"/?workspace=triage\""]);
+        assert!(!page.contains("/static/ace."));
+    }
+    let default = get(&stack, &session, "/").await;
+    assert_eq!(
+        attribute(&default, "data-renderer").as_deref(),
+        Some("classic")
+    );
 }
 
 #[tokio::test]
@@ -1784,9 +1813,9 @@ async fn commonalities_browser() {
     assert!(result.await.unwrap().unwrap().success());
 }
 
-#[tokio::test]
-#[ignore = "requires pinned Chromium on the dev container's loopback"]
-async fn workbench_browser() {
+async fn mail_queue(
+    workspace: Workspaces,
+) -> (Stack, Actor, ace_service::UserId, Vec<uuid::Uuid>, i64) {
     let metrics = ace_sdk::overlay::WorkspaceMetrics {
         enabled: true,
         ..Default::default()
@@ -1801,7 +1830,7 @@ async fn workbench_browser() {
                 ..Default::default()
             },
         )
-        .with_workspace(workbench())
+        .with_workspace(workspace)
     })
     .await;
     let alice = user(&stack, "alice").await;
@@ -1858,6 +1887,68 @@ async fn workbench_browser() {
     .unwrap();
     let bob = user(&stack, "bob").await;
     take_alert(&stack, &bob, ids[3]).await;
+    (stack, alice, analyst, ids, domain)
+}
+
+#[tokio::test]
+#[ignore = "requires pinned Chromium on the dev container's loopback"]
+async fn triage_browser() {
+    let (stack, alice, _, ids, _) = mail_queue(trial("triage")).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let check = browser_check(&stack, "tests/triage_browser.py", &[]);
+    assert!(check.await.unwrap().unwrap().success());
+    let db = stack.test_db.db().pool();
+    let decisions: Vec<(uuid::Uuid, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT r.id, r.disposition, c.comment FROM analysis.roots r
+         LEFT JOIN analysis.alert_comments c ON c.root_id=r.id
+         WHERE r.disposition IS NOT NULL OR c.id IS NOT NULL ORDER BY r.alerted_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        decisions,
+        [
+            (ids[0], Some("FALSE_POSITIVE".into()), None),
+            (
+                ids[1],
+                Some("FALSE_POSITIVE".into()),
+                Some("Shortcut".into())
+            ),
+            (ids[2], Some("FALSE_POSITIVE".into()), None),
+            (ids[4], Some("FALSE_POSITIVE".into()), None),
+        ]
+    );
+    use sqlx::Row;
+    let report = crate::workspace_metrics::baseline(&stack).await;
+    let pane = report
+        .iter()
+        .find(|row| row.get::<&str, _>("cohort") == "triage reading pane")
+        .expect("report counts the confirmed preview");
+    assert_eq!(pane.get::<i64, _>("reviews"), 2);
+    let investigated = report
+        .iter()
+        .find(|row| row.get::<&str, _>("cohort") == "triage investigation")
+        .expect("returning to the queue keeps the investigation");
+    assert_eq!(investigated.get::<i64, _>("reviews"), 1);
+    let retried = report
+        .iter()
+        .find(|row| row.get::<&str, _>("cohort") == "mixed or trial")
+        .expect("a failed preview excludes the retried decision from both Triage groups");
+    assert_eq!(retried.get::<i64, _>("reviews"), 1);
+    assert_eq!(pane.get::<i64, _>("with_comment"), 1);
+    assert_eq!(pane.get::<i64, _>("version"), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires pinned Chromium on the dev container's loopback"]
+async fn workbench_browser() {
+    let (stack, alice, analyst, ids, domain) = mail_queue(workbench()).await;
+    let db = stack.test_db.db().pool();
+    let metrics = ace_sdk::overlay::WorkspaceMetrics {
+        enabled: true,
+        ..Default::default()
+    };
     let check = |phase: &str| browser_check(&stack, "tests/workbench_browser.py", &[phase]);
     let occupied = stack
         .open_stream(
@@ -2125,7 +2216,16 @@ async fn related_evidence_only_links_values_shared_with_this_alert() {
 
 #[tokio::test]
 async fn workbench_reopens_the_queue_after_a_result_disappears() {
-    let (stack, alice, session) = signed_in(workbench()).await;
+    check_missing_result("workbench").await;
+}
+
+#[tokio::test]
+async fn triage_reopens_the_queue_after_a_result_disappears() {
+    check_missing_result("triage").await;
+}
+
+async fn check_missing_result(workspace: &str) {
+    let (stack, alice, session) = signed_in(trial(workspace)).await;
     join_group(&stack, &alice, "Testers").await;
     let id = list_alert(&stack, "Mail", "2026-01-12T10:35:00Z", None).await;
     let observable: i64 = sqlx::query_scalar(
@@ -2139,10 +2239,10 @@ async fn workbench_reopens_the_queue_after_a_result_disappears() {
     let branch = get(
         &stack,
         &session,
-        &format!("/alerts/{id}/observables/{observable}?workspace=workbench"),
+        &format!("/alerts/{id}/observables/{observable}?workspace={workspace}"),
     )
     .await;
-    let queue = r#"href="/?workspace=workbench">Queue</a>"#;
+    let queue = &format!(r#"href="/?workspace={workspace}">Queue</a>"#);
     contains_all(&branch, &["bench-tabs", queue, "example.com"]);
     for (alert, suffix) in [
         (id, String::new()),
@@ -2151,7 +2251,7 @@ async fn workbench_reopens_the_queue_after_a_result_disappears() {
     ] {
         let response = stack
             .get(&format!(
-                "/alerts/{alert}/results/42?workspace=workbench{suffix}"
+                "/alerts/{alert}/results/42?workspace={workspace}{suffix}"
             ))
             .header("cookie", cookie(&session))
             .send()
@@ -2168,6 +2268,43 @@ async fn workbench_reopens_the_queue_after_a_result_disappears() {
             ],
         );
     }
+}
+
+#[tokio::test]
+async fn triage_keeps_the_observable_on_inspector_links() {
+    let (stack, _, _, ids, observable) = mail_queue(trial("triage")).await;
+    let session = session_of(&stack, "alice").await;
+    let branch = get(
+        &stack,
+        &session,
+        &format!(
+            "/alerts/{}/observables/{observable}?workspace=triage",
+            ids[2]
+        ),
+    )
+    .await;
+    let lookup = |html: &str| {
+        let (_, result) = html
+            .split_once(r#"data-module="lookup""#)
+            .expect("lookup in tree");
+        attribute(result, "href").expect("link to result")
+    };
+    let link = lookup(&branch);
+    assert!(link.ends_with(&format!("?observable={observable}")));
+    let open =
+        async |href: String| get(&stack, &session, &format!("{href}&workspace=triage")).await;
+    let page = open(link.clone()).await;
+    let inspector = lookup(&page);
+    assert_eq!(inspector, link);
+    let reopened = open(inspector).await;
+    contains_all(
+        &reopened,
+        &[
+            "failure-message",
+            "Domain lookup failed",
+            "billing.example.com",
+        ],
+    );
 }
 
 #[tokio::test]

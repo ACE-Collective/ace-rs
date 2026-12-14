@@ -131,7 +131,9 @@ impl Gui {
     ) -> StatusCode {
         let dropped = events.len();
         // The first Workbench and Recognition pages sent no version.
-        let versioned = matches!(workspace.id, "workbench" | crate::workspace::RECOGNITION);
+        let versioned = crate::workspace::REGISTERED
+            .iter()
+            .any(|entry| entry.id == workspace.id);
         if page_version.map_or(versioned, |v| v != workspace.version) {
             tracing::warn!(
                 dropped,

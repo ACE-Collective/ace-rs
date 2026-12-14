@@ -2,7 +2,36 @@
 (() => {
     const queue = document.getElementById("alert-page");
     const saved = workbenchTabs(queue);
+    const views = document.getElementById("triage-views");
+    if (views) {
+        const wide = matchMedia("(min-width: 75rem)");
+        const resize = () => { views.open = wide.matches; };
+        wide.addEventListener("change", resize);
+        resize();
+        // Resizing or enlarging text can move the current row out of the queue.
+        // Scroll just that pane so the evidence stays in view.
+        new ResizeObserver(() => {
+            const selected = queue.querySelector("[data-preview][aria-current]");
+            if (!selected) return;
+            const title = selected.getBoundingClientRect();
+            const bounds = queue.getBoundingClientRect();
+            if (title.top < bounds.top) queue.scrollTop += Math.floor(title.top - bounds.top);
+            else if (title.bottom > bounds.bottom) queue.scrollTop += Math.ceil(title.bottom - bounds.bottom);
+        }).observe(queue);
+    }
     if (!queue) {
+        for (const link of document.querySelectorAll(".result-page .tree a.summary")) {
+            if (link.pathname === location.pathname) {
+                link.setAttribute("aria-current", "page");
+                const details = document.querySelector(".result-page .overview + .section");
+                if (details && details.getBoundingClientRect().top > link.getBoundingClientRect().bottom) {
+                    details.scrollIntoView();
+                } else {
+                    link.scrollIntoView({block: "nearest"});
+                }
+                break;
+            }
+        }
         const related = document.getElementById("related");
         let request;
         related?.addEventListener("toggle", async () => {
@@ -323,7 +352,8 @@
     function workbenchTabs(queue) {
         const tabs = document.getElementById("bench-tabs");
         if (!tabs) return {};
-        const key = "ace-workbench:" + document.getElementById("username").textContent;
+        const workspace = document.body.dataset.workspace;
+        const key = "ace-" + workspace + ":" + document.getElementById("username").textContent;
         const alertPath = /^\/alerts\/([0-9a-f-]{36})(?:\/(?:observables|results)\/\d+)?$/;
         const current = alertPath.exec(location.pathname)?.[1];
         if (!queue && !current) return {};
@@ -350,7 +380,7 @@
             // Rebuild from a checked path. A stored query can never supply a host.
             const url = new URL(path, location.origin);
             url.search = state?.search || "";
-            url.searchParams.set("workspace", "workbench");
+            url.searchParams.set("workspace", workspace);
             url.hash = state?.hash || "";
             return url;
         }
@@ -360,7 +390,7 @@
             queueLink.setAttribute("aria-current", "page");
         } else {
             queueLink.href = address("/", saved.queue);
-            open.set(current, {id: current, path: location.pathname});
+            if (workspace === "workbench") open.set(current, {id: current, path: location.pathname});
         }
         for (const [id, state] of open) {
             const tab = document.createElement("span");

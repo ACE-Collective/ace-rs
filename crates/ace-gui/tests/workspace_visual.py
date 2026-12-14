@@ -92,7 +92,7 @@ def narrow(page, renderer):
             const box = button.getBoundingClientRect();
             return document.elementFromPoint(box.x + box.width/2, box.y + box.height/2) === button;
         }})()''')
-    if renderer == "workbench":
+    if renderer in ("workbench", "triage"):
         assert read('''[...document.querySelectorAll("#preview-content li a")].some(a =>
              a.textContent.includes("longlabel") && a.getClientRects().length > 1)''')
         read('document.querySelector("#preview-content li a").scrollIntoView({block:"center"})')
@@ -106,7 +106,23 @@ def narrow(page, renderer):
                 getComputedStyle(prior, "::before").content.includes("Prior");
         })()''')
         read('document.querySelector(".activity-change").scrollIntoView({block:"center"})')
+    if renderer == "triage":
+        page.wait("current title visible after resizing", '''(() => {
+            const box = selector => document.querySelector(selector).getBoundingClientRect();
+            const row = box("[data-preview][aria-current]");
+            const queue = box("#alert-page");
+            return row.top >= queue.top && row.bottom <= queue.bottom;
+        })()''')
     capture(page, renderer + "-narrow")
+    if renderer == "triage":
+        # A wrapped, sticky title must leave room to read the evidence.
+        assert read('''(() => {
+            const panel = document.querySelector("#preview-content");
+            const title = panel.querySelector("h2");
+            title.querySelector("a").textContent = "Long alert title ".repeat(20);
+            panel.scrollTop = panel.scrollHeight;
+            return title.offsetHeight < panel.clientHeight / 2;
+        })()''')
     page.call("Page.setFontSizes", fontSizes={"standard": 16})
     viewport(page)
 

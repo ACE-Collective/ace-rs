@@ -135,7 +135,12 @@ fn a_failed_analysis_has_a_badge_its_reason_and_its_place_under_the_observable()
 /// ace3's walk does, with each module's text escaped and a display type in place of the type's name.
 #[test]
 fn the_view_function_draws_a_fixture_tree() {
-    let (tree, comments) = fixture_tree();
+    let (mut tree, comments) = fixture_tree();
+    // Two paths from the email result share one line. The IP result keeps its reference.
+    tree.additions.push(Addition {
+        result: 10,
+        observable: 2,
+    });
     let view = tree_view(&tree, &comments, &ObservableActions::empty());
     let html = AlertTreeFragment { tree: view.clone() }
         .render()
@@ -162,6 +167,7 @@ fn the_view_function_draws_a_fixture_tree() {
             .unwrap_or_else(|| panic!("{part}\nisn't after byte {at} of\n{compact}"));
         at += found + part.len();
     }
+    assert_eq!(compact.matches("a@example.com").count(), 2);
     assert_eq!(
         compact.matches(r#"id="o1""#).count(),
         1,

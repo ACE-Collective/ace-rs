@@ -125,7 +125,7 @@ function tab(overrides = {}) {
     const events = [];
     const storage = new Map();
     let now = 0;
-    function load(pathname = alertPath, focused = true, inline = false) {
+    function load(pathname = alertPath, focused = true, inline = false, workspace = "classic") {
         const window = new EventTarget();
         const form = postForm("/alerts/disposition/review");
         const preview = new EventTarget();
@@ -133,7 +133,7 @@ function tab(overrides = {}) {
         if (inline) preview.tagName = "SECTION";
         const dialog = Object.assign(new EventTarget(), {querySelector: () => new EventTarget()});
         const document = Object.assign(new EventTarget(), {
-            body: {dataset: {workspace: "classic"}},
+            body: {dataset: {workspace}},
             visibilityState: focused ? "visible" : "hidden",
             hasFocus: () => document.visibilityState === "visible",
             querySelector: () => null,
@@ -243,6 +243,48 @@ test("a hidden destination counts only the focused part of a handoff as waiting"
     assert.equal(events.reduce((sum, event) => sum + event.hidden_ms, 0), 240000);
 });
 
+test("Triage charges the failed return and its retry once to the investigation", () => {
+    const {load, advance, events} = tab();
+    const before = load(alertPath, true, false, "triage");
+    const queue = Object.assign(new URL("https://example.org/"), {
+        hasAttribute: () => false,
+        matches: selector => selector === "#bench-tabs > a",
+        closest: selector => selector === "a[href]" ? queue : null,
+    });
+    before.dialog.contains = () => false;
+    const click = Object.assign(new Event("click"), {button: 0});
+    before.document.dispatchEvent(Object.defineProperty(click, "target", {value: queue}));
+    before.leave();
+    advance(20);
+    const {preview, document, leave} = load("/", true, true, "triage");
+    preview.dataset = {alert: alertPath.slice("/alerts/".length)};
+    const report = detail => preview.dispatchEvent(new CustomEvent("ace-preview", {detail}));
+    report("request");
+    advance(30);
+    document.visibilityState = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    advance(70);
+    report("error");
+    document.visibilityState = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    advance(10);
+    report("request");
+    advance(15);
+    report("ready");
+    leave();
+    const [departure, failure, retry] = events.slice(-4);
+    assert.equal(failure.phase, "error");
+    assert.equal(failure.id, departure.id);
+    assert.equal(failure.seq, departure.seq + 1);
+    assert.equal(failure.wait_ms, 50);
+    assert.equal(failure.hidden_ms, 70);
+    assert.equal(retry.phase, "checkpoint");
+    assert.equal(retry.id, failure.id);
+    assert.equal(retry.seq, failure.seq + 1);
+    assert.equal(retry.wait_ms, 25);
+    assert.equal(retry.hidden_ms, 0);
+});
+
 test("a failed first preview separates background time from waiting", () => {
     const {load, advance, events} = tab();
     const {preview, document, leave} = load("/");
@@ -258,6 +300,21 @@ test("a failed first preview separates background time from waiting", () => {
     assert.equal(events[0].wait_ms, 30);
     assert.equal(events[0].hidden_ms, 7970);
     assert.equal(events[0].first_ms, null);
+});
+
+test("retry after a failed first preview starts its own review", () => {
+    const {load, events} = tab();
+    const {preview, leave} = load("/", true, true, "triage");
+    preview.dataset = {alert: "selected"};
+    for (const detail of ["request", "error", "request", "ready"]) {
+        preview.dispatchEvent(new CustomEvent("ace-preview", {detail}));
+    }
+    leave();
+    const [failure, retry] = events;
+    assert.equal(failure.phase, "error");
+    assert.notEqual(retry.id, failure.id);
+    assert.equal(retry.phase, "start");
+    assert.equal(retry.seq, 1);
 });
 
 test("a lost batch reports its size and cause without the request or exception message", async () => {

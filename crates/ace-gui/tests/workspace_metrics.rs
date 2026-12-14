@@ -1147,7 +1147,7 @@ async fn only_instrumented_review_pages_load_the_clock() {
     }
 }
 
-async fn baseline(stack: &Stack) -> Vec<sqlx::postgres::PgRow> {
+pub(super) async fn baseline(stack: &Stack) -> Vec<sqlx::postgres::PgRow> {
     let sql = include_str!("../../../tools/classic-review.sql")
         .replace(":'start'", "'-infinity'")
         .replace(":'stop'", "'infinity'");
@@ -1785,4 +1785,96 @@ async fn stale_workbench_pages_save_decisions_without_crediting_the_new_renderer
             );
         }
     }
+}
+
+#[tokio::test]
+async fn triage_counts_measured_decisions_by_where_the_analyst_finished() {
+    use sqlx::Row;
+    let stack = stack_from(|service| {
+        metrics(service).with_workspace(stable("triage", ace_gui::workspace::REGISTERED))
+    })
+    .await;
+    let session = writer(&stack).await;
+    for (screen, case) in [
+        ("queue", "clean"),
+        ("investigation", "clean"),
+        ("queue", "lost request"),
+        ("investigation", "lost request"),
+        ("investigation", "direct"),
+        ("queue", "correction"),
+        ("queue", "server error"),
+    ] {
+        let previous = (case == "correction").then_some("IGNORE");
+        let alert = list_alert(&stack, case, "2026-01-12T10:35:00Z", previous).await;
+        let id = Uuid::new_v4();
+        let form = [
+            ("alert", alert.to_string()),
+            ("disposition", "FALSE_POSITIVE".to_string()),
+            ("workspace", "triage".to_string()),
+            (
+                "next",
+                if screen == "queue" {
+                    "/".into()
+                } else {
+                    format!("/alerts/{alert}")
+                },
+            ),
+        ];
+        let review = stack
+            .disposition_post(&session, &form)
+            .await
+            .text()
+            .await
+            .unwrap();
+        let mut confirm = confirmation(&review);
+        confirm.push(("review_id".into(), id.to_string()));
+        let first = if case == "direct" { screen } else { "preview" };
+        let mut events = vec![(first, "exposure", "start")];
+        if case == "lost request" {
+            events.push((screen, "review", "submit"));
+        }
+        // Only the retry's submit reached the metrics endpoint. The server
+        // still recorded the first request's failure.
+        if case == "server error" {
+            let mut stale = confirm.clone();
+            stale.iter_mut().find(|(k, _)| k == "review").unwrap().1 = format!("{alert}:missing");
+            assert_eq!(
+                stack.disposition_post(&session, &stale).await.status(),
+                StatusCode::CONFLICT
+            );
+        }
+        events.push((screen, "review", "submit"));
+        for (index, (view, kind, phase)) in events.into_iter().enumerate() {
+            let seq = index + 1;
+            let body = json!({
+                "version": 1, "workspace_version": 1, "screen": view, "review_id": id, "alert": alert,
+                "events": [{"id": Uuid::new_v4(), "kind": kind, "timing": {
+                    "seq": seq, "phase": phase, "first_ms": (seq == 1).then_some(100),
+                    "active_ms": 100, "wait_ms": 0, "hidden_ms": 0, "idle_ms": 0
+                }}]
+            });
+            let sent = send_in(&stack, &session, &body, "?workspace=triage")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(sent.status(), StatusCode::NO_CONTENT);
+        }
+        assert_eq!(
+            stack.disposition_post(&session, &confirm).await.status(),
+            StatusCode::OK
+        );
+    }
+    let rows = baseline(&stack).await;
+    let counts: Vec<_> = rows
+        .iter()
+        .map(|row| (row.get::<String, _>("cohort"), row.get::<i64, _>("reviews")))
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            ("mixed or trial".to_string(), 5),
+            ("triage investigation".to_string(), 1),
+            ("triage reading pane".to_string(), 1)
+        ]
+    );
 }

@@ -81,7 +81,7 @@ already open alert counts as `other_decision`. False positives follow the site's
 If access ends between review and confirmation, the GUI still submits the disposition
 and keeps its audit record. It logs the number of dropped measurements and leaves the
 decision out of the fallback workspace's counts. The same applies to confirmations from
-an older Workbench or Recognition page after a version change.
+an older Workbench, Triage or Recognition page after a version change.
 
 A disposition records the number selected and whether the request included a nonblank comment.
 All targets of a bulk submission share a review ID. The server accepts an optional random
@@ -94,9 +94,10 @@ form even if another tab changed the saved default. Without JavaScript the decis
 `POST /workspace/metrics` accepts JSON from a signed-in browser under the same origin checks as
 the GUI's forms. Collection requires `alert:read`. When several workspaces are enabled, append the page's
 `?workspace=` ID. Classic omits `workspace_version` so older servers can still read its batches.
-Workbench adds `"workspace_version": 3` to the Classic example below. Recognition adds
+Workbench adds `"workspace_version": 3` to the Classic example below. Triage adds
+`"workspace_version": 1`. Recognition adds
 `"workspace_version": 2`, including on its Classic investigation. The protocol `version`
-stays at 1. The server returns 400 for either trial if the page omits its version or
+stays at 1. The server returns 400 for a trial if the page omits its version or
 sends a version that differs from the registry.
 
 The server validates the ID and resolves the renderer. A batch has
@@ -218,6 +219,40 @@ Blocking storage can split one review across pages. No handoff adds anything to 
 6. Compare the same case mix and time window in Workspace Analytics. To end the
    trial, remove the Workbench entries from `enabled` and `trials`, then restart
    the web processes. A saved Workbench choice falls back to Classic.
+
+## Try Triage
+
+1. Record the [Classic baseline](#collect-a-classic-baseline-before-enabling-a-trial).
+   Add `triage` to `gui.workspaces.enabled` and set its trial group in the site overlay.
+   Keep other entries, replace `Testers` with an existing group and restart the web
+   processes. The trial is off by default.
+
+   ```yaml
+   workspaces:
+     enabled: [triage]
+     trials:
+       triage: {stage: experimental, groups: [Testers]}
+   ```
+
+2. Choose Workspace > Triage and open a saved view. Press `j` or `k` to read the
+   next or previous alert. Press `f` to review the current alert as a false positive.
+   Type an optional comment, check the ID and confirm or cancel. Only confirmation
+   saves the decision. Use **Actions on ticked alerts** to act on checked rows instead.
+3. Press `Enter` on the selected title to investigate. Choose a result to inspect it
+   beside a snapshot of the tree. Return to the alert for live changes. Choose Queue
+   to restore the filter, current row and scroll position. The browser keeps these
+   in session storage for this tab and user. Save drafts before navigating.
+4. With measurements on, run the [baseline query](#collect-a-classic-baseline-before-enabling-a-trial)
+   for the trial window. For each alert type, queue class and version, divide the
+   `triage reading pane` count by the sum of that count and `triage investigation`.
+   Report both counts. If the sum is zero there is no estimate. These are completed
+   single-alert reviews that began with a visible preview. A recorded investigation
+   includes a result or observable opened from that preview, even when the analyst
+   returns via Queue to confirm the same alert. The comparison excludes retries,
+   corrections, errors, mixed workspaces, bulk actions and incomplete measurements.
+   A lost browser session or a decision outside the window can split a review.
+5. To end the trial, remove both entries and restart the web processes. The stable
+   workspace takes over for analysts whose saved choice is no longer available.
 
 ## Try Recognition
 

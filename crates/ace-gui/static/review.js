@@ -74,6 +74,15 @@
             return transfer;
         }
 
+        begin(alert, screen, transfer) {
+            this.current = transfer ? {...transfer, screen} : {alert, screen, review_id: randomId(), seq: 0};
+            this.last = this.now();
+            const gap = transfer ? Math.max(0, this.last - transfer.left) : 0;
+            const hidden = this.waiting ? Math.min(this.time.hidden_ms, gap) : 0;
+            this.waiting = false;
+            this.time = {active_ms: 0, wait_ms: gap - hidden, hidden_ms: hidden, idle_ms: 0};
+        }
+
         show(alert, screen, requested, transfer, switched = false) {
             if (!this.focused) return;
             if (this.current?.alert === alert) {
@@ -81,12 +90,7 @@
                 transfer = this.leave();
             } else this.abandon();
             const resume = transfer?.alert === alert;
-            this.current = resume ? {...transfer, screen} : {alert, screen, review_id: randomId(), seq: 0};
-            this.last = this.now();
-            const gap = resume ? Math.max(0, this.last - transfer.left) : 0;
-            const hidden = this.waiting ? Math.min(this.time.hidden_ms, gap) : 0;
-            this.waiting = false;
-            this.time = {active_ms: 0, wait_ms: gap - hidden, hidden_ms: hidden, idle_ms: 0};
+            this.begin(alert, screen, resume ? transfer : null);
             this.until = this.last + 60000;
             this.record("exposure", switched ? "switch" : resume ? "checkpoint" : "start",
                 resume || requested == null ? null : this.last - requested);
@@ -128,7 +132,7 @@
     const form = document.getElementById("disposition-review");
     const result = document.querySelector(".bulk-result");
     const storageKey = "ace-review";
-    let pending, navigation, batch, timer;
+    let pending, returning, navigation, batch, timer;
 
     function flush() {
         if (!batch) return;
@@ -150,7 +154,7 @@
         if (!batch) {
             batch = {version: 1, screen, alert, review_id, events: []};
             // Keep the original Classic payload for older servers.
-            if (workspace === "workbench" || workspace === "recognition") {
+            if (workspace !== "classic") {
                 batch.workspace_version = Number(document.body.dataset.workspaceVersion);
             }
             timer = setTimeout(flush, 100);
@@ -196,7 +200,7 @@
     }
 
     function enter() {
-        navigation = null;
+        navigation = returning = null;
         let transfer;
         try {
             const value = sessionStorage.getItem(storageKey);
@@ -218,6 +222,9 @@
             pending = {id: target(), screen, transfer};
         } else if (transfer?.switchTo) {
             pending = {id: transfer.alert, screen: "queue", transfer};
+        } else if (workspace === "triage" && inline && transfer?.screen === "investigation") {
+            // Queue restores the cursor after this script runs. Wait for its evidence.
+            returning = transfer;
         }
         // A hidden tab may not get an animation frame until it regains focus.
         review.focus(focused());
@@ -241,7 +248,12 @@
     function unsuccessfulPreview(id, kind, phase) {
         const clock = paused || review;
         if (clock.current) clock.record(kind, phase);
-        else if (requested != null) {
+        else if (returning && phase === "error") {
+            // Retry continues this investigation from the error, without an exposure yet.
+            clock.tick();
+            clock.begin(id, "preview", returning);
+            returning = clock.leave(phase);
+        } else if (requested != null) {
             // A request that never showed evidence isn't a timed review.
             clock.tick();
             clock.send({alert: id, screen: "preview", review_id: randomId(), kind,
@@ -255,12 +267,14 @@
         switch (event.detail) {
             case "request":
                 pending = null;
+                if (returning?.alert !== id) returning = null;
                 if (review.current?.alert !== id) review.abandon();
                 review.wait();
                 requested = now();
                 break;
             case "ready":
-                pending = {id, screen: "preview", requested};
+                pending = {id, screen: "preview", requested, transfer: returning};
+                returning = null;
                 requestAnimationFrame(visible);
                 break;
             case "error":
@@ -364,7 +378,9 @@
         if (!link || dialog?.contains(link) || link.target || link.hasAttribute("download") || link.hasAttribute("data-preview") ||
             link.origin !== location.origin || (link.pathname === location.pathname && link.search === location.search)) return;
         const id = investigation(link.pathname);
-        if (id && id === review.current?.alert && !form?.contains(link)) {
+        const queue = workspace === "triage" && alert && review.current?.alert === alert &&
+            link.matches("#bench-tabs > a") && link.pathname === "/";
+        if (queue || (id && id === review.current?.alert && !form?.contains(link))) {
             navigation = {path: link.pathname};
             review.wait();
         } else if (review.current) {
