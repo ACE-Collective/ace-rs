@@ -1758,79 +1758,172 @@ pub(crate) async fn bulk_disposition(
     let mut failure_status = StatusCode::CONFLICT;
     let bulk_count = ids.len();
     let mut metrics = Vec::new();
+    const _: () = assert!(MAX_BULK <= ace_service::MAX_BULK_DISPOSITION_ALERTS);
+    enum Entry {
+        Bad(String),
+        Valid(usize),
+    }
+    enum BatchOutcome {
+        PerAlert(Vec<Option<ServiceError>>),
+        AllFailed(ServiceError),
+    }
+
+    let mut entries = Vec::with_capacity(ids.len());
+    let mut valid = Vec::with_capacity(ids.len());
     for (raw, version) in ids.into_iter().zip(versions) {
-        let Ok(id) = raw.parse::<Uuid>() else {
-            failed.push((Uuid::nil(), format!("{raw:?} isn't an alert's id")));
-            continue;
-        };
-        let target = ace_service::DispositionTarget::reviewed(id, &version);
-        let result = async {
-            let actor = &viewer.actor;
-            let check;
-            let _place;
-            let target = if let Some(expected) = evidence {
+        match raw.parse::<Uuid>() {
+            Ok(id) => {
+                let index = valid.len();
+                valid.push((id, version));
+                entries.push(Entry::Valid(index));
+            }
+            Err(_) => entries.push(Entry::Bad(raw)),
+        }
+    }
+    let targets: Vec<_> = valid
+        .iter()
+        .map(|(id, version)| ace_service::DispositionTarget::reviewed(*id, version))
+        .collect();
+    let mut batch = if let Some(expected) = evidence {
+        // Recognition confirmation handles at most one alert (`ids.len() == 1` above) and keeps
+        // the write permission check inside the same transaction as the preview check and pin.
+        let mut results = Vec::with_capacity(targets.len());
+        for &target in &targets {
+            let id = target.id();
+            let result = async {
+                let actor = &viewer.actor;
                 if viewer.layout.workspace.id != crate::workspace::RECOGNITION {
                     return Err(ServiceError::Conflict(
                         "Evidence changed. Review the alert again before deciding.".into(),
                     ));
                 }
-                _place = gui.previews.admit(actor).ok_or_else(|| {
+                let _place = gui.previews.admit(actor).ok_or_else(|| {
                     tracing::warn!(%actor, alert = %id, "too many concurrent alert previews to confirm disposition");
                     ServiceError::Unavailable("Too many alert previews. Try again.".into())
                 })?;
                 let service = &gui.service;
-                check = move |alert: &ace_service::alert_preview::AlertPreview, history| {
+                let check = move |alert: &ace_service::alert_preview::AlertPreview, history| {
                     crate::recognition::recheck(service, actor, alert, history, expected)
                 };
                 let target = target.with_preview_check(&check);
-                match pin {
+                let target = match pin {
                     Some(duration) => target.with_pin(duration),
                     None => target,
-                }
-            } else {
-                target
-            };
-            gui.service
-                .disposition(actor, target, &disposition, takes.get(&id).copied(), comment)
-                .await
+                };
+                gui.service
+                    .disposition(actor, target, &disposition, takes.get(&id).copied(), comment)
+                    .await
+            }
+            .await;
+            results.push(result.err());
         }
-        .await;
-        if gui.service.workspace_metrics_enabled() {
-            metrics.push(ace_service::workspace_metrics::Event::decision(
-                target,
-                gui.service.dispositions(),
-                &disposition,
-                comment,
-                bulk_count,
-                result.as_ref().err(),
-            ));
-        }
-        match result {
-            Ok(_) => done.push(id),
-            Err(ServiceError::AlertOwned { alert, owner, name }) => skipped.push(SkippedAlert {
-                alert,
-                owner: UserId(owner),
-                name,
-            }),
-            Err(ServiceError::InvalidRequest(why)) => {
-                failure_status = StatusCode::BAD_REQUEST;
-                failed.push((id, why));
-            }
-            Err(error @ ServiceError::PermissionDenied { .. }) => {
-                failure_status = StatusCode::FORBIDDEN;
-                failed.push((id, error.to_string()));
-            }
-            Err(error) if evidence.is_some() => {
-                let span = tracing::error_span!("recognition_confirmation", actor = %viewer.actor, alert = %id);
-                refusal = Some(span.in_scope(|| Failure::from_service(error, &parts)));
-            }
-            Err(error @ (ServiceError::NotFound(_) | ServiceError::Conflict(_))) => {
-                failed.push((id, error.to_string()));
+        BatchOutcome::PerAlert(results)
+    } else if targets.is_empty() {
+        BatchOutcome::PerAlert(Vec::new())
+    } else {
+        match gui
+            .service
+            .bulk_disposition(&viewer.actor, &targets, &disposition, &takes, comment)
+            .await
+        {
+            Ok(outcomes) => {
+                BatchOutcome::PerAlert(outcomes.into_iter().map(|o| o.result.err()).collect())
             }
             Err(error) => {
-                failure_status = StatusCode::INTERNAL_SERVER_ERROR;
-                tracing::error!(actor = %viewer.actor, alert = %id, error = &error as &dyn std::error::Error, "a bulk disposition failed");
-                failed.push((id, "it couldn't be dispositioned".to_owned()));
+                if !matches!(
+                    error,
+                    ServiceError::PermissionDenied { .. } | ServiceError::InvalidRequest(_)
+                ) {
+                    tracing::error!(
+                        actor = %viewer.actor,
+                        count = targets.len(),
+                        error = &error as &dyn std::error::Error,
+                        "a bulk disposition failed"
+                    );
+                }
+                BatchOutcome::AllFailed(error)
+            }
+        }
+    };
+    for entry in entries {
+        let index = match entry {
+            Entry::Bad(raw) => {
+                failed.push((Uuid::nil(), format!("{raw:?} isn't an alert's id")));
+                continue;
+            }
+            Entry::Valid(index) => index,
+        };
+        let target = targets[index];
+        let id = target.id();
+        match &mut batch {
+            BatchOutcome::AllFailed(error) => {
+                if gui.service.workspace_metrics_enabled() {
+                    metrics.push(ace_service::workspace_metrics::Event::decision(
+                        target,
+                        gui.service.dispositions(),
+                        &disposition,
+                        comment,
+                        bulk_count,
+                        Some(error),
+                    ));
+                }
+                match error {
+                    ServiceError::InvalidRequest(why) => {
+                        failure_status = StatusCode::BAD_REQUEST;
+                        failed.push((id, why.clone()));
+                    }
+                    ServiceError::PermissionDenied { .. } => {
+                        failure_status = StatusCode::FORBIDDEN;
+                        failed.push((id, error.to_string()));
+                    }
+                    _ => {
+                        failure_status = StatusCode::INTERNAL_SERVER_ERROR;
+                        failed.push((id, "it couldn't be dispositioned".to_owned()));
+                    }
+                }
+            }
+            BatchOutcome::PerAlert(results) => {
+                let error = results[index].take();
+                if gui.service.workspace_metrics_enabled() {
+                    metrics.push(ace_service::workspace_metrics::Event::decision(
+                        target,
+                        gui.service.dispositions(),
+                        &disposition,
+                        comment,
+                        bulk_count,
+                        error.as_ref(),
+                    ));
+                }
+                match error {
+                    None => done.push(id),
+                    Some(ServiceError::AlertOwned { alert, owner, name }) => {
+                        skipped.push(SkippedAlert {
+                            alert,
+                            owner: UserId(owner),
+                            name,
+                        });
+                    }
+                    Some(ServiceError::InvalidRequest(why)) => {
+                        failure_status = StatusCode::BAD_REQUEST;
+                        failed.push((id, why));
+                    }
+                    Some(error @ ServiceError::PermissionDenied { .. }) => {
+                        failure_status = StatusCode::FORBIDDEN;
+                        failed.push((id, error.to_string()));
+                    }
+                    Some(error) if evidence.is_some() => {
+                        let span = tracing::error_span!("recognition_confirmation", actor = %viewer.actor, alert = %id);
+                        refusal = Some(span.in_scope(|| Failure::from_service(error, &parts)));
+                    }
+                    Some(error @ (ServiceError::NotFound(_) | ServiceError::Conflict(_))) => {
+                        failed.push((id, error.to_string()));
+                    }
+                    Some(error) => {
+                        failure_status = StatusCode::INTERNAL_SERVER_ERROR;
+                        tracing::error!(actor = %viewer.actor, alert = %id, error = &error as &dyn std::error::Error, "a bulk disposition failed");
+                        failed.push((id, "it couldn't be dispositioned".to_owned()));
+                    }
+                }
             }
         }
     }

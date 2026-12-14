@@ -1,3 +1,5 @@
+use ace_service::DispositionTarget;
+
 use crate::common::*;
 
 #[tokio::test]
@@ -931,4 +933,418 @@ fn a_bang_after_a_reversed_range_negates_the_set_as_in_ace3() {
             "{stored} against {value}"
         );
     }
+}
+
+#[tokio::test]
+async fn bulk_disposition_checks_permission_once_and_preserves_audits_and_source_ip() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let svc = service(db);
+    let alice_id = UserId(Uuid::from_u128(0xB1));
+    let alice = user(alice_id);
+    may_disposition(db, &[Holder::User(alice_id)]).await;
+
+    let mut ids = Vec::new();
+    for _ in 0..5 {
+        ids.push(alert(db).await);
+    }
+    let targets: Vec<DispositionTarget<'_>> = ids.iter().copied().map(Into::into).collect();
+    let src: std::net::IpAddr = "198.51.100.42".parse().expect("ip");
+
+    let captured = ace_testkit::LogCapture::this_thread();
+    let outcomes = ace_service::with_source_ip(
+        Some(src),
+        svc.bulk_disposition(
+            &alice,
+            &targets,
+            "FALSE_POSITIVE",
+            &BTreeMap::new(),
+            Some("batch review"),
+        ),
+    )
+    .await
+    .expect("bulk dispositions");
+
+    assert_eq!(outcomes.len(), 5);
+    for (expected, outcome) in ids.iter().zip(&outcomes) {
+        assert_eq!(outcome.alert, *expected);
+        assert!(outcome.result.is_ok(), "{outcome:?}");
+        assert_eq!(
+            row(db, *expected).await.disposition.as_deref(),
+            Some("FALSE_POSITIVE")
+        );
+    }
+
+    let perm_queries = captured
+        .text()
+        .lines()
+        .filter(|line| line.contains("FROM service.permissions"))
+        .count();
+    assert_eq!(
+        perm_queries, 1,
+        "expected 1 permission query for bulk_disposition, saw {perm_queries}"
+    );
+
+    let src_ips: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT host(src_ip) FROM service.audit WHERE action = 'disposition' ORDER BY id",
+    )
+    .fetch_all(db.pool())
+    .await
+    .expect("reads audit src_ips");
+    assert_eq!(src_ips.len(), 5);
+    assert!(
+        src_ips
+            .iter()
+            .all(|ip| ip.as_deref() == Some("198.51.100.42")),
+        "expected src_ip on every audit row: {src_ips:?}"
+    );
+}
+
+#[tokio::test]
+async fn bulk_disposition_denial_leaves_alerts_unchanged_and_revocation_stops_next_request() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let svc = service(db);
+    let alice_id = UserId(Uuid::from_u128(0xB2));
+    let alice = user(alice_id);
+    exists(db, &Holder::User(alice_id)).await;
+
+    let first = alert(db).await;
+    let second = alert(db).await;
+    let third = alert(db).await;
+    let fourth = alert(db).await;
+    let batch1 = [
+        DispositionTarget::from(first),
+        DispositionTarget::from(second),
+    ];
+    let batch2 = [
+        DispositionTarget::from(third),
+        DispositionTarget::from(fourth),
+    ];
+
+    // Without alert:write, the whole request is refused with 1 permission lookup and 0 writes.
+    let audit_before = audit_rows(db).await.len();
+    let captured = ace_testkit::LogCapture::this_thread();
+    let err = svc
+        .bulk_disposition(&alice, &batch1, "FALSE_POSITIVE", &BTreeMap::new(), None)
+        .await
+        .expect_err("denied");
+    assert!(matches!(
+        err,
+        ServiceError::PermissionDenied { ref permission, .. }
+            if permission.to_string() == "alert:write"
+    ));
+    let logs = captured.text();
+    let perm_queries = logs
+        .lines()
+        .filter(|line| line.contains("FROM service.permissions"))
+        .count();
+    assert_eq!(perm_queries, 1, "expected 1 permission query on denial");
+    let denied_lines = logs
+        .lines()
+        .filter(|line| line.contains("permission denied") && line.contains("bulk_disposition"))
+        .count();
+    assert_eq!(denied_lines, 1, "expected 1 permission denied log: {logs}");
+    assert_eq!(audit_rows(db).await.len(), audit_before);
+    for id in [first, second] {
+        assert_eq!(row(db, id).await.disposition, None);
+    }
+
+    // Grant alert:write: first request succeeds.
+    grant(db, &Holder::User(alice_id), "alert", "write", Effect::Allow).await;
+    let outcomes = svc
+        .bulk_disposition(&alice, &batch1, "FALSE_POSITIVE", &BTreeMap::new(), None)
+        .await
+        .expect("allowed");
+    assert!(outcomes.iter().all(|o| o.result.is_ok()));
+    for id in [first, second] {
+        assert_eq!(
+            row(db, id).await.disposition.as_deref(),
+            Some("FALSE_POSITIVE")
+        );
+    }
+
+    // Revoke alert:write between requests: authorization expired, so the next request fails.
+    grant(db, &Holder::User(alice_id), "alert", "write", Effect::Deny).await;
+    let audit_after_revoke = audit_rows(db).await.len();
+    let err = svc
+        .bulk_disposition(&alice, &batch2, "IGNORE", &BTreeMap::new(), None)
+        .await
+        .expect_err("revoked");
+    assert!(matches!(
+        err,
+        ServiceError::PermissionDenied { ref permission, .. }
+            if permission.to_string() == "alert:write"
+    ));
+    assert_eq!(audit_rows(db).await.len(), audit_after_revoke);
+    for id in [third, fourth] {
+        assert_eq!(row(db, id).await.disposition, None);
+    }
+}
+
+#[tokio::test]
+async fn bulk_disposition_commits_and_audits_mixed_outcomes_independently() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let svc = service(db);
+    let alice_id = UserId(Uuid::from_u128(0xB3));
+    let bob_id = UserId(Uuid::from_u128(0xB4));
+    let alice = user(alice_id);
+    may_disposition(db, &[Holder::User(alice_id)]).await;
+    exists(db, &Holder::User(bob_id)).await;
+
+    let open = alert(db).await;
+    let owned_skip = alert(db).await;
+    let owned_take = alert(db).await;
+    let frozen = alert(db).await;
+    let reviewed_ok = alert(db).await;
+    let reviewed_stale = alert(db).await;
+    let missing = Uuid::new_v4();
+
+    for owned in [owned_skip, owned_take] {
+        sqlx::query("UPDATE analysis.roots SET owner_id = $2, owned_at = now() WHERE id = $1")
+            .bind(owned)
+            .bind(bob_id.0)
+            .execute(db.pool())
+            .await
+            .expect("sets owner");
+    }
+    sqlx::query(
+        "UPDATE analysis.roots SET disposition = 'SIMULATED', dispositioned_at = now(),
+                dispositioned_by = '{\"kind\": \"internal\", \"id\": \"svs\"}'
+         WHERE id = $1",
+    )
+    .bind(frozen)
+    .execute(db.pool())
+    .await
+    .expect("freezes alert");
+
+    for reviewed in [reviewed_ok, reviewed_stale] {
+        sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+            .bind(reviewed)
+            .execute(db.pool())
+            .await
+            .expect("marks alerted");
+    }
+
+    let ok_version = ace_service::disposition_version(reviewed_ok, None, None);
+    let stale_version = ace_service::disposition_version(reviewed_stale, Some("DAMAGE"), None);
+    let missing_version = format!("{missing}:missing");
+
+    let mut takes = BTreeMap::new();
+    takes.insert(owned_take, bob_id);
+
+    let targets = [
+        DispositionTarget::from(open),
+        DispositionTarget::from(owned_skip),
+        DispositionTarget::from(owned_take),
+        DispositionTarget::from(frozen),
+        DispositionTarget::reviewed(missing, &missing_version),
+        DispositionTarget::reviewed(reviewed_ok, &ok_version),
+        DispositionTarget::reviewed(reviewed_stale, &stale_version),
+        DispositionTarget::from(open), // duplicate
+    ];
+
+    let audit_before = audit_rows(db).await.len();
+    let captured = ace_testkit::LogCapture::this_thread();
+    let outcomes = svc
+        .bulk_disposition(
+            &alice,
+            &targets,
+            "FALSE_POSITIVE",
+            &takes,
+            Some("mixed batch"),
+        )
+        .await
+        .expect("runs batch");
+
+    let perm_queries = captured
+        .text()
+        .lines()
+        .filter(|line| line.contains("FROM service.permissions"))
+        .count();
+    assert_eq!(perm_queries, 1, "expected 1 permission lookup");
+
+    assert_eq!(outcomes.len(), 7, "duplicate alert must be deduplicated");
+    assert_eq!(outcomes[0].alert, open);
+    assert!(outcomes[0].result.is_ok());
+
+    assert_eq!(outcomes[1].alert, owned_skip);
+    assert!(matches!(
+        outcomes[1].result,
+        Err(ServiceError::AlertOwned { alert, owner, .. }) if alert == owned_skip && owner == bob_id.0
+    ));
+
+    assert_eq!(outcomes[2].alert, owned_take);
+    assert!(outcomes[2].result.is_ok());
+
+    assert_eq!(outcomes[3].alert, frozen);
+    assert!(matches!(outcomes[3].result, Err(ServiceError::Conflict(_))));
+
+    assert_eq!(outcomes[4].alert, missing);
+    assert!(matches!(outcomes[4].result, Err(ServiceError::NotFound(_))));
+
+    assert_eq!(outcomes[5].alert, reviewed_ok);
+    assert!(outcomes[5].result.is_ok());
+
+    assert_eq!(outcomes[6].alert, reviewed_stale);
+    assert!(matches!(outcomes[6].result, Err(ServiceError::Conflict(_))));
+
+    // Only the 3 successes wrote audit rows and changed disposition.
+    assert_eq!(audit_rows(db).await.len(), audit_before + 3);
+    for id in [open, owned_take, reviewed_ok] {
+        assert_eq!(
+            row(db, id).await.disposition.as_deref(),
+            Some("FALSE_POSITIVE")
+        );
+    }
+    assert_eq!(row(db, owned_skip).await.disposition, None);
+    assert_eq!(
+        row(db, frozen).await.disposition.as_deref(),
+        Some("SIMULATED")
+    );
+    assert_eq!(row(db, reviewed_stale).await.disposition, None);
+}
+
+#[tokio::test]
+async fn bulk_disposition_validates_request_inputs_after_permission_check() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let svc = service(db);
+    let alice_id = UserId(Uuid::from_u128(0xB5));
+    let alice = user(alice_id);
+    exists(db, &Holder::User(alice_id)).await;
+    let root = alert(db).await;
+
+    // Permission check runs first so an unauthorized caller cannot probe config or limits.
+    assert!(matches!(
+        svc.bulk_disposition(&alice, &[], "NOT_A_DISPOSITION", &BTreeMap::new(), None)
+            .await,
+        Err(ServiceError::PermissionDenied { ref permission, .. })
+            if permission.to_string() == "alert:write"
+    ));
+
+    grant(db, &Holder::User(alice_id), "alert", "write", Effect::Allow).await;
+    let key_id = ApiKeyId(Uuid::from_u128(0xB6));
+    exists(db, &Holder::ApiKey(key_id)).await;
+    grant(db, &Holder::ApiKey(key_id), "alert", "write", Effect::Allow).await;
+    let audit_before = audit_rows(db).await.len();
+
+    assert!(matches!(
+        svc.bulk_disposition(&alice, &[], "FALSE_POSITIVE", &BTreeMap::new(), None)
+            .await,
+        Err(ServiceError::InvalidRequest(_))
+    ));
+    let too_many: Vec<DispositionTarget<'_>> = (0..=ace_service::MAX_BULK_DISPOSITION_ALERTS)
+        .map(|_| DispositionTarget::from(Uuid::new_v4()))
+        .collect();
+    assert!(matches!(
+        svc.bulk_disposition(&alice, &too_many, "FALSE_POSITIVE", &BTreeMap::new(), None)
+            .await,
+        Err(ServiceError::InvalidRequest(_))
+    ));
+    for bad_disp in ["bad name", "NOT_ONE", "SIMULATED"] {
+        assert!(matches!(
+            svc.bulk_disposition(
+                &alice,
+                &[DispositionTarget::from(root)],
+                bad_disp,
+                &BTreeMap::new(),
+                None
+            )
+            .await,
+            Err(ServiceError::InvalidRequest(_))
+        ));
+    }
+    let long_comment = "x".repeat(ace_service::MAX_COMMENT_CHARS + 1);
+    assert!(matches!(
+        svc.bulk_disposition(
+            &alice,
+            &[DispositionTarget::from(root)],
+            "FALSE_POSITIVE",
+            &BTreeMap::new(),
+            Some(&long_comment),
+        )
+        .await,
+        Err(ServiceError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        svc.bulk_disposition(
+            &key(key_id, None),
+            &[DispositionTarget::from(root)],
+            "FALSE_POSITIVE",
+            &BTreeMap::new(),
+            Some("comment from ownerless key"),
+        )
+        .await,
+        Err(ServiceError::Forbidden(_))
+    ));
+
+    assert_eq!(row(db, root).await.disposition, None);
+    assert_eq!(audit_rows(db).await.len(), audit_before);
+}
+
+#[tokio::test]
+async fn bulk_disposition_keeps_preview_check_under_each_alerts_row_lock() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let svc = service(db);
+    let alice_id = UserId(Uuid::from_u128(0xB7));
+    let alice = user(alice_id);
+    may_disposition(db, &[Holder::User(alice_id)]).await;
+
+    let keep = alert(db).await;
+    let reject = alert(db).await;
+    for id in [keep, reject] {
+        sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(db.pool())
+            .await
+            .expect("marks alerted");
+    }
+    let keep_ver = ace_service::disposition_version(keep, None, None);
+    let reject_ver = ace_service::disposition_version(reject, None, None);
+
+    let accept_check = |_: &ace_service::alert_preview::AlertPreview, _| Ok(true);
+    let reject_check = |_: &ace_service::alert_preview::AlertPreview, _| Ok(false);
+
+    // Without alert:read, preview check inside disposition_in still refuses each alert.
+    let denied = svc
+        .bulk_disposition(
+            &alice,
+            &[DispositionTarget::reviewed(keep, &keep_ver).with_preview_check(&accept_check)],
+            "FALSE_POSITIVE",
+            &BTreeMap::new(),
+            None,
+        )
+        .await
+        .expect("runs batch");
+    assert!(matches!(
+        denied[0].result,
+        Err(ServiceError::PermissionDenied { ref permission, .. })
+            if permission.to_string() == "alert:read"
+    ));
+    assert_eq!(row(db, keep).await.disposition, None);
+
+    grant(db, &Holder::User(alice_id), "alert", "read", Effect::Allow).await;
+    let outcomes = svc
+        .bulk_disposition(
+            &alice,
+            &[
+                DispositionTarget::reviewed(keep, &keep_ver).with_preview_check(&accept_check),
+                DispositionTarget::reviewed(reject, &reject_ver).with_preview_check(&reject_check),
+            ],
+            "FALSE_POSITIVE",
+            &BTreeMap::new(),
+            None,
+        )
+        .await
+        .expect("runs batch");
+    assert!(outcomes[0].result.is_ok());
+    assert!(matches!(outcomes[1].result, Err(ServiceError::Conflict(_))));
+    assert_eq!(
+        row(db, keep).await.disposition.as_deref(),
+        Some("FALSE_POSITIVE")
+    );
+    assert_eq!(row(db, reject).await.disposition, None);
 }

@@ -5184,3 +5184,116 @@ async fn a_failed_disposition_comment_rolls_back_the_confirmation_and_keeps_the_
         "{logs}"
     );
 }
+
+#[tokio::test]
+async fn bulk_disposition_checks_alert_write_once_per_request_and_rechecks_after_revocation() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    let session = session_of(&stack, "alice").await;
+
+    let mut alerts = Vec::new();
+    for i in 0..6 {
+        let time = format!("2026-01-01T10:{i:02}:00Z");
+        alerts.push(list_alert(&stack, &format!("bulk-{i}"), &time, None).await);
+    }
+
+    let review_form = |ids: &[uuid::Uuid]| -> Vec<(&'static str, String)> {
+        let mut form = vec![
+            ("disposition", "FALSE_POSITIVE".to_owned()),
+            ("next", "/".to_owned()),
+        ];
+        form.extend(ids.iter().map(|id| ("alert", id.to_string())));
+        form
+    };
+
+    let prepare_confirm = |ids: &[uuid::Uuid]| {
+        let form = review_form(ids);
+        let stack = &stack;
+        let session = &session;
+        async move {
+            let review = stack.disposition_post(session, &form).await;
+            assert_eq!(review.status(), StatusCode::OK);
+            confirmation(&review.text().await.expect("review page"))
+        }
+    };
+
+    let count_perm_queries = |logs: &str| {
+        logs.lines()
+            .filter(|line| line.contains("FROM service.permissions"))
+            .count()
+    };
+
+    // Denied batch of 1 vs 5 alerts: both run the same number of permission queries (1 alert:write check).
+    let confirm_one = prepare_confirm(&alerts[..1]).await;
+    let capture_denied_one = ace_testkit::LogCapture::this_thread();
+    let denied_one = stack.disposition_post(&session, &confirm_one).await;
+    assert_eq!(denied_one.status(), StatusCode::FORBIDDEN);
+    let denied_one_queries = count_perm_queries(&capture_denied_one.text());
+
+    let confirm_five = prepare_confirm(&alerts[..5]).await;
+    let capture_denied_five = ace_testkit::LogCapture::this_thread();
+    let denied_five = stack.disposition_post(&session, &confirm_five).await;
+    assert_eq!(denied_five.status(), StatusCode::FORBIDDEN);
+    let denied_five_queries = count_perm_queries(&capture_denied_five.text());
+    assert_eq!(
+        denied_five_queries, denied_one_queries,
+        "denied bulk disposition must not scale permission lookups with alert count"
+    );
+
+    // Grant alert:write and compare 1-alert vs 5-alert confirmed batches.
+    grant_to(&stack, &alice, "alert", "write").await;
+
+    let confirm_one_ok = prepare_confirm(&alerts[5..6]).await;
+    let capture_ok_one = ace_testkit::LogCapture::this_thread();
+    let ok_one = stack.disposition_post(&session, &confirm_one_ok).await;
+    assert_eq!(ok_one.status(), StatusCode::OK);
+    let ok_one_queries = count_perm_queries(&capture_ok_one.text());
+
+    let confirm_five_ok = prepare_confirm(&alerts[..5]).await;
+    let capture_ok_five = ace_testkit::LogCapture::this_thread();
+    let ok_five = stack.disposition_post(&session, &confirm_five_ok).await;
+    assert_eq!(ok_five.status(), StatusCode::OK);
+    let ok_five_queries = count_perm_queries(&capture_ok_five.text());
+    assert_eq!(
+        ok_five_queries, ok_one_queries,
+        "authorized bulk disposition must not scale permission lookups with alert count"
+    );
+
+    // Revoke alert:write between requests: the next request fails and leaves alerts unchanged.
+    let Actor::User { id: alice_id, .. } = alice else {
+        panic!("expected user");
+    };
+    stack
+        .service
+        .grant(
+            &bootstrap(),
+            &Holder::User(alice_id),
+            &PermissionPattern::new("alert", "write").expect("pattern"),
+            Effect::Deny,
+        )
+        .await
+        .expect("denies");
+
+    let mut next_form = vec![
+        ("disposition", "IGNORE".to_owned()),
+        ("next", "/".to_owned()),
+    ];
+    next_form.extend(alerts[..2].iter().map(|id| ("alert", id.to_string())));
+    let review_after = stack.disposition_post(&session, &next_form).await;
+    assert_eq!(review_after.status(), StatusCode::OK);
+    let confirm_after = confirmation(&review_after.text().await.expect("review page"));
+    let audit_before = stack.audit_count().await;
+    let after_revoke = stack.disposition_post(&session, &confirm_after).await;
+    assert_eq!(after_revoke.status(), StatusCode::FORBIDDEN);
+    assert_eq!(stack.audit_count().await, audit_before);
+    for id in &alerts[..2] {
+        let disp: Option<String> =
+            sqlx::query_scalar("SELECT disposition FROM analysis.roots WHERE id = $1")
+                .bind(id)
+                .fetch_one(stack.test_db.db().pool())
+                .await
+                .expect("reads disposition");
+        assert_eq!(disp.as_deref(), Some("FALSE_POSITIVE"));
+    }
+}
