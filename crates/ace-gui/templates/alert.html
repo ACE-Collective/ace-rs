@@ -15,7 +15,8 @@
 <nav class="bench-evidence" aria-label="Evidence">
   <a href="#overview">Overview</a>
   <a href="{% if verdicts.is_some() %}#detections{% else %}#fired-title{% endif %}">Detections</a>
-  <a href="?tree=full#alert-tree">Observables</a>
+  {% if layout.console() %}<a href="#observable-type">Observables</a>
+  {% else %}<a href="?tree=full#alert-tree">Observables</a>{% endif %}
   <a href="#analysis">Analysis tree</a>
   {% if layout.workbench() %}<a href="#related">Related evidence</a>{% endif %}
   <a href="#source">Source details</a>
@@ -334,6 +335,7 @@
   {% if layout.triage() %}</div>{% endif %}
   <section class="overview" id="analysis">
     {% if layout.casefile() %}<h2>Analysis tree</h2>{% include "alert_work.html" %}
+    {% else if layout.console() %}<h2>Analysis tree</h2>
     {% else %}<h2>Analysis Overview</h2>{% endif %}
     {%- if let Some(form) = add_observable %}
     <details class="add-observable">
@@ -364,7 +366,19 @@
       </form>
     </details>
     {%- endif %}
+    {% if layout.console() %}
+    <div class="console-tree">
+      <section>
+        <label for="observable-type">Observables in this tree</label>
+        <select id="observable-type"></select>
+        <table id="observable-table">
+          <thead><tr><th>Type</th><th>Value</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
+    {% endif %}
     {% include "alert_tree.html" %}
+    {% if layout.console() %}</div>{% endif %}
     {%- if tree.prunable %}
     <form method="post" action="/preferences/alert-section" class="pin">
       <input type="hidden" name="section" value="{{ tree_section.id }}">

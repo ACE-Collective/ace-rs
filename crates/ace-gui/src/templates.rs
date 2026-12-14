@@ -164,8 +164,13 @@ impl Layout {
             .is_some_and(|renderer| renderer.id == crate::workspace::CASEFILE)
     }
 
+    pub fn console(&self) -> bool {
+        self.renderer
+            .is_some_and(|renderer| renderer.id == crate::workspace::CONSOLE)
+    }
+
     pub fn queue_navigation(&self) -> bool {
-        self.workbench() || self.triage() || self.casefile()
+        self.workbench() || self.triage() || self.casefile() || self.console()
     }
 
     pub fn pulse(&self) -> bool {
@@ -176,6 +181,10 @@ impl Layout {
     pub fn recognition(&self) -> bool {
         self.renderer
             .is_some_and(|renderer| renderer.id == crate::workspace::RECOGNITION)
+    }
+
+    pub fn console_script(&self) -> String {
+        crate::assets::CONSOLE_SCRIPT.url()
     }
 
     pub fn workbench_script(&self) -> String {

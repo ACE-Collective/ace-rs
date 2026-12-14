@@ -1,4 +1,5 @@
 mod casefile;
+mod console;
 mod contract;
 mod pulse;
 

@@ -23,8 +23,8 @@
 </details>
 {% endblock %}
 {% block bulk %}
-{% if layout.queue_navigation() %}
-<details class="bench-bulk"><summary>Actions on ticked alerts</summary>
+{% if layout.queue_navigation() && (!layout.console() || view.can_own) %}
+<details class="bench-bulk"><summary>Actions on ticked alerts{% if layout.console() %} · <output id="checked-count">0 checked</output>{% endif %}</summary>
   {{ super() }}
 </details>
 {% if layout.casefile() %}<div id="bulk-status" role="status"></div>{% endif %}
@@ -57,11 +57,13 @@
       <input type="hidden" name="next" value="{{ view.here }}">
       <input type="hidden" name="alert">
       <button type="submit" disabled hidden aria-hidden="true"></button>
+      {% if !layout.console() || view.can_own %}
       <textarea name="comment" rows="2" maxlength="16384" aria-label="Comment on this alert" placeholder="Comment on this alert"></textarea>
+      {% endif %}
       <fieldset disabled>
         <legend>Current alert</legend>
         <a id="investigate">{% if layout.triage() %}Open full analysis <kbd>Enter</kbd>{% else %}Investigate{% endif %}</a>
-        <button type="submit" formaction="/alerts/comment">Add comment</button>
+        {% if !layout.console() || view.can_own %}<button type="submit" formaction="/alerts/comment">Add comment</button>{% endif %}
         {% if view.can_own %}<button type="submit" formaction="/alerts/owner" name="owner" value="me">Take ownership</button>{% endif %}
         {% if !view.dispositions.is_empty() %}
         <span class="bench-review">
@@ -81,6 +83,6 @@
 </footer>
 {% endblock %}
 {% block rows %}
-{% if layout.casefile() %}{{ super() }}{% else %}{% include "workbench_list.html" %}{% endif %}
+{% if layout.console() %}{% include "console_list.html" %}{% else if layout.casefile() %}{{ super() }}{% else %}{% include "workbench_list.html" %}{% endif %}
 {% endblock %}
 {% block preview %}{% endblock %}

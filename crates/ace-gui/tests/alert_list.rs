@@ -238,7 +238,7 @@ fn the_list_view_draws_a_page_of_alerts() {
         script,
         &[
             // the boxes it reads are the rows' own, and the event is the one the page handles
-            r##"var BOXES = '#alert-list input[type="checkbox"][name="alert"]';"##,
+            r##"var BOXES = '#alert-list tr:not([hidden]) input[type="checkbox"][name="alert"]';"##,
             r#"document.getElementById("alert-page")"#,
             r#"new CustomEvent("ace-select", { detail: { on: on, off: off } })"#,
         ],

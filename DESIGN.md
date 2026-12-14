@@ -218,7 +218,7 @@ workspace's stylesheet. All workspaces share the navigation, actions and remaini
 Every page loads `static/base.css` for browser behavior such as theme selection, the skip
 link and menu positioning. It then loads one presentation. The renderer supplies it.
 Classic, shared pages and screens without a custom stylesheet use `static/ace.css`.
-Workbench, Triage, Casefile, Recognition and Pulse each include `trial.css` in their own hashed asset for the
+Workbench, Triage, Casefile, Console, Recognition and Pulse each include `trial.css` in their own hashed asset for the
 components they share. Keep presentation rules out of the base. Style refreshed rows,
 replacement previews and live results in the same document as their initial content.
 
@@ -244,11 +244,19 @@ rows in place and offers a link to reload the queue. A stream sends a link to th
 alert and closes. Both links load a full page in the stable layout. Layout access grants
 no permissions on alert data.
 
+Console groups only the current page by the hunt's stable `details.hunt_metadata.uuid`.
+Missing or malformed identifiers leave the alerts separate. Grouping never selects alerts.
+Click a title to preview it and press Enter to open its investigation in a tab. Use the
+type filter to narrow the observables beside the tree. Press Ctrl+K or Command+K outside
+a text field to search the page, switch tabs or review an action. Commands act on checked
+alerts first, otherwise on the current alert. Review the listed IDs before confirming.
+A queue refresh closes the command palette and leaves an open confirmation's IDs fixed.
+
 ##### Running a trial
 
 Run the [workspace checks](docs/workspace-checks.md) before offering a trial or expanding access.
 
-Classic is the default. Workbench, Triage, Casefile, Recognition and Pulse are opt-in trials. This example assumes
+Classic is the default. Workbench, Triage, Casefile, Console, Recognition and Pulse are opt-in trials. This example assumes
 an existing group named `Testers`. The defaults are `default: classic`, `enabled: [classic]`
 and an empty `trials` map. Classic stays stable even if omitted or given a different stage.
 

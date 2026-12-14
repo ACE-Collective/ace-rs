@@ -108,6 +108,7 @@ const WORKBENCH: Workspace = Workspace {
     investigation: Some(Investigation::CLASSIC),
 };
 
+pub(crate) const CONSOLE: &str = "console";
 pub(crate) const CASEFILE: &str = "casefile";
 pub(crate) const TRIAGE: &str = "triage";
 pub(crate) const RECOGNITION: &str = "recognition";
@@ -116,6 +117,22 @@ pub(crate) const RECOGNITION: &str = "recognition";
 pub const REGISTERED: &[Workspace] = &[
     WORKBENCH,
     crate::pulse::WORKSPACE,
+    Workspace {
+        id: CONSOLE,
+        name: "Console",
+        version: 1,
+        stylesheet: Some(&CONSOLE_STYLE),
+        queue: Some(Queue {
+            refresh: |fragment| {
+                ConsoleList {
+                    list: &fragment.list,
+                }
+                .render()
+            },
+            ..WORKBENCH.queue.unwrap()
+        }),
+        ..WORKBENCH
+    },
     Workspace {
         id: CASEFILE,
         name: "Casefile",
@@ -147,6 +164,18 @@ pub const REGISTERED: &[Workspace] = &[
         ..WORKBENCH
     },
 ];
+
+static CONSOLE_STYLE: LazyLock<Asset> = LazyLock::new(|| {
+    Asset::stylesheet(
+        "console",
+        concat!(
+            include_str!("../static/trial.css"),
+            include_str!("../static/workbench.css"),
+            include_str!("../static/console.css")
+        )
+        .as_bytes(),
+    )
+});
 
 static CASEFILE_STYLE: LazyLock<Asset> = LazyLock::new(|| {
     Asset::stylesheet(
@@ -203,6 +232,12 @@ struct Workbench<'a> {
 #[derive(Template)]
 #[template(path = "workbench_list.html")]
 struct WorkbenchList<'a> {
+    list: &'a crate::list::AlertList,
+}
+
+#[derive(Template)]
+#[template(path = "console_list.html")]
+struct ConsoleList<'a> {
     list: &'a crate::list::AlertList,
 }
 

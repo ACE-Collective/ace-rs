@@ -222,7 +222,7 @@
             pending = {id: target(), screen, transfer};
         } else if (transfer?.switchTo) {
             pending = {id: transfer.alert, screen: "queue", transfer};
-        } else if ((workspace === "triage" || workspace === "casefile") && inline && transfer?.screen === "investigation") {
+        } else if ((workspace === "triage" || workspace === "casefile" || workspace === "console") && inline && transfer?.screen === "investigation") {
             // Queue restores the cursor after this script runs. Wait for its evidence.
             returning = transfer;
         }
@@ -385,7 +385,7 @@
         if (!link || dialog?.contains(link) || link.target || link.hasAttribute("download") || link.hasAttribute("data-preview") ||
             link.origin !== location.origin || (link.pathname === location.pathname && link.search === location.search)) return;
         const id = investigation(link.pathname);
-        const queue = (workspace === "triage" || workspace === "casefile") && alert && review.current?.alert === alert &&
+        const queue = (workspace === "triage" || workspace === "casefile" || workspace === "console") && alert && review.current?.alert === alert &&
             link.matches("#bench-tabs > a") && link.pathname === "/";
         if (queue || (id && id === review.current?.alert && !form?.contains(link))) {
             navigation = {path: link.pathname};

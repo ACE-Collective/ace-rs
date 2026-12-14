@@ -103,6 +103,15 @@ pub(crate) static PULSE_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
     )
 });
 
+pub(crate) static CONSOLE_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
+    Asset::new(
+        "console",
+        "js",
+        include_bytes!("../static/console.js"),
+        "text/javascript; charset=utf-8",
+    )
+});
+
 pub(crate) static CASEFILE_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
     Asset::new(
         "casefile",
@@ -171,6 +180,7 @@ pub fn asset_named(name: &str) -> Option<&'static Asset> {
         &*PULSE_SCRIPT,
         &*WORKBENCH_SCRIPT,
         &*CASEFILE_SCRIPT,
+        &*CONSOLE_SCRIPT,
     ]
     .into_iter()
     .find(|asset| asset.name == name)
