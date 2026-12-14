@@ -15,7 +15,6 @@
 /* ---- 1. tokens ---- */
 
 :root {
-  color-scheme: light;
 
   /* colour roles, each as light-dark(light, dark) */
   --bg: light-dark(#ffffff, #12161b);
@@ -98,21 +97,8 @@
   --prose-width: 46rem;
 }
 
-[data-theme="light"] {
-  color-scheme: light;
-}
-
-[data-theme="dark"] {
-  color-scheme: dark;
-}
-
-[data-theme="system"] {
-  color-scheme: light dark;
-}
-
 /* ace3's "jd": high-contrast light. */
 [data-theme="jd"] {
-  color-scheme: light;
   --bg: #ffffff;
   --surface: #ffffff;
   --surface-raised: #f0f0f0;
@@ -144,7 +130,6 @@
 
 /* ace3's "halloween": pumpkin orange on midnight purple. */
 [data-theme="halloween"] {
-  color-scheme: dark;
   --bg: #1a1028;
   --surface: #241637;
   --surface-raised: #32204a;
@@ -163,14 +148,6 @@
 }
 
 /* ---- 2. base ---- */
-
-* {
-  box-sizing: border-box;
-}
-
-html {
-  font-size: 100%;
-}
 
 body {
   margin: 0;
@@ -270,21 +247,6 @@ ul.plain {
   padding: 0;
 }
 
-/* a link that takes a keyboard past the header */
-.skip {
-  position: absolute;
-  left: -200vw;
-  padding: var(--space-2) var(--space-3);
-  background: var(--accent);
-  color: var(--accent-text);
-}
-
-.skip:focus {
-  left: var(--space-2);
-  top: var(--space-2);
-  z-index: 20;
-}
-
 /* ---- 3. components ---- */
 
 /* the header and its navigation: the sections, then the guides and the viewer's own menu at the right */
@@ -344,10 +306,6 @@ ul.plain {
   font-weight: 650;
 }
 
-.user-menu {
-  position: relative;
-}
-
 .user-menu > summary {
   display: flex;
   align-items: center;
@@ -374,10 +332,6 @@ ul.plain {
 }
 
 .user-menu-items {
-  position: absolute;
-  right: 0;
-  top: calc(100% + var(--space-1));
-  z-index: 10;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -1614,45 +1568,6 @@ span.cached {
 .analysis-view .matches li {
   margin-bottom: var(--space-2);
   overflow-wrap: anywhere;
-}
-
-/* ace3's yara_analysis_v3_4.html: whitespace in a matched value drawn as an editor shows it, and the meta's
-   line numbers. */
-.yara-ws {
-  opacity: 0.5;
-}
-
-.yara-sp {
-  position: relative;
-  white-space: pre-wrap;
-}
-
-.yara-sp::after {
-  content: "\00b7";
-  position: absolute;
-  left: 0;
-  right: 0;
-  text-align: center;
-  opacity: 0.5;
-}
-
-.yara-hexdump mark {
-  padding: 0;
-}
-
-.yara-meta {
-  counter-reset: yara-meta-line;
-}
-
-.yara-meta-line::before {
-  counter-increment: yara-meta-line;
-  content: counter(yara-meta-line);
-  display: inline-block;
-  width: 2.5em;
-  margin-right: 1em;
-  text-align: right;
-  opacity: 0.5;
-  user-select: none;
 }
 
 .comment-page form {

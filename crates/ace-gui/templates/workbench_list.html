@@ -4,7 +4,7 @@
   <thead><tr>
     {% if list.rows[0].recognition.is_none() %}<th><input type="checkbox" id="tick-all" aria-label="Tick every alert on this page" data-ids="{{ list.ids }}"
                data-on:change="$_sel = el.checked ? JSON.parse(el.dataset.ids) : []"></th>{% endif %}
-    <th>Sort by
+    <th><span class="sort-label">Sort by</span>
       {% for header in list.headers %}
       {% if let Some(href) = header.href %}<a href="{{ href }}">{{ header.label }}{{ header.arrow }}</a>{% endif %}
       {% endfor %}
@@ -16,17 +16,23 @@
         data-views="{% if summary.matches %}matches {% endif %}{% if summary.change.is_some() %}changes {% endif %}{% if !summary.warnings.is_empty() %}warnings {% endif %}{% if summary.missing %}missing{% endif %}"{% endif %}>
       {% if row.recognition.is_none() %}<td>{% include "alert_tick.html" %}</td>{% endif %}
       <td>
+        <div class="row-meta">
+          {% if let Some(summary) = row.recognition %}{{ summary.rule }}{% endif %}
+          {% for cell in row.cells %}
+          {% if cell.id == "date" %}<time>{{ cell.text }}</time>
+          {% else if cell.id == "queue" || cell.id == "owner" %}<span>{{ cell.text }}</span>{% endif %}
+          {% endfor %}
+        </div>
         <a href="/alerts/{{ row.id }}" data-preview="{{ row.id }}" aria-controls="alert-preview">{{ row.title }}</a>
+        <div class="signals">
         {% if let Some(summary) = row.recognition %}
         <input type="hidden" name="alert" value="{{ row.id }}" data-title="{{ row.title }}" data-version="{{ row.decision_version }}">
-        <div>{{ summary.rule }}</div>
         {% for warning in summary.warnings %}<div class="activity-warning">{{ warning }}</div>{% endfor %}
-        {% if let Some(change) = summary.change %}<div><strong>{{ change }}</strong></div>{% endif %}
+        {% if let Some(change) = summary.change %}<div class="difference">{{ change }}</div>{% endif %}
         {% for count in summary.counts %}<div>{{ count }}</div>{% endfor %}
         {% endif %}
-        <div class="muted">
           {% for cell in row.cells %}
-          {% if cell.id != "description" && !cell.text.is_empty() %}
+          {% if (cell.id == "status" || cell.id == "disposition" || cell.id == "remediation") && !cell.text.is_empty() %}
           <span{% if let Some(badge) = cell.badge %} class="badge disposition-{{ badge }}"{% endif %}>{{ cell.text }}</span>
           {% endif %}
           {% endfor %}

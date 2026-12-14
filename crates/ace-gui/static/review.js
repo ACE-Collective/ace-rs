@@ -149,8 +149,10 @@
         if (batch && (batch.review_id !== review_id || batch.screen !== screen || batch.events.length >= 16)) flush();
         if (!batch) {
             batch = {version: 1, screen, alert, review_id, events: []};
-            // Older servers reject extra fields. Only Workbench changed its investigation renderer.
-            if (workspace === "workbench") batch.workspace_version = Number(document.body.dataset.workspaceVersion);
+            // Keep the original Classic payload for older servers.
+            if (workspace === "workbench" || workspace === "recognition") {
+                batch.workspace_version = Number(document.body.dataset.workspaceVersion);
+            }
             timer = setTimeout(flush, 100);
         }
         const history = kind === "exposure" && screen === "preview" && !dialog?.open &&

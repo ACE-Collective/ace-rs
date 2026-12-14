@@ -81,7 +81,7 @@ already open alert counts as `other_decision`. False positives follow the site's
 If access ends between review and confirmation, the GUI still submits the disposition
 and keeps its audit record. It logs the number of dropped measurements and leaves the
 decision out of the fallback workspace's counts. The same applies to confirmations from
-an older Workbench page after a version change.
+an older Workbench or Recognition page after a version change.
 
 A disposition records the number selected and whether the request included a nonblank comment.
 All targets of a bulk submission share a review ID. The server accepts an optional random
@@ -94,10 +94,10 @@ form even if another tab changed the saved default. Without JavaScript the decis
 `POST /workspace/metrics` accepts JSON from a signed-in browser under the same origin checks as
 the GUI's forms. Collection requires `alert:read`. When several workspaces are enabled, append the page's
 `?workspace=` ID. Classic omits `workspace_version` so older servers can still read its batches.
-Workbench adds `"workspace_version": 2` to the Classic example below. This identifies the
-page that drew the investigation. The protocol `version` stays at 1 for both workspaces.
-The server returns 400 if a Workbench batch omits its workspace version or a supplied
-version differs from the registered version.
+Workbench adds `"workspace_version": 3` to the Classic example below. Recognition adds
+`"workspace_version": 2`, including on its Classic investigation. The protocol `version`
+stays at 1. The server returns 400 for either trial if the page omits its version or
+sends a version that differs from the registry.
 
 The server validates the ID and resolves the renderer. A batch has
 one review and screen (`queue`, `preview` or `investigation`), and one alert UUID for lookup
@@ -208,7 +208,7 @@ Blocking storage can split one review across pages. No handoff adds anything to 
    To review the checked rows, open Actions on ticked alerts. Check the targets
    and comment before confirming. If the alert changes or leaves the queue, copy
    your draft and select a row to start a fresh review.
-4. In Workbench version 2, each alert has a tab. Open a result, then select
+4. In Workbench, each alert has a tab. Open a result, then select
    Queue to return to the filtered page and cursor. The browser tab keeps the
    URLs, alert IDs and scroll positions in session storage under your username.
    Switching tabs loads fresh evidence. Save edits before switching.

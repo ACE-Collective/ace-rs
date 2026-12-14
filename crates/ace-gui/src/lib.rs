@@ -9,8 +9,8 @@
 //! What's here:
 //! - `templates`: askama's templates, compiled into the binary and checked against their structs, so a
 //!   template that names a field its struct doesn't have fails the build. Every one escapes HTML.
-//! - `assets`: the stylesheet (`static/ace.css`: design tokens, then a small set of components every
-//!   page is drawn with, and nothing fetched from anywhere else), Datastar, and vis.js with the
+//! - `assets`: the shared browser rules (`static/base.css`), the renderer's stylesheet
+//!   (`static/ace.css` for Classic and shared pages), Datastar, and vis.js with the
 //!   graph's own script (5.13), the vendored files being Datastar and vis (`vendor/README.md`),
 //!   embedded in the binary and served under a hash of their bytes, cached for a year. Nothing is
 //!   read from disk while it runs, so nothing depends on where the checkout or the binary is

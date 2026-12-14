@@ -88,27 +88,32 @@
     let busy = false;
     let ready = false;
 
+    const categories = view?.querySelectorAll("button");
+    let category = "";
+
     function filterRows(pinned) {
         if (!view) return;
-        for (const tr of queue.querySelectorAll("[data-views]")) {
-            tr.hidden = tr !== pinned && !!view.value && !tr.dataset.views.split(" ").includes(view.value);
+        const rows = Array.from(queue.querySelectorAll("[data-views]"));
+        const matches = (tr, value) => !value || tr.dataset.views.split(" ").includes(value);
+        for (const tr of rows) tr.hidden = tr !== pinned && !matches(tr, category);
+        for (const button of categories) {
+            button.setAttribute("aria-pressed", String(button.value === category));
+            button.querySelector("b").textContent = rows.filter(tr => matches(tr, button.value)).length;
         }
-        document.getElementById("activity-count").textContent =
-            boxes().length + " shown on this page";
+        document.getElementById("activity-count").textContent = boxes().length + " shown on this page";
     }
-    let previousView = "";
-    view?.addEventListener("change", () => {
+
+    view?.addEventListener("click", event => {
+        const button = event.target.closest("button");
+        if (!button || button.value === category || busy) return;
         const selected = row(alert.value);
-        if (selected && (!view.value || selected.dataset.views.split(" ").includes(view.value))) {
-            previousView = view.value;
+        if (selected && (!button.value || selected.dataset.views.split(" ").includes(button.value))) {
+            category = button.value;
             filterRows();
             return;
         }
-        if (busy || (draft.value && !window.confirm("Discard the draft for " + alert.dataset.title + "?"))) {
-            view.value = previousView;
-            return;
-        }
-        previousView = view.value;
+        if (draft.value && !window.confirm("Discard the draft for " + alert.dataset.title + "?")) return;
+        category = button.value;
         link(alert.value)?.removeAttribute("aria-current");
         if (alert.value) preview.dispatchEvent(new CustomEvent("ace-preview", {detail: "close"}));
         delete preview.dataset.alert;

@@ -85,7 +85,7 @@ pub static CLASSIC: Workspace = Workspace {
 const WORKBENCH: Workspace = Workspace {
     id: "workbench",
     name: "Workbench",
-    version: 2,
+    version: 3,
     stylesheet: Some(&WORKBENCH_STYLE),
     queue: Some(Queue {
         selection: true,
@@ -116,7 +116,8 @@ pub const REGISTERED: &[Workspace] = &[
     Workspace {
         id: RECOGNITION,
         name: "Recognition",
-        version: 1,
+        version: 2,
+        stylesheet: Some(&RECOGNITION_STYLE),
         investigation: None,
         queue: Some(Queue {
             selection: false,
@@ -126,8 +127,27 @@ pub const REGISTERED: &[Workspace] = &[
     },
 ];
 
-static WORKBENCH_STYLE: LazyLock<Asset> =
-    LazyLock::new(|| Asset::stylesheet("workbench", include_bytes!("../static/workbench.css")));
+static WORKBENCH_STYLE: LazyLock<Asset> = LazyLock::new(|| {
+    Asset::stylesheet(
+        "workbench",
+        concat!(
+            include_str!("../static/trial.css"),
+            include_str!("../static/workbench.css")
+        )
+        .as_bytes(),
+    )
+});
+
+static RECOGNITION_STYLE: LazyLock<Asset> = LazyLock::new(|| {
+    Asset::stylesheet(
+        "recognition",
+        concat!(
+            include_str!("../static/trial.css"),
+            include_str!("../static/recognition.css")
+        )
+        .as_bytes(),
+    )
+});
 
 #[derive(Template)]
 #[template(path = "workbench.html")]
