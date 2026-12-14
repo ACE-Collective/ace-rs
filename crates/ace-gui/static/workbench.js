@@ -142,7 +142,7 @@
             filterRows();
             return;
         }
-        if (draft.value && !window.confirm("Discard the draft for " + alert.dataset.title + "?")) return;
+        if (draft?.value && !window.confirm("Discard the draft for " + alert.dataset.title + "?")) return;
         category = button.value;
         clearSelection();
         filterRows();
@@ -159,7 +159,7 @@
         }
         if (alert.value) preview.dispatchEvent(new Event("close"));
         alert.value = "";
-        draft.value = "";
+        if (draft) draft.value = "";
         cursor.hidden = true;
         warning.textContent = "";
         previewStatus.replaceChildren();
@@ -170,7 +170,7 @@
     function updateActions() {
         actions.disabled = !ready || stale || busy;
         if (bulkReview) bulkReview.disabled = busy;
-        draft.readOnly = busy;
+        if (draft) draft.readOnly = busy;
     }
 
     function placePreview(selected) {
@@ -189,14 +189,14 @@
 
     function select(box) {
         if (!box || busy || dialog?.open) return;
-        if (draft.value && box.value !== alert.value &&
+        if (draft?.value && box.value !== alert.value &&
             !window.confirm("Discard the draft for " + alert.dataset.title + "?")) return;
         if (expand) {
             link(alert.value)?.setAttribute("aria-expanded", "false");
             preview.closest("tr")?.remove();
         }
         link(alert.value)?.removeAttribute("aria-current");
-        if (box.value !== alert.value) draft.value = "";
+        if (draft && box.value !== alert.value) draft.value = "";
         filterRows();
         alert.value = box.value;
         alert.disabled = false;
@@ -449,7 +449,7 @@
             queueLink.setAttribute("aria-current", "page");
         } else {
             queueLink.href = address("/", saved.queue);
-            if (workspace === "workbench") open.set(current, {id: current, path: location.pathname});
+            if (workspace === "workbench" || workspace === "console") open.set(current, {id: current, path: location.pathname});
         }
         for (const [id, state] of open) {
             const tab = document.createElement("span");

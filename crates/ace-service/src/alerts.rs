@@ -853,6 +853,41 @@ pub struct ReviewAlert {
 }
 
 impl Service {
+    /// Stable hunt identifiers for one queue page. A missing or malformed identifier
+    /// leaves the alert on its own, even if its title matches another alert.
+    pub async fn alert_rules(
+        &self,
+        actor: &crate::Actor,
+        ids: &[Uuid],
+    ) -> Result<std::collections::HashMap<Uuid, String>, ServiceError> {
+        if ids.len() > MAX_ALERTS_PAGE as usize {
+            return Err(ServiceError::InvalidRequest(
+                "Too many alerts to group.".to_owned(),
+            ));
+        }
+        self.gate
+            .read(actor, "alert_rules", &ALERT_READ, &|tx| {
+                Box::pin(async move {
+                    sqlx::raw_sql(SET_LIST_TIMEOUT).execute(tx.conn()).await?;
+                    let rows = sqlx::query!(
+                        r#"SELECT id, origin #>> '{details,hunt_metadata,uuid}' AS "rule!"
+                           FROM analysis.roots
+                           WHERE id = ANY($1) AND alerted_at IS NOT NULL
+                             AND jsonb_typeof(origin #> '{details,hunt_metadata,uuid}') = 'string'
+                             AND octet_length(origin #>> '{details,hunt_metadata,uuid}') BETWEEN 1 AND 256"#,
+                        ids
+                    )
+                    .fetch_all(tx.conn())
+                    .await?;
+                    Ok(rows.into_iter()
+                        .filter(|row| !row.rule.trim().is_empty() && !row.rule.contains(char::is_control))
+                        .map(|row| (row.id, row.rule))
+                        .collect())
+                })
+            })
+            .await
+    }
+
     /// An event reader can see only alerts on that event. Other reviews need alert read access.
     pub async fn disposition_targets(
         &self,

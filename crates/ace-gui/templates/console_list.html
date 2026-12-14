@@ -1,0 +1,36 @@
+{% extends "alert_list.html" %}
+{% block table %}
+<p>Rules on this page · {{ list.rows.len() }} of {{ list.total }} alerts</p>
+<div id="group-notice" role="status"></div>
+<table class="console-list">
+  <thead><tr>
+    <th>Tick</th>
+    <th>Alert</th>
+    {% for header in list.headers %}{% if header.id != "description" %}
+    <th>{% if let Some(href) = header.href %}<a href="{{ href }}">{{ header.label }}{{ header.arrow }}</a>{% else %}{{ header.label }}{% endif %}</th>
+    {% endif %}{% endfor %}
+  </tr></thead>
+  {% for group in list.groups %}
+  <tbody>
+    {% if let Some(rule) = group.rule %}
+    <tr><th colspan="{{ list.headers.len() + 2 }}" scope="rowgroup">
+      <button type="button" data-rule="{{ rule }}" aria-expanded="true">{{ rule }} <small>{{ group.rows.len() }} on this page</small></button>
+    </th></tr>
+    {% endif %}
+    {% for index in group.rows %}
+    {% let row = list.rows[*index] %}
+    <tr id="alert-row-{{ row.id }}">
+      <td>{% include "alert_tick.html" %}</td>
+      <td>
+        <a href="/alerts/{{ row.id }}" data-preview="{{ row.id }}" aria-controls="alert-preview">{{ row.title }}</a>
+        {% for cell in row.cells %}{% for mark in cell.marks %}<span class="badge">{{ mark.text }}</span>{% endfor %}{% endfor %}
+      </td>
+      {% for cell in row.cells %}{% if cell.id != "description" %}
+      <td data-col-id="{{ cell.id }}">{% if let Some(badge) = cell.badge %}<span class="badge disposition-{{ badge }}">{{ cell.text }}</span>{% else %}{{ cell.text }}{% endif %}</td>
+      {% endif %}{% endfor %}
+    </tr>
+    {% endfor %}
+  </tbody>
+  {% endfor %}
+</table>
+{% endblock %}

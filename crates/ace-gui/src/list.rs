@@ -527,9 +527,41 @@ pub struct Row {
     pub cells: Vec<Cell>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RuleGroup {
+    pub rule: Option<String>,
+    pub rows: Vec<usize>,
+}
+
+impl AlertList {
+    async fn group_rules(&mut self, gui: &Gui, actor: &Actor) -> Result<(), ServiceError> {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<_> = self.rows.iter().map(|row| row.id).collect();
+        let mut rules = gui.service.alert_rules(actor, &ids).await?;
+        // Preserve the first occurrence of each rule and the sort within it.
+        // A missing ID gets a row of its own in its original position.
+        let mut positions = HashMap::new();
+        for (index, id) in ids.iter().enumerate() {
+            let rule = rules.remove(id);
+            let next = self.groups.len();
+            let position = rule
+                .as_ref()
+                .map_or(next, |id| *positions.entry(id.clone()).or_insert(next));
+            if position == next {
+                self.groups.push(RuleGroup { rule, rows: vec![] });
+            }
+            self.groups[position].rows.push(index);
+        }
+        Ok(())
+    }
+}
+
 /// The list's table and pager: what the page includes and what a refresh sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlertList {
+    pub(crate) groups: Vec<RuleGroup>,
     pub facets: Option<Vec<crate::casefile::Facet>>,
     pub headers: Vec<Header>,
     pub rows: Vec<Row>,
@@ -908,6 +940,7 @@ pub fn alert_list(
         .map(|alert| alert.id.to_string())
         .collect();
     AlertList {
+        groups: vec![],
         facets: None,
         headers,
         rows,
@@ -1511,6 +1544,14 @@ pub(crate) async fn page(
     if renderer.id == crate::pulse::WORKSPACE.id {
         crate::pulse::populate(&page, &mut view.list);
     }
+    if renderer.id == crate::workspace::CONSOLE {
+        if !view.can_own {
+            view.dispositions.clear();
+        }
+        if let Err(error) = view.list.group_rules(&gui, actor).await {
+            return Failure::from_service(error, &parts).into_response();
+        }
+    }
     if renderer.id == crate::workspace::CASEFILE {
         view.list.facets =
             Some(crate::casefile::facets(&gui.service, actor, &query, &page, tz).await);
@@ -1587,6 +1628,12 @@ pub(crate) async fn refresh(
     }
     if renderer.id == crate::pulse::WORKSPACE.id {
         crate::pulse::populate(&page, &mut list);
+    }
+    if renderer.id == crate::workspace::CONSOLE
+        && let Err(error) = list.group_rules(&gui, actor).await
+    {
+        tracing::error!(%actor, error = &error as &dyn std::error::Error, "could not refresh alert rules");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     if renderer.id == crate::workspace::CASEFILE {
         list.facets = Some(crate::casefile::facets(&gui.service, actor, &query, &page, tz).await);

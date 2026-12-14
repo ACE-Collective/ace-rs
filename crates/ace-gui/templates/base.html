@@ -19,6 +19,9 @@
 {%- if layout.queue_navigation() || layout.recognition() %}
 <script nonce="{{ layout.nonce }}" src="{{ layout.workbench_script() }}" defer></script>
 {%- endif %}
+{% if layout.console() %}
+<script nonce="{{ layout.nonce }}" src="{{ layout.console_script() }}" defer></script>
+{% endif %}
 </head>
 <body data-workspace="{{ layout.workspace.id }}" data-workspace-version="{{ layout.workspace.version }}"{% if let Some(renderer) = layout.renderer %} data-renderer="{{ renderer.id }}" data-version="{{ renderer.version }}"{% endif %}>
 <a class="skip" href="#content">Skip to the page</a>
@@ -64,7 +67,7 @@
   <nav class="menu account" aria-label="Account">
     {%- if layout.choices.len() > 1 %}
     <details class="user-menu" id="workspace-menu" hidden{% if layout.posted %} data-posted{% endif %}>
-      <summary>Workspace <strong>{{ layout.workspace.name }}</strong></summary>
+      <summary{% if layout.console() %} aria-label="Workspace Console"{% endif %}>{% if !layout.console() %}Workspace {% endif %}<strong>{{ layout.workspace.name }}</strong></summary>
       <div class="user-menu-items">
         <span class="muted">Switch in this tab</span>
         {%- for choice in layout.choices %}
@@ -79,7 +82,7 @@
       </div>
     </details>
     {%- endif %}
-    <a href="/help"{% if layout.section() == "help" %} aria-current="page"{% endif %}>Documentation</a>
+    <a href="/help"{% if layout.section() == "help" %} aria-current="page"{% endif %}>{% if layout.console() %}Docs{% else %}Documentation{% endif %}</a>
     {#- the viewer's own items, grouped under their name: a disclosure, so it needs no script -#}
     <details class="user-menu">
       <summary><span class="user" id="username">{{ username }}</span></summary>
@@ -113,7 +116,20 @@
 {%- endif %}
 </div>
 {%- if layout.queue_navigation() %}
+{% if layout.console() %}
+<div class="strip">
+<dialog id="commands" aria-label="Command palette">
+  <input type="search" role="combobox" aria-expanded="true" aria-controls="command-list"
+    autocomplete="off" autofocus id="command-search" aria-label="Search commands" placeholder="Search or run a command">
+  <div id="command-list" role="listbox" aria-label="Commands"></div>
+  <footer><kbd>↑</kbd> <kbd>↓</kbd> move <kbd>Enter</kbd> run <button id="close-commands" type="button"><kbd>Esc</kbd> Close</button></footer>
+</dialog>
+{% endif %}
 <nav id="bench-tabs" aria-label="Open investigations"><a href="/?workspace={{ layout.workspace.id }}">Queue</a></nav>
+{% if layout.console() %}
+<button id="show-commands" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k">Search or run a command <kbd>Ctrl K</kbd></button>
+</div>
+{% endif %}
 {%- endif %}
 {% block content %}{% endblock %}
 </main>

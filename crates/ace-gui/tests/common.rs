@@ -965,6 +965,7 @@ pub(crate) fn attribute(tag: &str, name: &str) -> Option<String> {
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&#39;", "'")
+            .replace("&#38;", "&")
             .replace("&amp;", "&"),
     )
 }

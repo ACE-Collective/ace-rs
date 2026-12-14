@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, origin #>> '{details,hunt_metadata,uuid}' AS \"rule!\"\n                           FROM analysis.roots\n                           WHERE id = ANY($1) AND alerted_at IS NOT NULL\n                             AND jsonb_typeof(origin #> '{details,hunt_metadata,uuid}') = 'string'\n                             AND octet_length(origin #>> '{details,hunt_metadata,uuid}') BETWEEN 1 AND 256",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "rule!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "5e4d1ea1970fb7d18f00bf8368b85c413ac3727367e5d81d78c761054209bfd7"
+}

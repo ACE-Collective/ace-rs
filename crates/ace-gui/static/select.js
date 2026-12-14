@@ -15,7 +15,7 @@
   if (!page) {
     return;
   }
-  var BOXES = '#alert-list input[type="checkbox"][name="alert"]';
+  var BOXES = '#alert-list tr:not([hidden]) input[type="checkbox"][name="alert"]';
   var anchor = null; // the id of the row last clicked or dragged to
   var drag = null; // { start, state, original, over, moved } while the button is down on a box
   var dragEnded = false;
