@@ -1544,20 +1544,22 @@ impl AlertPage {
         });
         let builtin = crate::icons::PivotIcons::builtin();
         let icons = options.icons.unwrap_or(&builtin);
-        let view = tree_view_drawn_with(
-            tree,
-            comments,
-            actions,
-            icons,
-            mode,
-            options.can_invalidate_cache,
-        );
+        let fragment = AlertTreeFragment {
+            tree: tree_view_drawn_with(
+                tree,
+                comments,
+                actions,
+                icons,
+                mode,
+                options.can_invalidate_cache,
+            ),
+        };
         // The live stream compares this hash to the tree its renderer sends.
         let renderer = layout
             .renderer
             .and_then(|entry| entry.investigation)
             .unwrap_or(Investigation::CLASSIC);
-        let (_, version) = AlertTreeFragment { tree: view.clone() }.versioned(renderer.tree)?;
+        let (_, version) = fragment.versioned(renderer.tree)?;
         let time =
             |time: chrono::DateTime<chrono::Utc>| time.format("%Y-%m-%d %H:%M:%S UTC").to_string();
         let disposition = summary
@@ -1719,7 +1721,7 @@ impl AlertPage {
             root_detections,
             modifier_rules,
             ignored_count,
-            tree: view,
+            tree: fragment.tree,
             version,
             owner: summary
                 .owner
