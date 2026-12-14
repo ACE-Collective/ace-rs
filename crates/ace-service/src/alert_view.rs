@@ -33,8 +33,8 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::alerts::{
-    Alert, AlertObservable, alert_in, observable_display_label, observable_display_value,
-    observables_in,
+    Alert, AlertObservable, ModuleResult, alert_in, links, observable_display_label,
+    observable_display_value, observables_in,
 };
 use crate::permission::ALERT_READ;
 use crate::{Service, ServiceError};
@@ -62,11 +62,26 @@ pub struct AlertBranch {
 }
 
 /// Link text for an addition. Opening the link loads its own analysis.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultAddition {
     pub id: i64,
     pub label: String,
     pub value: String,
     pub tags: Vec<String>,
+}
+
+/// One result of an alert with its alert title, observable display fields, and visible additions
+/// (`Service::alert_result`), loaded without the rest of the alert tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlertResult {
+    pub alert_id: Uuid,
+    pub alert_title: String,
+    pub observable_id: i64,
+    pub observable_label: String,
+    pub observable_value: String,
+    pub result: ModuleResult,
+    pub added: Vec<ResultAddition>,
+    pub more_added: bool,
 }
 
 async fn result_additions(
@@ -375,6 +390,92 @@ impl Service {
                         origin: serde_json::Value::Null,
                     };
                     Ok(AlertBranch { tree, added, more })
+                })
+            })
+            .await
+    }
+
+    /// One result of an alert with its alert title, observable display fields, and visible
+    /// additions, as one snapshot. It needs `alert:read` and returns `NotFound` when the root
+    /// isn't an alert or doesn't hold the result.
+    pub async fn alert_result(
+        &self,
+        actor: &crate::Actor,
+        id: Uuid,
+        result: i64,
+    ) -> Result<AlertResult, ServiceError> {
+        self.gate
+            .read(actor, "alert_result", &ALERT_READ, &|tx| {
+                Box::pin(async move {
+                    let row = sqlx::query!(
+                        r#"SELECT rt.description AS alert_title,
+                                  o.id AS observable_id,
+                                  o.type AS observable_type,
+                                  o.value AS observable_value,
+                                  o.display_type,
+                                  o.display_value,
+                                  CASE WHEN o.type = 'file' THEN
+                                    (SELECT path FROM analysis.files f
+                                     WHERE f.root_id = $1 AND f.observable_id = o.id
+                                     ORDER BY analyzed DESC, depth, path COLLATE "C" LIMIT 1)
+                                  END AS path,
+                                  r.id,
+                                  r.module,
+                                  r.analysis_type,
+                                  r.schema_version,
+                                  r.summary,
+                                  r.error,
+                                  r.tags,
+                                  r.details,
+                                  r.created_at,
+                                  r.cached_at,
+                                  r.pivot_links
+                           FROM analysis.results r
+                           JOIN analysis.observables o
+                             ON o.root_id = r.root_id AND o.id = r.observable_id
+                           JOIN analysis.roots rt
+                             ON rt.id = r.root_id
+                           WHERE r.root_id = $1 AND r.id = $2 AND rt.alerted_at IS NOT NULL"#,
+                        id,
+                        result,
+                    )
+                    .fetch_optional(tx.conn())
+                    .await?;
+                    let Some(row) = row else {
+                        return Err(ServiceError::NotFound(format!(
+                            "no result {result} in alert {id}"
+                        )));
+                    };
+                    let (added, more_added) = result_additions(tx, id, result).await?;
+                    Ok(AlertResult {
+                        alert_id: id,
+                        alert_title: row.alert_title,
+                        observable_id: row.observable_id,
+                        observable_label: observable_display_label(
+                            &row.observable_type,
+                            row.display_type.as_deref(),
+                        ),
+                        observable_value: observable_display_value(
+                            &row.observable_value,
+                            row.path.as_deref(),
+                            row.display_value.as_deref(),
+                        ),
+                        result: ModuleResult {
+                            id: row.id,
+                            module: row.module,
+                            analysis_type: row.analysis_type,
+                            schema_version: row.schema_version,
+                            summary: row.summary,
+                            error: row.error,
+                            tags: row.tags,
+                            details: row.details,
+                            created_at: row.created_at,
+                            cached_at: row.cached_at,
+                            pivot_links: links(row.pivot_links),
+                        },
+                        added,
+                        more_added,
+                    })
                 })
             })
             .await

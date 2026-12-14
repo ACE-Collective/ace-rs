@@ -2257,7 +2257,57 @@ pub struct ResultPage {
     pub inspector_tree: Option<TreeView>,
 }
 
+struct ResultHeader {
+    alert_id: Uuid,
+    alert_title: String,
+    observable_label: String,
+    observable_value: String,
+}
+
 impl ResultPage {
+    fn build(
+        layout: Layout,
+        inspector_tree: Option<TreeView>,
+        header: ResultHeader,
+        result: &ace_service::ModuleResult,
+        views: &Views,
+        added: Vec<AddedObservable>,
+        more_added: bool,
+    ) -> Self {
+        ResultPage {
+            inspector_tree,
+            layout,
+            alert_id: header.alert_id,
+            alert_title: header.alert_title,
+            observable_label: header.observable_label,
+            observable_value: header.observable_value,
+            title: result
+                .summary
+                .clone()
+                .unwrap_or_else(|| result.module.clone()),
+            module: result.module.clone(),
+            analysis_type: result.analysis_type.clone(),
+            schema_version: result.schema_version,
+            created_at: result
+                .created_at
+                .format("%Y-%m-%d %H:%M:%S UTC")
+                .to_string(),
+            tags: result.tags.clone(),
+            error: result.error.clone(),
+            cached: result.cached_at.map(when_cached),
+            invalidate_cache_href: None,
+            cache_notice: None,
+            view: views.draw(
+                &result.analysis_type,
+                result.schema_version,
+                &result.details,
+            ),
+            added,
+            more_added,
+            focused_observable: None,
+        }
+    }
+
     /// The page of the result with this id in a tree, drawn with `views`, or None when the tree has no
     /// such result.
     pub fn new(layout: Layout, tree: &AlertTree, id: i64, views: &Views) -> Option<Self> {
@@ -2288,38 +2338,50 @@ impl ResultPage {
             })
             .collect();
         let node = observable_node(observable, false, Vec::new());
-        Some(ResultPage {
-            inspector_tree: layout.triage().then(|| inspection_tree(tree, None)),
+        let inspector_tree = layout.triage().then(|| inspection_tree(tree, None));
+        Some(ResultPage::build(
             layout,
-            alert_id: tree.alert.summary.id,
-            alert_title: tree.alert.summary.title.clone(),
-            observable_label: node.label,
-            observable_value: node.value,
-            title: result
-                .summary
-                .clone()
-                .unwrap_or_else(|| result.module.clone()),
-            module: result.module.clone(),
-            analysis_type: result.analysis_type.clone(),
-            schema_version: result.schema_version,
-            created_at: result
-                .created_at
-                .format("%Y-%m-%d %H:%M:%S UTC")
-                .to_string(),
-            tags: result.tags.clone(),
-            error: result.error.clone(),
-            cached: result.cached_at.map(when_cached),
-            invalidate_cache_href: None,
-            cache_notice: None,
-            view: views.draw(
-                &result.analysis_type,
-                result.schema_version,
-                &result.details,
-            ),
+            inspector_tree,
+            ResultHeader {
+                alert_id: tree.alert.summary.id,
+                alert_title: tree.alert.summary.title.clone(),
+                observable_label: node.label,
+                observable_value: node.value,
+            },
+            result,
+            views,
             added,
-            more_added: false,
-            focused_observable: None,
-        })
+            false,
+        ))
+    }
+
+    /// The page of one result loaded without the alert's tree, drawn with `views`.
+    pub fn from_result(layout: Layout, found: &ace_service::AlertResult, views: &Views) -> Self {
+        let added = found
+            .added
+            .iter()
+            .map(|o| AddedObservable {
+                path: format!("/alerts/{}?tree=full", found.alert_id),
+                anchor: format!("o{}", o.id),
+                label: o.label.clone(),
+                value: o.value.clone(),
+                tags: o.tags.clone(),
+            })
+            .collect();
+        ResultPage::build(
+            layout,
+            None,
+            ResultHeader {
+                alert_id: found.alert_id,
+                alert_title: found.alert_title.clone(),
+                observable_label: found.observable_label.clone(),
+                observable_value: found.observable_value.clone(),
+            },
+            &found.result,
+            views,
+            added,
+            found.more_added,
+        )
     }
 
     /// Attaches the inline invalidation control when the result came from cache and the viewer
@@ -2404,8 +2466,8 @@ struct MissingResult {
     id: Uuid,
 }
 
-/// `GET /alerts/{id}/results/{result}`. It reads the alert's tree under `alert:read`, as the alert's page
-/// does, so a result is found only in an alert the viewer may read.
+/// `GET /alerts/{id}/results/{result}`. It reads under `alert:read`, scoped to the selected result
+/// when the workspace displays no tree, so a result is found only in an alert the viewer may read.
 pub(crate) async fn result_page(
     State(gui): State<Gui>,
     viewer: SignedIn,
@@ -2465,7 +2527,7 @@ pub(crate) async fn result_page(
                 page
             })
         }
-        None => {
+        None if layout.triage() => {
             let tree = match gui.service.alert_tree(&viewer.actor, id).await {
                 Ok(tree) => tree,
                 Err(ServiceError::NotFound(_)) if layout.queue_navigation() => {
@@ -2474,6 +2536,14 @@ pub(crate) async fn result_page(
                 Err(error) => return Failure::from_service(error, &parts).into_response(),
             };
             ResultPage::new(layout.clone(), &tree, result, &gui.views)
+        }
+        None => {
+            let found = match gui.service.alert_result(&viewer.actor, id, result).await {
+                Ok(found) => found,
+                Err(ServiceError::NotFound(_)) => return missing(layout),
+                Err(error) => return Failure::from_service(error, &parts).into_response(),
+            };
+            Some(ResultPage::from_result(layout.clone(), &found, &gui.views))
         }
     };
     let Some(mut page) = page else {

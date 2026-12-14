@@ -236,8 +236,8 @@ pub use alert_graph::{
     MAX_GRAPH_NODES, MAX_LABEL_CHARS, graph_of,
 };
 pub use alert_view::{
-    Addition, AlertBranch, AlertTree, AlertWatch, MAX_TREE_OBSERVABLES, RESULTS_CHANNEL,
-    ResultAddition,
+    Addition, AlertBranch, AlertResult, AlertTree, AlertWatch, MAX_TREE_OBSERVABLES,
+    RESULTS_CHANNEL, ResultAddition,
 };
 pub use alert_work::{AlertWork, MAX_SLOWEST, MAX_WORK_ROWS, ModuleTime, WorkTask};
 pub use alerts::{
