@@ -1,3 +1,5 @@
+mod contract;
+
 use ace_gui::list::AlertList;
 use ace_gui::workspace::{Investigation, Queue, Workspace, Workspaces};
 use std::sync::LazyLock;
@@ -902,7 +904,20 @@ async fn a_failed_workspace_read_warns_and_uses_the_configured_queue() {
     );
 }
 
-/// See workspace_browser.py for the pinned Chromium command.
+// The script checks the TestDb marker before opening the login page.
+// Each browser scenario is bounded by timeout, including its subprocesses.
+fn browser_check(
+    stack: &Stack,
+    script: &str,
+    args: &[&str],
+) -> tokio::task::JoinHandle<std::io::Result<std::process::ExitStatus>> {
+    let mut command = std::process::Command::new("timeout");
+    command
+        .args(["90", "python3", "-B", script, &stack.url, PASSWORD])
+        .args(args);
+    tokio::task::spawn_blocking(move || command.status())
+}
+
 #[tokio::test]
 #[ignore = "run by the workspace browser check with Chromium on the dev container's loopback"]
 async fn workspace_browser() {
@@ -973,21 +988,15 @@ async fn workspace_browser() {
     // Fail a real preference write for Compact only.
     sqlx::query("ALTER TABLE service.user_preferences ADD CHECK (key <> 'workspace' OR value->>'id' <> 'compact')")
         .execute(stack.test_db.db().pool()).await.expect("reject Compact");
-    let url = stack.url.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        std::process::Command::new("timeout")
-            .args([
-                "90",
-                "python3",
-                "tests/workspace_browser.py",
-                &url,
-                PASSWORD,
-                &event.to_string(),
-                &observable.to_string(),
-                &result.to_string(),
-            ])
-            .status()
-    })
+    let result = browser_check(
+        &stack,
+        "tests/workspace_browser.py",
+        &[
+            &event.to_string(),
+            &observable.to_string(),
+            &result.to_string(),
+        ],
+    )
     .await
     .expect("joins")
     .expect("runs Chromium check");
@@ -1747,7 +1756,6 @@ async fn inline_ownership_requires_an_existing_alert() {
     assert_eq!(stack.audit_count().await, before + 1);
 }
 
-/// Use the Chromium command in workspace_browser.py with the workbench_browser filter.
 #[tokio::test]
 #[ignore = "requires pinned Chromium on the dev container's loopback"]
 async fn workbench_browser() {
@@ -1814,21 +1822,7 @@ async fn workbench_browser() {
     .expect("shared domain with a failed lookup");
     let bob = user(&stack, "bob").await;
     take_alert(&stack, &bob, ids[3]).await;
-    let check = |phase: &'static str| {
-        let url = stack.url.clone();
-        tokio::task::spawn_blocking(move || {
-            std::process::Command::new("timeout")
-                .args([
-                    "90",
-                    "python3",
-                    "tests/workbench_browser.py",
-                    &url,
-                    PASSWORD,
-                    phase,
-                ])
-                .status()
-        })
-    };
+    let check = |phase: &str| browser_check(&stack, "tests/workbench_browser.py", &[phase]);
     let occupied = stack
         .open_stream(
             &format!("/alerts/{}/live", ids[0]),
@@ -1966,30 +1960,6 @@ async fn workbench_browser() {
     assert_eq!(
         saved,
         ("FALSE_POSITIVE".into(), vec!["Check first".into()], 1)
-    );
-
-    let first = list_alert(&stack, "Mail A", "2026-01-12T11:01:00Z", None).await;
-    let second = list_alert(&stack, "Mail B", "2026-01-12T11:00:00Z", None).await;
-    assert!(check("compare").await.unwrap().unwrap().success());
-    let targets: Vec<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT analysis.roots.id FROM analysis.roots JOIN analysis.alert_comments c ON c.root_id=analysis.roots.id
-         WHERE disposition='FALSE_POSITIVE' AND c.comment='Matched' ORDER BY alerted_at DESC"
-    ).fetch_all(db).await.unwrap();
-    assert_eq!(targets, [first, second]);
-    let reviews: Vec<(String, i64, String)> = sqlx::query_as(
-        "SELECT renderer, renderer_version, outcome FROM workspace_metrics.events
-         WHERE screen='investigation' AND kind='confirmation' AND bulk_count=1 AND has_comment
-         ORDER BY renderer",
-    )
-    .fetch_all(db)
-    .await
-    .unwrap();
-    assert_eq!(
-        reviews,
-        [
-            ("classic".into(), 1, "false_positive".into()),
-            ("workbench".into(), 2, "false_positive".into()),
-        ]
     );
 }
 
@@ -2549,7 +2519,6 @@ async fn recognition_rechecks_evidence_even_before_the_next_poll() {
     assert_no_decision(&stack, id).await;
 }
 
-/// Use the Chromium command in workspace_browser.py with port 9419 and filter recognition_browser.
 #[tokio::test]
 #[ignore = "requires pinned Chromium on the dev container's loopback"]
 async fn recognition_browser() {
@@ -2590,21 +2559,7 @@ async fn recognition_browser() {
                 SELECT $1,id,'lookup','lookup_analysis',1,'{}','Domain lookup failed' FROM o")
         .bind(outside).execute(db.pool()).await.unwrap();
     index_uploads(&stack).await;
-    let run = |phase: &'static str| {
-        let url = stack.url.clone();
-        tokio::task::spawn_blocking(move || {
-            std::process::Command::new("timeout")
-                .args([
-                    "90",
-                    "python3",
-                    "tests/recognition_browser.py",
-                    &url,
-                    PASSWORD,
-                    phase,
-                ])
-                .status()
-        })
-    };
+    let run = |phase: &str| browser_check(&stack, "tests/recognition_browser.py", &[phase]);
     let mut browser = run("review");
     // Only insert the contradictory result once the analyst opens the dialog.
     let pending = async {

@@ -235,6 +235,8 @@ no permissions on alert data.
 
 ##### Running a trial
 
+Run the [workspace checks](docs/workspace-checks.md) before offering a trial or expanding access.
+
 Classic is the default. Workbench and Recognition are opt-in trials. This example assumes
 an existing group named `Testers`. The defaults are `default: classic`, `enabled: [classic]`
 and an empty `trials` map. Classic stays stable even if omitted or given a different stage.

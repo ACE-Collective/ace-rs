@@ -1,11 +1,9 @@
 """Exercise Workbench through the pinned Chromium used by workspace_browser.py."""
-import json
-import runpy
 import sys
-from pathlib import Path
 
-shots = runpy.run_path(str(Path(__file__).resolve().parents[3] / "tools/help-screenshots/run"))
-page = shots["open_browser"](gui=sys.argv[1], port=9222, password=sys.argv[2])
+from browser_fixture import open_fixture
+
+page = open_fixture(9222)
 read, wait = page.evaluate, page.wait
 
 
@@ -20,29 +18,6 @@ def click(selector):
 
 page.open("/?f=description:Mail&sort=alert_date&dir=desc&workspace=classic")
 ids = read('[...document.querySelectorAll("[data-preview]")].map(a => a.dataset.preview)')
-if sys.argv[3] == "compare":
-    page.call("Network.enable", maxPostDataSize=8192)
-    for alert, workspace in zip(ids, ("classic", "workbench")):
-        page.open(f"/alerts/{alert}?workspace={workspace}")
-        endpoint = f"{page.gui}/workspace/metrics?workspace={workspace}"
-        wait("investigation measurements", f'performance.getEntriesByName("{endpoint}").length > 0')
-        requests = [e["params"]["request"] for e in page.events if e["method"] == "Network.requestWillBeSent"]
-        batch = next(json.loads(r["postData"]) for r in requests if r["url"] == endpoint)
-        assert batch["alert"] == alert and batch["screen"] == "investigation", batch
-        assert batch["version"] == 1 and batch["events"], batch
-        # Older servers reject any unknown field, even on a Classic-only deployment.
-        fields = {"version", "screen", "alert", "review_id", "events"}
-        if workspace == "workbench":
-            fields.add("workspace_version")
-            assert batch.get("workspace_version") == 2, batch
-        assert set(batch) == fields, batch
-        key("f")
-        assert read('document.querySelector("#disposition-review [name=alert]").value') == alert
-        read('document.querySelector("#review-comment").value = "Matched"')
-        click('#disposition-review button[name=confirm]')
-        wait("saved decision", f'document.querySelector(".bulk-result .done a")?.textContent === "{alert}"')
-    sys.exit()
-
 click('[data-switch="workbench"]')
 wait("switch", 'document.body?.dataset.renderer === "workbench" && document.readyState === "complete"')
 assert ids == read('[...document.querySelectorAll("[data-preview]")].map(a => a.dataset.preview)')

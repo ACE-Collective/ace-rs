@@ -1,7 +1,7 @@
 use crate::common::*;
 
 /// The page's rows' ids, in order.
-fn row_ids(page: &str) -> Vec<String> {
+pub(crate) fn row_ids(page: &str) -> Vec<String> {
     page.split("id=\"alert-row-")
         .skip(1)
         .filter_map(|rest| rest.split('"').next())

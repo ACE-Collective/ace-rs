@@ -1,24 +1,14 @@
-"""Exercise test-only renderers on the GUI's throwaway database. From the repository root run
-
-    image=$(docker compose --profile e2e config --images browser | grep '^chromedp/headless-shell:')
-    browser=$(docker run -d --rm --network "container:$(docker compose ps -q dev)" \
-        --entrypoint /headless-shell/headless-shell "$image" --no-sandbox \
-        --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222)
-    docker compose exec -T dev cargo test --locked -p ace-gui --test gui workspace_browser -- --ignored
-    docker stop "$browser"
-"""
+"""Exercise test-only renderers with the Chromium command in docs/workspace-checks.md."""
 
 import json
-import runpy
 import sys
-from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-shots = runpy.run_path(str(Path(__file__).resolve().parents[3] / "tools/help-screenshots/run"))
+from browser_fixture import open_fixture
 
 
 def tab():
-    return shots["open_browser"](gui=sys.argv[1], port=9222, password=sys.argv[2])
+    return open_fixture(9222)
 
 
 page = tab()

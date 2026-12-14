@@ -1,0 +1,54 @@
+# Before widening a workspace trial
+
+Run both checks on the build you plan to offer. Start in the repository root with
+`make up`. The tests create their own users, alerts and database. The browser scripts
+refuse to log in unless the server is on loopback and returns the GUI test router's
+`/__workspace_fixture` marker. Never point them at an analyst queue.
+
+## Check the server
+
+```sh
+docker compose exec -T dev cargo test --locked -p ace-gui --test gui workspaces::contract -- --nocapture
+```
+
+Read the output for Classic and every entry in `ace_gui::workspace::REGISTERED`.
+Check the queue, preview and investigation against the proposed design. A renderer
+is the code that draws one screen. An absent override uses Classic. For example,
+Recognition uses its own queue and preview and inherits Classic's investigation.
+A missing workspace, skipped screen or unexpected fallback blocks promotion.
+
+The fixture puts a blocked destination among scheduled uploads with the same title.
+The preview must show the detection. Only the approved repeat may gain the new
+decision and comment. A reader replaying the confirmation must get a refusal.
+A rejected comment must leave the draft available and the alert unchanged.
+The open investigation must show the new owner and stop after session expiry.
+
+## Check the browser
+
+Use a free debugging port on the dev container's loopback. The browser checks share
+one Chromium instance, so run them in sequence.
+
+```sh
+(
+    set -eu
+    image=$(docker compose --profile e2e config --images browser | grep '^chromedp/headless-shell:')
+    port=9422
+    browser=$(docker run -d --rm --network "container:$(docker compose ps -q dev)" \
+        --entrypoint /headless-shell/headless-shell "$image" --no-sandbox \
+        --remote-debugging-address=127.0.0.1 --remote-debugging-port="$port")
+    trap 'docker stop "$browser"' EXIT
+    docker compose exec -T -e ACE_RS_TEST_BROWSER_PORT="$port" dev \
+        cargo test --locked -p ace-gui --test gui browser -- --ignored --nocapture --test-threads=1
+)
+```
+
+| Test | What must pass |
+| --- | --- |
+| `contract_browser` | In every workspace the shortcut leaves a draft alone. Review, cancel and confirm the routine upload. With [measurements](workspace-metrics.md) on, the investigation and decision share a review and name the renderer. With them off, the same decision and comment persist without measurements. |
+| `workspace_browser` | Switch during review, decline and accept the warning, then return to Classic. Switching never confirms a decision. |
+| `workbench_browser` | Live changes preserve the draft, a stale decision cannot submit, and a partial bulk failure leaves only the unresolved selection. |
+| `recognition_browser` | Contradictory evidence blocks confirmation until the analyst reviews the change. |
+
+Record the commit, per-screen renderers, test results and any omissions with the
+trial decision. Add a browser check for any interaction the shared checks cannot
+exercise. Resolve failures before [expanding access](../DESIGN.md#running-a-trial).
