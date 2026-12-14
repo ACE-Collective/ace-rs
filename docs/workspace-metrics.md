@@ -196,12 +196,19 @@ Blocking storage can split one review across pages. No handoff adds anything to 
    ```
 
 3. Open a filtered queue and choose Workspace > Workbench. Select a title to
-   preview the alert or press `j` and `k` to move. Press `Enter` to investigate in
-   Classic. Press `f` to review a false positive for the previewed alert alone.
+   preview the alert or press `j` and `k` to move. Press `Enter` to open an
+   investigation. Press `f` to review a false positive for the previewed alert alone.
    To review the checked rows, open Actions on ticked alerts. Check the targets
    and comment before confirming. If the alert changes or leaves the queue, copy
    your draft and select a row to start a fresh review.
-4. Compare the same case mix and time window in Workspace Analytics. To end the
+4. In Workbench version 2, each alert has a tab. Open a result, then select
+   Queue to return to the filtered page and cursor. The browser tab keeps the
+   URLs, alert IDs and scroll positions in session storage under your username.
+   Switching tabs loads fresh evidence. Save edits before switching.
+5. Open Related evidence to compare the alert with the last queue page. A
+   shared value links to the other alert. It leaves the queue checkboxes and
+   analyst-created events alone. Only the active alert page receives live updates.
+6. Compare the same case mix and time window in Workspace Analytics. To end the
    trial, remove the Workbench entries from `enabled` and `trials`, then restart
    the web processes. A saved Workbench choice falls back to Classic.
 

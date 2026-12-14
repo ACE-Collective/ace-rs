@@ -1,6 +1,64 @@
 // A row can have keyboard focus or a tick without being the alert under review.
 (() => {
     const queue = document.getElementById("alert-page");
+    const saved = workbenchTabs(queue);
+    if (!queue) {
+        const related = document.getElementById("related");
+        let request;
+        related?.addEventListener("toggle", async () => {
+            request?.abort();
+            if (!related.open) return;
+            const panel = related.querySelector("[role=status]");
+            if (!saved.ids.length) {
+                panel.textContent = "Open a queue page first to compare its alerts.";
+                return;
+            }
+            const body = new URLSearchParams();
+            for (const id of saved.ids) body.append("alert", id);
+            const controller = request = new AbortController();
+            panel.textContent = "Comparing alerts…";
+            try {
+                const response = await fetch(location.pathname + "/related", {
+                    method: "POST", body, redirect: "error", headers: {"Datastar-Request": "true"},
+                    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+                });
+                if (response.status === 401) {
+                    panel.textContent = "Session expired. Reload to sign in.";
+                    return;
+                }
+                if (!response.ok) throw new Error("Comparison failed");
+                const html = await response.text();
+                if (controller.signal.aborted) return;
+                const fragment = new DOMParser().parseFromString(html, "text/html");
+                panel.replaceChildren(...fragment.body.childNodes);
+            } catch {
+                if (!controller.signal.aborted) panel.textContent = "Comparison unavailable. Reopen this panel to retry.";
+            }
+        });
+        const live = document.getElementById("bench-live");
+        document.addEventListener("datastar-fetch", event => {
+            const {el, type, argsRaw} = event.detail;
+            if (!live || !el.matches(".alert[data-init]")) return;
+            if (type === "error" && argsRaw.status === "401") {
+                live.textContent = "Session expired. Reload to sign in.";
+            } else if (type === "finished" && !live.textContent &&
+                !document.querySelector("#workspace-notice a")) {
+                live.textContent = "Live updates stopped. Reload to check access and reconnect.";
+            }
+            live.hidden = !live.textContent;
+        });
+        const reveal = () => {
+            const target = document.getElementById(location.hash.slice(1));
+            const panel = target?.closest("details.section");
+            if (panel && !panel.open) {
+                panel.open = true;
+                target.scrollIntoView();
+            }
+        };
+        window.addEventListener("hashchange", reveal);
+        reveal();
+        return;
+    }
     const preview = document.getElementById("alert-preview");
     const cursor = document.getElementById("cursor");
     const actions = cursor.querySelector("fieldset");
@@ -103,6 +161,11 @@
         updateActions();
         if (event.detail === "error") review?.dispatchEvent(new Event("ace-refresh"));
     });
+    if (saved.cursor) {
+        const box = row(saved.cursor)?.querySelector("input[name=alert]");
+        if (box) select(box);
+        else warning.textContent = "The alert you were reviewing left the queue.";
+    }
     queue.addEventListener("click", event => {
         const target = event.target.closest("[data-preview]");
         if (!target || event.defaultPrevented || event.button !== 0 ||
@@ -239,4 +302,103 @@
         }
         queue.dispatchEvent(new Event("ace-refresh"));
     });
+
+    // Each switch is a normal navigation. Only the document on screen has live
+    // evidence. Keep positions and IDs in this browser tab, never forms or HTML.
+    function workbenchTabs(queue) {
+        const tabs = document.getElementById("bench-tabs");
+        if (!tabs) return {};
+        const key = "ace-workbench:" + document.getElementById("username").textContent;
+        const alertPath = /^\/alerts\/([0-9a-f-]{36})(?:\/(?:observables|results)\/\d+)?$/;
+        const current = alertPath.exec(location.pathname)?.[1];
+        if (!queue && !current) return {};
+        let saved = {};
+        try {
+            saved = JSON.parse(sessionStorage.getItem(key)) || {};
+        } catch {
+            // Storage may be disabled. The queue and alert links still work.
+        }
+        const open = new Map();
+        for (const tab of Array.isArray(saved.open) ? saved.open : []) {
+            if (tab?.id && typeof tab.path === "string" && alertPath.exec(tab.path)?.[1] === tab.id) open.set(tab.id, tab);
+        }
+        function save() {
+            try {
+                sessionStorage.setItem(key, JSON.stringify({queue: saved.queue, open: [...open.values()]}));
+            } catch {
+                tabs.title = "This browser could not save the tabs.";
+            }
+        }
+
+        const queueLink = tabs.querySelector("a");
+        function address(path, state) {
+            // Rebuild from a checked path. A stored query can never supply a host.
+            const url = new URL(path, location.origin);
+            url.search = state?.search || "";
+            url.searchParams.set("workspace", "workbench");
+            url.hash = state?.hash || "";
+            return url;
+        }
+        const previous = queue ? saved.queue : open.get(current);
+        if (queue) queueLink.setAttribute("aria-current", "page");
+        else {
+            queueLink.href = address("/", saved.queue);
+            open.set(current, {id: current, path: location.pathname});
+        }
+        for (const [id, state] of open) {
+            const tab = document.createElement("span");
+            const link = document.createElement("a");
+            link.textContent = "Alert " + id.slice(0, 8);
+            link.title = id;
+            link.href = id === current ? location.href : address(state.path, state);
+            if (id === current) link.setAttribute("aria-current", "page");
+            const close = document.createElement("button");
+            close.type = "button";
+            close.textContent = "×";
+            close.setAttribute("aria-label", "Close " + link.textContent);
+            close.addEventListener("click", () => {
+                open.delete(id);
+                save();
+                tab.remove();
+                if (id === current) location.replace(queueLink.href);
+            });
+            tab.append(link, close);
+            tabs.append(tab);
+        }
+        tabs.querySelector("[aria-current]")?.scrollIntoView({block: "nearest", inline: "nearest"});
+
+        window.addEventListener("pagehide", () => {
+            const state = {path: location.pathname, search: location.search, hash: location.hash, y: scrollY};
+            if (queue) {
+                state.ids = Array.from(queue.querySelectorAll("[data-preview]"), a => a.dataset.preview);
+                state.cursor = queue.querySelector("[data-preview][aria-current]")?.dataset.preview;
+                state.top = queue.scrollTop;
+                saved.queue = state;
+            } else if (open.has(current)) {
+                state.id = current;
+                state.panels = Array.from(document.querySelectorAll("details.section[open][id]"), d => d.id);
+                open.set(current, state);
+            }
+            save();
+            // The browser can freeze an old document for Back. Tear down the
+            // Datastar request and fetch a fresh page before showing it again.
+            document.querySelector(".alert[data-init]")?.remove();
+        });
+        window.addEventListener("pageshow", event => {
+            if (event.persisted) location.reload();
+        });
+        const same = previous?.path === location.pathname &&
+            address(previous.path, previous).href === address(location.pathname, location).href;
+        if (same) {
+            for (const panel of document.querySelectorAll("details.section[id]")) {
+                if (previous.panels?.includes(panel.id)) panel.open = true;
+            }
+            window.addEventListener("load", () => requestAnimationFrame(() => {
+                if (queue) queue.scrollTop = previous.top;
+                window.scrollTo(0, previous.y);
+            }));
+        }
+        return {cursor: same ? previous.cursor : null, ids: saved.queue?.ids || []};
+    }
+
 })();

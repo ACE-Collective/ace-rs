@@ -1,0 +1,5 @@
+{% extends "base.html" %}
+{% block title %}Result unavailable · ACE{% endblock %}
+{% block content %}
+<p class="warning" role="alert">This result is no longer available. <a href="/alerts/{{ id }}">Reopen the alert</a> to see the current analysis.</p>
+{% endblock %}

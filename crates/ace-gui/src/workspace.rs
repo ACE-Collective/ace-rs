@@ -85,15 +85,13 @@ pub static CLASSIC: Workspace = Workspace {
 const WORKBENCH: Workspace = Workspace {
     id: "workbench",
     name: "Workbench",
-    version: 1,
+    version: 2,
     stylesheet: Some(&WORKBENCH_STYLE),
     queue: Some(Queue {
         selection: true,
         page: |page| {
-            let mut layout = page.layout.clone();
-            layout.scripts.push(crate::assets::WORKBENCH_SCRIPT.url());
             Workbench {
-                layout,
+                layout: &page.layout,
                 view: &page.view,
                 list: &page.list,
             }
@@ -107,7 +105,7 @@ const WORKBENCH: Workspace = Workspace {
         },
     }),
     preview: Some(CLASSIC_PREVIEW),
-    investigation: None,
+    investigation: Some(Investigation::CLASSIC),
 };
 
 pub(crate) const RECOGNITION: &str = "recognition";
@@ -118,6 +116,8 @@ pub const REGISTERED: &[Workspace] = &[
     Workspace {
         id: RECOGNITION,
         name: "Recognition",
+        version: 1,
+        investigation: None,
         queue: Some(Queue {
             selection: false,
             ..WORKBENCH.queue.unwrap()
@@ -132,7 +132,7 @@ static WORKBENCH_STYLE: LazyLock<Asset> =
 #[derive(Template)]
 #[template(path = "workbench.html")]
 struct Workbench<'a> {
-    layout: crate::templates::Layout,
+    layout: &'a crate::templates::Layout,
     view: &'a crate::list::ListView,
     list: &'a crate::list::AlertList,
 }

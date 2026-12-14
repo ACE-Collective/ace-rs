@@ -626,6 +626,11 @@ impl Gui {
             )
             .route("/alerts/{id}", get(alert::page))
             .route("/alerts/{id}/preview", get(alert::preview))
+            .route(
+                "/alerts/{id}/related",
+                post(commonalities::related)
+                    .layer(DefaultBodyLimit::max(list::MAX_BULK_FORM_BYTES)),
+            )
             .route("/alerts/{id}/live", get(alert::live))
             .route("/alerts/{id}/graph", get(alert::graph_page))
             .route("/alerts/{id}/observables/{observable}", get(alert::branch))

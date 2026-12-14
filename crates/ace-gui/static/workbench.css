@@ -204,3 +204,51 @@
   border-inline-start: 3px solid var(--border);
   white-space: pre-wrap;
 }
+
+#bench-tabs, #bench-tabs span, .bench-evidence {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+#bench-tabs {
+  overflow-x: auto;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: var(--space-3);
+}
+
+#bench-tabs a, .bench-evidence a {
+  display: block;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+}
+
+#bench-tabs [aria-current] {
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 0 -3px var(--accent);
+}
+
+#bench-tabs button {
+  padding: 0 var(--space-2);
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 1.25rem;
+}
+
+#bench-tabs button:hover, .bench-evidence a:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.bench-evidence {
+  flex-wrap: wrap;
+  margin-bottom: var(--space-2);
+}
+
+#related {
+  overflow-wrap: anywhere;
+}

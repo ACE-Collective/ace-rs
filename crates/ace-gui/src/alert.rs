@@ -2366,6 +2366,7 @@ pub(crate) async fn branch(
         }
     }
     let mut layout = viewer.layout;
+    layout.renderer = Some(layout.workspace.investigation().0);
     gui.measure_reviews(&mut layout);
     render(&BranchPage {
         layout,
@@ -2373,6 +2374,13 @@ pub(crate) async fn branch(
         title: branch.alert.summary.title,
         tree,
     })
+}
+
+#[derive(Template)]
+#[template(path = "missing_result.html")]
+struct MissingResult {
+    layout: Layout,
+    id: Uuid,
 }
 
 /// `GET /alerts/{id}/results/{result}`. It reads the alert's tree under `alert:read`, as the alert's page
@@ -2387,15 +2395,23 @@ pub(crate) async fn result_page(
         Ok(id) => id,
         Err(failure) => return failure.into_response(),
     };
-    let missing = || Failure::new(StatusCode::NOT_FOUND, "There's no such result.", &parts);
+    let mut layout = viewer.layout;
+    layout.renderer = Some(layout.workspace.investigation().0);
+    let missing = |layout: Layout| {
+        if layout.workbench() {
+            (StatusCode::NOT_FOUND, render(&MissingResult { layout, id })).into_response()
+        } else {
+            Failure::new(StatusCode::NOT_FOUND, "There's no such result.", &parts).into_response()
+        }
+    };
     let Ok(result) = result.parse::<i64>() else {
-        return missing().into_response();
+        return missing(layout);
     };
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
     let page = match one(&query, "observable") {
         Some(raw) => {
             let Ok(observable) = raw.parse() else {
-                return missing().into_response();
+                return missing(layout);
             };
             let branch = match gui
                 .service
@@ -2403,9 +2419,10 @@ pub(crate) async fn result_page(
                 .await
             {
                 Ok(branch) => branch,
+                Err(ServiceError::NotFound(_)) if layout.workbench() => return missing(layout),
                 Err(error) => return Failure::from_service(error, &parts).into_response(),
             };
-            ResultPage::new(viewer.layout, &branch.tree, result, &gui.views).map(|mut page| {
+            ResultPage::new(layout.clone(), &branch.tree, result, &gui.views).map(|mut page| {
                 page.added = branch
                     .added
                     .into_iter()
@@ -2425,13 +2442,14 @@ pub(crate) async fn result_page(
         None => {
             let tree = match gui.service.alert_tree(&viewer.actor, id).await {
                 Ok(tree) => tree,
+                Err(ServiceError::NotFound(_)) if layout.workbench() => return missing(layout),
                 Err(error) => return Failure::from_service(error, &parts).into_response(),
             };
-            ResultPage::new(viewer.layout, &tree, result, &gui.views)
+            ResultPage::new(layout.clone(), &tree, result, &gui.views)
         }
     };
     let Some(mut page) = page else {
-        return missing().into_response();
+        return missing(layout);
     };
     gui.measure_reviews(&mut page.layout);
     let can_invalidate_cache = crate::session::holds(&gui, &viewer.actor, &CACHE_WRITE).await;
@@ -2721,7 +2739,12 @@ impl Streaming {
                                 root = %self.watch.root(),
                                 "an alert stream's session ended",
                             );
-                            return None;
+                            self.withdrawn = true;
+                            let notice = patch_elements(
+                                r#"<div id="workspace-notice" role="alert"><p class="warning">Session expired. <a href="">Reload to sign in.</a></p></div>"#,
+                                None,
+                            );
+                            return Some((Ok(notice), self));
                         }
                         Err(error) => {
                             tracing::warn!(

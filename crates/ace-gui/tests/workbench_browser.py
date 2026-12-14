@@ -19,6 +19,16 @@ def click(selector):
 
 page.open("/?f=description:Mail&sort=alert_date&dir=desc&workspace=classic")
 ids = read('[...document.querySelectorAll("[data-preview]")].map(a => a.dataset.preview)')
+if sys.argv[3] == "compare":
+    for alert, workspace in zip(ids, ("classic", "workbench")):
+        page.open(f"/alerts/{alert}?workspace={workspace}")
+        key("f")
+        assert read('document.querySelector("#disposition-review [name=alert]").value') == alert
+        read('document.querySelector("#review-comment").value = "Matched"')
+        click('#disposition-review button[name=confirm]')
+        wait("saved decision", f'document.querySelector(".bulk-result .done a")?.textContent === "{alert}"')
+    sys.exit()
+
 click('[data-switch="workbench"]')
 wait("switch", 'document.body?.dataset.renderer === "workbench" && document.readyState === "complete"')
 assert ids == read('[...document.querySelectorAll("[data-preview]")].map(a => a.dataset.preview)')
@@ -235,8 +245,74 @@ ready(2)
 read("window.release()")
 wait("late response", "window.released")
 assert read('document.querySelector("#preview-content h2 a").pathname') == "/alerts/" + ids[2]
+
+def investigation(i):
+    wait(f"Workbench investigation {i}", f'''location.pathname === "/alerts/{ids[i]}" &&
+        document.body?.dataset.renderer === "workbench" && document.readyState === "complete" &&
+        document.querySelector("#bench-tabs [aria-current]")?.title === "{ids[i]}"''')
+
+
+def tab(i):
+    return f'#bench-tabs a[title="{ids[i]}"]'
+
+
+queue_scroll = read('document.querySelector("#alert-page").scrollTop = 80; document.querySelector("#alert-page").scrollTop')
+assert queue_scroll > 0
+queue_url = read("location.href")
 key("Enter")
-wait("Classic investigation", f'location.pathname === "/alerts/{ids[2]}" && document.body?.dataset.renderer === "classic"')
+investigation(2)
+click("#alert-tree .result a.summary")
+wait("failed result", 'document.querySelector(".failure-message")?.innerText.includes("Domain lookup failed")')
+result = read("location.href")
+assert "/results/" in result
+assert read('document.querySelectorAll("#bench-tabs button").length') == 1
+click("#bench-tabs > a")
+ready(2)
+assert read("location.href") == queue_url
+assert read('document.querySelector("#alert-page").scrollTop') == queue_scroll
+assert not read('document.querySelector("input[form=bulk]:checked")')
+click(f'[data-preview="{ids[1]}"]')
+ready(1)
+click("#investigate")
+investigation(1)
+assert read('document.querySelectorAll("#bench-tabs button").length') == 2
+click('.bench-evidence a[href="#related"]')
+wait("linked domain", 'document.querySelector("#related[open]")?.innerText.includes("billing.example.com")')
+assert ids[2] in read('document.querySelector("#related").innerText')
+assert not read('document.querySelector("#related input:checked")')
+click("#related a")
+investigation(2)
+# Only one stream fits. The second investigation has to release its stream
+# before this one can see a change made through a separate request.
+read(f'''fetch("/alerts/owner", {{method:"POST", body:new URLSearchParams({{
+        alert:"{ids[2]}", owner:"me"
+    }})}})''')
+wait("live ownership change", 'document.querySelector("#owner-notice")?.innerText.includes("alice")')
+read(f'''fetch("/alerts/owner", {{method:"POST", body:new URLSearchParams({{
+        alert:"{ids[2]}", owner:"assign"
+    }})}}).then(r => window.restored = r.ok)''')
+wait("released ownership", "window.restored")
+assert read('document.querySelectorAll("#bench-tabs button").length') == 2
+click("#alert-tree .result a.summary")
+wait("same result", f'location.href === "{result}" && document.readyState === "complete"')
+click(tab(1))
+investigation(1)
+wait("restored evidence", 'document.querySelector("#related[open]")?.innerText.includes("billing.example.com")')
+click(tab(2))
+wait("result tab", f'location.href === "{result}" && !!document.querySelector(".failure-message")')
+read("history.back()")
+investigation(1)
+read("window.preReload = true")
+page.call("Page.reload")
+wait("fresh page", "!window.preReload")
+investigation(1)
+wait("reloaded comparison", 'document.querySelector("#related[open]")?.innerText.includes("billing.example.com")')
+click(tab(2) + " + button")
+assert read('document.querySelectorAll("#bench-tabs button").length') == 1
+click("#bench-tabs button")
+ready(1)
+assert read('document.querySelectorAll("#bench-tabs button").length') == 0
+assert read("location.href") == queue_url
 
 # Save the view in Workbench, reopen it from the saved links, then exercise live changes
 # from another request. Changing ownership adds and removes real rows above the cursor.
@@ -288,3 +364,8 @@ tick(2)
 read('document.querySelector("input[form=bulk]:checked").focus()')
 key("f")
 assert not read('document.querySelector("#disposition-dialog").open')
+
+page.open("/alerts/" + ids[2] + "?workspace=workbench")
+investigation(2)
+read('fetch("/logout", {method:"POST"})')
+wait("session expiry", 'document.body.innerText.includes("Session expired")')

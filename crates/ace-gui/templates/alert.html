@@ -11,8 +11,19 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} · ACE{% endblock %}
 {% block content %}
-<section class="alert" data-init="@get('/alerts/{{ id }}/live?v={{ version }}&amp;w={{ work_version }}&amp;workspace={{ layout.workspace.id }}&amp;o={{ owner }}{{ self.stream_tree() }}')">
-  <header class="alert-header">
+{% if layout.workbench() %}
+<nav class="bench-evidence" aria-label="Evidence">
+  <a href="#overview">Overview</a>
+  <a href="{% if verdicts.is_some() %}#detections{% else %}#fired-title{% endif %}">Detections</a>
+  <a href="?tree=full#alert-tree">Observables</a>
+  <a href="#analysis">Analysis tree</a>
+  <a href="#related">Related evidence</a>
+  <a href="#source">Source details</a>
+</nav>
+<p id="bench-live" class="warning" role="alert" hidden></p>
+{% endif %}
+<section class="alert" data-init="@get('/alerts/{{ id }}/live?v={{ version }}&amp;w={{ work_version }}&amp;workspace={{ layout.workspace.id }}&amp;o={{ owner }}{{ self.stream_tree() }}'{% if layout.workbench() %}, {requestCancellation: 'cleanup'}{% endif %})">
+  <header class="alert-header"{% if layout.workbench() %} id="overview"{% endif %}>
   <h1>{{ title }}</h1>
   <p id="owner-notice" hidden></p>
   {%- if let Some(notice) = cache_notice %}
@@ -229,7 +240,14 @@
     </form>
   </details>
   {%- endif %}
-  <details class="section" data-section-id="{{ details_section.id }}"{% if details_section.open %} open{% endif %}>
+  {% if layout.workbench() %}
+  <details class="section" id="related">
+    <summary>Related evidence</summary>
+    <p>Shared values can suggest a connection. Only analysts group alerts into events. To act on several alerts, tick each one in the queue.</p>
+    <div role="status"></div>
+  </details>
+  {% endif %}
+  <details class="section"{% if layout.workbench() %} id="source"{% endif %} data-section-id="{{ details_section.id }}"{% if details_section.open %} open{% endif %}>
     <summary>{{ details_section.title }} <span class="hint">{{ self.details_hint() }}</span></summary>
     <table class="details">
       {%- for detail in details %}

@@ -32,6 +32,7 @@ def ready(i):
 
 
 page.open("/?workspace=recognition&sort=alert_date&dir=desc")
+assert not read('Object.keys(sessionStorage).some(key => key.startsWith("ace-workbench:"))')
 ids = view("")
 assert len(ids) == 4
 if sys.argv[3] == "visibility":
