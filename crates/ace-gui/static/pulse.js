@@ -20,6 +20,7 @@
     const at = row => Number(row.dataset.at);
     const iso = time => new Date(time).toISOString();
     const stamp = time => iso(time).slice(0, 19).replace("T", " ");
+    const dateInput = time => iso(time).slice(0,19).replace(/:00$/, "");
     const hour = 3600000;
     let hours = 0, range, start, end;
     const percent = time => 100 * (time - start) / (end - start) + "%";
@@ -59,6 +60,8 @@
         $(".chart").hidden = !page.length;
         $("#clear-range").hidden = !range;
         if (range) $("#clear-range").textContent = range.map(stamp).join(" – ") + " UTC ×";
+        // A newer event can move the preset past an explicit UTC selection.
+        if (page.length && hours && range && range[0] < at(page[0]) - hours * hour) hours = 0;
         for (const button of all("[data-hours]")) {
             button.setAttribute("aria-pressed", Number(button.dataset.hours) === hours);
         }
@@ -70,13 +73,13 @@
             const [lo, hi] = range ?? [start, end];
             const visible = page.filter(row => {
                 const time = at(row);
-                row.hidden = time < lo || time > hi || time < start;
+                row.hidden = time < lo || time > hi;
                 return !row.hidden;
             });
             $("#matches").textContent = count(visible.length);
             $("#interval").textContent = stamp(start) + " – " + stamp(end) + " UTC";
-            dates.elements.start.defaultValue = iso(lo).slice(0,19);
-            dates.elements.end.defaultValue = iso(hi).slice(0,19);
+            dates.elements.start.defaultValue = dateInput(lo);
+            dates.elements.end.defaultValue = dateInput(hi);
             if (!$("#dates").open) dates.reset();
             const events = page.filter(row => at(row) >= start);
             $("#scope").textContent = count(events.length) + (hours ? " in " + hours + " hours" : " on this page");
@@ -89,7 +92,8 @@
             band.hidden = !range;
             plot.replaceChildren(band);
             if (range) highlight(range);
-            const steps = plot.clientWidth < 540 ? 3 : 6;
+            const width = plot.clientWidth;
+            const steps = width < 540 ? 3 : 6;
             $(".ticks").replaceChildren();
             for (let i = 0; i <= steps; i++) {
                 const time = start + (end - start) * i / steps;
@@ -114,7 +118,7 @@
                 for (const row of group) {
                     row.dataset.lane = source(name);
                     const time = at(row);
-                    if (point && (last-time)*plot.clientWidth/(end-start) < 28 && row.hidden === point.disabled) {
+                    if (point && (last-time)*width/(end-start) < 28 && row.hidden === point.disabled) {
                         point.textContent = ++n;
                         point.setAttribute("aria-label", name + " · " + count(n) + " near " + stamp(last) + " UTC");
                         point.title = name + " · " + count(n) + " near " + stamp(last) + " UTC";
@@ -167,7 +171,9 @@
     let drag;
     function timeAt(event) {
         const bounds = plot.getBoundingClientRect();
-        return start + Math.max(0, Math.min(1, (event.clientX - bounds.left)/bounds.width)) * (end-start);
+        if (event.clientX <= bounds.left + 1) return start;
+        if (event.clientX >= bounds.right - 1) return end;
+        return start + (event.clientX - bounds.left) / bounds.width * (end-start);
     }
     plot.addEventListener("pointerdown", event => {
         if (event.button !== 0 || !event.isPrimary || event.target.closest("button")) return;
@@ -181,10 +187,11 @@
     plot.addEventListener("pointerup", event => {
         if (drag == null || !event.isPrimary) return;
         const step = end-start >= hour ? 60000 : 1000;
-        const times = [drag,timeAt(event)].sort((a,b) => a-b).map(time => Math.round(time/step)*step);
+        const [lo, hi] = [drag,timeAt(event)].sort((a,b) => a-b);
         drag = null;
-        times[1] += 999;
-        apply(times);
+        const snap = time => Math.round(time/step)*step;
+        apply([lo === start ? start : Math.min(end, snap(lo)),
+            hi === end ? end : Math.max(start, snap(hi) + 999)]);
     });
     plot.addEventListener("pointercancel", () => { drag = null; draw(); });
     addEventListener("resize", draw);
@@ -314,6 +321,17 @@
         item.append(time,title,button);
         return item;
     }
+    function checkTarget() {
+        if (!cursor || cursor.hidden) return;
+        const field = cursor.elements.alert;
+        const row = selected().find(row => box(row).value === field.value);
+        if (!row || box(row).dataset.version !== field.dataset.version) {
+            field.disabled = true;
+            cursor.querySelector("fieldset").disabled = true;
+            $("#disposition-review").dispatchEvent(new Event("ace-refresh"));
+            feedback("The selection changed. Return to Activity and check the sources again.");
+        }
+    }
     function target() {
         if (!cursor || cursor.hidden) return;
         if (cursor.elements.comment.value && cursor.elements.alert.value !== $("#target").value) {
@@ -323,18 +341,20 @@
             }
             cursor.elements.comment.value = "";
         }
-        const id = $("#target").value;
-        const row = selected().find(row => box(row).value === id);
+        const option = $("#target").selectedOptions[0];
         const field = cursor.elements.alert;
-        field.value = id;
+        field.value = option.value;
+        field.dataset.title = option.dataset.title;
+        field.dataset.version = option.dataset.version;
         field.disabled = false;
-        field.dataset.title = $("#target").selectedOptions[0]?.textContent ?? "";
-        field.dataset.version = row ? box(row).dataset.version : "";
-        cursor.querySelector("fieldset").disabled = !row;
+        cursor.querySelector("fieldset").disabled = false;
+        checkTarget();
     }
     $("#target")?.addEventListener("change", target);
     $("#combine").addEventListener("click", async () => {
-        const ids = selected().map(row => box(row).value);
+        // A poll can change even the first target while the sequence loads.
+        const versions = new Map(selected().map(row => [box(row).value, box(row).dataset.version]));
+        const ids = [...versions.keys()];
         show("sequence");
         const events = await load(ids);
         if (!events) return;
@@ -351,7 +371,12 @@
             link.href = "/alerts/" + id;
             link.append(node("small",id + " ↗"));
             $("#sources").append(link);
-            $("#target")?.append(new Option(text,id));
+            if (cursor) {
+                const option = new Option(id + " · " + text,id);
+                option.dataset.title = text;
+                option.dataset.version = versions.get(id);
+                $("#target").append(option);
+            }
         }
         if (cursor) {
             cursor.hidden = false;
@@ -411,16 +436,7 @@
         queueMicrotask(() => {
             if ($("#workspace-notice a")) return unavailable();
             draw();
-            if (cursor && !cursor.hidden) {
-                const id = cursor.elements.alert.value;
-                const row = selected().find(row => box(row).value === id);
-                if (!row || box(row).dataset.version !== cursor.elements.alert.dataset.version) {
-                    cursor.elements.alert.disabled = true;
-                    cursor.querySelector("fieldset").disabled = true;
-                    $("#disposition-review").dispatchEvent(new Event("ace-refresh"));
-                    feedback("The selection changed. Return to Activity and check the sources again.");
-                }
-            }
+            checkTarget();
         });
     }, true);
 })();

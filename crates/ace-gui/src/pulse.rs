@@ -150,7 +150,10 @@ pub(crate) async fn sequence(
         .service
         .alert_sequence(actor, &ids)
         .await
-        .map_err(|error| Failure::from_service(error, &parts).status())?;
+        .map_err(|error| {
+            let span = tracing::error_span!("pulse_sequence", %actor, alerts = ?ids);
+            span.in_scope(|| Failure::from_service(error, &parts).status())
+        })?;
     Ok(Json(
         events
             .into_iter()
