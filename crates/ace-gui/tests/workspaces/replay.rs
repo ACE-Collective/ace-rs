@@ -60,8 +60,7 @@ async fn review_cases(stack: &Stack, index: usize) -> (serde_json::Value, serde_
         let mut ids = vec![];
         let evidence: &[&str] = match case {
             "bulk/repeat" => &["repeat", "repeat"],
-            "bulk/threat" if index.is_multiple_of(2) => &["repeat", "threat"],
-            "bulk/threat" => &["threat", "repeat"],
+            "bulk/threat" => &["repeat", "threat"],
             _ => &[case],
         };
         for &kind in evidence {
@@ -87,7 +86,7 @@ async fn review_cases(stack: &Stack, index: usize) -> (serde_json::Value, serde_
             .execute(stack.test_db.db().pool())
             .await
             .unwrap();
-            ids.push((alert, kind));
+            ids.push(alert);
             day += 1;
         }
         cards.insert(card.clone(), json!(case));
@@ -146,7 +145,13 @@ async fn capture_review_packets() {
         let status = browser_check(
             &stack,
             "tests/capture_replay.py",
-            &[name, layout.queue().0.id, &directory, &targets.to_string()],
+            &[
+                name,
+                layout.queue().0.id,
+                &directory,
+                &cards.to_string(),
+                &targets.to_string(),
+            ],
         )
         .await
         .unwrap()

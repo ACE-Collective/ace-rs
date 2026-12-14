@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from browser_fixture import open_fixture
 
-layout, renderer, folder, targets = sys.argv[3:]
+layout, renderer, folder, cards, targets = sys.argv[3:]
 if not __debug__:
     raise SystemExit("Capture requires Python assertions")
 page = open_fixture(9222)
@@ -22,8 +22,11 @@ if page.wait("blocked cross-origin request", "window.violation") != ["connect-sr
 page.events.clear()
 page.call("Emulation.setDeviceMetricsOverride", width=1600, height=1440,
           deviceScaleFactor=1, mobile=False)
-for card, ids in json.loads(targets).items():
-    for index, (alert, case) in enumerate(ids, 1):
+targets = json.loads(targets)
+for card, case in json.loads(cards).items():
+    ids = targets[card]
+    assert len(ids) == (2 if case.startswith("bulk/") else 1), (card, case, ids)
+    for index, alert in enumerate(ids, 1):
         page.open(f"/?workspace={layout}")
         assert page.evaluate("document.body.dataset.workspace") == layout
         assert page.evaluate("document.body.dataset.renderer") == renderer
@@ -32,7 +35,9 @@ for card, ids in json.loads(targets).items():
         page.wait("selected alert", f'document.querySelector("#preview-content h2 a")?.pathname === "/alerts/{alert}"')
         page.wait("preview visible", 'document.querySelector("#preview-content")?.getBoundingClientRect().height > 0')
         text = page.evaluate('document.querySelector("#preview-content").innerText')
-        assert ("Destination on block list" in text) == case.endswith("threat"), text
+        threat = case == "threat" or (case == "bulk/threat" and index == 2)
+        assert ("Destination on block list" in text) == threat, (card, case, index, text)
+        assert ("Scheduled transfer" in text) != threat, text
         assert ("lookup incomplete" in text) == (case == "incomplete"), text
         assert ("other.example.org" if case == "changed" else "store.example.org") in text, text
         data = page.call("Page.captureScreenshot", format="png")["data"]

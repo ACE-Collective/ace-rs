@@ -87,7 +87,8 @@ python3 "$replay" score "$packet" "$slots" < "$packet/reviews.csv" > "$packet/re
 The report separates single and bulk reviews for each layout and version. A bulk
 decision counts once. An approved repeat calls for dismissal. A changed destination
 or incomplete lookup calls for investigation but does not establish a threat. The
-block list case is a confirmed threat. The mixed pair contains one such threat.
+block list case is a confirmed threat. Every mixed pair shows an approved transfer first
+and a block list hit second, so its position stays the same across layouts.
 Investigate every `MISSED THREAT` flag before considering any speed advantage.
 
 - `assigned` splits into `completed`, `skipped`, `unfinished`, `missing` rows and

@@ -1,5 +1,11 @@
 """Hand-scored synthetic reviews, including an unsafe speed improvement."""
+import csv
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from replay import report
 
@@ -13,6 +19,13 @@ def decision(card, choice, ms="1000", wait="0", comment="no", corrected="no", sl
     return [slot, card, choice, ms, wait, comment, corrected]
 
 
+def replay(action, key, slots, sheet=""):
+    with tempfile.TemporaryDirectory() as packet:
+        Path(packet, "key.json").write_text(json.dumps(key))
+        return subprocess.run([sys.executable, "replay.py", action, packet, str(slots)],
+                              input=sheet, text=True, capture_output=True, timeout=10)
+
+
 class Scoring(unittest.TestCase):
     def test_speed_cannot_hide_a_missed_threat(self):
         result = report(KEY, 1, [decision("a", "dismiss"), decision("b", "investigate"),
@@ -24,6 +37,12 @@ class Scoring(unittest.TestCase):
         self.assertEqual(fast["single/threat"]["missed_threats"], [1, 1])
         self.assertEqual(fast["flags"], ["MISSED THREAT"])
         self.assertEqual(slow["flags"], [])
+
+    def test_dismissing_a_mixed_pair_misses_one_threat(self):
+        key = {"trial": {"a": "bulk/threat"}}
+        result = report(key, 1, [decision("a", "dismiss")])["trial"]
+        self.assertEqual(result["bulk/threat"]["missed_threats"], [1, 1])
+        self.assertEqual(result["flags"], ["MISSED THREAT"])
 
     def test_only_one_complete_decision_per_assignment_counts(self):
         key = {"trial": {"a": "repeat", "b": "changed", "c": "incomplete", "d": "threat",
@@ -65,13 +84,37 @@ class Scoring(unittest.TestCase):
                 report(KEY, 1, [row])
 
     def test_sheet_rotates_layouts_and_hides_the_key(self):
-        from replay import assignments
+        key = {name: {f"{prefix}{i}": "repeat" for i in range(6)}
+               for prefix, name in zip("abc", ["classic", "workbench", "recognition"])}
+        sheet = replay("sheet", key, 3)
+        self.assertEqual(sheet.returncode, 0, sheet.stderr)
+        rows = csv.reader(sheet.stdout.splitlines())
+        self.assertEqual(next(rows), ["slot", "card", "decision", "active_ms", "wait_ms",
+                                      "comment", "corrected"])
+        orders = {layout: set() for layout in key}
+        for slot, layouts in enumerate([("classic", "workbench", "recognition"),
+                                        ("workbench", "recognition", "classic"),
+                                        ("recognition", "classic", "workbench")], 1):
+            for layout in layouts:
+                cards = []
+                for _ in key[layout]:
+                    participant, card, *answers = next(rows)
+                    self.assertEqual(participant, str(slot))
+                    self.assertEqual(answers, [""] * 5)
+                    cards.append(card)
+                self.assertCountEqual(cards, key[layout].keys())
+                orders[layout].add(tuple(cards))
+        self.assertIsNone(next(rows, None))
+        for layout, variants in orders.items():
+            self.assertGreater(len(variants), 1, layout)
 
-        key = {"classic": {"a": "repeat"}, "workbench": {"b": "repeat"}, "recognition": {"c": "repeat"}}
-        self.assertEqual(list(assignments(key, 3)), [
-            ("1", "a"), ("1", "b"), ("1", "c"),
-            ("2", "b"), ("2", "c"), ("2", "a"),
-            ("3", "c"), ("3", "a"), ("3", "b")])
+    def test_score_rejects_swapped_timing_columns_without_a_report(self):
+        sheet = ("slot,card,decision,wait_ms,active_ms,comment,corrected\n"
+                 "1,a,dismiss,100,500,no,no\n")
+        score = replay("score", KEY, 1, sheet)
+        self.assertNotEqual(score.returncode, 0)
+        self.assertIn("header", score.stderr)
+        self.assertEqual(score.stdout, "")
 
     def test_disagreement_and_unsafe_dismissals_stay_separate_from_confirmed_threats(self):
         result = report({"trial": {"a": "changed", "b": "incomplete"}}, 2, [
