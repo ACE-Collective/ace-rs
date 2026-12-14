@@ -2,6 +2,7 @@
 import json
 import sys
 
+import workspace_visual as visual
 from browser_fixture import open_fixture, shots
 
 page = open_fixture(9419)
@@ -18,8 +19,8 @@ def click(selector):
 
 
 def view(name):
-    read(f'''{{const view = document.querySelector("#activity-view");
-          view.value = "{name}"; view.dispatchEvent(new Event("change"));}}''')
+    click(f'#activity-view button[value="{name}"]')
+    assert read('document.querySelector("#activity-view [aria-pressed=true]").value') == name
     return read('[...document.querySelectorAll("[data-preview]")].filter(a => a.offsetHeight).map(a => a.dataset.preview)')
 
 
@@ -54,6 +55,10 @@ if sys.argv[3] == "visibility":
     assert not any(exposures()), exposures()
     read(heading + '.scrollIntoView()')
     shots["wait_for"]("visible comparison", lambda: "complete" in exposures(), within=10)
+    page.open(f"/alerts/{ids[0]}?workspace=recognition")
+    visual.classic(page)
+    page.open("/admin?workspace=recognition")
+    visual.classic(page)
     sys.exit()
 
 if sys.argv[3] == "unavailable":
@@ -65,15 +70,24 @@ if sys.argv[3] == "unavailable":
     ready(1)
     sys.exit()
 
+visual.viewport(page)
 assert view("changes") == ids[:2]
 assert read('document.querySelector("#activity-count").textContent') == "2 shown on this page"
 key("j")
 outside = ready(0)
+scores = read('''[...document.querySelectorAll("#preview-content .prior-score")].map(group =>
+    [group.querySelector("strong").innerText, group.querySelector("h4").innerText])''')
+assert ["2", "3 different · 1 FP · 1 TP · 1 open"] in scores, scores
 for text in ["Outside window", "In window", "Failed check", "Analysis incomplete", "Mixed prior decisions"]:
     assert text in outside, outside
 assert outside.index("Failed check") < outside.index("Recurring activity")
 key("j")
 changed = ready(1)
+assert read('document.querySelector(".activity tbody tr:first-child").classList.contains("activity-change")')
+assert read('getComputedStyle(document.querySelector(".activity-change")).color !== getComputedStyle(document.querySelector(".activity-warning")).color')
+assert read('document.querySelector("#activity-view button[value=changes] b").textContent') == "2"
+visual.capture(page, "change")
+visual.narrow(page, "recognition")
 assert "destination (changed)" in changed and "new.example.org" in changed
 key("k")
 ready(0)
@@ -87,6 +101,8 @@ assert "Approved daily backup" in ready(2)
 assert read('document.querySelector(".activity table a").pathname') == "/alerts/" + ids[3]
 assert read('document.querySelector("#investigate").pathname') == "/alerts/" + ids[2]
 assert view("") == ids
+visual.palette(page, "recognition")
+visual.capture(page, "match")
 position = 'document.querySelector("#cursor").getBoundingClientRect().top'
 top = read(position)
 key("f")
@@ -100,12 +116,24 @@ wait("late detection", '''(() => {
 assert read('document.querySelector("#disposition-review [name=confirm]").disabled')
 assert read("document.activeElement.id") == "review-comment"
 assert read(position) == top
+visual.capture(page, "stale")
 click("#disposition-review a")
 wait("saved draft", 'document.querySelector("#cursor textarea").value === "Checked the exception"')
 assert read('document.querySelector("[data-preview][aria-current]").dataset.preview') == ids[2]
 assert read('document.querySelector("#preview-content .activity-warning a").hash.startsWith("#d")')
 assert read('document.querySelector("#preview-content").innerText.indexOf("Destination on block list") < document.querySelector("#preview-content").innerText.indexOf("Approved daily backup")')
+assert read('document.querySelector("#activity-view button[value=warnings] b").textContent') == "2"
+assert read('getComputedStyle(document.querySelector("#preview-content .activity-warning"), "::before").content.includes("⚠")')
+read("window.confirm = message => { window.warning = message; return false; }")
+click("#activity-view button[value=missing]")
+assert read("window.warning")
+assert read('document.querySelector("#activity-view [aria-pressed=true]").value') == ""
+assert read('document.querySelector("[data-preview][aria-current]").dataset.preview') == ids[2]
+assert read('document.querySelector("#preview-content h2 a").pathname') == "/alerts/" + ids[2]
+assert read('document.querySelector("#cursor textarea").value') == "Checked the exception"
+visual.capture(page, "conflict")
 key("f")
+visual.capture(page, "confirm")
 assert read('document.querySelector("#review-comment").value') == "Checked the exception"
 click("#disposition-review button[name=confirm]")
 ready(3)

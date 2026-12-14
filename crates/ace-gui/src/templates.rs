@@ -138,6 +138,17 @@ impl Layout {
         }
     }
 
+    pub fn base_style(&self) -> String {
+        crate::assets::BASE_STYLE.url()
+    }
+
+    pub fn presentation(&self) -> std::borrow::Cow<'_, str> {
+        match self.renderer.and_then(|renderer| renderer.stylesheet) {
+            Some(style) => style.url().into(),
+            None => self.stylesheet.as_str().into(),
+        }
+    }
+
     pub fn workbench(&self) -> bool {
         self.renderer
             .is_some_and(|renderer| renderer.id == "workbench")

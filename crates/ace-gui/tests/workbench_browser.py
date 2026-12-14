@@ -1,6 +1,7 @@
 """Exercise Workbench through the pinned Chromium used by workspace_browser.py."""
 import sys
 
+import workspace_visual as visual
 from browser_fixture import open_fixture
 
 page = open_fixture(9222)
@@ -18,6 +19,10 @@ def click(selector):
 
 page.open("/?f=description:Mail&sort=alert_date&dir=desc&workspace=classic")
 ids = read('[...document.querySelectorAll("[data-preview]")].map(a => a.dataset.preview)')
+if sys.argv[3] == "allowed":
+    visual.viewport(page)
+    visual.classic(page)
+    visual.capture(page, "classic")
 click('[data-switch="workbench"]')
 wait("switch", 'document.body?.dataset.renderer === "workbench" && document.readyState === "complete"')
 assert ids == read('[...document.querySelectorAll("[data-preview]")].map(a => a.dataset.preview)')
@@ -37,6 +42,23 @@ def confirm():
 
 def tick(i):
     click(f'input[form=bulk][value="{ids[i]}"]')
+
+
+def has_edge(i):
+    # The checked cell can cover a shadow on its row. Compare the painted
+    # edge with the adjacent padding while the comment has focus.
+    x, y = read(f'''(() => {{
+        const cell = document.getElementById("alert-row-{ids[i]}").cells[0];
+        cell.scrollIntoView({{block:"center"}});
+        const box = cell.getBoundingClientRect();
+        return [Math.round(box.left + scrollX), Math.round(box.top + scrollY + box.height / 2)];
+    }})()''')
+
+    def pixel(offset):
+        clip = dict(x=x + offset, y=y, width=1, height=1, scale=1)
+        return page.call("Page.captureScreenshot", format="png", clip=clip)["data"]
+
+    return pixel(1) != pixel(6)
 
 
 def hold(path, name, *, drop=False):
@@ -118,8 +140,14 @@ if sys.argv[3] == "event":
     ready(6)
     assert read('document.querySelector("#bench-status .save-to-event [name=alert]")?.value') == ids[5]
     assert ids[5] in read('document.querySelector("#bench-status").innerText')
+    visual.viewport(page)
     tick(4)
     tick(6)
+    read('document.querySelector("#cursor textarea").focus()')
+    assert read('document.activeElement.name') == "comment"
+    assert read('document.querySelectorAll("#alert-list tr:has(:checked)").length') == 2
+    assert has_edge(6) and not has_edge(4)
+    visual.capture(page, "checked")
     click("#bulk button.primary")
     confirm()
     wait("completed preview", 'document.querySelector("#bench-warning").textContent.includes("changed")')
@@ -160,6 +188,11 @@ if sys.argv[3] == "event":
 
 key("j")
 ready(1)
+visual.palette(page, "workbench")
+tick(3)
+assert read('getComputedStyle(document.querySelector("tr:has(:checked)")).backgroundColor !== getComputedStyle(document.querySelector("tr:has([aria-current])")).backgroundColor')
+visual.capture(page, "queue")
+tick(3)
 read('document.documentElement.dataset.theme = "light"')
 light = read('getComputedStyle(document.querySelector("#alert-preview")).backgroundColor')
 read('document.documentElement.dataset.theme = "dark"')
@@ -167,7 +200,7 @@ assert read('getComputedStyle(document.querySelector("#alert-preview")).backgrou
 page.call("Emulation.setDeviceMetricsOverride", width=390, height=860, deviceScaleFactor=1, mobile=False)
 assert read("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
 read('document.querySelector(".bench").scrollIntoView()')
-page.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+visual.viewport(page)
 assert "First message" in read('document.querySelector("#preview-content").innerText')
 read('document.querySelector("#cursor textarea").focus(); document.querySelector("#cursor textarea").value = "Mine"')
 for name in ["f", "k", "j", "Enter"]:
@@ -259,8 +292,10 @@ ready(2)
 assert read('document.querySelector("#alert-page").scrollTop') == queue_scroll
 key("Enter")
 investigation(2)
-click("#alert-tree .result a.summary")
+visual.capture(page, "investigation")
+click("#alert-tree .result[data-module=lookup] a.summary")
 wait("failed result", 'document.querySelector(".failure-message")?.innerText.includes("Domain lookup failed")')
+visual.capture(page, "result")
 result = read("location.href")
 assert "/results/" in result
 assert read('document.querySelectorAll("#bench-tabs button").length') == 1
@@ -292,13 +327,15 @@ investigation(2)
 read(f'''fetch("/alerts/owner", {{method:"POST", body:new URLSearchParams({{
         alert:"{ids[2]}", owner:"me"
     }})}})''')
+wait("streamed result", 'document.querySelector("#alert-tree [data-module=dns] a")?.textContent.includes("New DNS result")')
+assert read('getComputedStyle(document.querySelector("#alert-tree [data-module=dns]")).backgroundColor') == read('getComputedStyle(document.querySelector("#alert-tree [data-module=lookup]")).backgroundColor') != "rgba(0, 0, 0, 0)"
 wait("live ownership change", 'document.querySelector("#owner-notice")?.innerText.includes("alice")')
 read(f'''fetch("/alerts/owner", {{method:"POST", body:new URLSearchParams({{
         alert:"{ids[2]}", owner:"assign"
     }})}}).then(r => window.restored = r.ok)''')
 wait("released ownership", "window.restored")
 assert read('document.querySelectorAll("#bench-tabs button").length') == 2
-click("#alert-tree .result a.summary")
+click("#alert-tree .result[data-module=lookup] a.summary")
 wait("same result", f'location.href === "{result}" && document.readyState === "complete"')
 click(".analysis-view details summary")
 raw = 'document.querySelector(".analysis-view details pre")'
@@ -329,9 +366,25 @@ assert read("location.href") == queue_url
 page.open("/?f=owner:None&workspace=workbench")
 read('document.querySelector(".save-filter input[name=name]").value = "Unowned"; document.querySelector(".save-filter").requestSubmit()')
 wait("saved filters", 'document.querySelector(".saved-filters li:last-child a")?.textContent === "Unowned"')
-read('window.wasHere = true; document.querySelector(".saved-filters li:last-child a").click()')
-wait("unowned queue", 'document.readyState === "complete" && !window.wasHere && document.body?.dataset.renderer === "workbench"')
-assert not read(f'document.getElementById("alert-row-{ids[1]}")')
+
+
+def open_view(name):
+    assert read(f'''(() => {{
+        const links = [...document.querySelectorAll('nav[aria-label="Saved views"] a')];
+        const link = links.find(a => a.textContent.trim() === "{name}");
+        if (!link?.offsetHeight) return false;
+        window.wasHere = true;
+        link.click();
+        return true;
+    }})()'''), name
+    wait(name, 'document.readyState === "complete" && !window.wasHere && document.body?.dataset.renderer === "workbench"')
+
+
+open_view("All alerts")
+assert read(f'document.getElementById("alert-row-{ids[1]}")?.offsetHeight')
+open_view("Unowned")
+assert read(f'document.getElementById("alert-row-{ids[1]}") === null')
+assert read(f'document.getElementById("alert-row-{ids[6]}")?.offsetHeight')
 
 
 def change_owner(i, take):
@@ -348,10 +401,15 @@ def change_owner(i, take):
 page.call("Emulation.setDeviceMetricsOverride", width=390, height=860, deviceScaleFactor=1, mobile=False)
 click(f'[data-preview="{ids[6]}"]')
 ready(6)
+visual.narrow(page, "workbench")
+visual.viewport(page, 390)
+# Center the row after zooming back out so there is room to remove a whole row above it.
+read('document.querySelector("[data-preview][aria-current]").scrollIntoView({block:"center"})')
 position = 'Math.round(document.querySelector("[data-preview][aria-current]").getBoundingClientRect().top)'
 read('document.querySelector("#cursor textarea").value = "Draft"; document.querySelector("#cursor textarea").focus()')
 before = read(position)
 change_owner(2, True)
+assert read('getComputedStyle(document.querySelector("tr:has([aria-current]) td:first-child")).boxShadow.includes("inset")')
 assert read(position) == before, (before, read(position))
 assert read('document.activeElement.name') == "comment"
 change_owner(2, False)

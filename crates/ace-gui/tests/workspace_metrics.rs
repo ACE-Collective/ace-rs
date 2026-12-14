@@ -1702,6 +1702,13 @@ async fn recognition_exposure_records_only_history_status() {
     let send = |payload: &serde_json::Value| {
         send_in(&stack, &session, payload, "?workspace=recognition").send()
     };
+    // The first Recognition trial sent no version.
+    assert_eq!(
+        send(&payload).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(event_count(&stack).await, 0);
+    payload["workspace_version"] = json!(2);
     assert_eq!(
         send(&payload).await.unwrap().status(),
         StatusCode::NO_CONTENT
@@ -1732,7 +1739,7 @@ async fn stale_workbench_pages_save_decisions_without_crediting_the_new_renderer
     })
     .await;
     let session = writer(&stack).await;
-    for version in [None, Some(1)] {
+    for version in [None, Some(1), Some(2)] {
         let id = list_alert(&stack, "Mail", "2026-01-12T10:35:00Z", None).await;
         let form = [
             ("alert", id.to_string()),

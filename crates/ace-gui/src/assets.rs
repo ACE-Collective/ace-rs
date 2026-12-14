@@ -130,7 +130,10 @@ pub(crate) static DISPOSITION_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
     )
 });
 
-/// The stylesheet, with ace3's five themes.
+pub(crate) static BASE_STYLE: LazyLock<Asset> =
+    LazyLock::new(|| Asset::stylesheet("base", include_bytes!("../static/base.css")));
+
+/// Classic and shared pages.
 pub(crate) static STYLESHEET: LazyLock<Asset> =
     LazyLock::new(|| Asset::stylesheet("ace", include_bytes!("../static/ace.css")));
 
@@ -138,6 +141,7 @@ pub(crate) static STYLESHEET: LazyLock<Asset> =
 pub fn asset_named(name: &str) -> Option<&'static Asset> {
     [
         &*DATASTAR,
+        &*BASE_STYLE,
         &*STYLESHEET,
         &*VIS,
         &*GRAPH_SCRIPT,

@@ -130,8 +130,9 @@ impl Gui {
         events: &[Event],
     ) -> StatusCode {
         let dropped = events.len();
-        // Before Workbench 2 the browser sent no version and Classic drew investigations.
-        if page_version.map_or(workspace.id == "workbench", |v| v != workspace.version) {
+        // The first Workbench and Recognition pages sent no version.
+        let versioned = matches!(workspace.id, "workbench" | crate::workspace::RECOGNITION);
+        if page_version.map_or(versioned, |v| v != workspace.version) {
             tracing::warn!(
                 dropped,
                 workspace = workspace.id,

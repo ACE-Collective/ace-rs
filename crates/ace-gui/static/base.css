@@ -1,0 +1,67 @@
+/* Browser behavior shared by every page. The renderer supplies its own colors. */
+* { box-sizing: border-box; }
+html { font-size: 100%; }
+[data-theme="light"], [data-theme="jd"] { color-scheme: light; }
+[data-theme="dark"], [data-theme="halloween"] { color-scheme: dark; }
+[data-theme="system"] { color-scheme: light dark; }
+
+.skip {
+  position: absolute;
+  left: -200vw;
+  padding: .5rem .75rem;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.skip:focus {
+  left: .5rem;
+  top: .5rem;
+  z-index: 20;
+}
+
+.user-menu { position: relative; }
+.user-menu-items {
+  position: absolute;
+  right: 0;
+  top: calc(100% + .25rem);
+  z-index: 10;
+}
+
+/* ace3's yara_analysis_v3_4.html: whitespace in a matched value drawn as an editor shows it, and the meta's
+   line numbers. */
+.yara-ws {
+  opacity: 0.5;
+}
+
+.yara-sp {
+  position: relative;
+  white-space: pre-wrap;
+}
+
+.yara-sp::after {
+  content: "\00b7";
+  position: absolute;
+  left: 0;
+  right: 0;
+  text-align: center;
+  opacity: 0.5;
+}
+
+.yara-hexdump mark {
+  padding: 0;
+}
+
+.yara-meta {
+  counter-reset: yara-meta-line;
+}
+
+.yara-meta-line::before {
+  counter-increment: yara-meta-line;
+  content: counter(yara-meta-line);
+  display: inline-block;
+  width: 2.5em;
+  margin-right: 1em;
+  text-align: right;
+  opacity: 0.5;
+  user-select: none;
+}

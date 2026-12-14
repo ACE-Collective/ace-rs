@@ -7,12 +7,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}ACE{% endblock %}</title>
-<link rel="stylesheet" href="{{ layout.stylesheet }}">
-{%- if let Some(renderer) = layout.renderer %}
-{%- if let Some(style) = renderer.stylesheet %}
-<link rel="stylesheet" href="{{ style.url() }}">
-{%- endif %}
-{%- endif %}
+<link rel="stylesheet" href="{{ layout.base_style() }}">
+<link rel="stylesheet" href="{{ layout.presentation() }}">
 {%- if layout.choices.len() > 1 %}
 <script nonce="{{ layout.nonce }}" src="{{ layout.workspace_script() }}" defer></script>
 {%- endif %}
@@ -27,7 +23,11 @@
 <body data-workspace="{{ layout.workspace.id }}" data-workspace-version="{{ layout.workspace.version }}"{% if let Some(renderer) = layout.renderer %} data-renderer="{{ renderer.id }}" data-version="{{ renderer.version }}"{% endif %}>
 <a class="skip" href="#content">Skip to the page</a>
 <header class="bar">
-  <a class="brand" href="/">ACE</a>
+  <a class="brand" href="/">
+    {%- if layout.workbench() || layout.recognition() %}
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 1 18 4V10Q18 16 10 19Q2 16 2 10V4Z"/></svg>
+    {%- endif -%}
+    ACE</a>
   {%- if let Some(username) = layout.username %}
   <nav class="menu sections" aria-label="Sections">
     <a href="/"{% if layout.section() == "alerts" %} aria-current="page"{% endif %}>Alerts</a>

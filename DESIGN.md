@@ -215,6 +215,17 @@ and pass the result to the chosen renderer. A screen and its Datastar updates us
 When an override is absent, the page records Classic as its renderer and omits the other
 workspace's stylesheet. All workspaces share the navigation, actions and remaining pages.
 
+Every page loads `static/base.css` for browser behavior such as theme selection, the skip
+link and menu positioning. It then loads one presentation. The renderer supplies it.
+Classic, shared pages and screens without a custom stylesheet use `static/ace.css`.
+Workbench and Recognition each include `trial.css` in their own hashed asset for the
+components they share. Keep presentation rules out of the base. Style refreshed rows,
+replacement previews and live results in the same document as their initial content.
+
+Before widening a trial, [compare its screens with the reference](docs/workspace-visuals.md)
+alongside the behavior checks. Change the registered presentation version when a design
+changes. Report that version with browser measurements.
+
 When more than one workspace is available, the header offers a switch for the current tab.
 The GUI checks the requested `?workspace=` ID, or the analyst's saved choice when the URL
 omits it. An unavailable choice opens the same page in the site's stable default, with a

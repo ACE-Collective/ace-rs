@@ -1,34 +1,55 @@
 {% extends "alerts.html" %}
+{% block tools %}
+<div class="bench-tools">{{ super() }}</div>
+{% endblock %}
 {% block heading %}
 <div class="bench-heading">
-  <h1>{% if layout.workspace.id == "recognition" %}Recognition{% else %}Alerts{% endif %}</h1>
-  <span><kbd>j</kbd> next &nbsp; <kbd>k</kbd> previous &nbsp; <kbd>Enter</kbd> investigate &nbsp; <kbd>f</kbd> review false positive</span>
+  <h1>Alerts</h1>
+  <a href="{{ view.manage }}">Manage saved views</a>
 </div>
 {% endblock %}
-{% block search %}
-<details class="bench-search"><summary>Search alerts</summary>{{ super() }}</details>
+{% block filters %}
+<details{% if view.error.is_some() || !view.warnings.is_empty() %} open{% endif %}>
+  <summary>Filters and columns{% if !view.chips.is_empty() %} · {{ view.chips.len() }} active{% endif %}</summary>
+  {{ super() }}
+</details>
 {% endblock %}
 {% block bulk %}
-{% if layout.workspace.id == "recognition" %}
-<label>Show on this page
-  <select id="activity-view">
-    <option value="">All alerts</option>
-    <option value="matches">Matches</option>
-    <option value="changes">Changes</option>
-    <option value="warnings">Warnings</option>
-    <option value="missing">Missing history</option>
-  </select>
-</label>
-<output id="activity-count" for="activity-view"></output>
-{% else %}
+{% if layout.workbench() %}
 <details class="bench-bulk"><summary>Actions on ticked alerts</summary>
   {{ super() }}
 </details>
 {% endif %}
 {% endblock %}
-{% block queue %}
+{% block layout %}
+{% if layout.recognition() %}
+<div id="activity-view" role="group" aria-label="Show on this page">
+  <button type="button" value="" aria-pressed="true">All alerts <b></b></button>
+  <button type="button" value="matches" aria-pressed="false">Matches <b></b></button>
+  <button type="button" value="changes" aria-pressed="false">Changes <b></b></button>
+  <button type="button" value="warnings" aria-pressed="false">Warnings <b></b></button>
+  <button type="button" value="missing" aria-pressed="false">Missing history <b></b></button>
+  <output id="activity-count"></output>
+  <span class="muted">Categories can overlap</span>
+</div>
+{% endif %}
 <div class="bench">
-  {{ super() }}
+  {% if layout.workbench() %}
+  <nav class="bench-views" aria-label="Saved views">
+    <h2>Views</h2>
+    <a href="{{ view.reset }}">Default filters</a>
+    <a href="{{ view.clear }}">All alerts</a>
+    {% for badge in view.badges %}
+    <a href="{{ badge.href }}"{% if badge.current %} aria-current="page"{% endif %}>{{ badge.label }}
+      {% if let Some(why) = badge.refused %}<span title="{{ why }}" aria-label="count unavailable">!</span>{% else if let Some(count) = badge.count %}<span>{{ count }}</span>{% endif %}
+    </a>
+    {% endfor %}
+    {% for saved in view.saved %}
+    {% if !saved.quick %}<a href="{{ saved.href }}">{{ saved.name }}</a>{% endif %}
+    {% endfor %}
+  </nav>
+  {% endif %}
+  <div class="bench-queue">{{ super() }}</div>
   <section id="alert-preview" aria-label="Alert preview">
     <div id="preview-content" aria-live="polite">Select an alert to preview it.</div>
     <button type="button" id="preview-retry" hidden>Retry</button>
@@ -57,6 +78,10 @@
     </form>
   </section>
 </div>
+<footer class="bench-keys">
+  <kbd>j</kbd> next &nbsp; <kbd>k</kbd> previous &nbsp; <kbd>Enter</kbd> investigate
+  {% if !view.dispositions.is_empty() %}&nbsp; <kbd>f</kbd> review false positive{% endif %}
+</footer>
 {% endblock %}
 {% block rows %}{% include "workbench_list.html" %}{% endblock %}
 {% block preview %}{% endblock %}

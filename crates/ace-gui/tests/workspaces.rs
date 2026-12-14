@@ -113,7 +113,7 @@ async fn get(stack: &Stack, session: &str, path: &str) -> String {
         assert_eq!(policy, ace_gui::content_security_policy(&nonce));
         contains_all(
             &html,
-            &[r#"src="/static/datastar-"#, r#"href="/static/ace."#],
+            &[r#"src="/static/datastar-"#, r#"href="/static/base."#],
         );
     }
     html
@@ -184,6 +184,7 @@ async fn a_queue_only_workspace_refreshes_its_own_list() {
     for path in ["/preferences", "/admin"] {
         let shared = get(&stack, &session, path).await;
         assert!(!shared.contains(&style));
+        assert!(shared.contains("/static/ace."));
         assert!(!shared.contains("Trial queue"));
     }
 }
@@ -1714,12 +1715,13 @@ async fn workbench_draws_the_filtered_queue_for_trial_members_only() {
         Some("workbench")
     );
     for screen in [&page, &investigation] {
+        assert!(!screen.contains("/static/ace."));
         contains_all(
             screen,
             &[
                 "id=\"bench-tabs\"",
                 "/static/workbench.",
-                "data-version=\"2\"",
+                "data-version=\"3\"",
             ],
         );
     }
@@ -1754,6 +1756,32 @@ async fn inline_ownership_requires_an_existing_alert() {
     assert_eq!(stack.audit_count().await, before);
     assert_eq!(take(id).await, StatusCode::NO_CONTENT);
     assert_eq!(stack.audit_count().await, before + 1);
+}
+
+#[tokio::test]
+#[ignore = "requires pinned Chromium on the dev container's loopback"]
+async fn commonalities_browser() {
+    let (stack, _, _) = signed_in(stable("classic", ace_gui::workspace::REGISTERED)).await;
+    let mut ids = Vec::new();
+    for title in ["Invoice", "Receipt", "Upload", "Download"] {
+        ids.push(list_alert(&stack, title, "2026-01-12T10:35:00Z", None).await);
+    }
+    // Two pairs share a single host between them. The first pair has enough
+    // shared hosts to fold into one column until the analyst expands it.
+    sqlx::query(
+        "INSERT INTO analysis.observables(root_id,type,value)
+         SELECT id,'hostname','mail-' || n FROM unnest($1::uuid[]) id, generate_series(1,11) n
+         UNION ALL SELECT id,'hostname','files-' || n FROM unnest($2::uuid[]) id, generate_series(1,2) n
+         UNION ALL SELECT id,'hostname','shared' FROM unnest($3::uuid[]) id",
+    )
+    .bind(&ids[..2])
+    .bind(&ids[2..])
+    .bind([ids[0], ids[2]])
+    .execute(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let result = browser_check(&stack, "tests/commonalities_browser.py", &[]);
+    assert!(result.await.unwrap().unwrap().success());
 }
 
 #[tokio::test]
@@ -1806,7 +1834,7 @@ async fn workbench_browser() {
     .execute(db)
     .await
     .expect("evidence");
-    sqlx::query(
+    let domain: i64 = sqlx::query_scalar(
         "WITH domain AS (
             INSERT INTO analysis.observables(root_id,type,value,created_at)
             SELECT id,'fqdn','billing.example.com',created_at FROM analysis.roots WHERE id=$1
@@ -1814,12 +1842,20 @@ async fn workbench_browser() {
          INSERT INTO analysis.results(root_id,observable_id,module,analysis_type,schema_version,details,error)
          SELECT $1,id,'lookup','rdap_analysis',1,
                 jsonb_build_object('rdap_raw_json', to_jsonb(ARRAY(SELECT generate_series(1,100)))::text),
-                'Domain lookup failed' FROM domain",
+                'Domain lookup failed' FROM domain RETURNING observable_id",
     )
     .bind(ids[2])
-    .execute(db)
+    .fetch_one(db)
     .await
     .expect("shared domain with a failed lookup");
+    sqlx::query(
+        "INSERT INTO analysis.observables(root_id,type,value,created_at)
+         SELECT id,'fqdn',repeat('longlabel.',14) || 'example.org',created_at FROM analysis.roots WHERE id=$1",
+    )
+    .bind(ids[6])
+    .execute(db)
+    .await
+    .unwrap();
     let bob = user(&stack, "bob").await;
     take_alert(&stack, &bob, ids[3]).await;
     let check = |phase: &str| browser_check(&stack, "tests/workbench_browser.py", &[phase]);
@@ -1850,7 +1886,28 @@ async fn workbench_browser() {
         0
     );
     grant_to(&stack, &alice, "alert", "write").await;
-    assert!(check("allowed").await.unwrap().unwrap().success());
+    // The browser takes this alert while its investigation is open. Deliver
+    // the next result through the live stream.
+    let mut updates = sqlx::postgres::PgListener::connect_with(db).await.unwrap();
+    updates.listen("ace_rs_results").await.unwrap();
+    let mut browser = check("allowed");
+    let taken = format!("{}/owner", ids[2]);
+    loop {
+        tokio::select! {
+            status = &mut browser => panic!("browser exited before ownership change: {status:?}"),
+            event = updates.recv() => if event.unwrap().payload() == taken { break; }
+        }
+    }
+    drop(updates);
+    land(
+        &stack,
+        ids[2],
+        ace_core::tree::ObservableId(domain),
+        "dns",
+        &stub_result("dns_analysis", "New DNS result"),
+    )
+    .await;
+    assert!(browser.await.unwrap().unwrap().success());
     stack.wait_until_closed().await;
     let comments: Vec<(uuid::Uuid, String)> =
         sqlx::query_as("SELECT root_id, comment FROM analysis.alert_comments ORDER BY id")
@@ -2301,7 +2358,9 @@ async fn recognition_rows_keep_matches_and_changes_separate_for_trial_members() 
         attribute(&page, "data-renderer").as_deref(),
         Some("recognition")
     );
-    assert_eq!(attribute(&page, "data-version").as_deref(), Some("1"));
+    assert_eq!(attribute(&page, "data-version").as_deref(), Some("2"));
+    assert!(!page.contains("/static/ace."));
+    assert!(page.contains("/static/recognition."));
     assert!(!page.contains("bench-tabs"));
     let investigation = get(
         &stack,
@@ -2314,6 +2373,8 @@ async fn recognition_rows_keep_matches_and_changes_separate_for_trial_members() 
         Some("classic")
     );
     assert!(!investigation.contains("bench-tabs"));
+    assert!(investigation.contains("/static/ace."));
+    assert!(!investigation.contains("/static/recognition."));
     let fragment = get(&stack, &session, "/alerts/list?workspace=recognition").await;
     assert!(page.contains(&fragment));
     let row = fragment
@@ -2610,9 +2671,10 @@ async fn recognition_browser() {
             INSERT INTO analysis.detections(root_id,observable_id,description)
             SELECT $1,id,repeat('Long warning ',24) FROM o")
             .bind(outside).execute(db.pool()).await.unwrap();
+    grant_to(&stack, &alice, "admin", "read").await;
     assert!(run("visibility").await.unwrap().unwrap().success());
     for status in ["history_complete", "history_unavailable"] {
-        let n:i64 = sqlx::query_scalar("SELECT count(*) FROM workspace_metrics.events WHERE workspace='recognition' AND screen='preview' AND kind='exposure' AND outcome=$1").bind(status).fetch_one(db.pool()).await.unwrap();
+        let n:i64 = sqlx::query_scalar("SELECT count(*) FROM workspace_metrics.events WHERE workspace='recognition' AND workspace_version=2 AND renderer='recognition' AND renderer_version=2 AND screen='preview' AND kind='exposure' AND outcome=$1").bind(status).fetch_one(db.pool()).await.unwrap();
         assert!(n > 0, "no preview exposure for {status}");
     }
 }
@@ -2655,6 +2717,7 @@ async fn recognition_reads_current_detections_with_the_whole_page() {
 fn recognition_confirmation(id: uuid::Uuid, evidence: String) -> Vec<(&'static str, String)> {
     vec![
         ("workspace", "recognition".to_owned()),
+        ("workspace_version", "2".to_owned()),
         ("alert", id.to_string()),
         ("review", format!("{id}::")),
         ("disposition", "FALSE_POSITIVE".to_owned()),

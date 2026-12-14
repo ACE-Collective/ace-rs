@@ -7,6 +7,8 @@
 {% block title %}Alerts · ACE{% endblock %}
 {% block content %}
 <section class="manage">
+  {% block layout %}
+  {% block tools %}
   {% block heading %}<h1>Alerts</h1>{% endblock %}
   {% block search %}
   {#- ace3's search box (PLAN.md 7.11, src/search.rs): a search within this list's filters -#}
@@ -15,12 +17,13 @@
     <input type="hidden" name="f" value="{{ f }}">
     {%- endfor %}
     <label for="search-query">Search</label>
-    <input type="search" id="search-query" name="q" maxlength="2000" placeholder="docusign invoice, ipv4:10.20.30.40, tag:phish">
+    <input type="search" id="search-query" name="q" maxlength="2000" placeholder="{% if layout.workbench() || layout.recognition() %}Search alerts{% else %}docusign invoice, ipv4:10.20.30.40, tag:phish{% endif %}">
     <button type="submit">Search</button>
     <a href="/help/search/query-language">How to search</a>
   </form>
 
   {% endblock %}
+  {% block filters %}
   <div id="alert-filter-bar" class="filter-bar">
     {%- if let Some(error) = view.error %}
     <p class="error">That filter couldn't be used: {{ error }}</p>
@@ -136,6 +139,7 @@
   <span class="exports">Export: <a href="{{ view.export_csv }}">CSV</a> <a href="{{ view.export_ndjson }}">NDJSON</a></span>
   </div>
 
+  {% endblock %}
   {% block bulk %}
   <div class="actions-bar">
     <form id="bulk" method="post" action="/alerts/disposition/review" class="bulk-form">
@@ -209,6 +213,7 @@
   </div>
 
   {% endblock %}
+  {% endblock %}
   {% block queue %}
   {#- $_sel is the ticked rows' ids. ace-select is static/select.js's event, a range of rows to tick
       (detail.on) and to untick (detail.off), each an id read off a row's box -#}
@@ -218,6 +223,7 @@
        data-on-interval__duration.{{ view.refresh_seconds }}s="!document.hidden && @get(el.dataset.refresh)">
     {% block rows %}{% include "alert_list.html" %}{% endblock %}
   </div>
+  {% endblock %}
   {% endblock %}
 </section>
 {% block preview %}
