@@ -267,60 +267,67 @@ class UseSiteDrainTests(unittest.TestCase):
         self.assertEqual(restarted_at_poll, [6])
 
     def test_visible_in_flight_and_delayed_counts_each_delay_restart(self) -> None:
-        """Visible, in-flight and delayed counts all prevent restarting the core until drained."""
-        env = FakeSqsEnvironment(["ace-rs-parsers"])
-        clock = FakeClock()
-        sequence = [
-            {"visible": 1, "in_flight": 0, "delayed": 0},
-            {"visible": 0, "in_flight": 1, "delayed": 0},
-            {"visible": 0, "in_flight": 0, "delayed": 1},
-            {"visible": 0, "in_flight": 0, "delayed": 0},
-            {"visible": 0, "in_flight": 0, "delayed": 0},
-            {"visible": 0, "in_flight": 0, "delayed": 0},
-        ]
-        polls = 0
-        requested_attrs: list[list[str]] = []
+        """Visible, in-flight and delayed counts each independently prevent restarting the core
+        until drained."""
+        for count_kind in ("visible", "in_flight", "delayed"):
+            with self.subTest(count=count_kind):
+                env = FakeSqsEnvironment(["ace-rs-parsers"])
+                clock = FakeClock()
+                first_poll = {"visible": 0, "in_flight": 0, "delayed": 0}
+                first_poll[count_kind] = 1
+                sequence = [
+                    first_poll,
+                    {"visible": 0, "in_flight": 0, "delayed": 0},
+                    {"visible": 0, "in_flight": 0, "delayed": 0},
+                    {"visible": 0, "in_flight": 0, "delayed": 0},
+                ]
+                polls = 0
+                requested_attrs: list[list[str]] = []
 
-        def sqs_request(action: str, payload: dict) -> dict:
-            nonlocal polls
-            if action == "ListQueues":
-                return {"QueueUrls": [env.url("ace-rs-parsers")]}
-            if action == "GetQueueAttributes":
-                requested_attrs.append(list(payload["AttributeNames"]))
-                counts = sequence[min(polls, len(sequence) - 1)]
-                polls += 1
-                return {
-                    "Attributes": {
-                        "ApproximateNumberOfMessages": str(counts["visible"]),
-                        "ApproximateNumberOfMessagesNotVisible": str(counts["in_flight"]),
-                        "ApproximateNumberOfMessagesDelayed": str(counts["delayed"]),
-                    }
-                }
-            raise AssertionError(f"unexpected SQS action {action}")
+                def sqs_request(action: str, payload: dict) -> dict:
+                    nonlocal polls
+                    if action == "ListQueues":
+                        return {"QueueUrls": [env.url("ace-rs-parsers")]}
+                    if action == "GetQueueAttributes":
+                        requested_attrs.append(list(payload["AttributeNames"]))
+                        counts = sequence[min(polls, len(sequence) - 1)]
+                        polls += 1
+                        return {
+                            "Attributes": {
+                                "ApproximateNumberOfMessages": str(counts["visible"]),
+                                "ApproximateNumberOfMessagesNotVisible": str(counts["in_flight"]),
+                                "ApproximateNumberOfMessagesDelayed": str(counts["delayed"]),
+                            }
+                        }
+                    raise AssertionError(f"unexpected SQS action {action}")
 
-        restarted_at_poll: list[int] = []
+                restarted_at_poll: list[int] = []
 
-        with (
-            mock.patch.object(e2e, "is_aws_stack", return_value=True),
-            mock.patch.object(e2e, "core_service", return_value="core"),
-            mock.patch.object(e2e, "aws_sqs_request", side_effect=sqs_request),
-            mock.patch.object(e2e, "compose", side_effect=lambda *a, **kw: restarted_at_poll.append(polls) or ""),
-            mock.patch.object(e2e.time, "monotonic", side_effect=clock.now),
-            mock.patch.object(e2e.time, "sleep", side_effect=clock.sleep),
-            mock.patch.object(e2e, "log"),
-        ):
-            e2e.use_site(self.tmp_path / "next-site")
+                with (
+                    mock.patch.object(e2e, "is_aws_stack", return_value=True),
+                    mock.patch.object(e2e, "core_service", return_value="core"),
+                    mock.patch.object(e2e, "aws_sqs_request", side_effect=sqs_request),
+                    mock.patch.object(
+                        e2e,
+                        "compose",
+                        side_effect=lambda *a, **kw: restarted_at_poll.append(polls) or "",
+                    ),
+                    mock.patch.object(e2e.time, "monotonic", side_effect=clock.now),
+                    mock.patch.object(e2e.time, "sleep", side_effect=clock.sleep),
+                    mock.patch.object(e2e, "log"),
+                ):
+                    e2e.use_site(self.tmp_path / "next-site")
 
-        self.assertEqual(restarted_at_poll, [6])
-        for attrs in requested_attrs:
-            self.assertEqual(
-                set(attrs),
-                {
-                    "ApproximateNumberOfMessages",
-                    "ApproximateNumberOfMessagesNotVisible",
-                    "ApproximateNumberOfMessagesDelayed",
-                },
-            )
+                self.assertEqual(restarted_at_poll, [4])
+                for attrs in requested_attrs:
+                    self.assertEqual(
+                        set(attrs),
+                        {
+                            "ApproximateNumberOfMessages",
+                            "ApproximateNumberOfMessagesNotVisible",
+                            "ApproximateNumberOfMessagesDelayed",
+                        },
+                    )
 
     def test_busy_queue_timeout_fails_before_restarting_and_reports_counts(self) -> None:
         """A work queue that never drains fails before restarting core and reports the busy queues
